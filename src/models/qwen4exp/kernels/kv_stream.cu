@@ -202,6 +202,60 @@ __device__ void copy_misses(const KvStreamMap& m, const Runs& r, int blk, int nb
 
 __global__ void copy_kernel(KvStreamMap m, Runs r) { copy_misses(m, r, blockIdx.x, gridDim.x); }
 
+// Basalt-x marks the union of selected historical pages before the chunk's append. Keep the
+// original IDs and compact only the destinations; the attention kernel follows the new table.
+__global__ void mark_prefill_pages(uint32_t* pages, const int32_t* ids, const int32_t* steps, int cap, int past) {
+    const int q = blockIdx.x;
+    const int width = steps[q * kStepCount + kStepWidth];
+    ids += q * cap;
+    for (int i = threadIdx.x; i < width; i += blockDim.x) {
+        const int cell = ids[i];
+        if (cell < 0 || cell >= past) continue;
+        const unsigned page = (unsigned) cell >> 2;
+        if (i == 0 || ((unsigned) ids[i - 1] >> 2) != page)
+            atomicOr(pages + (page >> 5), 1u << (page & 31));
+    }
+}
+
+__global__ void compact_prefill_pages(KvSelectedStage w, int first, int fresh) {
+    const int i = blockIdx.x * blockDim.x + threadIdx.x;
+    for (int j = i; j < fresh; j += blockDim.x * gridDim.x)
+        w.page_table[first + j] = j;
+    for (int word = i; word < (first + 31) / 32; word += blockDim.x * gridDim.x) {
+        unsigned bits = w.bitmap[word];
+        if (!bits) continue;
+        int slot = fresh + atomicAdd(w.count, __popc(bits));
+        while (bits && slot < w.slots) {
+            const int page = word * 32 + __ffs((int) bits) - 1;
+            w.page_table[page] = slot;
+            w.pages[slot++] = page;
+            bits &= bits - 1;
+        }
+    }
+}
+
+__global__ void stage_prefill_pages(QsaAttnPools stage, QsaAttnPools resident, KvHostPools host,
+                                     KvSelectedStage w, int past, int fresh, bool preserve_tail) {
+    constexpr int vectors = 2 * 4 * 256 * sizeof(uint16_t) / sizeof(uint4);
+    auto* dst_k = reinterpret_cast<uint4*>(const_cast<uint16_t*>(stage.k_pool));
+    auto* dst_v = reinterpret_cast<uint4*>(const_cast<uint16_t*>(stage.v_pool));
+    const int count = *w.count;
+    if (count > w.slots - fresh) return;
+    const bool tail = preserve_tail && past % 4 != 0;
+    for (int i = blockIdx.x; i < count + (int) tail; i += gridDim.x) {
+        const int to = i < count ? fresh + i : 0;
+        const int page = i < count ? w.pages[to] : past / 4;
+        const int slot = resident.page_table[page];
+        const int from = (slot >= 0 ? slot : kv_host_page(host.host_pages, page)) * vectors;
+        const auto* src_k = reinterpret_cast<const uint4*>(slot >= 0 ? resident.k_pool : host.k_pool);
+        const auto* src_v = reinterpret_cast<const uint4*>(slot >= 0 ? resident.v_pool : host.v_pool);
+        for (int j = threadIdx.x; j < vectors; j += blockDim.x) {
+            dst_k[to * vectors + j] = src_k[from + j];
+            dst_v[to * vectors + j] = src_v[from + j];
+        }
+    }
+}
+
 __global__ void stage_mapped_kernel(Runs r, int64_t n_blocks) {
     for (int64_t b = blockIdx.x; b < n_blocks; b += gridDim.x) copy_page(r, b, b);
 }
@@ -341,6 +395,30 @@ void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int 
         if (cudaMemcpyAsync(r.dst[a], r.src[a], (size_t) (n_blocks * r.len[a]), cudaMemcpyDefault,
                             (cudaStream_t) stream) != cudaSuccess)
             check("stage");
+}
+
+bool kv_stage_selected_fp16(const QsaAttnPools& stage, const QsaAttnPools& resident, const KvHostPools& host,
+                             const KvSelectedStage& w, const int32_t* ids, const int32_t* steps,
+                             int n_q, int cap, int past, int end, bool preserve_tail, bool& fits, void* stream) {
+    const int first = past / 4, fresh = (end + 3) / 4 - first;
+    const int words = (first + 31) / 32;
+    if (past < 0 || end <= past || n_q <= 0 || cap <= 0 || fresh >= w.slots) return false;
+    const auto s = (cudaStream_t) stream;
+    if (cudaMemsetAsync(w.count, 0, sizeof(int32_t), s) != cudaSuccess ||
+        (words && cudaMemsetAsync(w.bitmap, 0, (size_t) words * sizeof(uint32_t), s) != cudaSuccess))
+        return false;
+    if (first) mark_prefill_pages<<<n_q, 128, 0, s>>>(w.bitmap, ids, steps, cap, first * 4);
+    compact_prefill_pages<<<64, 128, 0, s>>>(w, first, fresh);
+    fits = true;
+    // If even the whole prefix fits, the caller need not round-trip the union size.
+    if (first > w.slots - fresh) {
+        int32_t count = 0;
+        if (cudaMemcpyAsync(&count, w.count, sizeof count, cudaMemcpyDeviceToHost, s) != cudaSuccess ||
+            cudaStreamSynchronize(s) != cudaSuccess) return false;
+        fits = count <= w.slots - fresh;
+    }
+    if (fits) stage_prefill_pages<<<512, 128, 0, s>>>(stage, resident, host, w, past, fresh, preserve_tail);
+    return cudaGetLastError() == cudaSuccess;
 }
 
 KvStreamCounters kv_stream_counters(const KvStreamMap& m) {

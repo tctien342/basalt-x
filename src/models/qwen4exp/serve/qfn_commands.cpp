@@ -265,8 +265,8 @@ int QfnEngine::init() {
         for (size_t k = 0; k <= stages.size(); ++k) {
             const basalt::core::OnDevice on(stage_device(k));
             auto& pf = k == 0 ? sp : stages[k - 1]->sp;
-            if (!pf.reserve_prefix_mirror((uint64_t) room_above_reserve(), err)) {
-                basalt::log::error("basalt serve", "CUDA%d prefix mirror: %s", stage_device(k), err.c_str());
+            if (!pf.reserve_selected_stage((uint64_t) room_above_reserve(), err)) {
+                basalt::log::error("basalt serve", "CUDA%d selected KV stage: %s", stage_device(k), err.c_str());
                 return 1;
             }
         }

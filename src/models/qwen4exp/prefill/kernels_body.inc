@@ -518,7 +518,11 @@ __global__ void kv_append_kernel(const float* __restrict__ K, const float* __res
             const int64_t row_host = (host_page * 2 + kvh) * page_size + pos % page_size;
             (is_v ? host.v_pool : host.k_pool)[row_host * 256 + d] = h;
         }
-        if (stage.k_pool != nullptr) (is_v ? stage.v_pool : stage.k_pool)[row_id * 256 + d] = h;
+        if (stage.k_pool != nullptr) {
+            const int64_t stage_page = basalt::kernels::kv_host_page(stage.host_pages, block);
+            const int64_t stage_row = (stage_page * 2 + kvh) * page_size + pos % page_size;
+            (is_v ? stage.v_pool : stage.k_pool)[stage_row * 256 + d] = h;
+        }
         return;
     }
     float a = fabsf(x);

@@ -103,6 +103,22 @@ void kv_ring_save(const QsaAttnPools& slots, const KvHostPools& host, int fmt, i
 void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int fmt, int64_t n_blocks,
                         const QsaShapes& s, void* stream);
 
+/// One tile of shared FP16 prefill. Slots [0, fresh_pages) are reserved for the chunk (including
+/// its partial first page); selected history is compacted into the remaining slots. Scratch is dead
+/// score storage: logical page table, bitmap, bounded reverse map, then a count.
+struct KvSelectedStage {
+    int32_t* page_table;
+    uint32_t* bitmap;
+    int32_t* pages;
+    int32_t* count;
+    int slots;
+};
+/// Returns false on CUDA failure. A successful call can report overflow without copying any pages.
+/// On overflow, retry with fewer whole queries. Selection IDs and the resident map are read-only.
+bool kv_stage_selected_fp16(const QsaAttnPools& stage, const QsaAttnPools& resident, const KvHostPools& host,
+                             const KvSelectedStage& work, const int32_t* ids, const int32_t* steps,
+                             int n_q, int cap, int past, int end, bool preserve_tail, bool& fits, void* stream);
+
 struct KvStreamCounters {
     uint64_t misses = 0, lookups = 0, calls = 0;
     bool overflow = false;
