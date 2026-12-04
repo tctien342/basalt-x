@@ -501,7 +501,37 @@ public:
             if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec)) disk.put(std::move(s), kDiskQueueCap);
         return true;
     }
-    bool copy_from_slot(int, const ConvCheckpoint*, std::string& e) override { e = "this model's slots copy no cells"; return false; }
+    bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override {
+        const int dest = active_;
+        if (b < 0 || b >= (int) bs.size() || b == dest || !session().supports_prefix_fork()) {
+            e = "no compatible donor slot";
+            return false;
+        }
+        const auto& donor = bs[(size_t) b];
+        if ((!donor.cached && !donor.active) || (donor.active && !at) || donor.partial || donor.swapped ||
+            !donor.imgs.empty() || (at && (!at->imgs.empty() || at->state_a.empty() ||
+                at->ids.size() > donor.ids.size() || !std::equal(at->ids.begin(), at->ids.end(), donor.ids.begin())))) {
+            e = "donor no longer holds the committed prefix";
+            return false;
+        }
+        const int64_t committed = (int64_t) donor.ids.size();
+        const int64_t pos = at ? (int64_t) at->ids.size() : committed;
+        basalt::model::Result r;
+        basalt::core::CheckpointBytes idle;
+        if (!at) {
+            struct RestoreActive {
+                SessionRuntime& rt;
+                int dest;
+                ~RestoreActive() { rt.set_active(dest); }
+            } restore{*this, dest};
+            set_active(b);
+            r = save_running_now(idle, pos);
+        }
+        if (r.ok()) r = restore_running_from(at ? at->state_a : idle, pos);
+        if (r.ok()) r = session().fork_prefix_from(slot_session(b), pos, committed, donor.cvec);
+        if (!r.ok()) { e = r.message; return false; }
+        return true;
+    }
     // slot 0 is the solo session, the only way a request reaches this with its state elsewhere
     bool copy_to_slot(int b, const std::vector<int32_t>&, std::string& e) override {
         if (b == 0) return true;

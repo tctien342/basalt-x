@@ -161,20 +161,23 @@ Flow Request::restore() {
     resumed_from0 = false;   // a prompt read parked in a slot (BYIELD) that had started at token 0
     resumed_chunk = 0;    // its chunk, if it was read beside decoding slots: its first part's plan
     slot_ck = nullptr;   // the slot's checkpoint the prompt continues from (else its end)
-    // A decoding slot's checkpoints are sources too: the K/V before a checkpoint never changes, so requests that
-    // share a start (a system prompt) read it once, whichever slot holds it.
-    if (runtime_.o.prompt_cache > 0 && runtime_.slots_share_cells())
+    const bool shared_fork = in_slot && runtime_.req_imgs.empty() &&
+                             runtime_.slot_session(own_slot).supports_prefix_fork();
+    if (runtime_.o.prompt_cache > 0 && (shared_fork || runtime_.slots_share_cells()))
         for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
             const BSlot& sl = runtime_.bs[(size_t) b];
             if (b == own_slot || (!sl.active && !sl.cached) || sl.cvec != want_cvec) continue;
-            if (!in_slot && !sl.active && (int64_t) sl.ids.size() > std::max(resume, slot_tokens) &&
+            if (shared_fork && (sl.partial || sl.swapped || !sl.imgs.empty() ||
+                                !runtime_.slot_session(b).supports_prefix_fork())) continue;
+            if ((shared_fork || !in_slot) && !sl.active && (int64_t) sl.ids.size() > std::max(resume, slot_tokens) &&
                 starts_with(sl.ids, sl.imgs)) {
                 slot_source = b;
                 slot_tokens = (int64_t) sl.ids.size();
                 slot_ck = nullptr;
             }
             for (const ConvCheckpoint& c : sl.checks)
-                if ((int64_t) c.ids.size() > std::max(resume, slot_tokens) && starts_with(c.ids, c.imgs)) {
+                if ((!shared_fork || (c.imgs.empty() && !c.state_a.empty() && c.ids.size() <= sl.ids.size())) &&
+                    (int64_t) c.ids.size() > std::max(resume, slot_tokens) && starts_with(c.ids, c.imgs)) {
                     slot_source = b;
                     slot_tokens = (int64_t) c.ids.size();
                     slot_ck = &c;
@@ -297,8 +300,9 @@ Flow Request::restore() {
     }
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
-        if (!runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
-            // the main session may be half written: read this prompt from the start
+        if ((shared_fork && runtime_.bs[(size_t) slot_source].cvec != want_cvec) ||
+            !runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
+            // Private state may have changed, but a refused fork has not published aliases.
             basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
                          slot_source, runtime_.err.c_str());
             runtime_.err.clear();

@@ -498,6 +498,7 @@ private:
     basalt::model::Result remap_shared_slot(int b, size_t first, std::span<const int32_t> replacement);
     bool shared_write(int b, int64_t first, int64_t end, std::string& e);
     bool copy_shared_edge(int b, int32_t from, int32_t to, int cells, std::string& e);
+    basalt::model::Result fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen);
     bool zero_slot(int b, std::string& e);
     basalt::model::Result slot_kv_back(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);

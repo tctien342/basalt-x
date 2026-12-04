@@ -47,6 +47,9 @@ public:
     size_t running_bytes() const override;
     basalt::model::Result running_state(int64_t pos, bool save, basalt::core::RunningState& s) override;
     basalt::model::Result running_restored(int64_t pos, const uint8_t* head) override;
+    bool supports_prefix_fork() const override;
+    basalt::model::Result fork_prefix_from(basalt::model::ModelSession& donor, int64_t cells,
+                                           int64_t committed, bool ucen) override;
     size_t cells_bytes(int64_t positions) const override;
     basalt::model::Result save_cells(std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override;
     basalt::model::Result restore_cells(const std::vector<basalt::core::ConversationKv>& kv, int64_t positions) override;

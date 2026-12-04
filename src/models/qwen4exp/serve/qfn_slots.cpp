@@ -201,6 +201,53 @@ bool QfnEngine::shared_write(int b, int64_t first, int64_t end, std::string& e) 
     return true;
 }
 
+Result QfnEngine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen) {
+    using basalt::core::SharedKvPages;
+    constexpr auto ps = SharedKvPages::cells_per_page;
+    auto& source = slot_state(donor);
+    auto* from = source.host_lease;
+    auto* to = slot_state(b).host_lease;
+    if (b == donor || !from || !to || &from->pool != &to->pool || source.ucen != ucen ||
+        cells < ps || cells > committed || committed > source.max_cells ||
+        from->pages().size() < SharedKvPages::pages_for((uint32_t) committed))
+        return {Status::Refused, "shared host KV: donor does not hold a compatible committed prefix"};
+    const auto backed = slot_kv_back(b, cells);
+    if (!backed.ok()) return backed;
+    std::string e;
+    if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return {Status::Error, e};
+    if (mtp_on && (!batch_spec || !mtp.fork_store(donor, b, cells, committed, e)))
+        return {Status::Refused, e.empty() ? "shared host KV: private draft store unavailable" : e};
+    // Restore only the retained edge and pooled indexer. GDN/PLE/tail were restored privately by the caller.
+    const size_t pages = (size_t) cells / ps;
+    if (cells % ps && (!shared_write(b, cells, cells + 1, e) ||
+        !copy_shared_edge(b, from->pages()[pages], to->pages()[pages], (int) (cells % ps), e)))
+        return {Status::Error, e};
+    const size_t pooled_bytes = (size_t) (cells / g.idx_block) * g.idx_key_dim * sizeof(float);
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        const int dev = stage_device(k);
+        const basalt::core::OnDevice on(dev);
+        if (!shared_device_current(dev)) return {Status::Error, "shared host KV: wrong indexer device"};
+        const auto& src = stage_slot_state(k, donor);
+        const auto& dst = stage_slot_state(k, b);
+        bool ok = src.qsa_alloc == dst.qsa_alloc;
+        for (int64_t j = 0; ok && j < src.qsa_alloc; ++j) {
+            const auto& v = src.qsa_states[src.qsa_ord0 + j];
+            const auto& u = dst.qsa_states[dst.qsa_ord0 + j];
+            ok = cudaMemcpy(u.idx_pooled, v.idx_pooled, pooled_bytes, cudaMemcpyDeviceToDevice) == cudaSuccess;
+        }
+        if (cudaStreamSynchronize(nullptr) != cudaSuccess || !ok)
+            return {Status::Error, "shared host KV: copying the private indexer failed"};
+    }
+    auto& pool = to->pool;
+    const auto prefix = from->pages().first(pages);
+    for (const auto id : prefix) if (!pool.pin_page(id)) std::abort();
+    const auto result = remap_shared_slot(b, 0, prefix);
+    if (!result.ok()) return result;
+    basalt::log::info("basalt serve", "SHARE slot=%d donor=%d pages=%zu logical=%zu physical=%zu", b, donor, pages,
+                     pool.capacity() - pool.available(), pool.capacity() - pool.physical_available());
+    return {};
+}
+
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {

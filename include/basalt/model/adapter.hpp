@@ -321,6 +321,11 @@ public:
     /// The regions of running_state() hold a checkpoint's bytes again, `head` (its size as running_state gave it) the host
     /// part saved with them: the session's own record of them follows.
     virtual Result running_restored(int64_t pos, const uint8_t* head) { (void) pos; (void) head; return {}; }
+    /// Share a committed target prefix without sharing running state or draft storage.
+    virtual bool supports_prefix_fork() const { return false; }
+    virtual Result fork_prefix_from(ModelSession&, int64_t, int64_t, bool) {
+        return {Status::NotImplemented, "this model does not share prefix pages"};
+    }
     /// The positional state below `positions`, one entry per layer that holds any, in the store's K/V form: a layer's
     /// `page_size` is the positions behind one of its rows, `cells` its rows times that.  What a conversation parked
     /// out of VRAM takes along; a store cuts it at any position, so restore takes what a cut left.

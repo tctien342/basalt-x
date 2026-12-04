@@ -287,6 +287,17 @@ Result QfnSession::running_restored(int64_t pos, const uint8_t* head) {
     return {};
 }
 
+bool QfnSession::supports_prefix_fork() const {
+    return !e_.stages.empty() && e_.slot_state(b_).host_lease && !e_.df_on;
+}
+
+Result QfnSession::fork_prefix_from(basalt::model::ModelSession& donor, int64_t cells, int64_t committed, bool ucen) {
+    auto* source = dynamic_cast<QfnSession*>(&donor);
+    if (!source || &source->e_ != &e_ || !supports_prefix_fork() || !source->supports_prefix_fork())
+        return {Status::Refused, "shared host KV: incompatible donor"};
+    return e_.fork_shared_prefix(b_, source->b_, cells, committed, ucen);
+}
+
 size_t QfnSession::cells_bytes(int64_t positions) const { return e_.slot_cells_bytes(b_, positions); }
 
 Result QfnSession::save_cells(std::vector<basalt::core::ConversationKv>& kv, int64_t positions) {
