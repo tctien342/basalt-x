@@ -7,6 +7,8 @@
 #include "qfn_read.hpp"
 #include "qfn_session.hpp"
 
+#include <cstdlib>
+
 namespace basalt::models::qwen4exp::serve {
 
 using basalt::model::Result;
@@ -67,8 +69,24 @@ int64_t QfnEngine::slot_cells(const basalt::core::SessionState& u, int64_t posit
 }
 
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
-    if (kv_floor <= 0) return {};
     basalt::core::SessionState& u = slot_state(b);
+    if (u.host_lease) {
+        using basalt::core::SharedKvPages;
+        if (positions < 0 || positions > u.max_cells) return {Status::Error, "shared host KV: invalid extent"};
+        auto& lease = *u.host_lease;
+        const size_t old = lease.pages().size(), want = SharedKvPages::pages_for((uint32_t) positions);
+        if (want <= old) return {};
+        if (!lease.pool.resize(lease, want)) return {Status::Refused, "shared host KV pool is full"};
+        // Only publish the new suffix; prior graph readers only address the old prefix.
+        const auto e = cudaMemcpy(u.host_pages + old, lease.pages().data() + old,
+                                  (want - old) * sizeof(int32_t), cudaMemcpyHostToDevice);
+        if (e != cudaSuccess) {
+            basalt::log::error("basalt serve", "shared host KV: publishing slot %d: %s", b, cudaGetErrorString(e));
+            std::exit(1);
+        }
+        return {};
+    }
+    if (kv_floor <= 0) return {};
     const int64_t need = cells_needed(u, positions);
     if (need <= basalt::core::session_kv_cells(u)) return {};
     const bool fresh = !u.kv_extra.empty() && basalt::core::session_kv_cells(u) == 0;   // a slot's state backed from nothing
@@ -81,9 +99,29 @@ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
 }
 
 void QfnEngine::slot_kv_trim(int b, int64_t positions) {
+    basalt::core::SessionState& u = slot_state(b);
+    if (u.host_lease) {
+        using basalt::core::SharedKvPages;
+        auto& lease = *u.host_lease;
+        const size_t old = lease.pages().size();
+        const size_t keep = SharedKvPages::pages_for((uint32_t) std::clamp<int64_t>(positions, 0, u.max_cells));
+        if (keep >= old) return;
+        // The common scheduler owns every lease transition. Drain GPU users before retiring IDs.
+        auto result = cudaDeviceSynchronize();
+        if (result == cudaSuccess) {
+            for (int64_t j = 0; j < u.qsa_alloc; ++j)
+                basalt::kernels::kv_stream_reset(u.qsa_states[u.qsa_ord0 + j].map, nullptr);
+            result = cudaMemsetAsync(u.host_pages + keep, 0xff, (old - keep) * sizeof(int32_t), nullptr);
+            if (result == cudaSuccess) result = cudaStreamSynchronize(nullptr);
+        }
+        if (result != cudaSuccess || !lease.pool.resize(lease, keep)) {
+            basalt::log::error("basalt serve", "shared host KV: retiring slot %d: %s", b, cudaGetErrorString(result));
+            std::exit(1);
+        }
+        return;
+    }
     if (kv_floor <= 0) return;
     std::string e;
-    basalt::core::SessionState& u = slot_state(b);
     const int64_t keep = positions <= 0 ? 0 : o.batch > 0 ? cells_needed(u, positions) : positions + kKvGrowCells;
     if (!kv_release(u, keep, e, false, positions <= 0 && b > 0))
         basalt::log::warn("basalt serve", "elastic KV: %s", e.c_str());
@@ -120,6 +158,13 @@ int64_t QfnEngine::slot_kv_bytes(int b) {
 }
 
 std::string QfnEngine::kv_line(int b) {
+    if (const auto* lease = slot_state(b).host_lease) {
+        using basalt::core::SharedKvPages;
+        return "shared host KV: slot " + std::to_string(b) + " holds " +
+               std::to_string(lease->pages().size() * SharedKvPages::cells_per_page) + " cells; " +
+               std::to_string(lease->pool.available() * SharedKvPages::cells_per_page) + " free of " +
+               std::to_string(SharedKvPages::pool_cells);
+    }
     if (kv_floor <= 0) return "KV: whole";
     char line[200];
     std::snprintf(line, sizeof line, "elastic KV: slot %d backs %lld cells, the expert cache %lld of %lld slots", b,
@@ -245,6 +290,10 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
         e = std::string("restoring cells: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    if (u.host_lease)
+        for (int64_t j = 0; j < u.qsa_alloc; ++j)
+            if (!basalt::core::conversation_kv_validate(kv[(size_t) j], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e))
+                return false;
     for (int64_t j = 0; j < u.qsa_alloc; ++j)
         if (!basalt::core::conversation_kv_restore(kv[(size_t) j], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
     if (draft_cells()) {   // the draft layer's cells come in through the main sequence, then into the slot's store

@@ -959,6 +959,10 @@ void qsa_prompt_state_clear(const QsaState& st, const ModelGeometry& g, void* st
 bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometry& g, int64_t cell0, int64_t cell1,
                           const DeviceCopy& copy, std::string& err) {
     const QsaShapes s = qsa_shapes(g);
+    if (dst.host.host_pages || src.host.host_pages) {
+        err = "direct QSA state copy cannot copy leased host pages";
+        return false;
+    }
     if (dst.kv_mode == 2 || src.kv_mode == 2 || (dst.kv_mode == 1 && !dst.host.present()) ||
         (src.kv_mode == 1 && !src.host.present()) || dst.kv_int8 != src.kv_int8 || dst.kv_q4 != src.kv_q4 ||
         dst.kv_hybrid != src.kv_hybrid || dst.kv_k8v5 != src.kv_k8v5) {

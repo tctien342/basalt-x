@@ -9,6 +9,7 @@
 #include <array>
 #include <cstring>
 #include <limits>
+#include <vector>
 
 namespace basalt::core {
 namespace {
@@ -16,6 +17,8 @@ struct Layout {
     int format;
     int64_t cells, pooled_rows, page_size;
     size_t data, scales, pooled, value_data, value_scales;
+    size_t tail_head_bytes = 0, tail_live_bytes = 0;
+    std::vector<int32_t> host_pages{};
 };
 
 bool valid_extent(const QsaState& st, int64_t upto, std::string& error) {
@@ -38,6 +41,12 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
         return false;
     }
     const auto s = basalt::kernels::qsa_real_shapes();
+    if (st.host.host_pages &&
+        (st.kv_mode != 1 || st.kv_int8 || st.kv_q4 || st.kv_fp4 || st.kv_rot || st.kv_hybrid || st.kv_k8v5 ||
+         g.n_head_kv != s.n_head_kv || g.head_dim != s.head_dim || !st.host.k_pool || !st.host.v_pool)) {
+        error = "conversation snapshot: mapped host pages require streamed FP16 K/V";
+        return false;
+    }
     const bool int8_keys = st.kv_int8 || st.kv_hybrid;
     if (g.n_head_kv <= 0 || g.head_dim <= 0 || g.head_dim > INT32_MAX || g.idx_key_dim <= 0 ||
         (st.kv_q4 && g.head_dim % 32) || (st.kv_k8v5 && g.head_dim % 32) ||
@@ -69,6 +78,10 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
     }
     l.value_data = l.data;
     l.value_scales = l.scales;
+    if (st.host.host_pages && upto % s.page_size) {
+        l.tail_head_bytes = size_t(s.page_size) * per;
+        l.tail_live_bytes = size_t(upto % s.page_size) * per;
+    }
     if (st.kv_hybrid) {
         if (!product(l.value_data, {(uint64_t) cells, (uint64_t) g.n_head_kv,
                                    (uint64_t) basalt::kernels::kv_q4_bytes_per_head((int) g.head_dim)})) {
@@ -145,10 +158,60 @@ bool transfer(void* dst, const void* src, size_t n, std::string& error) {
     return false;
 }
 
-// An array of a session's shared range (QsaState::page_mul > 1) has its pages `stride` bytes apart; the image holds them end to
-// end. Bytes [at, at + n) of the image side against the array's pages (to_dev: the image is the source).
-bool paged_transfer(bool to_dev, void* dev, size_t page, size_t stride, void* image, size_t n, size_t at, std::string& error) {
+// The slot owner fences the table and holds its lease for the entire operation. Read once before any payload copy.
+bool read_host_pages(const QsaState& st, Layout& l, std::string& error) {
+    if (!st.host.host_pages || !l.cells) return true;
+    const size_t count = size_t(l.cells / l.page_size);
+    size_t pool_bytes = 0;
+    if (!conversation_detail::product(pool_bytes, {uint64_t(st.n_pages), l.data / count}) ||
+        count > SIZE_MAX / sizeof(int32_t)) {
+        error = "conversation snapshot: mapped host page extent overflow";
+        return false;
+    }
+    l.host_pages.resize(count);
+    if (!transfer(l.host_pages.data(), st.host.host_pages, count * sizeof(int32_t), error)) return false;
+    for (int32_t id : l.host_pages) {
+        if (id < 0 || id >= st.n_pages) {
+            error = "conversation snapshot: unbacked or out-of-range host page";
+            return false;
+        }
+    }
+    return true;
+}
+
+// Bytes [at, at + n) on the image side against the pool's pages (to_dev: the image is the source).
+// A private pool may have a fixed stride; mapped K/V planes instead use the checked logical-to-physical table.
+bool paged_transfer(bool to_dev, void* dev, size_t page, size_t stride, void* image, size_t n, size_t at,
+                    std::string& error, const Layout* mapped = nullptr, bool mask_tail = false) {
     if (!n) return true;
+    if (mapped) {
+        const auto& pages = mapped->host_pages;
+        const size_t whole = pages.size() - (mask_tail && mapped->tail_head_bytes != 0);
+        for (size_t done = 0; done < n;) {
+            const size_t pos = at + done, pg = pos / page, off = pos % page;
+            auto* h = static_cast<uint8_t*>(image) + done;
+            size_t chunk = std::min(page - off, n - done);
+            if (pg >= whole) {
+                // Only capture masks the tail: restore and its read-back copy/compare the exact image.
+                const size_t in_head = off % mapped->tail_head_bytes;
+                if (in_head >= mapped->tail_live_bytes) {
+                    chunk = std::min(chunk, mapped->tail_head_bytes - in_head);
+                    std::memset(h, 0, chunk);
+                    done += chunk;
+                    continue;
+                }
+                chunk = std::min(chunk, mapped->tail_live_bytes - in_head);
+            } else {
+                for (size_t end = pg + 1; chunk < n - done && end < whole &&
+                     int64_t(pages[end]) == int64_t(pages[end - 1]) + 1; ++end)
+                    chunk += std::min(page, n - done - chunk);
+            }
+            auto* d = static_cast<uint8_t*>(dev) + size_t(pages[pg]) * page + off;
+            if (!(to_dev ? transfer(d, h, chunk, error) : transfer(h, d, chunk, error))) return false;
+            done += chunk;
+        }
+        return true;
+    }
     if (stride == page || page == 0) return to_dev ? transfer(static_cast<uint8_t*>(dev) + at, image, n, error)
                                                    : transfer(image, static_cast<const uint8_t*>(dev) + at, n, error);
     if (!dev || !image) { error = "conversation snapshot: missing state buffer"; return false; }
@@ -217,6 +280,7 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
         error = "conversation snapshot: invalid unchanged prefix";
         return false;
     }
+    if (!read_host_pages(st, l, error)) return false;
     const int64_t whole_cells = (unchanged_tokens / l.page_size) * l.page_size;
     image.format = l.format;
     image.cells = l.cells;
@@ -237,8 +301,9 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
         dst[i]->resize_for_overwrite(sizes[i]);   // every new byte is copied in below
         size_t page = 0, stride = 0;
         page_span(st, l, sizes[i], i, page, stride);
+        const Layout* mapped = i < 2 && !l.host_pages.empty() ? &l : nullptr;
         if (!dst[i]->visit(keep, sizes[i] - keep, [&](uint8_t* p, size_t n, size_t at) {
-                return paged_transfer(false, src[i], page, stride, p, n, at, error);
+                return paged_transfer(false, src[i], page, stride, p, n, at, error, mapped, true);
             })) return false;
         if (reused_bytes) *reused_bytes += keep;
     }
@@ -290,14 +355,15 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
                              int64_t upto, bool index, std::string& error) {
     if (!conversation_kv_validate(image, st, g, upto, index, error)) return false;
     Layout l{};
-    if (!layout(st, g, upto, index, l, error) || !backed(st, l, error)) return false;
+    if (!layout(st, g, upto, index, l, error) || !backed(st, l, error) || !read_host_pages(st, l, error)) return false;
     const std::array<const ConversationBuffer*,5> src = {&image.k, &image.v, &image.k_scale, &image.v_scale, &image.pooled};
     const auto dst = pools(st);
     for (size_t i = 0; i < src.size(); ++i) {
         size_t page = 0, stride = 0;
         page_span(st, l, src[i]->size(), i, page, stride);
+        const Layout* mapped = i < 2 && !l.host_pages.empty() ? &l : nullptr;
         if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
-                return paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error);
+                return paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error, mapped);
             })) return false;
     }
     return settle_resident(st, g, upto, error);
@@ -305,6 +371,10 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
 
 bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto, bool index,
                           std::string& error) {
+    if (from.host.host_pages || to.host.host_pages) {
+        error = "conversation snapshot: direct K/V copy does not support mapped host pages";
+        return false;
+    }
     Layout a{}, b{};
     if (!layout(from, g, upto, index, a, error) || !valid(from, a, upto, error) || !backed(from, a, error) ||
         !layout(to, g, upto, index, b, error) || !valid(to, b, upto, error) || !backed(to, b, error))
@@ -336,13 +406,16 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
 bool conversation_kv_verify(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,
                             int64_t upto, bool index, uint64_t& fingerprint, std::string& error) {
     if (!conversation_kv_validate(image, st, g, upto, index, error)) return false;
+    Layout l{};
+    if (!layout(st, g, upto, index, l, error) || !read_host_pages(st, l, error)) return false;
     std::array<uint8_t, 65536> buffer;
     uint64_t hash = 1469598103934665603ull;
     auto compare = [&](const void* device, const uint8_t* expected, size_t bytes, bool include_hash, size_t page = 0,
-                       size_t stride = 0, size_t base = 0) {
+                       size_t stride = 0, size_t base = 0, const Layout* mapped = nullptr) {
         for (size_t offset = 0; offset < bytes;) {
             const size_t n = std::min(buffer.size(), bytes - offset);
-            if (!paged_transfer(false, const_cast<void*>(device), page, stride, buffer.data(), n, base + offset, error)) return false;
+            if (!paged_transfer(false, const_cast<void*>(device), page, stride, buffer.data(), n, base + offset, error,
+                                mapped)) return false;
             if (std::memcmp(buffer.data(), expected + offset, n) != 0) {
                 error = "conversation snapshot: restored K/V bytes differ";
                 return false;
@@ -356,11 +429,10 @@ bool conversation_kv_verify(const ConversationKv& image, const QsaState& st, con
     const auto authoritative = pools(st);
     for (size_t i = 0; i < saved.size(); ++i) {
         size_t page = 0, stride = 0;
-        Layout l{};
-        if (!layout(st, g, upto, index, l, error)) return false;
         page_span(st, l, saved[i]->size(), i, page, stride);
+        const Layout* mapped = i < 2 && !l.host_pages.empty() ? &l : nullptr;
         if (!saved[i]->visit(0, saved[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
-                return compare(authoritative[i], p, n, true, page, stride, at);
+                return compare(authoritative[i], p, n, true, page, stride, at, mapped);
             })) return false;
     }
     if (st.kv_mode == 2 && image.cells > 0) {

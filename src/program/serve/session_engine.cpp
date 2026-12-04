@@ -1042,8 +1042,23 @@ private:
     Flow make_room() override {
         const int64_t kv_need = std::max<int64_t>(n, incoming ? (int64_t) incoming->live.ids.size() : 0);
         runtime_.park_keep = slot_source;
-        rt_.park_idle_for(rt_.active_slot(), kv_need);
-        return Flow::proceed;
+        const int b = rt_.active_slot();
+        rt_.park_idle_for(b, kv_need);
+        if (incoming) {
+            // The snapshot can hold a longer suffix than the currently requested prefix.
+            const auto r = rt_.pool_back(b, kv_need, b != 0);
+            if (r.status == basalt::model::Status::Refused) {
+                if (incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+                else runtime_.conversations->put(std::move(*incoming));
+                incoming.reset();
+                resume = 0;
+                from_live = false;
+            } else if (!r.ok()) {
+                std::printf("ERR %s\n", r.message.c_str());
+                return Flow::error;
+            }
+        }
+        return admit_room();
     }
     bool release_room() override {
         if (rt_.session().trim_kv(n + 4096) > 0) rt_.kv_ceiling_note();
@@ -1200,7 +1215,7 @@ bool SessionRuntime::swap_in(int b) {
     basalt::model::ModelSession& s = *sessions_[(size_t) b];
     const int64_t want = std::min<int64_t>(sl.p + s.max_window(), o.max_context);
     // idle conversations leave VRAM for it first (pool_back), as for any running slot
-    if (pool_back(b, want, true).status == basalt::model::Status::Refused) return false;
+    if (!pool_back(b, want, true).ok()) return false;
     basalt::model::Result r = s.restore_cells(sl.swap, sl.p);
     basalt::core::RunningState rs;
     if (r.ok()) r = s.running_state(sl.p, false, rs);
@@ -1209,6 +1224,7 @@ bool SessionRuntime::swap_in(int b) {
     if (r.ok()) r = s.running_restored(sl.p, sl.swap_state.data());
     if (!r.ok()) {
         basalt::log::warn("basalt serve", "KV pool: slot %d could not resume (%s)", b, r.message.c_str());
+        s.kv_trim(0);
         return false;
     }
     sl.swap.clear();

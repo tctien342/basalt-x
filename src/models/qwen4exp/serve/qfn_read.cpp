@@ -293,7 +293,8 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
     };
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
     head.on_chunk = on_chunk;
-    const SplitPlan split = split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+    const SplitPlan split = split_plan(a0, b0, rt_.ss.host_lease ? "shared host KV uses one QSA stage" :
+                                      rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
     bool ok = lend(b0 - a0, e, split.chunk, split.head);
     bool ran = true;
     if (ok) {

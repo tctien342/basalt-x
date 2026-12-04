@@ -263,6 +263,95 @@ void full_session(int fmt, int mode, int experts) {
     check(ss.ple_prev[0]==2 && ss.ple_prev[1]==3,"checkpoint PLE token window");
 }
 
+void mapped_host_snapshot() {
+    Fixture src(kKvF16,1), dst(kKvF16,1), linear(kKvF16,1);
+    auto& g = src.g;
+    const auto shapes = qsa_real_shapes();
+    const size_t row = size_t(g.head_dim) * sizeof(uint16_t);
+    const size_t page = row * shapes.page_size * g.n_head_kv;
+    constexpr int64_t start = 5, end = 13;
+    std::array<int32_t,4> a{7,2,3,11}, b{3,9,10,1};
+    int32_t* src_pages = nullptr;
+    int32_t* dst_pages = nullptr;
+    const size_t table_bytes = size_t(src.state.n_pages) * sizeof(int32_t);
+    src.alloc(src_pages, table_bytes); dst.alloc(dst_pages, table_bytes);
+    cuda_check(cudaMemset(src_pages, 0xff, table_bytes));
+    cuda_check(cudaMemset(dst_pages, 0xff, table_bytes));
+    src.state.host.host_pages = src_pages;
+    dst.state.host.host_pages = dst_pages;
+    cuda_check(cudaMemcpy(src_pages, a.data(), sizeof(a), cudaMemcpyHostToDevice));
+    cuda_check(cudaMemcpy(dst_pages, b.data(), sizeof(b), cudaMemcpyHostToDevice));
+    src.fill(17); linear.fill(17); dst.fill(91);
+    const auto seed = [&](size_t block, size_t live, uint8_t salt) {
+        for (size_t plane = 0; plane < 2; ++plane) {
+            std::vector<uint8_t> clean(page, 0), dirty(page, 0xee);
+            for (size_t h = 0; h < size_t(g.n_head_kv); ++h) {
+                const size_t off = h * shapes.page_size * row;
+                for (size_t j = 0; j < live * row; ++j)
+                    dirty[off+j] = clean[off+j] = uint8_t(salt + plane*31 + h*13 + j/17);
+            }
+            cuda_check(cudaMemcpy(static_cast<uint8_t*>(src.sources[plane]) + a[block]*page,
+                                  dirty.data(), page, cudaMemcpyDefault));
+            cuda_check(cudaMemcpy(static_cast<uint8_t*>(linear.sources[plane]) + block*page,
+                                  clean.data(), page, cudaMemcpyDefault));
+        }
+    };
+
+    seed(0,4,9); seed(1,1,15);
+    cuda_check(cudaDeviceSynchronize());
+    ConversationKv image, expected;
+    // Force the segmented buffer to split inside a K head's tail and a V head's live row.
+    image.k.resize(page + row + 17);
+    image.v.resize(page + 4*row + 29);
+    std::string err;
+    check(conversation_kv_save(image,src.state,g,start,true,err),"save sparse mapped prefix");
+    check(conversation_kv_save(expected,linear.state,g,start,true,err) && equal(image,expected),
+          "mapped image uses legacy logical layout and zeros each head's dirty tail");
+
+    seed(1,4,43); seed(2,4,67); seed(3,1,81);
+    const size_t idx_row = g.idx_key_dim * sizeof(float);
+    for (auto* f : {&src, &linear})
+        cuda_check(cudaMemset(f->state.idx_pooled + g.idx_key_dim, 0x5b, 3*idx_row));
+    cuda_check(cudaDeviceSynchronize());
+    size_t reused = 0;
+    check(conversation_kv_save(image,src.state,g,end,true,err,start,&reused)
+          && reused == 2*page + idx_row,"retain only unchanged full pages and completed indexer rows");
+    check(conversation_kv_save(expected,linear.state,g,end,true,err) && equal(image,expected),
+          "incremental mapped save recopies partial page and moving spare row");
+
+    auto physical = dst.state;
+    physical.host.host_pages = nullptr;
+    ConversationKv before, after;
+    check(conversation_kv_save(before,physical,g,physical.max_cells,true,err),"capture destination sentinel");
+    for (int32_t bad : {-1, int32_t(dst.state.n_pages)}) {
+        cuda_check(cudaMemcpy(dst_pages + 3, &bad, sizeof(bad), cudaMemcpyHostToDevice));
+        check(!conversation_kv_restore(image,dst.state,g,end,true,err),"reject invalid final mapped page before writes");
+    }
+    cuda_check(cudaMemcpy(dst_pages, b.data(), sizeof(b), cudaMemcpyHostToDevice));
+    check(!conversation_kv_copy(src.state,dst.state,g,end,true,err),"reject mapped direct copy before writes");
+    check(conversation_kv_save(after,physical,g,physical.max_cells,true,err) && equal(before,after),
+          "invalid mapped restore and direct copy leave every destination plane unchanged");
+
+    check(conversation_kv_restore(image,dst.state,g,end,true,err),"restore into a different slot's map");
+    cuda_check(cudaDeviceSynchronize());
+    uint64_t mapped_hash = 0, linear_hash = 0;
+    check(conversation_kv_verify(image,dst.state,g,end,true,mapped_hash,err)
+          && conversation_kv_verify(expected,linear.state,g,end,true,linear_hash,err)
+          && mapped_hash == linear_hash,"verify restored mapped image and fingerprint logical bytes");
+    check(conversation_kv_save(after,physical,g,physical.max_cells,true,err),"inspect physical destination pages");
+    std::vector<uint8_t> got(page), want(page);
+    for (auto plane : {&ConversationKv::k, &ConversationKv::v}) {
+        for (int32_t id = 0; id < physical.n_pages; ++id) {
+            const auto it = std::find(b.begin(), b.end(), id);
+            const auto& ref = it == b.end() ? before.*plane : image.*plane;
+            const size_t logical = it == b.end() ? size_t(id) : size_t(it - b.begin());
+            check((after.*plane).read(got.data(), size_t(id)*page, page) &&
+                  ref.read(want.data(), logical*page, page) && got == want,
+                  "restore writes exactly the leased physical pages");
+        }
+    }
+}
+
 // An elastic state backs a prefix of its cells: a snapshot longer than that is refused, not copied past it.
 void elastic_backing() {
     KvArena arena;
@@ -293,6 +382,7 @@ int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
     elastic_backing();
+    mapped_host_snapshot();
     for (int fmt : std::array<int,5>{kKvF16,kKvInt8,kKvQ4,3,5}) for (int mode : {0,1,2}) {
         if ((fmt==3 || fmt==5) && mode!=0) continue;
         Fixture f(fmt,mode);
