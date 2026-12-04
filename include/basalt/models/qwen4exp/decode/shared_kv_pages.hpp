@@ -7,8 +7,8 @@
 
 namespace basalt::core {
 
-// Exclusive free list from basalt-x's SharedKvPages, without reservations, pins or COW.
-// Single scheduler owner. A CPU lease accounts for pages; it does not publish them to CUDA.
+// Single scheduler owner. Each lease charges its full logical extent, even for shared IDs.
+// The CPU allocator tracks physical references; it does not publish page tables to CUDA.
 class SharedKvPages {
 public:
     static constexpr uint32_t cells_per_page = 4;
@@ -17,7 +17,8 @@ public:
         return cells / cells_per_page + (cells % cells_per_page != 0);
     }
 
-    explicit SharedKvPages(int32_t pages) : capacity_(pages > 0 ? pages : 0) {
+    explicit SharedKvPages(int32_t pages)
+        : capacity_(pages > 0 ? pages : 0), available_(capacity_), refs_(capacity_) {
         free_.reserve(capacity_);
         for (int32_t i = capacity_; i > 0; --i) free_.push_back(i - 1);
     }
@@ -36,29 +37,100 @@ public:
     };
 
     uint32_t capacity() const { return capacity_; }
-    std::size_t available() const { return free_.size(); }
+    std::size_t available() const { return available_; }
+    std::size_t physical_available() const { return free_.size(); }
+    uint32_t refs(int32_t page) const { return valid(page) ? refs_[page].total : 0; }
 
-    // Shrink only after all readers/writers drain, private residency resets and
-    // the device suffix is invalidated. On failed CUDA publication keep the IDs.
-    // Growing is all-or-nothing on exhaustion, never moving a live prefix.
+    // Reserve and materialize an extent in one operation. Grow never moves the prefix.
+    // Shrink only after all readers/writers drain, private residency resets and the
+    // device suffix is invalidated. Extent changes are barred during a remap so a
+    // provisional pin cannot outlive a released logical charge.
     bool resize(Lease& lease, std::size_t wanted) {
         if (&lease.pool != this) return false;
         auto& ids = lease.ids_;
-        if (wanted > ids.size()) {
-            const auto delta = wanted - ids.size();
-            if (delta > free_.size()) return false;
-            ids.insert(ids.end(), free_.rbegin(), free_.rbegin() + delta);
-            free_.resize(free_.size() - delta);
-        } else if (wanted < ids.size()) {
-            free_.insert(free_.end(), ids.rbegin(), ids.rbegin() + (ids.size() - wanted));
+        const auto old = ids.size();
+        if (wanted == old) return true;
+        if (pending_pins_) return false;
+        if (wanted > old) {
+            const auto delta = wanted - old;
+            if (delta > available_) return false;
             ids.resize(wanted);
+            for (auto i = old; i < wanted; ++i) ids[i] = take_free();
+            available_ -= delta;
+        } else {
+            for (auto i = old; i > wanted; --i) drop_ref(ids[i - 1]);
+            ids.resize(wanted);
+            available_ += old - wanted;
         }
         return true;
     }
 
+    // Pin a live donor page before touching a recipient device table.
+    bool pin_page(int32_t page) {
+        if (!valid(page)) return false;
+        auto& r = refs_[page];
+        if (r.total == r.pins) return false;  // free or merely provisional
+        ++r.total;
+        ++r.pins;
+        ++pending_pins_;
+        return true;
+    }
+
+    // A shared mapping frees physical space without changing admission. COW can
+    // borrow this spare even at full logical admission, but not from logical headroom.
+    int32_t take_spare_page() {
+        if (free_.size() <= available_) return -1;
+        const int32_t page = take_free();
+        refs_[page].pins = 1;
+        ++pending_pins_;
+        return page;
+    }
+
+    // Only drop an unpublished replacement or one certainly undone on all stages.
+    bool unpin_page(int32_t page) {
+        if (!valid(page) || refs_[page].pins == 0) return false;
+        consume_pin(page);
+        drop_ref(page);
+        return true;
+    }
+
+    // Commit after all device tables acknowledge the replacement. An uncertain
+    // publication keeps both the old lease ref and the pin, and must fail closed.
+    bool remap_page(Lease& lease, std::size_t offset, int32_t page) {
+        if (&lease.pool != this || offset >= lease.ids_.size() ||
+            !valid(page) || refs_[page].pins == 0) return false;
+        consume_pin(page);
+        drop_ref(lease.ids_[offset]);
+        lease.ids_[offset] = page;
+        return true;
+    }
+
 private:
+    struct PageRefs {
+        uint32_t total = 0;
+        uint32_t pins = 0;
+    };
+
+    bool valid(int32_t page) const { return page >= 0 && page < capacity_; }
+    int32_t take_free() {
+        const int32_t page = free_.back();
+        free_.pop_back();
+        refs_[page].total = 1;
+        return page;
+    }
+    void drop_ref(int32_t page) {
+        if (--refs_[page].total == 0) free_.push_back(page);
+    }
+    void consume_pin(int32_t page) {
+        --refs_[page].pins;
+        --pending_pins_;
+    }
+
     const int32_t capacity_;
+    std::size_t available_;
+    std::size_t pending_pins_ = 0;
     std::vector<int32_t> free_;
+    std::vector<PageRefs> refs_;
 };
 
 enum class SharedKvPublish { Ready, Full, RolledBack, Uncertain };

@@ -32,6 +32,55 @@ int main() {
     check(back(a, 0) && back(a, 0) && pool.available() == 3, "duplicate cleanup returns no additional pages");
     check(back(b, 0) && pool.available() == 4, "all pages returned");
 
+    for (bool donor_first : {false, true}) {
+        SharedKvPages p(4);
+        SharedKvPages::Lease donor(p), receiver(p), waiter(p);
+        if (!p.resize(donor, 2) || !p.resize(receiver, 2)) return 1;
+        const int32_t shared = donor.pages()[0];
+        check(p.take_spare_page() == -1 && p.available() == 0 && p.physical_available() == 0,
+              "no spare may consume logical headroom");
+        if (!p.pin_page(shared) || !p.remap_page(receiver, 0, shared)) return 1;
+        check(receiver.pages()[0] == shared && p.refs(shared) == 2 && p.physical_available() == 1 &&
+              p.available() == 0 && !p.resize(waiter, 1), "sharing frees physical pages, not logical admission");
+        auto& first = donor_first ? donor : receiver;
+        auto& last = donor_first ? receiver : donor;
+        check(p.resize(first, 0) && p.refs(shared) == 1 && last.pages()[0] == shared &&
+              p.physical_available() == 2 && p.available() == 2, "either first release keeps shared page alive");
+        check(p.resize(last, 0) && p.refs(shared) == 0 && p.available() == 4 && p.physical_available() == 4,
+              "last owner returns page exactly once");
+    }
+    {
+        SharedKvPages p(1);
+        SharedKvPages::Lease donor(p), waiter(p);
+        if (!p.resize(donor, 1)) return 1;
+        const auto id = donor.pages()[0];
+        if (!p.pin_page(id)) return 1;
+        check(!p.resize(donor, 0) && p.available() == 0 && p.refs(id) == 2,
+              "outstanding pin blocks trim before commit or rollback");
+        check(p.unpin_page(id) && p.resize(donor, 0) && p.resize(waiter, 1) && waiter.pages()[0] == id,
+              "dropping a provisional reference allows immediate re-admission after retirement");
+        check(p.resize(waiter, 0) && !p.pin_page(id) && !p.unpin_page(id), "a free page cannot be pinned or unpinned");
+    }
+    {
+        SharedKvPages p(3);
+        SharedKvPages::Lease donor(p), receiver(p);
+        if (!p.resize(donor, 1) || !p.resize(receiver, 2)) return 1;
+        const int32_t page = donor.pages()[0];
+        if (!p.pin_page(page) || !p.remap_page(receiver, 0, page)) return 1;
+        const auto spare = p.take_spare_page();
+        check(spare >= 0 && spare != page && p.take_spare_page() == -1 && p.available() == 0 &&
+              p.physical_available() == 0 && !p.pin_page(spare), "COW can pin one replacement at full logical capacity");
+        check(p.unpin_page(spare) && receiver.pages()[0] == page && p.refs(page) == 2 &&
+              p.physical_available() == 1, "aborting an unpublished COW leaves both mappings intact");
+        const auto replacement = p.take_spare_page();
+        check(replacement == spare && !p.remap_page(receiver, 2, replacement) &&
+              !p.remap_page(receiver, 0, page) && p.remap_page(receiver, 0, replacement) &&
+              donor.pages()[0] == page && receiver.pages()[0] == replacement && p.refs(page) == 1 &&
+              p.refs(replacement) == 1 && p.available() == 0, "commit consumes the pin without affecting admission");
+        check(!p.unpin_page(replacement) && p.resize(receiver, 0) && p.resize(donor, 0),
+              "detached pins cannot release committed pages");
+    }
+
     using basalt::core::publish_shared_kv_suffix;
     using basalt::core::SharedKvPublish;
     int32_t tables[2][4]{{-1, -1, -1, -1}, {-1, -1, -1, -1}};
