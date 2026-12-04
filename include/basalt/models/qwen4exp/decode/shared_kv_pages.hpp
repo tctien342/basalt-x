@@ -1,11 +1,14 @@
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <span>
 #include <vector>
 
 namespace basalt::core {
+
+enum class SharedKvPublish { Ready, Full, RolledBack, Uncertain, Invalid };
 
 // Single scheduler owner. Each lease charges its full logical extent, even for shared IDs.
 // The CPU allocator tracks physical references; it does not publish page tables to CUDA.
@@ -99,10 +102,44 @@ public:
     bool remap_page(Lease& lease, std::size_t offset, int32_t page) {
         if (&lease.pool != this || offset >= lease.ids_.size() ||
             !valid(page) || refs_[page].pins == 0) return false;
-        consume_pin(page);
-        drop_ref(lease.ids_[offset]);
-        lease.ids_[offset] = page;
+        commit_remap(lease, offset, page);
         return true;
+    }
+
+    // One scheduler transaction owns all pending pins. Invalid leaves them with
+    // the caller and does no device work. Uncertain forbids reuse of either map.
+    // The caller drains device users first; update acknowledges completed writes
+    // and must not re-enter the allocator.
+    template<class Update>
+    SharedKvPublish publish_remap(Lease& lease, size_t first, std::span<const int32_t> replacement,
+                                  size_t stages, Update update) {
+        if (&lease.pool != this || first > lease.ids_.size() || replacement.size() > lease.ids_.size() - first ||
+            stages == 0 || replacement.size() != pending_pins_)
+            return SharedKvPublish::Invalid;
+        if (replacement.empty()) return SharedKvPublish::Ready;
+        std::vector<int32_t> distinct(replacement.begin(), replacement.end());
+        std::sort(distinct.begin(), distinct.end());
+        if (std::adjacent_find(distinct.begin(), distinct.end()) != distinct.end())
+            return SharedKvPublish::Invalid;
+        for (const auto id : distinct)
+            if (!valid(id) || refs_[id].pins != 1) return SharedKvPublish::Invalid;
+        const auto old = lease.pages().subspan(first, replacement.size());
+        for (size_t k = 0; k < stages; ++k) {
+            if (update(k, first, replacement)) continue;
+            bool restored = true;
+            // A callback may have written part of the range before failing.
+            for (size_t i = 0; i <= k; ++i)
+                if (!update(i, first, old)) restored = false;
+            if (!restored) return SharedKvPublish::Uncertain;
+            for (const auto id : replacement) {
+                consume_pin(id);
+                drop_ref(id);
+            }
+            return SharedKvPublish::RolledBack;
+        }
+        for (size_t i = 0; i < replacement.size(); ++i)
+            commit_remap(lease, first + i, replacement[i]);
+        return SharedKvPublish::Ready;
     }
 
 private:
@@ -121,6 +158,11 @@ private:
     void drop_ref(int32_t page) {
         if (--refs_[page].total == 0) free_.push_back(page);
     }
+    void commit_remap(Lease& lease, size_t offset, int32_t page) {
+        consume_pin(page);
+        drop_ref(lease.ids_[offset]);
+        lease.ids_[offset] = page;
+    }
     void consume_pin(int32_t page) {
         --refs_[page].pins;
         --pending_pins_;
@@ -132,8 +174,6 @@ private:
     std::vector<int32_t> free_;
     std::vector<PageRefs> refs_;
 };
-
-enum class SharedKvPublish { Ready, Full, RolledBack, Uncertain };
 
 // Single scheduler owner: the slot may consume the new extent only after Ready.
 // Both callbacks must report completion, not just enqueue. Uncertain keeps the IDs reserved; the caller must stop.

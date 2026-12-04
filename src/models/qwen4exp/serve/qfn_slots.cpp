@@ -82,13 +82,24 @@ static bool shared_device_current(int expected) {
     return cudaGetDevice(&current) == cudaSuccess && current == expected;
 }
 
-bool QfnEngine::clear_shared_suffix(size_t k, int b, size_t offset, size_t count) {
+bool QfnEngine::update_shared_table(size_t k, int b, size_t offset, size_t count, const int32_t* ids,
+                                    bool invalidate) {
     const int dev = stage_device(k);
     const basalt::core::OnDevice on(dev);
     if (!shared_device_current(dev)) return false;
-    auto* table = stage_slot_state(k, b).host_pages;
-    return table && cudaMemsetAsync(table + offset, 0xff, count * sizeof(int32_t), nullptr) == cudaSuccess &&
-           cudaStreamSynchronize(nullptr) == cudaSuccess;
+    auto& shard = stage_slot_state(k, b);
+    if (!shard.host_pages) return false;
+    // These residency maps are logical and private to the recipient. The donor
+    // may still own the old physical host page, which is not a residency key here.
+    if (invalidate)
+        for (int64_t j = 0; j < shard.qsa_alloc; ++j)
+            basalt::kernels::kv_stream_reset(shard.qsa_states[shard.qsa_ord0 + j].map, nullptr);
+    auto* dest = shard.host_pages + offset;
+    const size_t bytes = count * sizeof(int32_t);
+    const auto status = ids ? cudaMemcpy(dest, ids, bytes, cudaMemcpyHostToDevice)
+                            : cudaMemsetAsync(dest, 0xff, bytes, nullptr);
+    const auto fence = cudaStreamSynchronize(nullptr);
+    return status == cudaSuccess && fence == cudaSuccess;
 }
 
 bool QfnEngine::fence_slot_devices(std::string& e) {
@@ -103,6 +114,22 @@ bool QfnEngine::fence_slot_devices(std::string& e) {
     return true;
 }
 
+Result QfnEngine::remap_shared_slot(int b, size_t first, std::span<const int32_t> replacement) {
+    using basalt::core::SharedKvPublish;
+    auto* lease = slot_state(b).host_lease;
+    std::string err;
+    if (lease && commit_settle(err) && ver.wait_commit(err) && fence_slot_devices(err)) {
+        const auto result = lease->pool.publish_remap(*lease, first, replacement, stages.size() + 1,
+            [&](size_t k, size_t offset, std::span<const int32_t> ids) {
+                return update_shared_table(k, b, offset, ids.size(), ids.data(), true);
+            });
+        if (result == SharedKvPublish::Ready) return {};
+        if (result == SharedKvPublish::RolledBack) return {Status::Error, "shared host KV: remap rolled back"};
+    }
+    basalt::log::error("basalt serve", "shared host KV: failed closed remapping slot %d: %s", b, err.c_str());
+    std::exit(1);
+}
+
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {
@@ -113,15 +140,10 @@ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
         const size_t want = SharedKvPages::pages_for((uint32_t) positions);
         const auto result = basalt::core::publish_shared_kv_suffix(lease, want, stages.size() + 1,
             [&](size_t k, size_t offset, std::span<const int32_t> ids) {
-                const int dev = stage_device(k);
-                const basalt::core::OnDevice on(dev);
-                if (!shared_device_current(dev)) return false;
-                auto* table = stage_slot_state(k, b).host_pages;
-                return table && cudaMemcpy(table + offset, ids.data(), ids.size_bytes(), cudaMemcpyHostToDevice) == cudaSuccess &&
-                       cudaStreamSynchronize(nullptr) == cudaSuccess;
+                return update_shared_table(k, b, offset, ids.size(), ids.data(), false);
             },
             [&](size_t k, size_t offset, size_t count) {
-                return clear_shared_suffix(k, b, offset, count);
+                return update_shared_table(k, b, offset, count, nullptr, false);
             });
         if (result == SharedKvPublish::Ready) return {};
         if (result == SharedKvPublish::Full) return {Status::Refused, "shared host KV pool is full"};
@@ -162,11 +184,7 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
         }
         const double fence_ms = std::chrono::duration<double, std::milli>(Clock::now() - fence_started).count();
         for (size_t k = 0; k <= stages.size(); ++k) {
-            const basalt::core::OnDevice on(stage_device(k));
-            auto& shard = stage_slot_state(k, b);
-            for (int64_t j = 0; j < shard.qsa_alloc; ++j)
-                basalt::kernels::kv_stream_reset(shard.qsa_states[shard.qsa_ord0 + j].map, nullptr);
-            if (!clear_shared_suffix(k, b, keep, old - keep)) {
+            if (!update_shared_table(k, b, keep, old - keep, nullptr, true)) {
                 basalt::log::error("basalt serve", "shared host KV: retiring slot %d, stage %zu", b, k);
                 std::exit(1);
             }

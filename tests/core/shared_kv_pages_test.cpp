@@ -83,6 +83,53 @@ int main() {
 
     using basalt::core::publish_shared_kv_suffix;
     using basalt::core::SharedKvPublish;
+    for (auto expect : {SharedKvPublish::Ready, SharedKvPublish::RolledBack, SharedKvPublish::Uncertain}) {
+        SharedKvPages p(5);
+        SharedKvPages::Lease donor(p), dest(p), waiter(p);
+        if (!p.resize(donor, 2) || !p.resize(dest, 3)) return 1;
+        const int32_t old[] = {dest.pages()[0], dest.pages()[1], dest.pages()[2]};
+        const int32_t newer[] = {donor.pages()[0], donor.pages()[1]};
+        int32_t copies[2][3]{{old[0], old[1], old[2]}, {old[0], old[1], old[2]}};
+        int hits[2]{};
+        const auto update = [&](size_t k, size_t offset, std::span<const int32_t> ids) {
+            ++hits[k];
+            if (offset != 1 || ids.size() != 2 || dest.pages()[1] != old[1] || p.refs(old[1]) != 1 ||
+                p.refs(newer[0]) != 2) return false;
+            if (k == 1 && hits[k] == 1 && expect != SharedKvPublish::Ready) {
+                copies[k][offset] = ids.front();  // device changed before returning an error
+                return false;
+            }
+            for (size_t i = 0; i < ids.size(); ++i) copies[k][offset + i] = ids[i];
+            return k != 1 || hits[k] == 1 || expect != SharedKvPublish::Uncertain;
+        };
+        if (!p.pin_page(newer[0]) || !p.pin_page(newer[1])) return 1;
+        const int32_t repeated[] = {newer[0], newer[0]};
+        check(p.publish_remap(dest, 2, newer, 2, update) == SharedKvPublish::Invalid &&
+              p.publish_remap(dest, 1, repeated, 2, update) == SharedKvPublish::Invalid &&
+              hits[0] == 0 && hits[1] == 0 && p.refs(newer[0]) == 2,
+              "invalid extent or pin set leaves every device untouched and pins with the caller");
+        const auto out = p.publish_remap(dest, 1, newer, 2, update);
+        check(out == expect && p.available() == 0 && !p.resize(waiter, 1), "remap never changes admission charges");
+        if (expect == SharedKvPublish::Ready) {
+            check(hits[0] == 1 && hits[1] == 1 && dest.pages()[0] == old[0] &&
+                  dest.pages()[1] == newer[0] && dest.pages()[2] == newer[1] &&
+                  copies[0][1] == newer[0] && copies[1][1] == newer[0] &&
+                  copies[0][2] == newer[1] && copies[1][2] == newer[1] &&
+                  p.refs(newer[0]) == 2 && p.refs(old[1]) == 0 && p.physical_available() == 2,
+                  "publish all stages before replacing the old lease refs");
+        } else if (expect == SharedKvPublish::RolledBack) {
+            check(hits[0] == 2 && hits[1] == 2 && std::equal(dest.pages().begin(), dest.pages().end(), old) &&
+                  std::equal(copies[0], copies[0] + 3, old) && std::equal(copies[1], copies[1] + 3, old) &&
+                  p.refs(old[1]) == 1 && p.refs(newer[0]) == 1 && p.resize(dest, 0) && p.resize(waiter, 3),
+                  "rollback restores both stage tables before unpin and re-admission");
+        } else {
+            check(hits[0] == 2 && hits[1] == 2 && std::equal(dest.pages().begin(), dest.pages().end(), old) &&
+                  p.refs(old[1]) == 1 && p.refs(old[2]) == 1 && p.refs(newer[0]) == 2 && p.refs(newer[1]) == 2 &&
+                  p.physical_available() == 0 && !p.resize(donor, 0) && !p.resize(dest, 0),
+                  "uncertain rollback retains both old refs and staged pins, caller must stop");
+        }
+    }
+
     int32_t tables[2][4]{{-1, -1, -1, -1}, {-1, -1, -1, -1}};
     bool publish_second = true, clear_second = true;
     const auto publish = [&](size_t stage, size_t offset, std::span<const int32_t> ids) {

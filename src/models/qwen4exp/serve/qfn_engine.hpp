@@ -494,7 +494,8 @@ private:
     basalt::core::SessionState& stage_slot_state(size_t k, int b);
     int stage_device(size_t k) const;
     bool fence_slot_devices(std::string& e);
-    bool clear_shared_suffix(size_t k, int b, size_t offset, size_t count);
+    bool update_shared_table(size_t k, int b, size_t offset, size_t count, const int32_t* ids, bool invalidate);
+    basalt::model::Result remap_shared_slot(int b, size_t first, std::span<const int32_t> replacement);
     bool zero_slot(int b, std::string& e);
     basalt::model::Result slot_kv_back(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);
