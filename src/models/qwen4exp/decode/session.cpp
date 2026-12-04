@@ -47,7 +47,8 @@ bool init_host_lease(const ModelGeometry& g, int64_t max_cells, SessionState& s,
     int dev = -1;
     if (lo != 0 || hi != g.n_layers || backing.empty() || backing.size() != (size_t) g.n_qsa_layers() ||
         basalt::kernels::qsa_real_shapes().page_size != SharedKvPages::cells_per_page ||
-        max_cells <= 0 || max_cells > SharedKvPages::pool_cells || !pool->capacity() ||
+        max_cells <= 0 || max_cells > SharedKvPages::pool_cells ||
+        SharedKvPages::pages_for((uint32_t) max_cells) > pool->capacity() ||
         cudaGetDevice(&dev) != cudaSuccess || dev != 0) {
         basalt::log::error("basalt", "invalid shared host KV session binding (requires full target on CUDA0)");
         return false;

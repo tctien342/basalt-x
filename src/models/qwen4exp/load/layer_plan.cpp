@@ -26,8 +26,10 @@ int layer_plan(Context& context) {
     // soon as it can.
     using basalt::core::SharedKvPages;
     const bool shared_host = o.kv_pool && o.serve && o.batch > 1 && o.kv == "fp16" && o.kv_resident > 0 && !multi_gpu &&
-        g.n_qsa_layers() == 10 && g.n_embd == 2048 && o.max_context == SharedKvPages::pool_cells;
-    SharedKvPages pages(shared_host ? SharedKvPages::pages_for(SharedKvPages::pool_cells) : 0);
+        g.n_qsa_layers() == 10 && g.n_embd == 2048 && o.max_context > 0 && o.max_context <= SharedKvPages::pool_cells &&
+        SharedKvPages::pages_for((uint32_t) o.max_context) >
+            SharedKvPages::pages_for((uint32_t) std::min(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min())));
+    SharedKvPages pages(shared_host ? SharedKvPages::pages_for((uint32_t) o.max_context) : 0);
     if (shared_host) context.host_kv_pages = &pages;
     // The shared host configuration keeps the routed experts in VRAM during prefill too.
     const bool pf_borrow = !o.expert_profile.empty() && !(shared_host && o.peer_device >= 1);

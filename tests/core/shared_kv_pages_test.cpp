@@ -5,7 +5,8 @@
 using basalt::core::SharedKvPages;
 static_assert(SharedKvPages::pages_for(0) == 0 && SharedKvPages::pages_for(1) == 1 &&
               SharedKvPages::pages_for(3) == 1 && SharedKvPages::pages_for(4) == 1 &&
-              SharedKvPages::pages_for(5) == 2 && SharedKvPages::pages_for(1048576) == 262144 &&
+              SharedKvPages::pages_for(5) == 2 && SharedKvPages::pages_for(131071) == 32768 &&
+              SharedKvPages::pages_for(131072) == 32768 && SharedKvPages::pages_for(1048576) == 262144 &&
               SharedKvPages::pages_for(1048577) == 262145);
 
 int main() {

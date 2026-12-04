@@ -128,7 +128,8 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
         }
         if (keep == 0)
             basalt::log::info("basalt serve", "shared host KV: released slot %d, %zu cells free of %u; trim GPU fence %.3f ms",
-                              b, lease.pool.available() * SharedKvPages::cells_per_page, SharedKvPages::pool_cells, fence_ms);
+                              b, lease.pool.available() * SharedKvPages::cells_per_page,
+                              lease.pool.capacity() * SharedKvPages::cells_per_page, fence_ms);
         return;
     }
     if (kv_floor <= 0) return;
@@ -174,7 +175,7 @@ std::string QfnEngine::kv_line(int b) {
         return "shared host KV: slot " + std::to_string(b) + " holds " +
                std::to_string(lease->pages().size() * SharedKvPages::cells_per_page) + " cells; " +
                std::to_string(lease->pool.available() * SharedKvPages::cells_per_page) + " free of " +
-               std::to_string(SharedKvPages::pool_cells);
+               std::to_string(lease->pool.capacity() * SharedKvPages::cells_per_page);
     }
     if (kv_floor <= 0) return "KV: whole";
     char line[200];

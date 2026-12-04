@@ -186,18 +186,18 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     // the batch slots, then solo, before unpinning the shared planes.
     SlotSession shared_solo(shared_pages != nullptr ? &ss : nullptr, SlotDelete{true, 0, nullptr, nullptr, false});
     if (shared_pages != nullptr) {
-        constexpr auto cells = SharedKvPages::pool_cells;
-        constexpr auto capacity = SharedKvPages::pages_for(cells);
+        const auto capacity = shared_pages->capacity();
+        const auto cells = capacity * SharedKvPages::cells_per_page;
         const auto resident = std::min<int64_t>(cells, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
         if (!o.serve || o.batch < 1 || multi_gpu || o.vision || o.vision_in_engine ||
-            o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > cells ||
-            SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) ||
-            shared_pages->capacity() != capacity || g.n_qsa_layers() <= 0)
+            o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::pool_cells ||
+            capacity != SharedKvPages::pages_for((uint32_t) o.max_context) ||
+            capacity <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
             return fatal_start_error("shared host KV requires a single text FP16 streaming stage with batch slots");
         if (o.spec > 1 && (o.mtp.empty() || !o.dflash2.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
             return fatal_start_error("shared host KV speculation requires MTP with a bounded draft window");
 
-        constexpr uint64_t bytes_per_head_dim = uint64_t{cells} * 2 * sizeof(uint16_t);   // K + V
+        const uint64_t bytes_per_head_dim = uint64_t{cells} * 2 * sizeof(uint16_t);   // K + V
         constexpr uint64_t limit = std::numeric_limits<size_t>::max();
         if (g.n_head_kv <= 0 || g.head_dim <= 0 ||
             (uint64_t) g.n_head_kv > limit / bytes_per_head_dim / (uint64_t) g.head_dim)
