@@ -21,6 +21,7 @@ basalt::core::SessionState& QfnEngine::slot_state(int b) { return bslot_ss.empty
 void QfnEngine::make_view(basalt::core::SessionState& v, int b) {
     const basalt::core::SessionState& t = slot_state(b);
     v = ss;
+    v.ucen = t.ucen;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     v.ple_hist = t.ple_hist;
@@ -346,6 +347,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     if (own_table) vis_select(b);
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
+    sp.set_ucen(slot.ucen);
     read_ids_.resize((size_t) last + 1);
     for (size_t i = 0; i < read_ids_.size(); ++i) read_ids_[i] = ids32[i];
     const int64_t* ids = read_ids_.data();

@@ -11,13 +11,15 @@ const std::vector<int32_t>* Runtime::idle_ids(int b) const {
     return bs[(size_t) b].cached && !bs[(size_t) b].ids.empty() ? &bs[(size_t) b].ids : nullptr;
 }
 
-std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media) const {
+std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, int profile) const {
     std::vector<SlotMeet> out(bs.size());
     const auto bytes = [this](int32_t id) { return token_bytes(id); };
     for (size_t b = 0; b < bs.size(); ++b) {
         const std::vector<int32_t>* h = idle_ids((int) b);
         if (h == nullptr) continue;
         out[b].held = (int64_t) h->size();
+        const bool slot_profile = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
+        if (profile >= 0 && slot_profile != (profile != 0)) continue;
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
         int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
@@ -68,7 +70,8 @@ void Runtime::take_prompt_ids(const std::string& cmd) {
 }
 
 void Runtime::prompt_command(const std::string& cmd) {
-    const uint64_t handle = std::strtoull(cmd.c_str() + 6, nullptr, 10);
+    char* end = nullptr;
+    const uint64_t handle = std::strtoull(cmd.c_str() + 6, &end, 10);
     if (cmd.rfind("PFREE ", 0) == 0) {
         std::lock_guard<std::mutex> lk(gent_mu);
         prompts.erase(handle);
@@ -86,7 +89,8 @@ void Runtime::prompt_command(const std::string& cmd) {
         p = it->second;
     }
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
-    for (const SlotMeet& m : slot_meets(p.ids, p.media))
+    const int profile = slot_session(0).has_ucen() ? (std::strcmp(end, " ucen=1") == 0 ? 1 : 0) : -1;
+    for (const SlotMeet& m : slot_meets(p.ids, p.media, profile))
         reply += " " + std::to_string((long long) m.match) + ":" + std::to_string((long long) m.held);
     std::printf("%s\n", reply.c_str());
     std::fflush(stdout);

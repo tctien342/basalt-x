@@ -3,6 +3,10 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
+
+#include <cmath>
+#include <fstream>
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -155,6 +159,16 @@ int weights(Context& context) {
         basalt::kernels::mrope_table_set(d_mrope);
     }
     // before session_init: every graph captured from here on has the vector's kernels where it applies
+    if (!o.ucen_artifact.empty()) {
+        if (!context.host_kv_pages || o.spec != 1 || !o.cvec_files.empty() || o.conversation_cache_disk_mib > 0)
+            return fatal_start_error("--ucen-artifact requires shared FP16 host KV, spec=0, no control vector or disk cache");
+        std::ifstream in(o.ucen_artifact, std::ios::binary);
+        std::vector<float> basis(26 * 2048 * 2);
+        if (!in.read(reinterpret_cast<char*>(basis.data()), basis.size() * sizeof(float)) || in.peek() != EOF ||
+            !std::all_of(basis.begin(), basis.end(), [](float x) { return std::isfinite(x); }))
+            return fatal_start_error("--ucen-artifact: expected 26x2048x2 finite FP32-LE values");
+        if (!basalt::kernels::ucen_upload(basis, err)) return fatal_start_error(err);
+    }
     std::string cvec_summary = "0";
     if (!o.cvec_files.empty()) {
         std::string ce;

@@ -1037,6 +1037,14 @@ public:
 
 private:
     Flow prepare_image() override;
+    // Shared text sessions have one optional projection. Reuse the existing binary profile key for L1.
+    bool cvec_wanted() const override { return !rt_.session().has_ucen() || req_ucen; }
+    void set_cvec() override { rt_.session().set_ucen(req_ucen); }
+    bool restore_begin() override {
+        if (!req_ucen || rt_.session().has_ucen()) return true;
+        runtime_.err = "ucen projection is not loaded";
+        return false;
+    }
     Flow admit_room() override;
     Flow decode() override { return decode_loop(*this); }
     Flow make_room() override {

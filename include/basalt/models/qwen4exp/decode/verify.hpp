@@ -620,6 +620,8 @@ private:
     bool place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags);
 
     // mapped staging (host pointer, device alias)
+    uint8_t* ucen_rows_h_ = nullptr;
+    uint8_t* ucen_rows_d_ = nullptr;
     int32_t* h_tok_ = nullptr;   int32_t* m_tok_ = nullptr;     // T
     int32_t* h_step_ = nullptr;  int32_t* m_step_ = nullptr;    // T * kStepCount
     int32_t* h_pos_ = nullptr;   int32_t* m_pos_ = nullptr;     // T * n_head

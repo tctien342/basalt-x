@@ -1,5 +1,6 @@
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -183,7 +184,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                                                 g.dense() ? (uint64_t) g.n_ff : 0);   // a dense feed-forward's down projection reads its width
 
     // ---- mapped staging
-    bool ok = mapped(T * 4, (void**) &h_tok_, (void**) &m_tok_) &&
+    bool ok = (!basalt::kernels::ucen_loaded() || mapped(T, (void**) &ucen_rows_h_, (void**) &ucen_rows_d_)) &&
+              mapped(T * 4, (void**) &h_tok_, (void**) &m_tok_) &&
               mapped(T * basalt::kernels::kStepCount * 4, (void**) &h_step_, (void**) &m_step_) &&
               mapped(T * (NH + NKV + IQ) * 4, (void**) &h_pos_, (void**) &m_pos_) &&
               mapped((2 + T) * 4 + 16, (void**) &h_commit_, (void**) &m_commit_) &&

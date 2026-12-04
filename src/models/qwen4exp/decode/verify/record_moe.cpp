@@ -220,6 +220,12 @@ bool Verifier::WindowRecorder::post(int64_t l) {
 bool Verifier::WindowRecorder::layer_tail(int64_t l) {
     using namespace basalt::kernels;
     const int n = T;
+    if (v_.ucen_rows_d_ != nullptr && ucen_covers(l, N)) {
+        // The full FFN output is ready here, before any immediate or deferred HC write.
+        try {
+            ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
+        } catch (const std::exception& e) { err = "verify FFN: " + std::string(e.what()); return false; }
+    }
     if (l == g.n_layers - 1) {
         if (!fuse_head_gr) {
             for (int t = 0; t < T; ++t) gr_write(Rt(t), v_.bo_ + t * N, v_.inj2_ + t * HC, gs, Rt(t), cs);

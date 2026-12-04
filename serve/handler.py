@@ -560,7 +560,7 @@ def make_handler(target: Service | Router):
                 self._json(200, {"result": "KoboldCpp", "version": "1.122.1-basalt-raw"})
             elif path in ("/v1/models", "/models"):
                 if self._authorized():
-                    models = router.models()
+                    models = router.api_models()
                     # "data" is the OpenAI list shape; "models" is what newer Codex builds decode
                     self._json(200, {"object": "list", "data": models, "models": models})
             elif path.startswith("/v1/models/") or path.startswith("/models/"):
@@ -749,7 +749,8 @@ def make_handler(target: Service | Router):
                     "/api/extra/generate/stream", "/api/extra/tokencount")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
-                if self.svc is None and not router.multi and isinstance(requested, str) and requested.strip():
+                if (self.svc is None and not router.multi and isinstance(requested, str) and requested.strip()
+                        and not requested.endswith("-ucen")):
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
@@ -760,7 +761,8 @@ def make_handler(target: Service | Router):
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
-                self.svc.request_ctx.model = self.svc.model  # always the served name, never the requested one
+                ucen = self.svc.ucen_name
+                self.svc.request_ctx.model = ucen if ucen is not None and requested == ucen else self.svc.model
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     if path == "/v1/responses":
@@ -829,6 +831,7 @@ def make_handler(target: Service | Router):
         def _end_request(self) -> None:
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.finish()
+                self.svc.request_ctx.__dict__.pop("model", None)
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None
@@ -965,7 +968,7 @@ def make_handler(target: Service | Router):
         def _one_model(self, name: str) -> None:
             """OpenAI's model retrieve (GET /v1/models/{id}): the row the list has for this id, else OpenAI's 404."""
             name = unquote(name).strip("/")
-            row = next((m for m in router.models() if m.get("id") == name), None)
+            row = next((m for m in router.api_models() if m.get("id") == name), None)
             if row is None:
                 return self._json(404, {"error": {"type": "invalid_request_error", "param": None,
                                                   "message": f"The model '{name}' does not exist",
@@ -1191,7 +1194,7 @@ def make_handler(target: Service | Router):
                     from None
             _debug_req("responses", req, messages, tools, max_new, thinking, len(ids))
             include = req.get("include") if isinstance(req.get("include"), list) else []
-            asm = responses_api.Assembler(req, self.svc.model, len(ids), names,
+            asm = responses_api.Assembler(req, self.svc.request_model, len(ids), names,
                                           "reasoning.encrypted_content" in include, rid=self.live.id)
             return ids, thinking, tools, max_new, asm, req, force
 
@@ -1327,7 +1330,7 @@ def make_handler(target: Service | Router):
 
             def chunk(text_piece, finish=None):
                 return {"id": self.live.id, "object": "text_completion.chunk", "created": int(time.time()),
-                        "model": self.svc.model,
+                        "model": self.svc.request_model,
                         "choices": [{"index": 0, "text": text_piece or "", "finish_reason": finish}]}
 
             if not stream:
@@ -1341,7 +1344,7 @@ def make_handler(target: Service | Router):
                 stop_hit = d.get("stop_sequence")
                 body_text = prompt + full + suffix if echo and suffix else (prompt + full if echo else full)
                 out = {"id": self.live.id, "object": "text_completion", "created": int(time.time()),
-                       "model": self.svc.model,
+                       "model": self.svc.request_model,
                        "choices": [{"index": 0, "text": body_text, "finish_reason": finish_reason(d["finish"]),
                                     "stop_reason": stop_hit}],
                        "usage": {"prompt_tokens": d["prompt_tokens"], "completion_tokens": d["completion_tokens"],

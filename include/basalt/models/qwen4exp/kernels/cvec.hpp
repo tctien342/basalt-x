@@ -16,6 +16,8 @@
 // write, with the fused read's own arithmetic.
 #pragma once
 
+#include <cuda_runtime_api.h>
+
 #include <cstdint>
 #include <string>
 #include <vector>
@@ -58,5 +60,16 @@ bool cvec_enabled();
 /// whose writes are folded into the next layer's read; without it, R must already hold the layer's output.
 void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld, const float* inj,
                 int64_t inj_ld, bool write, void* stream);
+
+/// Immutable startup table on the current CUDA device: unscaled FP32 B[layer 8..33][2048][2], row-major.
+bool ucen_upload(const std::vector<float>& basis, std::string& err);
+/// Replicate the table on the current device at startup. No-op if absent or already present here.
+bool ucen_replicate(std::string& err);
+bool ucen_loaded();
+bool ucen_covers(int64_t layer, int64_t n_embd);
+
+/// Project packed FP32 writer rows in place before residual injection: bo -= 1.5 B (B^T bo).
+/// One GPU-visible byte per row (zero leaves it untouched); nullptr projects all rows for scalar prefill.
+void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream);
 
 }  // namespace basalt::kernels

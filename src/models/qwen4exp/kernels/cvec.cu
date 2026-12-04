@@ -4,6 +4,7 @@
 
 #include <cuda_runtime.h>
 
+#include <cmath>
 #include <stdexcept>
 
 namespace basalt::kernels {
@@ -19,6 +20,12 @@ constexpr int kDevices = 64;
 struct DevTables { float* dir = nullptr; float* s = nullptr; int* on = nullptr; };
 DevTables g_dev[kDevices];
 std::vector<float> g_dir_host, g_s_host;
+
+// The rank-2 writer projection is independent of residual control vectors and their global switch.
+constexpr int kUcenFirst = 8, kUcenLast = 33, kUcenWidth = 2048;
+std::vector<float> g_ucen_host;
+const float2* g_ucen_dev[kDevices]{};   // process lifetime; never changed after capture
+
 int cur_device() {
     int d = 0;
     if (cudaGetDevice(&d) != cudaSuccess || d < 0 || d >= kDevices) d = 0;
@@ -98,6 +105,51 @@ __global__ void cvec_kernel(float* __restrict__ R, const float* __restrict__ dir
     }
 }
 
+__device__ __forceinline__ float2 ucen_warp_sum(float2 d) {
+#pragma unroll
+    for (int o = 16; o > 0; o >>= 1) {
+        d.x += __shfl_xor_sync(0xffffffffu, d.x, o);
+        d.y += __shfl_xor_sync(0xffffffffu, d.y, o);
+    }
+    return d;
+}
+
+// One block per writer row. Both dots use the original row; no loads or stores to base rows.
+__global__ void ucen_kernel(float* bo, const float2* basis, const uint8_t* row_flags) {
+    const unsigned row = blockIdx.x;
+    if (row_flags != nullptr && row_flags[row] == 0) return;
+    float* h = bo + (size_t) row * kUcenWidth;
+    __shared__ float2 part[THREADS / 32];
+    float2 d = make_float2(0.0f, 0.0f);
+#pragma unroll
+    for (int i = threadIdx.x; i < kUcenWidth; i += THREADS) {
+        const float2 b = basis[i];
+        const float x = h[i];
+        d.x = fmaf(x, b.x, d.x);
+        d.y = fmaf(x, b.y, d.y);
+    }
+    d = ucen_warp_sum(d);
+    if ((threadIdx.x & 31) == 0) part[threadIdx.x >> 5] = d;
+    __syncthreads();
+    if (threadIdx.x < 32) {
+        d = threadIdx.x < THREADS / 32 ? part[threadIdx.x] : make_float2(0.0f, 0.0f);
+        d = ucen_warp_sum(d);
+        if (threadIdx.x == 0) part[0] = make_float2(-1.5f * d.x, -1.5f * d.y);
+    }
+    __syncthreads();
+    d = part[0];
+#pragma unroll
+    for (int i = threadIdx.x; i < kUcenWidth; i += THREADS) {
+        const float2 b = basis[i];
+        h[i] = fmaf(d.y, b.y, fmaf(d.x, b.x, h[i]));
+    }
+}
+
+int ucen_device() {
+    int d = -1;
+    return cudaGetDevice(&d) == cudaSuccess && d >= 0 && d < kDevices ? d : -1;
+}
+
 }  // namespace
 
 const Cvec& cvec() { return g_cvec; }
@@ -171,6 +223,56 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
                                                             (int) g_cvec.n_embd, (int) g_cvec.hc, r_ld, bo, bo_ld,
                                                             inj, inj_ld, write ? 1 : 0);
     if (cudaPeekAtLastError() != cudaSuccess) throw std::runtime_error("cvec_apply: launch failed");
+}
+
+bool ucen_loaded() { return !g_ucen_host.empty(); }
+
+bool ucen_covers(int64_t layer, int64_t n_embd) {
+    return n_embd == kUcenWidth && layer >= kUcenFirst && layer <= kUcenLast && ucen_loaded();
+}
+
+bool ucen_upload(const std::vector<float>& basis, std::string& err) {
+    if (ucen_loaded()) { err = "ucen: basis already loaded"; return false; }
+    if (basis.size() != (kUcenLast - kUcenFirst + 1) * kUcenWidth * 2) {
+        err = "ucen: expected 26 x 2048 x 2 FP32 basis";
+        return false;
+    }
+    for (float v : basis) if (!std::isfinite(v)) { err = "ucen: non-finite basis"; return false; }
+    g_ucen_host = basis;
+    if (ucen_replicate(err)) return true;
+    g_ucen_host.clear();
+    return false;
+}
+
+bool ucen_replicate(std::string& err) {
+    if (!ucen_loaded()) return true;
+    const int d = ucen_device();
+    if (d < 0) { err = "ucen: unsupported CUDA device"; return false; }
+    if (g_ucen_dev[d] != nullptr) return true;
+    float2* table = nullptr;
+    const size_t bytes = g_ucen_host.size() * sizeof(float);
+    auto st = cudaMalloc(&table, bytes);
+    if (st == cudaSuccess)
+        st = basalt::core::device_copy(table, g_ucen_host.data(), bytes, cudaMemcpyHostToDevice);
+    if (st != cudaSuccess) {
+        if (table != nullptr) cudaFree(table);
+        err = std::string("ucen: basis upload: ") + cudaGetErrorString(st);
+        return false;
+    }
+    g_ucen_dev[d] = table;
+    return true;
+}
+
+void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
+    if (rows < 1 || !ucen_covers(layer, kUcenWidth)) return;
+    const int d = ucen_device();
+    if (d < 0 || g_ucen_dev[d] == nullptr)
+        throw std::runtime_error("ucen: basis not on this device (ucen_replicate)");
+    const float2* basis = g_ucen_dev[d] + (layer - kUcenFirst) * kUcenWidth;
+    // A plain launch: wait for the mixer/combined experts, even if the producer used PDL.
+    ucen_kernel<<<(unsigned) rows, THREADS, 0, stream>>>(bo, basis, row_flags);
+    const auto st = cudaGetLastError();
+    if (st != cudaSuccess) throw std::runtime_error(std::string("ucen: projection launch: ") + cudaGetErrorString(st));
 }
 
 }  // namespace basalt::kernels

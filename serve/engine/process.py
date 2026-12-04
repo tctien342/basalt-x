@@ -2,6 +2,8 @@
 
 Protocol (one line each):
   * start: stdout `INFO k=v ...` lines, then `READY <ctx> [stop]` (stop: STOP is honoured mid-request).
+    An engine launched with `--ucen-artifact` must report `INFO ucen=1` before READY. `ucen=1` on a GEN-family
+    command or `PMATCH <handle> ucen=1` selects that immutable projection; absence selects base.
   * solo: `GEN <max_new> [k=v ...] <ids>` (GENI with embeddings) -> `T <id>`, `PP <read> <total> ...`,
     `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
     `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `ERR ...` is a failure; a prompt that does not fit the
@@ -295,6 +297,7 @@ class ProcessEngine:
                  env: dict | None = None, lazy: bool = False):
         self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
         self.model_path = flag_value(args, "--model") or ""
+        self._ucen_artifact = flag_value(args, "--ucen-artifact")
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
         if "slot_cv" not in self.__dict__:               # restart() wakes waiters even when the start failed
@@ -400,8 +403,9 @@ class ProcessEngine:
                 self.log_ready_pos = os.path.getsize(log)
             except OSError:
                 self.log_ready_pos = 0
-        if self.max_context <= 0:
-            if timed_out:                               # still loading, or hung: end it so the turn is not held
+        ucen_missing = bool(self._ucen_artifact and self.max_context > 0 and self.info.get("ucen") != 1)
+        if self.max_context <= 0 or ucen_missing:
+            if timed_out or ucen_missing:                               # still loading, or hung: end it so the turn is not held
                 try:
                     self.proc.kill()
                 except OSError:
@@ -420,7 +424,9 @@ class ProcessEngine:
                     except (OSError, ValueError):
                         pass
             self.log = None
-            if timed_out:
+            if ucen_missing:
+                reason = "--ucen-artifact requires INFO ucen=1 before READY (adapter protocol unavailable)"
+            elif timed_out:
                 reason = f"the engine did not report READY within {ENGINE_READY_S:.0f} s"
             elif errors := start_errors(log, log_start):   # the engine's own reason
                 reason = "; ".join(dict.fromkeys(errors))
@@ -455,7 +461,7 @@ class ProcessEngine:
         # conversation stays in the slot where its K/V sits, so its next turn continues it instead of being admitted
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent
         # sends its parent's header), a retry while the first request runs.
-        self.slot_owner: dict[int, str] = {}
+        self.slot_owner: dict[int, str | tuple[bool, str]] = {}
         # the request thread that last took each slot: the slot table shows a running request on its own slot
         self.slot_thread: list[int | None] = [None] * self.batch
         # admission state outlives engine processes: restart() re-runs this while requests wait on it
@@ -1398,7 +1404,12 @@ class ProcessEngine:
             return (sum(1 for b in self.slot_busy if not b) >= free and
                     any(e[0] * 2 <= plen for e in self.wait_lens))
 
-    def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
+    @property
+    def ucen_artifact(self) -> str | None:
+        return getattr(self, "_ucen_artifact", None)
+
+    def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
+                         *, ucen=False):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -1414,7 +1425,9 @@ class ProcessEngine:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
-            yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon)
+            extra = {"ucen": True} if ucen else {}
+            yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
+                                              **extra)
         finally:
             if held["gen"] == self.gen and self.alive():
                 try:
@@ -1422,8 +1435,11 @@ class ProcessEngine:
                 except EngineDied:
                     pass
 
-    def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon):
-        keys = self.sampling_keys(sampling or {})
+    def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon, *, ucen=False):
+        adapter = " ucen=1" if ucen else ""
+        keys = self.sampling_keys(sampling or {}) + adapter
+        if self.ucen_artifact and session is not None:
+            session = (ucen, session)  # do not let a client session own the other profile's conversation
         out: list[int] = []
         pending: list[int] = []
         left = int(max_new)
@@ -1439,7 +1455,7 @@ class ProcessEngine:
                 meet, epoch = [], []
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
-                meet = self._meet(handle, self.gen)
+                meet = self._meet(handle, self.gen, ucen=True) if ucen else self._meet(handle, self.gen)
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
@@ -1897,10 +1913,11 @@ class ProcessEngine:
         except (IndexError, ValueError):
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
 
-    def _meet(self, handle: int, born: int) -> list[int]:
+    def _meet(self, handle: int, born: int, *, ucen=False) -> list[int]:
         """Per slot, the tokens of the held prompt its idle conversation covers (the engine's matching); the caller
         holds the control lines. The engine's counts of what each idle slot holds also correct ours."""
-        self._send(f"PMATCH {handle}")
+        adapter = " ucen=1" if ucen else ""
+        self._send(f"PMATCH {handle}{adapter}")
         line = self._drain_control("PMATCH", born=born)
         if line is None:
             raise EngineDied(f"the engine stopped unexpectedly (exit code {self.exit_code()})")
@@ -1922,7 +1939,7 @@ class ProcessEngine:
         with self.slot_cv:
             return self.waiting + len(self.admission)
 
-    def pick_slot(self, meet: list[int], size: int, session: str | None = None) -> int | None:
+    def pick_slot(self, meet: list[int], size: int, session: str | tuple[bool, str] | None = None) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
@@ -1955,11 +1972,13 @@ class ProcessEngine:
             return best(unowned)
         return best(mine or free)
 
-    def claim_slot(self, slot: int, session: str | None) -> None:
+    def claim_slot(self, slot: int, session: str | tuple[bool, str] | None) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
         if session is None:
+            if self.ucen_artifact:
+                self.slot_owner.pop(slot, None)  # an anonymous run may overwrite the other profile's slot
             return
         self.slot_owner[slot] = session
 
@@ -1972,32 +1991,35 @@ class ProcessEngine:
             return [{"owner": self.slot_thread[b] if self.slot_busy[b] else None, "held": self.slot_held[b]}
                     for b in range(self.batch)]
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None, *, ucen=False):
         """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
         and every token yielded but the last, so a next request that extends them reads only its new tokens."""
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
+        if ucen and (not self.ucen_artifact or self.info.get("ucen") != 1):
+            raise EngineError("the engine has no loaded ucen artifact")
         text = ids if isinstance(ids, PromptText) else None
         if text is not None and (embeddings or not self.info.get("text_prompt")):
             ids, max_new = text.resolve(int(max_new), self.max_context)    # this engine takes ids
             text = None
         if getattr(self, "batch", 0):
-            yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon)
+            extra = {"ucen": True} if ucen else {}
+            yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon, **extra)
             return
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
-        head = f"GENI {int(max_new)}{self.sampling_keys(sampling or {})} {embeddings}" if embeddings else \
-            f"GEN {int(max_new)}{self.sampling_keys(sampling or {})}"
+        keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "")
+        head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         try:
             if text is not None:
                 body = text.text
                 spans = text.byte_spans()
                 plain = " plain=" + ",".join(f"{a}:{b}" for a, b in spans) if spans else ""
                 clip = " clip=1" if text.clip else ""
-                self.proc.stdin.write(f"GENT {int(max_new)}{self.sampling_keys(sampling or {})}{clip} "
+                self.proc.stdin.write(f"GENT {int(max_new)}{keys}{clip} "
                                       f"{len(body.encode('utf-8'))}{plain}\n{body}")
             else:
                 self.proc.stdin.write(f"{head} {','.join(str(int(t)) for t in ids)}\n")

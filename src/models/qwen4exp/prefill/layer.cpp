@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dflash2_tap.hpp"
 #include <algorithm>
+#include <exception>
 #include <string>
 
 namespace basalt::prefill {
@@ -48,6 +49,11 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             if (!qsa(v)) return false;
         } else {
             if (!moe(l, v)) return false;
+        }
+        if (owner.ucen_ && basalt::kernels::ucen_covers(l, N)) {
+            try {
+                basalt::kernels::ucen_project(m.bo, l, T, nullptr, m.cs);
+            } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
         }
         // ---- the hyper-connection write of this half; fused with the next half's norm when nothing else
         // touches R in between (not the stage's last half, not before the PLE block of layer 1, not under a

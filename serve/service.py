@@ -143,12 +143,24 @@ class Service:
     def literals(self, value) -> None:
         self._literals = value
 
+    @property
+    def ucen_name(self) -> str | None:
+        """The exact adapter alias, only for a worker launched with an artifact."""
+        return self.model + "-ucen" if getattr(self.engine, "ucen_artifact", None) else None
+
+    @property
+    def request_model(self) -> str:
+        """Name bound by the HTTP handler on this request's thread, never a Service-wide switch."""
+        return getattr(self.request_ctx, "model", self.model)
+
     def served_names(self) -> list[str]:
         """The model names a request may use: the one /v1/models lists, and the model file's own name."""
         names = [self.model]
         path = getattr(self.engine, "model_path", None)
         if isinstance(path, str) and path:
             names.append(path.replace("\\", "/").rsplit("/", 1)[-1])
+        if self.ucen_name is not None:
+            names.append(self.ucen_name)
         return names
 
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
@@ -1750,6 +1762,7 @@ class Service:
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
+                    use_ucen = self.request_model == self.ucen_name
                     for ev in opening:
                         yield "event", ev
                     while True:
@@ -1757,6 +1770,8 @@ class Service:
                         # next pass extends exactly what it holds and reads only the close
                         soft = threading.Event() if soft_stops else None
                         more = {"stop_soon": soft} if soft is not None else {}
+                        if use_ucen:
+                            more["ucen"] = True
                         # A thinking budget caps the pass itself, so the engine stops on the budget's token and holds
                         # exactly what was kept: the next pass extends its live state instead of reading the overshoot
                         # again through the prompt path (which rounds differently from decoding). A text prompt the
@@ -2249,11 +2264,12 @@ class Service:
         engine_last0 = getattr(self.engine, "last", None)
         counted_last = engine_last0
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
+        adapter = {"ucen": True} if self.request_model == self.ucen_name else {}
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
             self.status["queued"] += 1
             if not par:
-                self.waiting[id(wait_key)] = {"api": "completions", "model": self.model,
+                self.waiting[id(wait_key)] = {"api": "completions", "model": self.request_model,
                                               "prompt_tokens": len(ids), "started": time.time()}
         try:
             try:
@@ -2305,7 +2321,7 @@ class Service:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,
                                   slot=None, reused=None, thread=threading.get_ident(), api="completions",
-                                  model=self.model)
+                                  model=self.request_model)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
@@ -2320,8 +2336,8 @@ class Service:
                             max_new = ids.max_new
                         cap = max_new - n
                         gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
-                                                   session=session) if emb \
-                            else self.engine.generate(prompt, cap, sampling, cancel, session=session)
+                                                   session=session, **adapter) if emb \
+                            else self.engine.generate(prompt, cap, sampling, cancel, session=session, **adapter)
                         seg = []
                         drained = False
                         try:

@@ -251,6 +251,13 @@ Result QfnSession::set_logit_bias(const float* bias) {
 
 // ---- the cells and the running state
 
+bool QfnSession::has_ucen() const { return !e_.o.ucen_artifact.empty(); }
+
+void QfnSession::set_ucen(bool enabled) {
+    e_.slot_state(b_).ucen = enabled;
+    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].ucen = enabled;
+}
+
 Result QfnSession::kv_back(int64_t positions) { return e_.slot_kv_back(b_, positions); }
 
 void QfnSession::kv_trim(int64_t positions) { e_.slot_kv_trim(b_, positions); }

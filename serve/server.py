@@ -228,6 +228,8 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
         cfg["model_name"] = a.alias
     if not cfg.get("model_name") and a.model:
         cfg["model_name"] = Path(a.model).name
+    if "--ucen-artifact" in file_engine + cli_engine and cfg["model_name"] + "-ucen" == Path(a.model).name:
+        raise ModelError("--ucen-artifact: the -ucen alias would shadow the model file name; choose a different --alias")
     return cfg
 
 
@@ -464,6 +466,8 @@ def main() -> int:
         fail(f"--config: {e}")
     a = settings[0][0]                                  # the options every model shares read the same in each
     multi = len(settings) > 1
+    if (multi or a.mock_engine) and any("--ucen-artifact" in fw + cw for _, _, fw, cw in settings):
+        fail("--ucen-artifact requires exactly one native model")
     service.DEBUG, engine_process.REQUEST_LINES = a.debug, a.request_lines
     logs = LogBuffer()                                  # this process's and the engine's output
     sys.stdout, sys.stderr = (TeeStream(ColorStream.wrap(sys.stdout), logs, "srv"),

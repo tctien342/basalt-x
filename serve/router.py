@@ -146,6 +146,16 @@ class Router:
                     for slot in list(self.registry.slots)]
         return [self._row(svc) for svc in self.services]
 
+    def api_models(self) -> list[dict]:
+        """Discover aliases via the API without presenting a second loaded model in status/UI."""
+        rows = self.models()
+        by_name = {row["id"]: row for row in rows}
+        for svc in list(self.services):
+            ucen = getattr(svc, "ucen_name", None)
+            if ucen and svc.model in by_name:
+                rows.append({**by_name[svc.model], "id": ucen})
+        return rows
+
     def _row(self, svc) -> dict:
         model = svc.model_entry()
         why = self.errors.get(id(svc))

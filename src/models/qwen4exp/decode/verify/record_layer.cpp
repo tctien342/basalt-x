@@ -38,6 +38,7 @@ using namespace verify_detail;
 bool Verifier::WindowRecorder::pre(int64_t l) {
     using namespace basalt::kernels;
     const int n = T;
+    const bool project = v_.ucen_rows_d_ != nullptr && ucen_covers(l, N);
     stamp(l, 0);
     const LayerView v(wt, l);
     const char* pfx[2] = {"hc_attn_", "hc_ffn_"};
@@ -168,7 +169,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     {
         // the read's first kernel follows a combine, copy or wait: a plain launch, except after the device-planned
         // tail's combine kernel (PDL2)
-        const bool after_kernel = pdl && dm && dec_hc && l > v_.lb_ && !(l == 1 && ple_on);
+        const bool projected_prev = v_.ucen_rows_d_ != nullptr && ucen_covers(l - 1, N);
+        const bool after_kernel = pdl && dm && dec_hc && l > v_.lb_ && !(l == 1 && ple_on) && !projected_prev;
         PdlScope ps(pdl, !after_kernel);
         if (dec_hc) {
             HcFusedArgs h = hc_args(0, pending, v_.inj2_, v_.inj_);
@@ -222,14 +224,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         } else {
             if (!qsa(l, v, read_q8)) return false;
         }
+        if (gs_split)   // the peer's key heads added after CUDA0's
+            dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
+        else if (gs_ring)
+            dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
+        if (project) ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
     } catch (const std::exception& e) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
         return false;
     }
-    if (gs_split)   // the peer's key heads added after CUDA0's
-        dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
-    else if (gs_ring)
-        dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
     if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: no mid chain before layer 1's join
     stamp(l, 16);
     bool routed = false;   // the fused read ran the router too
@@ -252,7 +255,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const WeightRef* w_gi = v.get("ffn_gate_inp_shexp.weight");
     sh_read = glue_on && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 && ((uintptr_t) w_gi->data & 15u) == 0;
     {
-        PdlScope ps(pdl);   // after the out projection's kernel
+        PdlScope ps(pdl, project);   // a plain HC read if the ucen projection follows the mixer
         if (dec_hc) {
             HcFusedArgs h = hc_args(1, true, v_.inj_, v_.inj2_);
             if (router_hc) {
