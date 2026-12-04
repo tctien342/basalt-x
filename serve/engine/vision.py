@@ -184,6 +184,10 @@ class Vision:
     def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True, owns_log: bool = False):
         """`start` false: down until the service restarts it, as an unloaded encoder is."""
         args = [cfg["vision_bin"], "--model", cfg["model"]] + (["--gpu"] if cfg.get("gpu") else [])
+        # the host's CPU budget for the encoder and its per-image token cap, from the service environment
+        for flag, var in (("--threads", "BASALT_VISION_THREADS"), ("--max-tokens", "BASALT_VISION_MAX_TOKENS")):
+            if os.environ.get(var):
+                args += [flag, str(int(os.environ[var]))]
         self._owns_log = owns_log
         if isinstance(log, (str, os.PathLike)):
             log = open(log, "a", encoding="utf-8")

@@ -574,7 +574,9 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     // a short part (the new message of a chat that continues from a checkpoint, the assistant header) goes through the verify
     // windows, S tokens at a time: the batched path has a high fixed cost per run however few tokens it has, and lends slots it must
     // refill after. A part with picture rows needs the batched path, and so does one read while other slots decode in batch windows.
-    if (self != nullptr && r.n_tokens <= o.short_read && read_windows_ok(r.pos, r.pos + r.n_tokens)) {
+    // A slot with pictures has its own shifted mRoPE table selected above; the verify windows add the slot offset again,
+    // so its short parts take the batched path.
+    if (self != nullptr && r.n_tokens <= o.short_read && !own_table && read_windows_ok(r.pos, r.pos + r.n_tokens)) {
         const bool wok = read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r, e);
         sp.should_stop = nullptr;
         read_no_split_ = false;

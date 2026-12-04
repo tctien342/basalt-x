@@ -30,7 +30,7 @@ int layer_plan(Context& context) {
         SharedKvPages::pages_for((uint32_t) o.max_context) >
             SharedKvPages::pages_for((uint32_t) std::min(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min())));
     const int64_t pool_cells = o.kv_pool_cells > 0 ? o.kv_pool_cells : o.max_context;
-    if (o.kv_pool_cells && (!shared_host || o.vision || o.vision_in_engine || pool_cells < o.max_context))
+    if (o.kv_pool_cells && (!shared_host || o.vision_in_engine || pool_cells < o.max_context))
         return fatal_start_error("--kv-pool-cells requires shared text FP16 streaming with multiple slots and capacity >= --max-context");
     SharedKvPages pages(shared_host ? SharedKvPages::pages_for((uint32_t) pool_cells) : 0);
     if (shared_host) context.host_kv_pages = &pages;

@@ -190,7 +190,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         const auto capacity = shared_pages->capacity();
         const auto cells = capacity * SharedKvPages::cells_per_page;
         const auto resident = std::min<int64_t>(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
-        if (!o.serve || o.batch < 1 || split_same || o.vision || o.vision_in_engine ||
+        if (!o.serve || o.batch < 1 || split_same || o.vision_in_engine ||
             o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::max_slot_cells ||
             capacity < SharedKvPages::pages_for((uint32_t) o.max_context) || cells > SharedKvPages::pool_cells ||
             SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
