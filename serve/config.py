@@ -733,7 +733,7 @@ def build_parser() -> argparse.ArgumentParser:
                     help="default thinking budget for requests that leave reasoning_budget_tokens out (0 = none): at "
                          "the budget the thinking is closed and the answer starts, so set it below the request's "
                          "max_tokens")
-    ap.add_argument("--loop-guard-mode", choices=("off", "observe", "full"), default="full",
+    ap.add_argument("--loop-guard-mode", choices=("full", "observe", "off"), default="full",
                     help="Qwen4 batch loop guard: off, observe only, or intervene (default full)")
     ap.add_argument("--thinking-loop-tokens", type=budget_count, default=256, metavar="N",
                     help="end the thinking and let the model answer when it repeats one token this many times in a "
