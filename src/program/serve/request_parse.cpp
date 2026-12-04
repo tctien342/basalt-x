@@ -60,6 +60,8 @@ Flow Request::parse() {
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_clip = 0;   // clip=1 (GENT): max_new is a cap, cut to the room the context leaves after the prompt
+    req_loop_mode = req_loop_phase = 0;
+    req_loop_close = req_loop_tool = -1;
     if (endp != nullptr) {   // GENI takes the same keys (image requests were always greedy); its
                              // embedding file path is the first token without an =
         for (;;) {
@@ -104,6 +106,10 @@ Flow Request::parse() {
             else if (key == "ppl_t") req_ppl_t = std::atoi(tok.c_str() + eq + 1);
             else if (key == "score") req_score = std::atoll(tok.c_str() + eq + 1);
             else if (key == "score_top") req_score_top = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "loop_mode") req_loop_mode = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "loop_phase") req_loop_phase = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "loop_close") req_loop_close = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "loop_tool") req_loop_tool = std::atoi(tok.c_str() + eq + 1);
             // unknown keys are skipped: the ids start at the first token without '='
         }
     }

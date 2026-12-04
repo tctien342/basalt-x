@@ -1031,6 +1031,10 @@ class ProcessEngine:
         gp = gprompt_key(sampling.get(GPROMPT_KEY)) if gram else ""
         reply = sampling.get(REPLY_KEY)
         rk = f" reply={int(reply)}" if _number(reply) and int(reply) > 0 else ""   # the ids past it are the reply so far
+        guard = sampling.get("_loop_guard_wire")
+        if guard is not None:
+            mode, phase, close, tool = guard
+            keys += f" loop_mode={mode} loop_phase={phase} loop_close={close} loop_tool={tool}"
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + logprobs_key(sampling.get(LOGPROBS_KEY))
 
@@ -1800,6 +1804,9 @@ class ProcessEngine:
                                  and not (out and out[-1] in self.eos_ids())
                                  and not (stop_soon is not None and stop_soon.is_set()))
                         self._carry_run(carry, first, last0, not again)
+                        cause = f[11] if len(f) > 11 and f[11] in ("loop_close", "loop_stop") else None
+                        if cause is not None or "loop_guard" in self.last:
+                            self.last = {**self.last, "loop_guard": cause}
                         if again:
                             # continue on the solo path
                             if self.gen == slot_gen:

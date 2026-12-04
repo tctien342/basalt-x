@@ -151,6 +151,8 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
                      "total_tokens": len(ids) + x["completion_tokens"],
                      # prompt tokens served from the conversation cache
                      "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))}}
+            if x.get("loop_guard") == "terminated":
+                usage["loop_guard"] = "terminated"
             last = chunk({}, finish)
             last["usage"] = None if include_usage else usage
             if x.get("timings"):

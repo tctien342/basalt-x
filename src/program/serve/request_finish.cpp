@@ -160,6 +160,14 @@ Flow Request::complete() {
             BSlot& sl = runtime_.bs[(size_t) runtime_.admit_slot];
             auto sfx = std::move(sl.sfx);
             sl = BSlot{};
+            if (req_loop_mode >= 1 && req_loop_mode <= 2 && !gguard &&
+                req_loop_close >= 0 && req_loop_close < runtime_.n_vocab &&
+                runtime_.slot_session(runtime_.admit_slot).batch_rows() > 0 && runtime_.text_tokenizer_note.empty()) {
+                sl.loop_guard = std::make_unique<basalt::serve::loop_guard::Policy>(
+                    req_loop_mode, req_loop_phase == 1, req_loop_close, req_loop_tool);
+                // Some adapters use one request-loop draw before joining batch. It has already been emitted.
+                if (!batch_first) sl.loop_guard->committed(x, runtime_.token_bytes(x), false);
+            }
             sl.sfx = std::move(sfx);
             sl.active = true;
             sl.pen_n = req_sp.penalty_last_n;

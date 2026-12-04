@@ -205,6 +205,7 @@ protected:
     virtual bool session_reset() { return true; }
     virtual void draft_begin() {}
     virtual void prompt_parts_reset() {}
+    int req_loop_mode = 0, req_loop_phase = 0, req_loop_close = -1, req_loop_tool = -1;
 };
 
 }  // namespace basalt::program::serve
