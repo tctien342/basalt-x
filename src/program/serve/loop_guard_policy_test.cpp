@@ -35,5 +35,61 @@ int main() {
     assert(tool.committed(10, "", true) == Guard::None);
     for (int i = 0; i < 256; ++i) assert(tool.committed(3, "loop", true) == Guard::None);
     assert(tool.events == 0);
-    std::cout << "Loop guard policy: 5 fixture groups passed\n";
+    // Exact emitted token bytes (equal pieces share an ID), including the answer's original lead-in.
+    static constexpr struct { int id; std::string_view bytes; } code[] = {
+        {1000, "ENABLE"}, {1001, "_EXPORT"}, {1002, " ="}, {1003, " True"},
+        {1004, "\n"}, {1005, "FIELD"}, {1006, "_"}, {1007, "0"},
+        {1007, "0"}, {1007, "0"}, {1002, " ="}, {1008, " (\""},
+        {1009, "coordinate"}, {1006, "_"}, {1007, "0"}, {1007, "0"},
+        {1007, "0"}, {1010, "\","}, {1011, " \""}, {1012, "m"},
+        {1013, "eters"}, {1010, "\","}, {1011, " \""}, {1014, "sample"},
+        {1015, "d"}, {1010, "\","}, {1016, " "}, {1007, "0"},
+        {1017, ")"}, {1004, "\n"}, {1005, "FIELD"}, {1006, "_"},
+        {1007, "0"}, {1007, "0"}, {1018, "1"}, {1002, " ="},
+        {1008, " (\""}, {1009, "coordinate"}, {1006, "_"}, {1007, "0"},
+        {1007, "0"}, {1018, "1"}, {1010, "\","}, {1011, " \""},
+        {1012, "m"}, {1013, "eters"}, {1010, "\","}, {1011, " \""},
+        {1014, "sample"}, {1015, "d"}, {1010, "\","}, {1016, " "},
+        {1018, "1"}, {1017, ")"}, {1004, "\n"}, {1005, "FIELD"},
+        {1006, "_"}, {1007, "0"}, {1007, "0"}, {1019, "2"},
+        {1002, " ="}, {1008, " (\""}, {1009, "coordinate"}, {1006, "_"},
+        {1007, "0"}, {1007, "0"}, {1019, "2"}, {1010, "\","},
+        {1011, " \""}, {1012, "m"}, {1013, "eters"}, {1010, "\","},
+        {1011, " \""}, {1014, "sample"}, {1015, "d"}, {1010, "\","},
+        {1016, " "}, {1019, "2"}, {1017, ")"}, {1004, "\n"},
+        {1005, "FIELD"}, {1006, "_"}, {1007, "0"}, {1007, "0"},
+        {1020, "3"}, {1002, " ="}, {1008, " (\""}, {1009, "coordinate"},
+        {1006, "_"}, {1007, "0"}, {1007, "0"}, {1020, "3"},
+        {1010, "\","}, {1011, " \""}, {1012, "m"}, {1013, "eters"},
+        {1010, "\","}, {1011, " \""}, {1014, "sample"}, {1015, "d"},
+        {1010, "\","}, {1016, " "}, {1020, "3"}, {1017, ")"},
+        {1004, "\n"},
+    };
+    Guard code_answer(2, false, 9, 10);
+    for (const auto& token : code) assert(code_answer.committed(token.id, token.bytes, true) == Guard::None);
+
+    // The same numeric record verbatim does qualify as a terminating answer loop.
+    Guard repeated_code(2, false, 9, 10);
+    bool terminated = false;
+    for (int i = 0; i < 125 && !terminated; ++i) {
+        const auto& token = code[5 + i % 25];
+        terminated = repeated_code.committed(token.id, token.bytes, true) == Guard::Terminate;
+    }
+    assert(terminated);
+
+    // One changing digit in a long cycle fits the ordinary raw mismatch budget; still not an answer loop.
+    Guard numbered_answer(2, false, 9, 10), numbered_thinking(2, true, 9, 10);
+    constexpr std::string_view counter[] = {" Step", " ", "", ":", " re", " check", " the", " current", " plan", " again", " please", ".\n"};
+    bool nudged = false;
+    for (int i = 0; i < 120; ++i) {
+        const int phase = i % 12;
+        const char digit = static_cast<char>('0' + i / 12);
+        const int id = phase == 2 ? digit : 200 + phase;
+        const std::string_view piece = phase == 2 ? std::string_view(&digit, 1) : counter[phase];
+        assert(numbered_answer.committed(id, piece, true) == Guard::None);
+        nudged |= numbered_thinking.committed(id, piece, true) == Guard::Nudge;
+    }
+    assert(nudged);
+
+    std::cout << "Loop guard policy: 8 fixture groups passed\n";
 }

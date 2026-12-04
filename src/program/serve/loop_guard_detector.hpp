@@ -103,19 +103,20 @@ class Cycle {
 public:
     void clear() { count_ = last_content_ = 0; }
 
-    std::optional<Hit> push(std::size_t end, std::int32_t id, std::string_view piece) {
+    std::optional<Hit> push(std::size_t end, std::int32_t id, std::string_view piece, bool allow_counters) {
         const auto atom = classify(id, piece);
         const auto head = end > cycle_window ? end - cycle_window : 0;
         if (atom == white && count_ != 0 && symbol(count_).atom == white) {
             // The normalized tail has not changed; only its raw width has.
             const auto raw = end - std::max(head, symbol(count_).at);
             if (raw >= 64) return Hit{1, static_cast<int>(raw), id};
-            return read(end, head);
+            return read(end, head, allow_counters);
         }
 
         ++count_;
         if (atom != white && atom != number && !counter_piece(piece)) last_content_ = count_;
-        symbols_[(count_ - 1) % cycle_window] = {atom, end - 1, id};
+        const bool numeric = atom == number || (!allow_counters && contains_digit(piece));
+        symbols_[(count_ - 1) % cycle_window] = {atom, end - 1, id, numeric};
         const auto limit = std::min(max_period, count_ - 1);
         if (limit == 0) return std::nullopt;
         if (phases_.empty()) {
@@ -129,7 +130,10 @@ public:
             const auto& prior = symbol(count_ - p);
             const bool normalized_match = atom == prior.atom;
             const bool raw_match = normalized_match && (atom == white || id == prior.id);
-            if (!raw_match) state.last_raw_miss = count_;
+            if (!raw_match) {
+                state.last_raw_miss = count_;
+                if (numeric || prior.numeric) state.last_numeric_miss = count_;
+            }
             // Whitespace stays collapsed at every period.
             const auto suffix = state.update(count_, p, !(p < long_period ? raw_match : normalized_match));
             auto& phase = phases_[p * (p - 1) / 2 + state.phase];
@@ -145,7 +149,7 @@ public:
             }
             phase = {static_cast<std::uint16_t>(span), static_cast<std::uint16_t>(std::min(suffix, p - 1))};
             if (++state.phase == p) state.phase = 0;
-            if (!hit) hit = confirm(p, span, state.last_raw_miss, end, head);
+            if (!hit) hit = confirm(p, span, state, end, head, allow_counters);
         }
         return hit;
     }
@@ -159,15 +163,16 @@ private:
         std::int64_t atom;
         std::size_t at;
         std::int32_t id;
+        bool numeric;
     };
     struct Phase {
         std::uint16_t span = 0, suffix = 0;
     };
     struct Period {
         std::array<std::size_t, max_period / 10 + 1> misses;
-        std::size_t phase = 0, used = 0, cursor = 0, last_raw_miss = 0;
+        std::size_t phase = 0, used = 0, cursor = 0, last_raw_miss = 0, last_numeric_miss = 0;
 
-        void reset() { phase = used = cursor = last_raw_miss = 0; }
+        void reset() { phase = used = cursor = last_raw_miss = last_numeric_miss = 0; }
 
         std::size_t update(std::size_t count, std::size_t p, bool miss) {
             const auto capacity = p / 10 + 1;
@@ -198,6 +203,11 @@ private:
             while (!piece.empty()) if (!space(take_char(piece))) return id;
         }
         return number;
+    }
+
+    static bool contains_digit(std::string_view piece) {
+        while (!piece.empty()) if (digit(take_char(piece))) return true;
+        return false;
     }
 
     static bool counter_piece(std::string_view piece) {
@@ -243,29 +253,29 @@ private:
         return fields >= 2 && raw_ab > p / 10 && raw_bc > p / 10;
     }
 
-    std::optional<Hit> confirm(std::size_t p, std::size_t span, std::size_t last_raw_miss,
-                               std::size_t end, std::size_t head) const {
+    std::optional<Hit> confirm(std::size_t p, std::size_t span, const Period& state,
+                               std::size_t end, std::size_t head, bool allow_counters) const {
         if (span < 3 * p || symbol(count_ - 3 * p + 1).at < head) return std::nullopt;
-        // A digit/separator-only block has no content to corroborate a long
-        // normalized match. Require exact IDs there too, including harmonics
-        // of short counters and transitions across number widths.
-        if (p >= long_period && last_content_ <= count_ - p) {
-            span = std::min(span, p + count_ - last_raw_miss);
-            if (span < 3 * p) return std::nullopt;
-        }
+        // An answer stop should have evidence beyond a recurring numeric template. Start after the
+        // last digit-bearing token mismatch and qualify the remaining suffix on its own.
+        if (!allow_counters) span = std::min(span, p + count_ - state.last_numeric_miss);
+        // A digit/separator-only block has no content to corroborate a long normalized match.
+        if (p >= long_period && last_content_ <= count_ - p) span = std::min(span, p + count_ - state.last_raw_miss);
+        if (span < 3 * p) return std::nullopt;
         const auto raw = end - std::max(head, symbol(count_ - span + 1).at);
         if (raw < (p < long_period ? 64 : std::max<std::size_t>(96, 3 * p))) return std::nullopt;
-        if (p >= long_period && last_raw_miss > count_ - 2 * p && progressing_fields(p)) return std::nullopt;
+        if (allow_counters && p >= long_period && state.last_raw_miss > count_ - 2 * p && progressing_fields(p))
+            return std::nullopt;
         const auto& last = symbol(count_ - p + 1);
         return Hit{static_cast<int>(end - last.at), static_cast<int>(raw), last.id};
     }
 
-    std::optional<Hit> read(std::size_t end, std::size_t head) const {
+    std::optional<Hit> read(std::size_t end, std::size_t head, bool allow_counters) const {
         for (std::size_t p = 1; p <= std::min(max_period, count_ / 3); ++p) {
             const auto& state = periods_[p - 1];
             const auto last = state.phase == 0 ? p - 1 : state.phase - 1;
             const auto span = phases_[p * (p - 1) / 2 + last].span;
-            if (auto hit = confirm(p, span, state.last_raw_miss, end, head)) return hit;
+            if (auto hit = confirm(p, span, state, end, head, allow_counters)) return hit;
         }
         return std::nullopt;
     }
@@ -290,7 +300,7 @@ public:
         reset_unit();
     }
 
-    std::optional<Hit> push(std::size_t at, std::int32_t id, std::string_view piece) {
+    std::optional<Hit> push(std::size_t at, std::int32_t id, std::string_view piece, bool allow_counters) {
         const auto end = at + 1;
         const auto head = end > window ? end - window : 0;
         while (!order_.empty() && order_.front()->second.spans.front().start < head) expire();
@@ -329,7 +339,7 @@ public:
                     ++length_;
                     pending_space_ = false;
                 }
-                if (digit(c)) {
+                if (allow_counters && digit(c)) {
                     if (!in_digits_) {
                         unit_.push_back('0');
                         ++length_;
@@ -399,14 +409,14 @@ private:
 // only. Clear at request/phase boundaries; grammar and repeat_ok are caller policy.
 class Detector {
 public:
-    std::optional<Hit> push(std::int32_t id, std::string_view piece) {
+    std::optional<Hit> push(std::int32_t id, std::string_view piece, bool allow_counters = true) {
         ++end_;
         if (fence_.push(piece)) {
             if (at_ != 0) clear_history();
             return std::nullopt;
         }
-        auto cycle = cycle_.push(at_ + 1, id, piece);
-        auto sentence = sentence_.push(at_++, id, piece);
+        auto cycle = cycle_.push(at_ + 1, id, piece, allow_counters);
+        auto sentence = sentence_.push(at_++, id, piece, allow_counters);
         auto hit = cycle ? cycle : sentence;
         if (hit) hit->start = end_ - static_cast<std::size_t>(hit->tokens);
         return hit;
