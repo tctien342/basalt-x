@@ -165,40 +165,18 @@ bool QfnEngine::copy_shared_edge(int b, int32_t from, int32_t to, int cells, std
 }
 
 bool QfnEngine::shared_write(int b, int64_t first, int64_t end, std::string& e) {
-    using basalt::core::SharedKvPages;
     auto* lease = slot_state(b).host_lease;
     if (!lease || first >= end) return true;
-    constexpr auto ps = SharedKvPages::cells_per_page;
-    const auto ids = lease->pages();
-    auto& pool = lease->pool;
-    const size_t first_page = (size_t) first / ps;
-    const size_t last = std::min<size_t>(ids.size(), SharedKvPages::pages_for((uint32_t) end));
-    size_t lo = first_page, hi = last;
-    while (lo < hi && pool.refs(ids[lo]) <= 1) ++lo;
-    if (lo >= hi) return true;
-    while (hi > lo && pool.refs(ids[hi - 1]) <= 1) --hi;
-    if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
-    std::vector<int32_t> replacement;
-    replacement.reserve(hi - lo);
-    auto abort = [&] {
-        for (const auto id : replacement) if (!pool.unpin_page(id)) std::abort();
-        return false;
-    };
-    // Order matters: take the COW spare before pinning any unchanged IDs.
-    for (size_t i = lo; i < hi; ++i) {
-        if (pool.refs(ids[i]) == 1) {
-            if (!pool.pin_page(ids[i])) std::abort();
-            replacement.push_back(ids[i]);
-            continue;
-        }
-        const auto spare = pool.take_spare_page();
-        if (spare < 0) { e = "shared host KV: no COW spare"; return abort(); }
-        replacement.push_back(spare);
-        if (i == first_page && !copy_shared_edge(b, ids[i], spare, (int) (first % ps), e)) return abort();
-    }
-    const auto remap = remap_shared_slot(b, lo, replacement);
-    if (!remap.ok()) { e = remap.message; return false; }
-    return true;
+    const auto cow = basalt::core::prepare_shared_kv_write(*lease, (uint32_t) first, (uint32_t) end,
+        [&] { return commit_settle(e) && ver.wait_commit(e) && fence_slot_devices(e); },
+        [&](int32_t from, int32_t to, int cells) { return copy_shared_edge(b, from, to, cells, e); },
+        [&](size_t offset, std::span<const int32_t> ids) {
+            const auto remap = remap_shared_slot(b, offset, ids);
+            if (!remap.ok()) { e = remap.message; return false; }
+            return true;
+        });
+    if (!cow && e.empty()) e = "shared host KV: no COW spare";
+    return cow.has_value();
 }
 
 Result QfnEngine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen) {

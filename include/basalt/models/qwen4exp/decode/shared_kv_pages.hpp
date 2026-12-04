@@ -3,6 +3,8 @@
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <cstdlib>
+#include <optional>
 #include <span>
 #include <vector>
 
@@ -191,6 +193,45 @@ SharedKvPublish publish_shared_kv_suffix(SharedKvPages::Lease& lease, size_t wan
         return cleared && lease.pool.resize(lease, old) ? SharedKvPublish::RolledBack : SharedKvPublish::Uncertain;
     }
     return SharedKvPublish::Ready;
+}
+
+// Prepare [first, end) for mutation, preserving only the retained rows in the
+// first partial page. A successful publish consumes every pin; on failure it
+// owns rollback and must not return to the caller with an uncertain mapping.
+template<class Drain, class CopyEdge, class Publish>
+std::optional<size_t> prepare_shared_kv_write(SharedKvPages::Lease& lease, uint32_t first, uint32_t end,
+                                               Drain drain, CopyEdge copy_edge, Publish publish) {
+    if (first >= end) return 0;
+    constexpr auto ps = SharedKvPages::cells_per_page;
+    const auto ids = lease.pages();
+    auto& pool = lease.pool;
+    const size_t first_page = first / ps;
+    size_t lo = first_page, hi = std::min<size_t>(ids.size(), SharedKvPages::pages_for(end));
+    while (lo < hi && pool.refs(ids[lo]) <= 1) ++lo;
+    if (lo >= hi) return 0;
+    while (hi > lo && pool.refs(ids[hi - 1]) <= 1) --hi;
+    if (!drain()) return std::nullopt;
+    std::vector<int32_t> replacement;
+    replacement.reserve(hi - lo);
+    const auto abort = [&] {
+        for (const auto id : replacement) if (!pool.unpin_page(id)) std::abort();
+        return std::nullopt;
+    };
+    size_t copied = 0;
+    for (size_t i = lo; i < hi; ++i) {
+        if (pool.refs(ids[i]) == 1) {
+            if (!pool.pin_page(ids[i])) std::abort();
+            replacement.push_back(ids[i]);
+            continue;
+        }
+        const auto spare = pool.take_spare_page();
+        if (spare < 0) return abort();
+        replacement.push_back(spare);
+        if (i == first_page && first % ps && !copy_edge(ids[i], spare, (int) (first % ps))) return abort();
+        ++copied;
+    }
+    if (!publish(lo, replacement)) return std::nullopt;
+    return copied;
 }
 
 }  // namespace basalt::core

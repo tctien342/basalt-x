@@ -1,5 +1,6 @@
 #include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
 
+#include <array>
 #include <cstdio>
 
 using basalt::core::SharedKvPages;
@@ -130,6 +131,60 @@ int main() {
         }
     }
 
+    {
+        SharedKvPages p(4);
+        SharedKvPages::Lease donor(p), peer(p);
+        if (!p.resize(donor, 2) || !p.resize(peer, 2)) return 1;
+        const int32_t shared = donor.pages()[1];
+        if (!p.pin_page(shared) || !p.remap_page(peer, 1, shared)) return 1;
+        using Page = std::array<int, 4>;
+        std::array<std::array<Page, 4>, 2> backing{};
+        const std::array<Page, 2> original{{{11, 12, 13, 14}, {21, 22, 23, 24}}};
+        int32_t writer_table[2] = {shared, shared};
+        const int32_t peer_table[2] = {shared, shared};
+        for (size_t k = 0; k < 2; ++k) backing[k][shared] = original[k];
+        check(p.available() == 0 && donor.pages()[1] == shared && peer.pages()[1] == shared && p.refs(shared) == 2,
+              "rewind starts inside a full page shared by both stages and at full logical admission");
+        int drains = 0, copies = 0;
+        const auto run = [&](uint32_t first, uint32_t end) {
+            return basalt::core::prepare_shared_kv_write(donor, first, end,
+                [&] { ++drains; return true; },
+                [&](int32_t from, int32_t to, int kept) {
+                    ++copies;
+                    if (from != shared || to == shared || kept != 2 || drains != 1) return false;
+                    for (auto& stage : backing) std::copy_n(stage[from].begin(), kept, stage[to].begin());
+                    return true;
+                },
+                [&](size_t first_page, std::span<const int32_t> replacement) {
+                    return p.publish_remap(donor, first_page, replacement, 2,
+                        [&](size_t k, size_t at, std::span<const int32_t> ids) {
+                            if (at != 1 || ids.size() != 1 || copies != 1) return false;
+                            writer_table[k] = ids[0];
+                            return true;
+                        }) == SharedKvPublish::Ready;
+                });
+        };
+        const auto cow = run(6, 8);  // rewind into page 1 and write a two-row speculative window
+        if (!cow || *cow != 1 || writer_table[0] == shared || writer_table[1] != writer_table[0]) return 1;
+        for (size_t k = 0; k < 2; ++k) {
+            auto& page = backing[k][writer_table[k]];
+            page[2] = 90 + (int) k;
+            page[3] = 98;  // rejected
+            check(backing[k][peer_table[k]] == original[k], "speculative writes leave the peer's full page untouched");
+        }
+        const auto retry = run(7, 8);
+        check(retry && *retry == 0 && drains == 1 && copies == 1, "replacing rejected suffix requires no second COW");
+        for (size_t k = 0; k < 2; ++k) {
+            auto& page = backing[k][writer_table[k]];
+            page[3] = 99;
+            check(page == Page{original[k][0], original[k][1], 90 + (int) k, 99} &&
+                  backing[k][peer_table[k]] == original[k], "retained prefix and peer bytes survive rewind and replacement");
+        }
+        check(p.refs(shared) == 1 && p.available() == 0 && p.physical_available() == 0,
+              "one private page consumed without changing logical admission");
+        check(p.resize(donor, 0) && p.resize(peer, 0) && p.physical_available() == 4, "rewind pages release exactly once");
+        std::printf("shared-page rewind: COW=%zu, retry COW=%zu (native CPU transaction)\n", *cow, retry.value_or(99));
+    }
     int32_t tables[2][4]{{-1, -1, -1, -1}, {-1, -1, -1, -1}};
     bool publish_second = true, clear_second = true;
     const auto publish = [&](size_t stage, size_t offset, std::span<const int32_t> ids) {
