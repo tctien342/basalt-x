@@ -31,5 +31,33 @@ int main() {
     check(a.pages()[0] == a0 && a.pages()[1] == a1 && a.pages()[2] == b1, "reuse without prefix remap");
     check(back(a, 0) && back(a, 0) && pool.available() == 3, "duplicate cleanup returns no additional pages");
     check(back(b, 0) && pool.available() == 4, "all pages returned");
+
+    using basalt::core::publish_shared_kv_suffix;
+    using basalt::core::SharedKvPublish;
+    int32_t tables[2][4]{{-1, -1, -1, -1}, {-1, -1, -1, -1}};
+    bool publish_second = true, clear_second = true;
+    const auto publish = [&](size_t stage, size_t offset, std::span<const int32_t> ids) {
+        for (size_t j = 0; j < ids.size(); ++j) tables[stage][offset + j] = ids[j];
+        return stage == 0 || publish_second;  // failure may have already altered the destination
+    };
+    const auto clear = [&](size_t stage, size_t offset, size_t n) {
+        if (stage == 1 && !clear_second) return false;
+        for (size_t j = offset; j < offset + n; ++j) tables[stage][j] = -1;
+        return true;
+    };
+    check(publish_shared_kv_suffix(a, 1, 2, publish, clear) == SharedKvPublish::Ready &&
+          tables[0][0] == a.pages()[0] && tables[1][0] == a.pages()[0] && pool.available() == 3,
+          "one lease publishes identical IDs to two tables");
+    const int32_t prefix = tables[0][0];
+    publish_second = false;
+    check(publish_shared_kv_suffix(a, 4, 2, publish, clear) == SharedKvPublish::RolledBack &&
+          tables[0][0] == prefix && tables[1][0] == prefix && tables[0][1] == -1 && tables[1][1] == -1 &&
+          a.pages().size() == 1 && pool.available() == 3 && back(b, 12),
+          "second-stage failure invalidates both suffixes before another slot can reuse the pages");
+    check(back(b, 0), "release the pressure slot");
+    clear_second = false;
+    check(publish_shared_kv_suffix(a, 4, 2, publish, clear) == SharedKvPublish::Uncertain &&
+          a.pages().size() == 4 && pool.available() == 0 && !back(b, 1),
+          "failed rollback does not credit any uncertain IDs (caller must fail closed)");
     return fails != 0;
 }
