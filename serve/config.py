@@ -24,7 +24,7 @@ CONFIG_PATHS = ("model", "tokenizer", "image-dir")       # relative to the confi
 ENTRY_OPTIONS = frozenset({"model", "alias"})
 MODEL_OPTIONS = frozenset({
     "gpu", "gpu-mode", "gpu-share", "vision", "parallel", "max-running", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
-    "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "answer-room", "temperature", "top-p", "top-k", "min-p",
+    "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "loop-guard-mode", "answer-room", "temperature", "top-p", "top-k", "min-p",
     "presence-penalty", "frequency-penalty", "repetition-penalty", "penalty-last-n", "seed", "video-max-tokens"})
 GRAMMAR_DEFAULT = True                      # the `grammar` option when neither the file nor the command line sets it
 
@@ -733,6 +733,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="default thinking budget for requests that leave reasoning_budget_tokens out (0 = none): at "
                          "the budget the thinking is closed and the answer starts, so set it below the request's "
                          "max_tokens")
+    ap.add_argument("--loop-guard-mode", choices=("off", "observe", "full"), default="full",
+                    help="Qwen4 batch loop guard: off, observe only, or intervene (default full)")
     ap.add_argument("--thinking-loop-tokens", type=budget_count, default=256, metavar="N",
                     help="end the thinking and let the model answer when it repeats one token this many times in a "
                          "row inside the thinking (0 = never)")

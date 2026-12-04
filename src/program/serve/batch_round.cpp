@@ -65,6 +65,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         return;
     }
     const int own_limit = s.window_limit(sl.p);
+    const bool guarded = sl.loop_guard && sl.loop_guard->suppress_drafts();
+    if (guarded) limit = 1;
     const int most = (int) std::min<int64_t>({(int64_t) s.max_window(), slot_context(b) - sl.p, (int64_t) std::size(sl.dr) + 1, (int64_t) limit,
                                               own_limit > 0 ? (int64_t) own_limit : INT64_MAX});
     const int own = s.own_window(sl.dprob, sl.n_dr);
@@ -108,6 +110,8 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.d.history_len = sl.pen_n;
     }
     sp.counter = (uint64_t) (sl.drawn0 + sl.produced);
+    sp.loop_bias_id = guarded ? sl.loop_guard->bias_id() : -1;
+    sp.loop_bias_value = sp.loop_bias_id >= 0 ? sl.loop_guard->bias() : 0.0f;
 }
 
 // The slot's window is drawn: the accepted drafts, the grammar's mask, the logprobs, the tokens out, the rows it keeps, the
@@ -210,7 +214,6 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         }
     }
     sl.drafts_offered += T - 1;
-    sl.drafts_accepted += std::max(0, emit_a);
     ++sl.windows;
     std::string line = emit_a >= 0 ? ("BT " + std::to_string(b)) : std::string();
     const char* fin = nullptr;
@@ -233,9 +236,22 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         line += " " + std::to_string(y);
         const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
         fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.p + 2 > ctx ? "length" : nullptr;
+        if (sl.loop_guard && !fin) {
+            using Guard = basalt::serve::loop_guard::Policy;
+            const auto action = sl.loop_guard->committed(y, token_bytes(y), sl.max_new - sl.produced >= 3);
+            if (action != Guard::None)
+                basalt::log::info("basalt loop guard", "slot=%d event=%d level=%d period=%d tokens=%d",
+                                  b, sl.loop_guard->events, action == Guard::Observed ? 0 : sl.loop_guard->level,
+                                  sl.loop_guard->period, sl.loop_guard->tokens);
+            if (action == Guard::Close) fin = "loop_close";
+            if (action == Guard::Terminate) fin = "loop_stop";
+            // No remaining proposals are committed after opening a live event. The next window first applies L1.
+            if (action == Guard::Nudge) break;
+        }
     }
     if (grammar_dead && fin == nullptr) fin = "error";
     const int emitted = (int) (sl.produced - sent0);
+    sl.drafts_accepted += std::max(0, emitted - 1);
     w.kept = emitted;
     if (w.kept == 0) {
         // Grammar dead-ended on row 0: commit row 0 (the previously emitted token) without emitting the forbidden pick.
@@ -243,12 +259,13 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         ++sl.p;
         w.kept = 1;
     }
-    stats_window(b, T - 1, std::max(0, emit_a), emitted);
+    stats_window(b, T - 1, std::max(0, emitted - 1), emitted);
     sl.n_dr = 0;
-    w.a = a;
+    w.a = std::min(a, std::max(0, emitted - 1));
     w.line = line;
     w.fin = fin;
-    w.want = fin == nullptr && s.max_window() > 1 ? drafts_ahead(T, s.max_window()) : 0;
+    w.want = fin == nullptr && s.max_window() > 1 && !(sl.loop_guard && sl.loop_guard->suppress_drafts())
+                 ? drafts_ahead(T, s.max_window()) : 0;
     // a lone slot as the solo loop: no drafter pass when prompt lookup already holds a long, reliable match at the new tail
     if (w.want > 0 && sl.sfx && lone_round) {
         const int k = sl.sfx->propose(s.max_window() - 1, sl.sbuf);
@@ -369,9 +386,12 @@ void Runtime::end_slot(int b, const char* fin) {
     const SlotTally* tl = stats.slot(b);
     const LookupCounts lc = tl != nullptr ? tl->look : LookupCounts{};
     const double ms = std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count();
-    std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld\n", b, (long long) sl.produced, fin, ms,
-                (long long) sl.drafts_accepted, (long long) sl.drafts_offered, (long long) sl.windows,
-                (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded);
+    // Keep the wire finish conventional; only the request consumer interprets the optional cause.
+    const char* cause = std::strncmp(fin, "loop_", 5) == 0 ? fin : "";
+    std::printf("BDONE %d %lld %s %.1f %lld %lld %lld %lld %lld %lld%s%s\n", b, (long long) sl.produced,
+                *cause ? "stop" : fin, ms, (long long) sl.drafts_accepted, (long long) sl.drafts_offered,
+                (long long) sl.windows, (long long) lc.hits, (long long) lc.lookups, (long long) lc.offloaded,
+                *cause ? " " : "", cause);
     if (!sl.sum_prompt.empty()) {   // the request's summary, as a solo request prints it
         const double all_ms = sl.sum_ms + ms;
         basalt::log::info("basalt serve", "%s, %lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s",

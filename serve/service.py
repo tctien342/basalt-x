@@ -248,6 +248,7 @@ class Service:
         self.reasoning_budget_tokens = 0                 # default thinking budget (0: none)
         self.answer_room: str | int = "auto"             # answer reserve when thinking: "auto" or a fixed token count (0: none)
         self.reasoning_effort: str | None = None         # effort for a request that names none (None: the template's)
+        self.loop_guard_mode = "full"
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
@@ -1612,9 +1613,25 @@ class Service:
         budget_asked = budget           # the request's own budget, before the answer room
         budget_req = sampling
         budget_ready = False
+        ranks = {"off": 0, "observe": 1, "full": 2}
+        requested = (sampling or {}).get("loop_guard", self.loop_guard_mode)
+        if not isinstance(requested, str) or requested not in ranks:
+            raise ValueError("loop_guard: expected off, observe, or full")
+        guard_mode = min(ranks[requested], ranks[self.loop_guard_mode])
+        if (sampling or {}).get("repeat_ok") is True:
+            guard_mode = 0
+        guard_markers = None
+        if guard_mode and self.dialect.name == "qwen4" and (getattr(self.engine, "info", {}) or {}).get("continuous"):
+            close = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
+            tool = self.tok.encode("<tool_call>", parse_special=True)
+            if len(close) == len(tool) == 1:
+                guard_markers = (close[0], tool[0])
+        guard_terminated = False
         if self.sampling_defaults:     # the request's own fields win
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
             sampling = {**self.sampling_defaults, **req_values}
+        if sampling and "_loop_guard_wire" in sampling:
+            sampling = {k: v for k, v in sampling.items() if k != "_loop_guard_wire"}
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
@@ -1800,13 +1817,18 @@ class Service:
                         capped = bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
-                        gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+                        pass_sampling = sampling
+                        if guard_markers is not None and not (sampling or {}).get(GRAMMAR_KEY) and not force:
+                            pass_sampling = {**(sampling or {}), "_loop_guard_wire": (
+                                guard_mode, int(parser.state == "reasoning"), *guard_markers)}
+                        gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
                                                    session=session, **more) if emb \
-                            else self.engine.generate(prompt, cap, sampling, cancel, session=session, **more)
+                            else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)
                         n_pass0 = n
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
                         over = False                    # the budget was reached in a pass it does not cap: stopping soon
-                        looped = False                  # the wrap is for a repeated token, not the budget
+                        looped = False                  # the wrap is for a loop event, not the budget
+                        native_close = False
                         reopened = False                # the wrap is for a second thinking block: write a forced call
                         asked = False                   # the wrap is the client's answer now
                         drained = False                 # the pass ran to the engine's DONE
@@ -1915,7 +1937,8 @@ class Service:
                                 if stops is not None and stops.hit is not None:
                                     finish = "stop"         # gen.close() below STOPs the engine
                                     break
-                                if (self.thinking_loop_tokens and run_n >= self.thinking_loop_tokens
+                                if (guard_mode == 2 and guard_markers is None and not (sampling or {}).get(GRAMMAR_KEY)
+                                        and self.thinking_loop_tokens and run_n >= self.thinking_loop_tokens
                                         and parser.state == "reasoning" and not parser.buf and not detok.pending()):
                                     wrap = looped = True
                                     break
@@ -2022,6 +2045,17 @@ class Service:
                             if prompt_ms0 is not None:
                                 with self.status_lock:
                                     st["prompt_ms"] = prompt_ms0
+                        if drained and isinstance(run_last, dict) and run_last is not engine_last0 and not cancel.is_set():
+                            cause = run_last.get("loop_guard")
+                            if cause == "loop_stop":
+                                guard_terminated = True
+                                finish = "stop"
+                                break
+                            if cause == "loop_close":
+                                if parser.state == "reasoning" and not parser.buf and not detok.pending():
+                                    native_close = wrap = looped = True
+                                else:
+                                    resumed = True       # a partially decoded character or held tag must finish first
                         if drained and capped and not wrap and n - n_pass0 >= cap and n < max_new and not cancel.is_set():
                             if parser.state == "reasoning" and thought >= budget and not parser.buf and not detok.pending():
                                 wrap = True             # the budget's last token: close the thinking
@@ -2070,6 +2104,8 @@ class Service:
                                 break                   # no room to answer: "length"
                             if asked:
                                 print(f"[server] answer now: closing the thinking after {thinking_n} tokens", flush=True)
+                            elif native_close:
+                                print(f"[server] loop guard closed thinking after {thinking_n} tokens", flush=True)
                             elif looped:
                                 print(f"[server] thinking repeated one token {run_n} times, ending it", flush=True)
                             elif reopened:
@@ -2256,6 +2292,8 @@ class Service:
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
+        if guard_terminated:
+            done["loop_guard"] = "terminated"
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
         yield "done", done

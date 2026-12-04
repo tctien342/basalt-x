@@ -57,6 +57,8 @@ struct SamplerParams {
     uint64_t counter = 0;        // absolute draw index of row 0; advance across decode calls
     const int32_t* row_offsets = nullptr;   // optional device array [n_tokens] of draw offsets (tree depth) instead of row index
     bool greedy = false;
+    int32_t loop_bias_id = -1;            // optional sparse, request-local cycle penalty (one continuation)
+    float loop_bias_value = 0.0f;
     const float* logit_bias = nullptr;   // optional device array [n_vocab] added to the logits first; -inf bans
     int* top_ids = nullptr;      // optional device array [n_tokens][n_top]: the sampled path's kept list, best first,
     int n_top = 0;               // -1 after it (0..32 ids per row; the greedy path leaves it unwritten)
