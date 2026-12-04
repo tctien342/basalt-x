@@ -156,6 +156,69 @@ void counters() {
     }
 }
 
+void progressing_numeric_records() {
+    // Exact tokenizer IDs and pieces from the last 127 tokens of the sampled handoff.
+    static constexpr struct { int id; std::string_view piece; } tail[] = {
+        {15, "0"}, {11, ","}, {43140, " depot"}, {220, " "},
+        {15, "0"}, {11, ","}, {5416, " stock"}, {220, " "},
+        {15, "0"}, {681, "),"}, {2743, " Log"}, {220, " "},
+        {15, "0"}, {16, "1"}, {17, "2"}, {318, " ("},
+        {21572, "delay"}, {220, " "}, {17, "2"}, {17, "2"},
+        {11, ","}, {43140, " depot"}, {220, " "}, {20, "5"},
+        {11, ","}, {5416, " stock"}, {220, " "}, {24, "9"},
+        {16, "1"}, {681, "),"}, {2743, " Log"}, {220, " "},
+        {15, "0"}, {17, "2"}, {19, "4"}, {318, " ("},
+        {21572, "delay"}, {220, " "}, {19, "4"}, {19, "4"},
+        {11, ","}, {43140, " depot"}, {220, " "}, {18, "3"},
+        {11, ","}, {5416, " stock"}, {220, " "}, {16, "1"},
+        {23, "8"}, {17, "2"}, {681, "),"}, {2743, " Log"},
+        {220, " "}, {15, "0"}, {18, "3"}, {21, "6"},
+        {318, " ("}, {21572, "delay"}, {220, " "}, {21, "6"},
+        {21, "6"}, {11, ","}, {43140, " depot"}, {220, " "},
+        {16, "1"}, {11, ","}, {5416, " stock"}, {220, " "},
+        {22, "7"}, {21, "6"}, {681, "),"}, {2743, " Log"},
+        {220, " "}, {15, "0"}, {19, "4"}, {23, "8"},
+        {318, " ("}, {21572, "delay"}, {220, " "}, {23, "8"},
+        {23, "8"}, {11, ","}, {43140, " depot"}, {220, " "},
+        {21, "6"}, {11, ","}, {5416, " stock"}, {220, " "},
+        {16, "1"}, {21, "6"}, {22, "7"}, {681, "),"},
+        {2743, " Log"}, {220, " "}, {15, "0"}, {21, "6"},
+        {15, "0"}, {318, " ("}, {21572, "delay"}, {220, " "},
+        {16, "1"}, {24, "9"}, {11, ","}, {43140, " depot"},
+        {220, " "}, {19, "4"}, {11, ","}, {5416, " stock"},
+        {220, " "}, {21, "6"}, {16, "1"}, {681, "),"},
+        {2743, " Log"}, {220, " "}, {15, "0"}, {22, "7"},
+        {17, "2"}, {318, " ("}, {21572, "delay"}, {220, " "},
+        {19, "4"}, {16, "1"}, {11, ","}, {43140, " depot"},
+        {220, " "}, {17, "2"}, {11, ","},
+    };
+    Detector detector;
+    for (const auto& row : tail) check(!detector.push(row.id, row.piece));
+
+    // Repeating the same two records is a loop, not progress through the worklist.
+    detector.clear();
+    bool repeated = false;
+    for (int i = 0; i < 3 * 41; ++i) {
+        const auto& row = tail[4 + i % 41];
+        if (detector.push(row.id, row.piece)) repeated = true;
+    }
+    check(repeated);
+
+    // A single changing three-digit field is still allowed in a prose loop.
+    detector.clear();
+    constexpr std::string_view prose[] = {" retry", " the", " same", " steps", " for", " counter ",
+                                          "", "", "", " again"};
+    repeated = false;
+    for (int i = 0; i < 10 * 12; ++i) {
+        const int k = i % 10, n = i / 10;
+        const char digit = static_cast<char>('0' + (n + k) % 10);
+        const auto hit = k >= 6 && k <= 8 ? detector.push(digit, {&digit, 1})
+                                         : detector.push(100 + k, prose[k]);
+        repeated = repeated || bool(hit);
+    }
+    check(repeated);
+}
+
 void sentences() {
     constexpr std::string_view unit = "Review the current plan 12 before starting.";
     Detector detector;
@@ -286,8 +349,9 @@ int main() {
     rolling_history_and_clear();
     normalization();
     counters();
+    progressing_numeric_records();
     sentences();
     fences();
     legitimate_structures();
-    std::puts("loop_guard_detector: 8 fixture groups passed");
+    std::puts("loop_guard_detector: 9 fixture groups passed");
 }
