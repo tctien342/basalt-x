@@ -28,6 +28,7 @@ static void bind_read_view(basalt::core::SessionState& v, const basalt::core::Se
                            const basalt::core::SessionState& t) {
     v = scratch;
     v.ucen = t.ucen;
+    v.wide = t.wide;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     v.ple_hist = t.ple_hist;
