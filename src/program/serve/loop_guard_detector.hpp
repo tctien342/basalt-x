@@ -211,6 +211,38 @@ private:
 
     const Symbol& symbol(std::size_t n) const { return symbols_[(n - 1) % cycle_window]; }
 
+    // With digit normalization a template can look periodic even as it emits new records. Check only
+    // confirmed candidates: keep raw near-cycles and tolerate a single changing numeric field in prose.
+    bool progressing_fields(std::size_t p) const {
+        std::size_t raw_ab = 0, raw_bc = 0;
+        int fields = 0;
+        bool in_number = false, complete = false, ab = false, bc = false, ac = false;
+        for (std::size_t i = 0; i < p; ++i) {
+            const auto& a = symbol(count_ - 3 * p + i + 1);
+            const auto& b = symbol(count_ - 2 * p + i + 1);
+            const auto& c = symbol(count_ - p + i + 1);
+            const bool diff_ab = a.id != b.id && !(a.atom == white && b.atom == white);
+            const bool diff_bc = b.id != c.id && !(b.atom == white && c.atom == white);
+            raw_ab += diff_ab;
+            raw_bc += diff_bc;
+            if (a.atom == number && b.atom == number && c.atom == number) {
+                if (!in_number) {
+                    // Skip runs touching either block edge: rotation can split one field into two.
+                    complete = i != 0;
+                    ab = bc = ac = false;
+                    in_number = true;
+                }
+                ab |= diff_ab;
+                bc |= diff_bc;
+                ac |= a.id != c.id;
+            } else if (in_number) {
+                fields += complete && ab && bc && ac;
+                in_number = false;
+            }
+        }
+        return fields >= 2 && raw_ab > p / 10 && raw_bc > p / 10;
+    }
+
     std::optional<Hit> confirm(std::size_t p, std::size_t span, std::size_t last_raw_miss,
                                std::size_t end, std::size_t head) const {
         if (span < 3 * p || symbol(count_ - 3 * p + 1).at < head) return std::nullopt;
@@ -223,6 +255,7 @@ private:
         }
         const auto raw = end - std::max(head, symbol(count_ - span + 1).at);
         if (raw < (p < long_period ? 64 : std::max<std::size_t>(96, 3 * p))) return std::nullopt;
+        if (p >= long_period && last_raw_miss > count_ - 2 * p && progressing_fields(p)) return std::nullopt;
         const auto& last = symbol(count_ - p + 1);
         return Hit{static_cast<int>(end - last.at), static_cast<int>(raw), last.id};
     }
