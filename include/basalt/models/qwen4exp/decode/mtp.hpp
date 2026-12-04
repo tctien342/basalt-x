@@ -157,6 +157,8 @@ public:
     bool use_main(std::string& err) { return use_store(n_stores_, err); }
     /// Cells [0, cells) of sequence `from` into sequence `to`.
     bool copy_store(int from, int to, int64_t cells, std::string& err);
+    /// Copy private draft hints only if the donor ring still spans the committed read window.
+    bool fork_store(int from, int to, int64_t cells, int64_t committed, std::string& err);
     /// Cells [0, cells) of sequence `id` as a conversation image of the working state's layout (the pages its store
     /// keeps; the others are the working state's bytes), leaving the working state on the sequence it holds.
     /// The device is idle.
@@ -311,7 +313,7 @@ private:
     static constexpr int64_t kStoreRollback = 16384;
     /// pages [a, b) of one sequence's K/V into another's; `*_work`: that side is the working state (all pages in place,
     /// or its ring)
-    void copy_pages(int to, bool to_work, int from, bool from_work, int64_t a, int64_t b, const KvArr* lay, int na);
+    bool copy_pages(int to, bool to_work, int from, bool from_work, int64_t a, int64_t b, const KvArr* lay, int na);
     /// KV streaming beside stores: the ring's pages of the sequence it holds, as far as its store keeps them, over the
     /// host copy (which every sequence appends to), so a conversation image read from that copy has the sequence's
     /// own window.  Waits for the drafter's stream; a no-op without a ring or stores.

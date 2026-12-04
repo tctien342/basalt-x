@@ -46,7 +46,7 @@ void MtpDrafter::note_cells(int64_t lo, int64_t hi) {
     end = lo + 4 * (int64_t) max_t_ + 64 < end ? hi : std::max(end, hi);
 }
 
-void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int64_t a, int64_t b, const KvArr* lay,
+bool MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int64_t a, int64_t b, const KvArr* lay,
                             int na) {
     // the working state holds every page in place, or with KV streaming its ring (`block % n_slots`), which reaches as
     // far back as any store (load)
@@ -65,10 +65,12 @@ void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int6
     for (int64_t p = a; p < b;) {
         const int64_t n = std::min({b - p, run(to, to_work, p), run(from, from_work, p)});
         for (int i = 0; i < na; ++i)
-            cudaMemcpy2DAsync(at(to, to_work, i, p), pitch(to_work, i), at(from, from_work, i, p), pitch(from_work, i),
-                              (size_t) lay[i].page_bytes, (size_t) n, cudaMemcpyDeviceToDevice, cs_);
+            if (cudaMemcpy2DAsync(at(to, to_work, i, p), pitch(to_work, i), at(from, from_work, i, p), pitch(from_work, i),
+                                  (size_t) lay[i].page_bytes, (size_t) n, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess)
+                return false;
         p += n;
     }
+    return true;
 }
 
 bool MtpDrafter::use_store(int id, std::string& err) {
@@ -81,11 +83,17 @@ bool MtpDrafter::use_store(int id, std::string& err) {
     if (dirty_hi_ > dirty_lo_) {   // the written pages go back to the sequence that held them, as far as its ring reaches
         const size_t c = (size_t) cur_;
         const int64_t pg1 = std::min<int64_t>({store_pages_[c], (std::min(dirty_hi_, store_hi_[c]) + ps - 1) / ps, store_mapped(cur_) < store_ring_[c] ? store_mapped(cur_) : INT64_MAX});
-        copy_pages(cur_, false, cur_, true, std::max<int64_t>(dirty_lo_ / ps, pg1 - store_ring_[c]), pg1, lay, na);
+        if (!copy_pages(cur_, false, cur_, true, std::max<int64_t>(dirty_lo_ / ps, pg1 - store_ring_[c]), pg1, lay, na)) {
+            err = "mtp: saving the private ring failed";
+            return false;
+        }
     }
     // the new sequence's last pages: all its window reads
     const int64_t n1 = std::min<int64_t>({store_pages_[(size_t) id], (store_hi_[(size_t) id] + ps - 1) / ps, store_mapped(id) < store_ring_[(size_t) id] ? store_mapped(id) : INT64_MAX});
-    copy_pages(id, true, id, false, std::max<int64_t>(0, n1 - store_ring_[(size_t) id]), n1, lay, na);
+    if (!copy_pages(id, true, id, false, std::max<int64_t>(0, n1 - store_ring_[(size_t) id]), n1, lay, na)) {
+        err = "mtp: loading the private ring failed";
+        return false;
+    }
     cur_ = id;
     dirty_lo_ = dirty_hi_ = 0;
     if (cudaGetLastError() != cudaSuccess) { err = "mtp: swapping the K/V failed"; return false; }
@@ -106,10 +114,53 @@ bool MtpDrafter::copy_store(int from, int to, int64_t cells, std::string& err) {
                                           to == cur_ || store_mapped(to) >= store_ring_[(size_t) to] ? INT64_MAX : store_mapped(to)});
     // the last pages both sides keep (a store its ring, the working state all)
     const int64_t keep = std::min(from == cur_ ? n1 : store_ring_[(size_t) from], to == cur_ ? n1 : store_ring_[(size_t) to]);
-    copy_pages(to, to == cur_, from, from == cur_, std::max<int64_t>(0, n1 - keep), n1, lay, na);
+    const auto lo = std::max<int64_t>(0, n1 - keep);
+    if (!copy_pages(to, to == cur_, from, from == cur_, lo, n1, lay, na)) {
+        err = "mtp: copying the K/V failed";
+        return false;
+    }
     if (to == cur_) note_cells(0, cells);
     store_hi_[(size_t) to] = std::min<int64_t>({cells, st_.max_cells, store_pages_[(size_t) to] * ps});
     if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: copying the K/V failed"; return false; }
+    return true;
+}
+
+bool MtpDrafter::fork_store(int from, int to, int64_t cells, int64_t committed, std::string& err) {
+    if (from < 0 || to < 0 || from >= n_stores_ || to >= n_stores_ || from == to ||
+        cells <= 0 || cells > committed) {
+        err = "mtp: invalid donor prefix";
+        return false;
+    }
+    if (!flush(from, err) || !use_store(from, err)) return false;
+    const OnDevice on_device(device_);
+    const auto s = shapes_of(*g_);
+    const auto page = [&](int64_t pos) { return (pos + s.page_size - 1) / s.page_size; };
+    const int64_t needed = window_ > 0 ? std::max<int64_t>(0, cells - window_) : 0;
+    const int64_t hi = store_hi_[(size_t) from];
+    const int64_t rings = std::min(store_ring_[(size_t) from], st_.kv_mode == 2 ? st_.n_slots : st_.n_pages);
+    const int64_t retained = std::max<int64_t>(0, page(hi) - rings);
+    const int64_t b0 = needed / s.page_size, b1 = page(cells);
+    const auto dst_ring = store_ring_[(size_t) to];
+    if (cells > hi || b0 < retained || b1 > store_pages_[(size_t) to] ||
+        store_mapped(from) < std::min(store_ring_[(size_t) from], page(hi)) ||
+        store_mapped(to) < std::min(dst_ring, b1) || b1 - b0 > dst_ring) {
+        err = "mtp: donor window not retained (need pages " + std::to_string(b0) + ".." + std::to_string(b1) +
+              ", retained " + std::to_string(retained) + ".." + std::to_string(page(hi)) + ")";
+        return false;
+    }
+    KvArr lay[4];
+    const int na = kv_layout(lay);
+    // These rows are advisory hints. Skipped draft rounds can leave stale rows,
+    // and the final row can depend on a different next token. Only the target
+    // verifier decides what is accepted; the target KV is not copied here.
+    const bool copied = na > 0 && copy_pages(to, false, from, true, b0, b1, lay, na);
+    const auto status = cudaStreamSynchronize(cs_);
+    if (!copied || status != cudaSuccess) {
+        err = "mtp: copying the donor window failed";
+        return false;
+    }
+    pend_tok_[(size_t) to].clear();
+    store_hi_[(size_t) to] = cells;
     return true;
 }
 
