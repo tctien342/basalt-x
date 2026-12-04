@@ -82,6 +82,15 @@ RATE_MIN_SPAN_S = 0.25      # below this span there is no rate yet: use the mean
 DEBUG = False            # --debug: one line per request plus the raw model text
 
 
+# Carry the opt-in from the prepared prompt to run(), before the template maps max to xhigh.
+class _MaxThinkingIds(list):
+    pass
+
+
+class _MaxThinkingText(PromptText):
+    pass
+
+
 class Service:
     loading = booting = False                      # a load or wake runs; the start-up load runs
     load_kind = "weights"                               # what the running load is: "weights" or "wake"
@@ -322,12 +331,14 @@ class Service:
             raise ValueError(f"reasoning_budget_tokens: expected a whole number (0 = none), not {value!r}")
         return value if value > 0 else None
 
-    def answer_budget(self, req, max_new: int, budget: int | None) -> int | None:
+    def answer_budget(self, req, max_new: int, budget: int | None, *, max_thinking: bool = False) -> int | None:
         """Limit thinking to leave answer space; an explicit non-positive request budget opts out."""
         if self.answer_room == "auto":
-            if max_new < ANSWER_ROOM_MIN_CAP:
+            if max_new < (3 if max_thinking else ANSWER_ROOM_MIN_CAP):
                 return budget
             reserve = min(max(ANSWER_RESERVE_MIN, max_new // 4), max_new // 2)
+            if max_thinking:
+                reserve = max(2, reserve)               # one compact close and at least one answer token
         elif self.answer_room > 0:
             reserve = min(self.answer_room, max_new - 1)       # thinking keeps at least one token
         else:
@@ -1338,15 +1349,17 @@ class Service:
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
         kwargs = self.thinking_kwargs(kwargs)
+        max_thinking = self.dialect.name == "qwen4" and kwargs.get("reasoning_effort") == "max" and self.thinking_on(kwargs)
         try:
-            return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
+            return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
+                                 max_thinking=max_thinking)
         except BaseException:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
                 self.embeddings.path = None
             raise
 
-    def _prepare_text(self, messages, tools, kwargs, max_new, force):
+    def _prepare_text(self, messages, tools, kwargs, max_new, force, *, max_thinking=False):
         """The text path: the engine tokenizes, so the server sends the rendered prompt as it is and settles the
         answer cap with the engine (clip: cut to the room the context leaves)."""
         text, plain = self.render_text(messages, tools, kwargs)
@@ -1361,7 +1374,8 @@ class Service:
         unset = max_new is None or max_new <= 0
         if unset:
             max_new = ctx - CTX_SLACK
-        prompt = PromptText(self.tok, text + tail, plain, tail, clip=unset or self.fit_max_tokens)
+        prompt_type = _MaxThinkingText if max_thinking else PromptText
+        prompt = prompt_type(self.tok, text + tail, plain, tail, clip=unset or self.fit_max_tokens)
         prompt.max_new = max_new
         return prompt, self.thinking_on(kwargs), max_new
 
@@ -1374,7 +1388,7 @@ class Service:
         if not all(images):
             _refuse_images(IMAGE_USAGE)
 
-    def _prepare(self, messages, tools, kwargs, max_new, force, image_access):
+    def _prepare(self, messages, tools, kwargs, max_new, force, image_access, *, max_thinking=False):
         media = media_of(messages)
         images = [item["source"] for item in media if item["type"] == "image"]
         videos = [item for item in media if item["type"] == "video"]
@@ -1383,7 +1397,7 @@ class Service:
         if videos:
             self._check_videos(videos)
         if not media and getattr(self.engine, "takes_text", False):
-            return self._prepare_text(messages, tools, kwargs, max_new, force)
+            return self._prepare_text(messages, tools, kwargs, max_new, force, max_thinking=max_thinking)
         results, spliced = [], None
         if media:
             results = self._encode_media(media, images, videos, image_access)
@@ -1394,7 +1408,7 @@ class Service:
             ids = ids + self.tok.encode(self.dialect.nothink_lead + force, parse_special=True)
         if images:
             ids = self._expand_images(ids, [r for r in results if isinstance(r, int)])
-        return self._fit(ids, kwargs, max_new)
+        return self._fit(_MaxThinkingIds(ids) if max_thinking else ids, kwargs, max_new)
 
     def _encode_media(self, media, images, videos, image_access) -> list:
         """The request's images and videos read and encoded into one embeddings file in prompt order
@@ -1593,6 +1607,7 @@ class Service:
             spec = (sampling or {}).get(GRAMMAR_KEY)
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
+        max_thinking = thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText))
         budget = self.reasoning_budget(sampling) if thinking else None
         budget_asked = budget           # the request's own budget, before the answer room
         budget_req = sampling
@@ -1777,7 +1792,7 @@ class Service:
                         # again through the prompt path (which rounds differently from decoding). A text prompt the
                         # engine may clip learns its cap, and so its budget, from the engine's count (below).
                         if thinking and not budget_ready and not (isinstance(ids, PromptText) and ids.clip):
-                            budget = self.answer_budget(budget_req, max_new, budget)
+                            budget = self.answer_budget(budget_req, max_new, budget, max_thinking=max_thinking)
                             budget_ready = True
                         cap = max_new - n
                         may_think = parser.state == "reasoning" or (
@@ -1827,7 +1842,7 @@ class Service:
                                         if room >= 1:
                                             max_new = min(max_new, n_pass0 + room)
                                 if thinking and not budget_ready and (not isinstance(ids, PromptText) or ids.n is not None):
-                                    budget = self.answer_budget(budget_req, max_new, budget)
+                                    budget = self.answer_budget(budget_req, max_new, budget, max_thinking=max_thinking)
                                     budget_ready = True
                                     # the pass the engine settled ends on the budget only if the budget is past its cap;
                                     # a block dialect is still "between" before its thinking block opens (same rule as may_think)
@@ -1925,7 +1940,9 @@ class Service:
                                     # drains to its own DONE/BDONE and wraps after it (below)
                                     if thought >= budget and not over and not parser.buf and not detok.pending() \
                                             and not (capped and n - n_pass0 >= cap):
-                                        if capped or soft is None or max_new - n < 2 * WRAP_SOFT_MAX:
+                                        # A clipped max-thinking text pass may learn its budget too late to cap
+                                        # native decoding: keep only the clean prefix, not a soft-stop overshoot.
+                                        if capped or max_thinking or soft is None or max_new - n < 2 * WRAP_SOFT_MAX:
                                             wrap = True
                                             break
                                         # the pass goes on past the budget: the engine stops at its own pace and the
@@ -2038,7 +2055,7 @@ class Service:
                             print("[server] the model ended while thinking, closing it for an answer", flush=True)
                         elif wrap:
                             budget = None
-                            close = self.dialect.reasoning_close if looped or asked else \
+                            close = self.dialect.reasoning_close if looped or asked or max_thinking else \
                                 (self.dialect.reasoning_wrap_up or self.dialect.reasoning_close)
                             def closing(text):
                                 if self.dialect.thinks_in_blocks and force:
