@@ -141,6 +141,7 @@ struct SlotDelete {
     int dev = -1;
     void* buf = nullptr;
     basalt::core::KvArena* arena = nullptr;   ///< a slot whose state is backed on demand: its range
+    bool delete_state = true;               ///< false for the loader's existing stack solo state
     void operator()(basalt::core::SessionState* p) const {
         if (!own || p == nullptr) return;
         const basalt::core::OnDevice on(dev);
@@ -149,7 +150,7 @@ struct SlotDelete {
         p->qsa_states = nullptr;
         if (buf != nullptr) cudaFree(buf);
         delete arena;
-        delete p;
+        if (delete_state) delete p;
     }
 };
 using SlotSession = std::unique_ptr<basalt::core::SessionState, SlotDelete>;

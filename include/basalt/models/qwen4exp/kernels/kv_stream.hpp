@@ -1,7 +1,7 @@
 // include/basalt/models/qwen4exp/kernels/kv_stream.hpp - KV streaming for the QSA layers.
 //
 // A streamed QSA layer keeps its AUTHORITATIVE K/V in pinned, device-mapped host memory, laid out exactly as a
-// fully resident pool with the identity page table would be. VRAM holds a pool of `n_slots` pages (one page =
+// fully resident pool would be, with an optional logical-to-host-page table for FP16. VRAM holds `n_slots` pages (one page =
 // `page_size` = 4 cells = one indexer block, all KV heads, K and V: 4,224 B in int8), and the page table becomes a
 // RESIDENCY MAP: `page_table[block]` is the slot holding that block, or -1.
 //
@@ -27,8 +27,8 @@
 
 namespace basalt::kernels {
 
-/// The host copy of one layer's K/V: device-mapped pointers (UVA) into pinned memory, identity layout
-/// `[block][kv_head][page_size][head_dim]`. All null when the layer is fully resident.
+/// The host copy of one layer's K/V: device-mapped pointers (UVA) into pinned memory, laid out as
+/// `[host_page][kv_head][page_size][head_dim]`. All null when the layer is fully resident.
 struct KvHostPools {
     uint16_t* k_pool = nullptr;   ///< fp16 mode
     uint16_t* v_pool = nullptr;
@@ -38,8 +38,19 @@ struct KvHostPools {
     uint16_t* v_scale = nullptr;
     uint8_t* k_q4 = nullptr;      ///< q4_0 mode (kv_q4.hpp): block_q4_0 codes, 144 B per cell and head
     uint8_t* v_q4 = nullptr;
+    const int32_t* host_pages = nullptr;  ///< FP16 logical block -> host page, device table; null means identity
     bool present() const { return k_pool != nullptr || k_q != nullptr || k_q4 != nullptr; }
 };
+
+#ifdef __CUDACC__
+// Callers must publish in-range pages on the launch stream before these kernels use them.
+__device__ __forceinline__ int64_t kv_host_page(const int32_t* pages, int64_t block) {
+    if (!pages) return block;
+    const int32_t page = pages[block];
+    if (page < 0) __trap();  // an unpublished page must not become a resident hit or a host write
+    return page;
+}
+#endif
 
 /// The KV storage format, for the functions below that move whole blocks (`fmt`): fp16, int8 (+ scales), q4_0.
 /// (A bool `int8` argument still reads as kKvF16 / kKvInt8.)
@@ -87,8 +98,8 @@ void kv_ring_restore(const QsaAttnPools& slots, const KvHostPools& host, int fmt
 void kv_ring_save(const QsaAttnPools& slots, const KvHostPools& host, int fmt, int64_t b0, int64_t b1, int64_t n_slots,
                   const QsaShapes& s, void* stream);
 
-/// Copy the first `n_blocks` blocks of the host copy into a fully resident (identity-layout) pool: the prompt
-/// path's staging of one layer. Not capturable (DMA).
+/// Stage logical blocks [0, n_blocks) into an identity-layout GPU pool for prefill. A mapped FP16 source
+/// uses a device gather; identity backing retains its contiguous DMA copy.
 void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int fmt, int64_t n_blocks,
                         const QsaShapes& s, void* stream);
 

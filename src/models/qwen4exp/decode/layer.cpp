@@ -516,7 +516,8 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
 }
 
 uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, QsaState& st,
-                        const QsaState* share_rope, int64_t ring_cells) {
+                        const QsaState* share_rope, int64_t ring_cells,
+                        const basalt::kernels::KvHostPools* host_binding) {
     const QsaShapes s = qsa_shapes(g);
     const KvPlan p = kv_plan(s, max_cells, ring_cells);
     const int64_t pages = p.pages;
@@ -547,6 +548,12 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         st.kv_q4 = false;
     }
     st.kv_rot = st.kv_q4 || st.kv_k8v5;   // K8V4 rotates only V (below); K8V5 rotates K, V and Q
+    if (host_binding != nullptr &&
+        (p.mode != 1 || ring_cells != 0 || st.kv_int8 || st.kv_q4 || st.kv_hybrid || st.kv_k8v5 ||
+         !host_binding->k_pool || !host_binding->v_pool || !host_binding->host_pages)) {
+        basalt::log::error("basalt", "shared host KV requires a complete FP16 streamed binding");
+        return 0;
+    }
     st.kv_mode = p.mode;
     st.n_slots = p.slots;
     const uint64_t rows = (uint64_t) p.slots * s.n_head_kv * s.page_size;   // VRAM rows: the slots
@@ -744,9 +751,11 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
         qsa_state_release(st);
         return 0;   // the caller sees a zero byte count; a half-built state is worse than none
     }
-    // KV streaming: the authoritative K/V of every cell, pinned and device-mapped, in the identity layout
+    // The authoritative streamed K/V: borrow the shared mapped planes or pin a private identity copy.
     st.host = basalt::kernels::KvHostPools{};
-    if (p.mode != 0) {
+    if (host_binding != nullptr) {
+        st.host = *host_binding;
+    } else if (p.mode != 0) {
         const uint64_t hrows = (uint64_t) pages * s.n_head_kv * s.page_size;
         const uint64_t bytes = (uint64_t) pages * basalt::kernels::kv_block_bytes(s, qsa_kv_format(st)) + 4 * 256;
         uint8_t* h = nullptr;
@@ -822,8 +831,8 @@ void qsa_state_release(QsaState& st) {
     if (st.host_pinned != nullptr) {
         cudaFreeHost(st.host_pinned);
         st.host_pinned = nullptr;
-        st.host = basalt::kernels::KvHostPools{};
     }
+    st.host = basalt::kernels::KvHostPools{};   // borrowed backing is never freed here
 }
 
 void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {

@@ -4,6 +4,8 @@
 #include "basalt/core/elastic_kv.hpp"
 #include "context.hpp"
 
+#include <limits>
+
 namespace basalt::models::qwen4exp::generate {
 
 namespace {
@@ -32,7 +34,7 @@ bool stage_preflight(int device, std::string& err) {
 }
 } // namespace
 
-int sessions(Context& context) {
+int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     auto& o = *context.o;
     auto& srcs = *context.srcs;
     auto& model_file = *context.model_file;
@@ -172,6 +174,59 @@ int sessions(Context& context) {
         }
     }
 
+    using basalt::core::SharedKvPages;
+    using basalt::kernels::KvHostPools;
+    auto unpin = [](void* h) {
+        const basalt::core::OnDevice on0(0);
+        (void) cudaFreeHost(h);
+    };
+    std::vector<std::unique_ptr<void, decltype(unpin)>> shared_pins;
+    std::vector<KvHostPools> host_backing;
+    // sources() runs the engine synchronously. Destroy its graphs/views, then
+    // the batch slots, then solo, before unpinning the shared planes.
+    SlotSession shared_solo(shared_pages != nullptr ? &ss : nullptr, SlotDelete{true, 0, nullptr, nullptr, false});
+    if (shared_pages != nullptr) {
+        constexpr auto cells = SharedKvPages::pool_cells;
+        constexpr auto capacity = SharedKvPages::pages_for(cells);
+        const auto resident = std::min<int64_t>(cells, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
+        if (!o.serve || o.batch < 1 || multi_gpu || o.vision || o.vision_in_engine || o.spec != 1 ||
+            o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > cells ||
+            SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) ||
+            shared_pages->capacity() != capacity || g.n_qsa_layers() <= 0)
+            return fatal_start_error("shared host KV requires a single text FP16 streaming stage with batch slots and spec off");
+
+        constexpr uint64_t bytes_per_head_dim = uint64_t{cells} * 2 * sizeof(uint16_t);   // K + V
+        constexpr uint64_t limit = std::numeric_limits<size_t>::max();
+        if (g.n_head_kv <= 0 || g.head_dim <= 0 ||
+            (uint64_t) g.n_head_kv > limit / bytes_per_head_dim / (uint64_t) g.head_dim)
+            return fatal_start_error("shared host KV plane size overflow");
+        const uint64_t layer_bytes = bytes_per_head_dim * g.n_head_kv * g.head_dim;
+        if ((uint64_t) g.n_qsa_layers() > limit / layer_bytes)
+            return fatal_start_error("shared host KV pool size overflow");
+
+        const basalt::core::OnDevice on0(0);
+        int dev = -1;
+        if (cudaGetDevice(&dev) != cudaSuccess || dev != 0)
+            return fatal_start_error("shared host KV requires CUDA0");
+        shared_pins.reserve((size_t) g.n_qsa_layers());
+        host_backing.reserve((size_t) g.n_qsa_layers());
+        for (int64_t q = 0; q < g.n_qsa_layers(); ++q) {
+            void* h = nullptr;
+            void* d = nullptr;
+            auto e = cudaHostAlloc(&h, (size_t) layer_bytes, cudaHostAllocMapped | cudaHostAllocPortable);
+            shared_pins.emplace_back(h, unpin);
+            if (e == cudaSuccess) e = cudaHostGetDevicePointer(&d, h, 0);
+            if (e != cudaSuccess)
+                return fatal_start_error(std::string("shared host KV pin/map failed: ") + cudaGetErrorString(e));
+            KvHostPools view{};
+            view.k_pool = static_cast<uint16_t*>(d);
+            view.v_pool = view.k_pool + layer_bytes / 2 / sizeof(uint16_t);
+            host_backing.push_back(view);
+        }
+        basalt::log::info("basalt generate", "shared FP16 host KV: %u cells, %llu pinned bytes",
+                          cells, (unsigned long long) (layer_bytes * g.n_qsa_layers()));
+    }
+
     uint64_t solo_kv_bytes = 0;   // the solo session's state on CUDA0, reported once it is known to be a session of its own
     // ---- THE ELASTIC KV.  A server on one GPU backs only the first core::kElasticKvBase cells of each session's K/V pools at
     // start; the rest of their VRAM goes to the expert cache as its tail, and a request that needs more cells takes
@@ -201,11 +256,12 @@ int sessions(Context& context) {
             return 1;
         }
         solo_kv_bytes = basalt::core::session_bytes(g, o.max_context, K, 0, hi0);
-        if (basalt::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0) == 0) {
+        if (shared_solo) shared_solo.get_deleter().buf = sbuf;
+        if (basalt::core::session_init(g, o.max_context, K, sbuf, ss, 0, hi0, host_backing, shared_pages) == 0) {
             basalt::log::error("basalt generate", "session_init failed");
             return 1;
         }
-        if (g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1)
+        if (!shared_pages && g.n_qsa_layers() > 0 && ss.qsa_states[ss.qsa_primary()].kv_mode == 1)
             basalt::log::info("basalt generate", "KV streaming: %lld of %lld cells per QSA layer in VRAM, the K/V in "
                                  "%.2f GiB of pinned RAM",
                          (long long) (ss.qsa_states[ss.qsa_primary()].n_slots * 4),
@@ -313,11 +369,14 @@ int sessions(Context& context) {
                 }
                 basalt::core::qsa_set_kv_lazy(lazy != nullptr);
                 if ((lazy == nullptr && cudaMalloc(&buf, bytes) != cudaSuccess) ||
-                    basalt::core::slot_state_init(g, slot_cap[(size_t) b], K, buf, *u, k == 0 ? ss : stages[k - 1]->ss, lo, hi) == 0) {
+                    basalt::core::slot_state_init(g, slot_cap[(size_t) b], K, buf, *u, k == 0 ? ss : stages[k - 1]->ss,
+                                                  lo, hi, host_backing, shared_pages) == 0) {
                     cudaGetLastError();
                     basalt::core::qsa_set_kv_lazy(false);
                     if (lazy != nullptr) delete lazy;
                     else if (buf != nullptr) cudaFree(buf);
+                    if (shared_pages != nullptr)
+                        return fatal_start_error("shared host KV: cannot initialize requested slot " + std::to_string(b));
                     size_t fb = 0, tb = 0;
                     basalt::core::gpu_mem_info(&fb, &tb);
                     basalt::log::warn("basalt generate", "--batch %d: slot %d's session does not fit on CUDA%d "
@@ -340,7 +399,8 @@ int sessions(Context& context) {
                 basalt::log::info("basalt generate", "--batch: slot %d on CUDA%d holds %lld tokens (%.2f GiB)", b, dev,
                              (long long) slot_cap[(size_t) b], (double) bytes / 1073741824.0);
             }
-            cudaDeviceSynchronize();
+            if (cudaDeviceSynchronize() != cudaSuccess && shared_pages != nullptr)
+                return fatal_start_error("shared host KV: slot initialization did not complete");
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
             basalt::log::info("basalt generate", "--batch: %d slot sessions on CUDA%d (%.2f GiB in all); %.2f GiB free",

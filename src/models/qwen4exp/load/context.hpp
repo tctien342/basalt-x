@@ -156,7 +156,8 @@ int model(Context& context);
 int layer_plan(Context& context);
 int weights(Context& context);
 int vision(Context& context);
-int sessions(Context& context);
+// No serving caller supplies a pool until mapped admission and restore are ready.
+int sessions(Context& context, basalt::core::SharedKvPages* shared_pages = nullptr);
 int sources(Context& context);
 int cache_size(Context& context);
 int cache_fill(Context& context);

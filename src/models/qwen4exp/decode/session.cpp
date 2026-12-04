@@ -22,6 +22,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <memory>
 #include <vector>
 
 namespace basalt::core {
@@ -37,6 +38,33 @@ uint64_t align_up(uint64_t n, uint64_t a) { return (n + a - 1) / a * a; }
 uint64_t gdn_state_floats(const ModelGeometry& g) {
     return (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
            (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
+}
+
+bool init_host_lease(const ModelGeometry& g, int64_t max_cells, SessionState& s, int64_t lo, int64_t hi,
+                     std::span<const basalt::kernels::KvHostPools> backing, SharedKvPages* pool) {
+    if (s.host_lease || s.host_pages) return false;
+    if (pool == nullptr) return backing.empty();
+    int dev = -1;
+    if (lo != 0 || hi != g.n_layers || backing.empty() || backing.size() != (size_t) g.n_qsa_layers() ||
+        basalt::kernels::qsa_real_shapes().page_size != SharedKvPages::cells_per_page ||
+        max_cells <= 0 || max_cells > SharedKvPages::pool_cells || !pool->capacity() ||
+        cudaGetDevice(&dev) != cudaSuccess || dev != 0) {
+        basalt::log::error("basalt", "invalid shared host KV session binding (requires full target on CUDA0)");
+        return false;
+    }
+    auto lease = std::make_unique<SharedKvPages::Lease>(*pool);
+    const size_t bytes = SharedKvPages::pages_for((uint32_t) max_cells) * sizeof(int32_t);
+    auto e = cudaMalloc(&s.host_pages, bytes);
+    if (e == cudaSuccess) e = cudaMemsetAsync(s.host_pages, 0xff, bytes, nullptr);
+    if (e == cudaSuccess) e = cudaStreamSynchronize(nullptr);
+    if (e != cudaSuccess) {
+        basalt::log::error("basalt", "shared host KV page table: %s", cudaGetErrorString(e));
+        if (s.host_pages != nullptr) (void) cudaFree(s.host_pages);
+        s.host_pages = nullptr;
+        return false;
+    }
+    s.host_lease = lease.release();
+    return true;
 }
 
 }  // namespace
@@ -69,9 +97,11 @@ uint64_t session_bytes(const ModelGeometry& g, int64_t max_cells, int64_t k, int
 }
 
 uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                      int64_t layer_lo, int64_t layer_hi) {
+                      int64_t layer_lo, int64_t layer_hi,
+                      std::span<const basalt::kernels::KvHostPools> host_backing, SharedKvPages* shared_pages) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
+    if (!init_host_lease(g, max_cells, s, layer_lo, layer_hi, host_backing, shared_pages)) return 0;
     uint8_t* p = (uint8_t*) base;
     uint64_t used = 0;
     auto take = [&](uint64_t bytes) {
@@ -110,9 +140,12 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     QsaKvGroup group;   // the layers' pool arrays share one range (elastic states)
     group.layers = s.qsa_alloc;
     qsa_set_kv_group(&group);
-    for (int64_t j = 0; j < s.qsa_alloc; ++j)
+    for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+        auto binding = shared_pages != nullptr ? host_backing[(size_t) j] : basalt::kernels::KvHostPools{};
+        binding.host_pages = s.host_pages;
         if (qsa_state_init(g, max_cells, qp + (j == 0 ? 0 : first + (uint64_t) (j - 1) * rest),
-                           s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0]) == 0) {
+                           s.qsa_states[s.qsa_ord0 + j], j == 0 ? nullptr : &s.qsa_states[s.qsa_ord0], 0,
+                           shared_pages != nullptr ? &binding : nullptr) == 0) {
             qsa_set_kv_group(nullptr);
             s.kv_group = group.arena;
             session_release(s);
@@ -120,6 +153,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
             s.qsa_states = nullptr;
             return 0;
         }
+    }
     qsa_set_kv_group(nullptr);
     if (group.arena != nullptr) { s.kv_group = group.arena; s.kv_extra.push_back(group.arena); }
     qsa_buffers_init(g, max_cells, s.qsa_buf_arena, s.qsa_bufs);
@@ -150,9 +184,11 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
 }
 
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
-                         const SessionState& rope_from, int64_t layer_lo, int64_t layer_hi) {
+                         const SessionState& rope_from, int64_t layer_lo, int64_t layer_hi,
+                         std::span<const basalt::kernels::KvHostPools> host_backing, SharedKvPages* shared_pages) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
+    if (!init_host_lease(g, max_cells, s, layer_lo, layer_hi, host_backing, shared_pages)) return 0;
     uint8_t* p = (uint8_t*) base;
     uint64_t used = 0;
     auto take = [&](uint64_t bytes) {
@@ -179,8 +215,11 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
     QsaKvGroup group;   // the layers' pool arrays share one range (elastic states)
     group.layers = s.qsa_alloc;
     qsa_set_kv_group(&group);
-    for (int64_t j = 0; j < s.qsa_alloc; ++j)
-        if (qsa_state_init(g, max_cells, qp + (uint64_t) j * rest, s.qsa_states[s.qsa_ord0 + j], rope) == 0) {
+    for (int64_t j = 0; j < s.qsa_alloc; ++j) {
+        auto binding = shared_pages != nullptr ? host_backing[(size_t) j] : basalt::kernels::KvHostPools{};
+        binding.host_pages = s.host_pages;
+        if (qsa_state_init(g, max_cells, qp + (uint64_t) j * rest, s.qsa_states[s.qsa_ord0 + j], rope, 0,
+                           shared_pages != nullptr ? &binding : nullptr) == 0) {
             qsa_set_kv_group(nullptr);
             s.kv_group = group.arena;
             session_release(s);
@@ -188,6 +227,7 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
             s.qsa_states = nullptr;
             return 0;
         }
+    }
     qsa_set_kv_group(nullptr);
     if (group.arena != nullptr) { s.kv_group = group.arena; s.kv_extra.push_back(group.arena); }
     s.ple_hist = (float*) take(ple_hist_bytes());
@@ -219,6 +259,17 @@ void slot_state_zero(SessionState& s, const ModelGeometry& g, void* stream) {
 }
 
 void session_release(SessionState& s) {
+    if (s.host_lease != nullptr) {
+        // Final destruction only: graph owners have already gone away. Never
+        // credit pages (or unpin the shared planes) on uncertain completion.
+        int dev = -1;
+        if (cudaGetDevice(&dev) != cudaSuccess || dev != 0 || cudaDeviceSynchronize() != cudaSuccess ||
+            cudaFree(s.host_pages) != cudaSuccess) {
+            basalt::log::error("basalt", "shared host KV: could not drain and release the slot page table");
+            std::abort();
+        }
+        s.host_pages = nullptr;
+    }
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) {
         QsaState& q = s.qsa_states[s.qsa_ord0 + j];
         if (q.owns_rope) {
@@ -226,6 +277,11 @@ void session_release(SessionState& s) {
             q.owns_rope = false;
         }
         qsa_state_release(q);
+    }
+    if (s.host_lease != nullptr) {
+        s.host_lease->pool.resize(*s.host_lease, 0);
+        delete s.host_lease;
+        s.host_lease = nullptr;
     }
     s.kv_extra.erase(std::remove(s.kv_extra.begin(), s.kv_extra.end(), s.kv_group), s.kv_extra.end());
     delete s.kv_group;

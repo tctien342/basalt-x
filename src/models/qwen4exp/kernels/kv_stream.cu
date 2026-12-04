@@ -31,6 +31,7 @@ struct Runs {
     uint8_t* dst[4];
     int len[4];
     int n;
+    const int32_t* host_pages;
 };
 
 // The INT8 pools' runs: codes, then the fp16 scales (host and device callers).
@@ -52,6 +53,7 @@ __host__ __device__ Runs runs_fp16(const QsaAttnPools& slots, const KvHostPools&
     r.src[0] = (const uint8_t*) host.k_pool; r.dst[0] = (uint8_t*) slots.k_pool; r.len[0] = bytes;
     r.src[1] = (const uint8_t*) host.v_pool; r.dst[1] = (uint8_t*) slots.v_pool; r.len[1] = bytes;
     r.n = 2;
+    r.host_pages = host.host_pages;
     return r;
 }
 
@@ -183,21 +185,26 @@ __global__ void __launch_bounds__(RT) resolve_kernel(KvStreamMap m, const int32_
     resolve_block(m, ids, steps, n_q, cap, page_size);
 }
 
-// Blocks blk, blk + nblk, ... of a copy: each copies one missed block's runs from the host copy into its slot, 16 B
-// per thread.
-__device__ void copy_misses(const KvStreamMap& m, const Runs& r, int blk, int nblk) {
-    const int need = m.ctl[2];
-    for (int k = blk; k < need; k += nblk) {
-        const long long b = m.miss_block[k], sl = m.miss_slot[k];
-        for (int a = 0; a < r.n; ++a) {
-            const uint4* src = reinterpret_cast<const uint4*>(r.src[a] + b * r.len[a]);
-            uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + sl * r.len[a]);
-            for (int i = threadIdx.x; i < r.len[a] / 16; i += blockDim.x) dst[i] = src[i];
-        }
+// Copy one logical block from the host copy to the given GPU page, 16 B per thread.
+__device__ void copy_page(const Runs& r, int64_t block, int64_t dst_page) {
+    const int64_t src_page = kv_host_page(r.host_pages, block);
+    for (int a = 0; a < r.n; ++a) {
+        const uint4* src = reinterpret_cast<const uint4*>(r.src[a] + src_page * r.len[a]);
+        uint4* dst = reinterpret_cast<uint4*>(r.dst[a] + dst_page * r.len[a]);
+        for (int i = threadIdx.x; i < r.len[a] / 16; i += blockDim.x) dst[i] = src[i];
     }
 }
 
+__device__ void copy_misses(const KvStreamMap& m, const Runs& r, int blk, int nblk) {
+    const int need = m.ctl[2];
+    for (int k = blk; k < need; k += nblk) copy_page(r, m.miss_block[k], m.miss_slot[k]);
+}
+
 __global__ void copy_kernel(KvStreamMap m, Runs r) { copy_misses(m, r, blockIdx.x, gridDim.x); }
+
+__global__ void stage_mapped_kernel(Runs r, int64_t n_blocks) {
+    for (int64_t b = blockIdx.x; b < n_blocks; b += gridDim.x) copy_page(r, b, b);
+}
 
 // Block j: segment j's rows resolve into its slot's map.  A segment without a slot or rows, or a resident slot (null
 // map), does nothing.  The segments name distinct slots, so no two blocks touch one map.
@@ -325,6 +332,11 @@ void kv_stage_from_host(const QsaAttnPools& stage, const KvHostPools& host, int 
                         const QsaShapes& s, void* stream) {
     if (n_blocks <= 0) return;
     const Runs r = runs_of(stage, host, fmt, s);
+    if (r.host_pages) {
+        stage_mapped_kernel<<<96, 128, 0, (cudaStream_t) stream>>>(r, n_blocks);
+        check("stage mapped");
+        return;
+    }
     for (int a = 0; a < r.n; ++a)
         if (cudaMemcpyAsync(r.dst[a], r.src[a], (size_t) (n_blocks * r.len[a]), cudaMemcpyDefault,
                             (cudaStream_t) stream) != cudaSuccess)
