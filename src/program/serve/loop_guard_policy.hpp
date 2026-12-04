@@ -24,7 +24,7 @@ public:
             return None;
         }
         ++at_;
-        const auto hit = detector_.push(id, bytes);
+        const auto hit = detector_.push(id, bytes, thinking_);
         if (!hit) {
             level = 0;
             return None;
