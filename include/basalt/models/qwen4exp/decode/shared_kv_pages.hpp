@@ -17,7 +17,8 @@ enum class SharedKvPublish { Ready, Full, RolledBack, Uncertain, Invalid };
 class SharedKvPages {
 public:
     static constexpr uint32_t cells_per_page = 4;
-    static constexpr uint32_t pool_cells = 1u << 20;
+    static constexpr uint32_t max_slot_cells = 1u << 20;
+    static constexpr uint32_t pool_cells = 1u << 21;
     static constexpr uint32_t pages_for(uint32_t cells) {
         return cells / cells_per_page + (cells % cells_per_page != 0);
     }

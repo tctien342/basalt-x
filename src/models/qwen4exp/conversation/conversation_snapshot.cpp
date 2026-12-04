@@ -162,8 +162,9 @@ bool transfer(void* dst, const void* src, size_t n, std::string& error) {
 bool read_host_pages(const QsaState& st, Layout& l, std::string& error) {
     if (!st.host.host_pages || !l.cells) return true;
     const size_t count = size_t(l.cells / l.page_size);
+    const auto host_pages = st.host_n_pages > 0 ? st.host_n_pages : st.n_pages;
     size_t pool_bytes = 0;
-    if (!conversation_detail::product(pool_bytes, {uint64_t(st.n_pages), l.data / count}) ||
+    if (!conversation_detail::product(pool_bytes, {uint64_t(host_pages), l.data / count}) ||
         count > SIZE_MAX / sizeof(int32_t)) {
         error = "conversation snapshot: mapped host page extent overflow";
         return false;
@@ -171,7 +172,7 @@ bool read_host_pages(const QsaState& st, Layout& l, std::string& error) {
     l.host_pages.resize(count);
     if (!transfer(l.host_pages.data(), st.host.host_pages, count * sizeof(int32_t), error)) return false;
     for (int32_t id : l.host_pages) {
-        if (id < 0 || id >= st.n_pages) {
+        if (id < 0 || id >= host_pages) {
             error = "conversation snapshot: unbacked or out-of-range host page";
             return false;
         }

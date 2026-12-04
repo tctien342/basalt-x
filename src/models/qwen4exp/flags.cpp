@@ -9,6 +9,8 @@
 #include "basalt/models/qwen4exp/options.hpp"
 
 #include <algorithm>
+#include <charconv>
+#include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -34,6 +36,15 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--ple-delay-us") o.ple_delay_us = std::atof(args.next("--ple-delay-us"));
     else if (a == "--kv") o.kv = args.next("--kv");
     else if (a == "--kv-resident") o.kv_resident = std::atoll(args.next("--kv-resident"));
+    else if (a == "--kv-pool-cells") {
+        const std::string v = args.next("--kv-pool-cells");
+        const auto parsed = std::from_chars(v.data(), v.data() + v.size(), o.kv_pool_cells);
+        if (parsed.ec != std::errc{} || parsed.ptr != v.data() + v.size() ||
+            o.kv_pool_cells < 1 || o.kv_pool_cells > core::SharedKvPages::pool_cells) {
+            basalt::log::error("basalt", "--kv-pool-cells expects 1..%u cells", core::SharedKvPages::pool_cells);
+            code = 2;
+        }
+    }
     else if (a == "--no-capture") o.no_capture = true;
     else if (a == "--no-pool") o.no_pool = true;
     else if (a == "--diag-main-card-bits") basalt::core::diagnostics().main_card_bits = true;

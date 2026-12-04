@@ -235,6 +235,7 @@ struct QsaState {
     KvArena* kv_group = nullptr;
     int64_t page_mul = 1;
     int64_t n_pages = 0;
+    int64_t host_n_pages = 0;  ///< physical shared backing extent; zero for identity backing
     int64_t max_cells = 0;
 
     /// KV STREAMING (`kv_stream.hpp`). `kv_mode` 0: every page in VRAM, identity

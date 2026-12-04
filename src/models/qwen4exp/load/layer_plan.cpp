@@ -26,10 +26,13 @@ int layer_plan(Context& context) {
     // soon as it can.
     using basalt::core::SharedKvPages;
     const bool shared_host = o.kv_pool && o.serve && o.batch > 1 && o.kv == "fp16" && o.kv_resident > 0 && !*context.split_same &&
-        g.n_qsa_layers() == 10 && g.n_embd == 2048 && o.max_context > 0 && o.max_context <= SharedKvPages::pool_cells &&
+        g.n_qsa_layers() == 10 && g.n_embd == 2048 && o.max_context > 0 && o.max_context <= SharedKvPages::max_slot_cells &&
         SharedKvPages::pages_for((uint32_t) o.max_context) >
             SharedKvPages::pages_for((uint32_t) std::min(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min())));
-    SharedKvPages pages(shared_host ? SharedKvPages::pages_for((uint32_t) o.max_context) : 0);
+    const int64_t pool_cells = o.kv_pool_cells > 0 ? o.kv_pool_cells : o.max_context;
+    if (o.kv_pool_cells && (!shared_host || o.vision || o.vision_in_engine || pool_cells < o.max_context))
+        return fatal_start_error("--kv-pool-cells requires shared text FP16 streaming with multiple slots and capacity >= --max-context");
+    SharedKvPages pages(shared_host ? SharedKvPages::pages_for((uint32_t) pool_cells) : 0);
     if (shared_host) context.host_kv_pages = &pages;
     // The shared host configuration keeps the routed experts in VRAM during prefill too.
     const bool pf_borrow = !o.expert_profile.empty() && !(shared_host && o.peer_device >= 1);

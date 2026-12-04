@@ -42,6 +42,7 @@ void usage() {
                  "  --kv fp8             compressed-attention caches (their default): FP8 window rows and FP4\n"
                  "                       compressed rows and index keys, rounded as the model's reference; fp16 keeps\n"
                  "                       them unrounded. Each model takes its own --kv values (docs/models)\n"
+                 "  --kv-pool-cells N    Qwen4 shared FP16 host pool cells (default: --max-context; up to 2097152)\n"
                  "  --kv-resident N      KV streaming: keep N cells of each QSA layer in VRAM (min 20480) and the\n"
                  "                       whole K/V in pinned RAM; the freed VRAM goes to expert slots. 0 (default):\n"
                  "                       all of it in VRAM. A context of N cells or fewer is not streamed.\n"

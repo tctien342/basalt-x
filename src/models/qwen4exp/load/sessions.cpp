@@ -189,11 +189,11 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     if (shared_pages != nullptr) {
         const auto capacity = shared_pages->capacity();
         const auto cells = capacity * SharedKvPages::cells_per_page;
-        const auto resident = std::min<int64_t>(cells, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
+        const auto resident = std::min<int64_t>(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
         if (!o.serve || o.batch < 1 || split_same || o.vision || o.vision_in_engine ||
-            o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::pool_cells ||
-            capacity != SharedKvPages::pages_for((uint32_t) o.max_context) ||
-            capacity <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
+            o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::max_slot_cells ||
+            capacity < SharedKvPages::pages_for((uint32_t) o.max_context) || cells > SharedKvPages::pool_cells ||
+            SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
             return fatal_start_error("shared host KV requires text FP16 streaming with batch slots on distinct devices");
         if (o.spec > 1 && (o.mtp.empty() || !o.dflash2.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
             return fatal_start_error("shared host KV speculation requires MTP with a bounded draft window");

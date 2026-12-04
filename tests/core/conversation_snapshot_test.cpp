@@ -279,6 +279,13 @@ void mapped_host_snapshot() {
     cuda_check(cudaMemset(dst_pages, 0xff, table_bytes));
     src.state.host.host_pages = src_pages;
     dst.state.host.host_pages = dst_pages;
+    // Four logical pages can name any of the 24 allocated physical pages.
+    for (auto* f : {&src, &dst}) {
+        f->state.host_n_pages = f->state.n_pages;
+        f->state.n_pages = 4;
+        f->state.max_cells = 16;
+        f->state.map.n_blocks = 4;
+    }
     cuda_check(cudaMemcpy(src_pages, a.data(), sizeof(a), cudaMemcpyHostToDevice));
     cuda_check(cudaMemcpy(dst_pages, b.data(), sizeof(b), cudaMemcpyHostToDevice));
     src.fill(17); linear.fill(17); dst.fill(91);
@@ -321,9 +328,12 @@ void mapped_host_snapshot() {
 
     auto physical = dst.state;
     physical.host.host_pages = nullptr;
+    physical.n_pages = physical.host_n_pages;
+    physical.max_cells = physical.n_pages * shapes.page_size;
+    physical.map.n_blocks = physical.n_pages;
     ConversationKv before, after;
     check(conversation_kv_save(before,physical,g,physical.max_cells,true,err),"capture destination sentinel");
-    for (int32_t bad : {-1, int32_t(dst.state.n_pages)}) {
+    for (int32_t bad : {-1, int32_t(dst.state.host_n_pages)}) {
         cuda_check(cudaMemcpy(dst_pages + 3, &bad, sizeof(bad), cudaMemcpyHostToDevice));
         check(!conversation_kv_restore(image,dst.state,g,end,true,err),"reject invalid final mapped page before writes");
     }

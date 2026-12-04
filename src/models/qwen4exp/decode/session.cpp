@@ -48,7 +48,7 @@ bool init_host_lease(const ModelGeometry& g, int64_t max_cells, SessionState& s,
     if (lo < 0 || hi > g.n_layers || hi / interval <= lo / interval ||
         backing.empty() || backing.size() != (size_t) g.n_qsa_layers() ||
         basalt::kernels::qsa_real_shapes().page_size != SharedKvPages::cells_per_page ||
-        max_cells <= 0 || max_cells > SharedKvPages::pool_cells ||
+        max_cells <= 0 || max_cells > SharedKvPages::max_slot_cells ||
         SharedKvPages::pages_for((uint32_t) max_cells) > pool->capacity()) {
         basalt::log::error("basalt", "invalid shared host KV stage session binding");
         return false;
@@ -155,6 +155,7 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
             s.qsa_states = nullptr;
             return 0;
         }
+        if (shared_pages) s.qsa_states[s.qsa_ord0 + j].host_n_pages = shared_pages->capacity();
     }
     qsa_set_kv_group(nullptr);
     if (group.arena != nullptr) { s.kv_group = group.arena; s.kv_extra.push_back(group.arena); }
@@ -229,6 +230,7 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
             s.qsa_states = nullptr;
             return 0;
         }
+        if (shared_pages) s.qsa_states[s.qsa_ord0 + j].host_n_pages = shared_pages->capacity();
     }
     qsa_set_kv_group(nullptr);
     if (group.arena != nullptr) { s.kv_group = group.arena; s.kv_extra.push_back(group.arena); }
