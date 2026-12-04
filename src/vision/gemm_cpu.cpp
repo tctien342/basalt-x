@@ -1,4 +1,4 @@
-// src/vision/gemm_cpu.cpp - see gemm_cpu.hpp.  AVX2 + FMA: a 4 x 4 register tile, bf16 widened by a shift.
+// src/vision/gemm_cpu.cpp - see gemm_cpu.hpp. AVX2 + FMA blocked matrix products.
 #include "gemm_cpu.hpp"
 
 #include "basalt/platform/compiler.hpp"
@@ -7,6 +7,7 @@
 #include <cstring>
 #include <immintrin.h>
 #include <thread>
+#include <type_traits>
 #include <vector>
 
 namespace basalt::vision {
@@ -28,48 +29,88 @@ inline float hsum(__m256 v) {
     return _mm_cvtss_f32(a);
 }
 
-// Y rows [m0,m0+rows) x columns [n0, n0+4): W rows as fp32 in wf (4 x K)
-void tile(const float* X, const float* wf, float* Y, int m0, int rows, int n0, int ncols, int N, int K) {
-    __m256 acc[4][4];
+// At most 12 accumulators, three X vectors and one W vector fit in the 16 AVX2 registers.
+// Each output sees the original k+=8 FMA chain, horizontal sum, then scalar tail.
+template <int Rows>
+void tile(const float* x, const float* w, float* y, int nc, int N, int K) {
+    const float* wc[4];
+    for (int j = 0; j < 4; ++j) wc[j] = j < nc ? w + (size_t) j * K : w;
+    __m256 acc[Rows][4];
     for (auto& r : acc) for (auto& a : r) a = _mm256_setzero_ps();
     int k = 0;
     for (; k + 8 <= K; k += 8) {
-        __m256 w[4];
-        for (int j = 0; j < 4; ++j) w[j] = _mm256_loadu_ps(wf + (size_t) j * K + k);
-        for (int i = 0; i < rows; ++i) {
-            const __m256 xv = _mm256_loadu_ps(X + (size_t) (m0 + i) * K + k);
-            for (int j = 0; j < 4; ++j) acc[i][j] = _mm256_fmadd_ps(xv, w[j], acc[i][j]);
+        __m256 xv[Rows];
+        for (int i = 0; i < Rows; ++i) xv[i] = _mm256_loadu_ps(x + (size_t) i * K + k);
+        for (int j = 0; j < 4; ++j) {
+            const __m256 wv = _mm256_loadu_ps(wc[j] + k);
+            for (int i = 0; i < Rows; ++i) acc[i][j] = _mm256_fmadd_ps(xv[i], wv, acc[i][j]);
         }
     }
-    for (int i = 0; i < rows; ++i)
-        for (int j = 0; j < ncols; ++j) {
+    for (int i = 0; i < Rows; ++i)
+        for (int j = 0; j < nc; ++j) {
             float s = hsum(acc[i][j]);
-            for (int kk = k; kk < K; ++kk) s += X[(size_t) (m0 + i) * K + kk] * wf[(size_t) j * K + kk];
-            Y[(size_t) (m0 + i) * N + n0 + j] = s;
+            for (int kk = k; kk < K; ++kk) s += x[(size_t) i * K + kk] * wc[j][kk];
+            y[(size_t) i * N + j] = s;
         }
 }
 
-template <class LoadRow>
-void run(const float* X, float* Y, int M, int N, int K, int threads, LoadRow load) {
-    threads = std::max(1, std::min(threads, (N + 3) / 4));
-    auto work = [&](int a, int b) {   // column tiles [a, b)
-        std::vector<float> wf((size_t) 4 * K);
-        for (int t = a; t < b; ++t) {
-            const int n0 = t * 4, nc = std::min(4, N - n0);
-            for (int j = 0; j < 4; ++j) {
-                if (j < nc) load(n0 + j, wf.data() + (size_t) j * K);
-                else std::fill_n(wf.data() + (size_t) j * K, K, 0.0f);
+// Reuse an X row block across consecutive column tiles before moving on to the next block.
+void panel(const float* X, const float* W, float* Y, int M, int N, int K, int ncols) {
+    constexpr int MR = 3, NR = 4;
+    constexpr size_t x_budget = 96 * 1024;  // leave room for W and Y in the 256 KiB Broadwell L2
+    const int mb = MR * std::max(1, (int) (x_budget / (sizeof(float) * K * MR)));
+    for (int m0 = 0; m0 < M; m0 += mb) {
+        const int rows = std::min(mb, M - m0);
+        for (int n = 0; n < ncols; n += NR) {
+            const int nc = std::min(NR, ncols - n);
+            const float* w = W + (size_t) n * K;
+            const float* x = X + (size_t) m0 * K;
+            float* y = Y + (size_t) m0 * N + n;
+            int m = 0;
+            for (; m + MR <= rows; m += MR)
+                tile<MR>(x + (size_t) m * K, w, y + (size_t) m * N, nc, N, K);
+            if (rows - m == 2) tile<2>(x + (size_t) m * K, w, y + (size_t) m * N, nc, N, K);
+            if (rows - m == 1) tile<1>(x + (size_t) m * K, w, y + (size_t) m * N, nc, N, K);
+        }
+    }
+}
+
+template <class Weight>
+void run(const float* X, const Weight* W, float* Y, int M, int N, int K, int threads) {
+    if (K == 0) { std::fill_n(Y, (size_t) M * N, 0.0f); return; }
+    constexpr int NR = 4;
+    const int tiles = 1 + (N - 1) / NR;
+    threads = std::max(1, std::min(threads, tiles));
+    auto work = [&](int a, int b) {
+        const int n0 = a * NR;
+        const int cols = (b == tiles ? N : b * NR) - n0;
+        if constexpr (std::is_same_v<Weight, float>) {
+            panel(X, W + (size_t) n0 * K, Y + n0, M, N, K, cols);
+        } else {
+            // Expand each BF16 row once. Bound scratch per worker independently of N.
+            constexpr size_t w_budget = 512 * 1024;
+            const int nb = NR * std::max(1, (int) (w_budget / (sizeof(float) * K * NR)));
+            std::vector<float> wf((size_t) std::min(nb, cols) * K);
+            for (int n = 0; n < cols; n += nb) {
+                const int nc = std::min(nb, cols - n);
+                const uint16_t* w = W + (size_t) (n0 + n) * K;
+                const size_t count = (size_t) nc * K;
+                for (size_t i = 0; i < count; ++i) {
+                    const uint32_t u = (uint32_t) w[i] << 16;
+                    std::memcpy(wf.data() + i, &u, 4);
+                }
+                panel(X, wf.data(), Y + n0 + n, M, N, K, nc);
             }
-            for (int m0 = 0; m0 < M; m0 += 4) tile(X, wf.data(), Y, m0, std::min(4, M - m0), n0, nc, N, K);
         }
     };
-    const int tiles = (N + 3) / 4;
+    if (threads == 1) { work(0, tiles); return; }
     std::vector<std::thread> ts;
-    for (int t = 0; t < threads; ++t) {
+    ts.reserve(threads - 1);
+    for (int t = 1; t < threads; ++t) {
         const int a = (int) ((int64_t) tiles * t / threads), b = (int) ((int64_t) tiles * (t + 1) / threads);
-        if (threads == 1) work(a, b);
-        else ts.emplace_back(work, a, b);
+        ts.emplace_back(work, a, b);
     }
+    work(0, tiles / threads);
     for (auto& t : ts) t.join();
 }
 
@@ -88,18 +129,12 @@ void gemm_bf16w(const float* X, const uint16_t* W, float* Y, int M, int N, int K
         for (size_t i = 0; i < xr.size(); ++i) xr[i] = bf16_round(X[i]);
         X = xr.data();
     }
-    run(X, Y, M, N, K, threads, [&](int n, float* dst) {
-        const uint16_t* w = W + (size_t) n * K;
-        for (int k = 0; k < K; ++k) {
-            const uint32_t u = (uint32_t) w[k] << 16;
-            std::memcpy(dst + k, &u, 4);
-        }
-    });
+    run(X, W, Y, M, N, K, threads);
 }
 
 void gemm_f32w(const float* X, const float* W, float* Y, int M, int N, int K, int threads) {
     if (M <= 0 || N <= 0 || K < 0) return;
-    run(X, Y, M, N, K, threads, [&](int n, float* dst) { std::memcpy(dst, W + (size_t) n * K, sizeof(float) * K); });
+    run(X, W, Y, M, N, K, threads);
 }
 
 }  // namespace basalt::vision
