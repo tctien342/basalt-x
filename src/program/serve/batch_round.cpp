@@ -824,25 +824,33 @@ bool Runtime::batch_round() {
             }
         }
     }
-    if (act.empty()) return true;
-    // a model that measures its rounds serves one ready slot while the others wait where that measured more tokens a ms: the
-    // slot served last keeps its turn while it runs (its solo windows stay bound), else the one that started first
     const int n_ready = (int) act.size();
+    if (n_ready < 2) serial_b_ = -1;
+    if (act.empty()) return true;
     const bool serial_measured = n_ready >= 2 && !any_reading && slot_session(act[0]).measured_rounds() &&
                                  slot_session(act[0]).batch_rows() > 0;
-    if (serial_measured && !serial_policy.batch(n_ready)) {
-        int one = -1;
-        for (const int b : act)
-            if (b == serial_b_) one = b;
-        if (one < 0) {
-            one = act[0];
-            for (const int b : act)
-                if (bs[(size_t) b].t0 < bs[(size_t) one].t0) one = b;
+    const bool serial_turn = serial_measured && !serial_policy.batch(n_ready);
+    if (serial_turn) {
+        constexpr int kSerialSliceTokens = 96;
+        int one = serial_b_;
+        if (one < 0 || serial_left_ == 0 || std::find(act.begin(), act.end(), one) == act.end() ||
+            bs[(size_t) one].t0 != serial_began_) {
+            if (one < 0) {
+                one = act[0];
+                for (const int b : act)
+                    if (bs[(size_t) b].t0 < bs[(size_t) one].t0) one = b;
+            } else {
+                // act is sorted by slot ID. Advance once (including after cancel or reuse), wrapping over ready slots only.
+                const auto next = std::upper_bound(act.begin(), act.end(), one);
+                one = next == act.end() ? act.front() : *next;
+            }
+            serial_b_ = one;
+            serial_began_ = bs[(size_t) one].t0;
+            serial_left_ = kSerialSliceTokens;
         }
         for (const int b : act)
             if (b != one) bs[(size_t) b].gap_armed = false;   // a wait for its turn is not a judged gap
         act.assign(1, one);
-        serial_b_ = one;
     }
     lone_round = act.size() == 1;
     const auto all_act_pipe_ok = [&] {
@@ -919,7 +927,8 @@ bool Runtime::batch_round() {
     // to batch_cap rows, so a slot reading its prompt's forced rows is not held to a draft share
     const bool measured = slot_session(act[0]).measured_rounds();
     const bool spec = !measured || spolicy.draft(n_act);
-    const int cap = std::min(batch_cap, spec ? slot_session(act[0]).round_rows(n_act) : n_act);
+    int cap = std::min(batch_cap, spec ? slot_session(act[0]).round_rows(n_act) : n_act);
+    if (serial_turn) cap = std::min(cap, serial_left_);   // full acceptance cannot overrun the slice
     std::vector<SlotWin> wins;
     std::vector<int> rows;
     int spec_cap = 0, per_slot_cap = 0;
@@ -1054,6 +1063,7 @@ bool Runtime::batch_round() {
     const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
     if (measured) spolicy.observe(round_tokens, round_ms);
     if (serial_measured) serial_policy.observe(round_tokens, round_ms);
+    if (serial_turn) serial_left_ -= round_tokens;   // joint probes do not spend or replenish this serial slice
     return true;
 }
 
