@@ -1232,7 +1232,7 @@ class Service:
         (same prefix, cache kept) and follows as a short system turn right before it."""
         kwargs = self.minimal_off(kwargs)
         if kwargs.get("reasoning_effort") not in (None, ""):
-            kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(kwargs["reasoning_effort"]))
+            kwargs = dict(kwargs, reasoning_effort=self.dialect.effort_level(self.own_effort(kwargs["reasoning_effort"])))
         kwargs = self.dialect.template_kwargs(kwargs)
         effort = kwargs.get("reasoning_effort")
         off = kwargs.get("enable_thinking") is False
@@ -1269,6 +1269,10 @@ class Service:
         if kwargs.get("reasoning_effort") != "minimal" or self.dialect.minimal_effort:
             return kwargs
         return {**{k: v for k, v in kwargs.items() if k != "reasoning_effort"}, "enable_thinking": False}
+
+    def own_effort(self, level):
+        """A client's xhigh is its own level only for a template that has one; elsewhere it is max."""
+        return "max" if level == "xhigh" and not self.dialect.own_xhigh else level
 
     def thinking_kwargs(self, kwargs: dict) -> dict:
         """The request's template kwargs, with the server's default effort when it names no effort and no thinking
@@ -1350,6 +1354,8 @@ class Service:
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
         kwargs = self.thinking_kwargs(kwargs)
+        # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
+        # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.name == "qwen4" and kwargs.get("reasoning_effort") == "max" and self.thinking_on(kwargs)
         try:
             return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,

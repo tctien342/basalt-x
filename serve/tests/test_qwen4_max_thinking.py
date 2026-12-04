@@ -75,6 +75,19 @@ class Qwen4MaxThinking(unittest.TestCase):
         self.assertEqual(choice["finish_reason"], "stop")
         self.assertEqual(body["usage"]["completion_tokens"], len(thought) + 7)  # close, 'Four.', EOS
 
+    def test_xhigh_is_the_template_level_and_max_is_the_servers_own(self):
+        from serve.service import _MaxThinkingIds, _MaxThinkingText
+        tok, dialect = Tok(), Qwen4()
+        svc = Service(BudgetEngine(tok, takes_text=False, room=None), tok, dialect.template(""), dialect=dialect)
+        for effort, is_max in (("high", False), ("xhigh", False), ("max", True), ("maximum", True)):
+            with self.subTest(effort=effort):
+                messages, tools, kwargs = openai_to_messages(
+                    {"messages": [{"role": "user", "content": "2+2?"}], "reasoning_effort": effort})
+                ids, _thinking, _total = svc.prepare(messages, tools, kwargs, 64)
+                level = "high" if effort == "high" else "xhigh"
+                self.assertIn(f"Reasoning effort is set to {level}.", tok.decode(list(ids)))
+                self.assertEqual(isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)), is_max)
+
     def test_max_with_short_total_keeps_a_complete_answer(self):
         body, engine = self.generate({"reasoning_effort": "max"}, 20)
         self.assert_split(body, engine, first_cap=10, thought=engine.THOUGHT[:10], answer_cap=9)

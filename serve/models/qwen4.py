@@ -59,8 +59,11 @@ class Qwen4(Qwen):
     def parser(self, thinking, tools, stream_tools=True):
         return Qwen4Parser(thinking=thinking, tools=tools, stream_tools=stream_tools)
 
+    own_xhigh = True   # the encoder's levels are off, low, high and xhigh; max is the server's own (Service.own_effort)
+
     def effort_level(self, level):
-        """The frontend's level as the encoder takes it: it knows xhigh, high and low, so medium is high, its default."""
+        """The frontend's level as the encoder takes it: it knows xhigh, high and low, so medium is high, its default,
+        and the server's max renders as xhigh."""
         if isinstance(level, int):
             raise ValueError(f"unknown reasoning effort {level!r}: use none, low, medium, high or max")
         return {"max": "xhigh", "xhigh": "xhigh", "high": "high", "medium": "high", "low": "low"}.get(level, level)

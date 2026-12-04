@@ -95,10 +95,11 @@ IMAGE_PARTS = ("image_url", "input_image", "image")
 VIDEO_PARTS = ("video_url", "input_video", "video")
 VIDEO_OPTIONS = ("fps", "max_frames")         # a video part's own sampling, as vLLM takes them
 
-# client spellings of a thinking level -> minimal, low, medium, high, max or none; a dialect says what its template takes
-# for each (minimal is thinking off for a template with no such level: Service.thinking_kwargs)
+# client spellings of a thinking level -> minimal, low, medium, high, xhigh, max or none; a dialect says what its template
+# takes for each (minimal is thinking off for a template with no such level: Service.thinking_kwargs; xhigh is max for a
+# dialect without its own xhigh: Dialect.own_xhigh)
 EFFORT = {"none": None, "off": None, "minimal": "minimal", "disabled": None, "false": None, "no_think": None,
-          "low": "low", "medium": "medium", "high": "high", "xhigh": "max", "max": "max", "maximum": "max"}
+          "low": "low", "medium": "medium", "high": "high", "xhigh": "xhigh", "max": "max", "maximum": "max"}
 
 
 def effort_kwargs(value) -> dict:
