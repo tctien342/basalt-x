@@ -132,6 +132,92 @@ std::vector<HostArray> host_arrays(const Pools& x, const Pools& y, int fmt, cons
     return {{host_of(x.p.k_pool), host_of(y.p.k_pool), n}, {host_of(x.p.v_pool), host_of(y.p.v_pool), n}};
 }
 
+bool run_selected_stage() {
+    auto s = k::qsa_real_shapes();
+    s.n_head = basalt::models::qwen4exp::kA3b.heads;
+    constexpr int page_values = 2 * 4 * 256, slots = 3, past = 9, end = 13;
+    // Two fresh slots, including the tail at logical page 2. Two disjoint historical
+    // pages overflow together, but each query fits. The host order is deliberately fragmented.
+    Pools host, resident, stage, identity;
+    host.alloc(5, s, k::kKvF16, true);
+    resident.alloc(1, s, k::kKvF16, false);
+    stage.alloc(slots, s, k::kKvF16, false);
+    identity.alloc(4, s, k::kKvF16, false);
+    int32_t *hmap = dalloc<int32_t>(4), *rmap = dalloc<int32_t>(4), *imap = dalloc<int32_t>(4);
+    const int32_t hp[] = {4, 1, 3, 0}, rp[] = {0, -1, -1, -1}, ip[] = {0, 1, 2, 3};
+    ck(cudaMemcpy(hmap, hp, sizeof hp, cudaMemcpyHostToDevice), "selected host map");
+    ck(cudaMemcpy(rmap, rp, sizeof rp, cudaMemcpyHostToDevice), "selected resident map");
+    ck(cudaMemcpy(imap, ip, sizeof ip, cudaMemcpyHostToDevice), "selected identity map");
+    host.p.host_pages = hmap;
+    auto* ids = dalloc<int32_t>(6);
+    auto* steps = dalloc<int32_t>(2 * k::kStepCount);
+    const int32_t selection[6] = {0, 8, 9, 4, 8, 12};
+    int32_t hs[2 * k::kStepCount];
+    k::qsa_step_fill(hs, 9, s);
+    k::qsa_step_fill(hs + k::kStepCount, 12, s);
+    hs[k::kStepWidth] = hs[k::kStepCount + k::kStepWidth] = 3;
+    ck(cudaMemcpy(ids, selection, sizeof selection, cudaMemcpyHostToDevice), "selected ids");
+    ck(cudaMemcpy(steps, hs, sizeof hs, cudaMemcpyHostToDevice), "selection steps");
+    const k::KvSelectedStage w{dalloc<int32_t>(4), dalloc<uint32_t>(1), dalloc<int32_t>(slots),
+                               dalloc<int32_t>(1), slots};
+    const auto pools = stage.attn(w.page_table);
+    for (int a = 0; a < 2; ++a) {
+        auto plane = [a](Pools& x) { return a == 0 ? x.p.k_pool : x.p.v_pool; };
+        std::vector<uint16_t> page(page_values);
+        for (int b = 0; b < 4; ++b) {
+            std::fill(page.begin(), page.end(), (uint16_t) (0x3300 + a * 64 + b * 128));
+            ck(cudaMemcpy(plane(identity) + b * page_values, page.data(), page.size() * 2, cudaMemcpyHostToDevice), "reference page");
+            if (b == 0)
+                ck(cudaMemcpy(plane(resident), page.data(), page.size() * 2, cudaMemcpyHostToDevice), "resident page");
+            else
+                std::memcpy(const_cast<uint8_t*>(host_of(plane(host))) + hp[b] * page_values * sizeof(uint16_t),
+                            page.data(), page.size() * sizeof(uint16_t));
+        }
+    }
+    bool fits = true;
+    const auto copy = [&](int first, int n, bool tail) {
+        return k::kv_stage_selected_fp16(pools, resident.attn(rmap), host.p, w, ids + first * 3,
+                   steps + first * k::kStepCount, n, 3, past, end, tail, fits, nullptr);
+    };
+    bool ok = copy(0, 2, true) && !fits;
+    auto* q = dalloc<float>(2 * s.n_head * s.head_dim);
+    auto* scratch = dalloc<float>(2 * k::qsa_decode_attn_scratch_floats(3, s));
+    const auto stride = s.n_head * s.head_dim;
+    auto* ref = dalloc<float>(2 * stride);
+    auto* out = dalloc<float>(2 * stride);
+    k::qsa_decode_attn_batch(q, identity.attn(imap), ids, steps, 3, s, scratch, ref, 2, nullptr);
+    for (int i = 0; i < 2; ++i) {
+        ok &= copy(i, 1, i == 0) && fits;
+        if (i == 0) {  // Copy only fresh rows, just as append does. The old partial tail stays as staged.
+            constexpr int kv_values = 4 * 256;
+            for (int a = 0; a < 2; ++a) {
+                const auto* src = a == 0 ? identity.p.k_pool : identity.p.v_pool;
+                auto* dst = a == 0 ? stage.p.k_pool : stage.p.v_pool;
+                for (int h = 0; h < 2; ++h) {
+                    const int j = h * kv_values + 256;
+                    ck(cudaMemcpy(dst + j, src + 2 * page_values + j, (kv_values - 256) * 2,
+                                  cudaMemcpyDeviceToDevice), "append into staged tail");
+                }
+                ck(cudaMemcpy(dst + page_values, src + 3 * page_values, page_values * 2,
+                              cudaMemcpyDeviceToDevice), "append fresh page");
+            }
+        }
+        k::qsa_decode_attn_batch(q + i * stride, pools, ids + i * 3, steps + i * k::kStepCount,
+                                 3, s, scratch, out + i * stride, 1, nullptr);
+    }
+    std::vector<float> want(2 * stride), got(2 * stride);
+    const size_t bytes = want.size() * sizeof(float);
+    ck(cudaMemcpy(want.data(), ref, bytes, cudaMemcpyDeviceToHost), "reference attention");
+    ck(cudaMemcpy(got.data(), out, bytes, cudaMemcpyDeviceToHost), "selected attention");
+    int32_t after_ids[6], after_map[4];
+    ck(cudaMemcpy(after_ids, ids, sizeof selection, cudaMemcpyDeviceToHost), "check unchanged IDs");
+    ck(cudaMemcpy(after_map, rmap, sizeof rp, cudaMemcpyDeviceToHost), "check unchanged resident map");
+    ok &= std::memcmp(want.data(), got.data(), bytes) == 0 &&
+          std::equal(after_ids, after_ids + 6, selection) && std::equal(after_map, after_map + 4, rp);
+    std::printf("compact FP16 selected stage (overflow/retry, resident+mapped, partial tail): %s\n", ok ? "exact" : "FAIL");
+    return ok;
+}
+
 bool run_mapped_fp16() {
     const k::QsaShapes s = k::qsa_real_shapes();
     constexpr int fmt = k::kKvF16;
@@ -638,7 +724,8 @@ int main(int argc, char** argv) {
     basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;
     const bool e = run_segments(k::kKvF16, false);
     const bool f = run_mapped_fp16();
-    if (!a || !b || !c || !d || !e || !f) ++g_fail;
+    const bool g = run_selected_stage();
+    if (!a || !b || !c || !d || !e || !f || !g) ++g_fail;
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
 }
