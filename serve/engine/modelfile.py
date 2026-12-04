@@ -111,7 +111,7 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
            "chat_protocol": (meta.get("gguf_kv") or {}).get(CHAT_PROTOCOL_KEY), "log": str(cdir / "engine.log"),
            "tokenizer": tokenizer_files(mf)}
     if vision and dialect_for(cfg["arch"]).in_engine_vision:
-        if vision != "dynamic":
+        if vision not in ("dynamic", "auto"):
             raise ValueError(f"this model's images are encoded in the engine: --vision dynamic, not {vision}")
         if "vision/mmproj" not in mf.sections:
             raise ValueError("this model file has no vision projector (vision/mmproj); drop --vision")
@@ -121,14 +121,14 @@ def model_config(spec: ModelSpec, engine_bin: str) -> dict:
     v = vision_config(mf, engine_bin, sidecar=vision != "dynamic") if vision else None
     if v:
         v["mode"] = vision
-        v["gpu"] = vision != "cpu"
-        if vision == "dynamic":
+        v["gpu"] = vision not in ("cpu", "auto")     # auto: the sidecar is the CPU half, the engine the GPU half
+        if vision in ("dynamic", "auto"):
             v["engine_bin"] = cfg["engine_bin"]         # the in-engine encoder is the engine process: name its image
         cfg["vision"] = v
         # dynamic: the engine encodes, opening the projector inside the model file itself; else the sidecar's
         # embeddings come in with each image
-        if vision == "dynamic" and "--vision" not in args:
+        if vision in ("dynamic", "auto") and "--vision" not in args:
             args.append("--vision")
-        elif vision != "dynamic" and "--vision-external" not in args:
+        elif vision not in ("dynamic", "auto") and "--vision-external" not in args:
             args.append("--vision-external")
     return cfg

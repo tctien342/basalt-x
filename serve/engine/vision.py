@@ -1,6 +1,7 @@
 """The image and video encoder process, and the GPU helpers the engine and encoder environments are built from."""
 from __future__ import annotations
 
+import io
 import hashlib
 import json
 import os
@@ -742,6 +743,53 @@ class EngineVision(Vision):
             return [results[k] for k in keys]
 
 
+class AutoVision(EngineVision):
+    """`--vision auto`: a request with few small pictures goes to the CPU sidecar, so the decoding slots keep the whole
+    card; more or larger pictures go to the engine's own encoder, which borrows CUDA0's expert-cache tail for the encode
+    (the other slots slow while it holds it). Videos always go to the engine. The limits come from the service
+    environment: BASALT_VISION_CPU_MAX_PIXELS (default 512 x 512 per picture) and BASALT_VISION_CPU_MAX_IMAGES (1)."""
+
+    def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True):
+        super().__init__(cfg)
+        self.cpu = Vision(cfg, log=log, env=env, start=start)
+        self.cpu_max_pixels = int(os.environ.get("BASALT_VISION_CPU_MAX_PIXELS") or 512 * 512)
+        self.cpu_max_images = int(os.environ.get("BASALT_VISION_CPU_MAX_IMAGES") or 1)
+
+    def on_cpu(self, images: list[bytes]) -> bool:
+        """Whether these pictures go to the CPU sidecar: few enough, each small enough, and the sidecar up."""
+        if not images or len(images) > self.cpu_max_images or not self.cpu.alive():
+            return False
+        for data in images:
+            try:
+                from PIL import Image
+                with Image.open(io.BytesIO(data)) as im:
+                    w, h = im.size
+            except Exception:              # unreadable here: the engine's decoder says why
+                return False
+            if w * h > self.cpu_max_pixels:
+                return False
+        return True
+
+    def encode(self, images: list[bytes]) -> tuple[Path, list[int]]:
+        return self.cpu.encode(images) if self.on_cpu(images) else super().encode(images)
+
+    def encode_media(self, jobs: list) -> tuple[Path, list]:
+        if jobs and all(kind == "image" for kind, *_ in jobs) and self.on_cpu([data for _, data, *_ in jobs]):
+            return self.cpu.encode_media(jobs)
+        return super().encode_media(jobs)
+
+    def unload(self):
+        self.cpu.unload()
+
+    def restart(self):
+        if not self.cpu.alive():
+            self.cpu.restart()
+
+    def close(self):
+        self.cpu.close()
+        super().close()
+
+
 def gpu_text(value) -> str:
     """A gpu setting as the engine reads it: "" (unset) or the text; a config may give a number or a list of them."""
     if value is None:
@@ -818,7 +866,7 @@ def child_env(cfg: dict) -> dict:
     return env
 
 
-VISION_MODES = ("off", "dynamic", "cpu")
+VISION_MODES = ("off", "dynamic", "cpu", "auto")
 VISION_USAGE = "vision: use one of " + ", ".join(VISION_MODES) + " or a GPU number, as nvidia-smi numbers them"
 
 
@@ -836,7 +884,7 @@ def vision_mode(value) -> str:
 
 
 def vision_card(mode) -> int | None:
-    """The GPU number a vision mode names (the sidecar's own card); None for off, dynamic and cpu."""
+    """The GPU number a vision mode names (the sidecar's own card); None for off, dynamic, cpu and auto."""
     text = str(mode).strip()
     return int(text) if text.isascii() and text.isdigit() else None
 
@@ -874,4 +922,7 @@ def vision_item(vision: dict | None, cfg: dict) -> str | None:
     if vision.get("mode") == "dynamic":
         listed = gpu_list(cfg)
         return f"vision=gpu{listed[0] if listed else 0}"
+    if vision.get("mode") == "auto":
+        listed = gpu_list(cfg)
+        return f"vision=cpu+gpu{listed[0] if listed else 0}"
     return "vision=cpu"

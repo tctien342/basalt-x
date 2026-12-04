@@ -151,32 +151,48 @@ Result QfnEngine::slot_embeddings(int b, const float* rows, int n_rows, int64_t 
 
 // The encoder works in the last slots of the expert cache, as a prompt read's buffers do: the experts there are marked
 // missing meanwhile, and vis_detach gives each its expert back from RAM.
+// The cache that lends the encoder its tail: one GPU's prompt lend region, or on a layer split without prompt loans
+// (shared host KV) CUDA0's own cache, whose layers [0, split_at[0]) are served from RAM while the encoder holds it.
+QfnEngine::PfPart* QfnEngine::vis_lender() {
+    if (stages.empty()) return pf_parts.size() == 1 && pf_parts[0].first >= 0 ? &pf_parts[0] : nullptr;
+    if (!pf_parts.empty() || split_at.empty()) return nullptr;
+    if (vis_part_.cache == nullptr) vis_part_ = PfPart{&xcache, &ss, &sp, -1, 0, split_at[0], -1, -1, 0, {}};
+    return &vis_part_;
+}
+
 bool QfnEngine::vis_attach(int64_t tokens, std::string& e) {
     if (!o.vision_in_engine) { e = "this engine was started without --vision"; return false; }
-    if (pf_parts.size() != 1 || pf_parts[0].first < 0 || !stages.empty()) {
-        e = "the in-engine image encoder needs one GPU's expert cache with a prompt lend region";
+    PfPart* lender = vis_lender();
+    if (lender == nullptr) {
+        e = "the in-engine image encoder needs one GPU's prompt lend region or a layer split without prompt loans";
         return false;
     }
     if (vis_attached_tokens >= tokens) return true;
     if (vis_attached_tokens > 0) vis_detach();
     if (ba_job) { ba_thr.join(); ba_job = false; }
-    if (!ver.wait_commit(e)) return false;
+    if (!commit_settle(e) || !ver.wait_commit(e)) return false;
     apply_pending(true);
     if (!xq_drain()) { e = "an adaptive swap failed"; return false; }
-    if (cudaDeviceSynchronize() != cudaSuccess) { e = std::string("device: ") + cudaGetErrorString(cudaGetLastError()); return false; }
-    PfPart& p = pf_parts[0];
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        if (cudaDeviceSynchronize() != cudaSuccess) { e = std::string("device: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    }
+    PfPart& p = *lender;
     if (!p.lent.empty()) { e = "a prompt's loan is still out"; return false; }
     const int64_t k = serve_loans::cache_slots_for(*p.cache, vis_enc.arena_bytes(tokens));
     // the room: the cache's tail down to the first slot whose expert has no RAM copy to refill it from (never less than
     // the prompt path's loan region, which always has one)
+    // (only the lender's own layers: a split's other caches number their slots on their own)
+    const size_t i0 = (size_t) (p.lb * g.n_expert), i1 = (size_t) (p.le * g.n_expert);
+    const std::vector<int32_t> mine(host_res.begin() + (ptrdiff_t) i0, host_res.begin() + (ptrdiff_t) i1);
     std::vector<uint8_t> in_ram;
     if (srcp == &src && src.complement_ready()) {
-        in_ram.resize(host_res.size());
-        for (size_t i = 0; i < host_res.size(); ++i)
-            in_ram[i] = src.resident_blob((int64_t) i / g.n_expert, (int64_t) i % g.n_expert) != nullptr;
+        in_ram.resize(mine.size());
+        for (size_t i = 0; i < mine.size(); ++i)
+            in_ram[i] = src.resident_blob((int64_t) (i0 + i) / g.n_expert, (int64_t) (i0 + i) % g.n_expert) != nullptr;
     }
-    const int64_t floor = basalt::program::image_lend_floor(host_res, in_ram, p.cache->slots());
-    const int64_t room = p.cache->slots() - std::min<int64_t>(floor, p.first);
+    const int64_t floor = basalt::program::image_lend_floor(mine, in_ram, p.cache->slots());
+    const int64_t room = p.cache->slots() - (p.first >= 0 ? std::min<int64_t>(floor, p.first) : floor);
     if (k <= 0 || k > room) {
         e = "the image needs " + std::to_string((long long) k) + " expert-cache slots and " + std::to_string((long long) room) +
             " can be lent";
@@ -204,8 +220,9 @@ bool QfnEngine::vis_attach(int64_t tokens, std::string& e) {
 
 // the lent slots get their experts back from RAM, in the same slots, then the table goes up again
 void QfnEngine::vis_detach() {
-    if (pf_parts.empty()) return;
-    PfPart& p = pf_parts[0];
+    PfPart* lender = vis_lender();
+    if (lender == nullptr) return;
+    PfPart& p = *lender;
     if (vis_attached_tokens > 0) vis_enc.detach();
     vis_attached_tokens = 0;
     std::string e;

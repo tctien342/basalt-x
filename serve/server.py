@@ -37,7 +37,7 @@ from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_value  # noqa: E402
 from serve.engine.mock import MockEngine  # noqa: E402
 from serve.engine.process import ProcessEngine  # noqa: E402
-from serve.engine.vision import (EngineVision, Vision, check_gpu, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
+from serve.engine.vision import (AutoVision, EngineVision, Vision, check_gpu, child_env, engine_args, flag_refused, gpu_card_name,  # noqa: E402
                                  VIDEO_MAX_TOKENS, gpu_text, gpus_in_play, model_plan, vision_card, vision_env, vision_item)
 from serve.models import dialect_for  # noqa: E402
 from serve.handler import Server, serve  # noqa: E402
@@ -334,6 +334,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
             mode = cfg["vision"].get("mode")
             if mode == "dynamic":
                 vision = EngineVision(cfg["vision"])
+            elif mode == "auto":
+                vision = AutoVision(cfg["vision"], log=cfg.get("log"), env=env, start=not multi)
             else:
                 vision = Vision(cfg["vision"], log=cfg.get("log"), env=vision_env(env, mode), start=not multi)
         if a.lazy and not multi:

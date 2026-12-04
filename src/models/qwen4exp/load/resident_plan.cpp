@@ -1,3 +1,4 @@
+#include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "context.hpp"
@@ -182,6 +183,13 @@ int resident_plan(Context& context) {
         const int64_t k = serve_loans::plan_lend(chunk, xcache, g, ss, o.prefill_auto, auto_ceiling,
                                                 (int) auto_lend_pct);
         if (k > 0) { lend_from = xcache.slots() - k; lend_chunk = chunk; }
+    }
+    // --vision: the image encoder borrows CUDA0's last slots for its largest picture, so they keep their experts in RAM
+    // too (a lent slot's expert is a CPU miss meanwhile, and the slot is refilled from that copy)
+    if (o.vision_in_engine && o.serve && context.vis_enc != nullptr && d_res != nullptr && xcache.slots() > 0) {
+        const int64_t vk = serve_loans::cache_slots_for(xcache, context.vis_enc->arena_bytes(vision_geometry().max_tokens));
+        const int64_t vfrom = std::max<int64_t>(0, xcache.slots() - vk);
+        lend_from = lend_from >= 0 ? std::min(lend_from, vfrom) : vfrom;
     }
     // a layer split: the stages' caches are GPU tiers the RAM copy leaves out, except each one's last slots, which the
     // prompt path lends for the chunk the first card's loan was sized for
