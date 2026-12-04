@@ -41,7 +41,7 @@ cudaStream_t QfnSession::batch_stream() const { return e_.ver.stream(); }
 
 // the last window's commit lands before this window's rows are staged
 bool QfnSession::batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) {
-    if (!e_.commit_settle(err)) return false;
+    if (!e_.commit_settle(err) || !e_.shared_write(b_, r.pos, r.pos + r.n_tokens, err)) return false;
     return r.pos > 0 || e_.zero_slot(b_, err);
 }
 
@@ -72,6 +72,7 @@ Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
     solo_win_ = e_.solo() || e_.solo_enter(b_, r.pos);
     if (solo_win_) return e_.solo_window(b_, r);
     if (e_.turns) return {Status::Error, "qwen4exp: the slot's solo windows could not start (no room for their graphs?)"};
+    if (!e_.shared_write(b_, r.pos, r.pos + r.n_tokens, err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
     if (!e_.slot_windows(&self, &r, 1, err)) return {Status::Error, err};

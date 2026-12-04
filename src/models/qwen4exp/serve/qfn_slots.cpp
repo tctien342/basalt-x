@@ -130,6 +130,77 @@ Result QfnEngine::remap_shared_slot(int b, size_t first, std::span<const int32_t
     std::exit(1);
 }
 
+// The host planes are authoritative; resident copies are private accelerators.
+bool QfnEngine::copy_shared_edge(int b, int32_t from, int32_t to, int cells, std::string& e) {
+    using basalt::core::SharedKvPages;
+    if (cells == 0 || from == to) return true;
+    const size_t head_values = SharedKvPages::cells_per_page * g.head_dim;
+    const size_t page_values = g.n_head_kv * head_values;
+    const size_t bytes = (size_t) cells * g.head_dim * sizeof(uint16_t);
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        const int dev = stage_device(k);
+        const basalt::core::OnDevice on(dev);
+        if (!shared_device_current(dev)) { e = "shared host KV: wrong edge-copy device"; return false; }
+        auto& shard = stage_slot_state(k, b);
+        bool ok = true;
+        for (int64_t j = 0; ok && j < shard.qsa_alloc; ++j) {
+            const auto& h = shard.qsa_states[shard.qsa_ord0 + j].host;
+            for (auto* plane : {h.k_pool, h.v_pool}) {
+                if (!plane) { ok = false; break; }
+                for (int64_t head = 0; head < g.n_head_kv && ok; ++head) {
+                    const size_t off = head * head_values;
+                    ok = cudaMemcpy(plane + (size_t) to * page_values + off,
+                                    plane + (size_t) from * page_values + off, bytes, cudaMemcpyDefault) == cudaSuccess;
+                }
+            }
+        }
+        const auto fence = cudaStreamSynchronize(nullptr);
+        if (fence != cudaSuccess) {
+            basalt::log::error("basalt serve", "shared host KV: uncertain edge copy for slot %d", b);
+            std::exit(1);
+        }
+        if (!ok) { e = "shared host KV: copying a private edge failed"; return false; }
+    }
+    return true;
+}
+
+bool QfnEngine::shared_write(int b, int64_t first, int64_t end, std::string& e) {
+    using basalt::core::SharedKvPages;
+    auto* lease = slot_state(b).host_lease;
+    if (!lease || first >= end) return true;
+    constexpr auto ps = SharedKvPages::cells_per_page;
+    const auto ids = lease->pages();
+    auto& pool = lease->pool;
+    const size_t first_page = (size_t) first / ps;
+    const size_t last = std::min<size_t>(ids.size(), SharedKvPages::pages_for((uint32_t) end));
+    size_t lo = first_page, hi = last;
+    while (lo < hi && pool.refs(ids[lo]) <= 1) ++lo;
+    if (lo >= hi) return true;
+    while (hi > lo && pool.refs(ids[hi - 1]) <= 1) --hi;
+    if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
+    std::vector<int32_t> replacement;
+    replacement.reserve(hi - lo);
+    auto abort = [&] {
+        for (const auto id : replacement) if (!pool.unpin_page(id)) std::abort();
+        return false;
+    };
+    // Order matters: take the COW spare before pinning any unchanged IDs.
+    for (size_t i = lo; i < hi; ++i) {
+        if (pool.refs(ids[i]) == 1) {
+            if (!pool.pin_page(ids[i])) std::abort();
+            replacement.push_back(ids[i]);
+            continue;
+        }
+        const auto spare = pool.take_spare_page();
+        if (spare < 0) { e = "shared host KV: no COW spare"; return abort(); }
+        replacement.push_back(spare);
+        if (i == first_page && !copy_shared_edge(b, ids[i], spare, (int) (first % ps), e)) return abort();
+    }
+    const auto remap = remap_shared_slot(b, lo, replacement);
+    if (!remap.ok()) { e = remap.message; return false; }
+    return true;
+}
+
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {
@@ -393,6 +464,7 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
         e = r.message;
         return false;
     }
+    if (!shared_write(b, 0, positions, e)) return false;
     size_t i = 0;
     for (size_t k = 0; k < snapshot_stages(); ++k) {
         const basalt::core::OnDevice on(stage_device(k));
@@ -429,6 +501,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     solo_leave(e);
     if (const cudaError_t pending = cudaGetLastError(); pending != cudaSuccess)
         basalt::log::warn("basalt serve", "a CUDA error was pending before slot %d's read: %s", b, cudaGetErrorString(pending));
+    if (!shared_write(b, r.pos, r.pos + r.n_tokens, e)) return 1;
     basalt::core::SessionState& slot = slot_state(b);
     basalt::core::SessionState& view = rviews[(size_t) b];
     (void) cudaGetLastError();   // a non-sticky error an earlier call left (the encoder's) is its own, not this read's
