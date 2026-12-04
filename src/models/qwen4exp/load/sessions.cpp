@@ -339,7 +339,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     if (o.batch > 0) {
         bslot_ss.resize(1 + stages.size());
         slot_cap.assign((size_t) o.batch, o.max_context);
-        slot0_is_solo = stages.empty();   // one GPU: the solo session's state is slot 0's
+        slot0_is_solo = stages.empty() || shared_pages != nullptr;   // CUDA0 can use the scratch-bearing state as slot 0
         int fit = o.batch;   // the slots every stage could carve
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;
