@@ -404,6 +404,8 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.gap_armed = false;   // the slot's next request starts its gaps afresh (its first window is never judged)
     sl.cached = o.prompt_cache > 0;
     if (!sl.cached) slot_session(b).kv_trim(0);   // nothing keeps the conversation: its cells go back to the KV pool
+    else if (o.kv_pool && std::strcmp(fin, "cancel") == 0)
+        slot_session(b).kv_trim((int64_t) sl.ids.size());   // give back uncommitted tail room, not the saved prefix
     sl.idle_busy = busy_now();
     sl.guard.reset();
 }
