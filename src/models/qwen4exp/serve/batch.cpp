@@ -151,6 +151,8 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return false;
     }
+    if (n > 1 && this->ss.host_lease && bt_windows == 0)
+        basalt::log::info("basalt batch", "joint window: %d rows, slots %d and %d", R, slots[0], slots[1]);
     win_rows = R;
     win_segs = n;
     measure_link();

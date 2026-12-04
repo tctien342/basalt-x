@@ -200,13 +200,7 @@ int vision(Context& context) {
     context.ple_table = &ple_table;
     context.vis_enc = &vis_enc;
     context.d_parts = &d_parts;
-    using basalt::core::SharedKvPages;
-    if (o.kv_pool && o.serve && o.batch > 1 && o.kv == "fp16" && o.kv_resident > 0 && !multi_gpu &&
-        g.n_qsa_layers() == 10 && g.n_embd == 2048 && o.max_context == SharedKvPages::pool_cells) {
-        SharedKvPages pages(SharedKvPages::pages_for(SharedKvPages::pool_cells));
-        return sessions(context, &pages);
-    }
-    return sessions(context);
+    return sessions(context, context.host_kv_pages);
 }
 
 }

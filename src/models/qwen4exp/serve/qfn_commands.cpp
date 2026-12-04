@@ -224,6 +224,21 @@ std::string QfnEngine::info_words() {
 // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made
 // here, and the shared server takes over (it says READY once the sessions are prepared).
 int QfnEngine::init() {
+    if (ss.host_lease && o.peer_device >= 1) {
+        int64_t main = 0, other = 0;
+        for (int64_t l = 0; l < g.n_layers; ++l)
+            for (int64_t e = 0; e < g.n_expert; ++e) {
+                if (xcache.slot_of(l, e) >= 0) ++main;
+                else if (peer.valid() && peer.has(l, e)) ++other;
+            }
+        if (main == 0 || other == 0 || main + other != g.n_layers * g.n_expert) {
+            basalt::log::error("basalt serve", "shared host KV: full expert coverage required, CUDA0=%lld peer=%lld of %lld",
+                              (long long) main, (long long) other, (long long) (g.n_layers * g.n_expert));
+            return 2;
+        }
+        basalt::log::info("basalt serve", "shared host KV: full expert coverage, CUDA0=%lld peer=%lld of %lld; no prefill loans",
+                          (long long) main, (long long) other, (long long) (main + other));
+    }
     if (const int code = init_prompt()) return code;
     if (const int code = init_verify()) return code;
     if (const int code = init_tiers()) return code;

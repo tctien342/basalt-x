@@ -42,6 +42,7 @@ struct Context {
     std::vector<std::pair<int32_t, int32_t>>* profile = nullptr;
     double* peer_hot_share = nullptr;
     std::vector<std::pair<int32_t, int32_t>>* profile_loaded = nullptr;
+    basalt::core::SharedKvPages* host_kv_pages = nullptr;
     const bool* pf_borrow = nullptr;
     const int64_t* kWindowMib = nullptr;
     std::function<int64_t(int, bool, int64_t)> stage_room;
