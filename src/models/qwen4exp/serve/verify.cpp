@@ -209,9 +209,13 @@ int QfnEngine::capture_windows() {
         basalt::log::error("basalt serve", "capturing the verify windows failed: %s", err.c_str());
         return 1;
     }
-    S = o.spec;
+    // `o.spec` can size a packed verifier, but serving feeds one sequence per segment (including deferred prompt rows).
+    S = o.serve ? std::min(o.spec, basalt::kernels::kVerifySegMaxT) : o.spec;
     S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, S) : S;   // the MTP's windows; suffixes go up to S
-    if (mtp_on && (pipe_want || S_mtp < S)) mtp.set_max_drafts((pipe_on ? basalt::core::kMtpChainMax : S_mtp) - 1);
+    if (S < o.spec)
+        basalt::log::info("basalt serve", "spec=%d limited to %d rows per sequence (%d MTP drafts max)", o.spec, S,
+                          mtp_on ? S_mtp - 1 : 0);
+    if (mtp_on && (pipe_want || S_mtp < o.spec)) mtp.set_max_drafts((pipe_on ? basalt::core::kMtpChainMax : S_mtp) - 1);
     if (mtp_on && !mtp.prewarm(err)) {
         basalt::log::error("basalt serve", "capturing the draft graphs failed: %s", err.c_str());
         return 1;
