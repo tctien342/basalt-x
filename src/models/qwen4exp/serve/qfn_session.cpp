@@ -259,6 +259,12 @@ void QfnSession::set_ucen(bool enabled) {
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].ucen = enabled;
 }
 
+bool QfnSession::has_think_wide() const { return e_.o.target_k_thinking_num > 0; }
+
+void QfnSession::set_think_wide(bool enabled) {
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).wide = enabled && has_think_wide();
+}
+
 Result QfnSession::kv_back(int64_t positions) { return e_.slot_kv_back(b_, positions); }
 
 void QfnSession::kv_trim(int64_t positions) { e_.slot_kv_trim(b_, positions); }

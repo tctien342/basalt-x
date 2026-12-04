@@ -371,6 +371,10 @@ public:
     virtual std::string kv_pool_line() const { return {}; }
     virtual bool has_ucen() const { return false; }
     virtual void set_ucen(bool) {}
+    /// Max thinking: the session can route its decode rows with a wider expert count while it thinks.
+    virtual bool has_think_wide() const { return false; }
+    /// Its following decode rows take the wide count (true) or the model's own (false).
+    virtual void set_think_wide(bool) {}
     /// The device bytes the model's experts want beyond what the cards have free once this session's cells back
     /// `positions` positions: experts (an expert tier's slots, expert copies) that gave their room to caches, or that the
     /// grow would send back; 0 when none. While it is above 0, idle conversations leave VRAM before the session backs

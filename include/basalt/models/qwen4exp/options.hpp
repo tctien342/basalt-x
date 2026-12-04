@@ -57,6 +57,9 @@ struct Options : CommonOptions {
     /// Batched prompt processing in chunks of this many tokens (0 = the token path).
     int64_t prefill_chunk = 0;
     int64_t kv_pool_cells = 0;  ///< shared physical FP16 capacity; zero follows max_context
+    /// Max thinking: routed experts per thinking row in the last `target_k_last_layer_num` layers (0 = off).
+    int target_k_thinking_num = 0;
+    int target_k_last_layer_num = 10;
     /// `--prefill auto`: the largest chunk (up to 8192) whose buffers the expert cache can lend.  Every expert a chunk
     /// routes to is streamed once per chunk, so a bigger chunk streams fewer bytes per token (the "ubatch" effect).
     bool prefill_auto = false;

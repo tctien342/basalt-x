@@ -101,6 +101,64 @@ __global__ void route(const float* __restrict__ logits, int32_t* __restrict__ id
 }
 // The residency-biased router: the weights are `route`'s, the selection ranks the resident experts' probabilities times
 // `boost`. One warp a token.
+// Max thinking: a row whose `wide` flag is set picks KW experts, every other row KB, each normalised over its own picks
+// exactly as route<REG, its count, NORM> does (the first KB ranks are the same selection and sum); the stride is KW and
+// a narrow row's ranks KB..KW-1 are padded with -1 and weight 0 (resident_plan and the combine skip them).
+template <int REG, int KB, int KW, bool NORM>
+__launch_bounds__(256, 1)
+__global__ void route_wide(const float* __restrict__ logits, int32_t* __restrict__ ids, float* __restrict__ weights,
+                           const uint8_t* __restrict__ wide) {
+    pdl_wait();
+    const int kk = wide[blockIdx.x] ? KW : KB;
+    logits += (size_t) blockIdx.x * (REG * 32); ids += (size_t) blockIdx.x * KW; weights += (size_t) blockIdx.x * KW;
+    if (threadIdx.y != 0) return;
+    const int lane = threadIdx.x;
+    float values[REG];
+#pragma unroll
+    for (int i = 0; i < REG; ++i) values[i] = logits[lane + i * 32];
+    __syncwarp();
+    float maximum = -INFINITY;
+#pragma unroll
+    for (int i = 0; i < REG; ++i) maximum = max(maximum, values[i]);
+    maximum = warp_max(maximum);
+    float sum = 0.0f;
+#pragma unroll
+    for (int i = 0; i < REG; ++i) {
+        values[i] = expf(values[i] - maximum);
+        sum += values[i];
+    }
+    const float reciprocal = 1.0f / warp_sum(sum);
+#pragma unroll
+    for (int i = 0; i < REG; ++i) {
+        values[i] *= reciprocal;
+        if (__isnanf(values[i])) values[i] = -FLT_MAX;
+    }
+    float selected = 0.0f, selected_sum = 0.0f;
+    for (int rank = 0; rank < kk; ++rank) {
+        float best = values[0];
+        int expert = lane;
+#pragma unroll
+        for (int i = 1; i < REG; ++i) {
+            if (values[i] > best) { best = values[i]; expert = lane + i * 32; }
+        }
+#pragma unroll
+        for (int mask = 16; mask; mask >>= 1) {
+            const float other = __shfl_xor_sync(0xffffffffu, best, mask, 32);
+            const int other_id = __shfl_xor_sync(0xffffffffu, expert, mask, 32);
+            if (other > best || (other == best && other_id < expert)) { best = other; expert = other_id; }
+        }
+        if ((expert & 31) == lane) {
+            values[expert / 32] = -INFINITY;
+            ids[rank] = expert;
+            selected_sum += best;
+        }
+        if (rank == lane) selected = best;
+    }
+    selected_sum = max(warp_sum(selected_sum), 6.103515625e-5f);
+    const float inverse_selected_sum = 1.0f / selected_sum;
+    if (lane < kk) weights[lane] = NORM ? selected * inverse_selected_sum : selected;
+    else if (lane < KW) { ids[lane] = -1; weights[lane] = 0.0f; }
+}
 __launch_bounds__(32, 1)
 __global__ void route_prior(const float* __restrict__ logits, ResidentTabs held, float boost, int32_t* __restrict__ ids,
                             float* __restrict__ weights, unsigned long long* counts) {
@@ -200,6 +258,22 @@ bool overlap(const void* a, size_t an, const void* b, size_t bn) {
 }
 // the kernel for (experts, picks, normalised); null when it is not built
 using RouteFn = void (*)(const float*, int32_t*, float*);
+using RouteWideFn = void (*)(const float*, int32_t*, float*, const uint8_t*);
+template <int KW>
+RouteWideFn wide_fn_of(bool norm) { return norm ? route_wide<8, 8, KW, true> : route_wide<8, 8, KW, false>; }
+RouteWideFn route_wide_fn(int n_expert, int k, int k_wide, bool norm) {
+    if (n_expert != 256 || k != 8) return nullptr;
+    switch (k_wide) {
+        case 9: return wide_fn_of<9>(norm);
+        case 10: return wide_fn_of<10>(norm);
+        case 11: return wide_fn_of<11>(norm);
+        case 12: return wide_fn_of<12>(norm);
+        case 13: return wide_fn_of<13>(norm);
+        case 14: return wide_fn_of<14>(norm);
+        case 15: return wide_fn_of<15>(norm);
+        default: return nullptr;
+    }
+}
 RouteFn route_fn(int n_expert, int k, bool norm) {
     if (n_expert == 512 && k == 10) return norm ? route<16, 10, true> : route<16, 10, false>;
     if (n_expert == 256 && k == 8) return norm ? route<8, 8, true> : route<8, 8, false>;
@@ -228,6 +302,20 @@ void native_router_multi(const float* logits, int32_t* ids, float* weights, int 
         !valid(weights, (size_t) n_tok * k * 4))
         throw std::invalid_argument("native router (multi) requires a stream and aligned [n,experts]/[n,k] buffers");
     launch_pdl(fn, dim3((unsigned) n_tok), dim3(32, 8), 0, static_cast<cudaStream_t>(stream), logits, ids, weights);
+    const auto error = cudaGetLastError();
+    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+}
+bool native_router_wide_supported(int64_t n_expert, int64_t k, int k_wide) {
+    return route_wide_fn((int) n_expert, (int) k, k_wide, true) != nullptr;
+}
+void native_router_wide(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, int k_wide,
+                        const uint8_t* wide, void* stream, bool norm) {
+    const RouteWideFn fn = route_wide_fn(n_expert, k, k_wide, norm);
+    if (fn == nullptr) throw std::invalid_argument("native router (wide): not built for these experts and picks");
+    if (!stream || n_tok < 1 || wide == nullptr || !valid(logits, (size_t) n_tok * n_expert * 4) ||
+        !valid(ids, (size_t) n_tok * k_wide * 4) || !valid(weights, (size_t) n_tok * k_wide * 4))
+        throw std::invalid_argument("native router (wide) requires a stream, the row flags and aligned [n,experts]/[n,k] buffers");
+    launch_pdl(fn, dim3((unsigned) n_tok), dim3(32, 8), 0, static_cast<cudaStream_t>(stream), logits, ids, weights, wide);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }

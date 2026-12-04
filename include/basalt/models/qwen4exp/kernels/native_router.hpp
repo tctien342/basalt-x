@@ -18,6 +18,11 @@ void native_router(const float* logits, int32_t* ids, float* weights, int n_expe
 /// weights are the softmax probabilities as they are, not renormalised to sum to one.
 void native_router_multi(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, void* stream,
                          bool norm = true);
+/// Max thinking: as native_router_multi with a stride of k_wide; a row whose `wide[row]` is nonzero picks k_wide experts,
+/// every other row k (bit for bit native_router_multi's picks and weights) padded with id -1, weight 0. 256 experts, 8 picks.
+bool native_router_wide_supported(int64_t n_expert, int64_t k, int k_wide);
+void native_router_wide(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, int k_wide,
+                        const uint8_t* wide, void* stream, bool norm);
 /// Residency-biased routing (opt-in, changes the output): n_tok rows as native_router_multi, except that an
 /// expert a GPU holds (any table of `held` has a slot for it) is picked as if its probability were exp(lambda) times
 /// larger. Only the selection is biased: the weights are the router's own probabilities of the picked experts,

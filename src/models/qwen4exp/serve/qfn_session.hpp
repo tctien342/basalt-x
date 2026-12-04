@@ -94,6 +94,8 @@ private:
     friend class QfnEngine;
     bool has_ucen() const override;
     void set_ucen(bool enabled) override;
+    bool has_think_wide() const override;
+    void set_think_wide(bool enabled) override;
     QfnEngine& e_;
     const int b_;
     // its segment of the last window: first row, rows, position, whether the drafts were its drafter's, the rows kept

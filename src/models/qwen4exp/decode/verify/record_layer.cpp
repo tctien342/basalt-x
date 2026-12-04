@@ -296,7 +296,11 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             PdlScope ps(pdl);   // after the hc read's last kernel (the fork adds no node on this stream)
             bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                       NE, n, cs);
-            native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, cs, g.norm_topk);
+            if (wide_at(l))
+                native_router_wide(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, v_.wide_k_, v_.wide_rows_d_, cs,
+                                   g.norm_topk);
+            else
+                native_router_multi(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, cs, g.norm_topk);
         } catch (const std::exception& e) { err = "verify router: " + std::string(e.what()); return false; }
     } else
     for (int t = 0; t < T; ++t) {
@@ -373,15 +377,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             cudaEventRecord(v_.dm_->st_join, v_.dm_->st_s);
         }
     } else if (v_.ar_on()) {
-        resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
+        resident_plan(v_.ids_, n * (int) k_at(l), (int) k_at(l), v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
                       v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
-                      v_.plan_, (long long) v_.max_t_ * K, nullptr, 0, cs,
+                      v_.plan_, (long long) v_.max_t_ * k_plan(), nullptr, 0, cs,
                       v_.m_plan_err_);
     } else {
         if (v_.device_plan_)   // every routed expert resident: this group's plan without the host
             resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
-                          v_.plan_, (long long) v_.max_t_ * K, v_.skip_,
+                          v_.plan_, (long long) v_.max_t_ * k_plan(), v_.skip_,
                           (uint32_t) (l - v_.lb_ + 1), cs);
         const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + l * g.n_expert) : nullptr;
         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,

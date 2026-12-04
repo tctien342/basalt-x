@@ -12,6 +12,7 @@
 #include "basalt/protocol.hpp"
 
 #include <iterator>
+#include <algorithm>
 
 namespace basalt::program::serve {
 
@@ -44,6 +45,13 @@ struct SlotWin {
 
 // The slot's next window: its anchor and the drafts its drafter left (as many as the draft policy takes, as its drafter's
 // own length rule keeps, or in a confident window as many as the limit).
+void Runtime::slot_think_wide(int b, bool on) {
+    BSlot& sl = bs[(size_t) b];
+    if (sl.wide_set == on) return;
+    slot_session(b).set_think_wide(on);
+    sl.wide_set = on;
+}
+
 void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
     BSlot& sl = bs[(size_t) b];
     basalt::model::ModelSession& s = slot_session(b);
@@ -57,6 +65,7 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
         w.win[0] = sl.x;
         std::copy(sl.pend.begin(), sl.pend.begin() + (w.T - 1), w.win.begin() + 1);
         w.history.clear();
+        slot_think_wide(b, false);   // prompt rows: the model's own expert count
         w.d = {};
         w.d.tokens = w.win.data();
         w.d.n_tokens = w.T;
@@ -87,6 +96,13 @@ void Runtime::slot_window_begin(int b, SlotWin& w, int limit) {
             }
         }
     }
+    if (sl.wide_close >= 0 && w.T > 1) {
+        // max thinking: rows that read the close are the answer's and take the model's count, so a window never
+        // carries the close as a draft (it ends one row early instead, once per reply)
+        const int32_t* prop = w.from_sfx ? sl.sbuf : sl.dr;
+        if (std::find(prop, prop + (w.T - 1), sl.wide_close) != prop + (w.T - 1)) w.T = 1;
+    }
+    slot_think_wide(b, sl.wide_close >= 0);
     const int T = w.T;
     std::copy(sl.dprob, sl.dprob + (T - 1), w.chance);
     w.win.assign((size_t) T, 0);
@@ -232,6 +248,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         ++sl.produced;
         ++sl.p;
         sl.x = y;
+        if (y == sl.wide_close) sl.wide_close = -1;   // the thinking closed: the answer routes the model's count
         if (sl.sfx) sl.sfx->append(y);
         line += " " + std::to_string(y);
         const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();

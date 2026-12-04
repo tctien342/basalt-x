@@ -41,6 +41,8 @@ struct SessionState {
     void* qsa_state_arena = nullptr;
     // Owned by the real slot, never copied to solo/read views. Released with session_release.
     bool ucen = false;
+    /// Max thinking: this slot's verify rows route the wide expert count in the last layers (Verifier::set_wide).
+    bool wide = false;
     SharedKvPages::Lease* host_lease = nullptr;
     int32_t* host_pages = nullptr;   ///< fixed CUDA table, -1 until publication; not the VRAM staging map
     /// Elastic arenas of state that grows with the sequence but is not a QSA layer of this session (the MTP draft

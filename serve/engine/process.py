@@ -1035,6 +1035,9 @@ class ProcessEngine:
         if guard is not None:
             mode, phase, close, tool = guard
             keys += f" loop_mode={mode} loop_phase={phase} loop_close={close} loop_tool={tool}"
+        wide = sampling.get("_think_wide")
+        if isinstance(wide, int) and not isinstance(wide, bool) and wide >= 0:
+            keys += f" think_wide={wide}"   # max thinking: the engine thinks with its wide expert count until this token
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + logprobs_key(sampling.get(LOGPROBS_KEY))
 

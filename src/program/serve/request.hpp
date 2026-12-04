@@ -206,6 +206,7 @@ protected:
     virtual void draft_begin() {}
     virtual void prompt_parts_reset() {}
     int req_loop_mode = 0, req_loop_phase = 0, req_loop_close = -1, req_loop_tool = -1;
+    int req_think_wide = -1;   ///< max thinking: the thinking close token; the reply thinks with the wide expert count until it
 };
 
 }  // namespace basalt::program::serve

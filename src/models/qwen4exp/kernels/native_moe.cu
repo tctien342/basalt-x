@@ -43,7 +43,8 @@ __global__ void combine(const float* __restrict__ parts, const float* __restrict
     if (col >= n_embd) return;
     float sum = parts[col] * weights[0];
     for (int expert = 1; expert < k; ++expert) {
-        sum += parts[int64_t(expert) * n_embd + col] * weights[expert];
+        const float w = weights[expert];
+        if (w != 0.0f) sum += parts[int64_t(expert) * n_embd + col] * w;   // 0: a padded pick (max thinking's narrow rows)
     }
     if (shared) sum += shared[col];
     output[col] = sum;

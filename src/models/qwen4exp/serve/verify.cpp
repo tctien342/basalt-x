@@ -1,4 +1,5 @@
 // src/models/qwen4exp/serve/verify.cpp - verify operations for the persistent engine.
+#include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_engine.hpp"
@@ -60,6 +61,25 @@ int QfnEngine::init_verify() {
     // two stages, the drafter and one conversation at a time: windows are pipelined over two chains of verifiers
     pipe_on = pipe_want && n_stages == 2;
 
+    // max thinking: the thinking rows' wide expert count in the last layers, on every chain of every stage
+    if (o.target_k_thinking_num > 0) {
+        const int kw = o.target_k_thinking_num;
+        const int64_t first = std::max<int64_t>(0, (int64_t) g.n_layers - o.target_k_last_layer_num);
+        if (kw <= (int) g.n_expert_used || !basalt::kernels::native_router_wide_supported(g.n_expert, g.n_expert_used, kw)) {
+            basalt::log::error("basalt serve", "max thinking: %d picks are not built for %lld experts and %lld picks", kw,
+                               (long long) g.n_expert, (long long) g.n_expert_used);
+            return 1;
+        }
+        ver.set_wide(kw, first);
+        ver_b.set_wide(kw, first);
+        ver_same.set_wide(kw, first);
+        for (auto& gs : stages) {
+            gs->ver.set_wide(kw, first);
+            gs->ver_b.set_wide(kw, first);
+        }
+        basalt::log::info("basalt serve", "max thinking: %d routed experts per thinking row in layers %lld-%lld", kw,
+                          (long long) first, (long long) g.n_layers - 1);
+    }
     if (n_stages > 1) {
         const size_t hb = (size_t) basalt::kernels::kVerifyMaxT *
                           (size_t) basalt::core::Verifier::handoff_floats(g) * sizeof(float);

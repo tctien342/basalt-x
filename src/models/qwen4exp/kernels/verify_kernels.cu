@@ -1095,7 +1095,9 @@ __global__ void __launch_bounds__(kResidentPlanMax) resident_plan_kernel(const i
         eid = ids[tid];
         s_ids[tid] = eid;
         const int32_t slot = (eid >= 0 && eid < n_expert) ? res[eid] : -1;
-        if (slot < 0) {
+        if (eid == -1) {
+            // a padded pick (a max-thinking window's narrow row): no group, no entry
+        } else if (slot < 0) {
             atomicOr(&s_bad, 1);
         } else {
             s_ptr[tid] = (unsigned long long) (cache_base + (slot_off ? (size_t) slot_off[slot] : (size_t) slot * (size_t) blob));
@@ -1115,7 +1117,8 @@ __global__ void __launch_bounds__(kResidentPlanMax) resident_plan_kernel(const i
     int rank_in_group = 0;
     int count_same = 0;
     // s_first: the groups an expert's first entry opens (its entries in groups of at most kGroupMaxEntries)
-    if (tid < n) {
+    if (tid < n && eid == -1) { s_first[tid] = 0; s_cnt[tid] = 0; }   // a padded pick opens no group
+    if (tid < n && eid != -1) {
         for (int j = 0; j < n; ++j) {
             if (s_ids[j] == eid) {
                 if (j < first_j) first_j = j;
@@ -1137,7 +1140,7 @@ __global__ void __launch_bounds__(kResidentPlanMax) resident_plan_kernel(const i
     unsigned long long* ptr = (unsigned long long*) (pl + ptr_off);
     int32_t* start2 = pl + ptr_off + 4 * capx;
 
-    if (tid < n && first_j == tid) {
+    if (tid < n && eid != -1 && first_j == tid) {
         int grp_idx = 0;
         int ent_start = 0;
         for (int j = 0; j < tid; ++j) {
@@ -1152,18 +1155,18 @@ __global__ void __launch_bounds__(kResidentPlanMax) resident_plan_kernel(const i
     }
     __syncthreads();
 
-    if (tid < n) {
+    if (tid < n && eid != -1) {
         const int out_idx = s_gstart[first_j] + rank_in_group;
         dst[out_idx] = tid;
         tok[out_idx] = tid / k;
     }
     if (tid == 0) {
-        int groups = 0;
-        for (int j = 0; j < n; ++j) groups += s_first[j];
-        start[groups] = n;
-        start2[0] = n;
+        int groups = 0, entries = 0;
+        for (int j = 0; j < n; ++j) { groups += s_first[j]; entries += s_cnt[j]; }
+        start[groups] = entries;
+        start2[0] = entries;
         counts[0] = groups;
-        counts[1] = n;
+        counts[1] = entries;
         counts[2] = 0;
         if (skip != nullptr) {
             __threadfence();

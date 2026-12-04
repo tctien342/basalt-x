@@ -45,6 +45,16 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
             code = 2;
         }
     }
+    else if (a == "--target-k-thinking-num" || a == "--target-k-last-layer-num") {
+        const bool experts = a == "--target-k-thinking-num";
+        const int v = std::atoi(args.next(a.c_str()));
+        if (experts ? (v != 0 && (v < 9 || v > 15)) : (v < 1 || v > 64)) {
+            basalt::log::error("basalt", experts ? "--target-k-thinking-num expects 0 (off) or 9..15"
+                                                 : "--target-k-last-layer-num expects 1..64");
+            code = 2;
+        }
+        (experts ? o.target_k_thinking_num : o.target_k_last_layer_num) = v;
+    }
     else if (a == "--no-capture") o.no_capture = true;
     else if (a == "--no-pool") o.no_pool = true;
     else if (a == "--diag-main-card-bits") basalt::core::diagnostics().main_card_bits = true;

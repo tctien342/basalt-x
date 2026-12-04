@@ -1626,12 +1626,17 @@ class Service:
             tool = self.tok.encode("<tool_call>", parse_special=True)
             if len(close) == len(tool) == 1:
                 guard_markers = (close[0], tool[0])
+        think_wide = None   # max thinking: the close token the engine's wide expert routing runs until
+        if self.dialect.name == "qwen4" and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)):
+            close_ids = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
+            if len(close_ids) == 1:
+                think_wide = close_ids[0]
         guard_terminated = False
         if self.sampling_defaults:     # the request's own fields win
             req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
             sampling = {**self.sampling_defaults, **req_values}
-        if sampling and "_loop_guard_wire" in sampling:
-            sampling = {k: v for k, v in sampling.items() if k != "_loop_guard_wire"}
+        if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
+            sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
@@ -1821,6 +1826,8 @@ class Service:
                         if guard_markers is not None and not (sampling or {}).get(GRAMMAR_KEY) and not force:
                             pass_sampling = {**(sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
+                        if think_wide is not None and thinking and may_think:
+                            pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
                         gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
                                                    session=session, **more) if emb \
                             else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)

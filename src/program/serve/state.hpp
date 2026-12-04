@@ -348,6 +348,10 @@ public:
     // ---- --batch: the slots of the batch windows
     struct BSlot {
         bool active = false, stop = false;
+        /// Max thinking: the thinking close token while the reply still thinks (-1: no wide routing); its decode
+        /// windows route the wide expert count, prompt rows and everything after the close the model's own
+        int32_t wide_close = -1;
+        bool wide_set = false;          ///< what the session's rows were last told (ModelSession::set_think_wide)
         int32_t x = 0;                 ///< the token the next window feeds (not yet in the slot's state)
         int64_t p = 0;                 ///< its position
         int64_t produced = 0, max_new = 0;
@@ -446,6 +450,7 @@ public:
     Clock::time_point serial_began_{};   ///< owner's admission timestamp (slot reuse starts a fresh turn)
     int serial_left_ = 0;    ///< committed tokens left before advancing to the next ready slot
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
+    void slot_think_wide(int b, bool on);   // max thinking: tell the slot's session when its rows change
     void slot_window_begin(int b, SlotWin& w, int limit);
     bool slot_window_finish(int b, SlotWin& w);
     bool slot_window_accept(int b, SlotWin& w);
