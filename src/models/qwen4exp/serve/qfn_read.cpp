@@ -273,6 +273,11 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) 
 }
 
 
+bool QfnRead::draft_prefill(const float* rows, const int32_t* next, int64_t n, int64_t pos, std::string& e) {
+    return draft_slot_ >= 0 ? rt_.mtp.catch_up(draft_slot_, rows, next, n, pos, e)
+                            : rt_.mtp.prefill(rows, next, n, pos, e);
+}
+
 bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e) {
     progress_ = progress;
     const auto started = std::chrono::steady_clock::now();
@@ -283,7 +288,7 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
         for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = ids[(size_t) (p0 + t + 1)];
         // batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
         const bool batched = rt_.mtp_on && !rt_.multi_gpu && rt_.sp.draft_kv(rt_.mtp, R_rows, nxt.data(), T, p0, ce);
-        if (!ce.empty() || (rt_.mtp_on && !batched && !rt_.mtp.prefill(R_rows, nxt.data(), T, p0, ce))) return false;
+        if (!ce.empty() || (rt_.mtp_on && !batched && !draft_prefill(R_rows, nxt.data(), T, p0, ce))) return false;
         if (rt_.df_on) {   // the block drafter's context: the chunk's last rows, the ones its window can still reach
             const int64_t nt = rt_.sp.dflash2_tap_rows(T);
             if (!rt_.dflash2.commit(1, rt_.df_read_sess, 0, (int) nt, p0 + T - nt, nullptr, ce)) return false;

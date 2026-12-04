@@ -503,7 +503,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         st.sp.set_session(later_views[i]);
         st.sp.set_ucen(later_views[i].ucen);
     }
-    QfnRead rd(*this, &view, ids, last);
+    QfnRead rd(*this, &view, ids, last, !stages.empty() && batch_spec ? b : -1);
     const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
     sp.should_stop = nullptr;
     // the read advanced the PLE hash's token window on the view: it is the slot's
@@ -548,7 +548,9 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
         if (mtp_on) {
             // the draft layer's PLE rows follow the slot's own state when the window ran in a batch
             if (!self.solo_now()) mtp.set_ple_session(bslot_ss[0][(size_t) self.slot()].get());
-            const bool ok = mtp.prefill(ver.final_R_all(), nxt.data(), T, q, e);
+            const bool ok = !stages.empty() && batch_spec
+                ? mtp.catch_up(self.slot(), ver.final_R_all(), nxt.data(), T, q, e)
+                : mtp.prefill(ver.final_R_all(), nxt.data(), T, q, e);
             if (!self.solo_now()) mtp.set_ple_session(&rviews[(size_t) self.slot()]);
             if (!ok) return false;
         }

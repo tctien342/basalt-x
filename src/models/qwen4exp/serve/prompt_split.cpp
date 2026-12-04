@@ -325,8 +325,9 @@ bool QfnRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool& ra
         if (!ok || !rt_.mtp_on) break;
         std::vector<int32_t> nxt((size_t) rl.n);
         for (int64_t t = 0; t < rl.n; ++t) nxt[(size_t) t] = (int32_t) ids[(size_t) (rl.cell0 + t + 1)];
-        const bool batched = rt_.sp.draft_kv(rt_.mtp, rl.rows, nxt.data(), rl.n, rl.cell0, e);
-        ok = e.empty() && (batched || rt_.mtp.prefill(rl.rows, nxt.data(), rl.n, rl.cell0, e));
+        // The batched prompt helper writes the main store; private slots use their own catch-up.
+        const bool batched = draft_slot_ < 0 && rt_.sp.draft_kv(rt_.mtp, rl.rows, nxt.data(), rl.n, rl.cell0, e);
+        ok = e.empty() && (batched || draft_prefill(rl.rows, nxt.data(), rl.n, rl.cell0, e));
     }
     relays.clear();
     const double ms_draft = std::chrono::duration<double, std::milli>(Clock::now() - td).count();

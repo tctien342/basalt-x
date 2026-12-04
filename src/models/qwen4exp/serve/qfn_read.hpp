@@ -11,8 +11,8 @@ public:
     using PfPart = QfnEngine::PfPart;
     /// `ids`: the prompt's tokens indexed by position (valid from the part's first), `view`: the session state the part is
     /// read into, `last`: the position of the prompt's last token (the one its first window feeds).
-    QfnRead(QfnEngine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last)
-        : rt_(rt), view(view), ids(ids), last(last) {}
+    QfnRead(QfnEngine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last, int draft_slot = -1)
+        : rt_(rt), view(view), ids(ids), last(last), draft_slot_(draft_slot) {}
 
     /// Positions [a0, b0) read into the session (across the cards when the part is long enough and they are idle).
     bool read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e);
@@ -22,6 +22,7 @@ public:
     struct SplitPlan { int64_t chunk = 0, head = 0; int stages = 0; std::vector<int> cuts; };
 
 private:
+    bool draft_prefill(const float* rows, const int32_t* next, int64_t n, int64_t pos, std::string& e);
     bool refill_issue(PfPart& p, std::string& e, bool assign = true);
     bool refill_wait(PfPart& p, std::string& e);
     bool refill_one(PfPart& p, std::string& e);
@@ -36,6 +37,7 @@ private:
     basalt::core::SessionState* view;
     const int64_t* ids;
     int64_t last;
+    int draft_slot_;
     std::function<void(int64_t)> progress_;
     bool ov_copied = false;
     bool beside_ = false;
