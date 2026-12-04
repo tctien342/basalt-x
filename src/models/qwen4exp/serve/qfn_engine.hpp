@@ -503,6 +503,7 @@ private:
     int64_t room_above_reserve() const;   ///< free device memory past the reserve and the window graphs' room
     int64_t slot_kv_bytes(int b);
     std::string kv_line(int b);
+    size_t snapshot_stages() const { return ss.host_lease ? stages.size() + 1 : 1; }
     size_t running_bytes(int b);
     bool slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e);
     bool slot_running_restored(int b, int64_t pos, const uint8_t* head, std::string& e);

@@ -234,26 +234,22 @@ std::string QfnEngine::kv_line(int b) {
 // ---- the running state and the cells
 
 size_t QfnEngine::running_bytes(int b) {
-    basalt::core::ConversationStateSizes z;
-    std::string err;
-    if (!basalt::core::conversation_session_sizes(g, slot_state(b), z, err)) return 0;
-    const basalt::core::SessionState& u = slot_state(b);
-    return kHeadBytes + z.gdn + (u.ple_hist ? z.ple : 0) + (size_t) u.qsa_alloc * (z.tail + z.dead + z.block_pos);
+    size_t bytes = kHeadBytes;
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const auto& u = stage_slot_state(k, b);
+        basalt::core::ConversationStateSizes z;
+        std::string err;
+        if (!basalt::core::conversation_session_sizes(g, u, z, err)) return 0;
+        bytes += z.gdn + (u.ple_hist ? z.ple : 0) + (size_t) u.qsa_alloc * (z.tail + z.dead + z.block_pos);
+    }
+    return bytes;
 }
 
 // the head holds the PLE hash's last two tokens; the regions: the GDN rows, the PLE's history, each layer's indexer tail
 bool QfnEngine::slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e) {
     solo_leave(e);
     basalt::core::SessionState& u = slot_state(b);
-    basalt::core::ConversationStateSizes z;
-    if (!basalt::core::conversation_session_sizes(g, u, z, e)) return false;
-    if (save) {   // the commit of the last window lands, and every stream is idle
-        if (!commit_settle(e) || !ver.wait_commit(e)) return false;
-        if (cudaDeviceSynchronize() != cudaSuccess) {
-            e = std::string("running state: ") + cudaGetErrorString(cudaGetLastError());
-            return false;
-        }
-    }
+    if (save && (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e))) return false;
     // the head: the PLE hash's last two tokens, the pictures' count and their rows and grids (the slot's table rows follow
     // from them)
     s.head.assign(kHeadBytes, 0);
@@ -265,15 +261,32 @@ bool QfnEngine::slot_running_state(int b, int64_t pos, bool save, basalt::core::
         if (n > 0) std::memcpy(s.head.data() + 3 * sizeof(int32_t), imgs.data(), (size_t) n * sizeof(VisImg));
     }
     s.regions.clear();
-    s.regions.push_back({u.gdn_state, z.gdn});
-    if (u.ple_hist) s.regions.push_back({u.ple_hist, z.ple});
-    for (int64_t j = 0; j < u.qsa_alloc; ++j) {
-        basalt::core::QsaState& st = u.qsa_states[u.qsa_ord0 + j];
-        s.regions.push_back({st.idx_tail, z.tail});
-        s.regions.push_back({st.idx_dead, z.dead});
-        s.regions.push_back({st.idx_block_pos, z.block_pos});
-    }
     s.stream = nullptr;
+    s.peer_regions.clear();
+    s.peer_device = -1;
+    s.peer_stream = nullptr;
+    s.further.clear();
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const auto& shard = stage_slot_state(k, b);
+        basalt::core::ConversationStateSizes z;
+        if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
+        auto* regions = &s.regions;
+        if (k == 1) {
+            s.peer_device = stage_device(k);
+            regions = &s.peer_regions;
+        } else if (k > 1) {
+            s.further.push_back({{}, nullptr, stage_device(k)});
+            regions = &s.further.back().regions;
+        }
+        regions->push_back({shard.gdn_state, z.gdn});
+        if (shard.ple_hist) regions->push_back({shard.ple_hist, z.ple});
+        for (int64_t j = 0; j < shard.qsa_alloc; ++j) {
+            const auto& st = shard.qsa_states[shard.qsa_ord0 + j];
+            regions->push_back({st.idx_tail, z.tail});
+            regions->push_back({st.idx_dead, z.dead});
+            regions->push_back({st.idx_block_pos, z.block_pos});
+        }
+    }
     return true;
 }
 
@@ -288,44 +301,49 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
         if (!imgs.empty()) std::memcpy(imgs.data(), head + 3 * sizeof(int32_t), imgs.size() * sizeof(VisImg));
         if (!vis_set(b, std::move(imgs), e)) return false;
     }
-    basalt::core::ConversationStateSizes z;
-    if (!basalt::core::conversation_session_sizes(g, u, z, e)) return false;
-    // the indexer's spare pooled row is a copy of the partial block's dead keys
+    // The indexer's spare pooled row is a copy of the partial block's dead keys.
     const size_t row = (size_t) pos / (size_t) basalt::kernels::qsa_real_shapes().idx_block;
-    for (int64_t j = 0; z.dead > 0 && j < u.qsa_alloc; ++j) {
-        const basalt::core::QsaState& st = u.qsa_states[u.qsa_ord0 + j];
-        if (cudaMemcpyAsync(st.idx_pooled + row * (size_t) g.idx_key_dim, st.idx_dead, z.dead, cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
-            e = std::string("running state: ") + cudaGetErrorString(cudaGetLastError());
-            return false;
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        const auto& shard = stage_slot_state(k, b);
+        basalt::core::ConversationStateSizes z;
+        if (!shared_device_current(stage_device(k)) || !basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
+        for (int64_t j = 0; z.dead > 0 && j < shard.qsa_alloc; ++j) {
+            const auto& st = shard.qsa_states[shard.qsa_ord0 + j];
+            if (cudaMemcpyAsync(st.idx_pooled + row * (size_t) g.idx_key_dim, st.idx_dead, z.dead,
+                                cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
+                e = "running state: copying the partial pooled row failed";
+                return false;
+            }
         }
-    }
-    if (cudaDeviceSynchronize() != cudaSuccess) {
-        e = std::string("running state: ") + cudaGetErrorString(cudaGetLastError());
-        return false;
+        if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "running state: synchronizing the restored shard failed"; return false; }
     }
     return true;
 }
 
 size_t QfnEngine::slot_cells_bytes(int b, int64_t positions) {
-    const basalt::core::SessionState& u = slot_state(b);
     size_t n = 0;
-    for (int64_t j = 0; j < u.qsa_alloc; ++j)
-        n += basalt::core::conversation_kv_bytes(u.qsa_states[u.qsa_ord0 + j], g, positions, true);
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const auto& u = stage_slot_state(k, b);
+        for (int64_t j = 0; j < u.qsa_alloc; ++j)
+            n += basalt::core::conversation_kv_bytes(u.qsa_states[u.qsa_ord0 + j], g, positions, true);
+    }
     if (draft_cells()) n += basalt::core::conversation_kv_bytes(mtp.kv_state(), g, positions, false);
     return n;
 }
 
 bool QfnEngine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e) {
     solo_leave(e);
-    basalt::core::SessionState& u = slot_state(b);
-    if (!ver.wait_commit(e) || cudaDeviceSynchronize() != cudaSuccess) {
-        if (e.empty()) e = std::string("saving cells: ") + cudaGetErrorString(cudaGetLastError());
-        return false;
-    }
+    if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
     kv.clear();
-    for (int64_t j = 0; j < u.qsa_alloc; ++j) {
-        kv.emplace_back();
-        if (!basalt::core::conversation_kv_save(kv.back(), u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        if (!shared_device_current(stage_device(k))) { e = "saving cells: wrong stage device"; return false; }
+        const auto& u = stage_slot_state(k, b);
+        for (int64_t j = 0; j < u.qsa_alloc; ++j) {
+            kv.emplace_back();
+            if (!basalt::core::conversation_kv_save(kv.back(), u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
+        }
     }
     if (draft_cells()) {
         kv.emplace_back();
@@ -338,22 +356,34 @@ bool QfnEngine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>
 
 bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e) {
     solo_leave(e);
-    basalt::core::SessionState& u = slot_state(b);
-    if ((int64_t) kv.size() != u.qsa_alloc + (draft_cells() ? 1 : 0)) { e = "cells of another layout"; return false; }
-    if (const Result r = slot_kv_back(b, positions); !r.ok()) {   // the cells come in where the slot backs them
+    size_t count = draft_cells() ? 1 : 0;
+    for (size_t k = 0; k < snapshot_stages(); ++k) count += (size_t) stage_slot_state(k, b).qsa_alloc;
+    if (kv.size() != count) { e = "cells of another layout"; return false; }
+    if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
+    if (slot_state(b).host_lease) {
+        size_t i = 0;
+        for (size_t k = 0; k < snapshot_stages(); ++k) {
+            const auto& u = stage_slot_state(k, b);
+            for (int64_t j = 0; j < u.qsa_alloc; ++j)
+                if (!basalt::core::conversation_kv_validate(kv[i++], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e))
+                    return false;
+        }
+        if (draft_cells() && !basalt::core::conversation_kv_validate(kv.back(), mtp.kv_state(), g, positions, false, e))
+            return false;
+    }
+    if (const Result r = slot_kv_back(b, positions); !r.ok()) {
         e = r.message;
         return false;
     }
-    if (cudaDeviceSynchronize() != cudaSuccess) {
-        e = std::string("restoring cells: ") + cudaGetErrorString(cudaGetLastError());
-        return false;
-    }
-    if (u.host_lease)
+    size_t i = 0;
+    for (size_t k = 0; k < snapshot_stages(); ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        if (!shared_device_current(stage_device(k))) { e = "restoring cells: wrong stage device"; return false; }
+        const auto& u = stage_slot_state(k, b);
         for (int64_t j = 0; j < u.qsa_alloc; ++j)
-            if (!basalt::core::conversation_kv_validate(kv[(size_t) j], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e))
-                return false;
-    for (int64_t j = 0; j < u.qsa_alloc; ++j)
-        if (!basalt::core::conversation_kv_restore(kv[(size_t) j], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
+            if (!basalt::core::conversation_kv_restore(kv[i++], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
+        if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "restoring cells: synchronizing the shard failed"; return false; }
+    }
     if (draft_cells()) {   // the draft layer's cells come in through the main sequence, then into the slot's store
         if (!mtp.use_main(e) || !basalt::core::conversation_kv_restore(kv.back(), mtp.kv_state(), g, positions, false, e) ||
             cudaDeviceSynchronize() != cudaSuccess || (batch_spec && !mtp.copy_store(mtp.main_store(), b, positions, e)))
