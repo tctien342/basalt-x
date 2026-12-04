@@ -46,9 +46,9 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     // the per-token GEMVs / norms / RoPEs / copies of this layer as one launch over the window's rows each
     // - row-wise identical arithmetic
     const bool qb = n > 1 && !st.kv_q4;
-    // the K norm + RoPE, the INT8 (or a resident FP16 batch window's) appends, the tail snapshot and the
+    // the K norm + RoPE, the INT8 (or a FP16 batch window's) appends, the tail snapshot and the
     // indexer appends of the group's rows in one launch, the same bits
-    const bool fp16_batch = v_.batch_rec_ && !st.kv_int8 && st.kv_mode == 0;
+    const bool fp16_batch = v_.batch_rec_ && !st.kv_int8;
     const bool fused_pre = (st.kv_int8 || fp16_batch) && !st.kv_rot && !st.kv_hybrid && !st.kv_q4 &&
                            qsa_dec_fused_supported(s);
     // --kv q4_0 in the same prelude: the rotation and the Q4_0 pack live in that launch, so the layer stops paying

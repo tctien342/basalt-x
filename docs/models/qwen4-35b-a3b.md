@@ -50,8 +50,10 @@ frames a second; `--video-max-tokens` sets another budget, up to 262,144. Qwen's
   (17.5 GB page-locked), the expert cache hits 99.5% of routed experts; drafting, images, video, tools and parallel slots
   all run. The shipped profile (`data/profiles/qwen4exp-40x256.prof`) was learned on that card.
 - **Context:** `--max-context`, default 8,192, up to 1,048,576. `--kv int8` (recommended) or fp16.
-- **Slots:** up to 64 requests run at once with no setting, each slot's cells and recurrent state from the KV pool
-  ([running](../running.md#concurrent-requests); `--max-running` caps them).
+- **Slots:** up to 64 requests run at once with no setting, each slot's cells and recurrent state from the elastic VRAM
+  KV pool ([running](../running.md#concurrent-requests)); `--max-running` caps them. With `--kv-resident`, set
+  `--max-running` explicitly for multiple slots: FP16 and INT8 support joint decode windows, but each streamed slot
+  has its own full-context host K/V allocation and GPU staging map.
 
 ## Drafting
 

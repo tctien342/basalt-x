@@ -55,7 +55,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         return false;
     }
     std::fill_n(h_qseg_, basalt::kernels::kQsaSegMaxRows + kVerifyMaxT, QsaSeg{});
-    // the QSA chain's segment kernels need unrotated INT8 K/V in every slot, resident or streamed (--kv-resident)
+    // Segment append and attention use one format for a layer across all its slots.
     if (!(qsa_dec_fused_supported(s))) {
         err = "verify: batch windows need the native QSA kernels";
         return false;
@@ -68,19 +68,18 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         for (SessionState* x : slots) {
             const QsaState& st = x->qsa_states[qi];
             if (st.kv_mode > 1 || st.kv_rot || st.kv_hybrid || st.kv_k8v5 || st.kv_q4) {
-                err = "verify: batch windows need INT8 K/V without rotation, resident or streamed (--kv int8)";
+                err = "verify: batch windows need unrotated INT8 or FP16 K/V";
                 return false;
             }
-            // FP16 is supported by the batch chain only resident: the streamed resolve copies INT8 pools.
-            if (!st.kv_int8 && st.kv_mode != 0) {
-                err = "verify: a batch window's FP16 K/V must be resident (drop --kv-resident)";
+            if (st.kv_int8 != ss_->qsa_states[qi].kv_int8) {
+                err = "verify: the batch slots and capture session disagree on K/V format";
                 return false;
             }
-            if (st.kv_int8 && st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
+            if (st.kv_mode == 1 && st.n_slots < basalt::kernels::kKvStreamMinSlots) {
                 err = "verify: a streamed slot holds too few pages for the resolve; raise --kv-resident";
                 return false;
             }
-            batch_stream_ = batch_stream_ || (st.kv_int8 && st.kv_mode == 1);
+            batch_stream_ = batch_stream_ || st.kv_mode == 1;
         }
     }
     const uint64_t a = ((uint64_t) S * CB * 4 + 255) & ~255ull;
