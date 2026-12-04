@@ -211,7 +211,7 @@ while True:
             print("ERR refused: images are not enabled", flush=True)
             continue
         if log:
-            log.write(f"{f[0]} {slot} {len(ids)} {max(len(active), 0)}\n"); log.flush()
+            log.write(f"{f[0]} {slot} {len(ids)} {max(len(active), 0)} {int('backfill=1' in f)}\n"); log.flush()
         toks = reply(ids)
         reused = min(max([lcp([int(x) for x in ids], h) for h in held], default=0), len(ids) - 1) if keep else 0
         if s0:
@@ -495,28 +495,45 @@ class ParallelService(unittest.TestCase):
         self.assertIn("BWAIT", [x.split()[0] for x in log])
         self.assertEqual([x.split()[0] for x in log].count("BGEN"), 2, log)
 
-    def test_a_request_without_kv_room_is_not_passed_by_a_newer_one(self):
-        # BWAIT: the second request waits for room beside the first; the third, which arrives while it waits and finds a
-        # free slot, goes after the second, not before it
-        self.start(3, bwait=1)
+    def test_backfill_uses_a_free_slot_but_the_head_retries_after_an_end(self):
+        self.start(2, bwait=1, multi=1)
+        texts = ["first question LONGREPLY", "head", "backfill LONGREPLY for a short turn",
+                 "a later waiting request with a distinct prompt length"]
         out = {}
 
         def go(t):
             out[t] = self.chat(t)["choices"][0]["message"]["content"]
-        texts = ["first question LONGREPLY", "second", "third one, with a longer prompt"]
-        threads = [threading.Thread(target=go, args=(t,)) for t in texts]
-        for th in threads:
+
+        def launch(t):
+            th = threading.Thread(target=go, args=(t,))
             th.start()
-            time.sleep(0.15)
-        for th in threads:
-            th.join(30)
-        self.assertEqual(out[texts[1]], "ok, done.")
-        self.assertEqual(out[texts[2]], "ok, done.")
-        log = self.log.read_text().splitlines()
-        self.assertIn("BWAIT", [x.split()[0] for x in log])
-        lens = [int(x.split()[2]) for x in log if x.startswith("BGEN")]
-        self.assertEqual(len(lens), 3, log)
-        self.assertLess(lens[1], lens[2], log)
+            return th
+
+        def logged(predicate):
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                rows = self.log.read_text().splitlines() if self.log.exists() else []
+                if predicate(rows):
+                    return
+                time.sleep(0.01)
+            self.fail(f"missing expected admission: {rows}")
+
+        a = launch(texts[0])
+        logged(lambda rows: any(x.startswith("GEN") for x in rows))
+        b = launch(texts[1])
+        logged(lambda rows: any(x.startswith("BWAIT") for x in rows))
+        c = launch(texts[2])
+        logged(lambda rows: any(x.startswith("BGEN") and x.endswith(" 1 1") for x in rows))
+        d = launch(texts[3])
+        for th in (a, b, c, d):
+            th.join(10)
+        self.assertEqual(out, {t: ("ok, " + "la " * 15 + "done." if "LONGREPLY" in t else "ok, done.")
+                               for t in texts})
+        rows = [x.split() for x in self.log.read_text().splitlines() if x.startswith("BGEN")]
+        backfill = next(i for i, x in enumerate(rows) if x[-1] == "1")
+        head, later = rows[backfill + 1:]
+        self.assertLess(int(head[2]), int(later[2]))
+        self.assertEqual(head[-1], "0")
 
     def test_a_long_prompt_gives_way_to_a_short_one(self):
         """A long solo prompt read gives way at a chunk boundary to a short request, then continues and is answered."""

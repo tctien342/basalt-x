@@ -1,4 +1,4 @@
-"""First-come admission to the batch slots (vLLM's FCFS: no request passes an older one)."""
+"""First-come slot admission with backfill while the head waits for KV room."""
 from __future__ import annotations
 
 import itertools
@@ -49,12 +49,18 @@ class AdmissionQueue:
             self.room.sort(key=lambda x: x.arrival)
 
     def room_may_ask(self, w: RoomWaiter, ends: int, idle: bool) -> bool:
-        """Whether `w` may ask the engine for room now. With nobody waiting for room any request may; once one waits,
-        only the oldest asks, and only after a slot ended since its last ask (or when no slot runs)."""
+        """The head gets the first probe after a slot ends. If it is blocked, each later waiter gets
+        one probe per slot-end count, in arrival order."""
         if not self.room:
             return True
         self._room_enter(w)
-        return self.room[0] is w and (w.ends is None or w.ends != ends or idle)
+        head = self.room[0]
+        if idle or head.ends != ends:
+            return w is head
+        return next((p for p in self.room[1:] if p.ends != ends), None) is w
+
+    def room_is_backfill(self, w: RoomWaiter) -> bool:
+        return bool(self.room and self.room[0] is not w)
 
     def room_refused(self, w: RoomWaiter, ends: int) -> None:
         """The engine had no room for `w`: it keeps its place and asks again after the next slot end."""

@@ -1051,22 +1051,34 @@ private:
         const int64_t kv_need = std::max<int64_t>(n, incoming ? (int64_t) incoming->live.ids.size() : 0);
         runtime_.park_keep = slot_source;
         const int b = rt_.active_slot();
-        rt_.park_idle_for(b, kv_need);
+        const auto return_incoming = [&] {
+            if (!incoming) return;
+            if (incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+            else runtime_.conversations->put(std::move(*incoming));
+            incoming.reset();
+            resume = 0;
+            from_live = false;
+        };
+        if (runtime_.admit_backfill) {
+            // Probe before backing a longer cache image. A refusal must not consume that image.
+            if (const Flow flow = admit_room(); flow != Flow::proceed) {
+                return_incoming();
+                return flow;
+            }
+        } else {
+            rt_.park_idle_for(b, kv_need);
+        }
         if (incoming) {
             // The snapshot can hold a longer suffix than the currently requested prefix.
-            const auto r = rt_.pool_back(b, kv_need, b != 0);
+            const auto r = runtime_.admit_backfill ? rt_.session().kv_back(kv_need) : rt_.pool_back(b, kv_need, b != 0);
             if (r.status == basalt::model::Status::Refused) {
-                if (incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
-                else runtime_.conversations->put(std::move(*incoming));
-                incoming.reset();
-                resume = 0;
-                from_live = false;
+                return_incoming();
             } else if (!r.ok()) {
                 std::printf("ERR %s\n", r.message.c_str());
                 return Flow::error;
             }
         }
-        return admit_room();
+        return runtime_.admit_backfill ? Flow::proceed : admit_room();
     }
     bool release_room() override {
         if (rt_.session().trim_kv(n + 4096) > 0) rt_.kv_ceiling_note();
@@ -1346,8 +1358,10 @@ Flow SessionRequest::admit_room() {
     const bool batch = runtime_.admit_slot >= 0;
     basalt::model::Result r;
     if (batch && rt_.pool_waiting() > 0) r = {basalt::model::Status::Refused, "running slots wait for room"};
+    else if (batch && runtime_.admit_backfill) r = rt_.slot_session(b).kv_back(want);
     else r = rt_.pool_back(b, want, b != 0);
-    if (batch && r.status == basalt::model::Status::Refused && rt_.pool_waiting() == 0) r = rt_.preempt_for(b, want);
+    if (batch && !runtime_.admit_backfill && r.status == basalt::model::Status::Refused && rt_.pool_waiting() == 0)
+        r = rt_.preempt_for(b, want);
     if (r.ok()) return Flow::proceed;
     if (r.status != basalt::model::Status::Refused) {
         std::printf("ERR %s\n", r.message.c_str());
