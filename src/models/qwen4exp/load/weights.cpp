@@ -160,8 +160,8 @@ int weights(Context& context) {
     }
     // before session_init: every graph captured from here on has the vector's kernels where it applies
     if (!o.ucen_artifact.empty()) {
-        if (!context.host_kv_pages || o.spec != 1 || !o.cvec_files.empty() || o.conversation_cache_disk_mib > 0)
-            return fatal_start_error("--ucen-artifact requires shared FP16 host KV, spec=0, no control vector or disk cache");
+        if (!context.host_kv_pages || !o.cvec_files.empty() || o.conversation_cache_disk_mib > 0)
+            return fatal_start_error("--ucen-artifact requires shared FP16 host KV, no control vector or disk cache");
         std::ifstream in(o.ucen_artifact, std::ios::binary);
         std::vector<float> basis(26 * 2048 * 2);
         if (!in.read(reinterpret_cast<char*>(basis.data()), basis.size() * sizeof(float)) || in.peek() != EOF ||

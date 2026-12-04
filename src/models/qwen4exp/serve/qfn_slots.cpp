@@ -107,8 +107,15 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
         const size_t old = lease.pages().size();
         const size_t keep = SharedKvPages::pages_for((uint32_t) std::clamp<int64_t>(positions, 0, u.max_cells));
         if (keep >= old) return;
-        // The common scheduler owns every lease transition. Drain GPU users before retiring IDs.
+        // Complete deferred commits before the fence, which drains GPU users before retiring IDs.
+        std::string err;
+        if (!commit_settle(err)) {
+            basalt::log::error("basalt serve", "shared host KV: settling slot %d: %s", b, err.c_str());
+            std::exit(1);
+        }
+        const auto fence_started = Clock::now();
         auto result = cudaDeviceSynchronize();
+        const double fence_ms = std::chrono::duration<double, std::milli>(Clock::now() - fence_started).count();
         if (result == cudaSuccess) {
             for (int64_t j = 0; j < u.qsa_alloc; ++j)
                 basalt::kernels::kv_stream_reset(u.qsa_states[u.qsa_ord0 + j].map, nullptr);
@@ -119,6 +126,9 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
             basalt::log::error("basalt serve", "shared host KV: retiring slot %d: %s", b, cudaGetErrorString(result));
             std::exit(1);
         }
+        if (keep == 0)
+            basalt::log::info("basalt serve", "shared host KV: released slot %d, %zu cells free of %u; trim GPU fence %.3f ms",
+                              b, lease.pool.available() * SharedKvPages::cells_per_page, SharedKvPages::pool_cells, fence_ms);
         return;
     }
     if (kv_floor <= 0) return;

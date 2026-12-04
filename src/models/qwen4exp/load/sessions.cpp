@@ -189,11 +189,13 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         constexpr auto cells = SharedKvPages::pool_cells;
         constexpr auto capacity = SharedKvPages::pages_for(cells);
         const auto resident = std::min<int64_t>(cells, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
-        if (!o.serve || o.batch < 1 || multi_gpu || o.vision || o.vision_in_engine || o.spec != 1 ||
+        if (!o.serve || o.batch < 1 || multi_gpu || o.vision || o.vision_in_engine ||
             o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > cells ||
             SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) ||
             shared_pages->capacity() != capacity || g.n_qsa_layers() <= 0)
-            return fatal_start_error("shared host KV requires a single text FP16 streaming stage with batch slots and spec off");
+            return fatal_start_error("shared host KV requires a single text FP16 streaming stage with batch slots");
+        if (o.spec > 1 && (o.mtp.empty() || !o.dflash2.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
+            return fatal_start_error("shared host KV speculation requires MTP with a bounded draft window");
 
         constexpr uint64_t bytes_per_head_dim = uint64_t{cells} * 2 * sizeof(uint16_t);   // K + V
         constexpr uint64_t limit = std::numeric_limits<size_t>::max();
@@ -463,6 +465,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         // with a layer split across GPUs the drafter stays on CUDA0 (the fastest card) and reads the last stage's
         // residual rows through a relay
         if (!o.mtp.empty() && !mtp.load(basalt::core::MtpFiles::from(srcs), draft_geometry, ss, pipe_want ? basalt::core::kMtpChainMax : o.spec, *context.reads, err, o.mtp_window)) { basalt::log::error("basalt generate", "%s%s", err.c_str(), vram_free_note().c_str()); return 1; }
+        if (shared_pages && o.spec > 1 && mtp.main_store() != o.batch)
+            return fatal_start_error("shared host KV: MTP did not initialize a private draft ring for each slot");
         mtp.set_ple_session(&ss);
         // a slot's draft K/V ring is backed and given back with its cells (the solo session's, with its floor)
         if (o.batch > 0 && kv_floor > 0 && mtp.main_store() > 0) {
