@@ -84,6 +84,7 @@ struct Fp4FusedPtrs {
 
 const MmqPlan& mmq_plan();
 float* grp_scales(uint8_t* grp_d);
+bool mapped_split_kv(const core::SessionState& ss, const core::ModelGeometry& g);
 void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
                 basalt::kernels::KvHostPools& st, bool& ok);
 basalt::kernels::QsaAttnPools pools_of(const basalt::kernels::KvHostPools& h, const int32_t* table);

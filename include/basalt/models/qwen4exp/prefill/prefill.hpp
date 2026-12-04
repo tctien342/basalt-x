@@ -204,6 +204,9 @@ public:
     void set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next);
     /// The two pinned hand-off buffers for chunks of up to `rows` tokens, for a successor set after `init`.
     bool reserve_hand_off(int64_t rows, std::string& err);
+    /// Shared layer split only: largest whole-chunk prefix mirror within the stage's byte budget.
+    bool reserve_prefix_mirror(uint64_t budget, std::string& err);
+    int64_t prefix_mirror_cells() const;
     /// Layer split: the first stage keeps a run's last chunk - it reads that chunk's layers and neither hands it on nor
     /// reports it - for its card to read the later layers too (`continue_in_place`) once the later stages are done.
     void set_keep_last(bool on) { keep_last_ = on; }

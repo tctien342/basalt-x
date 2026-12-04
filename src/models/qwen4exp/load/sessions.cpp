@@ -60,6 +60,18 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     auto& main_cs = *context.main_cs;
     auto& ple_table = *context.ple_table;
 
+    using basalt::core::SharedKvPages;
+    using basalt::kernels::KvHostPools;
+    auto unpin = [](void* h) {
+        const basalt::core::OnDevice on0(0);
+        (void) cudaFreeHost(h);
+    };
+    // Reverse destruction: stage graph owners, slot tables, primary scratch, pinned planes.
+    std::vector<std::unique_ptr<void, decltype(unpin)>> shared_pins;
+    std::vector<KvHostPools> host_backing;
+    SlotSession shared_solo(shared_pages != nullptr ? &ss : nullptr, SlotDelete{true, 0, nullptr, nullptr, false});
+    std::vector<std::vector<SlotSession>> bslot_ss;
+
     // ---- layer split across GPUs: each later stage's own copy of the dense weights, its session and (the last) the
     // head, made on its device before the host arena is mapped (as the drafter below, for the same reason)
     std::vector<std::unique_ptr<GpuStage>> stages;
@@ -122,7 +134,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             return 1;
         }
         // a control vector (the speed projection): its tables on this device too - the stage's layers apply it here
-        if (!basalt::kernels::cvec_replicate(err)) {
+        if (!basalt::kernels::cvec_replicate(err) || !basalt::kernels::ucen_replicate(err)) {
             basalt::log::error("basalt generate", "layer split, CUDA%d: %s", st.dev, err.c_str());
             return 1;
         }
@@ -174,26 +186,15 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         }
     }
 
-    using basalt::core::SharedKvPages;
-    using basalt::kernels::KvHostPools;
-    auto unpin = [](void* h) {
-        const basalt::core::OnDevice on0(0);
-        (void) cudaFreeHost(h);
-    };
-    std::vector<std::unique_ptr<void, decltype(unpin)>> shared_pins;
-    std::vector<KvHostPools> host_backing;
-    // sources() runs the engine synchronously. Destroy its graphs/views, then
-    // the batch slots, then solo, before unpinning the shared planes.
-    SlotSession shared_solo(shared_pages != nullptr ? &ss : nullptr, SlotDelete{true, 0, nullptr, nullptr, false});
     if (shared_pages != nullptr) {
         const auto capacity = shared_pages->capacity();
         const auto cells = capacity * SharedKvPages::cells_per_page;
         const auto resident = std::min<int64_t>(cells, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
-        if (!o.serve || o.batch < 1 || multi_gpu || o.vision || o.vision_in_engine ||
+        if (!o.serve || o.batch < 1 || split_same || o.vision || o.vision_in_engine ||
             o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::pool_cells ||
             capacity != SharedKvPages::pages_for((uint32_t) o.max_context) ||
             capacity <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
-            return fatal_start_error("shared host KV requires a single text FP16 streaming stage with batch slots");
+            return fatal_start_error("shared host KV requires text FP16 streaming with batch slots on distinct devices");
         if (o.spec > 1 && (o.mtp.empty() || !o.dflash2.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
             return fatal_start_error("shared host KV speculation requires MTP with a bounded draft window");
 
@@ -206,13 +207,19 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         if ((uint64_t) g.n_qsa_layers() > limit / layer_bytes)
             return fatal_start_error("shared host KV pool size overflow");
 
-        const basalt::core::OnDevice on0(0);
-        int dev = -1;
-        if (cudaGetDevice(&dev) != cudaSuccess || dev != 0)
-            return fatal_start_error("shared host KV requires CUDA0");
+        const int64_t interval = std::max<int64_t>(g.qsa_interval, 1);
+        for (const auto& st : stages)
+            if (st->lb / interval == st->le / interval)
+                return fatal_start_error("shared host KV needs at least one QSA layer per stage");
         shared_pins.reserve((size_t) g.n_qsa_layers());
         host_backing.reserve((size_t) g.n_qsa_layers());
         for (int64_t q = 0; q < g.n_qsa_layers(); ++q) {
+            const int k = stage_of((q + 1) * interval - 1);
+            const int owner = k == 0 ? 0 : stages[(size_t) k - 1]->dev;
+            const basalt::core::OnDevice on(owner);
+            int current = -1;
+            if (cudaGetDevice(&current) != cudaSuccess || current != owner)
+                return fatal_start_error("shared host KV could not select the QSA plane owner");
             void* h = nullptr;
             void* d = nullptr;
             auto e = cudaHostAlloc(&h, (size_t) layer_bytes, cudaHostAllocMapped | cudaHostAllocPortable);
@@ -291,11 +298,13 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         const basalt::core::OnDevice on(st.dev);
         void* sbuf_s = nullptr;
         if (cudaMalloc(&sbuf_s, basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le)) != cudaSuccess ||
-            basalt::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le) == 0) {
+            basalt::core::session_init(g, o.max_context, K, sbuf_s, st.ss, st.lb, st.le, host_backing, shared_pages) == 0) {
             if (sbuf_s != nullptr) cudaFree(sbuf_s);
             basalt::log::error("basalt generate", "layer split, CUDA%d: the session state failed", st.dev);
             return 1;
         }
+        if (shared_pages != nullptr)
+            st.shared_scratch = SlotSession(&st.ss, SlotDelete{true, st.dev, sbuf_s, nullptr, false});
         basalt::core::LoadProgress::kv(basalt::core::LoadProgress::cuda(st.dev),
                                        basalt::core::session_bytes(g, o.max_context, K, st.lb, st.le), o.max_context);
         const bool last = i + 1 == stages.size();
@@ -323,7 +332,6 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     // slot of the batch windows.  Before the expert cache is sized, so `--expert-cache auto` leaves them room.
     // Recommend, never force: a setup the engine cannot batch is said and batching left off - the
     // engine still starts and serves one request at a time.
-    std::vector<std::vector<SlotSession>> bslot_ss;
     std::vector<int64_t> slot_cap;   // each batch slot's context (cells)
     uint64_t slot_kv_cuda0 = 0;      // the batch slots' sessions on CUDA0 beyond the solo one: VRAM the expert cache does not get
     bool slot0_is_solo = false;      // slot 0 is the solo session (no separate solo state)

@@ -254,7 +254,7 @@ Result QfnSession::set_logit_bias(const float* bias) {
 bool QfnSession::has_ucen() const { return !e_.o.ucen_artifact.empty(); }
 
 void QfnSession::set_ucen(bool enabled) {
-    e_.slot_state(b_).ucen = enabled;
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).ucen = enabled;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].ucen = enabled;
 }
 

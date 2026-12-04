@@ -63,9 +63,50 @@ void Prefill::release() {
     impl_->tok_dev = nullptr;
     impl_->hist = nullptr;
     impl_->ident_table = nullptr;
+    impl_->prefix_mirror_cells = 0;
     impl_->guess_ids = nullptr;
     impl_->guess_w = nullptr;
     impl_->cs = nullptr;
+}
+
+int64_t Prefill::prefix_mirror_cells() const { return impl_->prefix_mirror_cells; }
+
+bool Prefill::reserve_prefix_mirror(uint64_t budget, std::string& err) {
+    Impl& m = *impl_;
+    if (!mapped_split_kv(*m.ss, *m.g)) return true;
+    const core::OnDevice on(m.device);
+    const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
+    const int64_t cells = m.ss->max_cells;
+    const uint64_t kv_per_cell = 4ull * m.g->n_head_kv * m.g->head_dim;
+    const uint64_t bytes_per_page = kv_per_cell * page + sizeof(int32_t);
+    // Allocate in whole prefill chunks (or the full context if that fits).
+    const int64_t step = std::max<int64_t>(page, (m.T_max + page - 1) / page * page);
+    int64_t pages = std::min<uint64_t>((cells + page - 1) / page, budget / bytes_per_page);
+    if (pages * page < cells) pages = (pages * page / step) * (step / page);
+    for (; pages > 0; pages = std::max<int64_t>(0, (pages * page - 1) / step * step / page)) {
+        uint8_t* base = nullptr;
+        const auto status = cudaMalloc(&base, pages * bytes_per_page);
+        if (status == cudaErrorMemoryAllocation) { (void) cudaGetLastError(); continue; }
+        if (status != cudaSuccess) { err = cudaGetErrorString(status); return false; }
+        const size_t kv_bytes = pages * page * kv_per_cell;
+        auto* table = reinterpret_cast<int32_t*>(base + kv_bytes);
+        std::vector<int32_t> identity((size_t) pages);
+        for (int64_t i = 0; i < pages; ++i) identity[(size_t) i] = (int32_t) i;
+        if (core::device_copy(table, identity.data(), identity.size() * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess) {
+            cudaFree(base);
+            err = "copying the prefix mirror identity table";
+            return false;
+        }
+        m.owned.push_back(base);
+        m.stage.k_pool = reinterpret_cast<uint16_t*>(base);
+        m.stage.v_pool = reinterpret_cast<uint16_t*>(base + kv_bytes / 2);
+        m.ident_table = table;
+        m.prefix_mirror_cells = std::min(cells, pages * page);
+        break;
+    }
+    basalt::log::info("basalt prefill", "CUDA%d: shared split prefix mirror cap %lld tokens (%llu bytes budget)",
+                      m.device, (long long) m.prefix_mirror_cells, (unsigned long long) budget);
+    return true;
 }
 
 void Prefill::set_session(core::SessionState& ss) {
@@ -173,7 +214,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         }
         for (int b = 0; b < 2; ++b) m.ahead_slot[b].assign((size_t) m.g->n_expert, -1);
     }
-    if (ss.qsa_states[ss.qsa_primary()].kv_mode == 1) {   // KV streaming: the staging pool's identity page table
+    if (!mapped_split_kv(ss, g) && ss.qsa_states[ss.qsa_primary()].kv_mode == 1) {   // KV streaming: staging identity
         const int64_t pages = ss.qsa_states[ss.qsa_primary()].n_pages;
         std::vector<int32_t> ident((size_t) pages);
         for (int64_t i = 0; i < pages; ++i) ident[(size_t) i] = (int32_t) i;

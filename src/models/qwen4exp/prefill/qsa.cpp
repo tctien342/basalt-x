@@ -46,7 +46,8 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     rope(m.Kc, T, 2, 256, 512, p0, basalt::kernels::rope_scaling(), m.cs);
     // KV streaming: this layer's cells [0, p0) come in from the host copy to the staging pool, and the
     // chunk's cells go to the host copy, the staging pool, and the VRAM slots of resident blocks
-    const bool staged = st.kv_mode == 1;
+    const bool mapped = mapped_split_kv(ss, *m.g) && p0 + T > m.prefix_mirror_cells;
+    const bool staged = st.kv_mode == 1 && !mapped;
     if (staged) {
         basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host,
                                             core::qsa_kv_format(st),
@@ -171,8 +172,9 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
             }
         }
     }
-    basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table)
-                                                 : core::qsa_attn_pools(st);
+    // Selection is in logical cells. The leased table supplies the physical FP16 page for each selected cell.
+    basalt::kernels::QsaAttnPools pools = mapped ? pools_of(st.host, st.host.host_pages)
+        : staged ? pools_of(m.stage, m.ident_table) : core::qsa_attn_pools(st);
     pools.kv_fp4 = st.kv_fp4;
     // the whole chunk on tensor cores, one block per (query, KV head), FP32-level
     // accuracy but not bitwise (qsa_prompt_attn.hpp). Q4_0 KV (or a shape it does not take): the

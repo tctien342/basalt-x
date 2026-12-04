@@ -275,8 +275,14 @@ bool QfnRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) 
 
 bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e) {
     progress_ = progress;
+    const auto started = std::chrono::steady_clock::now();
+    bool crosses_mirror = false;
+    if (rt_.ss.host_lease && rt_.multi_gpu) {
+        crosses_mirror = b0 > rt_.sp.prefix_mirror_cells();
+        for (const auto& st : rt_.stages) crosses_mirror |= b0 > st->sp.prefix_mirror_cells();
+    }
     // the drafter's K/V of each chunk's rows, which the prompt path hands over after the chunk
-    const auto on_chunk = [this](const float* R_rows, int64_t T, int64_t p0, std::string& ce) -> bool {
+    const auto on_chunk = [this, started, crosses_mirror](const float* R_rows, int64_t T, int64_t p0, std::string& ce) -> bool {
         std::vector<int32_t> nxt((size_t) T);
         for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = ids[(size_t) (p0 + t + 1)];
         // batched through the prompt path when it can (one GPU: a layer split's drafter is on the last stage)
@@ -286,6 +292,10 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
             const int64_t nt = rt_.sp.dflash2_tap_rows(T);
             if (!rt_.dflash2.commit(1, rt_.df_read_sess, 0, (int) nt, p0 + T - nt, nullptr, ce)) return false;
         }
+        if (crosses_mirror)
+            basalt::log::info("basalt prefill", "prefix mirror probe chunk [%lld,%lld) elapsed %.3f ms",
+                (long long) p0, (long long) (p0 + T),
+                std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - started).count());
         if (progress_) progress_(p0 + T);
         basalt::core::progress_at("reading the prompt (batched), done up to token", p0 + T);
         basalt::core::progress_beat();

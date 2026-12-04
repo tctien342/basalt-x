@@ -224,6 +224,22 @@ std::string QfnEngine::info_words() {
 // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made
 // here, and the shared server takes over (it says READY once the sessions are prepared).
 int QfnEngine::init() {
+    if (ss.host_lease && multi_gpu) {
+        for (size_t k = 0; k <= stages.size(); ++k) {
+            const auto& cache = k == 0 ? xcache : stages[k - 1]->cache;
+            const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
+            const int64_t hi = k == 0 ? split_at[0] : stages[k - 1]->le;
+            int64_t kept = 0;
+            for (int64_t l = lo; l < hi; ++l)
+                for (int64_t e = 0; e < g.n_expert; ++e) kept += cache.slot_of(l, e) >= 0;
+            if (kept != (hi - lo) * g.n_expert) {
+                basalt::log::error("basalt serve", "shared host KV: incomplete expert coverage on CUDA%d", stage_device(k));
+                return 2;
+            }
+            basalt::log::info("basalt serve", "shared host KV: CUDA%d holds all %lld stage experts; no prefill loans",
+                              stage_device(k), (long long) kept);
+        }
+    }
     if (ss.host_lease && o.peer_device >= 1) {
         int64_t main = 0, other = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
@@ -244,7 +260,18 @@ int QfnEngine::init() {
     if (const int code = init_tiers()) return code;
     if (const int code = init_memory()) return code;
     if (const int code = capture_windows()) return code;
-    return init_slots();   // (it reads what the tiers and the windows set: the adaptive tier, the window width)
+    if (const int code = init_slots()) return code;
+    if (ss.host_lease && multi_gpu) {
+        for (size_t k = 0; k <= stages.size(); ++k) {
+            const basalt::core::OnDevice on(stage_device(k));
+            auto& pf = k == 0 ? sp : stages[k - 1]->sp;
+            if (!pf.reserve_prefix_mirror((uint64_t) room_above_reserve(), err)) {
+                basalt::log::error("basalt serve", "CUDA%d prefix mirror: %s", stage_device(k), err.c_str());
+                return 1;
+            }
+        }
+    }
+    return 0;
 }
 
 int run(Context& context) {

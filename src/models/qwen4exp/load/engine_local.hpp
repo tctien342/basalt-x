@@ -163,6 +163,7 @@ struct GpuStage {
     basalt::core::NativeDense dense;
     basalt::core::NativeHead head;
     basalt::core::SessionState ss;
+    SlotSession shared_scratch;   ///< destroyed after this stage's prefill and verifier
     cudaStream_t stream = nullptr;
     basalt::core::ExpertCache cache;
     std::vector<std::pair<int32_t, int32_t>> profile;   ///< its layers' share of the profile, hottest first

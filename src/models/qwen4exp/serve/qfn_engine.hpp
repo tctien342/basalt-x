@@ -491,6 +491,10 @@ private:
     basalt::core::DraftCumAdapt solo_cum_{};
     // ---- what a slot's session asks of the engine (qfn_slots.cpp)
     basalt::core::SessionState& slot_state(int b);
+    basalt::core::SessionState& stage_slot_state(size_t k, int b);
+    int stage_device(size_t k) const;
+    bool fence_slot_devices(std::string& e);
+    bool clear_shared_suffix(size_t k, int b, size_t offset, size_t count);
     bool zero_slot(int b, std::string& e);
     basalt::model::Result slot_kv_back(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);

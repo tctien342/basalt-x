@@ -61,4 +61,24 @@ private:
     std::vector<int32_t> free_;
 };
 
+enum class SharedKvPublish { Ready, Full, RolledBack, Uncertain };
+
+// Single scheduler owner: the slot may consume the new extent only after Ready.
+// Both callbacks must report completion, not just enqueue. Uncertain keeps the IDs reserved; the caller must stop.
+template<class Publish, class Clear>
+SharedKvPublish publish_shared_kv_suffix(SharedKvPages::Lease& lease, size_t want, size_t stages,
+                                       Publish publish, Clear clear) {
+    const size_t old = lease.pages().size();
+    if (want <= old) return SharedKvPublish::Ready;
+    if (!lease.pool.resize(lease, want)) return SharedKvPublish::Full;
+    for (size_t k = 0; k < stages; ++k) {
+        if (publish(k, old, lease.pages().subspan(old))) continue;
+        bool cleared = true;
+        for (size_t i = 0; i <= k; ++i)
+            if (!clear(i, old, want - old)) cleared = false;
+        return cleared && lease.pool.resize(lease, old) ? SharedKvPublish::RolledBack : SharedKvPublish::Uncertain;
+    }
+    return SharedKvPublish::Ready;
+}
+
 }  // namespace basalt::core

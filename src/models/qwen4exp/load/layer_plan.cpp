@@ -25,7 +25,7 @@ int layer_plan(Context& context) {
     // priced exactly yet because the sessions do not exist.  `plan_lend` uses the exact `Prefill::bytes_needed` as
     // soon as it can.
     using basalt::core::SharedKvPages;
-    const bool shared_host = o.kv_pool && o.serve && o.batch > 1 && o.kv == "fp16" && o.kv_resident > 0 && !multi_gpu &&
+    const bool shared_host = o.kv_pool && o.serve && o.batch > 1 && o.kv == "fp16" && o.kv_resident > 0 && !*context.split_same &&
         g.n_qsa_layers() == 10 && g.n_embd == 2048 && o.max_context > 0 && o.max_context <= SharedKvPages::pool_cells &&
         SharedKvPages::pages_for((uint32_t) o.max_context) >
             SharedKvPages::pages_for((uint32_t) std::min(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min())));

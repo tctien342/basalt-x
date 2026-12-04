@@ -15,7 +15,13 @@ using basalt::model::Result;
 using basalt::model::Status;
 
 // the slot's state; a start without slots (a KV format whose windows cannot batch) has one conversation: the solo session
-basalt::core::SessionState& QfnEngine::slot_state(int b) { return bslot_ss.empty() ? ss : *bslot_ss[0][(size_t) b]; }
+basalt::core::SessionState& QfnEngine::slot_state(int b) { return stage_slot_state(0, b); }
+
+basalt::core::SessionState& QfnEngine::stage_slot_state(size_t k, int b) {
+    return bslot_ss.empty() ? (k == 0 ? ss : stages[k - 1]->ss) : *bslot_ss[k][(size_t) b];
+}
+
+int QfnEngine::stage_device(size_t k) const { return k == 0 ? 0 : stages[k - 1]->dev; }
 
 // Borrow a stage's scratch but advance the sequence state of the selected verifier slot.
 static void bind_read_view(basalt::core::SessionState& v, const basalt::core::SessionState& scratch,
@@ -71,23 +77,57 @@ int64_t QfnEngine::slot_cells(const basalt::core::SessionState& u, int64_t posit
     return std::min<int64_t>(std::max<int64_t>(cells_needed(u, positions), grown), u.max_cells);
 }
 
+static bool shared_device_current(int expected) {
+    int current = -1;
+    return cudaGetDevice(&current) == cudaSuccess && current == expected;
+}
+
+bool QfnEngine::clear_shared_suffix(size_t k, int b, size_t offset, size_t count) {
+    const int dev = stage_device(k);
+    const basalt::core::OnDevice on(dev);
+    if (!shared_device_current(dev)) return false;
+    auto* table = stage_slot_state(k, b).host_pages;
+    return table && cudaMemsetAsync(table + offset, 0xff, count * sizeof(int32_t), nullptr) == cudaSuccess &&
+           cudaStreamSynchronize(nullptr) == cudaSuccess;
+}
+
+bool QfnEngine::fence_slot_devices(std::string& e) {
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        const int dev = stage_device(k);
+        const basalt::core::OnDevice on(dev);
+        if (!shared_device_current(dev) || cudaDeviceSynchronize() != cudaSuccess) {
+            e = "could not drain slot state on CUDA" + std::to_string(dev);
+            return false;
+        }
+    }
+    return true;
+}
+
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {
         using basalt::core::SharedKvPages;
         if (positions < 0 || positions > u.max_cells) return {Status::Error, "shared host KV: invalid extent"};
         auto& lease = *u.host_lease;
-        const size_t old = lease.pages().size(), want = SharedKvPages::pages_for((uint32_t) positions);
-        if (want <= old) return {};
-        if (!lease.pool.resize(lease, want)) return {Status::Refused, "shared host KV pool is full"};
-        // Only publish the new suffix; prior graph readers only address the old prefix.
-        const auto e = cudaMemcpy(u.host_pages + old, lease.pages().data() + old,
-                                  (want - old) * sizeof(int32_t), cudaMemcpyHostToDevice);
-        if (e != cudaSuccess) {
-            basalt::log::error("basalt serve", "shared host KV: publishing slot %d: %s", b, cudaGetErrorString(e));
-            std::exit(1);
-        }
-        return {};
+        using basalt::core::SharedKvPublish;
+        const size_t want = SharedKvPages::pages_for((uint32_t) positions);
+        const auto result = basalt::core::publish_shared_kv_suffix(lease, want, stages.size() + 1,
+            [&](size_t k, size_t offset, std::span<const int32_t> ids) {
+                const int dev = stage_device(k);
+                const basalt::core::OnDevice on(dev);
+                if (!shared_device_current(dev)) return false;
+                auto* table = stage_slot_state(k, b).host_pages;
+                return table && cudaMemcpy(table + offset, ids.data(), ids.size_bytes(), cudaMemcpyHostToDevice) == cudaSuccess &&
+                       cudaStreamSynchronize(nullptr) == cudaSuccess;
+            },
+            [&](size_t k, size_t offset, size_t count) {
+                return clear_shared_suffix(k, b, offset, count);
+            });
+        if (result == SharedKvPublish::Ready) return {};
+        if (result == SharedKvPublish::Full) return {Status::Refused, "shared host KV pool is full"};
+        if (result == SharedKvPublish::RolledBack) return {Status::Error, "shared host KV: publication rolled back"};
+        basalt::log::error("basalt serve", "shared host KV: uncertain publication for slot %d", b);
+        std::exit(1);
     }
     if (kv_floor <= 0) return {};
     const int64_t need = cells_needed(u, positions);
@@ -116,18 +156,22 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
             std::exit(1);
         }
         const auto fence_started = Clock::now();
-        auto result = cudaDeviceSynchronize();
-        const double fence_ms = std::chrono::duration<double, std::milli>(Clock::now() - fence_started).count();
-        if (result == cudaSuccess) {
-            for (int64_t j = 0; j < u.qsa_alloc; ++j)
-                basalt::kernels::kv_stream_reset(u.qsa_states[u.qsa_ord0 + j].map, nullptr);
-            result = cudaMemsetAsync(u.host_pages + keep, 0xff, (old - keep) * sizeof(int32_t), nullptr);
-            if (result == cudaSuccess) result = cudaStreamSynchronize(nullptr);
-        }
-        if (result != cudaSuccess || !lease.pool.resize(lease, keep)) {
-            basalt::log::error("basalt serve", "shared host KV: retiring slot %d: %s", b, cudaGetErrorString(result));
+        if (!fence_slot_devices(err)) {
+            basalt::log::error("basalt serve", "shared host KV: retiring slot %d: %s", b, err.c_str());
             std::exit(1);
         }
+        const double fence_ms = std::chrono::duration<double, std::milli>(Clock::now() - fence_started).count();
+        for (size_t k = 0; k <= stages.size(); ++k) {
+            const basalt::core::OnDevice on(stage_device(k));
+            auto& shard = stage_slot_state(k, b);
+            for (int64_t j = 0; j < shard.qsa_alloc; ++j)
+                basalt::kernels::kv_stream_reset(shard.qsa_states[shard.qsa_ord0 + j].map, nullptr);
+            if (!clear_shared_suffix(k, b, keep, old - keep)) {
+                basalt::log::error("basalt serve", "shared host KV: retiring slot %d, stage %zu", b, k);
+                std::exit(1);
+            }
+        }
+        if (!lease.pool.resize(lease, keep)) std::abort();
         if (keep == 0)
             basalt::log::info("basalt serve", "shared host KV: released slot %d, %zu cells free of %u; trim GPU fence %.3f ms",
                               b, lease.pool.available() * SharedKvPages::cells_per_page,
@@ -400,6 +444,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
             while (bound > 0) {
                 auto& st = *chain[--bound];
                 st.sp.set_session(st.ss);
+                st.sp.set_ucen(st.ss.ucen);
             }
         }
     } restore{stages};
@@ -408,6 +453,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         bind_read_view(later_views[i], st.ss, *bslot_ss[i + 1][(size_t) b]);
         ++restore.bound;
         st.sp.set_session(later_views[i]);
+        st.sp.set_ucen(later_views[i].ucen);
     }
     QfnRead rd(*this, &view, ids, last);
     const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
