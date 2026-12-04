@@ -17,10 +17,10 @@ using basalt::model::Status;
 // the slot's state; a start without slots (a KV format whose windows cannot batch) has one conversation: the solo session
 basalt::core::SessionState& QfnEngine::slot_state(int b) { return bslot_ss.empty() ? ss : *bslot_ss[0][(size_t) b]; }
 
-// a view of the solo session carrying slot b's state: what the prompt path works on for a prompt read into that slot
-void QfnEngine::make_view(basalt::core::SessionState& v, int b) {
-    const basalt::core::SessionState& t = slot_state(b);
-    v = ss;
+// Borrow a stage's scratch but advance the sequence state of the selected verifier slot.
+static void bind_read_view(basalt::core::SessionState& v, const basalt::core::SessionState& scratch,
+                           const basalt::core::SessionState& t) {
+    v = scratch;
     v.ucen = t.ucen;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
@@ -32,6 +32,8 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b) {
     v.ple.token = &v.ple_token;
     v.ple.prev = v.ple_prev;
 }
+
+void QfnEngine::make_view(basalt::core::SessionState& v, int b) { bind_read_view(v, ss, slot_state(b)); }
 
 // a request that starts at position 0 finds the slot's state as a new sequence's: zeroed, on every stage
 bool QfnEngine::zero_slot(int b, std::string& e) {
@@ -388,8 +390,17 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         read_no_split_ = false;
         return wok ? 0 : 1;
     }
+    // The batched read is exclusive and drains its stage chain before returning, including on cancellation.
+    // Each later Prefill otherwise holds its solo session, not the slot its verifier will resume.
+    std::vector<basalt::core::SessionState> later_views(bslot_ss.empty() ? 0 : stages.size());
+    for (size_t i = 0; i < later_views.size(); ++i) {
+        auto& st = *stages[i];
+        bind_read_view(later_views[i], st.ss, *bslot_ss[i + 1][(size_t) b]);
+        st.sp.set_session(later_views[i]);
+    }
     QfnRead rd(*this, &view, ids, last);
     const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
+    for (size_t i = 0; i < later_views.size(); ++i) stages[i]->sp.set_session(stages[i]->ss);
     sp.should_stop = nullptr;
     // the read advanced the PLE hash's token window on the view: it is the slot's
     slot.ple_prev[0] = view.ple_prev[0];
