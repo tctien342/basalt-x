@@ -393,14 +393,24 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     // The batched read is exclusive and drains its stage chain before returning, including on cancellation.
     // Each later Prefill otherwise holds its solo session, not the slot its verifier will resume.
     std::vector<basalt::core::SessionState> later_views(bslot_ss.empty() ? 0 : stages.size());
+    struct RestoreStageSessions {
+        decltype(stages)& chain;
+        size_t bound = 0;
+        ~RestoreStageSessions() {
+            while (bound > 0) {
+                auto& st = *chain[--bound];
+                st.sp.set_session(st.ss);
+            }
+        }
+    } restore{stages};
     for (size_t i = 0; i < later_views.size(); ++i) {
         auto& st = *stages[i];
         bind_read_view(later_views[i], st.ss, *bslot_ss[i + 1][(size_t) b]);
+        ++restore.bound;
         st.sp.set_session(later_views[i]);
     }
     QfnRead rd(*this, &view, ids, last);
     const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
-    for (size_t i = 0; i < later_views.size(); ++i) stages[i]->sp.set_session(stages[i]->ss);
     sp.should_stop = nullptr;
     // the read advanced the PLE hash's token window on the view: it is the slot's
     slot.ple_prev[0] = view.ple_prev[0];
