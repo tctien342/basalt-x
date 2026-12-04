@@ -1982,6 +1982,13 @@ class ProcessEngine:
             return top if held_prefix(top) > 0 else min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
 
         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
+        if getattr(self, "ucen_artifact", None):
+            # PMATCH is profile-scoped. Recover a long entire idle tail before
+            # replacing a stale session owner or bypassing it for an empty slot.
+            donor = max(free, key=held_prefix)
+            if held_prefix(donor) >= max(16384, size // 2 + 1) and \
+                    held_prefix(donor) > max((held_prefix(b) for b in mine), default=0):
+                return donor
         if mine:
             top = best(mine)
             if held_prefix(top) > 0 or self.slot_held[top] == 0:

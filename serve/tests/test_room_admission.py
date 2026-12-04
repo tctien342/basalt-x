@@ -39,3 +39,17 @@ class RoomAdmissionTests(unittest.TestCase):
         q = self.queue
         self.assertFalse(q.room_may_ask(self.first, 0, True))
         self.assertTrue(q.room_may_ask(self.head, 0, True))
+
+
+class LongPrefixRoutingTests(unittest.TestCase):
+    def test_profile_validated_long_tail_beats_stale_owner(self):
+        from types import SimpleNamespace
+        from serve.engine.process import ProcessEngine
+
+        engine = SimpleNamespace(slot_order=[0, 1], slot_busy=[False, False],
+                                 slot_owner={0: (False, "mine"), 1: (False, "other")},
+                                 slot_held=[0, 30_000], slot_used=[0, 1], ucen_artifact="test")
+        pick = lambda matches, session: ProcessEngine.pick_slot(engine, matches, 32_000, session)
+        self.assertEqual(pick([0, 30_000], (False, "mine")), 1)
+        self.assertEqual(pick([0, 0], (True, "mine")), 0)  # PMATCH for the other profile reports no match
+        self.assertEqual(pick([0, 100], (False, "mine")), 0)
