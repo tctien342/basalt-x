@@ -44,6 +44,11 @@ Flow Request::decode_loop(B& b) {
     bool armed = false;
     basalt::core::WindowParts wp0{}, wp1{};
     WindowRecord rec;
+    // max thinking: the reply's thinking rows route the wide expert count until the close is out; prompt rows and the
+    // answer the model's own. A close it writes here also ends it for the batch slot the request may move to.
+    if (req_think_wide >= runtime_.n_vocab || ppl != nullptr || gguard != nullptr || !b.has_think_wide()) req_think_wide = -1;
+    bool wide_set = false;
+    if (b.has_think_wide()) b.set_think_wide(false);   // whatever an earlier reply left
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
         rec = WindowRecord{};   // this window's record, filled at its end
         int T = 1;
@@ -67,6 +72,15 @@ Flow Request::decode_loop(B& b) {
             for (int i = 1; i < T; ++i) window[(size_t) i] = (int32_t) ids[(size_t) (p + i)];
         if (ppl != nullptr)
             for (int i = 0; i < T; ++i) window[(size_t) i] = ppl->token(p + i);
+        {
+            const bool wide = req_think_wide >= 0 && e0 == 0;
+            // a row that reads the close is the answer's: a proposal that holds the close runs no drafts (once a reply)
+            if (wide && T > 1 && std::find(window.begin() + 1, window.begin() + T, req_think_wide) != window.begin() + T) T = 1;
+            if (wide != wide_set) {
+                b.set_think_wide(wide);
+                wide_set = wide;
+            }
+        }
         int TB = 0;
         const Clock::time_point kv0 = Clock::now();
         const int room_verdict = b.before_window(T, p);   // 0 go on, 1 the reply ends here (kv_stop), 2 failed
@@ -201,6 +215,7 @@ Flow Request::decode_loop(B& b) {
                 basalt::core::progress_beat();
                 ++produced_n;
                 b.on_token(outv[(size_t) i]);
+                if (outv[(size_t) i] == req_think_wide) req_think_wide = -1;   // the thinking closed
                 eos = ppl == nullptr &&
                       std::find(eos_ids.begin(), eos_ids.end(), (int64_t) outv[(size_t) i]) != eos_ids.end();
             }
@@ -267,6 +282,7 @@ Flow Request::decode_loop(B& b) {
         p += keep;
         b.stamp_loop_end();
     }
+    if (wide_set) b.set_think_wide(false);
     if (gguard != nullptr)
         basalt::log::info("basalt grammar", "%lld windows checked, %lld masked resamples, %.3f ms in grammar code (%.2f us/window)",
                      (long long) gguard->windows(), (long long) grammar_resamples, gguard->ms(),

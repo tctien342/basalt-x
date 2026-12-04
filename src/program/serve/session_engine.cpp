@@ -987,6 +987,8 @@ public:
     void on_token(int32_t tok) {
         if (rt_.sfx) rt_.sfx->append(tok);
     }
+    bool has_think_wide() const { return rt_.session().has_think_wide(); }
+    void set_think_wide(bool on) { rt_.session().set_think_wide(on); }
     void count_round() {}
     // The next window's drafts start before this window's tokens go out, which run in their shadow.
     template <class After>
