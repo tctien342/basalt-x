@@ -442,7 +442,9 @@ public:
     GroupPolicy gpolicy{};   ///< how a round's windows are cut into groups, from the windows' measured cost
     SpecPolicy spolicy{};    ///< whether a round's slots draft, from the rounds' measured tokens a ms
     SerialPolicy serial_policy{};   ///< whether a round runs every ready slot or one in turn, from the rounds' measured tokens a ms
-    int serial_b_ = -1;      ///< the slot the last round of one served
+    int serial_b_ = -1;      ///< owner of the current contended serial slice
+    Clock::time_point serial_began_{};   ///< owner's admission timestamp (slot reuse starts a fresh turn)
+    int serial_left_ = 0;    ///< committed tokens left before advancing to the next ready slot
     std::vector<basalt::kernels::SamplerParams> slot_sampling{};
     void slot_window_begin(int b, SlotWin& w, int limit);
     bool slot_window_finish(int b, SlotWin& w);
