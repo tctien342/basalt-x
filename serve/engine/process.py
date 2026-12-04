@@ -1589,6 +1589,8 @@ class ProcessEngine:
                             refresh = False
                             with self.slot_cv:
                                 while True:
+                                    if cancel.is_set():
+                                        return
                                     if any(not self.slot_busy[b] and self.slot_held[b] > 0
                                            and (b >= len(epoch) or epoch[b] != self.slot_epoch[b])
                                            for b in self.slot_order):
@@ -1604,9 +1606,8 @@ class ProcessEngine:
                                     cur_meets = meets()
                                     slot = self.pick_slot(cur_meets, size(), session)
                                     if (ticket is not None and slot is not None
-                                            and self.admission.may_go(ticket)):
+                                            and (self.admission.room or self.admission.may_go(ticket))):
                                         self.slot_busy[slot] = True
-                                        self.claim_slot(slot, session)
                                         slot_gen = self.gen
                                         self.admission.leave(ticket)
                                         ticket = None
@@ -1620,9 +1621,7 @@ class ProcessEngine:
                                         self.ctl.release()
                                         holding = False
                                         self.slot_cv.notify_all()
-                                    self.slot_cv.wait(timeout=10.0)
-                                    if cancel.is_set():
-                                        return
+                                    self.slot_cv.wait(timeout=0.25 if self.admission.room else 10.0)
                             if refresh:
                                 if not holding:
                                     ok = yield from self._take_control(cancel, size())
@@ -1668,12 +1667,23 @@ class ProcessEngine:
                         left = min(left, room)                  # the slot's room
                         while not self.slot_q[slot].empty():
                             self.slot_q[slot].get_nowait()
-                        with self.slot_cv:              # another request waits to be admitted: the engine waits for it
-                            more = " more=1" if self.waiting > 0 else ""   # before its next round (BGEN more=1)
-                        head = (f"BGENI {slot} {left}{gen_keys()}{more} {embeddings}" if embeddings
-                                else f"BGEN {slot} {left}{gen_keys()}{more}")
-                        self._send(f"{head} {ref()}")
-                        self._hold(slot, 0)                     # admission overwrites the slot
+                        with self.slot_cv:
+                            if cancel.is_set():
+                                return
+                            ask_ends = self.slot_ends
+                            # BDONE or head cancellation may have changed priority while we took control.
+                            idle = not any(b != slot and busy for b, busy in enumerate(self.slot_busy))
+                            if not self.admission.room_may_ask(place, ask_ends, idle):
+                                self.slot_busy[slot] = False
+                                slot, slot_gen = None, None
+                                self.slot_cv.notify_all()
+                                continue
+                            backfill = " backfill=1" if self.admission.room_is_backfill(place) else ""
+                            more = " more=1" if self.waiting > 0 else ""
+                            head = (f"BGENI {slot} {left}{gen_keys()}{more}{backfill} {embeddings}" if embeddings
+                                    else f"BGEN {slot} {left}{gen_keys()}{more}{backfill}")
+                            self.slot_thread[slot] = threading.get_ident()
+                            self._send(f"{head} {ref()}")
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
@@ -1697,8 +1707,7 @@ class ProcessEngine:
                             # no KV room for it now: the slot goes back and the request asks again once a slot ends
                             phase = "none"
                             with self.slot_cv:
-                                ends = self.slot_ends
-                                self.admission.room_refused(place, ends)
+                                self.admission.room_refused(place, ask_ends)
                                 self.slot_busy[slot] = False
                                 self.slot_cv.notify_all()
                             slot, slot_gen = None, None
@@ -1709,7 +1718,7 @@ class ProcessEngine:
                                 with self.slot_cv:
                                     if self.admission.room_may_ask(place, self.slot_ends, not any(self.slot_busy)):
                                         break
-                                    self.slot_cv.wait(timeout=1.0)
+                                    self.slot_cv.wait(timeout=0.25)
                                 if time.monotonic() - beat >= 10.0:
                                     beat = time.monotonic()
                                     yield None
@@ -1722,6 +1731,9 @@ class ProcessEngine:
                                 handle, _ = self._hold_prompt(ids, embeddings)
                                 held["handle"] = handle
                             continue
+                        with self.slot_cv:
+                            self.claim_slot(slot, session)
+                            self._hold(slot, 0)                 # accepted: the slot no longer holds the old conversation
                         self._note_first_reused(first, last0)
                         cont = bool(self._ctl_result and self._ctl_result[1])
                         phase = "slot" if cont else "none"

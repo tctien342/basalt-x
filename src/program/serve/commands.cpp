@@ -303,6 +303,7 @@ Flow Runtime::dispatch() {
         solo_slot = (int) b;
         line = std::string(simg ? "GENI" : "GEN") + e1;
     }
+    admit_backfill = false;
     if (line.rfind("BGEN ", 0) == 0 || line.rfind("BGENI ", 0) == 0) {
         const bool bimg = line.rfind("BGENI ", 0) == 0;
         char* e1 = nullptr;
@@ -321,6 +322,21 @@ Flow Runtime::dispatch() {
         const size_t more = rest.find(" more=1");
         admit_hold = more != std::string::npos;
         if (admit_hold) rest.erase(more, 7);
+        const size_t backfill = rest.find(" backfill=1");
+        admit_backfill = backfill != std::string::npos;
+        if (admit_backfill) {
+            rest.erase(backfill, sizeof(" backfill=1") - 1);
+            // Reject before bind can move the parked read's running state and checkpoint chain.
+            if (bs[(size_t) b].partial) {
+                drop_gent_ref(*this, e2);
+                basalt::log::info("basalt batch", "backfill waits: slot %ld holds a partial read", b);
+                std::printf("BWAIT %ld\n", b);
+                admit_slot = -1;
+                admit_hold = false;
+                std::fflush(stdout);
+                return Flow::next;
+            }
+        }
         line = std::string(bimg ? "GENI 1" : "GEN 1") + rest;
     }
     between_requests(line);
