@@ -501,14 +501,52 @@ public:
             if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec)) disk.put(std::move(s), kDiskQueueCap);
         return true;
     }
-    bool copy_from_slot(int, const ConvCheckpoint*, std::string& e) override { e = "this model's slots copy no cells"; return false; }
+    bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override {
+        if (!slots_share_cells() || b < 0 || b >= (int) bs.size() || b == active_ || at != nullptr) {
+            e = "no compatible idle peer";
+            return false;
+        }
+        const BSlot& donor = bs[(size_t) b];
+        if (!donor.cached || donor.active || donor.partial || donor.swapped || donor.ids.empty() || !donor.imgs.empty()) {
+            e = "peer state is no longer reusable";
+            return false;
+        }
+        const int64_t pos = (int64_t) donor.ids.size();
+        const auto& src = sessions_[(size_t) b];
+        const uint64_t need = src->running_bytes() + src->cells_bytes(pos);
+        const uint64_t floor = std::max((uint64_t) o.conversation_cache_min_free_mib << 20, basalt::platform::ram_reserve());
+        if (!admit_parking(need, floor, "copying an idle peer", donor.ids.size(), need)) {
+            e = "idle peer snapshot does not fit host RAM";
+            return false;
+        }
+        const int dest = active_;
+        std::vector<basalt::core::ConversationKv> cells;
+        basalt::core::CheckpointBytes running;
+        basalt::model::Result r;
+        {
+            struct RestoreActive {
+                SessionRuntime& rt;
+                int dest;
+                ~RestoreActive() { rt.set_active(dest); }
+            } restore{*this, dest};
+            set_active(b);
+            r = save_running_now(running, pos);
+            if (r.ok()) r = src->save_cells(cells, pos);
+        }
+        if (r.ok()) r = session().restore_cells(cells, pos);
+        if (r.ok()) r = restore_running_from(running, pos);
+        if (!r.ok()) { e = r.message; return false; }
+        return true;
+    }
     // slot 0 is the solo session, the only way a request reaches this with its state elsewhere
     bool copy_to_slot(int b, const std::vector<int32_t>&, std::string& e) override {
         if (b == 0) return true;
         e = "this model's slots copy no cells";
         return false;
     }
-    bool slots_share_cells() const override { return false; }
+    bool slots_share_cells() const override {
+        return o.kv_pool && o.gpu_mode == "split" && o.kv == "fp16" && desc().arch == "qwen4exp";
+    }
     int64_t slot_context(int) const override { return o.max_context; }
     bool slot0_solo() const override { return o.batch > 0; }
 
