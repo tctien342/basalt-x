@@ -8,6 +8,7 @@
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "pcie_cost.hpp"
+#include "cold_stage_policy.hpp"
 #include <array>
 #include <vector>
 
@@ -107,6 +108,91 @@ struct DecMoe {
     std::vector<PcieLayerCost> stage_cost;
     std::vector<int> stage_misses, stage_seen;
     std::vector<int32_t> stage_table, stage_next;
+    struct ColdShape {
+        int layer = -1, misses = 0;
+        uint64_t key = 0, placement = 0, used = 0;
+        ColdStageMix mix{};
+        ColdStageCost cost{};
+        ColdStageTrial trial{};
+        bool sampled = false;
+        std::vector<ColdStageEvidence> evidence;
+        uint64_t next_probe_tick = 0;
+        double shadow_local_ref = 0;
+    };
+    std::array<ColdShape, 16> cold_shapes{};
+    std::vector<ColdStageMix> cold_mix;
+    std::vector<ColdStageCost> cold_cost;
+    ColdShape* cold_shape = nullptr;
+    uint64_t cold_tick = 0;
+    bool cold_freeze = false;
+    double cold_cap = 0, cold_join = 0;
+    int cold_rejected = 0;
+    uint64_t cold_valid_windows = 0, cold_nominations = 0, cold_comparable = 0, cold_starts = 0, cold_first_poll = 0;
+    uint64_t cold_dual_layers = 0, cold_dual_main_bytes = 0, cold_dual_peer_bytes = 0;
+    uint64_t cold_total_main_bytes = 0, cold_total_peer_bytes = 0, cold_total_misses = 0;
+    double cold_dual_join_us = 0;
+    struct ColdDecisionSample {
+        uint64_t tick, shape;
+        double incumbent_us, swap_us, proposal_us, gap_ms;
+        double measured_layer_us, ref_layer_us, measured_window_us, ref_window_us, ref_gap_ms;
+        int layer, misses, decision, main, peer;
+        unsigned before, after, cooldown;
+        bool early_ack, service;
+        int reason;
+        bool requested, realized, comparable;
+    };
+    bool cold_trace_decision = false;
+    int cold_candidate_layer = -1;
+    struct ColdEvidenceSample {
+        uint64_t tick, shape, generation;
+        int misses, eligible, rows, baseline, proposed_main, proposed_peer;
+        unsigned retained, votes;
+    };
+    std::vector<ColdEvidenceSample> cold_evidence_samples;
+    struct ColdLayerSample {
+        uint64_t epoch, route_hash, work_hash, main_bytes, peer_bytes;
+        double main_us, peer_us, join_us, overlap_lb_us, span_ub_us, model_gain_us;
+        int rows, misses;
+    };
+    int cold_measure_layer = -1;
+    int cold_probe_min_groups = 1;
+    uint64_t cold_probe_layer_mask = 0; // immutable after resource setup (captured eligibility)
+    bool cold_probe_scope_capture = false; // diagnostic: skip peer route scan on excluded layers
+    bool cold_probe_layer_selected(int64_t layer) const {
+        return layer >= 0 && layer < 48 && ((cold_probe_layer_mask >> layer) & 1u);
+    }
+    uint64_t cold_path_mask = 0; // diagnostic timing selection
+    bool cold_path_hold_peer = false; // mode 4: mask the assignment bit, keep resources and graph
+    uint64_t cold_path_candidate_layers = 0;
+    struct ColdPathSample {
+        uint64_t epoch, work, main_bytes, peer_bytes;
+        int layer, rows;
+        double join_us, cpu_us, after_publish_us;
+    };
+    struct ColdPathWindow {
+        uint64_t epoch, work, bytes, misses;
+        double wall_us, tail_us;
+    };
+    std::vector<ColdPathSample> cold_path_samples;
+    std::vector<ColdPathWindow> cold_path_windows;
+    std::array<double, 48> cold_after_publish_us{};
+    double cold_path_wall_us = 0, cold_path_tail_us = 0;
+    size_t cold_path_dropped = 0;
+    std::vector<ColdLayerSample> cold_layer_samples;
+    std::array<ColdDecisionSample, 48> cold_trace{};
+    size_t cold_trace_size = 0;
+    size_t cold_trace_dropped = 0;
+    uint32_t cold_window = 0;
+    unsigned long long *cold_peer_lookup = nullptr, *cold_peer_src = nullptr, *cold_peer_timing = nullptr;
+    uint32_t* cold_peer_bytes = nullptr;
+    uint8_t* cold_peer_buf = nullptr;
+    size_t cold_peer_capacity = 0;
+    float* cold_fp32_rows = nullptr;      // direct peer-write, compact one row per batch token
+    void* cold_audit_result = nullptr;    // primary snapshot of peer output at the join
+    int cold_audit_layer = -1;
+    bool cold_audited = false;
+    std::vector<unsigned long long> cold_aliases;
+    int cold_mode = 0;
     int stage_min = 0;   // the fewest distinct CPU misses a layer stages a share of
     // pinned staging of the residency uploads: the copies take their source from here, so the call does
     // not wait for the stream; a ring of slots, each reused only after the window's stream sync

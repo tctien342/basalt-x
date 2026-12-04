@@ -287,6 +287,7 @@ int prompt_split(Context& context) {
         sp0.chunk = schunk;
         sp0.head = shead;
         part.host_gbps = split_host_gbps;
+        part.prefer_peer_link_slack = split_chunk_cap > 0;
         std::vector<basalt::program::PsCard> peers;
         for (const auto& st : pstages) {
             const uint64_t region = st->image_bytes + basalt::core::prompt_session_bytes(g, b0 + 64, st->lo, st->hi) +

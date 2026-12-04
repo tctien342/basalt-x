@@ -145,9 +145,16 @@ public:
     struct PcieWindow {
         int eligible = 0, staged = 0, misses = 0;
         uint64_t staged_bytes = 0;
-        int staged_rows = 0;
+        int staged_rows = 0, peer_groups = 0, timed_layers = 0, rejected_layers = 0;
+        uint64_t peer_bytes = 0;
+        double join_us = 0, cpu_wait_us = 0, peer_wait_us = 0, main_copy_us = 0, peer_copy_us = 0;
     };
     bool batch_pcie_tunable() const;
+    int batch_cold_mode() const;
+    bool prepare_cold_policy(uint64_t shape, bool row_trial, double hard_cap);
+    bool observe_cold_policy(double gap_ms, bool complete); // true: row reference no longer applies
+    bool cold_probe() const;
+    void pause_cold_policy();
     bool prepare_batch_pcie(int rows, int pinned_q8, double bandwidth_gbps, double hard_cap, std::string& err);
     PcieWindow batch_pcie_window();
     bool batch_pcie_active() const { return batch_pcie_active_; }
@@ -387,6 +394,20 @@ public:
     /// Captures every solo window width's graph and the commit for session `s` now.
     bool warm_session(SessionState* s, std::string& err);
 
+    enum class GdnProjection { fused, regular };
+    // One capture/replay policy for the caller's window sequence; the graph cache keys it separately.
+    class GdnProjectionScope {
+    public:
+        GdnProjectionScope(Verifier& verifier, GdnProjection projection)
+            : verifier_(verifier), previous_(verifier.gdn_projection_) { verifier_.gdn_projection_ = projection; }
+        ~GdnProjectionScope() { verifier_.gdn_projection_ = previous_; }
+        GdnProjectionScope(const GdnProjectionScope&) = delete;
+        GdnProjectionScope& operator=(const GdnProjectionScope&) = delete;
+    private:
+        Verifier& verifier_;
+        GdnProjection previous_;
+    };
+
     // ---- PIPELINED WINDOWS (a layer split of two stages with two chains of verifiers over the same sessions, A and B).
     // Window A runs; once its stage 0 is done, stage 0 commits A as if every row were kept (the state it reaches when the
     // guess below holds) and starts window B, whose first token is the guess for A's next token, while stage 1 still runs
@@ -413,6 +434,7 @@ public:
     Verifier* next_stage() const { return next_; }
     /// Token t's residual after the last layer, (hc, n_embd) on the device, valid until the next `run`.
     const float* final_R(int t) const;
+    bool copy_row_boundaries(std::vector<uint64_t>& hashes) const;
     const float* final_R_all() const { return next_ ? next_->final_R_all() : R_; }
 
     /// The GPU plan the pool writes each layer (VRAM hits + the PCIe share of the misses); give it to the
@@ -449,6 +471,7 @@ private:
     bool dm_sync(std::string& err);        ///< the residency tables to the devices, before a window
     bool dm_begin(std::string& err, DecodeGaps* gm);   ///< the tail's window start (tables, flags, the peer window)
     void report_dm_wait(int rows);
+    bool dm_cold_audit(std::string& err);
     bool dm_stage_places(std::string& err);            ///< the staged share's RAM addresses, read again when they moved
     bool dm_end(std::string& err);         ///< the peer window's end
     void dm_free();
@@ -498,6 +521,7 @@ private:
     // batch windows (see init_slots)
     std::vector<SessionState*> slots_;
     bool batch_pcie_timing_ = false;       ///< the graph records completion times for the layer cost model
+    bool batch_cold_ = false;
     bool batch_pcie_active_ = false;       ///< use the staged variant of the batch graph
     bool batch_rec_ = false;               ///< record_window is capturing a batch window
     int row_base_ = 0;                     ///< ... its hand-off rows start here (a pipeline group's own rows)
@@ -515,7 +539,8 @@ private:
     uint64_t bkey(int S, int hbase) const {
         return batch_key(S, hbase) | (ar_off_ ? (1ull << 63) : 0ull) | (swift_batch_window_ ? (1ull << 62) : 0ull) |
                (static_cast<uint64_t>(basalt::kernels::rope_context_index()) << 60) |
-               (batch_pcie_active_ ? (1ull << 59) : 0ull) | (batch_pcie_timing_ ? (1ull << 58) : 0ull);
+               (batch_pcie_active_ ? (1ull << 59) : 0ull) | (batch_pcie_timing_ ? (1ull << 58) : 0ull) |
+               (batch_cold_ ? (1ull << 57) : 0ull);
     }
     static int commit_batch_key(int rows, int context) { return rows * basalt::kernels::kRopeContexts + context; }
     static uint64_t batch_key(int S, int hbase) { return (uint64_t) hbase << 40 | (uint64_t) S << 32; }
@@ -645,9 +670,12 @@ private:
     cudaEvent_t ev_ple_fork_ = nullptr, ev_ple_join_ = nullptr;
     bool ple_side_ = false;          // the window's graph computes them there (the host raises h_flag_[8] with the rows)
     static constexpr int solo_widths = 9;
-    static constexpr int solo_graphs = 2 * solo_widths * basalt::kernels::kRopeContexts;
+    GdnProjection gdn_projection_ = GdnProjection::fused;
+    static constexpr int solo_graphs_per_projection = 2 * solo_widths * basalt::kernels::kRopeContexts;
+    static constexpr int solo_graphs = 2 * solo_graphs_per_projection;
     int solo_graph_index(int rows) const {
-        return rows + solo_widths * (2 * basalt::kernels::rope_context_index() + int(swift_solo_window_));
+        const int index = rows + solo_widths * (2 * basalt::kernels::rope_context_index() + int(swift_solo_window_));
+        return index + (gdn_projection_ == GdnProjection::regular ? solo_graphs_per_projection : 0);
     }
     cudaGraphExec_t exec_[solo_graphs] = {};
     cudaGraphExec_t exec_nr_[solo_graphs] = {};   // the doorbell variant of a stage that is all-resident otherwise
@@ -725,6 +753,7 @@ private:
     int32_t *tok_ = nullptr, *step_ = nullptr, *pos_ = nullptr, *commit_ = nullptr;
     float *ple_ = nullptr, *emb_ = nullptr, *R_ = nullptr, *mixed_ = nullptr, *bo_ = nullptr;
     float *inj_ = nullptr, *inj2_ = nullptr, *lo_ = nullptr, *rs_ = nullptr, *xn_ = nullptr;
+    float* row_boundaries_ = nullptr;                         // isolated T=1 window probe
     uint8_t* xq_ = nullptr;                                   // T columns of q8_1
     uint8_t* sh_xq_ = nullptr;                                // T columns of q8_1 for shared expert branch
     float *qkv_L_ = nullptr, *h_L_ = nullptr, *gate_L_ = nullptr, *beta_L_ = nullptr;   // per GDN layer

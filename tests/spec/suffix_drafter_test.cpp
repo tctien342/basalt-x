@@ -20,6 +20,29 @@
 #include <string>
 #include <vector>
 
+
+namespace basalt::spec {
+struct SuffixDrafterTest {
+    static bool epoch_wrap_and_collision() {
+        SuffixDrafter d(3, 32, 2);
+        auto* epoch_one = d.find_slot(1, true);
+        epoch_one->pos[0] = 7;
+        epoch_one->n = 1;
+        auto* collision = d.find_slot(5, true);
+        collision->n = 1;
+        if (collision == epoch_one || d.find_slot(5, false) != collision) return false;
+        d.epoch_ = UINT32_MAX;
+        if (d.find_slot(1, false) || d.find_slot(5, false)) return false;
+        auto* replacement = d.find_slot(5, true);
+        if (replacement != epoch_one || replacement->n != 0 || replacement->pos[0] != 7) return false;
+        d.reset();
+        if (d.find_slot(1, false) || d.find_slot(5, false)) return false;
+        auto* first = d.find_slot(1, true);
+        return d.epoch_ == 1 && first && first->n == 0 && first->pos[0] == 0;
+    }
+};
+}  // namespace basalt::spec
+
 using basalt::spec::SuffixDrafter;
 
 namespace {
@@ -61,6 +84,7 @@ Sim simulate(const std::vector<int32_t>& history, const std::vector<int32_t>& ta
 }
 
 void unit_tests() {
+    check(basalt::spec::SuffixDrafterTest::epoch_wrap_and_collision(), "epoch reset, collision chain and wrap");
     {   // a repeated passage is proposed verbatim
         SuffixDrafter d;
         const std::vector<int32_t> doc = {10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20};
@@ -110,6 +134,19 @@ void unit_tests() {
         d.append(doc.data(), doc.size());
         int32_t out[4];
         check(d.propose(4, out) > 0, "propose after overflow of nominal capacity");
+    }
+    {   // a reset removes old keys before the next request
+        SuffixDrafter d(3, 32, 16);
+        const int32_t old[] = {1, 2, 3, 9, 1, 2, 3};
+        const int32_t next[] = {1, 2, 3, 8, 1, 2, 3};
+        int32_t out[4];
+        d.append(old, std::size(old));
+        check(d.propose(4, out) == 4 && out[0] == 9, "first history proposes old token");
+        d.reset();
+        d.append(next, 3);
+        check(d.propose(4, out) == 0, "reset forgets prior positions");
+        d.append(next + 3, std::size(next) - 3);
+        check(d.propose(4, out) == 4 && out[0] == 8, "new history proposes only its own token");
     }
     std::printf("suffix_drafter unit tests: %s\n", g_fail ? "FAILED" : "OK");
 }

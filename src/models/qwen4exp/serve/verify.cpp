@@ -223,6 +223,29 @@ int QfnRuntime::capture_windows() {
                      o.batch - 1, std::chrono::duration<double, std::milli>(Clock::now() - tw).count(),
                      (double) ((int64_t) free0 - (int64_t) free1) / 1048576.0);
     }
+    if (o.serve && shared_solo_any_slot()) {
+        const auto projection_warm_start = Clock::now();
+        size_t projection_free0 = 0, projection_total = 0;
+        cudaMemGetInfo(&projection_free0, &projection_total);
+        // Keep the incumbent variants and add the compatible keys while slot addresses are still stable.
+        using Verifier = basalt::core::Verifier;
+        Verifier::GdnProjectionScope scope(ver, Verifier::GdnProjection::regular);
+        if (!ver.warm_session(&ss, err)) {
+            basalt::log::error("basalt serve", "capturing shared solo projection for slot 0: %s", err.c_str());
+            return 1;
+        }
+        for (int b = 1; b < o.batch; ++b) {
+            if (!ver.warm_session(&rviews[(size_t) b], err)) {
+                basalt::log::error("basalt serve", "capturing shared solo projection for slot %d: %s", b, err.c_str());
+                return 1;
+            }
+        }
+        size_t free1 = 0;
+        cudaMemGetInfo(&free1, &projection_total);
+        basalt::log::info("basalt serve", "shared solo projection windows captured in %.0f ms (%.1f MiB of VRAM)",
+                         std::chrono::duration<double, std::milli>(Clock::now() - projection_warm_start).count(),
+                         (double) ((int64_t) projection_free0 - (int64_t) free1) / 1048576.0);
+    }
     S = o.spec;
     S_mtp = o.mtp_max_t > 0 ? std::min(o.mtp_max_t, S) : S;   // the MTP's windows; suffixes go up to S
     if (mtp_on && (pipe_want || S_mtp < S)) mtp.set_max_drafts((pipe_on ? basalt::core::kMtpChainMax : S_mtp) - 1);

@@ -243,6 +243,15 @@ class OverHttp(Server):
         self.assertEqual([o["type"] for o in r["output"]], ["message"])
         self.assertIn("<think>\n\n</think>", self.tok.decode(self.engine.last_prompt))
 
+    def test_reasoning_explicit_false_wins_over_effort(self):
+        self.engine.scripts = [self.tok.encode("Hello.<|im_end|>", parse_special=True)]
+        self.engine.script = self.engine.scripts[0]
+        code, response = self.post({"model": "basalt", "input": "hi",
+                                    "reasoning": {"enabled": False, "effort": "high"}})
+        self.assertEqual(code, 200, response)
+        self.assertEqual([item["type"] for item in response["output"]], ["message"])
+        self.assertIn("<think>\n\n</think>", self.tok.decode(self.engine.last_prompt))
+
     def test_errors_use_the_responses_format(self):
         for body, param in (({"model": "basalt"}, "input"), ({"model": "basalt", "input": "x", "previous_response_id": "r"},
                                                          "previous_response_id"),

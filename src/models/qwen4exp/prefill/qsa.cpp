@@ -23,6 +23,11 @@ using namespace detail;
 bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // ======================= QSA =======================
     const core::QsaState& st = ss.qsa_states[qsa_index];
+    if (st.kv_mode == 1 && m.stage_end > 0 &&
+        (p0 + T > m.stage_end || (p0 + T - 1) / s.page_size >= m.stage_pages)) {
+        err = "prefill: QSA read exceeds the bounded staging extent";
+        return false;
+    }
     const core::WeightRef *wq = need(v, "attn_q.weight", err), *wk = need(v, "attn_k.weight", err),
                           *wv = need(v, "attn_v.weight", err), *wo = need(v, "attn_output.weight", err),
                           *wik = need(v, "indexer.k_proj.weight", err),

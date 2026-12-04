@@ -5,6 +5,14 @@
 namespace basalt::models::qwen4exp::serve {
 
 bool QfnRequest::slot_prefix_compatible(int slot, int64_t tokens) const {
+    // An active slot only publishes ordinary checkpoints below its live
+    // boundary. The opt-in path may also ask for that exact live extent.
+    if (tokens > 0 && runtime_.mtp_on && basalt::core::exp_flag("active_peer_text_prefix") != 0) {
+        const auto& donor = runtime_.bs[(size_t) slot];
+        if (donor.active && (int64_t) donor.ids.size() == tokens &&
+            (!runtime_.batch_spec || !runtime_.mtp.active_prefix_store_ready(slot, runtime_.mtp.main_store(), tokens)))
+            return false;
+    }
     if (!runtime_.shared_pages) return true;
     const auto& sequence = *runtime_.shared_sequences[(size_t) slot];
     if (sequence.adapter != request_adapter() || sequence.rope_context != basalt::kernels::rope_context())
@@ -37,7 +45,6 @@ bool QfnRequest::checkpoint_mount(const ConvCheckpoint& c) {
 }
 
 bool QfnRequest::restore_begin() {
-    if (!runtime_.drive.d.usage.empty()) runtime_.sp.route_hist_reset();   // counts this request's prompt rows for the usage seed
     // the last request's final commit may still be running on the verifier's stream (set_commit_async):
     // everything below reads, restores or zeroes the session from other streams and the host (the end of the
     // last request waited already; this covers a request that ended on an error path)
@@ -45,6 +52,56 @@ bool QfnRequest::restore_begin() {
         !runtime_.ver.wait_commit(runtime_.err)) {
         return false;
     }
+    const double min_gain = basalt::core::exp_flag("active_peer_seal_min_gain");
+    if (min_gain > 0.0 && basalt::core::exp_flag("active_peer_text_prefix") != 0 &&
+        runtime_.admit_slot > 0 && runtime_.batch_spec && runtime_.shared_pages &&
+        !runtime_.pipelined() && runtime_.req_imgs.empty() && runtime_.mrope_identity &&
+        (size_t) runtime_.admit_slot < runtime_.bs.size() &&
+        !runtime_.bs[(size_t) runtime_.admit_slot].cached &&
+        runtime_.bs[(size_t) runtime_.admit_slot].ids.empty() &&
+        std::count_if(runtime_.bs.begin(), runtime_.bs.end(),
+                      [](const auto& slot) { return slot.active; }) == 1 &&
+        !basalt::program::serve::scripted_batch_seen.load(std::memory_order_relaxed)) {
+        const auto input_pending = [&] {
+            std::lock_guard lock(runtime_.in_mu);
+            return runtime_.in_eof || !runtime_.in_lines.empty() || runtime_.stop_req.load();
+        };
+        const auto eligible = [&](int slot) {
+            const auto& donor = runtime_.bs[(size_t) slot];
+            const int64_t p = donor.p;
+            return donor.active && !donor.stop && !donor.partial && donor.short_prompt.empty() &&
+                   donor.imgs.empty() && runtime_.shared_sequences[(size_t) slot] &&
+                   runtime_.shared_sequences[(size_t) slot]->image_rope.empty() &&
+                   p >= 32768 && p < n && n - p <= 4096 &&
+                   (int64_t) donor.ids.size() == p && donor.cvec == want_cvec &&
+                   ids32[(size_t) p] == donor.x && slot_prefix_compatible(slot) &&
+                   starts_with(donor.ids, donor.imgs) &&
+                   (runtime_.kv_floor <= 0 ||
+                    basalt::core::session_kv_cells(*runtime_.bslot_ss[0][(size_t) slot]) >=
+                        p + 2 * basalt::kernels::kVerifyMaxT + 64);
+        };
+        for (int b = 1; b < (int) runtime_.bs.size() && !input_pending(); ++b) {
+            if (b == runtime_.admit_slot || !eligible(b)) continue;
+            const auto& donor = runtime_.bs[(size_t) b];
+            int64_t checkpoint = 0;
+            for (const auto& c : donor.checks)
+                if (starts_with(c.ids, c.imgs)) checkpoint = std::max(checkpoint, (int64_t) c.ids.size());
+            const int64_t gap = runtime_.mtp.active_prefix_seal_gap(b, donor.p);
+            if (gap <= 0 || gap > 16 || (double) (donor.p - checkpoint) < min_gain) continue;
+            const int64_t original = donor.p;
+            for (int window = 0; window < 8 && !input_pending() && eligible(b); ++window) {
+                const int64_t held = runtime_.bs[(size_t) b].p;
+                if (runtime_.mtp.active_prefix_store_ready(b, runtime_.mtp.main_store(), held)) break;
+                if (!runtime_.batch_step(false, b)) return false;
+                if (runtime_.bs[(size_t) b].p <= held) break;
+            }
+            if (basalt::core::exp_flag("cache_tier_trace") != 0)
+                basalt::log::info("basalt cache", "active seal slot=%d old=%lld new=%lld original_gap=%lld",
+                                  b, (long long) original, (long long) runtime_.bs[(size_t) b].p, (long long) gap);
+            break;
+        }
+    }
+    if (!runtime_.drive.d.usage.empty()) runtime_.sp.route_hist_reset();   // counts this request's prompt rows for the usage seed
     return true;
 }
 
@@ -123,6 +180,15 @@ void QfnRequest::validate_incoming() {
         incoming.reset();
         runtime_.err.clear();
     }
+}
+
+bool QfnRequest::prepare_restore_writes(int64_t first_write, int peer, int64_t peer_tokens) {
+    // Image requests and separately staged/held peers keep the existing restore
+    // path. An already-aliased destination still has to detach before a write.
+    if (peer >= 0 && (!runtime_.req_imgs.empty() || !runtime_.mrope_identity || runtime_.slot_held.b == peer ||
+                      !slot_prefix_compatible(peer, peer_tokens)))
+        peer = -1;
+    return runtime_.prepare_shared_writes(in_slot ? slot_b : 0, first_write, peer, peer_tokens);
 }
 
 Flow QfnRequest::make_room() {
@@ -266,6 +332,10 @@ void QfnRequest::adopt_checkpoints() {
 }
 
 void QfnRequest::retain_image() {
+        if (!runtime_.ram_prefix_retention_fits(incoming->bytes())) {
+            runtime_.conversations->drop_reuse_unless(nullptr);
+            return;
+        }
         std::vector<std::vector<basalt::core::ConversationKv>> stage_kv;   // every stage's, for its next park
         for (auto& si : incoming->stage_images) stage_kv.push_back(std::move(si.kv));
         runtime_.conversations->retain(std::move(incoming->kv), int64_t(runtime_.live.size()), std::move(stage_kv), runtime_.rsp);

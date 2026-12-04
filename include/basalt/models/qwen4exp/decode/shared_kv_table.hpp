@@ -43,7 +43,7 @@ public:
         if (!pages || pages > ids.size() || stages.empty()) return false;
         for (const auto& stage : stages) {
             const auto& session = stage.session;
-            if (stage.table.published_owner_ != &lease || stage.table.published_ < pages ||
+            if (stage.table.remap_failed_ || stage.table.published_owner_ != &lease || stage.table.published_ < pages ||
                 !session.qsa_states || session.qsa_alloc <= 0)
                 return false;
             for (int64_t i = 0; i < session.qsa_alloc; ++i) {
@@ -65,7 +65,7 @@ public:
         auto status = cudaGetDevice(&original);
         if (status != cudaSuccess) return status;
         for (const auto& stage : stages) {
-            if (!stage.table.pages_ || pages > stage.table.capacity_ ||
+            if (stage.table.remap_failed_ || !stage.table.pages_ || pages > stage.table.capacity_ ||
                 (stage.table.published_owner_ && stage.table.published_owner_ != &lease))
                 return cudaErrorInvalidValue;
         }
@@ -79,6 +79,46 @@ public:
         return status == cudaSuccess ? restored : status;
     }
 
+    // The caller has drained all devices and pinned the replacements
+    // (one pin per changed page). A failed upload is fatal to this worker:
+    // keep both mappings pinned and refuse subsequent table operations.
+    static cudaError_t remap(SharedKvPages& pool, SharedKvPages::Lease& lease,
+                             uint32_t first, std::span<const uint32_t> replacement,
+                             std::span<const Stage> stages) {
+        const auto ids = lease.pages();
+        if (first > ids.size() || replacement.size() > ids.size() - first ||
+            !covers_prefix(lease, stages, static_cast<uint32_t>(ids.size())))
+            return cudaErrorInvalidValue;
+        if (replacement.empty()) return cudaSuccess;
+        std::vector<Run> dropped;
+        for (uint32_t i = 0; i < replacement.size(); ++i)
+            if (replacement[i] != ids[first + i] && pool.refs(ids[first + i]) == 1)
+                append_run(dropped, first + i);
+
+        int original = 0;
+        auto status = cudaGetDevice(&original);
+        if (status != cudaSuccess) return status;
+        for (const auto& stage : stages) {
+            status = cudaSetDevice(stage.device);
+            if (status == cudaSuccess) status = stage.table.invalidate_runs(stage.session, dropped, stage.stream);
+            if (status == cudaSuccess)
+                status = cudaMemcpy(stage.table.pages_ + first, replacement.data(),
+                                    replacement.size_bytes(), cudaMemcpyHostToDevice);
+            // A pageable host-to-device cudaMemcpy can return after staging.
+            // The nonblocking scheduler streams must see the upload complete.
+            if (status == cudaSuccess) status = cudaStreamSynchronize(nullptr);
+            if (status != cudaSuccess) break;
+        }
+        const auto restored = cudaSetDevice(original);
+        if (status != cudaSuccess || restored != cudaSuccess) {
+            for (const auto& stage : stages) stage.table.remap_failed_ = true;
+            return status != cudaSuccess ? status : restored;
+        }
+        for (uint32_t i = 0; i < replacement.size(); ++i)
+            if (replacement[i] != ids[first + i]) pool.remap_page(lease, first + i, replacement[i]);
+        return cudaSuccess;
+    }
+
     // Stage streams must join all work that can touch this lease, including
     // speculative and peer prefill work. A failure keeps the lease reserved.
     static cudaError_t retire(SharedKvPages& pool, SharedKvPages::Lease& lease, std::span<const Stage> stages) {
@@ -87,12 +127,14 @@ public:
         auto status = cudaGetDevice(&original);
         if (status != cudaSuccess) return status;
         for (const auto& stage : stages) {
-            if (stage.table.published_owner_ && stage.table.published_owner_ != &lease)
+            if (stage.table.remap_failed_ ||
+                (stage.table.published_owner_ && stage.table.published_owner_ != &lease))
                 return cudaErrorInvalidValue;
         }
         for (const auto& stage : stages) {
             status = cudaSetDevice(stage.device);
-            if (status == cudaSuccess) status = stage.table.invalidate(stage.session, stage.stream);
+            if (status == cudaSuccess)
+                status = stage.table.invalidate(pool, lease, stage.session, stage.stream);
             if (status != cudaSuccess) break;
         }
         const auto restored = cudaSetDevice(original);
@@ -111,7 +153,8 @@ public:
         auto status = cudaGetDevice(&original);
         if (status != cudaSuccess) return status;
         for (const auto& stage : stages) {
-            if (stage.table.published_owner_ != &lease || stage.table.published_ != lease.pages().size() ||
+            if (stage.table.remap_failed_ || stage.table.published_owner_ != &lease ||
+                stage.table.published_ != lease.pages().size() ||
                 !stage.session.qsa_states || stage.session.qsa_alloc <= 0)
                 return cudaErrorInvalidValue;
             for (int64_t i = 0; i < stage.session.qsa_alloc; ++i) {
@@ -120,15 +163,11 @@ public:
                     return cudaErrorInvalidValue;
             }
         }
-        const auto drop = lease.pages().size() - keep;
+        const auto dropped = last_owner_runs(pool, lease.pages(), keep);
         for (const auto& stage : stages) {
             status = cudaSetDevice(stage.device);
-            if (status != cudaSuccess) break;
-            for (int64_t i = 0; i < stage.session.qsa_alloc; ++i) {
-                const auto& st = stage.session.qsa_states[stage.session.qsa_ord0 + i];
-                basalt::kernels::kv_stream_invalidate(st.map, stage.table.pages_ + keep, drop, stage.stream);
-            }
-            status = cudaStreamSynchronize(stage.stream);
+            if (status == cudaSuccess)
+                status = stage.table.invalidate_runs(stage.session, dropped, stage.stream);
             if (status != cudaSuccess) break;
         }
         const auto restored = cudaSetDevice(original);
@@ -149,7 +188,7 @@ public:
     // The existing prefix stays resident and keeps its device table entries.
     cudaError_t publish(const SharedKvPages::Lease& lease) {
         const auto ids = lease.pages();
-        if (ids.size() > capacity_ || ids.size() < published_) return cudaErrorInvalidValue;
+        if (remap_failed_ || ids.size() > capacity_ || ids.size() < published_) return cudaErrorInvalidValue;
         if (published_owner_ && published_owner_ != &lease) return cudaErrorInvalidValue;
         const size_t fresh = ids.size() - published_;
         if (!fresh) return cudaSuccess;
@@ -182,44 +221,58 @@ public:
         return cudaSuccess;
     }
 
-    cudaError_t invalidate(SessionState& session, cudaStream_t stream) {
-        if (!published_) return cudaSuccess;
+private:
+    struct Run { uint32_t first, count; };
+
+    static void append_run(std::vector<Run>& runs, uint32_t page) {
+        if (!runs.empty() && runs.back().first + runs.back().count == page) ++runs.back().count;
+        else runs.push_back({page, 1});
+    }
+
+    static std::vector<Run> last_owner_runs(const SharedKvPages& pool, std::span<const uint32_t> ids,
+                                            uint32_t first = 0) {
+        std::vector<Run> runs;
+        for (uint32_t i = first; i < ids.size(); ++i)
+            if (pool.refs(ids[i]) == 1) append_run(runs, i);
+        return runs;
+    }
+
+    cudaError_t invalidate_runs(SessionState& session, std::span<const Run> runs, cudaStream_t stream) {
         if (!session.qsa_states || session.qsa_alloc <= 0) return cudaErrorInvalidValue;
-        std::vector<basalt::kernels::KvStreamMap> maps;
-        maps.reserve(static_cast<size_t>(session.qsa_alloc));
         for (int64_t i = 0; i < session.qsa_alloc; ++i) {
             const auto& state = session.qsa_states[session.qsa_ord0 + i];
             if (!state.shared_residency || state.host.fp16_host_pages != pages_)
                 return cudaErrorInvalidValue;
-            maps.push_back(state.map);
         }
-        const auto status = invalidate(maps, stream);
+        for (int64_t i = 0; i < session.qsa_alloc; ++i) {
+            const auto& state = session.qsa_states[session.qsa_ord0 + i];
+            for (const auto run : runs)
+                basalt::kernels::kv_stream_invalidate(state.map, pages_ + run.first, run.count, stream);
+        }
+        return cudaStreamSynchronize(stream);
+    }
+
+    // Only the last owner may invalidate residency before a physical ID is recycled.
+    cudaError_t invalidate(const SharedKvPages& pool, const SharedKvPages::Lease& lease,
+                           SessionState& session, cudaStream_t stream) {
+        if (!published_) return cudaSuccess;
+        const auto runs = last_owner_runs(pool, lease.pages().first(published_));
+        const auto status = invalidate_runs(session, runs, stream);
         if (status != cudaSuccess) return status;
         for (int64_t i = 0; i < session.qsa_alloc; ++i) {
             auto& state = session.qsa_states[session.qsa_ord0 + i];
             state.host_page_ids = nullptr;
             state.host_page_count = 0;
         }
+        published_ = 0;
+        published_owner_ = nullptr;
         return cudaSuccess;
     }
 
-    // Call on each owning device before releasing a lease to the allocator.
-    // Callers order the stream after all readers and writers of these pages.
-    cudaError_t invalidate(std::span<const basalt::kernels::KvStreamMap> maps, cudaStream_t stream) {
-        if (!published_) return cudaSuccess;
-        for (const auto& map : maps) basalt::kernels::kv_stream_invalidate(map, pages_, published_, stream);
-        const auto status = cudaStreamSynchronize(stream);
-        if (status == cudaSuccess) {
-            published_ = 0;
-            published_owner_ = nullptr;
-        }
-        return status;
-    }
-
-private:
     int32_t* pages_ = nullptr;
     uint32_t capacity_ = 0, published_ = 0;
     const SharedKvPages::Lease* published_owner_ = nullptr;
+    bool remap_failed_ = false;
 };
 
 }  // namespace basalt::core

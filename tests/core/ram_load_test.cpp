@@ -4,6 +4,7 @@
 #include "basalt/platform/memory.hpp"
 
 #include <cstdio>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <random>
@@ -154,6 +155,47 @@ void span_case(uint64_t base, uint64_t blob) {
     for (uint8_t* p : spans) basalt::platform::free_aligned(p);
 }
 
+void direct_accounting_case() {
+    constexpr uint64_t align = 4096, bytes = align * 5 + 239;
+    File f(bytes);
+    // Exercise a direct destination, staged unaligned data, and a run ending
+    // at an unaligned EOF (different filesystems may use different paths).
+    const uint64_t positions[] = {align, 107, align * 5 - 301};
+    const uint64_t extents[] = {align * 2, align + 19, 540};
+    const bool require_direct = std::getenv("BASALT_TEST_REQUIRE_DIRECT") != nullptr;
+    auto* out = alloc_ram(align * 3);
+    std::vector<uint8_t> buffered(align * 3);
+    uint64_t direct_counts[3] = {};
+    for (size_t i = 0; i < 3; ++i) {
+        RamLoad load;
+        load.fd = f.fd;
+        load.chunk = align;
+        load.groups.resize(1);
+        const auto n = extents[i];
+        const auto pos = positions[i];
+        auto* dst = out + (i == 0 ? 0 : 13);
+        load.groups[0].push_back({buffered.data(), pos, n});
+        load.unbuffered = false;
+        std::string error;
+        RamLoadStats a, b;
+        check(read_ram_runs(load, a, error), "buffered reference");
+        check(a.copied == n && a.unbuffered == 0, "buffered accounting");
+        load.groups[0][0].dst = dst;
+        load.unbuffered = true;
+        check(read_ram_runs(load, b, error), "direct-enabled run");
+        check(b.copied == n && b.unbuffered <= n, "direct-enabled accounting");
+        if (require_direct && i < 2) check(b.unbuffered == n, "test filesystem must exercise direct reads");
+        check(std::memcmp(dst, buffered.data(), (size_t) n) == 0, "direct/buffered byte parity");
+        check(std::memcmp(dst, f.bytes.data() + pos, (size_t) n) == 0, "exact file extent and EOF");
+        direct_counts[i] = b.unbuffered;
+    }
+    basalt::platform::free_aligned(out);
+    std::printf("direct fixture bytes: aligned=%llu/%llu unaligned=%llu/%llu eof=%llu/%llu\n",
+                (unsigned long long) direct_counts[0], (unsigned long long) extents[0],
+                (unsigned long long) direct_counts[1], (unsigned long long) extents[1],
+                (unsigned long long) direct_counts[2], (unsigned long long) extents[2]);
+}
+
 void fallback_case() {
     const RamGrid g = make_grid(4096, 4096);
     File f(grid_end(g));
@@ -212,6 +254,7 @@ int main() {
         }
     span_case(0, 4096 * 4);
     span_case(1000, 4096 * 2 + 100);
+    direct_accounting_case();
     fallback_case();
     std::printf(fails == 0 ? "ram_load_test: ok\n" : "ram_load_test: %d failures\n", fails);
     return fails == 0 ? 0 : 1;

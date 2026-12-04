@@ -25,7 +25,8 @@ constexpr int kDmMaxX = 2;           ///< peer cards past the first, each with i
 
 /// One ring (layer) as the route kernel publishes it to mapped memory.
 struct DmRing {
-    int32_t n_tok = 0, layer = 0, n_vram = 0, n_peer = 0, n_cpu = 0, pad[3] = {};
+    int32_t n_tok = 0, layer = 0, n_vram = 0, n_peer = 0, n_cpu = 0;
+    uint32_t stage_id = 0, stage_epoch = 0, stage_bytes = 0;  // id+1, window, exact length; peer slot 0 only
     int32_t ids[kDmCap] = {};
     int32_t kind[kDmCap] = {};       ///< 0: CUDA0's VRAM tier, 2: the peer card, 3 + q: further peer q, -1: the CPU
                                      ///< pool; a further peer's own ring holds its entries as 2 and every other GPU's as 0
@@ -45,6 +46,7 @@ struct DmPlan {
     int32_t sdst[kDmCap];
     int32_t stok[kDmCap];
     unsigned long long sptr[kDmCap]; ///< each group's blob in staging
+    uint8_t cold_peer_entry[kDmCap];  ///< this contribution uses the cold FP32 lane (optional)
 };
 
 /// Staged groups a layer takes at most (the staging slots).
@@ -54,7 +56,9 @@ enum DmPcieTiming {
     DmPcieRoute, DmPcieLocal, DmPciePeer, DmPcieGrouped,
     DmPcieCopyBegin,
     DmPcieCopyEnd = DmPcieCopyBegin + 8,
-    DmPcieTimingWords = DmPcieCopyEnd + 8
+    DmPcieJoinPoll = DmPcieCopyEnd + 8, DmPcieJoinCpu, DmPcieJoinPeer, DmPcieJoinDone, DmPcieJoinFlags,
+    DmPciePeerCopyBegin, DmPciePeerCopyEnd, DmPciePeerComputeEnd, DmPciePeerStart,
+    DmPcieTimingWords
 };
 
 struct DmRouteArgs {
@@ -103,6 +107,11 @@ struct DmRouteArgs {
     const unsigned long long* stage_src = nullptr;
     const int32_t* stage_k = nullptr;
     bool stage_timing = false;       ///< stats points to this layer's mapped timing words
+    const uint32_t* cold_epoch = nullptr;  ///< nonnull: use single authoritative route plan
+    const unsigned long long* cold_peer_src = nullptr; ///< destination aliases, eligibility only on primary
+    uint32_t cold_blob = 0;
+    static constexpr int cold_peer_bit = 256; // positive-miss entries only
+    static constexpr int cold_peer_any = 512; // entry zero: any positive-miss entry requests peer
 };
 /// Blocks dec_moe_route launches for `n_tok` rows (the arrival counter advances by this much).
 int dec_moe_route_blocks(int n_tok, int n_embd);
@@ -154,6 +163,15 @@ inline bool dec_moe_mix_type_ok(int t) { return t == 12 || t == 13 || t == 14 ||
 
 /// The peer card's window: one persistent kernel serves `steps` rings.
 struct DmPeerArgs {
+    const unsigned long long* cold_src = nullptr; // destination-local alias table
+    const uint32_t* cold_bytes = nullptr;         // per-layer exact layout length
+    uint8_t* cold_buf = nullptr;
+    float* cold_fp32_rows = nullptr;             // primary device: one cold contribution per token row
+    size_t cold_capacity = 0;
+    uint32_t cold_epoch = 0;
+    const volatile uint32_t* cold_stop = nullptr; // independent of ring publication
+    unsigned long long* cold_timing = nullptr;   // written with the peer clock only
+    volatile uint32_t* cold_test_copy_prefix = nullptr; // model-free fixture only; null for serving
     const DmRing* rings_m = nullptr;             ///< mapped: ring s at rings_m[s]
     const uint8_t* xq_m = nullptr;               ///< mapped: ring s's q8_1 rows at xq_m + s * xq_stride
     size_t xq_stride = 0;
@@ -259,7 +277,7 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows);
 /// launch can supply this layer's mapped PCIe timing words when legacy wait statistics are disabled.
 void dec_moe_wait(const DmPlan* plan, const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m,
                   uint32_t ring, void* stream, unsigned long long* stats = nullptr, int layer = 0, bool trigger = false,
-                  bool skip_peer = false, unsigned long long* pcie_timing = nullptr);
+                  bool skip_peer = false, unsigned long long* pcie_timing = nullptr, bool cold = false);
 
 /// CUDA0's VRAM share of the plan in one launch (gate/up, SwiGLU, down; native_expert_grouped's rows bit for bit):
 /// entry e's row into row plan->dst[e] of `out`.  `sync`: kDmCap + 1 zeroed device words, left zeroed.
@@ -297,6 +315,6 @@ void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* 
                      void* stream, bool dep = false, const volatile uint32_t* tag_done = nullptr,
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
                      const float* shared_gate = nullptr, bool peer_fp16 = false,
-                     unsigned long long* pcie_timing = nullptr);
+                     unsigned long long* pcie_timing = nullptr, const float* cold_fp32_rows = nullptr);
 
 }  // namespace basalt::kernels

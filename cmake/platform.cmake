@@ -44,3 +44,8 @@ endif()
 add_library(model_file STATIC ${BASALT_CMAKE_ROOT}/src/core/model_file.cpp)
 target_include_directories(model_file PUBLIC ${BASALT_CMAKE_ROOT}/include)
 target_link_libraries(model_file PUBLIC platform warnings)
+
+# The CLI finds its data and companion executables beside the source-root bin directory.
+function(basalt_ship_to_bin target)
+  set_target_properties(${target} PROPERTIES RUNTIME_OUTPUT_DIRECTORY "$<1:${BASALT_CMAKE_ROOT}/bin>")
+endfunction()

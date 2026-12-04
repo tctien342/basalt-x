@@ -1,4 +1,5 @@
 #include "basalt/core/conversation_memory.hpp"
+#include "basalt/platform/system.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -43,6 +44,19 @@ int main() {
                                    std::numeric_limits<uint64_t>::max(), 0), "maximal exact bound");
     check(!conversation_memory_admit(std::numeric_limits<uint64_t>::max(),
                                     std::numeric_limits<uint64_t>::max(), 1), "maximal sum overflow rejected");
+    constexpr uint64_t MiB = 1024 * 1024;
+    basalt::platform::CgroupMemoryStat stat;
+    uint64_t room = 0;
+    check(basalt::platform::parse_cgroup_memory_stat(
+          "file 201326592\nshmem 134217728\ninactive_file 67108864\nfile_dirty 0\nfile_writeback 0\n",
+          250 * MiB, stat), "snapshot recognizes shared and inactive disk cache");
+    check(basalt::platform::cgroup_available_bytes(256 * MiB, stat, room,
+          basalt::platform::CgroupCacheReclaim::Snapshot) && room == 66 * MiB,
+          "snapshot counts only reclaimable inactive disk cache under the cap");
+    stat.file = stat.shmem;
+    check(basalt::platform::cgroup_available_bytes(256 * MiB, stat, room,
+          basalt::platform::CgroupCacheReclaim::Snapshot) && room == 6 * MiB,
+          "tmpfs pages cannot fund a snapshot allocation");
     // Test the real provider without assuming any particular amount of free RAM.
     const auto available = conversation_available_memory();
     check(!available || conversation_memory_admit(available, 0, 0), "provider returns bytes or unknown");

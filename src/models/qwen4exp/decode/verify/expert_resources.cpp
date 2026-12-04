@@ -266,9 +266,96 @@ bool Verifier::dm_init(std::string& err) {
             d->stage_table = std::move(kt);
             d->stage_next = d->stage_table;
             const bool timed_wait = d->peer_device_rows != nullptr && d->wstat == nullptr;
-            if ((d->tags || timed_wait) && !mapped(stage_rows * DmPcieTimingWords * sizeof(unsigned long long),
+            const double mode = basalt::core::exp_flag("decode_cold_stage");
+            d->cold_mode = d->wstat == nullptr && (mode == 1 || mode == 2 || mode == 3 || mode == 4) ? (int) mode : 0;
+            if (d->cold_mode) {
+                d->cold_mix.resize(stage_rows); d->cold_cost.resize(stage_rows);
+                d->cold_trace_decision = basalt::core::exp_flag("decode_cold_trace_decision") != 0;
+                const double candidate = basalt::core::exp_flag("decode_cold_candidate_layer", -1);
+                if (mode == 2 && candidate >= lb_ && candidate < le_ && (int) candidate == candidate) {
+                    d->cold_candidate_layer = (int) candidate;
+                    if (d->cold_trace_decision) d->cold_evidence_samples.reserve(512);
+                }
+                const double mask = basalt::core::exp_flag("decode_cold_peer_layer_mask", 0);
+                if (mask != 0) {
+                    if (mode != 4 || !(mask > 0 && mask < (1ull << 48)) || (uint64_t) mask != mask ||
+                        __builtin_popcountll((uint64_t) mask) > 8) {
+                        err = "verify: invalid diagnostic cold split mask";
+                        return false;
+                    }
+                    d->cold_probe_layer_mask = (uint64_t) mask;
+                    d->cold_probe_min_groups = 2;
+                }
+                d->cold_probe_scope_capture = basalt::core::exp_flag("decode_cold_scope_capture", 0) != 0;
+                if (d->cold_probe_scope_capture && !d->cold_probe_layer_mask) {
+                    err = "verify: scoped cold capture requires diagnostic mode 4 and a fixed mask";
+                    return false;
+                }
+                const double path = basalt::core::exp_flag("decode_cold_path_mask", 0);
+                d->cold_path_hold_peer = basalt::core::exp_flag("decode_cold_path_hold_peer", 0) != 0;
+                if (d->cold_path_hold_peer && (mode != 4 || path == 0)) {
+                    err = "verify: peer-ready control requires diagnostic mode 4 and timing mask";
+                    return false;
+                }
+                if (path != 0) {
+                    if ((mode != 3 && mode != 4) || lb_ != 0 || le_ != 48 ||
+                        !(path > 0 && path < (1ull << 48)) || (uint64_t) path != path ||
+                        __builtin_popcountll((uint64_t) path) > 8 || (mode == 4 && (uint64_t) path != d->cold_probe_layer_mask)) {
+                        err = "verify: invalid diagnostic cold timing mask";
+                        return false;
+                    }
+                    d->cold_path_mask = (uint64_t) path;
+                    d->cold_path_samples.reserve(512 * __builtin_popcountll(d->cold_path_mask));
+                    d->cold_path_windows.reserve(512);
+                }
+                const double measure = basalt::core::exp_flag("decode_cold_measure_layer", -1);
+                if ((mode == 3 || mode == 4) && measure >= lb_ && measure < le_ && (int) measure == measure) {
+                    d->cold_measure_layer = (int) measure;
+                    d->cold_probe_min_groups = 2; // preserve one main group for the dual-copy experiment
+                    d->cold_layer_samples.reserve(512);
+                }
+            }
+            if ((d->tags || timed_wait || d->cold_mode) && !mapped(stage_rows * DmPcieTimingWords * sizeof(unsigned long long),
                                    (void**) &d->h_stage_timing, (void**) &d->m_stage_timing)) {
                 err = "verify: mapped PCIe timing buffer";
+                return false;
+            }
+        }
+        if (d->cold_mode) {
+            const OnDevice peer_device(d->pdev);
+            if (cudaHostGetDevicePointer((void**) &d->cold_peer_timing, d->h_stage_timing, 0) != cudaSuccess) {
+                err = "verify: peer cold-stage timing mapping";
+                return false;
+            }
+        }
+        if (d->cold_mode == 2 || d->cold_mode == 4) {
+            if (d->peer_device_rows && basalt::core::exp_flag("decode_peer_fp16") != 0 &&
+                cudaMalloc((void**) &d->cold_fp32_rows, (size_t) T * N * sizeof(float)) != cudaSuccess) {
+                err = "verify: cold-stage FP32 return arena";
+                return false;
+            }
+            const double audit = basalt::core::exp_flag("decode_cold_audit_layer", -1);
+            if (d->cold_mode == 4 && audit >= lb_ && audit < le_ && (int) audit == audit) {
+                d->cold_audit_layer = (int) audit;
+                if (cudaMalloc(&d->cold_audit_result, d->rows_words * sizeof(float)) != cudaSuccess) {
+                    err = "verify: cold-stage audit snapshot";
+                    return false;
+                }
+            }
+            d->cold_aliases.resize((size_t) LE);
+            if (cudaMalloc((void**) &d->cold_peer_lookup, (size_t) LE * 8) != cudaSuccess) {
+                err = "verify: primary peer cold-stage lookup";
+                return false;
+            }
+            const OnDevice peer_device(d->pdev);
+            std::vector<uint32_t> bytes(stage_rows);
+            for (size_t l = 0; l < stage_rows; ++l) bytes[l] = (uint32_t) lay.blob_bytes(l);
+            d->cold_peer_capacity = lay.max_blob;
+            if (cudaMalloc((void**) &d->cold_peer_src, (size_t) LE * 8) != cudaSuccess ||
+                cudaMalloc((void**) &d->cold_peer_bytes, bytes.size() * sizeof(uint32_t)) != cudaSuccess ||
+                cudaMalloc((void**) &d->cold_peer_buf, d->cold_peer_capacity) != cudaSuccess ||
+                cudaMemcpy(d->cold_peer_bytes, bytes.data(), bytes.size() * sizeof(uint32_t), cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "verify: peer cold-stage resources";
                 return false;
             }
         }
@@ -302,7 +389,8 @@ void Verifier::dm_free() {
     if (d->pdev >= 0) {
         const OnDevice on(d->pdev);
         if (d->ps) { cudaStreamSynchronize(d->ps); cudaStreamDestroy(d->ps); }
-        for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs})
+        for (void* p : {(void*) d->ptab, (void*) d->lay, d->pscr, (void*) d->parr, (void*) d->rq, (void*) d->rs,
+                        (void*) d->cold_peer_src, (void*) d->cold_peer_bytes, (void*) d->cold_peer_buf})
             if (p) cudaFree(p);
     }
     for (DecMoe::XPeer& x : d->xp) {
@@ -322,7 +410,8 @@ void Verifier::dm_free() {
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
-                    (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts, (void*) d->peer_device_rows})
+                    (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts, (void*) d->peer_device_rows,
+                    (void*) d->cold_peer_lookup, (void*) d->cold_fp32_rows, d->cold_audit_result})
         if (p) cudaFree(p);
     if (d->stage_host) cudaFreeHost(d->stage_host);
     if (d->h_stage_timing) cudaFreeHost(d->h_stage_timing);

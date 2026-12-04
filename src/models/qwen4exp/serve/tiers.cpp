@@ -332,7 +332,34 @@ void QfnRuntime::xq_settle() {
 }
 
 // `ranked`: the round's ranking already made (rank_swaps reads nothing xq_settle changes)
-bool QfnRuntime::xq_round(std::vector<Swap>* ranked) {
+bool QfnRuntime::refresh_safe() const {
+    return refresh_enabled && adapt_fast && o.adapt_swaps > 0 && !xq_stage && !ba_job &&
+           !ov_active && !vision_decode_lease.load() && pending.empty() && !src.exchanges_staged() && stages.empty();
+}
+
+void QfnRuntime::rank_refresh(std::vector<Swap>& ranked) {
+    ranked.clear();
+    if (refresh.heat.size() != host_res.size()) return;
+    for (int l = 0; l < g.n_layers; ++l) {
+        const size_t base = size_t(l) * g.n_expert;
+        int in = -1, out = -1;
+        for (int e = 0; e < g.n_expert; ++e) {
+            const size_t i = base + e;
+            if (host_res[i] >= 0) {
+                if (out < 0 || refresh.heat[i].recent < refresh.heat[base + out].recent) out = e;
+            } else if (refresh.heat[i].cpu_windows >= 3 && !(peer.valid() && peer.has(l, e)) &&
+                       src.has_resident(l, e) && (in < 0 || refresh.heat[i].recent > refresh.heat[base + in].recent)) in = e;
+        }
+        if (in >= 0 && out >= 0) {
+            const int gain = refresh.gain(refresh.heat[base + in], refresh.heat[base + out]);
+            if (gain) ranked.push_back({float(gain), l, in, out, l});
+        }
+    }
+    std::stable_sort(ranked.begin(), ranked.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
+    if (ranked.size() > 8) ranked.resize(8);
+}
+
+bool QfnRuntime::xq_round(std::vector<Swap>* ranked, bool recent) {
     if (vision_decode_lease.load()) { if (ranked) ranked->clear(); return true; }
     xq_settle();
     std::vector<Swap> swaps;
@@ -342,17 +369,23 @@ bool QfnRuntime::xq_round(std::vector<Swap>* ranked) {
     // the base share goes first, then the peer takes its own from the rest, then a saturated pipeline's extra
     // swaps take what the peer left: a large round never takes the peer's candidates
     const size_t base = (size_t) o.adapt_swaps;
-    const size_t cap = xq_saturated ? base * (size_t) kSatBoost : base;
-    xq_saturated = n_ranked >= base * (size_t) kSatRatio;
+    const size_t cap = !recent && xq_saturated ? base * (size_t) kSatBoost : base;
+    if (!recent) xq_saturated = n_ranked >= base * (size_t) kSatRatio;
     if (swaps.size() > cap) swaps.resize(cap);
     // a round with base share to spare spends it on experts routed about once lately
-    if (xq_across && swaps.size() < base) rank_once(swaps, std::min(base - swaps.size(), kOnceSwaps));
+    if (!recent && xq_across && swaps.size() < base) rank_once(swaps, std::min(base - swaps.size(), kOnceSwaps));
     xq.clear();
     size_t n_noplace = 0;
     const auto& lay = basalt::kernels::cpu::expert_layout();
     std::set<size_t> taken;   // the round's victims
     for (const Swap& s : swaps) taken.insert((size_t) s.lout * g.n_expert + s.out);
+    // Only the main peer can spill into this file-backed complement. A queued incoming
+    // key still looks like a RAM miss; defer it without refilling the ranked base share.
+    const auto peer_inflight = srcp == &src && src.complement_ready() && peer.valid() && peer.exclusive()
+        ? peer.incoming() : std::vector<size_t>{};
     auto plan = [&](Swap s) -> bool {
+        const size_t key = (size_t) s.layer * g.n_expert + s.in;
+        if (std::find(peer_inflight.begin(), peer_inflight.end(), key) != peer_inflight.end()) return true;
         // an expert only the peer holds is copied from its VRAM; it needs a RAM place for the one it replaces
         const bool p2p = peer_excl && peer.has(s.layer, s.in) && !src.has_resident(s.layer, s.in);
         if (p2p && src.has_resident(s.layer, s.out)) {
@@ -394,7 +427,7 @@ bool QfnRuntime::xq_round(std::vector<Swap>* ranked) {
         if (!plan(swaps[i])) return false;
     for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) drive.d.usage[i];
     std::vector<size_t> peer_takes;
-    if (peer.valid()) {   // the peer tiers take the next most-routed CPU misses (not the ones moving to CUDA0)
+    if (!recent && peer.valid()) {   // the peer tiers take the next most-routed CPU misses (not the ones moving to CUDA0)
         std::vector<int32_t> r0 = host_res;
         for (const XSwap& x : xq) r0[(size_t) x.layer * g.n_expert + x.in] = x.slot;
         std::string perr;
@@ -421,7 +454,8 @@ bool QfnRuntime::xq_round(std::vector<Swap>* ranked) {
         cudaEventRecord(adapt_ev, adapt_stream);
         xq_stage = 1;
     }
-    for (float& v : drive.d.usage) v *= fast_decay;
+    if (recent) basalt::log::info("basalt expert refresh", "selected=%zu queued=%zu deferred=%zu", n_ranked, xq.size(), n_noplace);
+    else for (float& v : drive.d.usage) v *= fast_decay;
     return true;
 }
 

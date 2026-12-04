@@ -367,11 +367,11 @@ bool conversation_kv_seal_shared(ConversationKv& image, ConversationSharedKvSour
     return true;
 }
 
-bool conversation_kv_finish_shared(ConversationKv& image, const ConversationSharedKvSource& copy,
-                                   std::span<const uint32_t> pages, std::string& error,
+bool conversation_kv_copy_shared_pages(ConversationKv& image, const ConversationSharedKvSource& copy,
+                                       std::span<const uint32_t> pages, size_t first, size_t end, std::string& error,
                                    const ConversationCaptureStop* stop) {
-    if (pages.empty()) {
-        error = "conversation snapshot: empty frozen page map";
+    if (first >= end || end > pages.size()) {
+        error = "conversation snapshot: invalid frozen page range";
         return false;
     }
     const std::array<ConversationBuffer*, 4> target = {&image.k, &image.v, &image.k_scale, &image.v_scale};
@@ -383,8 +383,10 @@ bool conversation_kv_finish_shared(ConversationKv& image, const ConversationShar
         }
         if (conversation_capture_interrupted(stop, error)) return false;
         target[i]->resize_for_overwrite(bytes);
-        if (!target[i]->visit(0, bytes, [&](uint8_t* dst, size_t count, size_t offset) {
-                return visit_host_runs(pages.data(), nullptr, bytes / pages.size(), offset, count,
+        const size_t page_bytes = bytes / pages.size();
+        if (!target[i]->visit(first * page_bytes, (end - first) * page_bytes,
+                              [&](uint8_t* dst, size_t count, size_t offset) {
+                return visit_host_runs(pages.data(), nullptr, page_bytes, offset, count,
                     [&](size_t physical, size_t, size_t logical, size_t run) {
                         if (conversation_capture_interrupted(stop, error)) return false;
                         std::memcpy(dst + logical - offset, copy.host[i] + physical, run);
@@ -436,13 +438,16 @@ bool conversation_detail::trim_kv(ConversationKv& image, const QsaState& st, con
 
 namespace {
 // After the authoritative pools are written: the resident copies refill from them before any attention reads.
-bool settle_resident(const QsaState& st, const ModelGeometry& g, int64_t upto, std::string& error) {
+bool settle_resident(const QsaState& st, const ModelGeometry& g, int64_t upto, std::string& error,
+                     int64_t unchanged_pages = 0) {
     // VRAM slots still contain the outgoing conversation. Resolve must refill
     // them from the restored authoritative pools before any attention reads.
     if (st.shared_residency) {
         const int64_t blocks = (upto + basalt::kernels::qsa_real_shapes().page_size - 1) /
                                basalt::kernels::qsa_real_shapes().page_size;
-        basalt::kernels::kv_stream_invalidate(st.map, st.host.fp16_host_pages, blocks, nullptr);
+        if (blocks > unchanged_pages)
+            basalt::kernels::kv_stream_invalidate(st.map, st.host.fp16_host_pages + unchanged_pages,
+                                                  blocks - unchanged_pages, nullptr);
     } else if (st.kv_mode == 1) {
         basalt::kernels::kv_stream_reset(st.map, nullptr);
     }
@@ -499,6 +504,30 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     return conversation_detail::restore_kv(image, st, g, upto, index, false, error);
 }
 
+bool conversation_kv_copy_page(const QsaState& st, const ModelGeometry& g,
+                               uint32_t from, uint32_t to, std::string& error) {
+    if (!st.shared_residency || !st.host.fp16_host_pages ||
+        from >= st.host_pool_pages || to >= st.host_pool_pages) {
+        error = "conversation snapshot: invalid shared physical page copy";
+        return false;
+    }
+    Layout page{};
+    if (!layout(st, g, basalt::kernels::qsa_real_shapes().page_size, false, page, error)) return false;
+    const auto data = pools(st);
+    const std::array<size_t, 4> sizes = {page.data, page.value_data, page.scales, page.value_scales};
+    for (size_t i = 0; i < sizes.size(); ++i) {
+        if (!sizes[i]) continue;
+        auto* base = static_cast<uint8_t*>(data[i]);
+        if (!base) {
+            error = "conversation snapshot: missing shared K/V pool";
+            return false;
+        }
+        if (!transfer(base + size_t(to) * sizes[i], base + size_t(from) * sizes[i], sizes[i], error))
+            return false;
+    }
+    return true;
+}
+
 bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto, bool index,
                           std::string& error) {
     Layout a{}, b{};
@@ -514,15 +543,27 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
     if (!check_host_pages(from, a, error) || !check_host_pages(to, b, error)) return false;
     const auto src = pools(from);
     const auto dst = pools(to);
+    // Full physical pages at the same logical positions are already readable
+    // by both slots. Leave their host bytes and device residency untouched.
+    int64_t shared = 0;
+    if (from.shared_residency && to.shared_residency &&
+        from.host.fp16_host_pages && to.host.fp16_host_pages &&
+        from.map.page_table == to.map.page_table &&
+        std::equal(src.begin(), src.begin() + 4, dst.begin())) {
+        while (shared < upto / a.page_size && from.host_page_ids[shared] == to.host_page_ids[shared])
+            ++shared;
+    }
     const std::array<size_t,5> sizes = {a.data, a.value_data, a.scales, a.value_scales, a.pooled};
     for (size_t i = 0; i < sizes.size(); ++i) {
         if (sizes[i] && !dst[i]) { error = "conversation snapshot: missing target state buffer"; return false; }
         const QsaState* src_map = i < 4 && from.host.fp16_host_pages ? &from : nullptr;
         const QsaState* dst_map = i < 4 && to.host.fp16_host_pages ? &to : nullptr;
         if (sizes[i] && (src_map || dst_map)) {
+            const size_t bytes_per_page = sizes[i] / size_t(a.cells / a.page_size);
+            const size_t start = i < 4 ? size_t(shared) * bytes_per_page : 0;
             if (!visit_host_runs(src_map ? src_map->host_page_ids : nullptr,
                                  dst_map ? dst_map->host_page_ids : nullptr,
-                                 sizes[i] / size_t(a.cells / a.page_size), 0, sizes[i],
+                                 bytes_per_page, start, sizes[i] - start,
                     [&](size_t s, size_t d, size_t, size_t n) {
                         const auto* source = static_cast<const uint8_t*>(src[i]) + s;
                         auto* target = static_cast<uint8_t*>(dst[i]) + d;
@@ -530,7 +571,7 @@ bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelG
                     })) return false;
         } else if (!transfer(dst[i], src[i], sizes[i], error)) return false;
     }
-    return settle_resident(to, g, upto, error);
+    return settle_resident(to, g, upto, error, shared);
 }
 
 bool conversation_kv_verify(const ConversationKv& image, const QsaState& st, const ModelGeometry& g,

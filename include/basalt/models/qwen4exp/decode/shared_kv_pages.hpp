@@ -11,7 +11,7 @@ namespace basalt::core {
 // Single scheduler owner. Release only after all GPU readers and writers drain.
 class SharedKvPages {
 public:
-    explicit SharedKvPages(uint32_t pages) : capacity_(pages), available_(pages) {
+    explicit SharedKvPages(uint32_t pages) : capacity_(pages), available_(pages), refs_(pages) {
         free_.reserve(pages);
         for (uint32_t i = pages; i > 0; --i) free_.push_back(i - 1);
     }
@@ -58,17 +58,45 @@ public:
     bool materialize(Lease& lease, uint32_t target) {
         if (lease.owner_ != this || target > lease.reserved_) return false;
         while (lease.pages_.size() < target) {
-            assert(!free_.empty());
-            lease.pages_.push_back(free_.back());
-            free_.pop_back();
+            lease.pages_.push_back(take_page());
         }
         return true;
     }
 
-    // The caller invalidates the discarded pages on all devices before trimming.
+    uint32_t refs(uint32_t page) const { return refs_[page]; }
+
+    uint32_t take_page() {
+        // A lease still charges each logical page even when its physical page
+        // is shared. Replacing any shared mapping therefore has room.
+        assert(!free_.empty());
+        const auto page = free_.back();
+        free_.pop_back();
+        assert(!refs_[page]);
+        refs_[page] = 1;
+        return page;
+    }
+
+    void pin_page(uint32_t page) {
+        assert(refs_[page]);
+        ++refs_[page];
+    }
+
+    void unpin_page(uint32_t page) {
+        assert(refs_[page]);
+        if (--refs_[page] == 0) free_.push_back(page);
+    }
+
+    // Consume a pin on the replacement after the device mapping is published.
+    void remap_page(Lease& lease, uint32_t offset, uint32_t page) {
+        assert(lease.owner_ == this && offset < lease.pages_.size() && refs_[page]);
+        unpin_page(lease.pages_[offset]);
+        lease.pages_[offset] = page;
+    }
+
+    // The caller invalidates last-owner discarded pages before trimming.
     bool trim(Lease& lease, uint32_t keep) {
         if (lease.owner_ != this || !keep || keep > lease.pages_.size()) return false;
-        free_.insert(free_.end(), lease.pages_.rbegin(), lease.pages_.rend() - keep);
+        for (size_t i = lease.pages_.size(); i > keep; --i) unpin_page(lease.pages_[i - 1]);
         lease.pages_.resize(keep);
         available_ += lease.reserved_ - keep;
         lease.reserved_ = keep;
@@ -77,7 +105,7 @@ public:
 
     void release(Lease& lease) {
         if (lease.owner_ != this) return;
-        free_.insert(free_.end(), lease.pages_.rbegin(), lease.pages_.rend());
+        for (auto page = lease.pages_.rbegin(); page != lease.pages_.rend(); ++page) unpin_page(*page);
         available_ += lease.reserved_;
         lease.pages_.clear();
         lease.reserved_ = 0;
@@ -87,7 +115,7 @@ public:
 private:
     const uint32_t capacity_;
     uint32_t available_;
-    std::vector<uint32_t> free_;
+    std::vector<uint32_t> free_, refs_;
 };
 
 }  // namespace basalt::core

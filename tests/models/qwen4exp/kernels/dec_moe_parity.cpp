@@ -26,9 +26,11 @@
 #include "basalt/models/qwen4exp/kernels/native_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 
+#include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <chrono>
 #include <cmath>
@@ -870,23 +872,25 @@ int main(int argc, char** argv) {
                 }
                 ck(cudaStreamSynchronize(s0), "combine, own wait");
                 const auto c4 = down(d_bo4, (size_t) T * H);
-                size_t nd4 = 0;
-                for (size_t i = 0; i < a.size(); ++i) nd4 += std::memcmp(&a[i], &c4[i], 4) != 0;
+                size_t output_diff = 0, tag_diff = 0;
+                for (size_t i = 0; i < a.size(); ++i) output_diff += std::memcmp(&a[i], &c4[i], 4) != 0;
                 unsigned seen = 0;
                 ck(cudaMemcpy(&seen, d_seen, 4, cudaMemcpyDeviceToHost), "seen");
-                nd4 += seen != 6u;
                 for (int i = 0; i < n; ++i) {
                     if (kind[i] != 2) continue;
                     float* r = h_peer + (size_t) i * H;
                     for (int c = 0; c < (int) H; ++c) {
                         uint32_t u;
                         std::memcpy(&u, r + c, 4);
-                        nd4 += u != tagw;
+                        tag_diff += u != tagw;
                     }
                     std::memcpy(r, peer.data() + (size_t) i * H, H * 4);   // for the cases below
                 }
                 std::snprintf(what, sizeof what, "combine, own wait%s T=%d", late ? " (landing late)" : "", T);
-                report(what, l, nd4, a.size());
+                if (output_diff || tag_diff || seen != 6u)
+                    std::fprintf(stderr, "combine own wait detail layer=%d T=%d late=%d output=%zu seen=%u restored_tags=%zu\n",
+                                 l, T, late, output_diff, seen, tag_diff);
+                report(what, l, output_diff + tag_diff + (seen != 6u), a.size());
                 if (bench && !late) {   // one launch at a time: each puts back the tag words the next would wait on
                     cudaEvent_t b0, b1;
                     cudaEventCreate(&b0);
@@ -1327,6 +1331,52 @@ int main(int argc, char** argv) {
                         std::printf("  bench: staged compute T=%d, %d groups, %d block rows: %.1f us\n", T, (int) staged.size(),
                                     rows, us);
                     }
+                if (staged.size() >= 2) {
+                    // One graph, stable table address: keep main staging on while
+                    // switching peer policy off -> on -> off between replays.
+                    uint32_t* epoch = dmal<uint32_t>(1);
+                    const uint32_t tag = 42;
+                    ck(cudaMemcpy(epoch, &tag, sizeof tag, cudaMemcpyHostToDevice), "cold route epoch");
+                    rs.cold_epoch = epoch;
+                    rs.cold_peer_src = d_src; // selection-only fixture; never dereferenced for peer copies
+                    rs.cold_blob = (uint32_t) L.bytes;
+                    cudaGraph_t graph{};
+                    cudaGraphExec_t exec{};
+                    ck(cudaStreamBeginCapture(s0, cudaStreamCaptureModeThreadLocal), "cold table capture");
+                    K::dec_moe_route(rs, s0);
+                    K::dec_moe_stage(rs, d_stg, stride, (int64_t) L.bytes, 8, s0);
+                    ck(cudaStreamEndCapture(s0, &graph), "cold table graph");
+                    ck(cudaGraphInstantiate(&exec, graph, 0), "cold table instantiate");
+                    std::array<int32_t, K::kDmCap> baseline{};
+                    size_t errors = 0;
+                    for (int pass = 0; pass < 3; ++pass) {
+                        const bool peer = pass == 1;
+                        kt[0] = 1 | (peer ? K::DmRouteArgs::cold_peer_any : 0);
+                        for (int j = 1; j <= K::kDmCap; ++j) {
+                            const int k = kt[j] & (K::DmRouteArgs::cold_peer_bit - 1);
+                            kt[j] = k | (peer && k >= 2 ? K::DmRouteArgs::cold_peer_bit : 0);
+                        }
+                        ck(cudaMemcpyAsync(d_kt, kt.data(), kt.size() * sizeof(int32_t), cudaMemcpyHostToDevice, s0), "cold replay table");
+                        ck(cudaGraphLaunch(exec, s0), "cold table replay");
+                        ck(cudaStreamSynchronize(s0), "cold table sync");
+                        K::DmPlan p;
+                        ck(cudaMemcpy(&p, d_plan, sizeof p, cudaMemcpyDeviceToHost), "cold replay plan");
+                        const auto& ring = h_rings[5];
+                        const int chosen = (int) ring.stage_id - 1;
+                        errors += p.scounts[0] < 1 || (peer ? chosen < 0 || ring.stage_epoch != tag || ring.stage_bytes != L.bytes
+                                                              : ring.stage_id || ring.stage_epoch || ring.stage_bytes);
+                        for (int j = 0; j < n; ++j) {
+                            const bool moved = peer && ids[j] == chosen;
+                            if (pass == 0) baseline[j] = ring.kind[j];
+                            errors += (moved && baseline[j] != 1) || ring.kind[j] != (moved ? 2 : baseline[j]) ||
+                                      p.kind[j] != ring.kind[j] || bool(p.cold_peer_entry[j]) != moved;
+                        }
+                    }
+                    report("cold table off/on/off (one graph)", l, errors, 3);
+                    ck(cudaGraphExecDestroy(exec), "cold table exec destroy");
+                    ck(cudaGraphDestroy(graph), "cold table graph destroy");
+                    ck(cudaFree(epoch), "cold table epoch free");
+                }
                 for (void* q : {(void*) d_src, (void*) d_kt, (void*) d_stg, (void*) d_res2, (void*) d_plan2, (void*) d_pa,
                                 (void*) d_pb, (void*) d_ba, (void*) d_bb})
                     cudaFree(q);
@@ -1635,6 +1685,228 @@ int main(int argc, char** argv) {
                 // a window whose last ring sends the peer nothing has no done count to check
                 bool done_ok = rows.empty() || h_words[32] == (uint32_t) RINGS;
                 if (!done_ok) { std::printf("  peer done word %u, want %d\n", h_words[32], RINGS); ++g_fail; }
+            }
+            // Exercise the real persistent peer's descriptor validator and slot reuse.
+            // Keep one resident group beside the staged group in both rings.
+            if (L.bytes % 16 == 0 && NE >= 2 && (int) KK >= 2) {
+                constexpr int rings = 2, cold_id = 0, hot_id = 1;
+                ck(cudaSetDevice(1), "cold peer device");
+                // The previous route intentionally does not publish q8_1 when it
+                // has no peer entries. Seed both fixture rings independently.
+                const size_t qrow = H / 32 * 36;
+                std::vector<uint8_t> intended(rings * T * qrow);
+                for (int r = 0; r < rings; ++r)
+                    ck(cudaMemcpy(intended.data() + r * T * qrow, static_cast<const uint8_t*>(dv[1].xq) + r * 4 * qrow,
+                                  T * qrow, cudaMemcpyDeviceToHost), "cold q8_1 rows");
+                uint8_t *src = nullptr, *src_alias = nullptr;
+                ck(cudaHostAlloc((void**) &src, L.bytes, cudaHostAllocMapped | cudaHostAllocPortable), "cold pinned");
+                ck(cudaHostGetDevicePointer((void**) &src_alias, src, 0), "cold peer alias");
+                std::memcpy(src, blobs.data(), L.bytes);
+                auto* table = dmal<unsigned long long>(rings * NE);
+                auto* aliases = dmal<unsigned long long>(rings * NE);
+                auto* lengths = dmal<uint32_t>(rings);
+                auto* scratch = dmal<uint8_t>(L.bytes);
+                auto* arrivals = dmal<unsigned int>(16);
+                auto* reference_blob = dmal<uint8_t>(L.bytes);
+                ck(cudaMemcpy(reference_blob, src, L.bytes, cudaMemcpyHostToDevice), "cold reference");
+                const uint32_t lens[] = {uint32_t(L.bytes), uint32_t(L.bytes)};
+                ck(cudaMemcpy(lengths, lens, sizeof lens, cudaMemcpyHostToDevice), "cold lengths");
+                std::vector<unsigned long long> pointers(rings * NE), sources(rings * NE);
+                for (int r = 0; r < rings; ++r) sources[r * NE + cold_id] = (unsigned long long) src_alias;
+                ck(cudaMemcpy(aliases, sources.data(), sources.size()*8, cudaMemcpyHostToDevice), "cold lookup");
+                auto* lora_a = dmal<float>(2 * FF);
+                auto* lora_b = dmal<float>(H);
+                auto* lora_layers = dmal<const float*>(rings);
+                auto* lora_scale = dmal<float>(T);
+                const std::vector<float> av(2 * FF, 0.125f), bv(H, 0.25f);
+                const float* layer_factors[] = {lora_a, lora_a};
+                const float scales[] = {0, 1, 0};
+                ck(cudaMemcpy(lora_a, av.data(), av.size() * sizeof(float), cudaMemcpyHostToDevice), "cold LoRA A");
+                ck(cudaMemcpy(lora_b, bv.data(), H * sizeof(float), cudaMemcpyHostToDevice), "cold LoRA B");
+                ck(cudaMemcpy(lora_layers, layer_factors, sizeof layer_factors, cudaMemcpyHostToDevice), "cold LoRA layers");
+                ck(cudaMemcpy(lora_scale, scales, sizeof scales, cudaMemcpyHostToDevice), "cold LoRA scales");
+                float* cold_return = hmap<float>(T * H);
+                enum Stop { none, before, during };
+                const auto exercise = [&](uint32_t epoch, bool stage, bool stale, Stop stop, bool lora, bool mixed = false) {
+                    std::memset(h_words, 0, 256);
+                    constexpr float canary = -9876.5f;
+                    std::fill_n(h_peer, n * H, canary);
+                    std::fill_n(cold_return, T * H, canary);
+                    for (int r = 0; r < rings; ++r) {
+                        pointers[r * NE + cold_id] = stage ? 0 : (unsigned long long) reference_blob;
+                        pointers[r * NE + hot_id] = (unsigned long long) reference_blob;
+                        auto& h = h_rings[r];
+                        h.n_tok = T; h.layer = r; h.n_peer = 3;
+                        for (int i = 0; i < n; ++i) { h.ids[i] = 0; h.kind[i] = 0; }
+                        h.kind[0] = h.kind[1] = h.kind[KK] = 2; h.ids[1] = hot_id;
+                        h.stage_id = stage ? cold_id + 1 : 0;
+                        h.stage_epoch = stage ? epoch - unsigned(stale && r == 0) : 0;
+                        h.stage_bytes = stage ? uint32_t(L.bytes) : 0;
+                    }
+                    ck(cudaMemcpy(table, pointers.data(), pointers.size()*8, cudaMemcpyHostToDevice), "cold pointers");
+                    ck(cudaMemsetAsync(arrivals, 0, 64, s1), "cold arrive");
+                    K::DmPeerArgs pa;
+                    pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride;
+                    pa.seq_m = h_words + 16; pa.done_m = h_words + 32; pa.diag_m = h_words + 34;
+                    pa.rows_m = h_peer; pa.ptr = table; pa.lay = d_lay;
+                    pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF;
+                    pa.steps = rings; pa.scratch = pscr; pa.arrive = arrivals;
+                    pa.cold_epoch = epoch; pa.cold_src = aliases; pa.cold_bytes = lengths;
+                    pa.cold_buf = scratch; pa.cold_capacity = L.bytes; pa.cold_stop = h_words + 60;
+                    if (mixed) { pa.rows_fp16 = true; pa.cold_fp32_rows = cold_return; }
+                    if (stop == during) pa.cold_test_copy_prefix = h_words + 61;
+                    if (lora) { pa.lora_routed = lora_layers; pa.lora_b = lora_b; pa.lora_rows = lora_scale; }
+                    if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
+                    std::vector<float> out;
+                    for (int r = 0; r < rings; ++r) {
+                        std::atomic_thread_fence(std::memory_order_seq_cst);
+                        if (stop == before) { *(volatile uint32_t*) (h_words + 60) = UINT32_MAX; break; }
+                        *(volatile uint32_t*) (h_words + 16) = (r + 1) | (T << 16) | (1u << 28);
+                        const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(3);
+                        if (stop == during) {
+                            while (*(volatile uint32_t*) (h_words + 61) == 0)
+                                if (std::chrono::steady_clock::now() >= deadline) {
+                                    std::fprintf(stderr, "cold copy never reached checkpoint\n"); std::exit(2);
+                                }
+                            if (h_words[61] >= L.bytes / 16 || *(volatile uint32_t*) (h_words + 32) != 0) ++g_fail;
+                            *(volatile uint32_t*) (h_words + 60) = UINT32_MAX;
+                        }
+                        uint32_t ack;
+                        while ((ack = *(volatile uint32_t*) (h_words + 32)) < (uint32_t) r+1)
+                            if (std::chrono::steady_clock::now() >= deadline) {
+                                std::fprintf(stderr, "cold ring stuck\n"); std::exit(2);
+                            }
+                        if (stale || stop == during || ack != (uint32_t) r+1) {
+                            if ((!stale && stop != during) || ack != UINT32_MAX) ++g_fail;
+                            break;
+                        }
+                        std::atomic_thread_fence(std::memory_order_seq_cst);
+                        if (mixed) {
+                            out.insert(out.end(), cold_return, cold_return + H);
+                            for (size_t c = 0; c < H; ++c) {
+                                __half packed;
+                                std::memcpy(&packed, reinterpret_cast<const uint8_t*>(h_peer) + (H + c) * sizeof packed, sizeof packed);
+                                out.push_back(__half2float(packed));
+                            }
+                            out.insert(out.end(), cold_return + H, cold_return + 2*H);
+                        } else {
+                            out.insert(out.end(), h_peer, h_peer + 2*H);
+                            out.insert(out.end(), h_peer + KK*H, h_peer + (KK+1)*H);
+                        }
+                    }
+                    ck(cudaStreamSynchronize(s1), "cold peer drain");
+                    if (stale && h_words[34] != 4) ++g_fail;
+                    if (stop == before && h_words[32] != 0 && h_words[32] != UINT32_MAX) ++g_fail;
+                    if (stop == during && (h_words[34] != 3 || h_words[32] != UINT32_MAX ||
+                        !std::all_of(h_peer, h_peer + n*H, [](float x) { return x == canary; }) ||
+                        !std::all_of(cold_return, cold_return + T*H, [](float x) { return x == canary; }))) ++g_fail;
+                    return out;
+                };
+                const int prior_fail = g_fail;
+                // Isolate activation ownership: both arms use the same corrected
+                // LoRA table. Borrowed rows are diagnostic only, not a reference.
+                if (l == 2) {
+                    size_t differs = 0;
+                    for (int r = 0; r < rings; ++r)
+                        for (size_t j = 0; j < T * qrow; ++j)
+                            differs += h_xq[r * xq_stride + j] != intended[r * T * qrow + j];
+                    const auto raw = exercise(14, false, false, none, false);
+                    const auto adapted = exercise(15, false, false, none, true);
+                    std::printf("  cold peer borrowed q8_1 layer 2: mismatched bytes=%zu adapter_changed=%d\n",
+                                differs, raw != adapted);
+                }
+                for (int r = 0; r < rings; ++r)
+                    std::memcpy(h_xq + r * xq_stride, intended.data() + r * T * qrow, T * qrow);
+                const auto plain = exercise(16, false, false, none, false);
+                const auto ref = exercise(17, false, false, none, true);
+                const auto staged = exercise(18, true, false, none, true);
+                (void) exercise(19, true, true, none, false);
+                (void) exercise(20, true, false, before, false);
+                (void) exercise(21, true, false, during, false);
+                const auto reuse = exercise(22, true, false, none, true);
+                const auto same = [](const auto& a, const auto& b) {
+                    return a.size() == b.size() && !std::memcmp(a.data(), b.data(), a.size() * sizeof(float));
+                };
+                const bool sized = ref.size() == rings * 3 * H && plain.size() == ref.size();
+                const bool staged_ok = sized && same(ref, staged), reuse_ok = sized && same(ref, reuse);
+                bool zero_unchanged = sized, scaled_changed = sized;
+                for (int r = 0; sized && r < rings; ++r) {
+                    const auto* from = ref.data() + r * 3 * H;
+                    const auto* control = plain.data() + r * 3 * H;
+                    zero_unchanged &= !std::memcmp(from, control, 2*H*sizeof(float));
+                    scaled_changed &= std::memcmp(from + 2*H, control + 2*H, H*sizeof(float)) != 0;
+                }
+                if (!(staged_ok && reuse_ok && zero_unchanged && scaled_changed)) {
+                    std::fprintf(stderr, "cold peer layer %d: size=%d staged=%d reuse=%d zero-scale=%d nonzero-delta=%d\n",
+                                 l, sized, staged_ok, reuse_ok, zero_unchanged, scaled_changed);
+                    ++g_fail;
+                }
+                auto mixed_ref = ref;
+                if (sized) {
+                    for (int r = 0; r < rings; ++r)
+                        for (size_t c = 0; c < H; ++c) {
+                            auto& v = mixed_ref[((size_t) r * 3 + 1) * H + c];
+                            v = __half2float(__float2half_rn(v));
+                        }
+                    const auto mixed = exercise(23, true, false, none, true, true);
+                    (void) exercise(24, true, false, during, false, true);
+                    const auto no_move = exercise(25, false, false, none, true);
+                    const auto mixed_reuse = exercise(26, true, false, none, true, true);
+                    if (!same(mixed_ref, mixed) || !same(ref, no_move) || !same(mixed_ref, mixed_reuse)) {
+                        std::fprintf(stderr, "cold peer layer %d: FP32/FP16 mixed return or reuse mismatch\n", l);
+                        ++g_fail;
+                    }
+                }
+                if (l == 0) {
+                    // Mixed return uses a contribution selector, not a token-wide
+                    // precision flag. K=10 and K=24 exercise vector and scalar joins.
+                    ck(cudaSetDevice(0), "mixed combine primary");
+                    constexpr int cols = 256, tokens = 2, maxk = 24;
+                    auto* parts = dmal<float>(tokens * maxk * cols);
+                    auto* packed = dmal<__half>(tokens * maxk * cols);
+                    auto* cold = dmal<float>(tokens * cols);
+                    auto* weights = dmal<float>(tokens * maxk);
+                    auto* output = dmal<float>(tokens * cols);
+                    auto* join = dmal<unsigned long long>(K::DmPcieTimingWords);
+                    const std::vector<__half> resident(tokens * maxk * cols, __float2half_rn(0.5f));
+                    std::vector<float> precise(tokens * cols, 1.0f / 8192);
+                    std::fill(precise.begin() + cols, precise.end(), 1.0f / 4096);
+                    const std::vector<float> ws(tokens * maxk, 1.0f);
+                    ck(cudaMemcpy(packed, resident.data(), resident.size() * sizeof(__half), cudaMemcpyHostToDevice), "mixed packed");
+                    ck(cudaMemcpy(cold, precise.data(), precise.size() * 4, cudaMemcpyHostToDevice), "mixed cold");
+                    ck(cudaMemcpy(weights, ws.data(), ws.size() * 4, cudaMemcpyHostToDevice), "mixed weights");
+                    for (int k : {10, 24}) for (int phase : {0, 1, 2, 3}) {
+                        K::DmPlan plan{};
+                        for (int row = 0; row < tokens; ++row) {
+                            plan.kind[row*k] = plan.kind[row*k + 1] = 2;
+                            plan.cold_peer_entry[row*k] = phase != 2;
+                        }
+                        unsigned long long timing[K::DmPcieTimingWords]{};
+                        timing[K::DmPcieJoinFlags] = phase == 1 ? 4 : 0;
+                        ck(cudaMemcpy(d_plan, &plan, sizeof plan, cudaMemcpyHostToDevice), "mixed plan");
+                        ck(cudaMemcpy(join, timing, sizeof timing, cudaMemcpyHostToDevice), "mixed join status");
+                        ck(cudaMemsetAsync(output, 0, tokens * cols * 4, s0), "mixed clear");
+                        K::dec_moe_combine(parts, reinterpret_cast<float*>(packed), nullptr, d_plan, weights, nullptr,
+                            output, cols, k, tokens, nullptr, nullptr, 1, s0, false, nullptr, nullptr, nullptr,
+                            nullptr, true, join, cold);
+                        ck(cudaStreamSynchronize(s0), "mixed join");
+                        const auto values = down(output, tokens * cols);
+                        for (size_t c = 0; c < values.size(); ++c) {
+                            const float want = phase == 1 ? 0.0f : phase == 2 ? 1.0f : 0.5f + precise[c];
+                            if (values[c] != want) { ++g_fail; break; }
+                        }
+                    }
+                    for (void* p : {(void*) parts, (void*) packed, (void*) cold, (void*) weights, (void*) output, (void*) join})
+                        ck(cudaFree(p), "mixed combine free");
+                    ck(cudaSetDevice(1), "cold peer cleanup");
+                }
+                ck(cudaFreeHost(cold_return), "cold FP32 return free");
+                if (prior_fail == g_fail) std::printf("  cold peer adapter, stale epoch, copy stop and reuse: PASS\n");
+                for (void* p : {(void*) table, (void*) aliases, (void*) lengths, (void*) scratch,
+                                (void*) arrivals, (void*) reference_blob, (void*) lora_a, (void*) lora_b,
+                                (void*) lora_layers, (void*) lora_scale}) cudaFree(p);
+                ck(cudaFreeHost(src), "cold pinned free");
+                ck(cudaSetDevice(0), "dev0");
             }
             ck(cudaSetDevice(0), "dev0");
             if (bench) {

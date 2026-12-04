@@ -1,11 +1,21 @@
 // src/models/qwen4exp/serve/qfn_prompt.cpp - how Flash-Next reads a prompt's parts: sampling setup, windows, loans, the split.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
+#include "tuner_trace.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
+#include "basalt/program/conv_cache.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
 bool QfnRequest::prompt_begin() {
+    tuner_request = next_tuner_request();
+    tuner_trace(tuner_request, 0, "request",
+                "cache_id=%llu prompt=%lld reused=%lld adapter=%u batch=%d scheduler=%d learning=%d mtp=%d media=%d",
+                req_cache_trace, (long long)n, (long long)read_from, (unsigned)request_adapter(),
+                runtime_.batch_on(), runtime_.scheduler_enabled, runtime_.overlap_learning_enabled,
+                runtime_.mtp_on, geni || !emb_path.empty());
+    if (const auto& old = runtime_.overlap_settlement)
+        tuner_trace(old->trace_request, old->trace_part, "settlement_end", "reason=%s", "next_prefill");
     runtime_.observe_scheduler(runtime_.batch_on() ? QfnRuntime::SchedulerPhase::overlap
                                                    : QfnRuntime::SchedulerPhase::prefill, n - read_from);
     dflash = basalt::core::active_dflash2();
@@ -93,6 +103,15 @@ void QfnRequest::limit_parts() {
             if (media_at - std::max(read_from, root_at) < runtime_.o.prompt_cache_root) media_at = -1;
         }
     }
+    // Keep a pre-decode restore point when the turn boundary would not save
+    // one. A long media read also needs it after rebuilding a parked branch.
+    if (runtime_.shared_pages && runtime_.o.prompt_cache > 0 && !runtime_.batch_on() &&
+        n - 1 > resume && turn_at <= resume) {
+        const bool save_text = runtime_.req_imgs.empty() && resume >= 32768 && n - resume <= 4096;
+        const bool save_media = n >= 32768 && basalt::program::conv_cache::after_last_media(
+            runtime_.req_imgs, n - 1, ids[(size_t) (n - 1)], runtime_.o.image_pad_id, runtime_.o.video_pad_id);
+        if (save_text || save_media) turn_at = n - 1;
+    }
     // the parts after the first read their n-gram rows from memory: once the first part has its own, the rest
     // are read into the row cache beside it
     {
@@ -127,6 +146,9 @@ bool QfnRequest::defer_short_text() const {
 }
 
 Flow QfnRequest::read_to(int64_t to) {
+    ++tuner_part;
+    tuner_path = 0;
+    const auto t_part = Clock::now();
     const auto source_at = [&](int64_t t) {
         return t == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd;
     };
@@ -143,13 +165,35 @@ Flow QfnRequest::read_to(int64_t to) {
         const int64_t p0 = at + (int64_t) runtime_.S * ((to - at) / runtime_.S);
         if (!runtime_.mtp_on || n - p0 <= runtime_.S_mtp) { rto = p0; fold_p0 = p0; }
     }
-    if (win && !refill(runtime_.err)) {
-        std::printf("ERR refilling a lent slot failed: %s\n", runtime_.err.c_str());
-        return Flow::error;
+    if (win) {
+        size_t lent = 0, loan_bytes = 0;
+        if (tuner_request) {
+            const auto& layout = basalt::kernels::cpu::expert_layout();
+            for (const PfPart& part : runtime_.pf_parts) {
+                lent += part.lent.size();
+                for (const auto& entry : part.lent)
+                    loan_bytes += layout.blob_bytes(entry.first / runtime_.g.n_expert);
+            }
+        }
+        const bool preloaded = ov_copied;
+        const auto t_refill = Clock::now();
+        const bool refilled = refill(runtime_.err);
+        tuner_trace(tuner_request, tuner_part, "window_refill",
+                    "ok=%d elapsed_us=%lld lent=%zu loan_bytes=%zu preloaded=%d read_rows=%lld folded_rows=%lld",
+                    refilled, (long long)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t_refill).count(),
+                    lent, loan_bytes, preloaded, (long long)(rto - at), (long long)(fold_p0 == rto ? n - rto : 0));
+        if (!refilled) {
+            std::printf("ERR refilling a lent slot failed: %s\n", runtime_.err.c_str());
+            return Flow::error;
+        }
     }
     const SplitPlan split = split_plan(at, to, win ? "a windowed read" : resumed_chunk > 0 ? "a resumed chunked read" : nullptr);
     const int64_t split_c = split.chunk;
-    if (!win && !lend(to - at, runtime_.err, split_c, split.head)) {
+    tuner_trace(tuner_request, tuner_part, "part",
+                "from=%lld to=%lld fresh=%lld route=%s split=%lld stages=%d batch=%d",
+                (long long)at, (long long)to, (long long)fresh, win ? "windowed" : split_c > 0 ? "split_planned" : "read_part",
+                (long long)split_c, split.stages, runtime_.batch_on());
+    if (!win && !lend(to - at, runtime_.err, split_c, split.head, to)) {
         std::printf("ERR lending the prompt path its slots failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }
@@ -179,6 +223,9 @@ Flow QfnRequest::read_to(int64_t to) {
         if (plan.chunk > 0) {
             bool ran = false;
             const bool ok = read_split(from, to, plan, ran, runtime_.err);
+            tuner_trace(tuner_request, tuner_part, "split",
+                        "from=%lld to=%lld chunk=%lld stages=%d ran=%d ok=%d",
+                        (long long)from, (long long)to, (long long)plan.chunk, plan.stages, ran, ok);
             if (ok || ran) return ok;
             basalt::log::warn("basalt serve", "%s; read on CUDA0", runtime_.err.c_str());
             runtime_.err.clear();
@@ -204,6 +251,8 @@ Flow QfnRequest::read_to(int64_t to) {
     }
     runtime_.pp_part_ckpt = -1;
     if (sp_ok && win && !ov_window()) { std::printf("ERR %s\n", runtime_.err.c_str()); return Flow::error; }
+    tuner_trace(tuner_request, tuner_part, "part_end", "ok=%d elapsed_us=%lld",
+                sp_ok, (long long)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t_part).count());
     if (!sp_ok) {
         if (yielded_at < 0 && (batch_fatal || !(runtime_.stop_req.load() || runtime_.stdin_lost.load() || runtime_.ram_stop.load()))) {
             basalt::log::error("basalt serve", "%s", runtime_.err.c_str());
@@ -232,10 +281,17 @@ Flow QfnRequest::read_to(int64_t to) {
 }
 
 Flow QfnRequest::prompt_end() {
-    if (!refill(runtime_.err)) {
+    const auto t_refill = Clock::now();
+    const bool refilled = refill(runtime_.err);
+    tuner_trace(tuner_request, tuner_part, "refill", "ok=%d elapsed_us=%lld",
+                refilled, (long long)std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - t_refill).count());
+    if (!refilled) {
+        if (const auto& sample = overlap_learning_sample)
+            tuner_trace(tuner_request, sample->trace_part, "settlement_end", "reason=%s", "refill_error");
         std::printf("ERR refilling a lent slot failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    bool settlement_armed = false;
     if (overlap_learning_sample && !cancelled && yielded_at < 0 && at >= n - 1 &&
         !runtime_.halted() && runtime_.scheduler_pressure_class(true) == 0 &&
         runtime_.mrope_identity && !runtime_.async_image_active()) {
@@ -251,12 +307,17 @@ Flow QfnRequest::prompt_end() {
                    runtime_.cached_context_key((int) index) == cache_key && sequence.image_rope.empty() &&
                    slot.last_emit > slot.t0;
         })) {
-            QfnRuntime::OverlapSettlement settling{sample.scope, sample.chunk, sample.gap_limit_ms, {}};
+            QfnRuntime::OverlapSettlement settling{sample.scope, sample.chunk, sample.gap_limit_ms,
+                                                   tuner_request, sample.trace_part, {}};
+            settlement_armed = true;
             for (const auto& [index, started, context, cache_key] : sample.decoders)
                 settling.decoders.push_back({index, started, runtime_.bs[index].last_emit, context, cache_key});
             runtime_.overlap_settlement = std::move(settling);
         }
     }
+    if (const auto& sample = overlap_learning_sample)
+        tuner_trace(tuner_request, sample->trace_part, "settlement_start", "armed=%d cancelled=%d",
+                    settlement_armed, cancelled);
     overlap_learning_sample.reset();
     if (short_prefill_sample.timing && !cancelled && !runtime_.batch_on()) {
         const auto& sample = short_prefill_sample;

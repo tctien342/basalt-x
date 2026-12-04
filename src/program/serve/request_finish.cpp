@@ -20,13 +20,14 @@ void Request::report_expert_counts(const DoneCounts& dc) const {
 Flow Request::complete() {
     decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
     if (const Flow flow = complete_begin(); flow != Flow::proceed) return flow;
+    const bool grammar_failed = std::strcmp(finish, "grammar_error") == 0;
     if (!cancelled) {
         // a prompt stopped halfway leaves the session somewhere between two chunks: nothing to continue from
         // (the checkpoints taken while reading it are still good)
         runtime_.live.swap(consumed);
         runtime_.live_imgs = runtime_.imgs_below(runtime_.req_imgs, (int64_t) runtime_.live.size());
         // A later prompt must recompute generated rows with the prompt's K=10.
-        runtime_.live_ok = runtime_.o.prompt_cache > 0 && req_think_close < 0;
+        runtime_.live_ok = runtime_.o.prompt_cache > 0 && req_think_close < 0 && !grammar_failed;
     }
     runtime_.ckd_finish();
     const DoneCounts dc = done_counts();
@@ -41,6 +42,33 @@ Flow Request::complete() {
     //      [offloaded]   (the decode's routed experts the GPU read over PCIe or another GPU computed;
     //                    not in [lookups])
     ram_out = runtime_.ram_stop.load() || !kv_stop.empty();
+    if (solo_req) {
+        // Publish only this slot's accepted prefix and draft state, before DONE can release bridge ownership.
+        slot_state_back(slot_b);
+        if (yielded_at < 0) {
+            BSlot& sb = runtime_.bs[(size_t) slot_b];
+            sb = BSlot{};
+            sb.cached = !ram_out && !cancelled && runtime_.live_ok && runtime_.o.prompt_cache > 0;
+            sb.idle_busy = runtime_.busy_now();
+            if (sb.cached) {
+                sb.ids = runtime_.live;
+                sb.imgs = runtime_.live_imgs;
+                sb.cvec = runtime_.cvec_cached;
+                sb.checks = std::move(runtime_.checks);
+                if (!slot_draft_keep(slot_b)) {
+                    runtime_.err.clear();
+                    sb.cached = false;
+                    sb.ids.clear();
+                    sb.imgs.clear();
+                    sb.checks.clear();
+                }
+            }
+            if (!settle_solo_slot(slot_b, sb.cached)) {
+                std::printf("ERR shared KV: solo slot completion failed: %s\n", runtime_.err.c_str());
+                return Flow::error;
+            }
+        }
+    }
     if (!kv_stop.empty()) {
         basalt::log::warn("basalt serve", "request stopped after %lld tokens: %s", (long long) produced_n,
                           kv_stop.c_str());
@@ -73,7 +101,7 @@ Flow Request::complete() {
         return Flow::error;
     }
     if (runtime_.admit_slot >= 0) {   // --batch: BADM <slot> <1 = continues in the batch windows | 0 = done>
-        bool cont = ram_out ? false : in_slot ? !cancelled && (int64_t) runtime_.live.size() == p
+        bool cont = (ram_out || grammar_failed) ? false : in_slot ? !cancelled && (int64_t) runtime_.live.size() == p
                             : !cancelled && produced_n == 1 && runtime_.admit_max_new > 1 && std::strcmp(finish, "length") == 0 &&
                               (int64_t) runtime_.live.size() == p;
         const auto tc0 = Clock::now();
@@ -116,17 +144,14 @@ Flow Request::complete() {
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
                             sl.guard = std::move(gguard);   // the request's grammar, already past the tokens the request decoded here
-            // the slot keeps its conversation's longest checkpoint (its next turn) and its shortest (the
-            // system prompt, which other requests may share)
-            const ConvCheckpoint *best = nullptr, *root = nullptr;
-            for (const ConvCheckpoint& c : runtime_.checks)
-                if (c.ids.size() < runtime_.live.size() &&
-                    basalt::core::conversation_ids_equal(c.ids.data(), c.ids.size(), runtime_.live.data())) {
-                    if (best == nullptr || c.ids.size() > best->ids.size()) best = &c;
-                    if (root == nullptr || c.ids.size() < root->ids.size()) root = &c;
-                }
-            if (root != nullptr && root != best) sl.checks.push_back(*root);
-            if (best != nullptr) sl.checks.push_back(*best);
+            // Move the slot's bounded branch; keep shared, completed snapshots if the main
+            // session is still a live owner.
+            for (ConvCheckpoint& c : runtime_.checks) {
+                if (c.ids.empty() || c.ids.size() > sl.ids.size() ||
+                    !basalt::core::conversation_ids_equal(c.ids.data(), c.ids.size(), sl.ids.data()) ||
+                    c.imgs != runtime_.imgs_below(sl.imgs, (int64_t) c.ids.size())) continue;
+                sl.checks.push_back(in_slot ? std::move(c) : c.shared_copy());
+            }
             basalt::log::info("basalt batch", "slot %d takes %lld tokens (copied in %.1f ms)", runtime_.admit_slot,
                          (long long) runtime_.live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
         }
@@ -138,23 +163,6 @@ Flow Request::complete() {
             std::printf("BADM %d %d\n", runtime_.admit_slot, cont ? (in_slot ? 2 : 1) : 0);   // 2: no token yet
         std::fflush(stdout);
         runtime_.admit_slot = -1;
-    }
-    if (solo_req) {   // the conversation stays in the slot it ran in
-        slot_state_back(slot_b);
-        if (yielded_at < 0) {   // (a read that gave way was parked in the slot already)
-            BSlot& sb = runtime_.bs[(size_t) slot_b];
-            sb = BSlot{};
-            sb.ids = runtime_.live;
-            sb.cvec = runtime_.cvec_cached;
-            sb.imgs = runtime_.live_imgs;
-            sb.cached = runtime_.live_ok && runtime_.o.prompt_cache > 0;
-            sb.idle_busy = runtime_.busy_now();
-            if (sb.cached) sb.checks = std::move(runtime_.checks);
-            if (sb.cached && !slot_draft_keep(slot_b)) {
-                runtime_.err.clear();
-                sb.cached = false;
-            }
-        }
     }
     if (in_slot) {   // the solo session and its bookkeeping again
         if (!slot_leave()) {

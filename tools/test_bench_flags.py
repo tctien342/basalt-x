@@ -67,6 +67,17 @@ class BenchFlags(unittest.TestCase):
         self.assertEqual(cmd[cmd.index("--kv") + 1], "int8")
         self.assertEqual(cmd.count("--max-context"), 1)
 
+    def test_repeatable_flags_keep_values_in_native_order(self):
+        cmd = self.command("--exp", "a=1", "--exp", "b=2", "--kv", "int8", "--kv", "f16",
+                           "--image", "a.png", "--image-at", "1", "--image", "b.png", "--image-at", "2",
+                           "--control-vector-scaled", "a.gguf:1,b.gguf:2",
+                           "--control-vector-scaled", "c.gguf:-0.5")
+        for flag, expected in (("--exp", ["a=1", "b=2"]), ("--image", ["a.png", "b.png"]), ("--image-at", ["1", "2"]),
+                               ("--control-vector-scaled", ["a.gguf:1,b.gguf:2", "c.gguf:-0.5"])):
+            self.assertEqual([cmd[i+1] for i, word in enumerate(cmd) if word == flag], expected)
+        self.assertEqual(cmd.count("--kv"), 1)
+        self.assertEqual(cmd[cmd.index("--kv") + 1], "f16")
+
     def test_a_switch_does_not_take_the_next_option(self):
         cmd = self.command("--peer-exclusive", "-p", "16384", "-t", "prose", "--vram-reserve-mib", "-1")
         self.assertIn("--peer-exclusive", cmd)

@@ -106,6 +106,10 @@ public:
     int64_t segment_bytes() const { return seg_; }
     /// Bytes of the arena backed by VRAM now (a whole number of segments; the arena when not segmented).
     int64_t mapped_bytes() const;
+    /// Exact size of the next unmapped segment, including a shorter final segment; zero at capacity.
+    int64_t next_segment_bytes() const {
+        return (size_t) mapped_segs_ < seg_size_.size() ? seg_size_[(size_t) mapped_segs_] : 0;
+    }
     /// Unmaps every segment past the first `keep_bytes` (rounded UP to a segment boundary): `slots()` becomes the
     /// slots wholly inside what stays.  Waits for the device first.  False with `err` when not segmented or a driver
     /// call failed.

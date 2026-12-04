@@ -102,6 +102,8 @@ void QfnRequest::decode_state_begin() {
 }
 
 void QfnRequest::decode_stats_begin() {
+    if (runtime_.refresh_enabled) runtime_.refresh.reset();
+    runtime_.refresh_solo_sample = runtime_.refresh_solo_round = false;
     // --decode-timing: where a request's decode time goes (one line per request)
     dec_timing = basalt::core::diagnostics().decode_timing;
 
@@ -266,7 +268,12 @@ inline void QfnRequest::spawn_adapt(bool early) {
                 basalt::core::decode_events().tag(1u << 0);
                 basalt::core::decode_events().tag(1u << (6 + runtime_.xq_stage));
                 adapt_early = early;
-                adapt_thr.run([&, early] {
+                std::vector<QfnRuntime::Swap> recent;
+                if (!early && runtime_.refresh_solo_round && runtime_.refresh.ready() && runtime_.refresh_safe()) {
+                    runtime_.rank_refresh(recent);
+                    runtime_.refresh.attempted();
+                }
+                adapt_thr.run([&, early, recent = std::move(recent)]() mutable {
                     auto ms = [](Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); };
                     const auto ta = Clock::now();
                     basalt::core::decode_events().stamp(8);
@@ -278,7 +285,8 @@ inline void QfnRequest::spawn_adapt(bool early) {
                     while (early && adapt_go.load(std::memory_order_acquire) == 0) spin();
                     if (early && adapt_go.load(std::memory_order_acquire) != 1) return;
                     const auto tb = Clock::now();
-                    adapt_ok = runtime_.xq_stage != 0 ? runtime_.xq_advance(false) : runtime_.xq_round(pre ? &ranked : nullptr);
+                    adapt_ok = runtime_.xq_stage != 0 ? runtime_.xq_advance(false)
+                        : !recent.empty() ? runtime_.xq_round(&recent, true) : runtime_.xq_round(pre ? &ranked : nullptr);
                     basalt::core::decode_events().stamp(6);
                     std::string perr;
                     if (adapt_ok && !cv->dm_presync(perr)) basalt::log::warn("basalt serve", "%s", perr.c_str());
@@ -312,11 +320,15 @@ inline void QfnRequest::tier_before(int T, int e0, bool from_sfx) {
                                           : (runtime_.pending.empty() && !copy_live && !runtime_.src.exchanges_staged()));
     adapt_early = false;
     adapt_go.store(0, std::memory_order_relaxed);   // 1 go, 2 dropped (the window failed)
-    (void) e0;
-    (void) from_sfx;
+    runtime_.refresh_solo_sample = runtime_.refresh_enabled && runtime_.adapt_fast && cv == &runtime_.ver &&
+        !try_pair && !held.on && !first_window && !e0 && !cancelled && ppl == nullptr && !runtime_.batch_on() &&
+        runtime_.admit_slot < 0 && !runtime_.ov_active && runtime_.stages.empty() && !runtime_.vision_decode_lease.load();
+    if (runtime_.refresh_enabled && !runtime_.refresh_solo_sample) runtime_.refresh.reset();
+    runtime_.refresh_solo_round = runtime_.refresh_solo_sample && runtime_.refresh.ready() && runtime_.refresh_safe();
+    do_adapt |= runtime_.refresh_solo_round;
         // the plain rounds copy into the slots at once, so they start after the window; a paired window is held or not
         // only once it has run
-        if (runtime_.adapt_fast && !held.on && !try_pair) cv->set_served_hook([this] { spawn_adapt(true); });
+        if (runtime_.adapt_fast && !held.on && !try_pair && !runtime_.refresh_solo_round) cv->set_served_hook([this] { spawn_adapt(true); });
 }
 
 inline void QfnRequest::tier_after_commit() {
@@ -375,10 +387,35 @@ inline bool QfnRequest::run_window(int T, int e0, int& TB) {
         // kept lists, which the drafter notes as candidates)
         if (first_window && e0 > 0 && ppl == nullptr && !runtime_.logit_hash && req_temperature <= 0.0f)
             cv->set_head_from(e0);
-        const bool ran_ok = held.on ? true
-            : try_pair ? cv->run_pair(*ov, T, window.data(), p, guess, win_b.data(), TB, runtime_.win_pool_fn, user_c, user_o,
-                                      outv.data(), runtime_.err)
-                       : cv->run(T, window.data(), p, runtime_.win_pool_fn, user_c, outv.data(), runtime_.err);
+        const bool admission_zero = runtime_.admit_slot == 0 && slot_b == 0 && first_window;
+        const bool solo_zero = runtime_.solo_slot == 0 && slot_b == 0 && produced_n < 2;
+        const bool boundary_trace = ((solo_req && first_window) || admission_zero || solo_zero) &&
+                                    e0 == 0 && !held.on && cv == &runtime_.ver && runtime_.trace_first_row(slot_b, p, T);
+        const char* boundary_route = admission_zero ? "admission" : "solo";
+        using Verifier = basalt::core::Verifier;
+        // On the primary path the admission window (including folded prompt rows) makes the
+        // same first pick as BGEN. An in-slot BGEN makes no pick before joining the batch.
+        const bool primary_admission = !in_slot && first_window;
+        const bool compatible = batch_compatible_projection_ && !primary_admission;
+        Verifier::GdnProjectionScope projection(*cv, compatible ? Verifier::GdnProjection::regular
+                                                                 : Verifier::GdnProjection::fused);
+        if (boundary_trace) {
+            static const bool fence_probe = basalt::core::exp_flag("shared_first_row_trace_commit_fence") != 0;
+            // A device sync does not enqueue the previous solo window's deferred GDN layers.
+            if (fence_probe && solo_zero && produced_n == 1 && !cv->wait_commit(runtime_.err)) return false;
+            runtime_.trace_first_row_state(boundary_route, slot_b, p, *runtime_.rsp);
+        }
+        auto& refresh = runtime_.refresh;
+        if (runtime_.refresh_solo_sample) refresh.begin(runtime_.host_res.size(), runtime_.g.n_layers);
+        const bool ran_ok = [&] {
+            basalt::qwen4exp::ExpertRefreshCapture capture(runtime_.refresh_solo_sample ? &refresh : nullptr);
+            return held.on ? true
+                : try_pair ? cv->run_pair(*ov, T, window.data(), p, guess, win_b.data(), TB, runtime_.win_pool_fn, user_c, user_o,
+                                          outv.data(), runtime_.err)
+                           : cv->run(T, window.data(), p, runtime_.win_pool_fn, user_c, outv.data(), runtime_.err);
+        }();
+        if (runtime_.refresh_solo_sample) refresh.finish(ran_ok && !runtime_.drive.d.failed);
+        if (boundary_trace && ran_ok) runtime_.trace_first_row_residual(boundary_route, slot_b, p);
     return ran_ok;
 }
 

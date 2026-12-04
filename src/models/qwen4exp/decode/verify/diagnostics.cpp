@@ -66,6 +66,7 @@ bool Verifier::release_gpu_waits(int timeout_ms) {
     }
     basalt::kernels::wait_abort_release();   // the bounded device waits (mid chain, commit finisher) fall through
     if (dm_ != nullptr) {   // the peer window stops at its next ring; CUDA0's waits on it pass
+        *(volatile uint32_t*) (dm_->h_w + 61) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 0) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 16) = UINT32_MAX;
         *(volatile uint32_t*) (dm_->h_w + 48) = UINT32_MAX;   // the mixer's doorbell and done word

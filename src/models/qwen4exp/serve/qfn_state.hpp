@@ -13,6 +13,7 @@
 #include "loans.hpp"
 #include "prefill_chunk.hpp"
 #include "decode_budget.hpp"
+#include "../decode/expert_refresh.hpp"
 #include "loan_moves.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/program/community_row.hpp"
@@ -175,6 +176,8 @@ public:
     void between_requests(const std::string& line) override;
     Flow run_request() override;
     bool slot0_solo() const override { return slot0_is_solo; }
+    bool supports_solo_slot(int slot, bool image) const override;
+    bool shared_solo_any_slot() const;
     bool pipelined() const override { return piped; }
     int64_t slot_context(int slot) const override { return slot_cap[(size_t) slot]; }
 
@@ -216,6 +219,11 @@ private:
     bool has_cold_profile_source();
     bool defer_profile_park(int slot, int64_t cells);
     void finish_frozen_recovery();
+    std::future<basalt::core::SavedConversation> rewind_park;
+    unsigned rewind_park_cache = 0;
+    int64_t rewind_park_prefix = 0;
+    bool defer_rewind_park(int64_t kept, size_t bytes);
+    void finish_rewind_park();
     std::array<Clock::time_point, 2> idle_spill_retry{};  // disk and RAM recovery admission backoff
     basalt::core::ConversationStore* ram_checkpoint_store() override {
         auto& store = recovery_stores[active_cache];
@@ -331,6 +339,11 @@ private:
     static constexpr float promote_load = 0.0f;
     std::vector<int32_t> prof_rank{};
     bool adapt_fast{};
+    const bool refresh_enabled = basalt::core::exp_flag("decode_expert_refresh") == 1;
+    basalt::qwen4exp::ExpertRefresh refresh;
+    bool refresh_solo_round{}, refresh_solo_sample{};
+    bool refresh_safe() const;
+    void rank_refresh(std::vector<Swap>& ranked);
     float fast_decay{};
     struct XSwap { int32_t layer, in, out, lout, slot; uint64_t off; bool xchg, promo, p2p; };
     bool peer_excl{};
@@ -399,6 +412,8 @@ private:
         uint64_t scope;
         int64_t chunk;
         double gap_limit_ms;
+        uint64_t trace_request;
+        unsigned trace_part;
         std::vector<Decoder> decoders;
     };
     std::optional<OverlapSettlement> overlap_settlement;
@@ -476,7 +491,7 @@ private:
     int64_t pipe_tick{};
     int64_t rr{};
 
-    int64_t part_slots(const PfPart& p, int64_t c);
+    int64_t part_slots(const PfPart& p, int64_t c, int64_t stage_end = 0);
     uint64_t part_bytes(const PfPart& p, int32_t first);
     int init_prompt_paths();
     bool split_region(PromptStage& st, int64_t cells, int64_t chunk, int64_t l0, int64_t l1, uint8_t*& w_at, uint8_t*& s_at, uint8_t*& b_at);
@@ -485,6 +500,8 @@ private:
     basalt::core::Verifier& stage_verb(int st);
     void ckd_finish() override;
     bool capture_admit(uint64_t need, uint64_t floor) override;
+    bool ram_prefix_retention_fits(uint64_t new_heap, uint64_t new_recovery = 0) const;
+    bool ram_prefix_retention_fits(uint64_t new_heap, uint64_t new_recovery, bool* measured) const;
     bool park_current(size_t held, int64_t kept) override { return park_current(held, kept, false); }
     bool park_current(size_t held, int64_t kept, bool profile_switch);
     bool gpu_sync_ok();
@@ -497,7 +514,7 @@ private:
     void rank_once(std::vector<Swap>& swaps, size_t room);
     bool adapt();
     void xq_settle();
-    bool xq_round(std::vector<Swap>* ranked = nullptr);
+    bool xq_round(std::vector<Swap>* ranked = nullptr, bool recent = false);
     bool xq_advance(bool wait);
     bool xq_drain();
     void save_profile(const char* why);
@@ -512,6 +529,9 @@ private:
     std::unique_ptr<basalt::core::SharedKvPages> shared_pages;
     std::vector<std::unique_ptr<SharedSequence>> shared_sequences;
     Flow publish_shared_request(int slot, uint32_t pages, unsigned adapter);
+    bool supports_shared_prefix_pages() const;
+    bool cross_slot_write_has_aliases(int slot) const;
+    bool prepare_shared_writes(int slot, int64_t first_write, int peer, int64_t peer_tokens);
     bool settle_shared_slot(int slot, bool retain, int64_t solo_cells = -1);
     bool append_shared_session(std::string& error);
     void make_view(basalt::core::SessionState& v, int b);
@@ -533,10 +553,16 @@ private:
     bool kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
     bool kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e);
     uint64_t row_hash(int t);
+    bool trace_first_row(int slot, int64_t pos, int rows) const;
+    void trace_first_row_state(const char* route, int slot, int64_t pos, const basalt::core::SessionState& state);
+    void trace_first_row_residual(const char* route, int slot, int64_t pos);
     bool kv_give_back(int64_t ss_keep, const basalt::core::SessionState* skip, int skip_slot, const std::function<bool()>& enough, int64_t& given, std::string& e);
     std::vector<std::pair<double, int>> idle_list(const basalt::core::SessionState* s, bool any);
     int64_t park_idle(const basalt::core::SessionState* s, int64_t need, bool any, std::string& e);
-    bool park_one(int b, std::string& e);
+    bool capture_slot_image(basalt::core::SavedConversation& image, const basalt::core::ConversationView& view,
+                            const basalt::core::SessionState& session, int store, std::string& error);
+    size_t park_shared_idle_prefix(int slot);
+    bool park_one(int b, std::string& e, bool reclaim = false);
     bool park_idle_engine(std::string& e) override;
     void enc_command(const std::string& cmd) override;
     bool submit_async_image(const std::string& cmd) override;
@@ -565,8 +591,10 @@ private:
     bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override;
     void solo_draft_back(bool keep) override;
     bool slot_digest(int b, int64_t upto, uint64_t* part);
+    bool session_digest(const basalt::core::SessionState& state, int64_t upto, uint64_t* part);
     bool batch_step(bool beside_prefill = false);
-    bool batch_rows(int slots, int row_budget, int* rows, int64_t* pos, bool tune);
+    bool batch_step(bool beside_prefill, int seal_donor);
+    bool batch_rows(int slots, int row_budget, int* rows, int64_t* pos, bool tune, int seal_donor, bool beside_prefill);
     bool batch_prompt_rows(int slots, int row_budget, const int* rows, const int64_t* pos);
     bool next_batch_prefers_decode = false;
     const char* pcie_state = "idle";

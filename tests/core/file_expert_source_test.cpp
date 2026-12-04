@@ -177,6 +177,58 @@ void test_native_variable_layout() {
 
 // Unbuffered bulk reads of blobs whose sizes and offsets are not multiples of the read alignment, with staging
 // buffers small enough to be carved from a shared pinned block that an odd-sized pinned allocation already uses.
+void test_resident_budget_keeps_spares_within_cap() {
+    using namespace basalt::core;
+    using namespace basalt::kernels::cpu;
+    int devices = 0;
+    if (cudaGetDeviceCount(&devices) != cudaSuccess || devices == 0) {
+        (void) cudaGetLastError();
+        std::cout << "file_expert_source_test: no CUDA device, resident budget fixture not run\n";
+        return;
+    }
+    constexpr int experts = 4;
+    TempDirectory dir;
+    NativeFmt format;
+    std::string err;
+    require(native_fmt(GGML_TYPE_IQ3_XXS, GGML_TYPE_IQ4_NL, 2560, 640, format, err), err);
+    const uint64_t blob = format.bytes;
+    std::ostringstream layout;
+    layout << "0 " << GGML_TYPE_IQ3_XXS << ' ' << GGML_TYPE_IQ4_NL << " 0 " << blob << '\n';
+    require(expert_layout_load_text(layout.str(), 1, experts, err, 2560, 640), err);
+    create_experts(dir.path, blob * experts, {{blob, 'a'}, {2 * blob, 'b'}, {3 * blob, 'c'}});
+
+    ExpertCache cache;
+    require(cache.open(1, 1, experts, blob, err), err);
+    const int32_t slot = cache.admit(0, 0);
+    require(slot == 0, "could not claim the fixture slot");
+    const std::vector<uint8_t> zeros(blob);
+    require(cache.fill_slot_blocking(slot, zeros.data(), err, blob), err);
+    const std::vector<std::pair<int32_t, int32_t>> ranked = {{0, 1}, {0, 2}, {0, 3}};
+    struct Case { uint64_t budget, resident, spares; bool lent, last; };
+    for (const auto& c : {Case{2, 2, 0, false, false}, Case{8, 4, 0, true, true},
+                          Case{10, 10, 8, false, false}, Case{11, 11, 8, false, true},
+                          Case{12, 12, 8, true, true}}) {
+        FileExpertSource source;
+        require(source.open(FileRange((dir.path / "experts.bin").string()), 1, experts, err), err);
+        source.set_spares(1);
+        const uint64_t budget = c.budget * blob;
+        require(source.pin_cache_complement(cache, err, false, {}, 0, 0, budget, &ranked), err);
+        const std::string label = "resident budget of " + std::to_string(c.budget) + " blobs";
+        require(source.resident_bytes() == c.resident * blob, label + " allocated unexpected bytes");
+        require(source.resident_bytes() <= budget, label + " exceeded the configured cap");
+        require(source.spares_free() == (int64_t) c.spares, label + " exposed wrong spare count");
+        require(source.has_resident(0, 0) == c.lent && source.has_resident(0, 3) == c.last,
+                label + " chose the wrong lent or file-backed experts");
+        auto* last = source.blob(0, 3);
+        require(last && last[0] == 'c', label + " changed the mapped fallback's bytes");
+        if (c.spares) {
+            uint64_t offset = 0;
+            require(source.spare_take(0, offset) && offset + blob <= budget, label + " has an invalid spare");
+            source.spare_return(0, offset);
+        }
+    }
+}
+
 void test_direct_read_unaligned_geometry() {
     using namespace basalt::core;
     using namespace basalt::kernels::cpu;
@@ -629,6 +681,7 @@ int main() {
         test_host_memory();
         test_host_memory_namespaced();
         test_native_variable_layout();
+        test_resident_budget_keeps_spares_within_cap();
         test_direct_read_unaligned_geometry();
         std::cout << "file_expert_source_test: PASS\n";
         return 0;

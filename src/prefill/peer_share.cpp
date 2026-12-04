@@ -70,6 +70,7 @@ struct PeerShare::Impl {
     void* xq[kMaxBufs] = {};
     void* act_peer = nullptr;
     bool act_direct = false;
+    bool fp32_peer_pull = false;
     int64_t results_fp16_rows = 0;
     uint16_t* out_fp16 = nullptr;
     void* hq = nullptr;
@@ -327,6 +328,13 @@ bool PeerShare::open(int main_device, int peer_device, const Dims& d, std::strin
         ok = ok && cudaMalloc(&m->dxq, mmq::q8_bytes(quant_rows, d.n_embd)) == cudaSuccess;
         m->act_direct = ok && m->act_peer && core::direct_peer_enabled(m->peer, m->main) &&
                         core::direct_peer_pointer(m->act_peer, m->peer) && core::direct_peer_pointer(m->dxq, m->main);
+        if (ok && core::exp_flag("peer_result_fp32_pull") != 0 && core::direct_peer_enabled(m->main, m->peer)) {
+            const auto access = cudaDeviceEnablePeerAccess(m->peer, 0);
+            m->fp32_peer_pull = access == cudaSuccess || access == cudaErrorPeerAccessAlreadyEnabled;
+            if (access != cudaSuccess) (void)cudaGetLastError();
+            for (int b = 0; b < d.bufs && m->fp32_peer_pull; ++b)
+                m->fp32_peer_pull = core::direct_peer_pointer(m->out[b], m->peer);
+        }
         layout(d, [](size_t) {}, [&](size_t b) {
             void* p = nullptr;
             if (ok && cudaHostAlloc(&p, b, cudaHostAllocPortable | cudaHostAllocMapped) == cudaSuccess)
@@ -525,6 +533,8 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
         const cudaStream_t mr = m.s_rows, ps = m.s_prod, so = m.s_out;
         const bool direct = fp32_rows < r || (core::direct_peer_enabled(m.main, m.peer) &&
                                               core::direct_peer_pointer(dst, m.main));
+        const bool pull = !direct && m.fp32_peer_pull && fp32_rows == r && n_tokens <= 2560 &&
+                          (d.n_embd % 4 == 0) && (reinterpret_cast<uintptr_t>(dst) % 16 == 0);
         const void* activations = direct_activations ? m.act_peer : m.hxq;
         if (r > 0) {
             const core::OnDevice od(m.peer);
@@ -566,42 +576,58 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
                 cudaEventRecord(m.ev_done[b], ps);
                 // the rows out, once the main card has copied the last ones from there
                 const size_t bytes = (size_t) l.rows * (size_t) d.n_embd * 4;
-                cudaStreamWaitEvent(so, m.ev_done[b], 0);
-                cudaStreamWaitEvent(so, m.ev_rows[b], 0);
                 float* out = dst + (size_t) l.r0 * (size_t) d.n_embd;
-                if (direct) {
-                    const int64_t full = std::clamp<int64_t>(fp32_rows - l.r0, 0, l.rows);
-                    const size_t full_count = (size_t) full * d.n_embd;
-                    if (full > 0) {
-                        const auto copy = cudaMemcpyPeerAsync(out, m.main, m.out[b], m.peer, full_count * sizeof(float), so);
-                        if (copy != cudaSuccess) { m.err = copy; return; }
-                        static std::atomic<bool> noted{false};
-                        if (!noted.exchange(true))
-                            basalt::log::info("basalt P2P", "routed prefill results CUDA%d -> CUDA%d (%zu bytes)",
-                                              m.peer, m.main, full_count * sizeof(float));
+                if (pull) {
+                    {
+                        const core::OnDevice om(m.main);
+                        cudaStreamWaitEvent(mr, m.ev_done[b], 0);
+                        kernels::copy_from_mapped(out, m.out[b], (int64_t)(bytes / sizeof(float)), mr);
+                        cudaEventRecord(m.ev_rows[b], mr);
                     }
-                    if (full < l.rows) {
-                        const int64_t count = (l.rows - full) * d.n_embd;
-                        // Pack after the full rows. The output event protects both transfers and the scratch.
-                        kernels::f32_to_f16_bulk(m.out[b] + full_count, m.out_fp16, count, so);
-                        auto* packed = reinterpret_cast<uint16_t*>(dst + (size_t) fp32_rows * d.n_embd) +
-                                       (size_t) (l.r0 + full - fp32_rows) * d.n_embd;
-                        const size_t packed_bytes = (size_t) count * sizeof(uint16_t);
-                        const auto copy = cudaMemcpyPeerAsync(packed, m.main, m.out_fp16, m.peer, packed_bytes, so);
-                        if (copy != cudaSuccess) { m.err = copy; return; }
-                        static std::atomic<bool> noted{false};
-                        if (!noted.exchange(true))
-                            basalt::log::info("basalt P2P", "routed prefill FP16 results CUDA%d -> CUDA%d (%zu bytes)",
-                                              m.peer, m.main, packed_bytes);
-                    }
+                    // Do not reuse the peer output until the main device has finished reading it.
+                    cudaStreamWaitEvent(so, m.ev_rows[b], 0);
+                    cudaEventRecord(m.ev_out[b], so);
+                    static std::atomic<bool> noted{false};
+                    if (!noted.exchange(true))
+                        basalt::log::info("basalt P2P", "routed prefill FP32 pull CUDA%d -> CUDA%d (%zu bytes)",
+                                          m.peer, m.main, bytes);
                 } else {
-                    cudaMemcpyAsync(m.hrows[b], m.out[b], bytes, cudaMemcpyDeviceToHost, so);
+                    cudaStreamWaitEvent(so, m.ev_done[b], 0);
+                    cudaStreamWaitEvent(so, m.ev_rows[b], 0);
+                    if (direct) {
+                        const int64_t full = std::clamp<int64_t>(fp32_rows - l.r0, 0, l.rows);
+                        const size_t full_count = (size_t) full * d.n_embd;
+                        if (full > 0) {
+                            const auto copy = cudaMemcpyPeerAsync(out, m.main, m.out[b], m.peer, full_count * sizeof(float), so);
+                            if (copy != cudaSuccess) { m.err = copy; return; }
+                            static std::atomic<bool> noted{false};
+                            if (!noted.exchange(true))
+                                basalt::log::info("basalt P2P", "routed prefill results CUDA%d -> CUDA%d (%zu bytes)",
+                                                  m.peer, m.main, full_count * sizeof(float));
+                        }
+                        if (full < l.rows) {
+                            const int64_t count = (l.rows - full) * d.n_embd;
+                            // Pack after the full rows. The output event protects both transfers and the scratch.
+                            kernels::f32_to_f16_bulk(m.out[b] + full_count, m.out_fp16, count, so);
+                            auto* packed = reinterpret_cast<uint16_t*>(dst + (size_t) fp32_rows * d.n_embd) +
+                                           (size_t) (l.r0 + full - fp32_rows) * d.n_embd;
+                            const size_t packed_bytes = (size_t) count * sizeof(uint16_t);
+                            const auto copy = cudaMemcpyPeerAsync(packed, m.main, m.out_fp16, m.peer, packed_bytes, so);
+                            if (copy != cudaSuccess) { m.err = copy; return; }
+                            static std::atomic<bool> noted{false};
+                            if (!noted.exchange(true))
+                                basalt::log::info("basalt P2P", "routed prefill FP16 results CUDA%d -> CUDA%d (%zu bytes)",
+                                                  m.peer, m.main, packed_bytes);
+                        }
+                    } else {
+                        cudaMemcpyAsync(m.hrows[b], m.out[b], bytes, cudaMemcpyDeviceToHost, so);
+                    }
+                    cudaEventRecord(m.ev_out[b], so);
+                    const core::OnDevice om(m.main);
+                    cudaStreamWaitEvent(mr, m.ev_out[b], 0);
+                    if (!direct) kernels::copy_from_mapped(out, m.hrows[b], (int64_t) (bytes / 4), mr);
+                    cudaEventRecord(m.ev_rows[b], mr);
                 }
-                cudaEventRecord(m.ev_out[b], so);
-                const core::OnDevice om(m.main);
-                cudaStreamWaitEvent(mr, m.ev_out[b], 0);
-                if (!direct) kernels::copy_from_mapped(out, m.hrows[b], (int64_t) (bytes / 4), mr);
-                cudaEventRecord(m.ev_rows[b], mr);
             }
             // the staging buffer is free once the group's products are done (or at once, without rows)
             if (g.launches.empty()) cudaEventRecord(m.ev_free[sb], m.s_stage);

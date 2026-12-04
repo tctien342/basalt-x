@@ -1,5 +1,6 @@
 // src/core/expert_source.cpp - the adapter.  See the header for the three clauses of the contract.
 #include "basalt/core/expert_source.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -49,55 +50,6 @@
 namespace basalt::core {
 
 namespace detail {
-
-bool parse_cgroup_memory_stat(const std::string& text, uint64_t current, CgroupMemoryStat& stat) {
-    stat = CgroupMemoryStat{};
-    bool inactive_file = false, file_dirty = false, file_writeback = false, file = false;
-    std::istringstream input(text);
-    std::string line;
-    while (std::getline(input, line)) {
-        std::istringstream fields(line);
-        std::string key;
-        uint64_t value = 0;
-        if (!(fields >> key >> value)) return false;
-        fields >> std::ws;
-        if (!fields.eof()) return false;
-
-        auto take = [&](bool& seen, uint64_t& out) {
-            if (seen) return false;
-            seen = true;
-            out = value;
-            return true;
-        };
-        if (key == "file") { if (!take(file, stat.file)) return false; }
-        else if (key == "inactive_file") { if (!take(inactive_file, stat.inactive_file)) return false; }
-        else if (key == "file_dirty") { if (!take(file_dirty, stat.file_dirty)) return false; }
-        else if (key == "file_writeback") { if (!take(file_writeback, stat.file_writeback)) return false; }
-    }
-    if (!inactive_file || !file_dirty || !file_writeback) return false;
-    stat.current = current;
-    stat.valid = true;
-    return true;
-}
-
-bool cgroup_available_bytes(uint64_t limit, const CgroupMemoryStat& stat, uint64_t& bytes) {
-    bytes = 0;
-    if (!stat.valid) return false;
-
-    // Clean file pages are reclaimable.  The page cache is the active and inactive lists together (`file`; the
-    // inactive list alone when the file total is not reported), because the container's own reads move pages to
-    // the active list.  The counters can race memory.current, so bound them to charged usage first.
-    uint64_t reclaimable = std::min(std::max(stat.file, stat.inactive_file), stat.current);
-    reclaimable = stat.file_dirty >= reclaimable ? 0 : reclaimable - stat.file_dirty;
-    reclaimable = stat.file_writeback >= reclaimable ? 0 : reclaimable - stat.file_writeback;
-    // Keep a margin: part of the cache is mapped or locked and does not come back on demand.
-    reclaimable -= std::min(reclaimable / 2, limit / 64);
-
-    // Reclaiming clean file pages reduces usage; saturating subtraction also handles a transient over-limit read.
-    const uint64_t usage_after_reclaim = stat.current - reclaimable;
-    bytes = usage_after_reclaim < limit ? limit - usage_after_reclaim : 0;
-    return true;
-}
 
 bool make_cache_complement_plan(
     int64_t n_layers, int64_t n_expert, const std::vector<uint64_t>& layer_blob_bytes,
@@ -229,145 +181,6 @@ bool home_region_used(const HomeRegion& r, const std::vector<uint64_t>& offsets)
 
 }  // namespace detail
 
-namespace {
-
-bool read_cgroup_memory_stat(const std::filesystem::path& path, uint64_t current,
-                             detail::CgroupMemoryStat& stat) {
-    std::ifstream input(path / "memory.stat");
-    if (!input) return false;
-    std::ostringstream text;
-    text << input.rdbuf();
-    return text.good() && detail::parse_cgroup_memory_stat(text.str(), current, stat);
-}
-
-// cgroup v1's memory.stat: the group's hierarchical counters (total_*), the same allowance as v2's.  False when the
-// file or total_inactive_file is missing (the usage is then taken as it is).
-bool read_cgroup_v1_memory_stat(const std::filesystem::path& path, uint64_t usage, detail::CgroupMemoryStat& stat) {
-    std::ifstream input(path / "memory.stat");
-    if (!input) return false;
-    bool inactive_file = false;
-    std::string key;
-    uint64_t value = 0, active_file = 0;
-    while (input >> key >> value) {
-        if (key == "total_inactive_file") { stat.inactive_file = value; inactive_file = true; }
-        else if (key == "total_active_file") active_file = value;
-        else if (key == "total_dirty") stat.file_dirty = value;
-        else if (key == "total_writeback") stat.file_writeback = value;
-    }
-    if (!inactive_file) return false;
-    stat.file = stat.inactive_file + active_file;
-    stat.current = usage;
-    stat.valid = true;
-    return true;
-}
-
-}  // namespace
-
-namespace detail {
-
-bool host_available_memory(HostMemory& m, const std::string& meminfo_arg, const std::string& self_cgroup_arg,
-                           const std::string& cgroup_root_arg) {
-    m = HostMemory{};
-    const std::string meminfo = meminfo_arg.empty() ? basalt::platform::meminfo_path() : meminfo_arg;
-    const std::string self_cgroup = self_cgroup_arg.empty() ? basalt::platform::self_cgroup_path() : self_cgroup_arg;
-    const std::string cgroup_root = cgroup_root_arg.empty() ? basalt::platform::cgroup_root() : cgroup_root_arg;
-    if (meminfo.empty()) {
-        // No memory accounting files and no cgroup hierarchy here: the OS reading is the whole answer, and there is
-        // no container limit tighter than it.
-        const uint64_t avail = basalt::platform::available_memory();
-        if (avail == 0) return false;
-        m.available = avail;
-        m.cgroup_limit = ~0ull;
-        return true;
-    }
-    // MemAvailable includes reclaimable page cache, unlike _SC_AVPHYS_PAGES.
-    std::ifstream info(meminfo);
-    std::string line;
-    uint64_t bytes = 0;
-    while (std::getline(info, line)) {
-        std::istringstream fields(line);
-        std::string key, unit;
-        uint64_t value = 0;
-        if (fields >> key >> value >> unit && key == "MemAvailable:" && unit == "kB" &&
-            value <= std::numeric_limits<uint64_t>::max() / 1024) bytes = value * 1024;
-    }
-    if (bytes == 0) return false;
-    // The tightest cgroup limit of this process's group and its ancestors.  A group whose path is not visible here
-    // (a container's own cgroup namespace shows its group as the mount's root) is read at that root; a group without
-    // a readable limit has none of its own.  No cgroup file or line: MemAvailable alone.
-    // This is a point-in-time guard, not a reservation against concurrent allocations.
-    const std::filesystem::path root(cgroup_root);
-    bool v2 = false;
-    std::string v2_path, v1_path;   // the unified group; the v1 memory controller's group
-    if (std::ifstream groups(self_cgroup); groups) {
-        while (std::getline(groups, line)) {
-            if (line.rfind("0::/", 0) == 0) {
-                v2 = true;
-                v2_path = line.substr(4);
-                continue;
-            }
-            // v1: "N:controller[,controller]:/path"
-            const size_t c1 = line.find(':'), c2 = c1 == std::string::npos ? c1 : line.find(':', c1 + 1);
-            if (c2 == std::string::npos) continue;
-            std::istringstream ctl(line.substr(c1 + 1, c2 - c1 - 1));
-            for (std::string c; std::getline(ctl, c, ',');)
-                if (c == "memory") v1_path = line.substr(c2 + 1);
-        }
-    }
-    // the group's directory under `top`, or `top` itself when the group is not visible there
-    auto visible_group = [](const std::filesystem::path& top, const std::string& rel) {
-        const std::string sub = rel.substr(rel.rfind('/', 0) == 0 ? 1 : 0);
-        if (sub.empty()) return top;
-        auto path = (top / sub).lexically_normal();
-        if (path.string().rfind(top.string(), 0) != 0 || !std::filesystem::is_directory(path)) return top;
-        return path;
-    };
-    if (!v1_path.empty()) {
-        // cgroup v1 (also the hybrid layout, where the unified line carries no memory controller): the memory
-        // controller's memory.limit_in_bytes - memory.usage_in_bytes, with the clean inactive file cache counted as
-        // free as for v2.  An unlimited group says a number near 2^63 (rounded to its page size).
-        const std::filesystem::path mroot = root / "memory";
-        for (auto path = visible_group(mroot, v1_path); path.string().rfind(mroot.string(), 0) == 0;
-             path = path.parent_path()) {
-            std::ifstream limit_file(path / "memory.limit_in_bytes"), usage_file(path / "memory.usage_in_bytes");
-            uint64_t cap = 0, usage = 0;
-            if (limit_file >> cap && usage_file >> usage && cap < (1ull << 62)) {
-                uint64_t room = usage < cap ? cap - usage : 0;
-                CgroupMemoryStat stat;
-                if (read_cgroup_v1_memory_stat(path, usage, stat) && !cgroup_available_bytes(cap, stat, room)) return false;
-                bytes = std::min(bytes, room);
-                m.cgroup_limit = std::min(m.cgroup_limit, cap);
-            }
-            if (path == mroot) break;
-        }
-    } else if (v2) {
-        for (auto path = visible_group(root, v2_path); path.string().rfind(root.string(), 0) == 0;
-             path = path.parent_path()) {
-            std::ifstream limit_file(path / "memory.max"), current_file(path / "memory.current");
-            std::string limit;
-            uint64_t current = 0;
-            // the host's root group, and a group whose parent does not enable the memory controller, have no limit
-            if (limit_file >> limit && current_file >> current && limit != "max") {
-                try {
-                    size_t consumed = 0;
-                    const uint64_t cap = std::stoull(limit, &consumed);
-                    if (consumed != limit.size()) return false;
-                    CgroupMemoryStat stat;
-                    if (!read_cgroup_memory_stat(path, current, stat)) return false;
-                    uint64_t cgroup_available = 0;
-                    if (!cgroup_available_bytes(cap, stat, cgroup_available)) return false;
-                    bytes = std::min(bytes, cgroup_available);
-                    m.cgroup_limit = std::min(m.cgroup_limit, cap);
-                } catch (...) { return false; }
-            }
-            if (path == root) break;
-        }
-    }
-    m.available = bytes;
-    return true;
-}
-
-}  // namespace detail
 
 namespace {
 
@@ -866,15 +679,48 @@ bool FileExpertSource::pin_cache_complement(
             budget_bytes = room;
         }
     }
-    uint64_t lend_cap = std::numeric_limits<uint64_t>::max();   // the RAM the lend region and the spares may fill up to
-    const uint64_t lend_room = what_fits ? 0 : detail::budget_lend_room(budget_bytes, bytes);
+    // The free places after the experts (see set_spares).  A swap takes a place of its layer's blob size and gives one
+    // of the same size back, so each size keeps its own share of the n places: its layers' share, at least 8.
+    std::vector<std::pair<uint64_t, int64_t>> spare_sizes;   // (blob bytes, places)
+    uint64_t spare_bytes = 0;
+    if (spares_want_ > 0 && n_layers_ > 0) {
+        for (const uint64_t b : layer_blob_bytes_) {
+            if (b == 0) continue;
+            auto it = std::find_if(spare_sizes.begin(), spare_sizes.end(), [&](const auto& x) { return x.first == b; });
+            if (it == spare_sizes.end()) spare_sizes.emplace_back(b, 1);
+            else ++it->second;
+        }
+        for (auto& [b, n] : spare_sizes) {
+            n = std::max<int64_t>(8, (spares_want_ * n + n_layers_ - 1) / n_layers_);
+            if (b > (std::numeric_limits<uint64_t>::max() - spare_bytes) / (uint64_t) n) {
+                err = "FileExpertSource: adaptive spare bytes overflow";
+                return false;
+            }
+            spare_bytes += (uint64_t) n * b;
+        }
+    }
+
+    const bool explicit_budget = budget_bytes > 0 && !what_fits;
+    uint64_t rank_budget = budget_bytes;
+    if (explicit_budget && bytes > 0 && spare_bytes < budget_bytes && spare_bytes > 0 && rank != nullptr) {
+        const uint64_t without_spares = budget_bytes - spare_bytes;
+        // Preserve useful residency when the spares alone would exhaust the budget.
+        const bool can_reside = std::any_of(rank->begin(), rank->end(), [&](const auto& pr) {
+            if (pr.first < 0 || pr.second < 0 || pr.first >= n_layers_ || pr.second >= n_expert_) return false;
+            const size_t row = (size_t) pr.first * (size_t) n_expert_ + (size_t) pr.second;
+            return offsets[row] != kNoComplement && layer_blob_bytes_[(size_t) pr.first] <= without_spares;
+        });
+        if (can_reside) rank_budget = without_spares;
+    }
+    // A configured resident budget covers the compact copy, its lent suffix and adaptive swap destinations.
+    uint64_t lend_cap = explicit_budget ? budget_bytes : std::numeric_limits<uint64_t>::max();
+    const uint64_t lend_room = what_fits ? 0 : detail::budget_lend_room(rank_budget, bytes);
     if (lend_room > 0) {
         // the budget holds every expert of the complement: none is left to the files, and the prompt path's lend
         // region is kept in what the budget has left
         basalt::log::info("basalt", "FileExpertSource: RAM budget %.2f GiB holds the %.2f GiB of experts the GPU cache does "
                              "not hold; the prompt path's lend region takes the rest of it",
                      (double) budget_bytes / 1073741824.0, (double) bytes / 1073741824.0);
-        lend_cap = lend_room;
     } else if (budget_bytes > 0) {
         std::vector<uint64_t> ranked(offsets.size(), kNoComplement);
         uint64_t at = 0;
@@ -885,7 +731,7 @@ bool FileExpertSource::pin_cache_complement(
                 const size_t i = (size_t) pr.first * (size_t) n_expert_ + (size_t) pr.second;
                 if (offsets[i] == kNoComplement || ranked[i] != kNoComplement) continue;   // on a GPU, or twice
                 const uint64_t b = layer_blob_bytes_[(size_t) pr.first];
-                if (b > budget_bytes - at) continue;
+                if (b > rank_budget - at) continue;
                 ranked[i] = at;
                 at += b;
                 ++held;
@@ -925,23 +771,6 @@ bool FileExpertSource::pin_cache_complement(
             return false;
         }
     }
-    // The free places after the experts (see set_spares).  A swap takes a place of its layer's blob size and gives one
-    // of the same size back, so each size keeps its own share of the n places: its layers' share, at least 8.
-    std::vector<std::pair<uint64_t, int64_t>> spare_sizes;   // (blob bytes, places)
-    uint64_t spare_bytes = 0;
-    if (spares_want_ > 0 && n_layers_ > 0) {
-        for (const uint64_t b : layer_blob_bytes_) {
-            if (b == 0) continue;
-            auto it = std::find_if(spare_sizes.begin(), spare_sizes.end(), [&](const auto& x) { return x.first == b; });
-            if (it == spare_sizes.end()) spare_sizes.emplace_back(b, 1);
-            else ++it->second;
-        }
-        for (auto& [b, n] : spare_sizes) {
-            n = std::max<int64_t>(8, (spares_want_ * n + n_layers_ - 1) / n_layers_);
-            spare_bytes += (uint64_t) n * b;
-        }
-    }
-
     // The prompt path's lend region: its slots' experts are streamed from here during a prompt and copied back into
     // their slots after it, so the ones that fit next to the free places are kept here too (from the last slot down:
     // a short prompt lends only the last few).  The rest keep the mapped-file fallback.
@@ -961,7 +790,7 @@ bool FileExpertSource::pin_cache_complement(
     }
 
     const uint64_t spare_at = bytes;
-    if (bytes == 0 || bytes + spare_bytes > budget) spare_sizes.clear();   // no room: swaps use exchange buffers
+    if (bytes == 0 || spare_bytes > budget - bytes) spare_sizes.clear();   // no room: swaps use exchange buffers
     else bytes += spare_bytes;
 
     // The experts the GPU cache was filled from sit in the file cache and the mapping; give them back first, so the
@@ -2035,7 +1864,9 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
             }
         }
 #endif
-        // read through the file cache, which a warm restart serves from
+        // Keep buffered reads by default; a new shared arena can opt into
+        // the same direct reader as the resident complement.
+        const bool direct_io = !shared_arena_file.empty() && exp_flag("startup_shared_arena_direct_io") != 0.0;
         const int fd = basalt::platform::open_fd_utf8(path);
         if (fd < 0) {
             delete a;
@@ -2046,10 +1877,21 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         LoadProgress progress("ram", want);
         RamLoad load;
         load.fd = fd;
-        load.unbuffered = false;
+        load.unbuffered = direct_io;
         load.threads = std::max(threads, 1);
         load.chunk = kChunk;
         load.progress = &progress;
+        if (direct_io) {
+            basalt::log::info("basalt startup", "shared expert arena population: direct I/O requested, bytes=%llu",
+                             (unsigned long long) want);
+            load.after_group = [](int64_t layer, int64_t groups, uint64_t copied, bool fallback, std::string&) {
+                if (groups == 1 || groups % 4 == 0 || fallback)
+                    basalt::log::info("basalt startup",
+                                     "shared expert arena population: groups=%lld copied=%llu layer=%lld fallback=%d",
+                                     (long long) groups, (unsigned long long) copied, (long long) layer, (int) fallback);
+                return true;
+            };
+        }
         load.groups.resize((size_t) n_layers);
         for (size_t l = 0; l < (size_t) n_layers; ++l)
             for (uint64_t pos = 0; pos < lbytes[l]; pos += kChunk) {
@@ -2063,7 +1905,12 @@ bool ArenaExpertSource::open(const ExpertFiles& files_in, int64_t n_layers, int6
         std::string read_err;
         const bool read_ok = read_ram_runs(load, st, read_err);
         basalt::platform::close_fd(fd);
-        basalt::log::info("basalt generate", "expert arena read through the file cache (buffered)");
+        if (direct_io)
+            basalt::log::info("basalt startup", "shared expert arena population: copied=%llu direct=%llu buffered=%llu",
+                             (unsigned long long) st.copied, (unsigned long long) st.unbuffered,
+                             (unsigned long long) (st.copied - st.unbuffered));
+        else
+            basalt::log::info("basalt generate", "expert arena read through the file cache (buffered)");
         if (!read_ok) {
             delete a;
             err = "ArenaExpertSource: the expert load was refused: " + read_err;

@@ -24,6 +24,11 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         // one entry per token (kDmMaxEnt, the persistent kernels' shared rows)
         bool ok = e >= 0 && e < a.n_expert;
         for (int j = tid - tid % a.k; ok && j < tid; ++j) ok = s_ids[j] != e;
+        if (ok && a.cold_epoch != nullptr)
+            for (int i = 0; ok && i < n; ++i) {
+                if (s_ids[i] != e) continue;
+                for (int j = i - i % a.k; ok && j < i; ++j) ok = s_ids[j] != e;
+            }
         s_kind[tid] = ok ? dm_tier(a, e) : -1;
     }
     __syncthreads();
@@ -44,6 +49,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         __syncthreads();
     }
     dm_stage_split(a, s_ids, s_kind, n, tid, s_first);
+    const int cold_peer = dm_cold_peer(a, s_ids, s_kind, n, tid, s_first);
     if (tid < n) {
         if (s_kind[tid] < 0) atomicAdd(&s_ncpu, 1);
         else if (s_kind[tid] == 2) atomicAdd(&s_npeer, 1);
@@ -72,6 +78,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             r->n_vram = ne;
             r->n_peer = s_npeer;
             r->n_cpu = s_ncpu;
+            r->stage_id = r->stage_epoch = r->stage_bytes = 0;
         }
         dm_xring_headers(a, s_ids, s_kind, n, tid, s_nx, ne, s_ncpu);
     } else if (blockIdx.x == 0) {
@@ -80,6 +87,8 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         if (tid < n) {
             const int32_t kd = s_kind[tid];
             p->kind[tid] = kd;
+            if (a.cold_epoch != nullptr)
+                p->cold_peer_entry[tid] = kd == 2 && cold_peer >= 0 && s_ids[tid] == cold_peer;
             if (kd == 0) {
                 p->dst[s_pos[tid]] = tid;
                 p->tok[s_pos[tid]] = tid / a.k;
@@ -107,6 +116,9 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             r->n_vram = s_ne;
             r->n_peer = s_npeer;
             r->n_cpu = s_ncpu;
+            r->stage_id = cold_peer + 1;
+            r->stage_epoch = cold_peer >= 0 ? *a.cold_epoch : 0;
+            r->stage_bytes = cold_peer >= 0 ? a.cold_blob : 0;
         }
         if (pub) {
             __syncthreads();   // s_ne is final
@@ -184,7 +196,12 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
         s_kind[tid] = ok ? dm_tier(a, e) : -1;
     }
     __syncthreads();
-    dm_stage_split(a, s_ids, s_kind, n, tid, s_first);
+    if (a.cold_epoch != nullptr) {
+        if (tid < n) s_kind[tid] = a.plan->kind[tid];
+        __syncthreads();
+    } else {
+        dm_stage_split(a, s_ids, s_kind, n, tid, s_first);
+    }
     dm_group(s_ids, s_kind, n, 1, tid, s_first, s_cnt, s_gstart, s_gidx, s_pos, s_start, &s_ng, &s_ne);
     const int ng = min(s_ng, kDmStageMax);
     if (ng > 0 && a.stage_timing && threadIdx.x == 0 && blockIdx.x < 8)
@@ -198,7 +215,8 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
             p->stok[s_pos[tid]] = tid / a.k;
         }
         if (tid <= ng) p->sstart[tid] = s_start[tid];
-        if (tid < ng) p->sptr[tid] = (unsigned long long) (staging + (long long) tid * stride) + (s_src[tid] & 127ull);
+        if (tid < ng) p->sptr[tid] = (unsigned long long) (staging + (long long) tid * stride) +
+            (a.cold_epoch == nullptr ? (s_src[tid] & 127ull) : 0ull);
         if (tid == 0) {
             p->scounts[0] = ng;
             p->scounts[1] = s_ne;
@@ -207,9 +225,10 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
     const long long step = (long long) gridDim.x * kDmThreads;
     for (int g = 0; g < ng; ++g) {
         const unsigned long long src = s_src[g];
-        const uint4* s = (const uint4*) (src & ~127ull);
+        const uint4* s = (const uint4*) (a.cold_epoch == nullptr ? (src & ~127ull) : src);
         uint4* d = (uint4*) (staging + (long long) g * stride);
-        const long long chunks = (long long) ((src + (unsigned long long) blob + 127ull) / 128ull - src / 128ull) * 8;
+        const long long chunks = a.cold_epoch != nullptr ? blob / 16 :
+            (long long) ((src + (unsigned long long) blob + 127ull) / 128ull - src / 128ull) * 8;
         long long i = (long long) blockIdx.x * kDmThreads + tid;
         for (; i + (kDmStageUnroll - 1) * step < chunks; i += kDmStageUnroll * step) {
             uint4 v[kDmStageUnroll];
@@ -235,6 +254,26 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
         dm_poll_tiers(plan, peer_done, host_flag, ring, stats);
         pdl_wait();
         dm_stat_record(stats, plan, layer);
+        return;
+    }
+    if (pcie_timing != nullptr && (trigger & 4)) {
+        const auto first = dm_clock();
+        pcie_timing[DmPcieJoinPoll] = first;
+        if (pcie_timing[DmPcieLocal] == 0) pcie_timing[DmPcieLocal] = first;
+        bool c = plan->counts[3] == 0, p = plan->counts[2] == 0;
+        unsigned flags = 0;
+        for (bool initial = true; !c || !p; initial = false) {
+            const auto pv = !p ? *peer_done : 0;
+            const auto cv = !c ? *host_flag : 0;
+            if (cold_ack(pv, ring) == ColdAck::aborted || cold_ack(cv, ring) == ColdAck::aborted) { flags |= 4; break; }
+            if (cold_ack(pv, ring) == ColdAck::ready) { p = true; pcie_timing[DmPcieJoinPeer] = dm_clock(); if (initial) flags |= 1; }
+            if (cold_ack(cv, ring) == ColdAck::ready) { c = true; pcie_timing[DmPcieJoinCpu] = dm_clock(); if (initial) flags |= 2; }
+            if (!c || !p) __nanosleep(32);
+        }
+        pcie_timing[DmPcieJoinFlags] = flags;
+        pcie_timing[DmPcieJoinDone] = dm_clock();
+        __threadfence_system();
+        pdl_wait();
         return;
     }
     // The plain wait starts after local work; a staged window already stamped local completion before the copy join.

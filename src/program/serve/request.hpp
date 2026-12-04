@@ -22,6 +22,7 @@ protected:
     float req_top_p{};
     int req_top_k{};
     unsigned long long req_seed{};
+    unsigned long long req_cache_trace{};
     bool req_seed_given{};
     float req_min_p{};
     float req_penalty_repeat{};
@@ -152,6 +153,7 @@ protected:
     // ---- the end of a request
     virtual Flow complete_begin() { return Flow::proceed; }
     virtual bool settle_unadmitted_slot(int) { return true; }
+    virtual bool settle_solo_slot(int, bool) { return true; }
     virtual DoneCounts done_counts() { return {}; }
     virtual bool tiers_settle() { return true; }
     virtual bool admit_draft() { return true; }
@@ -186,6 +188,7 @@ protected:
     virtual Flow slot_bind() { return Flow::proceed; }
     virtual void validate_incoming() {}
     virtual Flow make_room() { return Flow::proceed; }
+    virtual bool prepare_restore_writes(int64_t, int, int64_t) { return true; }
     virtual Flow restore_image() { return Flow::proceed; }
     virtual void adopt_checkpoints() {}
     virtual void retain_image() {}

@@ -3,6 +3,7 @@
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
+#include <algorithm>
 #include <charconv>
 #include <fstream>
 #include <limits>
@@ -41,7 +42,12 @@ std::optional<uint64_t> conversation_available_memory() {
     }
     std::ifstream meminfo(path);
     if (!meminfo) return {};
-    return conversation_mem_available(meminfo);
+    const auto available = conversation_mem_available(meminfo);
+    if (!available || *available == 0) return available;
+    basalt::platform::HostMemory memory;
+    if (!basalt::platform::host_available_memory(memory, path, "", "",
+            basalt::platform::CgroupCacheReclaim::Snapshot)) return {};
+    return std::min(*available, memory.available);
 }
 
 } // namespace basalt::core

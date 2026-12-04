@@ -347,9 +347,10 @@ def requested_logprobs(req: dict) -> int | None:
 
 
 def template_kwargs(req: dict) -> dict:
-    effort = (req.get("reasoning") or {}).get("effort")
+    reasoning = req.get("reasoning") or {}
     try:
-        return effort_kwargs(effort)
+        kwargs = effort_kwargs(reasoning.get("effort"))
+        return {"enable_thinking": False} if reasoning.get("enabled") is False else kwargs
     except ValueError as e:
         raise ResponsesError(str(e), "reasoning.effort") from None
 

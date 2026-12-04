@@ -1,6 +1,11 @@
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
+#include "basalt/core/diag.hpp"
+#include "basalt/models/qwen4exp/atomic_lora.hpp"
+#include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/qwen4exp/kernels/atomic_lora.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -23,6 +28,8 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include <cstring>
+#include <cuda_fp16.h>
 #include <string>
 #include <immintrin.h>
 
@@ -165,12 +172,67 @@ bool Verifier::dm_stage_places(std::string& err) {
         changed = changed || d->stage_host[i] != v;
         d->stage_host[i] = v;
     }
-    d->stage_gen = gen;
+    if (d->cold_peer_src != nullptr) {
+        std::fill(d->cold_aliases.begin(), d->cold_aliases.end(), 0);
+        {
+            const OnDevice peer_device(d->pdev);
+            for (int64_t i = 0; i < LE; ++i) {
+                const auto l = i / g.n_expert, e = i % g.n_expert;
+                if (!d->stage_host[i] || !warm_src_->pinned(l, e)) continue;
+                const auto* host = warm_src_->resident_blob(l, e);
+                void* alias = nullptr;
+                if (host && cudaHostGetDevicePointer(&alias, const_cast<uint8_t*>(host), 0) == cudaSuccess &&
+                    !(reinterpret_cast<uintptr_t>(alias) & 15u))
+                    d->cold_aliases[i] = reinterpret_cast<uintptr_t>(alias);
+                else (void) cudaGetLastError();
+            }
+            if (cudaMemcpy(d->cold_peer_src, d->cold_aliases.data(), LE * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "verify: peer stage aliases";
+                return false;
+            }
+        }
+        if (cudaMemcpy(d->cold_peer_lookup, d->cold_aliases.data(), LE * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
+            err = "verify: peer stage eligibility lookup";
+            return false;
+        }
+    }
     if (changed && cudaMemcpyAsync(d->stage_src, d->stage_host, (size_t) LE * 8, cudaMemcpyHostToDevice, cs_) != cudaSuccess) {
         err = std::string("verify: the staged share's addresses: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    d->stage_gen = gen;
     return true;
+}
+
+int Verifier::batch_cold_mode() const { return batch_pcie_tunable() && batch_dm_ && !ar_on() ? dm_->cold_mode : 0; }
+
+bool Verifier::cold_probe() const {
+    return dm_ && dm_->cold_shape && dm_->cold_shape->trial.exploring;
+}
+
+void Verifier::pause_cold_policy() {
+    if (cold_probe()) dm_->cold_shape->trial.cancel();
+    if (dm_) dm_->cold_shape = nullptr;
+}
+
+bool Verifier::prepare_cold_policy(uint64_t shape, bool row_trial, double hard_cap) {
+    if (!batch_cold_mode() || shape <= 0) { pause_cold_policy(); return false; }
+    auto& d = *dm_;
+    auto& states = d.cold_shapes;
+    auto it = std::find_if(states.begin(), states.end(), [shape](const auto& s) { return s.key == shape; });
+    if (it == states.end()) it = std::min_element(states.begin(), states.end(),
+        [](const auto& a, const auto& b) { return a.used < b.used; });
+    const bool cancelled = cold_probe() && (d.cold_shape != &*it || row_trial);
+    if (cancelled) d.cold_shape->trial.cancel();
+    d.cold_shape = &*it;
+    const auto gen = warm_src_->places_generation();
+    const bool generation_changed = it->key == shape && it->placement != gen;
+    const bool changed = generation_changed && it->sampled;
+    if (it->key != shape || generation_changed) { *it = {}; it->key = shape; it->placement = gen; }
+    it->used = ++d.cold_tick;
+    d.cold_freeze = row_trial;
+    d.cold_cap = hard_cap;
+    return changed || cancelled;
 }
 
 bool Verifier::batch_pcie_tunable() const {
@@ -178,12 +240,13 @@ bool Verifier::batch_pcie_tunable() const {
 }
 
 bool Verifier::prepare_batch_pcie(int rows, int pinned_q8, double bandwidth_gbps, double hard_cap, std::string& err) {
-    batch_pcie_active_ = batch_pcie_timing_ = false;
+    batch_cold_ = batch_pcie_active_ = batch_pcie_timing_ = false;
     if (!batch_pcie_tunable() || rows <= 0 || hard_cap <= 0.0) return true;
     using namespace basalt::kernels;
     auto& d = *dm_;
     const bool pinned = pinned_q8 >= 0;
-    batch_pcie_timing_ = !pinned && d.h_stage_timing != nullptr && bandwidth_gbps > 0.0;
+    batch_cold_ = pinned && batch_cold_mode() && d.cold_shape;
+    batch_pcie_timing_ = (batch_cold_ || !pinned) && d.h_stage_timing != nullptr && (batch_cold_ || bandwidth_gbps > 0.0);
     if (!batch_pcie_timing_ && (!pinned || pinned_q8 == 0)) return true;
     if (batch_pcie_timing_) {
         const uint64_t placement = warm_src_->places_generation();
@@ -191,7 +254,7 @@ bool Verifier::prepare_batch_pcie(int rows, int pinned_q8, double bandwidth_gbps
         d.stage_last_placement = placement;
         // Shape changes change the service estimates. Placement only changes the live
         // miss count and aliases, which the route and dm_stage_places refresh separately.
-        if (d.stage_rows != rows) {
+        if (!batch_cold_ && d.stage_rows != rows) {
             std::fill(d.stage_cost.begin(), d.stage_cost.end(), PcieLayerCost{});
             std::fill(d.stage_misses.begin(), d.stage_misses.end(), 0);
             d.stage_rows = rows;
@@ -210,8 +273,24 @@ bool Verifier::prepare_batch_pcie(int rows, int pinned_q8, double bandwidth_gbps
         const int last_misses = std::min(max_misses, d.stage_misses[l]);
         for (int m = 1; m <= max_misses; ++m) {
             if (pinned) {
-                row[m] = (int) std::min<uint64_t>(std::min(d.stage_cap, (int) (m * hard_cap)),
+                const double initial_cap = batch_cold_ ? std::min(0.18, hard_cap) : hard_cap;
+                row[m] = (int) std::min<uint64_t>(cold_stage_limit(m, d.stage_cap, initial_cap),
                     m * std::clamp(pinned_q8, 0, 256) * d.stage_reference_bytes / (256 * blob));
+                if (batch_cold_) {
+                    const auto& s = *d.cold_shape;
+                    if (d.cold_mode == 4 && row[m] >= d.cold_probe_min_groups) {
+                        const bool selected = d.cold_probe_layer_mask
+                            ? d.cold_probe_layer_selected(l)
+                            : l == basalt::core::exp_flag("decode_cold_peer_layer", -1);
+                        if (selected && !d.cold_path_hold_peer) row[m] |= DmRouteArgs::cold_peer_bit;
+                    }
+                    if (s.sampled && s.layer == l && s.misses == m && d.cold_mode <= 2) {
+                        const auto a = s.trial.exploring ? s.trial.probe : s.trial.good;
+                        const int total = a.main + a.peer;
+                        if (total <= cold_stage_limit(m, d.stage_cap, hard_cap))
+                            row[m] = total | (a.peer ? DmRouteArgs::cold_peer_bit : 0);
+                    }
+                }
             } else {
                 PcieBudget reason = PcieBudget::no_timing;
                 row[m] = pcie_layer_experts(d.stage_cost[l], m, d.stage_cap,
@@ -219,6 +298,7 @@ bool Verifier::prepare_batch_pcie(int rows, int pinned_q8, double bandwidth_gbps
                 if (m == last_misses) ++d.stage_decisions[(size_t) reason];
             }
             row[0] |= row[m] > 0;
+            if (row[m] & DmRouteArgs::cold_peer_bit) row[0] |= DmRouteArgs::cold_peer_any;
         }
         // The previous route decides whether to replay the graph with a staging branch. Its
         // per-layer policy still uses the current window's miss count as the table index.
@@ -239,6 +319,59 @@ bool Verifier::prepare_batch_pcie(int rows, int pinned_q8, double bandwidth_gbps
 std::string Verifier::take_batch_pcie_budget_report() {
     if (!batch_pcie_tunable()) return {};
     auto& d = *dm_;
+    for (size_t i = 0; i < d.cold_trace_size; ++i) {
+        const auto& x = d.cold_trace[i];
+        basalt::log::info("basalt PCIe cold trace", "tick=%llu shape=%016llx layer=%d misses=%d gate=%d "
+            "count=%u->%u cooldown=%u gap_ms=%.3f first_poll=%d service=%d incumbent_us=%.2f "
+            "swap_us=%.2f proposal_us=%.2f margin_us=10 action=%d/%d "
+            "layer_us=%.2f ref_layer_us=%.2f window_us=%.2f ref_window_us=%.2f ref_gap_ms=%.3f "
+            "reason=%d requested=%d realized=%d comparable=%d",
+            (unsigned long long) x.tick, (unsigned long long) x.shape, x.layer, x.misses, x.decision,
+            x.before, x.after, x.cooldown, x.gap_ms, x.early_ack, x.service,
+            x.incumbent_us, x.swap_us, x.proposal_us, x.main, x.peer,
+            x.measured_layer_us, x.ref_layer_us, x.measured_window_us, x.ref_window_us, x.ref_gap_ms,
+            x.reason, x.requested, x.realized, x.comparable);
+    }
+    if (d.cold_trace_dropped)
+        basalt::log::info("basalt PCIe cold trace", "dropped=%zu", d.cold_trace_dropped);
+    d.cold_trace_size = d.cold_trace_dropped = 0;
+    if (d.cold_dual_layers)
+        basalt::log::info("basalt PCIe cold", "dual layers=%llu main_bytes=%llu peer_bytes=%llu route_join_us=%.1f",
+            (unsigned long long) d.cold_dual_layers, (unsigned long long) d.cold_dual_main_bytes,
+            (unsigned long long) d.cold_dual_peer_bytes, d.cold_dual_join_us);
+    d.cold_dual_layers = d.cold_dual_main_bytes = d.cold_dual_peer_bytes = 0;
+    d.cold_dual_join_us = 0;
+    if (d.cold_total_main_bytes || d.cold_total_peer_bytes)
+        basalt::log::info("basalt cold totals", "main_bytes=%llu peer_bytes=%llu misses=%llu",
+            (unsigned long long) d.cold_total_main_bytes, (unsigned long long) d.cold_total_peer_bytes,
+            (unsigned long long) d.cold_total_misses);
+    d.cold_total_main_bytes = d.cold_total_peer_bytes = d.cold_total_misses = 0;
+    for (const auto& x : d.cold_layer_samples)
+        basalt::log::info("basalt cold layer", "epoch=%llu route=%016llx work=%016llx rows=%d misses=%d "
+            "main_bytes=%llu peer_bytes=%llu main_us=%.3f peer_us=%.3f join_us=%.3f overlap_lb_us=%.3f span_ub_us=%.3f gain_us=%.3f",
+            (unsigned long long) x.epoch, (unsigned long long) x.route_hash, (unsigned long long) x.work_hash, x.rows, x.misses,
+            (unsigned long long) x.main_bytes, (unsigned long long) x.peer_bytes, x.main_us, x.peer_us, x.join_us,
+            x.overlap_lb_us, x.span_ub_us, x.model_gain_us);
+    d.cold_layer_samples.clear();
+    for (const auto& x : d.cold_path_samples)
+        basalt::log::info("basalt cold path layer", "epoch=%llu layer=%d rows=%d work=%016llx main_bytes=%llu peer_bytes=%llu join_us=%.3f cpu_us=%.3f after_publish_us=%.3f",
+            (unsigned long long) x.epoch, x.layer, x.rows, (unsigned long long) x.work,
+            (unsigned long long) x.main_bytes, (unsigned long long) x.peer_bytes, x.join_us, x.cpu_us, x.after_publish_us);
+    for (const auto& x : d.cold_path_windows)
+        basalt::log::info("basalt cold path window", "epoch=%llu work=%016llx bytes=%llu misses=%llu wall_us=%.3f tail_us=%.3f",
+            (unsigned long long) x.epoch, (unsigned long long) x.work, (unsigned long long) x.bytes,
+            (unsigned long long) x.misses, x.wall_us, x.tail_us);
+    if (d.cold_path_mask)
+        basalt::log::info("basalt cold path count", "windows=%zu dropped=%zu held_requests=%llu",
+            d.cold_path_windows.size(), d.cold_path_dropped, (unsigned long long) d.cold_path_candidate_layers);
+    d.cold_path_samples.clear(); d.cold_path_windows.clear(); d.cold_path_dropped = 0;
+    d.cold_path_candidate_layers = 0;
+    for (const auto& x : d.cold_evidence_samples)
+        basalt::log::info("basalt cold evidence", "tick=%llu shape=%016llx generation=%llu misses=%d eligible=%d rows=%d "
+            "baseline=%d proposed_main=%d proposed_peer=%d retained=%u votes=%u",
+            (unsigned long long) x.tick, (unsigned long long) x.shape, (unsigned long long) x.generation,
+            x.misses, x.eligible, x.rows, x.baseline, x.proposed_main, x.proposed_peer, x.retained, x.votes);
+    d.cold_evidence_samples.clear();
     const auto& w = d.stage_decisions;
     if (std::all_of(w.begin(), w.end(), [](uint64_t count) { return count == 0; })) return {};
     char result[256];
@@ -259,6 +392,10 @@ Verifier::PcieWindow Verifier::batch_pcie_window() {
     if (!batch_pcie_tunable() || !batch_dm_ || ar_on()) return result;
     auto& d = *dm_;
     const auto& layout = basalt::kernels::cpu::expert_layout();
+    const bool path_requested = batch_cold_ && d.cold_path_mask;
+    const bool path = path_requested && d.cold_path_windows.size() < 512;
+    uint64_t path_work = 14695981039346656037ull;
+    const auto hash = [](uint64_t h, uint64_t word) { return (h ^ word) * 1099511628211ull; };
     std::fill(d.stage_seen.begin(), d.stage_seen.end(), 0);
     for (int64_t l = lb_; l < le_; ++l) {
         const auto& ring = d.h_ring[l - lb_];
@@ -266,8 +403,24 @@ Verifier::PcieWindow Verifier::batch_pcie_window() {
         const int marker = (int) (l - lb_ + 1);
         const uint64_t blob = layout.blob_bytes(l);
         int cpu = 0, local = 0, staged = 0;
+        const int peer_cold = batch_cold_ && ring.stage_epoch == d.cold_window && ring.stage_id ? 1 : 0;
+        result.peer_groups += peer_cold;
+        result.peer_bytes += peer_cold * blob;
+        ColdStageMix mix;
+        mix.blob = blob;
+        mix.peer_room = 1; // production-shaped route does not cap resident groups
+        // Account for both mapped activation and result traffic. Other readers,
+        // when present, are excluded by the scheduler or supplied as a bound.
+        mix.competing_bytes = (uint64_t) (ring.n_cpu + ring.n_peer) * g_->n_embd * sizeof(float);
+        std::array<int, kDmCap> candidates{};
+        int candidates_n = 0;
+        uint64_t layer_work = hash(14695981039346656037ull, entries);
         for (int t = 0; t < entries; ++t) {
             const int id = ring.ids[t], kind = ring.kind[t];
+            if (path) {
+                const int tier = kind == 2 && peer_cold && (uint32_t) id + 1 == ring.stage_id ? 1 : kind;
+                layer_work = hash(hash(layer_work, (uint32_t) id), (uint32_t) tier);
+            }
             if (id < 0 || id >= g_->n_expert) continue;
             if (kind == 1) ++result.staged_rows;
             if (d.stage_seen[id] == marker) continue;
@@ -275,18 +428,135 @@ Verifier::PcieWindow Verifier::batch_pcie_window() {
             local += kind == 0;
             cpu += kind < 0;
             staged += kind == 1;
-            if (kind >= 0 && kind != 1) continue;
+            if (kind >= 0 && kind != 1 && !(peer_cold && (uint32_t) id + 1 == ring.stage_id)) continue;
             const auto alias = batch_pcie_active_ ? d.stage_host[(size_t) l * g_->n_expert + id]
                 : (uintptr_t) warm_src_->device_alias(l, id);
-            result.eligible += alias != 0 && (alias & 15u) == 0;
+            const bool aligned = alias != 0 && (alias & 15u) == 0;
+            result.eligible += aligned;
+            if (batch_cold_) {
+                int rows = 0, last = -1;
+                bool duplicate = false;
+                for (int j = t; j < entries; ++j) if (ring.ids[j] == id) {
+                    const int row = j / (int) layer_k(l);
+                    duplicate |= last == row;
+                    last = row;
+                    ++rows;
+                }
+                mix.rows += rows;
+                if (aligned && !duplicate) candidates[candidates_n++] = rows;
+            }
         }
         result.staged += staged;
         result.staged_bytes += staged * blob;
-        result.misses += cpu + staged;
+        result.misses += cpu + staged + peer_cold;
+        if (batch_cold_) {
+            mix.misses = cpu + staged + peer_cold;
+            mix.eligible = candidates_n;
+            mix.baseline = staged + peer_cold;
+            std::sort(candidates.begin(), candidates.begin() + candidates_n, std::greater<int>{});
+            for (int j = 0; j < std::min(candidates_n, 16); ++j) mix.prefix_rows[j+1] = mix.prefix_rows[j] + candidates[j];
+            d.cold_mix[l] = mix;
+        }
         if (!batch_pcie_timing_) continue;
         d.stage_misses[l] = cpu + staged;
 
         const auto* t = d.h_stage_timing + l * DmPcieTimingWords;
+        if (batch_cold_) {
+            ColdStageCost c;
+            const auto us = [](auto end, auto start) { return start && end > start ? (end - start) / 1000.0 : 0.0; };
+            const auto route = t[DmPcieRoute], poll = t[DmPcieJoinPoll], flags = t[DmPcieJoinFlags];
+            const auto begin = *std::min_element(t + DmPcieCopyBegin, t + DmPcieCopyEnd);
+            const auto end = *std::max_element(t + DmPcieCopyEnd, t + DmPcieJoinPoll);
+            const double mcopy = us(end, begin);
+            const double pcopy = us(t[DmPciePeerCopyEnd], t[DmPciePeerCopyBegin]);
+            const double join = us(t[DmPcieJoinDone], route);
+            const bool valid = route && poll >= route && join > 0 && !(flags & 4) &&
+                (!ring.n_cpu || t[DmPcieJoinCpu]) && (!ring.n_peer || t[DmPcieJoinPeer]) &&
+                (!staged || mcopy > 0) && (!peer_cold || pcopy > 0);
+            if (valid) {
+                ++result.timed_layers;
+                result.join_us += join;
+                result.cpu_wait_us += us(t[DmPcieJoinCpu], poll);
+                result.peer_wait_us += us(t[DmPcieJoinPeer], poll);
+                result.main_copy_us += mcopy;
+                result.peer_copy_us += pcopy;
+                if (staged && peer_cold) {
+                    ++d.cold_dual_layers;
+                    d.cold_dual_main_bytes += staged * blob;
+                    d.cold_dual_peer_bytes += blob;
+                    d.cold_dual_join_us += join;
+                }
+            } else ++result.rejected_layers;
+            if (path) {
+                path_work = hash(path_work, layer_work);
+                if ((d.cold_path_mask >> l) & 1) {
+                    // Table-level counterfactual at the observed miss count;
+                    // peer eligibility itself is checked by the matched C arm.
+                    if (d.cold_path_hold_peer && batch_pcie_active_ && mix.misses > 0 && mix.misses <= kDmCap &&
+                        d.stage_table[l * (kDmCap + 1) + mix.misses] >= d.cold_probe_min_groups)
+                        ++d.cold_path_candidate_layers;
+                    d.cold_path_samples.push_back({d.cold_window, layer_work, staged * blob, peer_cold * blob,
+                        (int) l, ring.n_tok, valid ? join : 0, d.stage_cpu_us[l], d.cold_after_publish_us[l]});
+                }
+            }
+            c.measured_join = valid ? join : 0;
+            c.cpu_valid = valid && (!cpu || d.stage_cpu_us[l] > 0);
+            c.main_valid = valid && t[DmPcieLocal] >= route;
+            c.peer_valid = valid; // first observation is an upper bound, not evidence of slack
+            c.main_resident = us(t[DmPcieLocal], route);
+            const double visible = us(t[DmPcieJoinPeer], route);
+            const double peer_service = us(t[DmPciePeerComputeEnd], t[DmPciePeerStart]);
+            const bool first_poll = ring.n_peer && (flags & 1);
+            d.cold_first_poll += first_poll;
+            c.peer_service_valid = valid && (!ring.n_peer || peer_service > 0);
+            // ACK already present is a bound, not a service sample. For ranking
+            // only, use device-local work with a conservative dispatch allowance.
+            // Promotion still compares the actual primary route-to-join interval.
+            c.peer_resident = std::max(0.0, peer_service - pcopy);
+            c.peer_visible = first_poll && c.peer_service_valid ? std::min(visible, peer_service + 40.0) : visible;
+            c.cpu_base = cpu ? std::min(15.0, d.stage_cpu_us[l] * 0.1) : 0.0;
+            c.cpu_per_row = ring.n_cpu ? 0.15 * d.stage_cpu_us[l] / ring.n_cpu : 0;
+            c.cpu_bytes_per_us = cpu ? double(cpu) * blob / (d.stage_cpu_us[l] - c.cpu_base - ring.n_cpu*c.cpu_per_row) : 0;
+            c.main_bw = mcopy > 0 ? std::min(d.stage_bandwidth * .90, staged * double(blob) / mcopy) : 0;
+            c.peer_bw = basalt::core::exp_flag("decode_cold_peer_gbps") * 1000.0;
+            if (pcopy > 0) c.peer_bw = std::min(c.peer_bw, blob / pcopy);
+            c.shared_bw = basalt::core::exp_flag("decode_cold_ram_gbps") * 1000.0;
+            c.main_start = us(begin, route);
+            c.peer_start = std::max(20.0, c.main_start);
+            c.main_per_row = staged > 0 ? us(t[DmPcieGrouped], std::max(end, t[DmPcieLocal])) /
+                std::max(1, mix.prefix_rows[std::min(mix.baseline, 16)]) : 0;
+            c.peer_per_row = std::max(30.0, c.main_per_row);
+            c.peer_return = 20;
+            d.cold_cost[l] = c;
+            if (valid && l == d.cold_measure_layer && mix.baseline >= 2 && d.cold_layer_samples.size() < 512) {
+                uint64_t rh = 14695981039346656037ull, wh = rh;
+                for (int j = 0; j < entries; ++j) {
+                    rh = (rh ^ (uint32_t) ring.ids[j]) * 1099511628211ull;
+                    const int kind = ring.kind[j] == 2 && peer_cold && (uint32_t) ring.ids[j] + 1 == ring.stage_id
+                        ? 1 : ring.kind[j];
+                    wh = (wh ^ (uint32_t) kind) * 1099511628211ull;
+                }
+                double overlap = 0.0, span = mcopy, gain = 0.0;
+                if (peer_cold) {
+                    // Both clocks report ns, but offsets are not comparable.
+                    // Doorbell stamp precedes peer copy. Peer compute end precedes ACK.
+                    // Use the extreme placements allowed by causality, not clock subtraction.
+                    const double earliest = 0.0;
+                    const double latest = visible - pcopy - us(t[DmPciePeerComputeEnd], t[DmPciePeerCopyEnd]);
+                    const double mb = us(begin, route), me = us(end, route);
+                    if (latest >= earliest && t[DmPciePeerComputeEnd] >= t[DmPciePeerCopyEnd] && begin >= route) {
+                        const auto against = [=](double p) { return std::min(me, p + pcopy) - std::max(mb, p); };
+                        overlap = std::max(0.0, std::min(against(earliest), against(latest)));
+                        span = std::max(me, latest + pcopy) - std::min(mb, earliest);
+                    } else span = 0.0;
+                } else {
+                    gain = cold_stage_finish(mix, c, {staged, 0}) - cold_stage_finish(mix, c, {staged - 1, 1});
+                }
+                d.cold_layer_samples.push_back({d.cold_window, rh, wh, staged * blob, peer_cold * blob,
+                    mcopy, pcopy, join, overlap, span, gain, ring.n_tok, mix.misses});
+            }
+            continue;
+        }
         if (cpu == 0 || t[DmPcieRoute] == 0 || t[DmPcieLocal] == 0) continue;
         auto elapsed_us = [](unsigned long long a, unsigned long long b) {
             return a > b ? (a - b) / 1000.0 : 0.0;
@@ -320,7 +590,234 @@ Verifier::PcieWindow Verifier::batch_pcie_window() {
             }
         }
     }
+    if (batch_cold_) {
+        d.cold_join = result.join_us; d.cold_rejected = result.rejected_layers;
+        if (path) d.cold_path_windows.push_back({d.cold_window, path_work, result.staged_bytes + result.peer_bytes,
+            result.misses, d.cold_path_wall_us, d.cold_path_tail_us});
+        else if (path_requested) ++d.cold_path_dropped;
+        d.cold_total_main_bytes += result.staged_bytes;
+        d.cold_total_peer_bytes += result.peer_bytes;
+        d.cold_total_misses += result.misses;
+    }
     return result;
+}
+
+bool Verifier::observe_cold_policy(double gap_ms, bool complete) {
+    if (!batch_cold_ || !dm_->cold_shape || dm_->cold_mode > 2) return false;
+    auto& d = *dm_;
+    auto& s = *d.cold_shape;
+    if (d.cold_freeze) return false;
+    const bool valid = complete && !d.cold_rejected && d.cold_join > 0 && s.placement == warm_src_->places_generation();
+    d.cold_valid_windows += valid;
+    if (d.cold_tick % 64 == 0)
+        basalt::log::info("basalt PCIe cold", "sample valid=%llu nominated=%llu comparable=%llu starts=%llu first_poll=%llu",
+            (unsigned long long) d.cold_valid_windows, (unsigned long long) d.cold_nominations,
+            (unsigned long long) d.cold_comparable, (unsigned long long) d.cold_starts, (unsigned long long) d.cold_first_poll);
+    if (!s.sampled) {
+        if (!valid || !std::isfinite(gap_ms) || gap_ms <= 0) return false;
+        constexpr size_t stride = basalt::kernels::kDmCap + 1;
+        if (s.evidence.empty()) s.evidence.resize((size_t) (le_ - lb_) * stride);
+        double best = 0;
+        int layer = -1;
+        ColdStageAction selected{};
+        ColdStageEvidence* bin = nullptr;
+        for (int l = (int) lb_; l < le_; ++l) {
+            if (d.cold_candidate_layer >= 0 && l != d.cold_candidate_layer) continue;
+            const auto& m = d.cold_mix[l];
+            const auto& c = d.cold_cost[l];
+            if (m.misses < 1 || m.misses >= (int) stride) continue;
+            const ColdStageAction initial{m.baseline, 0};
+            const double base = cold_stage_finish(m, c, initial);
+            if (!std::isfinite(base)) continue;
+            const auto a = cold_stage_nominate(m, c, initial, d.stage_cap, d.cold_cap, d.cold_mode == 2, 10);
+            d.cold_nominations += !(a == initial);
+            auto& e = s.evidence[(size_t) (l - lb_) * stride + m.misses];
+            ++d.cold_comparable;
+            const bool ready = e.observe(d.cold_tick, m, a, d.cold_join, gap_ms,
+                                         d.cold_trace_decision ? c.measured_join : 0.0);
+            if (d.cold_trace_decision && l == d.cold_candidate_layer && d.cold_evidence_samples.size() < 512)
+                d.cold_evidence_samples.push_back({d.cold_tick, s.key, s.placement, m.misses, m.eligible, m.rows,
+                    m.baseline, a.main, a.peer, e.trial.count, e.votes});
+            if (!ready || d.cold_tick < s.next_probe_tick) continue;
+            const double gain = cold_stage_nomination_margin(m, c, initial, a);
+            if (gain <= best) continue;
+            best = gain; layer = l; selected = a; bin = &e;
+        }
+        if (!bin) return false;
+        s.layer = layer;
+        s.misses = d.cold_mix[layer].misses;
+        s.mix = d.cold_mix[layer];
+        s.cost = d.cold_cost[layer];
+        s.trial = bin->trial;
+        s.shadow_local_ref = bin->local_ref;
+        *bin = {};
+        s.trial.start(selected);
+        s.sampled = true;
+        ++d.cold_starts;
+        basalt::log::info("basalt PCIe cold", "shape=%016llx layer=%d misses=%d probe main=%d peer=%d nomination_margin_us=%.2f",
+            (unsigned long long) s.key, layer, s.misses, selected.main, selected.peer, best);
+        return true;
+    }
+    const auto& m = d.cold_mix[s.layer];
+    const auto& c = d.cold_cost[s.layer];
+    const auto previous = s.trial.exploring ? s.trial.probe : s.trial.good;
+    const bool comparable = valid && m.misses == s.misses && m.eligible == s.mix.eligible &&
+        std::abs(m.rows - s.mix.rows) <= 1 && m.baseline == previous.main + previous.peer &&
+        int(d.h_ring[s.layer - lb_].stage_id != 0) == previous.peer && c.main_valid && c.cpu_valid && c.peer_valid;
+    d.cold_comparable += comparable && gap_ms > 0 && std::isfinite(gap_ms);
+    // Miss count is the dispatch table index. The same count with a missing
+    // realized assignment is a requested-but-failed probe, not a skipped one.
+    const bool requested = m.misses == s.misses;
+    const auto before = s.trial.count;
+    const double ref_window = s.trial.ref, ref_gap = s.trial.gap;
+    const auto decision = s.trial.observe(comparable, d.cold_join, gap_ms, requested || !valid);
+    // Non-scored diagnostic only. Buffer comparable decisions and any rejected
+    // observation; log at batch drain rather than in the gap-sensitive loop.
+    const auto trace = [&](int gate, ColdStageAction proposed) {
+        if (!d.cold_trace_decision || (!comparable && decision == ColdStageTrial::hold)) return;
+        if (d.cold_trace_size == d.cold_trace.size()) { ++d.cold_trace_dropped; return; }
+        const auto* t = d.h_stage_timing + s.layer * basalt::kernels::DmPcieTimingWords;
+        const auto g = s.trial.good;
+        const bool swap = d.cold_mode == 2 && g.main > 0 && !g.peer &&
+            g.main <= cold_stage_limit(m.misses, d.stage_cap, d.cold_cap);
+        auto& x = d.cold_trace[d.cold_trace_size++];
+        x = {d.cold_tick, s.key, gate < 4 ? 0.0 : cold_stage_finish(m, c, g),
+             gate >= 4 && swap ? cold_stage_finish(m, c, {g.main - 1, 1}) : 0.0,
+             gate < 4 ? 0.0 : cold_stage_finish(m, c, proposed), gap_ms,
+             c.measured_join, s.shadow_local_ref, d.cold_join, ref_window, ref_gap, s.layer, m.misses,
+             gate, proposed.main, proposed.peer, before, s.trial.count, s.trial.cooldown,
+             (t[basalt::kernels::DmPcieJoinFlags] & 1) != 0, c.peer_service_valid, (int) s.trial.reason,
+             requested, d.h_ring[s.layer - lb_].stage_id != 0, comparable};
+    };
+    if (decision != ColdStageTrial::hold) {
+        trace(6, s.trial.good);
+        basalt::log::info("basalt PCIe cold", "shape=%016llx layer=%d outcome=%d main=%d peer=%d",
+                          (unsigned long long) s.key, s.layer, int(decision), s.trial.good.main, s.trial.good.peer);
+        if (!s.trial.have_prior && decision != ColdStageTrial::promoted) {
+            s.sampled = false;
+            s.next_probe_tick = d.cold_tick + 16;
+        }
+        return true;
+    }
+    if (!s.trial.exploring && comparable && !s.trial.cooldown && s.trial.count >= 12) {
+        const auto a = cold_stage_nominate(m, c, s.trial.good, d.stage_cap, d.cold_cap, d.cold_mode == 2, 10);
+        trace(a == s.trial.good ? 4 : 5, a);
+        if (!(a == s.trial.good)) {
+            s.trial.start(a);
+            ++d.cold_starts;
+            basalt::log::info("basalt PCIe cold", "shape=%016llx layer=%d probe main=%d peer=%d",
+                (unsigned long long) s.key, s.layer, a.main, a.peer);
+            return true;
+        }
+    } else {
+        trace(s.trial.exploring ? 3 : s.trial.cooldown ? 2 : 1, s.trial.good);
+    }
+    return false;
+}
+
+// First completed real move only. Read the preserved peer blob and activation,
+// replay the exact main staged-group math into disposable buffers, and compare
+// by original route entry with the primary's pre-combine snapshot.
+bool Verifier::dm_cold_audit(std::string& err) {
+    using namespace basalt::kernels;
+    auto& d = *dm_;
+    if (!d.cold_audit_result || d.cold_audited) return true;
+    const int l = d.cold_audit_layer;
+    const auto& r = d.h_ring[l - lb_];
+    if (!r.stage_id) return true;
+    d.cold_audited = true;
+    const int e = (int) r.stage_id - 1, R = r.n_tok, K = (int) layer_k(l), N = (int) g_->n_embd;
+    const auto& f = basalt::kernels::cpu::expert_layout().fmt[l];
+    const auto L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0, f.up_type);
+    const auto* weight = warm_src_->resident_blob(l, e);
+    if (!weight || L.bytes != r.stage_bytes || R != last_t_ || R * K > kDmCap) {
+        err = "verify: cold-stage audit inputs invalid";
+        return false;
+    }
+    DmPlan pp{};
+    pp.counts[0] = 1;
+    for (int i = 0; i < R * K; ++i) if (r.ids[i] == e && r.kind[i] == 2) {
+        const int j = pp.counts[1]++;
+        pp.dst[j] = i; pp.tok[j] = i / K;
+    }
+    pp.start[1] = pp.counts[1];
+    if (!pp.counts[1]) { err = "verify: cold-stage audit has no consumer"; return false; }
+    std::vector<uint8_t> blob(L.bytes);
+    {
+        const OnDevice on(d.pdev);
+        if (cudaMemcpy(blob.data(), d.cold_peer_buf, L.bytes, cudaMemcpyDeviceToHost) != cudaSuccess) {
+            err = "verify: cold-stage audit weight read";
+            return false;
+        }
+    }
+    const bool same_weights = !std::memcmp(blob.data(), weight, L.bytes);
+    const bool compact = d.cold_fp32_rows != nullptr;
+    const bool fp16 = !compact && d.peer_device_rows && basalt::core::exp_flag("decode_peer_fp16") != 0;
+    const size_t entry_values = (size_t) R * K * N;
+    const size_t peer_values = compact ? (size_t) R * N : entry_values;
+    std::vector<float> ref(entry_values), peer(peer_values);
+    std::vector<__half> half(fp16 ? entry_values : 0);
+    struct Scratch {
+        void *weights = nullptr, *x = nullptr, *plan = nullptr, *ids = nullptr, *out = nullptr, *work = nullptr;
+        ~Scratch() { for (void* p : {weights, x, plan, ids, out, work}) if (p) cudaFree(p); }
+    } tmp;
+    const size_t qbytes = (size_t) R * (N / 32) * 36;
+    if (qbytes > d.xq_stride || cudaMalloc(&tmp.weights, L.bytes) != cudaSuccess ||
+        cudaMalloc(&tmp.x, qbytes) != cudaSuccess || cudaMalloc(&tmp.plan, sizeof pp) != cudaSuccess ||
+        cudaMalloc(&tmp.ids, (size_t) R * K * sizeof(int32_t)) != cudaSuccess ||
+        cudaMalloc(&tmp.out, entry_values * sizeof(float)) != cudaSuccess ||
+        cudaMalloc(&tmp.work, native_expert_scratch_bytes(R * K, L.n_ff)) != cudaSuccess) {
+        err = "verify: cold-stage audit replay allocation";
+        return false;
+    }
+    pp.ptr[0] = (unsigned long long) tmp.weights;
+    auto* const plan = static_cast<DmPlan*>(tmp.plan);
+    const auto* x = d.h_xq + (size_t) (l - lb_) * d.xq_stride;
+    if (cudaMemcpy(tmp.weights, weight, L.bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(tmp.x, x, qbytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(tmp.plan, &pp, sizeof pp, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaMemcpy(tmp.ids, r.ids, (size_t) R * K * sizeof(int32_t), cudaMemcpyHostToDevice) != cudaSuccess) {
+        err = "verify: cold-stage audit replay upload";
+        return false;
+    }
+    try {
+        PdlScope no_pdl(false);
+        auto* out = static_cast<float*>(tmp.out);
+        native_expert_grouped(L, plan->ptr, plan->start, plan->counts, plan->dst, plan->tok,
+                              R * K, R * K, tmp.x, tmp.work, out, cs_, kPcieGroupRows);
+        if (lora_) {
+            const auto name = LayerView(*wt_, l).name("ffn_down_exps.weight");
+            atomic_lora_grouped_down(tmp.work, plan->counts + 1, plan->dst, static_cast<int32_t*>(tmp.ids), R*K,
+                (int) L.n_ff, N, lora_->input_factor(name), lora_->output_factor(), m_adapter_scale_, out, cs_, K);
+        }
+    } catch (const std::exception& e) {
+        err = std::string("verify: cold-stage audit replay: ") + e.what();
+        return false;
+    }
+    if (cudaStreamSynchronize(cs_) != cudaSuccess ||
+        cudaMemcpy(ref.data(), tmp.out, entry_values * sizeof(float), cudaMemcpyDeviceToHost) != cudaSuccess ||
+        cudaMemcpy(fp16 ? (void*) half.data() : (void*) peer.data(), d.cold_audit_result,
+                   peer_values * (fp16 ? sizeof(__half) : sizeof(float)), cudaMemcpyDeviceToHost) != cudaSuccess) {
+        err = "verify: cold-stage audit replay result";
+        return false;
+    }
+    size_t different = 0, rounded_different = 0, nonfinite = 0;
+    double maxabs = 0.0;
+    for (int j = 0; j < pp.counts[1]; ++j) for (int k = 0; k < N; ++k) {
+        const size_t i = (size_t) pp.dst[j] * N + k;
+        const float actual = fp16 ? __half2float(half[i]) : peer[compact ? (size_t) pp.tok[j] * N + k : i];
+        const float expected = ref[i];
+        different += std::memcmp(&actual, &expected, sizeof(float)) != 0;
+        const float rounded = fp16 ? __half2float(__float2half_rn(expected)) : expected;
+        rounded_different += std::memcmp(&actual, &rounded, sizeof(float)) != 0;
+        if (!std::isfinite(actual) || !std::isfinite(expected)) ++nonfinite;
+        else maxabs = std::max(maxabs, std::fabs((double) actual - expected));
+    }
+    basalt::log::info("basalt cold audit", "layer=%d expert=%d epoch=%u rows=%d entries=%d bytes=%u weight_equal=%d "
+        "fp16=%d compact=%d adapter_bound=%d different=%zu rounded_different=%zu nonfinite=%zu maxabs=%.9g",
+        l, e, r.stage_epoch, R, pp.counts[1], r.stage_bytes, same_weights, fp16, compact, lora_ != nullptr,
+        different, rounded_different, nonfinite, maxabs);
+    return true;
 }
 
 bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
@@ -333,13 +830,41 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     if (!stage_batch(rows, lens, S, 0, tokens, pos, err)) return false;
     const int R = last_t_;   // the window's rows
     const bool dm = dm_ != nullptr && batch_dm_;
-    if (dm && !dm_begin(err, nullptr)) return false;
     if (dm && (!dm_->stage_tune || batch_pcie_active_) && !dm_stage_places(err)) return false;
+    if (dm && !dm_begin(err, nullptr)) return false;
+    const auto abort_batch = [&] {
+        if (!dm) return;
+        if (release_gpu_waits(5000)) {
+            std::string ignored;
+            (void) peer_released();
+            if (!gpu_left_running().load()) (void) dm_end(ignored);
+        }
+    };
     order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
-    const cudaError_t le = cudaGraphLaunch(exec_bm_[bkey(R, 0)], cs_);
-    if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); return false; }
+    const bool path = dm && batch_cold_ && dm_->cold_path_mask && dm_->cold_path_windows.size() < 512;
+    const auto path_start = path ? Clock::now() : Clock::time_point{};
+    auto published = path_start;
+    const uint64_t graph_key = bkey(R, 0);
+    const cudaError_t le = cudaGraphLaunch(exec_bm_[graph_key], cs_);
+    if (le != cudaSuccess) { err = std::string("verify: batch launch: ") + cudaGetErrorString(le); abort_batch(); return false; }
+    static const double mtp_trace_slot = basalt::core::exp_flag("shared_mtp_window_trace_slot", -1);
+    if (mtp_trace_slot >= 0 && out != nullptr) {
+        int flat_row = 0;
+        for (int sg = 0; sg < S; ++sg) {
+            if (rows[sg] == mtp_trace_slot) {
+                std::string layout;
+                for (int j = 0; j < S; ++j) {
+                    if (j) layout += ',';
+                    layout += std::to_string(rows[j]) + ':' + std::to_string(lens ? lens[j] : 1);
+                }
+                basalt::log::raw("MTP_GRAPH %d %lld %llu %d %d %s\n", rows[sg], (long long) pos[sg],
+                                 (unsigned long long) graph_key, R, flat_row, layout.c_str());
+            }
+            flat_row += lens ? lens[sg] : 1;
+        }
+    }
     (void) cudaStreamQuery(cs_);
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
@@ -362,15 +887,18 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
                 if (q != cudaErrorNotReady && *seq < want) {
                     err = "verify batch: layer " + std::to_string(l) + " never rang (" +
                           (q == cudaSuccess ? std::string("graph finished") : std::string(cudaGetErrorString(q))) + ")";
+                    abort_batch();
                     return false;
                 }
             }
             if (now - a > std::chrono::seconds(20)) {
-                err = "verify batch: timed out at layer " + std::to_string(l) + released_note(release_gpu_waits(5000));
+                err = "verify batch: timed out at layer " + std::to_string(l);
+                if (dm) abort_batch(); else (void) release_gpu_waits(5000);
                 return false;
             }
         }
         const Clock::time_point b = Clock::now();
+        if (path && k > 0) dm_->cold_after_publish_us[l - 1] = std::chrono::duration<double, std::micro>(b - published).count();
         cur_layer_ = want - 1;
         set_plan_slot();
         progress_at("verify batch: the CPU experts of layer", l);
@@ -394,6 +922,7 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
             raise_flag(h_flagB_, want);
         }
         *flag = want;
+        if (path) published = Clock::now();
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         const double pool_ms = ms_since(b);
         ms_pool += pool_ms;
@@ -401,10 +930,26 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     }
     progress_at("verify batch: waiting for the GPU to finish the window", R);
     const cudaError_t se = cudaStreamSynchronize(cs_);
+    const auto synced = path ? Clock::now() : Clock::time_point{};
     const bool dm_ok = !dm || dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
+    if (path) {
+        dm_->cold_after_publish_us[le_ - 1] = 0; // tail has no successor doorbell
+        dm_->cold_path_tail_us = std::chrono::duration<double, std::micro>(synced - published).count();
+        dm_->cold_path_wall_us = std::chrono::duration<double, std::micro>(Clock::now() - path_start).count();
+    }
+    if (dm && batch_cold_) {
+        for (int64_t l = lb_; l < le_; ++l) {
+            const auto* timing = dm_->h_stage_timing + l * DmPcieTimingWords;
+            if (timing[DmPcieJoinFlags] & 4) {
+                err = "verify: cold-stage terminal ring " + std::to_string(l - lb_ + 1);
+                return false;
+            }
+        }
+    }
     if (!ar_plan_intact(err)) return false;
+    if (dm && batch_cold_ && !dm_cold_audit(err)) return false;
     report_dm_wait(R);
     if (prof_on_) collect_profile();
     ++windows;

@@ -48,7 +48,7 @@ struct MP {
     float* abv;                          // the rec heads' alpha/beta [R_HV][2 XT]
     unsigned* cnt;                       // [2][NCTR] hand-off counters, then the arrival ticket
     unsigned par;                        // the counter set of this launch
-    int pair_only;                       // bench: stop after the pair
+    basalt::kernels::MidChainStop stop;   // last stage executed
     TmaDesc stm;                         // rec state [S rows][R_HV * S], box S x S
     unsigned long long* stamps;          // bench: [launch][CTA][point] phase times
     int lay;                             // bench: the launch's index in the stamp buffer
@@ -130,7 +130,7 @@ __global__ void __launch_bounds__(CT, 1) k_mid(const __grid_constant__ MP p) {
     const int n_heads = rec_role ? (R_HV - (b - rec0) + rec_n - 1) / rec_n : 0;
     constexpr int O_TILES = O_NOUT / 16;
     const int n_out = b < O_TILES ? (O_TILES - b + G - 1) / G : 0;
-    const bool out_role = n_out > 0;
+    const bool out_role = n_out > 0 && p.stop == basalt::kernels::MidChainStop::projection;
     // the weights do not depend on the first read: the CTA's first pair tiles and the rec head's state and conv history
     // are requested before the grid dependency wait
     if (tid == 0) { pfence(); for (int k = 0; k < P.geo.ns && k < mine; ++k) m_fill(p, P, ps, k, sm); }
@@ -217,7 +217,7 @@ __global__ void __launch_bounds__(CT, 1) k_mid(const __grid_constant__ MP p) {
         cbar();
         STP(tid == 0, ST_PAIR_END);
     }
-    if (p.pair_only != 0) return;
+    if (p.stop == basalt::kernels::MidChainStop::pair) return;
     // ======== out tile into smem (the pair's ring is free; rec lives above it)
     if (out_role && !rec_role && tid == 32) out_req(b);
     // ======== rec (the heads over the last CTAs; rec_rank's code with RecS)
@@ -634,7 +634,7 @@ void mid_chain(const MidChainArgs& a, void* stream) {
     p.bo = a.bo;
     p.abv = d.abv;
     p.cnt = d.cnt;
-    p.pair_only = a.pair_only ? 1 : 0;
+    p.stop = a.stop;
     p.stamps = a.stamps;
     p.lay = a.ord;
     CUtensorMap stm_map;

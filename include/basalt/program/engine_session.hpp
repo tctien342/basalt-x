@@ -83,7 +83,7 @@ bool parse_depth(const std::string& s, long long& tokens);
 void set_arg(std::vector<std::string>& args, const std::string& flag, const std::string& value);
 bool has_arg(const std::vector<std::string>& args, const std::string& flag);
 std::string arg_value(const std::vector<std::string>& args, const std::string& flag);
-/// FLAG [VALUE] words added to `args`: a flag already there takes the new value, else both are appended.
+/// Merge FLAG [VALUE] words. Scalar overrides replace earlier values; repeatable native inputs are appended.
 void merge_args(std::vector<std::string>& args, const std::vector<std::string>& add);
 
 /// The engine's own error lines from its log, else the last few lines.

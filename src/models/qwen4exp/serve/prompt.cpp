@@ -4,8 +4,8 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-int64_t QfnRuntime::part_slots(const PfPart& p, int64_t c) {
-    return serve_loans::cache_slots_for(*p.cache, basalt::prefill::Prefill::bytes_needed(g, *p.ses, c));
+int64_t QfnRuntime::part_slots(const PfPart& p, int64_t c, int64_t stage_end) {
+    return serve_loans::cache_slots_for(*p.cache, basalt::prefill::Prefill::bytes_needed(g, *p.ses, c, stage_end));
 }
 
 uint64_t QfnRuntime::part_bytes(const PfPart& p, int32_t first) {
@@ -123,7 +123,7 @@ bool QfnRequest::refill(std::string& e) {
 // rounded up to 256), laid out in the last of the slots it may borrow - per participant, out of that
 // participant's own cache, and marking only that participant's own layers
 // `chunk` > 0: that chunk (a split read's), its first one `head` tokens (0: none)
-bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) {
+bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head, int64_t initial_end) {
     if (runtime_.pf_parts.empty()) return true;                     // its own buffers: nothing to lend
     // the ring depth this read's layout uses; every size computed below (and the layout) follows it, and
     // the full depth is restored on the way out for the sizing done elsewhere
@@ -180,13 +180,18 @@ bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     }
     bool any = false;
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
+    const bool short_solo_append = !in_slot && !runtime_.batch_on() && !runtime_.pipelined() &&
+        runtime_.pf_parts.size() == 1 && runtime_.stages.empty() && chunk == 0 &&
+        initial_end > 0 && at >= 65536 && tokens >= 64 && tokens <= 2560 &&
+        runtime_.ss.qsa_states[runtime_.ss.qsa_primary()].kv_mode == 1;
+    const int64_t stage_end = short_solo_append ? initial_end : 0;
     for (PfPart& p : runtime_.pf_parts) {
         if (p.first < 0) continue;
-        const int32_t first = std::max<int32_t>(p.first, (int32_t) (p.cache->slots() - runtime_.part_slots(p, want)));
+        const int32_t first = std::max<int32_t>(p.first, (int32_t) (p.cache->slots() - runtime_.part_slots(p, want, stage_end)));
         std::vector<serve_loans::LentEntry> again;   // taken again: their slots hold no expert
         if (!p.lent.empty()) {
             if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && !ov_copied &&
-                (fixed_chunk <= 0 || want == p.sp->chunk()))
+                (fixed_chunk <= 0 || want == p.sp->chunk()) && p.sp->stage_end() == stage_end)
                 continue;   // its loan covers this (a fixed chunk must be the layout's)
             // the slots the new loan takes again are not refilled first (their experts would be
             // overwritten by the new layout): only their table entries go back, and the loop that follows
@@ -209,8 +214,9 @@ bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             if (!runtime_.move_routed_below(first, "prompt loan", e, &again)) return false;
             any = true;
         }
-        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now) {
-            if (!p.sp->relayout(want, p.cache->device_slot(first), runtime_.part_bytes(p, first), e)) return false;
+        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now ||
+            p.sp->stage_end() != stage_end) {
+            if (!p.sp->relayout(want, p.cache->device_slot(first), runtime_.part_bytes(p, first), e, stage_end)) return false;
             p.first_now = first;
         }
         for (int64_t l = p.lb; l < p.le; ++l)              // this participant's layers only
@@ -237,6 +243,7 @@ bool QfnRequest::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
 // read: the rest is read beside them in the same chunk), text only, and the slot is not decoding
 bool QfnRequest::can_yield(int64_t q, int64_t b0, int ys, bool beside) {
     return ys >= 0 && ys < (int) runtime_.bs.size() && !runtime_.bs[(size_t) ys].active &&
+           !runtime_.cross_slot_write_has_aliases(ys) &&
            n + (runtime_.admit_slot >= 0 ? runtime_.admit_max_new : (long long) max_new) + 8 <= runtime_.slot_cap[(size_t) ys] &&
            (runtime_.admit_slot < 0 || ys == runtime_.admit_slot) && runtime_.req_imgs.empty() && runtime_.o.prompt_cache > 0 &&
            (!in_slot || ys == slot_b) &&

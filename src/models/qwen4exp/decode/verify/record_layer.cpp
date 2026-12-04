@@ -3,6 +3,7 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
@@ -142,9 +143,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     // a GDN layer's middle as one persistent kernel (mid_chain.hpp) between the layer's two hc reads: the qkv + z pair,
     // the recurrence and the output projection, bitwise the kernels it replaces
+    const bool mixer_probe = l == 2 && T == 1 && v_.row_boundaries_ != nullptr;
+    const bool bypass_mid = mixer_probe && !v_.batch_rec_ &&
+                            basalt::core::exp_flag("shared_layer2_bypass_mid_chain") != 0;
     bool mid_ok = false;
     MidChainArgs ma;
-    if (!use_swift && dec_hc && read_q8 && router_multi && !is_qsa_layer(g, l) && !v_.prof_on_ && !v_.batch_rec_ && !gs_split &&
+    if (!bypass_mid && !use_swift && dec_hc && read_q8 && router_multi && !is_qsa_layer(g, l) && !v_.prof_on_ && !v_.batch_rec_ && !gs_split &&
         n <= v_.mid_max_t_ && N == 2560 && dec_gdnf_mode() != 0 && (dense_tc_mask() & 4)) {
         const WeightRef *wqkv = v.get("attn_qkv.weight"), *wg = v.get("attn_gate.weight"),
                         *wout = v.get("ssm_out.weight"), *wa = v.get("ssm_alpha.weight"),
@@ -197,6 +201,22 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             gr_read_group(0, pending, v_.inj2_, v_.inj_);
         }
     }
+    // Diagnostic only: the first differing cross-route boundary was after layer 2.
+    const auto probe = [&](int stage, const float* values, const float* inject) {
+        if (!mixer_probe) return true;
+        const size_t nr = HC * N;
+        const size_t stride = nr + N + HC;
+        float* const dst = v_.row_boundaries_ + (1 + g.n_layers + stage) * stride;
+        if (cudaMemcpyAsync(dst, v_.R_, nr * sizeof(float), cudaMemcpyDeviceToDevice, cs) == cudaSuccess &&
+            cudaMemcpyAsync(dst + nr, values, N * sizeof(float), cudaMemcpyDeviceToDevice, cs) == cudaSuccess &&
+            cudaMemcpyAsync(dst + nr + N, inject, HC * sizeof(float), cudaMemcpyDeviceToDevice, cs) == cudaSuccess &&
+            (stage != 1 || cudaMemsetAsync(v_.row_boundaries_ + (1 + g.n_layers + 6) * stride,
+                                          mid_ok ? 1 : gs_split ? 2 : 3, sizeof(float), cs) == cudaSuccess))
+            return true;
+        err = "verify: could not capture the isolated layer-2 sub-boundary";
+        return false;
+    };
+    if (!probe(0, v_.mixed_, v_.inj_)) return false;
     stamp(l, 1);
     if (gs_ring) {
         if (!read_q8) native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);
@@ -216,16 +236,38 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // the first read's dependent: its first pair tiles are already issued by the time the read ends (PDL)
         PdlScope ps(pdl, mid_ord == 0);
         ma.ord = mid_ord++;
+        if (v_.gdn_projection_ == GdnProjection::regular) ma.stop = MidChainStop::recurrence;
         mid_chain(ma, cs);
     }
     float* xm = v_.mixed_;
     try {
         if (mid_ok) {
-            // the middle ran in the mid chain
+            if (ma.stop == MidChainStop::recurrence) {
+                // This consumer cannot occupy an SM before every mid-chain CTA has retired.
+                PdlScope ordered(false);
+                dense_proj(4, ma.type_o, ma.wo, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
+            }
         } else if (!is_qsa_layer(g, l)) {
             if (!gdn(l, v, read_q8, gs_split)) return false;
         } else {
             if (!qsa(l, v, read_q8)) return false;
+        }
+        // Isolated probe: compare pre-adapter projection output on the exact packed recurrence row.
+        if (mixer_probe && !gs_split && !is_qsa_layer(g, l)) {
+            const WeightRef* out = v.get("ssm_out.weight");
+            const size_t stride = HC * N + N + HC;
+            const size_t xbytes = native_q8_1_bytes((int) ZV, 1);
+            auto* const dst = v_.row_boundaries_ + (1 + g.n_layers + 3) * stride;
+            if (!out || !out->native_data || xbytes > stride * sizeof(float) ||
+                cudaMemsetAsync(dst, 0, 3 * stride * sizeof(float), cs) != cudaSuccess ||
+                cudaMemcpyAsync(dst, v_.xq_, xbytes, cudaMemcpyDeviceToDevice, cs) != cudaSuccess ||
+                cudaMemcpyAsync(dst + stride, v_.bo_, N * sizeof(float), cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
+                err = "verify: could not capture the layer-2 projection inputs or output";
+                return false;
+            }
+            PdlScope oracle(false);
+            dense_proj(4, out->native_type, out->native_data, v_.xq_, dst + 2 * stride,
+                       (int) ZV, (int) N, 1, cs);
         }
         if (const auto* adapter = v_.lora_) {
             const bool attention = is_qsa_layer(g, l);
@@ -246,6 +288,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
     else if (gs_ring)
         dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
+    if (!probe(1, v_.bo_, v_.inj_)) return false;
     if (ple_side && l == 0 && !ple_fork()) return false;   // after layer 0's middle: no mid chain before layer 1's join
     stamp(l, 16);
     bool routed = false;   // the fused read ran the router too
@@ -253,7 +296,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                          v_.ev_join_ != nullptr;
     cudaStream_t sh_stream = sh_fork ? (v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_) : cs;
     // the ring on its own stream, forked after the router, joined where the side branch is
-    const bool pk_ring = dm && sh_fork && sh_stream == v_.sh_hi_ && v_.ring_hi_ != nullptr;
+    const bool cold = v_.batch_rec_ && v_.batch_cold_;
+    const bool pk_ring = dm && !cold && sh_fork && sh_stream == v_.sh_hi_ && v_.ring_hi_ != nullptr;
     ring_fork = pk_ring;
     // the read writes the q8_1 rows, post's gate/up launch plans CUDA0's share
     glue_on = false;
@@ -295,6 +339,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             gr_read_group(1, true, v_.inj_, v_.inj2_);
         }
     }
+    if (!probe(2, v_.mixed_, v_.inj2_)) return false;
     if (sh_fork) {
         cudaEventRecord(v_.ev_fork_, cs);
         cudaStreamWaitEvent(sh_stream, v_.ev_fork_, 0);
@@ -363,6 +408,15 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             ra.stage_src = v_.dm_->stage_src + l * g.n_expert;
             ra.stage_k = v_.dm_->stage_k + (v_.dm_->stage_tune ? l * (kDmCap + 1) : 0);
         }
+        if (cold) {
+            ra.cold_epoch = v_.dm_->m_w + 62;
+            // The fixed diagnostic mask is immutable for this verifier's graph cache.
+            // This one argument is shared by route and staged fetch captures.
+            const bool may_move = !v_.dm_->cold_probe_scope_capture || v_.dm_->cold_probe_layer_selected(l);
+            ra.cold_peer_src = may_move && ra.stage_src != nullptr && v_.dm_->cold_peer_lookup != nullptr
+                ? v_.dm_->cold_peer_lookup + l * g.n_expert : nullptr;
+            ra.cold_blob = (uint32_t) basalt::kernels::cpu::expert_layout().blob_bytes(l);
+        }
         PdlScope pr(false);   // after the router's kernel: a plain launch
         if (glue_on) {   // the ring's work inside post's gate/up launch, released by the read's counts
             glue_ring = ra;
@@ -382,7 +436,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             ra.mode = 1;
         }
         if (!glue_on) dec_moe_route(ra, cs);
-        if (ra.stage_src != nullptr) {   // the staged share's copy, beside the ring and CUDA0's own experts
+        if (ra.stage_src != nullptr) {   // the staged share's copy, beside CUDA0's own experts
             cudaEventRecord(v_.dm_->st_fork, cs);
             cudaStreamWaitEvent(v_.dm_->st_s, v_.dm_->st_fork, 0);
             PdlScope pst(false);

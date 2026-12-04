@@ -207,18 +207,31 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         const volatile uint32_t* tag_done = !dm_tag ? nullptr : v_.dm_->xp.empty() ? v_.dm_->m_w + 16 : v_.dm_->m_w + 60;
         auto* pcie_timing = v_.batch_rec_ && v_.batch_pcie_timing_
             ? v_.dm_->m_stage_timing + l * DmPcieTimingWords : nullptr;
-        if (!v_.dm_->tags) {
+        const bool cold = v_.batch_rec_ && v_.batch_cold_;
+        if (!v_.dm_->tags || cold) {
             PdlScope pw(false);
-            dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, true,
-                         dm_tag, pcie_timing);
+            dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, !cold,
+                         dm_tag && !cold, pcie_timing, cold);
         }   // true: the combine is the wait's programmatic dependent
+        if (cold && v_.dm_->cold_audit_result && l == v_.dm_->cold_audit_layer) {
+            const bool fp16 = v_.dm_->peer_device_rows && basalt::core::exp_flag("decode_peer_fp16") != 0;
+            const bool compact = v_.dm_->cold_fp32_rows != nullptr;
+            const size_t bytes = (size_t) (compact ? n : cap) * N * (fp16 && !compact ? sizeof(uint16_t) : sizeof(float));
+            const void* source = compact ? v_.dm_->cold_fp32_rows : v_.dm_->m_rows;
+            if (cudaMemcpyAsync(v_.dm_->cold_audit_result, source, bytes, cudaMemcpyDefault, cs) != cudaSuccess) {
+                err = "verify: capture cold-stage join result";
+                return false;
+            }
+        }
         stamp(l, 23);
         try {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, K, n, nullptr, nullptr,
-                            ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
+                            ring, cs, !v_.dm_->tags && !cold, cold ? nullptr : tag_done,
+                            v_.dm_->tags && !cold ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr,
                             v_.dm_->peer_device_rows && basalt::core::exp_flag("decode_peer_fp16") != 0,
-                            v_.dm_->tags ? pcie_timing : nullptr);
+                            cold || v_.dm_->tags ? pcie_timing : nullptr,
+                            cold ? v_.dm_->cold_fp32_rows : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n > 1) {   // one launch for the window's rows
         try {

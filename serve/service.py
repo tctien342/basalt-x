@@ -13,15 +13,15 @@ from contextlib import nullcontext
 from pathlib import Path
 from typing import Iterator
 
-from serve.engine.errors import EngineDied, EngineSilent, EngineStartError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
+from serve.engine.errors import EngineDied, EngineError, EngineSilent, EngineStartError, EngineStarting, EngineStuck, GpuBusy, ModelBusy
 from serve.engine.mock import Engine
 from serve.engine.recovery import OutputLoop, checked_tokens
-from serve.frontend import ChatTemplate, Event, images_of, mark_think_literals, media_of, tool_choice_of, unmark_think_literals
+from serve.frontend import ChatTemplate, Event, effort_kwargs, images_of, mark_think_literals, media_of, tool_choice_of, unmark_think_literals
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
 from serve.models import Dialect, dialect_for
-from serve import mini_batch
-from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
+from serve import cache_trace, mini_batch
+from serve.prompt import CTX_SLACK, PromptText, RenderedIds, overflow_error, room_error
 from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
@@ -80,7 +80,8 @@ class Service:
     def model_entry(self) -> dict:
         """This model's row in /v1/models."""
         value = "loading" if self.loading else "loaded" if self.loaded() else "unloaded"
-        return {"id": self.model, "object": "model", "status": {"value": value},
+        return {"id": self.model, "object": "model", "created": int(self.started_at), "owned_by": "basalt",
+                "status": {"value": value},
                 "asleep": getattr(self.engine, "asleep", False) is True,
                 "meta": {"n_ctx": self.model_context(self.model)},
                 "architecture": {"input_modalities": ["text", "image"] + (["video"] if self.video_on() else [])
@@ -189,6 +190,7 @@ class Service:
         self.min_free_vram_mib = 0
         self.before_load = None
         self.vram_reserve = None                         # last POST /v1/vram reserve (None: the start's)
+        self.reasoning_effort: str | None = None
         self.reasoning_budget_tokens = 0                 # default thinking budget (0: none)
         self.answer_room: str | int = "auto"             # answer reserve when thinking: "auto" or a fixed token count (0: none)
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
@@ -695,6 +697,7 @@ class Service:
             row = {"id": i, "n_ctx": self.engine.max_context, "is_processing": i in by_slot, "state": "idle",
                    "api": None, "model": None, "tok_s": 0.0, "generated": 0, "max_tokens": None, "prompt_tokens": 0,
                    "prefill_done": 0, "reused": None, "ttft_s": None, "draft_len": None,
+                   "decode_mode": None, "native_slot": None,
                    "ctx_used": held.get("ctx", 0), "drafts_offered": held.get("offered"),
                    "drafts_accepted": held.get("accepted")}       # draft counts are the slot's last finished request's
             if i in by_slot:
@@ -707,6 +710,7 @@ class Service:
                            n_ctx=self.model_context(st.get("model") or self.model),
                            reasoning_effort=st.get("reasoning_effort"), request_id=st.get("request_id"),
                            path=st.get("path"), started_at=st.get("started"),
+                           decode_mode=st.get("decode_mode"), native_slot=st.get("native_slot"),
                            tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),
                            ttft_s=round(st["first_token"] - st["started"], 2) if decoding and st.get("started")
@@ -714,6 +718,16 @@ class Service:
                            draft_len=round(st.get("window_tokens", 0) / windows, 2) if windows else None)
             rows.append(row)
         return rows, queue
+
+    def prompt_progress(self, n_prompt: int) -> dict | None:
+        counts = getattr(self.engine, "prompt_progress", None)
+        state = counts() if callable(counts) else {}
+        if not state:
+            return None
+        total = state.get("total") or n_prompt
+        cached = min(max(0, int(state.get("cache") or 0)), total)
+        processed = min(max(cached, int(state.get("read") or 0)), total)
+        return {"total": total, "cache": cached, "processed": processed, "time_ms": int(state.get("ms") or 0)}
 
     def metrics(self) -> dict:
         """GET /metrics: engine facts, live state, recent requests, hardware and speed history."""
@@ -870,6 +884,12 @@ class Service:
             return prompt, []
         return unmark_think_literals(prompt, self.literals)
 
+    def thinking_kwargs(self, kwargs: dict) -> dict:
+        """Apply the model's configured effort when the request leaves thinking unspecified."""
+        if self.reasoning_effort is None or "reasoning_effort" in kwargs or "enable_thinking" in kwargs:
+            return kwargs
+        return {**kwargs, **effort_kwargs(self.reasoning_effort)}
+
     def encode_prompt(self, messages, tools, kwargs, videos=None) -> list[int]:
         """The rendered, tokenized prompt (see render_text). `videos`: the text standing for each video in prompt order,
         put in place of the template's marker before the prompt is tokenized, so its timestamps are tokenized with the
@@ -948,7 +968,7 @@ class Service:
                               [p.get("text") for p in (m.get("content") or []) if isinstance(p, dict)])
                 if isinstance(value, str))
         try:
-            return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources)
+            return self._prepare(messages, tools, self.thinking_kwargs(kwargs), max_new, force, image_access or self.image_sources)
         except BaseException:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
@@ -998,6 +1018,8 @@ class Service:
             ids = ids + self.tok.encode(self.dialect.nothink_lead + force, parse_special=True)
         if images:
             ids = self._expand_images(ids, [r for r in results if isinstance(r, int)])
+        if not media and not force and getattr(self.engine, "batch", 0) and hasattr(self.tok, "token_bytes"):
+            ids = RenderedIds(ids, self.tok)
         return self._fit(ids, kwargs, max_new)
 
     def _encode_media(self, media, images, videos, image_access) -> list:
@@ -1163,13 +1185,14 @@ class Service:
         return now
 
     def run(self, ids, thinking, tools, max_new, sampling, cancel, force=None, session=None,
-            live=None) -> Iterator[tuple[str, object]]:
+            live=None, report_progress=False) -> Iterator[tuple[str, object]]:
         """Yield ("event", Event) as text arrives, ("ping", None) as heartbeat, then ("done", {...}).
         `force`: the opening of the call the reply must make (see prepare). `live` (serve.live.LiveRequest): the state
         this updates, and the answer-now signal that closes the thinking at its next clean point. A request with
         logprobs also gets ("logprobs", (channel, entry, index)) for each generated token ahead of the events of its
         text: channel "reasoning", "content" or "tool" (call `index`'s tokens), entry in OpenAI's shape
-        (serve/api/logprobs.py)."""
+        (serve/api/logprobs.py). With report_progress, native prompt counts precede events for the first native
+        token. Queue heartbeats and synthetic tool events carry no progress."""
         if live is not None:
             live.thinking = bool(thinking)
         budget = self.reasoning_budget(sampling) if thinking else None
@@ -1198,7 +1221,7 @@ class Service:
         if mini_on:
             parser.mini_batch = True
         batch_count, inserted = 0, 0
-        mini_segments = []
+        segments = []
         mini_input = getattr(self.request_ctx, "mini_input", "")
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
@@ -1231,6 +1254,7 @@ class Service:
         tail = ""                                       # the last characters written (the newlines before a call)
         reused0 = None                                  # reused prefix of the request's first engine run
         timings, before = None, None                    # this request's timings; the engine's `last` before it
+        counted = None
         raw_ids = []                                    # every generated id (--debug)
         emb = getattr(self.embeddings, "path", None)
         # identity token: only a DONE line replaces engine.last, so a request without one records no stale figures
@@ -1242,6 +1266,11 @@ class Service:
         par = bool(getattr(self.engine, "batch", 0))
         st = {} if par else self.status
         rate = collections.deque(maxlen=RATE_SAMPLES) if par else self.rate
+        def observe_decode_mode(mode, native_slot):
+            with self.status_lock:
+                if st.get("request_id") == identity["request_id"] and st.get("busy"):
+                    st.update(decode_mode=mode, native_slot=native_slot)
+
         wait_key = object()                             # this request's entry in self.waiting
         with self.status_lock:
             self.status["queued"] += 1
@@ -1287,7 +1316,7 @@ class Service:
                     with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids),
                                   generated=0, started=time.time(), first_token=None, tool=None, tail="",
-                                  max_tokens=max_new, slot=None, reused=None,
+                                  max_tokens=max_new, slot=None, reused=None, decode_mode=None, native_slot=None,
                                   api="anthropic" if path == "/v1/messages" else "openai",
                                   path=path, **identity)
                         if par:
@@ -1301,14 +1330,19 @@ class Service:
                         live.state = "prompt"
                     prompt, thought = ids, 0            # reasoning tokens so far
                     # answer now stops an engine that takes `stop_soon` at its own pace (see the pass below)
-                    soft_stops = live is not None and "stop_soon" in inspect.signature(self.engine.generate).parameters
+                    generate_options = inspect.signature(self.engine.generate).parameters
+                    soft_stops = live is not None and "stop_soon" in generate_options
                     closed_early = False                # the thinking was already closed once
                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
                     for ev in opening:
                         yield "event", ev
+                    if isinstance(ids, PromptText) and ids.max_new:
+                        max_new = min(max_new, ids.max_new)
+                    progress_previous = None
                     while True:
-                        if isinstance(ids, PromptText) and ids.max_new:
-                            max_new = ids.max_new       # settled by the engine at PT (a clipped cap)
+                        segment_base = n + inserted
+                        segment_cap = max_new - segment_base
+                        pt_settled = False
                         segment_last = getattr(self.engine, "last", None)
                         run_sampling = sampling
                         if think_close is not None and parser.state == "reasoning":
@@ -1317,9 +1351,11 @@ class Service:
                         # next pass extends exactly what it holds and reads only the close
                         soft = threading.Event() if soft_stops else None
                         more = {"stop_soon": soft} if soft is not None else {}
-                        gen = self.engine.generate(prompt, max_new - n - inserted, run_sampling, cancel, embeddings=emb,
+                        if "on_decode_mode" in generate_options:
+                            more["on_decode_mode"] = observe_decode_mode
+                        gen = self.engine.generate(prompt, segment_cap, run_sampling, cancel, embeddings=emb,
                                                    session=session, **more) if emb \
-                            else self.engine.generate(prompt, max_new - n - inserted, run_sampling, cancel, session=session, **more)
+                            else self.engine.generate(prompt, segment_cap, run_sampling, cancel, session=session, **more)
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
                         looped = False                  # the wrap is for a repeated token, not the budget
                         asked = False                   # the wrap is the client's answer now
@@ -1336,15 +1372,28 @@ class Service:
                             tokens = checked_tokens(gen, self.stop_ids, self.tok.decode) if self._recovery_ready() else gen
                             for t in tokens:
                                 # The engine settles a text prompt's output cap before its first token.
-                                if isinstance(ids, PromptText) and ids.max_new:
-                                    max_new = ids.max_new
+                                if isinstance(prompt, PromptText) and prompt.n is not None and not pt_settled:
+                                    pt_settled = True
+                                    # PT reports this segment's cap. Only a strict clip reduces total room.
+                                    if prompt.max_new is not None and prompt.max_new < segment_cap:
+                                        max_new = min(max_new, segment_base + prompt.max_new)
                                 if thinking and not budget_ready and (not isinstance(ids, PromptText) or ids.n is not None):
                                     budget = self.answer_budget(budget_req, max_new, budget)
                                     budget_ready = True
+                                if report_progress and not cancel.is_set():
+                                    counts = self.prompt_progress(len(prompt))
+                                    if counts is not None:
+                                        if t is not None:
+                                            counts["processed"] = counts["total"]
+                                        if counts != progress_previous:
+                                            progress_previous = counts
+                                            yield "prompt_progress", counts
+                                if t is not None:
+                                    report_progress = False
                                 if t is None:               # heartbeat
                                     if isinstance(ids, PromptText) and ids.n is not None and st.get("prompt_tokens") != ids.n:
                                         with self.status_lock:  # the engine has counted the prompt
-                                            st.update(prompt_tokens=ids.n, max_tokens=ids.max_new or max_new)
+                                            st.update(prompt_tokens=ids.n, max_tokens=max_new)
                                     last_print = self._progress(last_print, st=st)
                                     last_out = time.monotonic()
                                     yield "ping", None
@@ -1449,12 +1498,17 @@ class Service:
                                 self._say_died(e)
                                 if not leaving and not cancel.is_set():
                                     raise
-                        run_last = getattr(self.engine, "last", None)
-                        if mini_on and isinstance(run_last, dict) and run_last is not segment_last:
-                            mini_segments.append(dict(run_last))
+                            finally:
+                                run_last = getattr(self.engine, "last", None)
+                                if isinstance(run_last, dict) and run_last is not segment_last:
+                                    segments.append(dict(run_last))
+                        if isinstance(run_last, dict) and run_last is not segment_last and run_last.get("finish") == "grammar_error":
+                            finish = "error"
+                            raise EngineError("the grammar allowed no token to continue the reply")
                         if reused0 is None and isinstance(run_last, dict) and run_last is not engine_last0 \
                                 and run_last.get("reused") is not None:
-                            reused0 = min(int(run_last["reused"]), len(ids))    # later passes extend this reply
+                            reused0 = int(run_last["reused"])    # later passes extend this reply
+                        report_progress = False          # later segments do not report first-prompt progress
                         if mini_body is not None and not cancel.is_set():
                             batch_count += 1
                             if batch_count > mini_batch.MAX_BATCHES + 1:
@@ -1537,6 +1591,9 @@ class Service:
                         prompt = prompt + seg + extra
                     if cancel.is_set():
                         finish = "cancel"
+                    elif finish == "length" and n + inserted < max_new and self.stopping.is_set():
+                        finish = "error"
+                        raise EngineDied("the server is stopping")
                 except GeneratorExit:                  # client disconnected
                     finish = "disconnect"
                     raise
@@ -1547,17 +1604,18 @@ class Service:
                             # same object as before: no DONE arrived
                             last = dict(getattr(self.engine, "last", {}) or {}) \
                                 if getattr(self.engine, "last", None) is not engine_last0 else {}
-                            if batch_count and len(mini_segments) > 1:
-                                for key in ("decode_ms", "generated", "hits", "lookups", "offloaded",
+                            if len(segments) > 1:
+                                for key in ("decode_ms", "generated", "hits", "lookups", "offloaded", "file_reads",
                                             "drafts_offered", "drafts_accepted"):
-                                    if all(segment.get(key) is not None for segment in mini_segments):
-                                        last[key] = sum(segment[key] for segment in mini_segments)
-                                # Keep the HTTP prompt/usage anchored to segment one, not the appended batch suffix.
-                                last["prompt_read"] = mini_segments[0].get("prompt_read")
-                                last["prompt_ms"] = mini_segments[0].get("prompt_ms")
-                                print("[server] mini batch cache: " + "; ".join(
-                                    f"{seg.get('reused', '?')}/{seg.get('prompt_tokens', '?')} reused"
-                                    for seg in mini_segments), flush=True)
+                                    values = [segment.get(key) for segment in segments]
+                                    if all(value is not None for value in values):
+                                        last[key] = sum(values)
+                                last["prompt_read"] = segments[0].get("prompt_read")
+                                last["prompt_ms"] = segments[0].get("prompt_ms")
+                                if batch_count:
+                                    print("[server] mini batch cache: " + "; ".join(
+                                        f"{seg.get('reused', '?')}/{seg.get('prompt_tokens', '?')} reused"
+                                        for seg in segments), flush=True)
                             if reused0 is not None and last.get("reused") is not None:
                                 last["reused"] = reused0
                             started = st.get("started", time.time())
@@ -1567,7 +1625,12 @@ class Service:
                             pcie_share = round(last["offloaded"] / routed, 3) \
                                 if last.get("offloaded") is not None and routed else None
                             ssd_share = round(last["file_reads"] / routed, 3) if last.get("file_reads") and routed else None
-                            seen = prompt_tokens_seen(len(ids), last)   # less than len(ids) when cancelled mid-read
+                            counted = (segments[0].get("prompt_tokens") if segments else None) or len(ids)
+                            seen = prompt_tokens_seen(counted, last)   # less than len(ids) when cancelled mid-read
+                            if cache_trace.ENABLED:
+                                cache_trace.done((sampling or {}).get(cache_trace.KEY), seen=seen, reused=last.get("reused"),
+                                                 generated=n, finish=finish, cancelled=cancel.is_set(),
+                                                 elapsed_ms=round((time.time() - started) * 1000))
                             self.requests_done += 1
                             for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("written", n),
                                              ("prompt_ms", last.get("prompt_ms") or 0.0),
@@ -1597,10 +1660,10 @@ class Service:
                             fresh = getattr(self.engine, "last", None)
                             if fresh is not None and fresh is not before:      # a DONE line arrived for this request
                                 timings = request_timings(seen, n, last)
-                                if timings is not None and batch_count and len(mini_segments) > 1:
+                                if timings is not None and batch_count and len(segments) > 1:
                                     timings["mini_segment_cache"] = [
                                         {"reused": seg.get("reused"), "fresh": seg.get("prompt_read"),
-                                         "prompt_tokens": seg.get("prompt_tokens")} for seg in mini_segments
+                                         "prompt_tokens": seg.get("prompt_tokens")} for seg in segments
                                     ]
                                 self.last_timings = dict(timings, at=int(time.time())) if timings else None
                             self.last_request_at = time.time()
@@ -1638,8 +1701,10 @@ class Service:
             yield "event", ev
         if stops is not None and stops.hit is None and stops.held:
             yield "event", Event("content", stops.flush())     # the held tail was not a stop string
+        # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
-                "timings": timings, "reasoning_tokens": thinking_n}
+                "timings": timings, "reasoning_tokens": thinking_n,
+                "prompt_tokens": len(ids) if counted is None else counted}
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
         yield "done", done

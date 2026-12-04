@@ -53,4 +53,40 @@ int main() {
     pool.release(next_request);
     pool.release(long_request);
     assert(pool.available() == pool.capacity());
+
+    // All logical capacity is charged. The physical alias still leaves space
+    // for an independent page, and dropping either owner keeps the other alive.
+    for (const bool donor_first : {false, true}) {
+        Pool small(6);
+        Pool::Lease a, b, c, replacement;
+        for (auto* lease : {&a, &b, &c}) {
+            assert(small.reserve(*lease, 2));
+            assert(small.materialize(*lease, 2));
+        }
+        const auto shared = a.pages()[0];
+        small.pin_page(shared);
+        small.remap_page(b, 0, shared);
+        small.pin_page(b.pages()[0]);
+        small.remap_page(c, 0, b.pages()[0]);
+        assert(small.refs(shared) == 3 && small.available() == 0);
+
+        const auto private_page = small.take_page();
+        assert(private_page != shared);
+        small.remap_page(c, 0, private_page);
+        assert(small.refs(shared) == 2 && small.refs(private_page) == 1);
+        assert(small.available() == 0);
+        small.release(donor_first ? a : b);
+        auto& survivor = donor_first ? b : a;
+        assert(survivor.pages()[0] == shared && small.refs(shared) == 1);
+        assert(small.reserve(replacement, 2) && small.materialize(replacement, 2));
+        for (const auto id : replacement.pages()) assert(id != shared && id != private_page);
+        assert(small.trim(c, 1));
+        small.release(survivor);
+        assert(small.refs(shared) == 0);
+        small.release(c);
+        small.release(replacement);
+        assert(small.reserve(a, 6) && small.materialize(a, 6));
+        assert(std::set<uint32_t>(a.pages().begin(), a.pages().end()).size() == 6);
+        small.release(a);
+    }
 }

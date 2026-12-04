@@ -24,6 +24,7 @@ Flow Request::parse() {
     req_top_p = 1.0f;
     req_top_k = 0;    // absent: no top-k limit (the whole vocabulary)
     req_seed = 0;
+    req_cache_trace = 0;
     req_seed_given = false;   // absent: a seed from the clock
     req_min_p = 0.0f;
     req_penalty_repeat = 1.0f;
@@ -88,6 +89,7 @@ Flow Request::parse() {
             else if (key == "penalty_freq") req_penalty_freq = fv;
             else if (key == "penalty_present") req_penalty_present = fv;
             else if (key == "seed") { req_seed = std::strtoull(tok.c_str() + eq + 1, nullptr, 10); req_seed_given = true; }
+            else if (key == "cache_trace") req_cache_trace = std::strtoull(tok.c_str() + eq + 1, nullptr, 10);
             else if (key == "relax") req_relax = fv;
             else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);

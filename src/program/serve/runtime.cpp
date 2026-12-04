@@ -72,6 +72,7 @@ bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey
     for (const ConvCheckpoint& c : cks) deepest = std::max<int64_t>(deepest, (int64_t) c.ids.size());
     if (deepest <= 0) deepest = (int64_t) ids.size();
     auto& dest = store ? *store : disk_store();
+    if (!dest.accepts_token_extent(ids.size())) return true;
     const auto m = dest.best(ids.data(), ids.size(), imgs, cvec);
     // Restore leaves one token to evaluate, so it can miss a complete image with no earlier checkpoint.
     return (m.tokens > 0 && m.tokens + kDiskStaleTokens >= deepest) || dest.holds(ids, imgs, cvec);

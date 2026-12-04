@@ -311,6 +311,12 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
             basalt::log::warn("basalt generate", "PCIe probe failed -> pcie_frac default %.2f", base);
         }
     }
+    const double pcie_pin = basalt::core::exp_flag("pcie_tuner_pin_q8", -1.0);
+    if (pcie_pin >= 0.0 && pcie_pin <= 256.0) {
+        o.pcie_frac = static_cast<int>(pcie_pin) / 256.0;
+        basalt::log::info("basalt generate", "PCIe share pinned at %.2f (Q8=%d)",
+                         o.pcie_frac, static_cast<int>(pcie_pin));
+    }
     if (!basalt::kernels::cpu::cpu_avx512_ok())
         basalt::log::warn("basalt generate", "this CPU has no AVX-512: the expert kernels run on %s "
                              "(multi-token for the i-quant gate/up rows)",

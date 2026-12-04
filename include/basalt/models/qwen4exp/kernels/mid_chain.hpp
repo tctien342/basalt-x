@@ -1,7 +1,7 @@
 // include/basalt/models/qwen4exp/kernels/mid_chain.hpp - a GDN layer's middle as ONE persistent kernel.
 //
-// qkv + z projections -> recurrence -> output projection, the same operations (and bits) as dense_tc_pair,
-// dec_gdn_rec and dense_tc in sequence.  It runs between the layer's two hc reads (which stay hc_fused_read): its input
+// qkv + z projections -> recurrence -> optional output projection. It runs between the layer's two hc reads
+// (which stay hc_fused_read). The full chain may use a different output reduction from dense_tc. Its input
 // is the first read's q8_1 rows and mixed output, its result the output projection's `bo`, which the second read adds.
 // One CTA per SM (a device with fewer than 170 SMs runs fewer, each taking more tiles and heads); the phases hand over through counters in global memory.  The kernel needs every CTA resident, so it
 // must be launched with the stream drained of kernels that wait on later work (it is a programmatic dependent of the
@@ -15,6 +15,9 @@ namespace basalt::kernels {
 
 constexpr int kMidChainMaxT = 8;
 
+/// Last stage executed. Recurrence publishes rec.yq but does not read output weights or write bo.
+enum class MidChainStop { pair, recurrence, projection };
+
 struct MidChainArgs {
     int T = 0;                       ///< window rows, 1..kMidChainMaxT
     const void* xq = nullptr;        ///< the first read's q8_1 rows: row t at xq + t * (n_embd / 32) * 36
@@ -26,7 +29,7 @@ struct MidChainArgs {
     float* bo = nullptr;             ///< the output projection's result, row t at bo + t * 2560
     int ord = 0;                     ///< launch ordinal within the graph (0 = the first: it zeroes the hand-off counters first)
     int ctas = 0;                    ///< bench/test: a grid smaller than the device's (0: one CTA per SM, at most 170)
-    bool pair_only = false;          ///< bench: stop after the projection pair
+    MidChainStop stop = MidChainStop::projection;
     unsigned long long* stamps = nullptr;   ///< bench: [ord][kMidStampCtas][kMidStampPts] phase times (null: no stamping)
 };
 constexpr int kMidStampCtas = 170, kMidStampPts = 24;

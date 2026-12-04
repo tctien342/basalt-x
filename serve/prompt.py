@@ -28,6 +28,19 @@ def overflow_error(n: int, max_new: int, ctx: int) -> ValueError:
                       "the --config file) to shorten it to the room left")
 
 
+class RenderedIds(list[int]):
+    """Tokenized text with optional provenance for an earlier generated suffix."""
+
+    __slots__ = ("tokenizer", "input_tokens", "projection", "canonical")
+
+    def __init__(self, ids, tokenizer, input_tokens: int = 0, projection: bool = True, canonical=None):
+        super().__init__(ids)
+        self.tokenizer = tokenizer
+        self.input_tokens = input_tokens
+        self.projection = projection
+        self.canonical = canonical
+
+
 class PromptText:
     def __init__(self, tokenizer, text: str, plain=(), tail: str = "", clip: bool = False, context_limit: int | None = None):
         self.tok = tokenizer

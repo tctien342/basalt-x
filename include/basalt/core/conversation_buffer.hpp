@@ -7,10 +7,25 @@
 #include <initializer_list>
 #include <memory>
 #include <new>
+#include <unordered_set>
 #include <utility>
 #include <vector>
 
 namespace basalt::core {
+
+// A read-only view of heap payloads. The pointer is an allocation identity for
+// one observation only; the ledger never retains or dereferences it.
+class ConversationPayloadLedger {
+public:
+    void account(const void* allocation, size_t bytes) {
+        if (allocation && bytes && seen_.insert(allocation).second) bytes_ += bytes;
+    }
+    size_t bytes() const { return bytes_; }
+    size_t allocations() const { return seen_.size(); }
+private:
+    std::unordered_set<const void*> seen_;
+    size_t bytes_ = 0;
+};
 
 // Snapshot-owned host storage. The ordinary copy owns independent bytes.
 // An explicit parked-prefix share keeps the payload until either owner writes it.
@@ -58,6 +73,9 @@ public:
         for (const auto& segment : segments_)
             if (!only_unique || !segment.shared()) n += segment.capacity() + Segment::overhead;
         return n;
+    }
+    void account_payload(ConversationPayloadLedger& ledger) const {
+        for (const auto& segment : segments_) ledger.account(segment.data(), segment.capacity());
     }
     // Includes the old directory while reserve allocates its replacement.
     // Saturation makes an overflowing estimate fail admission before resize.

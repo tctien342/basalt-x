@@ -537,7 +537,6 @@ private:
 // drafts of its next window, which run while its tokens go out.
 bool SessionRuntime::next_batch_window() {
     std::vector<int32_t> history;
-    std::vector<float> grammar_bias;
     std::vector<float> lp_rows;   // a logprobs slot's kept rows (row_logprobs)
     const auto failed = [&](const std::string& m) {
         std::printf("ERR %s\n", m.c_str());
@@ -574,28 +573,47 @@ bool SessionRuntime::next_batch_window() {
         if (const basalt::model::Result r = session().decode_window(d); !r.ok()) return failed(r.message);
         int a = 0;
         while (a < T - 1 && win_[(size_t) a + 1] == out_[(size_t) a]) ++a;
+        bool grammar_dead = false;
         if (sl.guard != nullptr && sl.guard->on()) {
-            // the first pick the grammar refuses is drawn again under its mask, and the window ends there
-            const int miss = sl.guard->scan(out_.data(), a + 1);
+            int candidate_end = a + 1;
+            for (int i = 0; i < candidate_end; ++i) {
+                const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) out_[(size_t) i]) != o.eos_ids.end();
+                if (eos || sl.stop || sl.produced + i + 1 >= sl.max_new || sl.p + i + 3 > o.max_context) {
+                    candidate_end = i + 1;
+                    break;
+                }
+            }
+            const int miss = sl.guard->scan(out_.data(), candidate_end);
             if (miss >= 0) {
-                sl.guard->mask_bias({}, grammar_bias);
-                int32_t y = -1;
-                if (const basalt::model::Result r = session().resample_row(miss, grammar_bias.data(), y); !r.ok()) return failed(r.message);
-                out_[(size_t) miss] = y;
+                const auto result = sl.guard->redraw({},
+                    [&](const std::vector<float>& bias, int32_t& token) {
+                        const auto draw = session().resample_row(miss, bias.data(), token);
+                        if (!draw.ok()) err = draw.message;
+                        return draw.ok();
+                    },
+                    [&](std::vector<float>& logits) {
+                        logits.resize((size_t) n_vocab);
+                        const auto read = session().copy_logits(miss, logits.data());
+                        if (!read.ok()) err = read.message;
+                        return read.ok();
+                    }, out_[(size_t) miss]);
+                if (result == basalt::program::grammar::Redraw::failed)
+                    return failed(err.empty() ? "grammar: masked redraw failed" : err);
                 a = miss;
-                if (!sl.guard->take(y)) basalt::log::info("basalt grammar", "slot %d: the masked draw was token %d", b, (int) y);
+                grammar_dead = result == basalt::program::grammar::Redraw::dead;
             }
         }
+        const int emit = a + 1 - (grammar_dead ? 1 : 0);
         sl.drafts_offered += T - 1;
         sl.drafts_accepted += a;
         std::string line = "BT " + std::to_string(b);
         const char* fin = nullptr;
-        if (sl.lp_top >= 0) {   // the kept rows' logprobs, read before the drafts touch the head
-            lp_rows.resize((size_t) (a + 1) * basalt::kernels::kLogprobStride);
-            if (const basalt::model::Result r = session().row_logprobs(0, a + 1, out_.data(), sl.lp_top, lp_rows.data()); !r.ok())
+        if (sl.lp_top >= 0 && emit > 0) {   // the kept rows' logprobs, read before the drafts touch the head
+            lp_rows.resize((size_t) emit * basalt::kernels::kLogprobStride);
+            if (const basalt::model::Result r = session().row_logprobs(0, emit, out_.data(), sl.lp_top, lp_rows.data()); !r.ok())
                 return failed(r.message);
         }
-        for (int i = 0; i <= a && fin == nullptr; ++i) {
+        for (int i = 0; i < emit && fin == nullptr; ++i) {
             const int32_t y = out_[(size_t) i];
             if (sl.lp_top >= 0)   // ahead of the BT line
                 basalt::protocol::emit_text("BP " + std::to_string(b) +
@@ -608,6 +626,7 @@ bool SessionRuntime::next_batch_window() {
             const bool eos = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) y) != o.eos_ids.end();
             fin = eos ? "stop" : sl.stop ? "cancel" : sl.produced >= sl.max_new || sl.p + 2 > o.max_context ? "length" : nullptr;
         }
+        if (grammar_dead) fin = "grammar_error";
         sl.n_dr = 0;
         bool drafting = false;
         if (fin == nullptr && session().max_window() > 1) {
@@ -615,7 +634,7 @@ bool SessionRuntime::next_batch_window() {
             if (!r.ok() && r.status != basalt::model::Status::NotImplemented) return failed(r.message);
             drafting = r.ok();
         }
-        basalt::protocol::emit_text(line + "\n");
+        if (emit > 0) basalt::protocol::emit_text(line + "\n");
         basalt::core::progress_beat();
         if (drafting) {
             const int max_n = std::min(drafts_ahead(T, session().max_window()), (int) std::size(sl.dr));
@@ -627,7 +646,7 @@ bool SessionRuntime::next_batch_window() {
                         std::chrono::duration<double, std::milli>(Clock::now() - sl.t0).count(),
                         (long long) sl.drafts_accepted, (long long) sl.drafts_offered);
             sl.active = false;
-            sl.cached = o.prompt_cache > 0;
+            sl.cached = o.prompt_cache > 0 && !grammar_dead;
             sl.idle_busy = busy_now();
             sl.guard.reset();
         }

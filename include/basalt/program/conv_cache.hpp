@@ -24,8 +24,11 @@
 // the oldest checkpoint leaves - the previous behaviour, one slot = the newest point only.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
+#include <numeric>
+#include <vector>
 
 namespace basalt::program::conv_cache {
 
@@ -38,6 +41,49 @@ inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap) {
     for (size_t i = 2; i < n; ++i)
         if (stamps[i] < stamps[v]) v = i;
     return v;
+}
+
+// Preserve the shallow root and three deepest restore points. Dropping a midpoint
+// adds (depth - previous) * (next - depth) tokens of replay across its affected forks.
+template<class Checkpoints>
+size_t coverage_eviction_victim(const Checkpoints& checks) {
+    std::vector<size_t> order(checks.size());
+    std::iota(order.begin(), order.end(), size_t{0});
+    std::stable_sort(order.begin(), order.end(), [&](size_t a, size_t b) {
+        return checks[a].ids.size() < checks[b].ids.size();
+    });
+    size_t victim = order[1];
+    uint64_t least_cost = UINT64_MAX;
+    for (size_t i = 1; i + 3 < order.size(); ++i) {
+        const size_t pos = order[i];
+        const uint64_t left = checks[pos].ids.size() - checks[order[i - 1]].ids.size();
+        const uint64_t right = checks[order[i + 1]].ids.size() - checks[pos].ids.size();
+        const uint64_t cost = left * right;
+        if (cost < least_cost || (cost == least_cost && checks[pos].used < checks[victim].used)) {
+            least_cost = cost;
+            victim = pos;
+        }
+    }
+    return victim;
+}
+
+// Report the first image disagreement inside the comparable token extent.
+// Ordered keys include the start and an internal embedding identity. Only the
+// position leaves this helper; the identity stays inside the worker.
+template<class Images>
+int64_t first_media_change(const Images& held, const Images& incoming, int64_t limit) {
+    const auto [a, b] = std::mismatch(held.begin(), held.end(), incoming.begin(), incoming.end());
+    const int64_t previous = a == held.end() ? limit : a->start;
+    const int64_t current = b == incoming.end() ? limit : b->start;
+    const auto first = std::min(previous, current);
+    return first < limit ? first : -1;
+}
+
+template<class Images>
+bool after_last_media(const Images& images, int64_t boundary, int64_t token,
+                      int64_t image_pad, int64_t video_pad) {
+    return !images.empty() && images.back().start < boundary &&
+           token != image_pad && (video_pad < 0 || token != video_pad);
 }
 
 }  // namespace basalt::program::conv_cache

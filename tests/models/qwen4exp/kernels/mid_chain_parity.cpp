@@ -383,6 +383,82 @@ int main(int argc, char** argv) {
     }
 
     grid = 0;
+    // Compare two layers in one graph, with packed input/output aliasing and no host fence between them.
+    // The compatibility reference is the actual regular dense projection on this device, even below 160 SMs.
+    for (const int width : {1, 4, TM}) {
+        const size_t qbytes = (size_t) width * (ZV / 32) * 36;
+        const size_t obytes = (size_t) width * N * sizeof(float);
+        const size_t stride = qbytes + 2 * obytes;
+        const size_t state_floats = (size_t) S * HV * S + (size_t) C * 3;
+        std::array<const Layer*, 2> chain{&layers.front(), &layers.back()};
+        std::array<std::vector<float>, 2> saved;
+        for (size_t i = 0; i < chain.size(); ++i) {
+            saved[i].resize(state_floats);
+            CK(cudaMemcpy(saved[i].data(), chain[i]->rec.state, state_floats * sizeof(float), cudaMemcpyDeviceToHost));
+        }
+        uint8_t* buf = nullptr;
+        CK(cudaMalloc(&buf, chain.size() * stride));
+        auto run_boundary = [&](bool fused) {
+            cudaGraph_t g;
+            cudaGraphExec_t ge;
+            CK(cudaStreamBeginCapture(s, cudaStreamCaptureModeGlobal));
+            K::PdlScope ordered(false);
+            for (size_t i = 0; i < chain.size(); ++i) {
+                const Layer& w = *chain[i];
+                K::hc_fused_read(hcargs(0, width), s);
+                CK(cudaMemsetAsync(b.bo2, 0x5a, obytes, s));
+                auto a = mid_args(w, width, true);
+                if (fused) {
+                    a.ord = (int) i;
+                    a.stop = K::MidChainStop::recurrence;
+                    K::mid_chain(a, s);
+                } else {
+                    K::dense_tc_pair(w.tq, w.wq, b.qkv, NQ, w.tz, w.wz, b.z, NZ, b.xq1, N, width, s);
+                    K::dec_gdn_rec(a.rec, width, s);
+                }
+                auto* out = buf + i * stride;
+                CK(cudaMemcpyAsync(out, b.xq1, qbytes, cudaMemcpyDeviceToDevice, s));
+                CK(cudaMemcpyAsync(out + qbytes, b.bo2, obytes, cudaMemcpyDeviceToDevice, s));
+                K::dense_tc(w.to, w.wo, b.xq1, b.bo2, NO_IN, N, width, s);
+                CK(cudaMemcpyAsync(out + qbytes + obytes, b.bo2, obytes, cudaMemcpyDeviceToDevice, s));
+                K::hc_fused_read(hcargs(1, width), s);
+            }
+            CK(cudaStreamEndCapture(s, &g));
+            CK(cudaGraphInstantiate(&ge, g, 0));
+            std::array<std::vector<uint8_t>, 3> captures;
+            for (auto& bytes : captures) {
+                reset();
+                CK(cudaGraphLaunch(ge, s));
+                CK(cudaStreamSynchronize(s));
+                bytes.resize(chain.size() * stride);
+                CK(cudaMemcpy(bytes.data(), buf, bytes.size(), cudaMemcpyDeviceToHost));
+            }
+            CK(cudaGraphExecDestroy(ge));
+            CK(cudaGraphDestroy(g));
+            return captures;
+        };
+        const auto regular = run_boundary(false);
+        const auto fused = run_boundary(true);
+        bool pass = true;
+        for (size_t i = 0; i < chain.size(); ++i) {
+            const size_t at = i * stride;
+            for (size_t rep = 0; rep < fused.size(); ++rep) {
+                const auto first = fused[rep].begin() + at;
+                pass &= std::equal(first, first + stride, regular[0].begin() + at);
+                pass &= std::equal(regular[rep].begin() + at, regular[rep].begin() + at + stride,
+                                   regular[0].begin() + at);
+                pass &= std::all_of(first + qbytes, first + qbytes + obytes, [](uint8_t x) { return x == 0x5a; });
+            }
+            std::vector<float> current(state_floats);
+            CK(cudaMemcpy(current.data(), chain[i]->rec.state, state_floats * sizeof(float), cudaMemcpyDeviceToHost));
+            pass &= std::memcmp(saved[i].data(), current.data(), state_floats * sizeof(float)) == 0;
+        }
+        CK(cudaFree(buf));
+        std::printf("recurrence boundary T=%d two-layer graph x3 packed/projected/sentinel/state: %s\n",
+                    width, pass ? "bitwise" : "DIFFER");
+        if (!pass) ++bad;
+    }
+
     // the projections against a double-precision CPU reference (Q6_K, then the Q8_0 triple), from the q8_1 rows the kernels read
     for (const size_t li : {(size_t) 0, layers.size() - 1}) for (const int T : {3, TM}) {
         const Layer& w = layers[li];
@@ -460,7 +536,7 @@ int main(int argc, char** argv) {
                     K::dense_tc_pair(w.tq, w.wq, b.qkv, NQ, w.tz, w.wz, b.z, NZ, b.xq1, N, T, st);
                 } else if (m == kMid || m == kMidPair) {
                     K::MidChainArgs a = mid_args(w, T, true);
-                    a.ord = idx; a.pair_only = m == kMidPair;
+                    a.ord = idx; a.stop = m == kMidPair ? K::MidChainStop::pair : K::MidChainStop::projection;
                     K::PdlScope pm(true, idx == 0);
                     K::mid_chain(a, st);
                 }

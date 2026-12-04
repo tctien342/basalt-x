@@ -131,8 +131,16 @@ bool QfnRuntime::probe_adapt(const std::string& cmd, std::string& e) {
     // the target is the set of experts: one already in a slot stays there, each missing one takes the slot of
     // an expert outside the set (its own target slot first)
     std::vector<std::pair<int32_t, int32_t>> todo, later;
-    const auto pair_up = [](const std::vector<std::pair<int32_t, int32_t>>& want, const std::vector<int32_t>& res,
-                            const std::vector<int32_t>& holder, std::vector<std::pair<int32_t, int32_t>>& out) {
+    const auto pair_up = [&](const std::vector<std::pair<int32_t, int32_t>>& want, const std::vector<int32_t>& res,
+                            const std::vector<int32_t>& holder, std::vector<std::pair<int32_t, int32_t>>& out,
+                            const basalt::core::ExpertCache& cache) {
+        const uint64_t* offsets = cache.slot_offsets();
+        const auto fits = [&](size_t slot, int32_t expert) {
+            if (offsets == nullptr) return true;
+            const uint64_t end = slot + 1 < (size_t) cache.full_slots()
+                ? offsets[slot + 1] : (uint64_t) cache.full_bytes();
+            return lay.blob_bytes(expert / g.n_expert) <= end - offsets[slot];
+        };
         std::vector<uint8_t> in_set(res.size(), 0);
         for (const auto& w : want)
             if (w.first >= 0 && w.first < (int32_t) holder.size()) in_set[(size_t) w.second] = 1;
@@ -141,18 +149,26 @@ bool QfnRuntime::probe_adapt(const std::string& cmd, std::string& e) {
         std::vector<int32_t> missing;
         for (const auto& w : want) {
             if (!in_set[(size_t) w.second] || res[(size_t) w.second] >= 0) continue;
-            if (free_slot[(size_t) w.first]) { out.push_back(w); free_slot[(size_t) w.first] = 0; }
+            if (free_slot[(size_t) w.first] && fits((size_t) w.first, w.second)) {
+                out.push_back(w);
+                free_slot[(size_t) w.first] = 0;
+            }
             else missing.push_back(w.second);
         }
-        size_t sl = 0;
+        size_t cursor = 0;
         for (int32_t i : missing) {
-            while (sl < free_slot.size() && !free_slot[sl]) ++sl;
-            if (sl == free_slot.size()) break;
-            out.emplace_back((int32_t) sl, i);
-            free_slot[sl] = 0;
+            size_t slot = offsets == nullptr ? cursor : 0;
+            while (slot < free_slot.size() && !(free_slot[slot] && fits(slot, i))) ++slot;
+            if (slot == free_slot.size()) {
+                if (offsets == nullptr) break;
+                continue;
+            }
+            out.emplace_back((int32_t) slot, i);
+            free_slot[slot] = 0;
+            if (offsets == nullptr) cursor = slot + 1;
         }
     };
-    pair_up(want_main, host_res, holder, todo);
+    pair_up(want_main, host_res, holder, todo, xcache);
     struct Mv { int32_t slot, in, out; uint64_t off; bool xchg; };
     std::vector<Mv> mv;
     int64_t moved = 0, kept = 0;
@@ -237,7 +253,7 @@ bool QfnRuntime::probe_adapt(const std::string& cmd, std::string& e) {
         for (const auto& sw : want_peer)
             if (host_res[(size_t) sw.second] < 0) pwant.push_back(sw);
             else ++kept;   // the main card holds it
-        pair_up(pwant, pres, pholder, pw);
+        pair_up(pwant, pres, pholder, pw, peer.cache());
         if (!peer.place(pw, peer_moved, e)) { e = "PROBE adapt: " + e; return false; }
     }
     // the adaptation and the draft policy start again, as after a load

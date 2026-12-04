@@ -5,6 +5,7 @@ import hashlib
 import io
 import json
 import os
+import shutil
 import subprocess
 import tempfile
 import threading
@@ -15,6 +16,7 @@ from pathlib import Path
 from typing import NamedTuple
 
 from serve.engine import lifeline
+from serve.engine.errors import EngineDied
 from serve.engine.image_source import VIDEO, ImageSources, load_image
 from serve.engine.process import frame_pipes
 from serve.util.console import tagged
@@ -159,13 +161,18 @@ class Vision:
     def __init__(self, cfg: dict, log=None, env: dict | None = None, start: bool = True):
         """`start` false: down until the service restarts it, as an unloaded encoder is."""
         args = [cfg["vision_bin"], "--model", cfg["model"]] + (["--gpu"] if cfg.get("gpu") else [])
-        self.dir = Path(tempfile.mkdtemp(prefix="basalt-vision-"))
+        self._make_work_dir()
         self.spawn = (args, log, env)                   # to start again
         self.stopped = False
         self.ready_s = 0.0                              # last start's time to READY
         self.proc = None
         if start:
-            self._start()
+            try:
+                self._start()
+            except BaseException:
+                self._quit()
+                shutil.rmtree(self._work_dir, ignore_errors=True)
+                raise
         else:
             self.stopped = True
         self.lock = threading.Lock()
@@ -173,6 +180,29 @@ class Vision:
         self.cache_bytes = 0
         self.pinned: dict[str, int] = {}                # image -> requests using it
         self.videos: dict[str, VideoRows] = {}          # a cached video's groups, beside its cache entry
+
+    def _make_work_dir(self):
+        self.dir = self._work_dir = Path(tempfile.mkdtemp(prefix="basalt-vision-"))
+        self._work_cv = threading.Condition()
+        self._working = 0
+        self._closing = False
+        self._closed = False
+
+    def _begin_work(self):
+        with self._work_cv:
+            if self._closing:
+                raise EngineDied("the server is stopping")
+            self._working += 1
+
+    def _end_work(self):
+        with self._work_cv:
+            self._working -= 1
+            if self._closing and not self._working:
+                try:
+                    self._finish_close()
+                finally:
+                    self._work_cv.notify_all()
+            return self._closing
 
     def _start(self):
         args, log, env = self.spawn
@@ -230,7 +260,7 @@ class Vision:
 
     def unload(self):
         """Stop the encoder; encoded images stay cached on disk."""
-        self.close()
+        self._quit()
         self.stopped = True
 
     def restart(self):
@@ -321,6 +351,7 @@ class Vision:
 
     def encode(self, images: list[bytes]) -> tuple[Path, list[int]]:
         """Encode a request's images (from read) into one embeddings file; return it and each image's token count."""
+        self._begin_work()
         pins = []
         try:
             encoded = self._encode_pinned(images, pins)
@@ -332,18 +363,16 @@ class Vision:
             except BaseException:                       # no partial file is left behind
                 combined.unlink(missing_ok=True)
                 raise
-            return combined, [n for _, n, _ in encoded]
         finally:
-            with self.lock:
-                for k in pins:
-                    self.pinned[k] -= 1
-                    if not self.pinned[k]:
-                        del self.pinned[k]
-                self._evict()
+            closing = self._release_work(pins)
+        if closing:
+            raise EngineDied("the server is stopping")
+        return combined, [n for _, n, _ in encoded]
 
     def encode_media(self, jobs: list) -> tuple[Path, list]:
         """Encode a request's images and videos, (kind, bytes, video options) in prompt order, into one embeddings
         file; return it and per item an image's token count or a video's VideoRows."""
+        self._begin_work()
         pins = []
         try:
             images = self._encode_pinned([data for kind, data, _ in jobs if kind == "image"], pins)
@@ -362,14 +391,23 @@ class Vision:
             except BaseException:
                 combined.unlink(missing_ok=True)
                 raise
-            return combined, [r for _, r in parts]
         finally:
+            closing = self._release_work(pins)
+        if closing:
+            raise EngineDied("the server is stopping")
+        return combined, [r for _, r in parts]
+
+    def _release_work(self, pins):
+        try:
             with self.lock:
-                for k in pins:
-                    self.pinned[k] -= 1
-                    if not self.pinned[k]:
-                        del self.pinned[k]
+                for key in pins:
+                    self.pinned[key] -= 1
+                    if not self.pinned[key]:
+                        del self.pinned[key]
                 self._evict()
+        finally:
+            closing = self._end_work()
+        return closing
 
     def _encode_video(self, data: bytes, opts: dict, pins: list[str]) -> tuple[Path, VideoRows]:
         """One video through ENCV, cached by its bytes and the sampling asked for."""
@@ -493,15 +531,33 @@ class Vision:
             self.cache_bytes -= size
             self.videos.pop(k, None)
 
-    def close(self):
-        if self.proc is None:
+    def _quit(self):
+        proc = self.proc
+        if proc is None or proc.poll() is not None:
             return
         try:
-            self.proc.stdin.write("QUIT\n")
-            self.proc.stdin.flush()
-            self.proc.wait(timeout=10)
-        except Exception:
-            self.proc.kill()
+            proc.stdin.write("QUIT\n")
+            proc.stdin.flush()
+            proc.wait(timeout=10)
+        except (OSError, ValueError, subprocess.TimeoutExpired):
+            proc.kill()
+            proc.wait(timeout=10)
+
+    def close(self):
+        """Quiesce scratch users before stopping the sidecar and removing its work directory."""
+        with self._work_cv:
+            self._closing = True
+            self._work_cv.notify_all()
+            if self._work_cv.wait_for(lambda: not self._working, timeout=10):
+                self._finish_close()
+            # A slow encode retains its files and performs final close when it releases them.
+
+    def _finish_close(self):
+        if not self._closed:
+            self._quit()
+            self.stopped = True
+            shutil.rmtree(self._work_dir, ignore_errors=True)
+            self._closed = True
 
 
 class EngineVision(Vision):
@@ -510,7 +566,7 @@ class EngineVision(Vision):
     in_engine = True
 
     def __init__(self, cfg: dict):
-        self.dir = Path(tempfile.mkdtemp(prefix="basalt-vision-"))
+        self._make_work_dir()
         self.engine = None                              # set by attach() once the engine exists
         self.stopped = False
         self.ready_s = 0.0
@@ -540,8 +596,8 @@ class EngineVision(Vision):
     def restart(self):
         pass
 
-    def close(self):
-        pass
+    def _quit(self):
+        pass                                        # the service stops the native engine before closing vision
 
     def _encode_pinned(self, images: list[bytes], pins: list[str]) -> list[tuple[Path, int, int]]:
         return self._encode_native(images, pins, self.engine)

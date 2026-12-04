@@ -316,6 +316,59 @@ void mapped_int8_capture() {
     }
     uint64_t fingerprint = 0;
     check(conversation_kv_verify(image, st, g, 9, false, fingerprint, error), "verify mapped INT8 data and scales");
+    st.shared_residency = true;
+    const auto cow_copy_calls = copy_calls;
+    check(conversation_kv_copy_page(st, g, pages[0], 5, error), "detach one physical INT8 page for a partial rewind");
+    check(copy_calls - cow_copy_calls == 4, "detach only the K/V codes and scales for one page");
+    for (size_t part = 0; part < 4; ++part) {
+        const size_t page_bytes = source.data[part].size() / st.n_pages;
+        const auto src = source.data[part].data() + pages[0] * page_bytes;
+        const auto dst = source.data[part].data() + 5 * page_bytes;
+        check(std::all_of(src, src + page_bytes, [&](uint8_t b) { return b == 32 * part + pages[0]; }) &&
+              std::equal(src, src + page_bytes, dst), "copy the complete boundary and preserve the donor bytes");
+    }
+
+    Pools recipient(g, 1);
+    auto to = st;
+    to.idx_pooled = recipient.st.idx_pooled;
+    std::fill(source.data[4].begin(), source.data[4].end(), 0x7f);
+    const auto alias_copy_calls = copy_calls;
+    const auto alias_bytes = copied_bytes;
+    check(conversation_kv_copy(st, to, g, 8, true, error), "restore a full physical prefix shared by both slots");
+    check(copy_calls - alias_copy_calls == 1 && copied_bytes - alias_bytes > 0 &&
+          std::equal(source.data[4].begin(), source.data[4].begin() + (copied_bytes - alias_bytes),
+                     recipient.data[4].begin()), "copy private pooled rows without copying or invalidating shared payload");
+
+    ConversationSharedSnapshot rewind;
+    rewind.pages.assign(std::begin(pages), std::end(pages));
+    rewind.sources.resize(1);
+    rewind.image.kv.resize(1);
+    for (size_t part = 0; part < 4; ++part) {
+        rewind.sources[0].host[part] = source.data[part].data();
+        rewind.sources[0].logical_bytes[part] = buffers[part]->size();
+    }
+    check(!conversation_snapshot_seal_shared_suffix(rewind, 0, error), "reject an empty deferred prefix");
+    check(conversation_snapshot_seal_shared_suffix(rewind, 1, error), "seal the boundary and mutable tail");
+    for (size_t part = 0; part < 4; ++part) {
+        const auto page_bytes = buffers[part]->size() / 3;
+        for (auto page : {pages[1], pages[2]})
+            std::fill_n(source.data[part].begin() + page * page_bytes, page_bytes, 0xee);
+    }
+    SavedConversation sealed;
+    check(conversation_snapshot_finish_shared(sealed, std::move(rewind), error),
+          "finish only the immutable mapped prefix");
+    const auto& layer = sealed.kv[0];
+    const std::array<const ConversationBuffer*, 4> sealed_planes = {&layer.k, &layer.v, &layer.k_scale, &layer.v_scale};
+    for (size_t part = 0; part < 4; ++part) {
+        const size_t page_bytes = sealed_planes[part]->size() / 3;
+        std::vector<uint8_t> bytes(page_bytes);
+        for (size_t page = 0; page < 3; ++page) {
+            check(sealed_planes[part]->read(bytes.data(), page * page_bytes, page_bytes), "read two-phase captured page");
+            check(std::all_of(bytes.begin(), bytes.end(), [&](uint8_t b) { return b == 32 * part + pages[page]; }),
+                  "both phases preserve the outgoing bytes after the boundary is overwritten");
+        }
+    }
+
     st.host.v_scale = nullptr;
     check(!conversation_kv_save(image, st, g, 9, false, error), "refuse a missing shared INT8 scale buffer");
 }

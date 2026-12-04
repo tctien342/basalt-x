@@ -1,13 +1,15 @@
 """The encoded-image cache on the sidecar and `--vision dynamic` paths."""
 import hashlib
 import shutil
+import tempfile
 import threading
 import unittest
 from pathlib import Path
 from unittest import mock
 
 from serve.engine import vision
-from serve.engine.vision import EngineVision, Vision
+from serve.engine.errors import EngineDied
+from serve.engine.vision import AdaptiveVision, EngineVision, Vision
 
 SVE = b"sve"
 BUDGET = 64 * len(SVE)
@@ -32,9 +34,7 @@ class RecordingEng(Eng):
 
 
 def sidecar():
-    v = Vision.__new__(Vision)
-    v.dir = EngineVision({}).dir
-    v.lock, v.cache, v.cache_bytes, v.pinned, v.videos = threading.Lock(), {}, 0, {}, {}
+    v = Vision({"vision_bin": "unused", "model": "unused"}, start=False)
 
     def enc(img, out):
         out.write_bytes(SVE)
@@ -239,6 +239,80 @@ class VisionCache(unittest.TestCase):
                 v.encode(blobs(["a", "b"]))
             self.assertEqual(list(v.dir.glob("req-*.sve")), [])
             self.assertEqual(v.pinned, {})
+
+
+
+class WorkDirectory(unittest.TestCase):
+    def test_idle_unload_keeps_embeddings_and_close_removes_only_owned_directory(self):
+        with tempfile.TemporaryDirectory() as persistent:
+            persistent = Path(persistent)
+            (persistent / "cache.sve").write_bytes(SVE)
+            for worker in (Vision, AdaptiveVision, EngineVision):
+                with self.subTest(worker=worker):
+                    cfg = {"vision_bin": "unused", "model": "unused"}
+                    v = worker(cfg) if worker is EngineVision else worker(cfg, start=False)
+                    work = v.dir
+                    self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+                    (work / "local.sve").write_bytes(SVE)
+                    v.unload()
+                    self.assertEqual((work / "local.sve").read_bytes(), SVE)
+                    v.dir = persistent
+                    v.close()
+                    v.close()
+                    self.assertFalse(work.exists())
+                    self.assertEqual((persistent / "cache.sve").read_bytes(), SVE)
+
+    def test_close_keeps_encoded_files_until_assembly_releases_them(self):
+        v = dynamic()
+        work = v.dir
+        self.addCleanup(shutil.rmtree, work, ignore_errors=True)
+        encoded = threading.Event()
+        resume = threading.Event()
+        completed = []
+        original = v._encode_pinned
+
+        def pause(images, pins):
+            rows = original(images, pins)
+            encoded.set()
+            if not resume.wait(5):
+                raise RuntimeError("fixture assembly did not resume")
+            self.assertTrue(rows[0][0].is_file())
+            return rows
+
+        v._encode_pinned = pause
+        def consume():
+            try:
+                v.encode([b"image"])
+            except EngineDied as error:
+                completed.append(str(error))
+
+        producer = threading.Thread(target=consume, daemon=True)
+        closer = threading.Thread(target=v.close, daemon=True)
+        producer.start()
+        try:
+            self.assertTrue(encoded.wait(5))
+            closer.start()
+            with v._work_cv:
+                self.assertTrue(v._work_cv.wait_for(lambda: v._closing, timeout=5))
+                self.assertTrue(work.exists())
+            self.assertTrue(closer.is_alive())
+        finally:
+            resume.set()
+            producer.join(5)
+            if closer.ident is not None:
+                closer.join(5)
+        self.assertEqual(completed, ["the server is stopping"])
+        self.assertFalse(work.exists())
+
+    def test_a_failed_sidecar_start_releases_the_owned_directory(self):
+        with tempfile.TemporaryDirectory() as parent:
+            work = Path(parent) / "sidecar"
+            work.mkdir()
+            with mock.patch.object(vision.tempfile, "mkdtemp", return_value=str(work)), \
+                 mock.patch.object(Vision, "_start", side_effect=RuntimeError("startup failed")):
+                with self.assertRaisesRegex(RuntimeError, "startup failed"):
+                    Vision({"vision_bin": "unused", "model": "unused"})
+            self.assertFalse(work.exists())
 
 
 if __name__ == "__main__":

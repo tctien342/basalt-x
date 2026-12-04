@@ -81,6 +81,77 @@ bool QfnRuntime::capture_admit(uint64_t need, uint64_t floor) {
                                                    need + frozen_recovery_bytes, floor);
 }
 
+bool QfnRuntime::ram_prefix_retention_fits(uint64_t new_heap, uint64_t new_recovery) const {
+    return ram_prefix_retention_fits(new_heap, new_recovery, nullptr);
+}
+
+bool QfnRuntime::ram_prefix_retention_fits(uint64_t new_heap, uint64_t new_recovery, bool* measured) const {
+    if (measured) *measured = true;
+    const double mib = basalt::core::exp_flag("cache_ram_total_mib");
+    if (!(mib > 0.0)) return true;
+    const auto limit = static_cast<uint64_t>(std::min(mib, 1'048'576.0) * (1ULL << 20));
+    uint64_t remaining = limit;
+    const auto charge = [&](uint64_t bytes) {
+        if (bytes > remaining) return false;
+        remaining -= bytes;
+        return true;
+    };
+    // Admissions run on the scheduler. A writer can move queued data into
+    // tmpfs while this is sampled, so observe the heap before committed bytes.
+    basalt::core::ConversationPayloadLedger payload;
+    if (conversations) conversations->account_payload(payload);
+    for (const auto& cache : parked_conversations)
+        if (cache) cache->account_payload(payload);
+    for (const auto& store : recovery_stores) store.account_queue_payload(payload);
+    const auto disk_envelope = [](uint64_t bytes) {
+        return bytes ? basalt::core::ConversationStore::serialized_write_bound(bytes) : 0;
+    };
+    const auto frozen_serialized = frozen_recovery.valid() ? disk_envelope(frozen_recovery_bytes) : 0;
+    const auto requested_serialized = disk_envelope(new_recovery);
+    uint64_t queued_serialized = 0;
+    for (const auto& store : recovery_stores) {
+        const auto bytes = store.queued_serialized_bound();
+        queued_serialized += std::min(bytes, UINT64_MAX - queued_serialized);
+    }
+    const bool trace = basalt::core::exp_flag("cache_tier_trace") != 0;
+    enum AdmissionOutcome { kFit, kOver, kOverBeforeScan, kUnavailable, kOutcomeCount };
+    const auto report = [&](AdmissionOutcome outcome, uint64_t files, double scan_ms) {
+        if (!trace) return;
+        static constexpr std::array outcomes{"fit", "over", "over_before_scan", "unavailable"};
+        static thread_local std::array<Clock::time_point, kOutcomeCount> last{};
+        const auto now = Clock::now();
+        auto& previous = last[outcome];
+        if (previous != Clock::time_point{} && now - previous < std::chrono::seconds(60)) return;
+        previous = now;
+        basalt::log::info("basalt cache",
+            "l1 admission outcome=%s cap=%llu heap=%llu frozen_heap=%llu frozen_serialized=%llu "
+            "queued_serialized=%llu requested_heap=%llu requested_serialized=%llu files=%llu scan_ms=%.2f",
+            outcomes[outcome], (unsigned long long) limit, (unsigned long long) payload.bytes(),
+            (unsigned long long) frozen_recovery_bytes, (unsigned long long) frozen_serialized,
+            (unsigned long long) queued_serialized, (unsigned long long) new_heap,
+            (unsigned long long) requested_serialized, (unsigned long long) files, scan_ms);
+    };
+    // Reserve both envelopes. A frozen producer can publish between samples,
+    // and a writer may be holding both the queue payload and a temp container.
+    if (!charge(payload.bytes()) || !charge(frozen_recovery_bytes) || !charge(frozen_serialized) ||
+        !charge(new_heap) || !charge(requested_serialized) || !charge(queued_serialized)) {
+        report(kOverBeforeScan, UINT64_MAX, 0.0);
+        return false;
+    }
+    const auto* root = std::getenv("BASALT_RAM_RECOVERY_DIR");
+    const auto start = trace ? Clock::now() : Clock::time_point{};
+    const auto files = root ? recovery_stores[0].recovery_file_bytes(root) : 0;
+    const auto scan_ms = trace ? std::chrono::duration<double, std::milli>(Clock::now() - start).count() : 0.0;
+    if (files == UINT64_MAX) {
+        if (measured) *measured = false;
+        report(kUnavailable, files, scan_ms);
+        return false;
+    }
+    const bool fits = charge(files);
+    report(fits ? kFit : kOver, files, scan_ms);
+    return fits;
+}
+
 namespace {
 
 bool complete_frozen_image(basalt::core::ConversationSharedSnapshot& job, std::string& error) {
@@ -100,7 +171,7 @@ bool complete_frozen_image(basalt::core::ConversationSharedSnapshot& job, std::s
 bool QfnRuntime::has_cold_profile_source() {
     if (!basalt::core::exp_flag("cold_shared_recovery") || !rope_context_profiles ||
         !shared_pages || !slot0_solo() || pipe_on || piped || !stages.empty() || batch_on() ||
-        frozen_recovery.valid() || rsp != &ss || !live_ok || !live_imgs.empty() || bs.empty() ||
+        frozen_recovery.valid() || rewind_park.valid() || rsp != &ss || !live_ok || !live_imgs.empty() || bs.empty() ||
         bs[0].cached || bs[0].partial || shared_sequences.empty() || !shared_sequences[0] || !conversations->enabled() ||
         !recovery_stores[active_cache].enabled() || conversations->retained_reuse(&ss) ||
         live.size() < size_t(std::max<int64_t>(disk_min_tokens(), o.conversation_cache_min_tokens)))
@@ -133,7 +204,8 @@ bool QfnRuntime::defer_profile_park(int slot, int64_t cells) {
         const basalt::core::ConversationView view{live, live_imgs, checks, cvec_cached};
         size_t bytes = 0;
         if (!basalt::core::conversation_snapshot_bytes(view, ss, g, mtp_kv, bytes, why) ||
-            !dest.can_queue(bytes, cap) || !capture_admit(bytes, floor)) return false;
+            !dest.can_queue(bytes, cap) || !capture_admit(bytes, floor) ||
+            !ram_prefix_retention_fits(bytes, bytes)) return false;
         if (mtp_kv && !mtp.snapshot_main(why)) {
             basalt::log::warn("basalt serve", "cold shared snapshot: draft seal refused (%s)", why.c_str());
             return false;
@@ -155,8 +227,9 @@ bool QfnRuntime::defer_profile_park(int slot, int64_t cells) {
         std::promise<bool> draft_done;
         auto draft_fence = draft_done.get_future().share();
         const auto started = Clock::now();
+        const bool constrained = basalt::core::exp_flag("cache_ram_total_mib") > 0.0;
         frozen_recovery = std::async(std::launch::async, [job = std::move(job), store = &dest, cap, floor, started,
-                                                         draft_done = std::move(draft_done)]() mutable {
+                                                         constrained, bytes, draft_done = std::move(draft_done)]() mutable {
             std::string error;
             bool queued = false, draft_signalled = false;
             auto copied = started;
@@ -166,7 +239,7 @@ bool QfnRuntime::defer_profile_park(int slot, int64_t cells) {
                 draft_signalled = true;
                 const bool complete = draft_ready && complete_frozen_image(job, error);
                 copied = Clock::now();
-                if (complete &&
+                if (complete && (!constrained || job.image.bytes() <= bytes) &&
                     basalt::core::conversation_memory_admit(basalt::core::conversation_available_memory(), 0, floor)) {
                     auto writer = job.image.shared_recovery_view();
                     queued = writer && store->put(std::move(*writer), cap);
@@ -218,7 +291,8 @@ void QfnRuntime::finish_frozen_recovery() {
         }
         auto* cache = frozen_recovery_cache == active_cache ? &*conversations :
             parked_conversations[frozen_recovery_cache] ? &*parked_conversations[frozen_recovery_cache] : nullptr;
-        if (cache && capture_admit(0, floor) && cache->put(std::move(job.image))) {
+        if (cache && capture_admit(0, floor) && ram_prefix_retention_fits(job.image.bytes()) &&
+            cache->put(std::move(job.image))) {
             auto& disk = disk_store(frozen_recovery_cache);
             for (auto& evicted : cache->take_spilled())
                 if (!disk_has(evicted.live.ids, evicted.live.imgs, evicted.checkpoints, evicted.cvec, &disk))
@@ -227,6 +301,83 @@ void QfnRuntime::finish_frozen_recovery() {
     } catch (const std::exception& exception) {
         mtp.protect_draft_tail(0, 0, {});
         basalt::log::warn("basalt serve", "cold shared snapshot: parked image unavailable (%s)", exception.what());
+    }
+}
+
+bool QfnRuntime::defer_rewind_park(int64_t kept, size_t bytes) {
+    if (!basalt::core::exp_flag("async_rewind_park") || !supports_shared_prefix_pages() ||
+        batch_on() || rsp != &ss || frozen_recovery.valid() || rewind_park.valid() ||
+        kept < 65536 || kept >= (int64_t) live.size() || live.size() - kept > 4096 ||
+        shared_sequences.empty() || !shared_sequences[0]) return false;
+    const auto page_size = basalt::kernels::qsa_real_shapes().page_size;
+    const auto source_pages = static_cast<uint32_t>(1 + (live.size() - 1) / page_size);
+    const auto& source = *shared_sequences[0];
+    if (!basalt::core::SharedKvTable::covers_prefix(source.lease, source.stages, source_pages)) return false;
+
+    const auto started = Clock::now();
+    try {
+        std::string why;
+        if (mtp_kv && !mtp.snapshot_main(why)) return false;
+        basalt::core::SavedConversation chain;
+        chain.live.ids = live;
+        chain.live.imgs = live_imgs;
+        chain.cvec = cvec_cached;
+        chain.checkpoints.reserve(checks.size());
+        for (auto& checkpoint : checks) chain.checkpoints.push_back(checkpoint.shared_copy());
+        basalt::core::ConversationSharedSnapshot job;
+        const int64_t prefix_pages = kept / page_size;
+        if (!basalt::core::conversation_snapshot_seal_shared(job, std::move(chain), ss, g, mtp_kv, why) ||
+            !basalt::core::conversation_snapshot_seal_shared_suffix(job, prefix_pages, why)) {
+            basalt::log::warn("basalt serve", "async rewind seal refused: %s", why.c_str());
+            return false;
+        }
+        rewind_park = std::async(std::launch::async, [job = std::move(job)]() mutable {
+            const auto copy_start = Clock::now();
+            basalt::core::SavedConversation result;
+            std::string why;
+            if (!basalt::core::conversation_snapshot_finish_shared(result, std::move(job), why))
+                throw std::runtime_error(why);
+            basalt::log::info("basalt serve", "async rewind copied %zu tokens in %.1f ms",
+                              result.live.ids.size(),
+                              std::chrono::duration<double, std::milli>(Clock::now() - copy_start).count());
+            return result;
+        });
+        frozen_recovery_bytes = bytes;
+        rewind_park_cache = active_cache;
+        rewind_park_prefix = prefix_pages * page_size;
+        basalt::log::info("basalt serve", "async rewind sealed %zu tokens in %.1f ms; immutable=%lld bytes=%zu",
+                          live.size(), std::chrono::duration<double, std::milli>(Clock::now() - started).count(),
+                          (long long) rewind_park_prefix, bytes);
+        return true;
+    } catch (const std::exception& exception) {
+        basalt::log::warn("basalt serve", "async rewind using synchronous park: %s", exception.what());
+        return false;
+    }
+}
+
+void QfnRuntime::finish_rewind_park() {
+    if (!rewind_park.valid()) return;
+    const auto wait = Clock::now();
+    const auto reserved = std::exchange(frozen_recovery_bytes, 0);
+    rewind_park_prefix = 0;
+    try {
+        auto result = rewind_park.get();
+        auto* cache = rewind_park_cache == active_cache ? &*conversations :
+            parked_conversations[rewind_park_cache] ? &*parked_conversations[rewind_park_cache] : nullptr;
+        if (!cache) return;
+        const auto floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, disk_floor);
+        const auto bytes = result.bytes();
+        const bool stored = bytes <= reserved && capture_admit(0, floor) &&
+            ram_prefix_retention_fits(bytes) && cache->put(std::move(result));
+        basalt::log::info("basalt serve", "async rewind published=%d bytes=%zu wait_ms=%.1f",
+                          stored, bytes, std::chrono::duration<double, std::milli>(Clock::now() - wait).count());
+        auto& disk = disk_store(rewind_park_cache);
+        for (auto& s : cache->take_spilled())
+            if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec, &disk))
+                disk.put(std::move(s), kDiskQueueCap);
+        report_conversations();
+    } catch (const std::exception& exception) {
+        basalt::log::warn("basalt serve", "async rewind park unavailable: %s", exception.what());
     }
 }
 
@@ -283,7 +434,7 @@ bool QfnRuntime::park_current(size_t held, int64_t kept, bool profile_switch) {
         ~MergeBack() { if (on && !basalt::core::conversation_checkpoints_merge(std::move(cs), checks)) checks.clear(); }
     } merge_back{cs, checks, n_st > 0};
     const basalt::core::ConversationView view{live, live_imgs, n_st > 0 ? cs.stage0 : checks, cvec_cached};
-    auto complete = profile_switch && n_st == 0
+    auto complete = n_st == 0 && (profile_switch || (kept > 0 && rsp == &ss))
         ? conversations->take_complete(rsp, dispatch_epoch, live, live_imgs, cvec_cached)
         : std::nullopt;
     auto reuse = conversations->take_reuse(rsp);
@@ -339,7 +490,9 @@ bool QfnRuntime::park_current(size_t held, int64_t kept, bool profile_switch) {
     const bool borrow = basalt::core::exp_flag("park_evicted_kv") != 0 &&
                         n_st == 0 && o.batch <= 1 && !disk_store().enabled() && live.size() >= 32768;
     basalt::core::ConversationKvReuse evicted;
-    const bool ram_room = !to_disk && conversations->make_room(estimate, held, rsp,
+    const auto ram_peak = held > UINT64_MAX - estimate ? UINT64_MAX : estimate + held;
+    const bool ram_room = !to_disk && ram_prefix_retention_fits(ram_peak) &&
+        conversations->make_room(estimate, held, rsp,
                           borrow && reuse.kv.empty() ? &evicted : nullptr);
     if (!evicted.kv.empty()) {
         evicted.unchanged_tokens = std::min<int64_t>(evicted.unchanged_tokens, live.size());
@@ -358,7 +511,7 @@ bool QfnRuntime::park_current(size_t held, int64_t kept, bool profile_switch) {
     if (!to_disk && !ram_room && disk_wants) to_disk = true;   // larger than the RAM tier: the disk tier takes it
     const bool disk_room = to_disk && disk_wants && disk_store().can_queue(estimate, kDiskQueueCap);
     const bool recovery_only = !ram_room && !disk_room && recovery_wants &&
-        recovery.can_queue(estimate, recovery_cap);
+        recovery.can_queue(estimate, recovery_cap) && ram_prefix_retention_fits(estimate, estimate);
     if (!ram_room && !disk_room && !recovery_only) {
         basalt::log::info("basalt serve", "conversation cache: skip parking (snapshot %zu MiB exceeds available budget)",
                      estimate >> 20);
@@ -391,6 +544,8 @@ bool QfnRuntime::park_current(size_t held, int64_t kept, bool profile_switch) {
                          additional >> 20, (long long) o.conversation_cache_min_free_mib);
             return true;
         }
+        if (!complete && kept > 0 && !held && !profile_switch && ram_room && reuse.kv.empty() &&
+            defer_rewind_park(kept, estimate)) return true;
         basalt::core::SavedConversation image;
         size_t reused_bytes = 0;
         const bool move_checks = !complete && !recovery_only && kept == 0 && held == 0 && n_st == 0 && o.batch <= 1 &&
@@ -426,7 +581,8 @@ bool QfnRuntime::park_current(size_t held, int64_t kept, bool profile_switch) {
         const size_t snapshot_bytes = image.bytes();
         bool stored = false;
         bool recovery_queued = false;
-        if (ram_room && recovery_wants && recovery.can_queue(snapshot_bytes, recovery_cap)) {
+        if (ram_room && recovery_wants && recovery.can_queue(snapshot_bytes, recovery_cap) &&
+            ram_prefix_retention_fits(snapshot_bytes, snapshot_bytes)) {
             try {
                 auto recovery_image = image.shared_recovery_view();
                 recovery_queued = recovery_image && recovery.put(std::move(*recovery_image), recovery_cap);
@@ -517,12 +673,21 @@ bool QfnRuntime::checkpoint_at(int64_t L, std::vector<ConvCheckpoint>* parts, bo
     c.used = ++check_clock;
     checks.push_back(std::move(c));
     while ((int) checks.size() > o.prompt_cache) {
-        std::vector<uint64_t> stamps;
-        stamps.reserve(checks.size());
-        for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
-        const size_t victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(),
-                                                                           o.prompt_cache);
-        if (checks[victim].state_a.data() == ckd.pending()) ckd_finish();
+        size_t victim;
+        if (o.prompt_cache >= 4) {
+            victim = basalt::program::conv_cache::coverage_eviction_victim(checks);
+        } else {
+            std::vector<uint64_t> stamps;
+            stamps.reserve(checks.size());
+            for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
+            victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+        }
+        const ConvCheckpoint& removed = checks[victim];
+        if (ckd.pending() != nullptr && removed.state_a.data() == ckd.pending()) {
+            const size_t size_before = checks.size();
+            ckd_finish();
+            if (checks.size() != size_before) continue;
+        }
         checks.erase(checks.begin() + (std::ptrdiff_t) victim);
     }
     return true;
@@ -660,6 +825,7 @@ size_t QfnRuntime::spill_conversations(bool at_exit, size_t limit, bool ram_reco
                                   (unsigned long long) (queue_cap >> 20));
             return;
         }
+        if (ram_recovery && !ram_prefix_retention_fits(additional, bytes)) return;
         if (!capture_admit(additional, floor)) {
             if (at_exit || (!ram_denied && retry_at == Clock::time_point{}))
                 basalt::log::info("basalt serve", "conversation cache: %zu tokens not queued for %s (physical RAM "
@@ -701,6 +867,7 @@ size_t QfnRuntime::spill_conversations(bool at_exit, size_t limit, bool ram_reco
                     for (const auto& layer : image.kv) park_kv.push_back(layer.shared_copy());
                 }
             }
+            if (ram_recovery && !ram_prefix_retention_fits(image.bytes(), image.bytes())) return;
             if (dest.put(writer ? std::move(*writer) : std::move(image), queue_cap)) {
                 if (writer)
                     cache->retain_complete(std::move(image), &s, dispatch_epoch + 1);
@@ -732,11 +899,29 @@ size_t QfnRuntime::spill_conversations(bool at_exit, size_t limit, bool ram_reco
     const bool slot0_cached = slot0_is_solo && !bs.empty() && bs[0].cached;
     const bool solo_holds = live_ok && !live.empty() && !slot0_cached;
     auto& solo_store = store_for(active_cache);
-    if (solo_holds && solo_store.can_queue(0, queue_cap) &&
+    const bool scan_slots = !solo_holds || at_exit || !batch_spec;   // preserve the solo draft K/V in the main store
+    const bool newest_only = idle_recovery && basalt::core::exp_flag("cache_ram_total_mib") > 0.0;
+    int recovery_slot = -1;
+    if (newest_only && scan_slots) {
+        // Repeated idle ticks must not re-capture an older slot each time
+        // its persisted image leaves the bounded recovery store.
+        const auto min_tokens = static_cast<size_t>(
+            std::max<int64_t>(disk_min_tokens(), o.conversation_cache_min_tokens));
+        double newest = solo_holds && live.size() >= min_tokens ? solo_idle_busy : -1.0;
+        for (int b = 0; b < (int) bs.size(); ++b) {
+            const auto& slot = bs[(size_t) b];
+            if (slot.cached && !slot.active && !slot.partial && slot.ids.size() >= min_tokens &&
+                slot.idle_busy > newest) {
+                recovery_slot = b;
+                newest = slot.idle_busy;
+            }
+        }
+    }
+    if (solo_holds && recovery_slot < 0 && solo_store.can_queue(0, queue_cap) &&
         !disk_has(live, live_imgs, checks, cvec_cached, &solo_store))
         spill(active_cache, solo_store, ss, live, live_imgs, checks, cvec_cached);
-    const bool scan_slots = !solo_holds || at_exit || !batch_spec;   // preserve the solo draft K/V in the main store
     for (int b = 0; scan_slots && b < (int) bs.size() && written < limit; ++b) {
+        if (newest_only && b != recovery_slot) continue;
         if (idle_recovery && stop()) return written;
         BSlot& sl = bs[(size_t) b];
         if (!sl.cached || sl.active || sl.partial) continue;
@@ -806,7 +991,7 @@ int64_t QfnRuntime::park_idle(const basalt::core::SessionState* s, int64_t need,
         const int b = idle.second;
         const basalt::core::SessionState& u = b >= 0 ? *bslot_ss[0][(size_t) b] : ss;
         const uint64_t had = qsa_kv_mapped(u);
-        if (!park_one(b, e)) {
+        if (!park_one(b, e, s != nullptr)) {
             if (!e.empty()) return -1;
             continue;
         }
@@ -828,11 +1013,79 @@ bool QfnRuntime::park_idle_engine(std::string& e) {
     return true;
 }
 
+// Copy a parked image without taking ownership of the source pages or draft store.
+bool QfnRuntime::capture_slot_image(basalt::core::SavedConversation& image,
+                                    const basalt::core::ConversationView& view,
+                                    const basalt::core::SessionState& session, int store, std::string& error) {
+    const std::vector<ConvCheckpoint> none;
+    const basalt::core::ConversationView bare{view.ids, view.images, none, view.cvec};
+    if (!basalt::core::conversation_snapshot_save(image, bare, session, g,
+            static_cast<const basalt::core::QsaState*>(nullptr), error)) return false;
+    if (!mtp_kv) return true;
+    // The capture estimate admits one draft entry, not geometric directory growth.
+    image.kv.reserve(image.kv.size() + 1);
+    return mtp.save_store(store, (int64_t) view.ids.size(), image.kv.emplace_back(), error);
+}
+
+size_t QfnRuntime::park_shared_idle_prefix(int slot) {
+    auto& sl = bs[(size_t) slot];
+    if (sl.active || sl.partial || !sl.cached || sl.ids.empty() || !sl.imgs.empty() ||
+        (int64_t) sl.ids.size() < o.conversation_cache_min_tokens) return 0;
+    const unsigned mode = cached_context_key(slot);
+    auto& cache = mode == active_cache ? conversations : parked_conversations[mode];
+    if (!cache || !cache->enabled()) return 0;
+
+    const auto& sequence = *shared_sequences[(size_t) slot];
+    const basalt::kernels::RopeContextScope outgoing(sequence.rope_context);
+    auto& dest = disk_store(mode);
+    const uint64_t floor = std::max({(uint64_t) o.conversation_cache_min_free_mib << 20,
+                                     dest.enabled() ? disk_floor : 0, basalt::platform::ram_reserve()});
+    const basalt::core::ConversationView view{sl.ids, sl.imgs, sl.checks, sl.cvec};
+    try {
+        // A temporary view is sufficient for reading. Never overwrite a verifier's graph-bound view here.
+        basalt::core::SessionState view_state;
+        make_view(view_state, slot);
+        size_t estimate = 0;
+        std::string error;
+        if (!basalt::core::conversation_snapshot_bytes(view, view_state, g, mtp_kv, estimate, error) ||
+            !ram_prefix_retention_fits(estimate, 0) || !capture_admit(estimate, floor)) return 0;
+        basalt::core::SavedConversation image;
+        if (!capture_slot_image(image, view, view_state, slot, error)) {
+            basalt::log::warn("basalt cache", "shared idle snapshot refused slot=%d: %s", slot, error.c_str());
+            return 0;
+        }
+        // shared_copy promotes the bytes to copy-on-write storage without changing their contents.
+        image.checkpoints.reserve(sl.checks.size());
+        for (auto& checkpoint : sl.checks) image.checkpoints.push_back(checkpoint.shared_copy());
+        const size_t bytes = image.bytes();
+        const auto available = basalt::core::conversation_available_memory();
+        const bool within_floor = basalt::core::conversation_memory_admit(available, 0, floor);
+        if (bytes > estimate || !within_floor) {
+            if (basalt::core::exp_flag("cache_tier_trace"))
+                basalt::log::info("basalt cache", "shared idle snapshot rejected slot=%d reason=%s "
+                                  "estimated=%zu actual=%zu kv_size=%zu kv_capacity=%zu available_known=%d available=%llu floor=%llu",
+                                  slot, bytes > estimate ? "size" : "floor", estimate, bytes,
+                                  image.kv.size(), image.kv.capacity(), (int) available.has_value(),
+                                  (unsigned long long) available.value_or(0),
+                                  (unsigned long long) floor);
+            return 0;
+        }
+        cache->put_slot(std::move(image), bs.size());
+        for (auto& evicted : cache->take_spilled())
+            if (!disk_has(evicted.live.ids, evicted.live.imgs, evicted.checkpoints, evicted.cvec, &dest))
+                dest.put(std::move(evicted), kDiskQueueCap);
+        return bytes;
+    } catch (const std::bad_alloc&) {
+        basalt::log::warn("basalt cache", "shared idle snapshot allocation refused slot=%d", slot);
+        return 0;
+    }
+}
+
 // Idle conversation `b` (a batch slot; -1: the solo session's) out of VRAM, its K/V cells beyond the base back to the
 // driver: into the RAM tier when the RAM a capture must leave admits it, else nothing is copied when the disk tier
 // holds it.  False when it stays in VRAM (`e` empty) or its cells could not be given back (`e` set).
-bool QfnRuntime::park_one(int b, std::string& e) {
-    if (b <= 0 && frozen_recovery.valid()) return false;
+bool QfnRuntime::park_one(int b, std::string& e, bool reclaim) {
+    if (b <= 0 && (frozen_recovery.valid() || rewind_park.valid())) return false;
     const auto t0 = Clock::now();
     basalt::core::SessionState& u = b >= 0 ? *bslot_ss[0][(size_t) b] : ss;
     std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : solo_out != nullptr ? solo_out->live : live;
@@ -864,10 +1117,23 @@ bool QfnRuntime::park_one(int b, std::string& e) {
     // below the token minimum: cells go back, the conversation is kept in neither tier
     const bool keep = o.conversation_cache_min_tokens <= 0 ||
                       (int64_t) ids.size() >= o.conversation_cache_min_tokens;
-    bool to_ram = keep && capture_admit(est > moved ? est - moved : 0, floor);
-    const bool on_disk = keep && !to_ram && dest.enabled() && (int64_t) ids.size() >= disk_min_tokens() &&
-                         disk_has(ids, imgs, cks, cvec, &dest);
-    if (!to_ram && !on_disk && keep) {   // said once per idle stretch
+    bool l1_measured = false;
+    const bool l1_fits = ram_prefix_retention_fits(est, 0, &l1_measured);
+    const bool to_ram = keep && l1_fits && capture_admit(est > moved ? est - moved : 0, floor);
+    int64_t disk_coverage = 0;
+    if (keep && !to_ram && dest.enabled()) {
+        if (dest.holds(ids, imgs, cvec, true)) disk_coverage = (int64_t) ids.size();
+        else {
+            int64_t deepest = 0;
+            for (const auto& checkpoint : cks) deepest = std::max(deepest, (int64_t) checkpoint.ids.size());
+            if (!deepest) deepest = (int64_t) ids.size();
+            const auto stored = dest.best(ids.data(), ids.size(), imgs, cvec, true);
+            if (stored.tokens > 0 && stored.tokens + kDiskStaleTokens >= deepest) disk_coverage = stored.tokens;
+        }
+    }
+    const bool on_disk = disk_coverage > 0;
+    const bool discard = reclaim && l1_measured && !l1_fits;
+    if (!to_ram && !on_disk && keep && !discard) {   // said once per idle stretch
         double& noted = b >= 0 ? bs[(size_t) b].park_noted : solo_park_noted;
         const double since = b >= 0 ? bs[(size_t) b].idle_busy : solo_idle_busy;
         if (noted != since)
@@ -881,11 +1147,7 @@ bool QfnRuntime::park_one(int b, std::string& e) {
     if (to_ram) {
         try {
             basalt::core::SavedConversation image;
-            const std::vector<ConvCheckpoint> none;
-            const basalt::core::ConversationView bare{ids, imgs, none, cvec};
-            if (!basalt::core::conversation_snapshot_save(image, bare, *cap, g,
-                    static_cast<const basalt::core::QsaState*>(nullptr), se) ||
-                (mtp_kv != nullptr && !mtp.save_store(store, (int64_t) ids.size(), image.kv.emplace_back(), se))) {
+            if (!capture_slot_image(image, view, *cap, store, se)) {
                 basalt::log::warn("basalt serve", "%s's idle conversation stays in VRAM (%s)", who.c_str(), se.c_str());
                 return false;
             }
@@ -918,7 +1180,9 @@ bool QfnRuntime::park_one(int b, std::string& e) {
     ++kv_moves;
     char where[64];
     if (to_ram) std::snprintf(where, sizeof where, "to RAM (%.0f MiB)", (double) bytes / 1048576.0);
-    else if (on_disk) std::snprintf(where, sizeof where, "kept on disk only");
+    else if (on_disk) std::snprintf(where, sizeof where, "retained %lld committed tokens on disk",
+                                    (long long) disk_coverage);
+    else if (discard) std::snprintf(where, sizeof where, "dropped under the shared L1 admission limit");
     else std::snprintf(where, sizeof where, "dropped, below the %d token minimum", o.conversation_cache_min_tokens);
     basalt::log::info("basalt serve", "%s's idle conversation, %lld tokens, %s in %.0f ms: %lld KV cells back",
                       who.c_str(), (long long) tokens, where,
@@ -969,7 +1233,25 @@ int QfnRuntime::init_conversations() {
         identities[key] = adapter_cache_identity(mode, identity);
     }
 
-    if (o.conversation_cache_disk_mib > 0) {
+    const auto write_limit = [](const char* flag) -> uint64_t {
+        const double mib = basalt::core::exp_flag(flag);
+        return mib > 0.0
+            ? std::max<uint64_t>(1, static_cast<uint64_t>(std::min(mib, 1'048'576.0) * (1ULL << 20))) : 0;
+    };
+    const uint64_t write_daily = write_limit("cache_nvme_write_daily_mib");
+    const uint64_t write_burst = write_limit("cache_nvme_write_burst_mib");
+    const bool compress_kv = basalt::core::exp_flag("cache_nvme_zstd") != 0;
+    if (compress_kv && !basalt::core::ConversationStore::supports_zstd()) {
+        basalt::log::error("basalt serve", "NVMe cache compression needs a build with Zstd");
+        return 1;
+    }
+    const bool capped_disk = write_daily || write_burst || compress_kv;
+    std::shared_ptr<int> write_lock;
+    if (o.conversation_cache_disk_mib > 0 && capped_disk) {
+        write_lock = basalt::core::ConversationStore::lock_write_root(o.conversation_cache_dir);
+        if (!write_lock) basalt::log::warn("basalt serve", "NVMe cache disabled: cannot lock its cache root");
+    }
+    if (o.conversation_cache_disk_mib > 0 && (!capped_disk || write_lock)) {
         std::string de;
         const auto t0 = Clock::now();
         disk_store().set_row_cells(basalt::kernels::qsa_real_shapes().idx_block);
@@ -1008,7 +1290,13 @@ int QfnRuntime::init_conversations() {
         disk_group.push_back(&store);
         parked_conversations[mode]->set_spill(true);
     }
-    basalt::core::ConversationStore::share_budget(disk_group);
+    const double configured_cold_min = basalt::core::exp_flag("cache_nvme_min_write_tokens");
+    const auto cold_min = configured_cold_min > 0.0
+        ? static_cast<uint64_t>(std::min(configured_cold_min, static_cast<double>(o.max_context))) : 0;
+    basalt::core::ConversationStore::share_budget(disk_group, cold_min, o.conversation_cache_dir,
+        write_daily, write_burst, std::move(write_lock), false, compress_kv);
+    if (compress_kv && !disk_group.empty())
+        basalt::log::info("basalt serve", "NVMe cache: bounded Zstd level 1 for new K/V sections");
     if (disk_group.size() > 1)
         basalt::log::info("basalt serve", "conversation cache on disk: shared %lld MiB budget across %zu namespaces",
                           (long long) o.conversation_cache_disk_mib, disk_group.size());
@@ -1021,20 +1309,37 @@ int QfnRuntime::init_conversations() {
             basalt::log::error("basalt serve", "RAM recovery needs an existing tmpfs directory, a shared expert arena, and a conversation cache");
             return 1;
         }
-        const auto budget = static_cast<uint64_t>(o.conversation_cache_mib) << 20;
-        std::vector<basalt::core::ConversationStore*> recovery_group;
+        const double combined_mib = basalt::core::exp_flag("cache_ram_total_mib");
+        const auto original_budget = static_cast<uint64_t>(o.conversation_cache_mib) << 20;
+        // Leave room for a capture and its serialized copy. The writer
+        // can then rotate committed files after publishing the replacement.
+        const auto budget = combined_mib > 0.0
+            ? static_cast<uint64_t>(std::min(combined_mib * (1ULL << 19), static_cast<double>(original_budget)))
+            : original_budget;
+        using basalt::core::ConversationStore;
+        auto recovery_lock = combined_mib > 0.0 ? ConversationStore::lock_recovery_root(directory) : nullptr;
+        if (combined_mib > 0.0 && !recovery_lock) {
+            basalt::log::error("basalt serve", "managed RAM recovery could not lock its root");
+            return 1;
+        }
+        std::vector<ConversationStore*> recovery_group;
         for (unsigned mode = 0; mode < cache_count; ++mode) {
             if (!cache_configured(mode)) continue;
             std::string re;
             auto& store = recovery_stores[mode];
             store.set_row_cells(basalt::kernels::qsa_real_shapes().idx_block);
-            if (!store.open(std::string(directory) + directories[mode], identities[mode], budget, re)) {
+            const auto path = std::string(directory) + directories[mode];
+            const bool opened = recovery_lock
+                ? store.open_recovery(path, identities[mode], budget, re, recovery_lock)
+                : store.open(path, identities[mode], budget, re);
+            if (!opened) {
                 basalt::log::error("basalt serve", "RAM recovery for namespace %u: %s", mode, re.c_str());
                 return 1;
             }
             recovery_group.push_back(&store);
         }
-        basalt::core::ConversationStore::share_budget(recovery_group);
+        if (recovery_lock) ConversationStore::share_recovery_budget(recovery_group, std::move(recovery_lock));
+        else ConversationStore::share_budget(recovery_group);
 #else
         basalt::log::error("basalt serve", "RAM recovery requires Linux tmpfs");
         return 1;

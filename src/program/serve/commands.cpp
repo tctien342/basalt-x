@@ -90,6 +90,7 @@ Flow Runtime::dispatch() {
         return Flow::next;
     }
     if (line.rfind("BSCRIPT ", 0) == 0) {   // BSCRIPT <slot> <seed> <id,id,...>: before the slot's BGEN
+        scripted_batch_seen.store(true, std::memory_order_relaxed);
         script_command(line);
         return Flow::next;
     }
@@ -144,8 +145,9 @@ Flow Runtime::dispatch() {
         const bool simg = line.rfind("SGENI ", 0) == 0;
         char* e1 = nullptr;
         const long b = std::strtol(line.c_str() + (simg ? 6 : 5), &e1, 10);
-        if (!slot0_solo() || bs.empty() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active || e1 == line.c_str() + (simg ? 6 : 5)) {
-            std::printf("ERR SGEN: no such free slot or slot 0 is not the solo session\n");
+        if (!slot0_solo() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active ||
+            e1 == line.c_str() + (simg ? 6 : 5) || !supports_solo_slot((int) b, simg) || batch_on()) {
+            std::printf("ERR SGEN: slot cannot run solo\n");
             std::fflush(stdout);
             return Flow::next;
         }

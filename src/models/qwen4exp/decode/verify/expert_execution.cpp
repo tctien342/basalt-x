@@ -27,6 +27,13 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
     *(volatile uint32_t*) (dm_->h_w + 48) = 0;
     *(volatile uint32_t*) (dm_->h_w + 52) = 0;
     *(volatile uint32_t*) (dm_->h_w + 60) = 0;
+    *(volatile uint32_t*) (dm_->h_w + 61) = 0;
+    if (batch_cold_ && last_batch_) {
+        // Reuse the 1-based layer sequence only after both streams drain;
+        // never recycle a cold descriptor's generation in this verifier.
+        if (dm_->cold_window == UINT32_MAX) { err = "verify: cold-stage epoch exhausted"; return false; }
+        dm_->h_w[62] = ++dm_->cold_window;
+    }
     if (dm_->tag && dm_->tag_dirty) {   // a released window left rows written: back to unwritten
         for (size_t i = 0; i < dm_->rows_words; ++i)
             ((volatile uint32_t*) dm_->h_rows)[i] = basalt::kernels::dec_moe_tag_word();
@@ -44,6 +51,13 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
         pa.steps = (int) dm_->rings; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
         pa.rq = dm_->rq; pa.rs = dm_->rs;
+        if (batch_cold_ && last_batch_) pa.cold_timing = dm_->cold_peer_timing;
+        if (batch_cold_ && last_batch_ && dm_->cold_peer_buf) {
+            pa.cold_src = dm_->cold_peer_src; pa.cold_bytes = dm_->cold_peer_bytes;
+            pa.cold_buf = dm_->cold_peer_buf; pa.cold_capacity = dm_->cold_peer_capacity;
+            pa.cold_epoch = dm_->cold_window; pa.cold_stop = dm_->h_w + 61;
+            pa.cold_fp32_rows = dm_->cold_fp32_rows;
+        }
         if (peer_lora_) {
             pa.lora_routed = peer_lora_->routed_factors();
             pa.lora_b = peer_lora_->output_factor();

@@ -2,6 +2,7 @@
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/on_device.hpp"
@@ -137,6 +138,10 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (!hs_launch(T, err)) return false;
     const auto index = solo_graph_index(T);
     const cudaError_t le = cudaGraphLaunch(ar_off_ ? exec_nr_[index] : exec_[index], cs_);
+    static const bool gdn_trace = exp_flag("shared_gdn_projection_trace") != 0;
+    if (gdn_trace && le == cudaSuccess)
+        basalt::log::raw("GDN_REPLAY pos=%lld rows=%d graph=%d regular=%d doorbell=%d\n", (long long) pos0, T,
+                         index, (int) (index >= solo_graphs_per_projection), (int) ar_off_);
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);
     if (le != cudaSuccess) { err = std::string("verify: launch: ") + cudaGetErrorString(le); return false; }

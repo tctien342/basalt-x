@@ -36,9 +36,22 @@ bool Verifier::WindowRecorder::run() {
     if (!inputs()) return false;
     fuse_head_gr = (v_.le_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
-    if (!pre(v_.lb_)) return false;
+    // Copy the graph-owned row on its producing stream before the next layer (or head) reuses it.
+    const auto snapshot = [&](int64_t boundary, bool pending) {
+        if (!v_.row_boundaries_ || T != 1) return true;
+        const size_t nr = HC * N;
+        float* const dst = v_.row_boundaries_ + boundary * (nr + N + HC);
+        if (cudaMemcpyAsync(dst, v_.R_, nr * sizeof(float), cudaMemcpyDeviceToDevice, cs) == cudaSuccess &&
+            (pending
+                ? cudaMemcpyAsync(dst + nr, v_.bo_, N * sizeof(float), cudaMemcpyDeviceToDevice, cs) == cudaSuccess &&
+                  cudaMemcpyAsync(dst + nr + N, v_.inj2_, HC * sizeof(float), cudaMemcpyDeviceToDevice, cs) == cudaSuccess
+                : cudaMemsetAsync(dst + nr, 0, (N + HC) * sizeof(float), cs) == cudaSuccess)) return true;
+        err = "verify: could not capture the isolated row boundary";
+        return false;
+    };
+    if (!snapshot(0, false) || !pre(v_.lb_)) return false;
     for (int64_t l = v_.lb_; l < v_.le_; ++l) {
-        if (!post(l)) return false;
+        if (!post(l) || !snapshot(l + 1, l + 1 < g.n_layers || fuse_head_gr)) return false;
         if (l + 1 < v_.le_ && !pre(l + 1)) return false;
     }
     if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);

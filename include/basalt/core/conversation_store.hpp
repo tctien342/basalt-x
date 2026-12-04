@@ -60,6 +60,8 @@ public:
     /// Creates `dir` if needed and indexes the files written under `identity`.  `budget` bytes of files at most (every
     /// identity's files count).  False with `error` when the directory cannot be used.
     bool open(const std::string& dir, uint64_t identity, uint64_t budget, std::string& error);
+    bool open_recovery(const std::string& dir, uint64_t identity, uint64_t budget, std::string& error,
+                       const std::shared_ptr<int>& root_lock);
     bool enabled() const { return open_; }
 
     /// Pools the disk budget of two opened, unused stores with the same limit and separate directories.
@@ -67,10 +69,26 @@ public:
     void share_budget_with(ConversationStore& peer);
     /// Links opened, unused namespaces with the same configured limit.
     static void share_budget(std::span<ConversationStore* const> stores);
+    static void share_recovery_budget(std::span<ConversationStore* const> stores,
+                                      std::shared_ptr<int> root_lock);
+    static uint64_t serialized_write_bound(uint64_t payload_bytes);
+    /// Whole managed tmpfs root, including unindexed files. UINT64_MAX defers admission.
+    uint64_t recovery_file_bytes(const std::string& root) const;
+    /// Acquire before opening any writable namespace of a capped cache root.
+    static std::shared_ptr<int> lock_write_root(const std::string& root);
+    static std::shared_ptr<int> lock_recovery_root(const std::string& root);
+    /// Cold NVMe only. A zero minimum preserves the existing writer policy.
+    static void share_budget(std::span<ConversationStore* const> stores, uint64_t min_write_tokens,
+                             const std::string& journal_dir, uint64_t daily_bytes, uint64_t burst_bytes,
+                             std::shared_ptr<int> write_lock, bool recovery_envelope = false,
+                             bool compress_kv = false);
+    static bool supports_zstd();
 
     /// The longest stored prefix of `prompt` (live tokens or a checkpoint, with the same pictures and control-vector
     /// state), at most prompt.size() - 1 tokens; tokens == 0 when there is none.
     Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images, bool cvec) const;
+    Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images,
+               bool cvec, bool committed) const;
 
     /// Bytes `load` allocates for `m` (the RAM admission's figure).
     uint64_t load_bytes(const Match& m) const;
@@ -84,17 +102,24 @@ public:
     /// a turn back) are dropped.  False when the queue is over its byte cap (nothing queued).
     bool put(SavedConversation&& image, uint64_t queue_cap);
     bool can_queue(uint64_t bytes, uint64_t queue_cap) const;
+    bool accepts_token_extent(uint64_t tokens) const;
 
     /// Whether an image with these live tokens is stored or queued.
     bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, bool cvec) const;
+    bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
+               bool cvec, bool committed) const;
 
     /// Waits until every queued image is written.
     void flush();
 
     Stats stats() const;
     uint64_t queued_bytes() const;
+    uint64_t queued_serialized_bound() const;
+    void account_queue_payload(ConversationPayloadLedger& ledger) const;
 
 private:
+    bool open_impl(const std::string& dir, uint64_t identity, uint64_t budget, std::string& error,
+                   bool exclusive_recovery);
     struct Entry;
     struct Job;
     struct SharedBudget;
@@ -105,12 +130,16 @@ private:
     };
     void writer();
     bool write_job(Job& job, std::span<ConversationStore* const> stores,
-                   uint64_t& wrote, uint64_t& whole, std::string& error);
+                   uint64_t& wrote, uint64_t& whole, std::string& error,
+                   uint64_t* attempted = nullptr, uint64_t attempted_limit = 0);
     bool make_write_room(std::span<ConversationStore* const> stores, uint64_t bytes, std::string& error);
+    bool write_budget_may_fit_locked(uint64_t bytes) const;
     bool evict_one_locked(std::span<ConversationStore* const> stores, bool owned_only);
     Entry* entry_locked(uint64_t id) const;
     void evict_locked(std::span<ConversationStore* const> stores = {});
-    void drop_locked(size_t index);
+    bool drop_locked(size_t index, bool corrupt = false);
+    bool managed_recovery() const;
+    bool recovery_unsafe() const;
     void release_locked(const std::vector<std::string>& refs);
     void gc_locked(int64_t min_age);         ///< removes unused block and state files at least `min_age` s old
 

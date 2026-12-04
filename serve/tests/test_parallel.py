@@ -17,6 +17,7 @@ from unittest import mock
 
 from serve.frontend import ChatTemplate
 from serve.engine.process import EngineDied, ProcessEngine
+from serve.prompt import RenderedIds
 from serve.handler import serve
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -215,7 +216,6 @@ class PickSlot(unittest.TestCase):
         e.slot_held = [[] for _ in range(n)]
         e.slot_used = [0.0] * n
         e.slot_owner = {}
-        e.session_slot = {}
         return e
 
     def test_the_slot_that_holds_the_conversation(self):
@@ -537,9 +537,9 @@ class ParallelService(unittest.TestCase):
         sent = []
         original = engine._send
 
-        def record(line):
+        def record(line, **kwargs):
             sent.append(line)
-            return original(line)
+            return original(line, **kwargs)
 
         def stream(i):
             try:
@@ -641,8 +641,8 @@ class ParallelService(unittest.TestCase):
         first_send = threading.Event()
         send = engine._send
 
-        def record(line):
-            send(line)
+        def record(line, **kwargs):
+            send(line, **kwargs)
             if line.startswith("BGEN 1 "):
                 first_send.set()
 
@@ -693,26 +693,130 @@ class ParallelService(unittest.TestCase):
     def test_shared_solo_return_checks_ledger_after_restart(self):
         self._exercise_shared_solo_return("restart")
 
-    def _exercise_shared_solo_return(self, case):
-        self.start(2, slot_cache=True, slot0_solo=True, solo_any=True)
+    def test_shared_nonzero_slots_return_to_solo_after_peers_drain(self):
+        for slot in (1, 2, 3):
+            with self.subTest(slot=slot):
+                self._exercise_shared_solo_return("solo", slot=slot)
+                self.tearDown()
+
+    def test_shared_nonzero_slot_checks_cancellation_after_bdone(self):
+        self._exercise_shared_solo_return("cancel", slot=2)
+
+    def test_shared_nonzero_slot_stays_batch_without_capability(self):
+        self._exercise_shared_solo_return("legacy", slot=1)
+
+    def test_shared_nonzero_solo_rejoins_batch_when_new_peer_arrives(self):
+        self.start(3, slot_cache=True, slot0_solo=True, solo_any=True)
         engine = self.engine
-        engine.info.update(shared_kv_pages=1024, shared_kv_page_cells=4, shared_kv_mixed_adapters=1)
-        engine.slot_busy[1] = True
-        engine.slot_kv_pages[1] = 32
+        engine.info.update(shared_kv_pages=1024, shared_kv_page_cells=4, shared_kv_mixed_adapters=1,
+                           shared_solo_any_slot=1)
+        with engine.slot_cv:
+            engine.slot_busy[:2] = [True, True]
+            engine.slot_kv_pages[:2] = [32, 32]
+        start_peer, peer_waiting = threading.Event(), threading.Event()
+        cancel = threading.Event()
+        primary_runs, charges, stops, errors, observed = [], [], [], [], []
+        outputs = [[], []]
+        send = engine._send
+
+        class WaitWitness(list):
+            def append(self, entry):
+                super().append(entry)
+                if start_peer.is_set():
+                    peer_waiting.set()
+
+        def record(line, **kwargs):
+            fields = line.split()
+            if fields[0] in ("BGEN", "SGEN") and "seed=41" in fields:
+                primary_runs.append((fields[0], int(fields[1])))
+                charges.append(engine.slot_kv_pages[2])
+            if line == "STOP":
+                stops.append(tuple(primary_runs))
+            return send(line, **kwargs)
+
+        def request(index):
+            try:
+                if index == 1 and (not start_peer.wait(6) or cancel.is_set()):
+                    return
+                prompt = list(b"LONGREPLY primary" if index == 0 else b"LONGREPLY peer")
+                observer = (lambda mode, slot: observed.append((mode, slot))) if index == 0 else None
+                for token in engine.generate(prompt, 80, {"seed": 41 + index}, cancel, on_decode_mode=observer):
+                    if token is None:
+                        continue
+                    outputs[index].append(int(token))
+                    if index != 0:
+                        continue
+                    if len(outputs[0]) == 1:
+                        with engine.slot_cv:
+                            engine.slot_busy[:2] = [False, False]
+                            engine.slot_kv_pages[:2] = [0, 0]
+                            engine.slot_cv.notify_all()
+                    if primary_runs[-1] == ("SGEN", 2) and not start_peer.is_set():
+                        start_peer.set()
+                        if not peer_waiting.wait(5):
+                            raise AssertionError("the peer never requested control during SGEN")
+            except Exception as err:
+                errors.append(type(err).__name__)
+
+        threads = [threading.Thread(target=request, args=(i,), daemon=True) for i in (1, 0)]
+        with mock.patch.dict(os.environ, {"BASALT_SHARED_SOLO": "1", "BASALT_SHARED_KV_INCREMENTAL": "1"}), \
+                mock.patch.object(engine, "wait_lens", WaitWitness()), \
+                mock.patch.object(engine, "_send", side_effect=record):
+            try:
+                for th in threads:
+                    th.start()
+                for th in threads:
+                    th.join(12)
+                self.assertFalse(any(th.is_alive() for th in threads))
+            finally:
+                cancel.set()
+                start_peer.set()
+                with engine.slot_cv:
+                    engine.slot_cv.notify_all()
+                for th in threads:
+                    th.join(3)
+
+        self.assertEqual(errors, [])
+        self.assertEqual(primary_runs[:3], [("BGEN", 2), ("SGEN", 2), ("BGEN", 2)])
+        self.assertEqual([pair for pair in observed if pair[0]], primary_runs)
+        self.assertIn((None, None), observed[1:observed.index(("SGEN", 2))])
+        self.assertEqual(observed[-1], (None, None))
+        self.assertIn((("BGEN", 2), ("SGEN", 2)), stops)
+        self.assertGreater(charges[0], 0)
+        self.assertEqual(charges[:3], [charges[0]] * 3)
+        want = list(b"ok, " + b"la " * 15 + b"done.") + [257]
+        self.assertTrue(all(output == want for output in outputs), "a stream lost or duplicated output")
+        rows = [line.split() for line in self.log.read_text().splitlines()]
+        self.assertTrue(any(kind == "BGEN" and int(active) > 0 for kind, _, _, active in rows),
+                        "the fake native never had two admitted requests")
+        self.assertFalse(any(engine.slot_busy))
+        self.assertEqual(sum(engine.slot_kv_pages), 0)
+        self.assertEqual(engine.queue_depth(), 0)
+
+    def _exercise_shared_solo_return(self, case, slot=0):
+        slots = max(2, slot + 1)
+        self.start(slots, slot_cache=True, slot0_solo=True, solo_any=True)
+        engine = self.engine
+        engine.info.update(shared_kv_pages=1024, shared_kv_page_cells=4, shared_kv_mixed_adapters=1,
+                           shared_solo_any_slot=int(slot > 0 and case != "legacy"))
+        for peer in range(slots):
+            if peer != slot:
+                engine.slot_busy[peer] = True
+                engine.slot_kv_pages[peer] = 32
         send, take_control = engine._send, engine._take_control
         old_busy, old_pages = engine.slot_busy, engine.slot_kv_pages
         cancel = threading.Event()
         sent, charges, tickets, outputs = [], [], [], []
         stopped = False
 
-        def record(line):
+        def record(line, **kwargs):
             nonlocal stopped
-            if line.startswith(("BGEN 0 ", "BSTOP 0", "SGEN 0 ")):
+            if line.startswith((f"BGEN {slot} ", f"BSTOP {slot}", f"SGEN {slot} ")):
                 sent.append(line.split()[0])
-                charges.append(engine.slot_kv_pages[0])
-            if line.startswith("BSTOP 0"):
+                charges.append(engine.slot_kv_pages[slot])
+            if line == f"BSTOP {slot}":
                 stopped = True
-            send(line)
+            send(line, **kwargs)
 
         def take(*args, **kwargs):
             acquired = yield from take_control(*args, **kwargs)
@@ -733,8 +837,10 @@ class ParallelService(unittest.TestCase):
                     outputs.append(int(token))
                     if len(outputs) == 1:
                         with engine.slot_cv:
-                            engine.slot_busy[1] = False
-                            engine.slot_kv_pages[1] = 0
+                            for peer in range(slots):
+                                if peer != slot:
+                                    engine.slot_busy[peer] = False
+                                    engine.slot_kv_pages[peer] = 0
                             engine.slot_cv.notify_all()
 
         try:
@@ -746,17 +852,21 @@ class ParallelService(unittest.TestCase):
                         consume()
                 else:
                     consume()
-            self.assertEqual(sent[:2], ["BGEN", "BSTOP"])
+            if case == "legacy":
+                self.assertEqual(sent, ["BGEN"])
+                self.assertEqual(outputs, list(b"ok, " + b"la " * 15 + b"done.") + [257])
+            else:
+                self.assertEqual(sent[:2], ["BGEN", "BSTOP"])
             if case in ("solo", "waiter"):
                 self.assertEqual(sent, ["BGEN", "BSTOP", "SGEN" if case == "solo" else "BGEN"])
                 self.assertEqual(outputs, list(b"ok, " + b"la " * 15 + b"done.") + [257])
-            else:
+            elif case != "legacy":
                 self.assertEqual(len(sent), 2)
                 self.assertGreater(len(outputs), 0)
             self.assertEqual(len(set(charges)), 1)
             self.assertGreater(charges[0], 0)
-            self.assertEqual(engine.slot_busy, [True, False] if case == "restart" else [False, False])
-            self.assertEqual(engine.slot_kv_pages, [22, 0] if case == "restart" else [0, 0])
+            self.assertEqual(engine.slot_busy, [True, False] if case == "restart" else [False] * slots)
+            self.assertEqual(engine.slot_kv_pages, [22, 0] if case == "restart" else [0] * slots)
         finally:
             for ticket in tickets:
                 engine.admission.leave(ticket)
@@ -1401,20 +1511,11 @@ class ParallelService(unittest.TestCase):
         self.assertEqual(errors, [])
         return out
 
-    def test_the_same_session_lands_in_the_same_slot(self):
+    def test_distinct_sessions_own_distinct_slots(self):
         self.start(3)
         self.together([lambda: self.chat_session("alpha " * 10, {"x-session-id": "s1"}),
                        lambda: self.chat_session("beta " * 14, {"x-session-id": "s2"})])
-        first = dict(self.engine.session_slot)
-        self.assertEqual(set(first), {"s1", "s2"})                  # the headers reached the engine
-        self.assertNotEqual(first["s1"], first["s2"])               # two conversations, two slots
-        # the next turn of each session, with a prompt of its own: both land in the slot their K/V sits in, although
-        # the engine has a third, unowned slot free (which is what admission would otherwise prefer)
-        self.together([lambda: self.chat_session("gamma " * 9, {"x-session-id": "s1"}),
-                       lambda: self.chat_session("delta " * 12, {"x-session-id": "s2"})])
-        self.assertEqual(self.engine.session_slot, first)
-        self.assertEqual(sorted(self.engine.slot_owner.items(), key=lambda kv: kv[0]),
-                         sorted(((s, k) for k, s in first.items())))
+        self.assertCountEqual(self.engine.slot_owner.values(), ["s1", "s2"])
         self.assertFalse(any(self.engine.slot_busy))
 
     def test_a_per_request_id_is_not_a_session(self):
@@ -1422,16 +1523,16 @@ class ParallelService(unittest.TestCase):
         self.start(3)
         self.together([lambda: self.chat_session("epsilon " * 10, {"x-client-request-id": "req-1"}),
                        lambda: self.chat_session("zeta " * 11, {"x-client-request-id": "req-2"})])
-        self.assertEqual(self.engine.session_slot, {})
         self.assertEqual(self.engine.slot_owner, {})
 
     def test_the_session_headers_a_load_balancer_sends_all_count(self):
-        self.start(4)
+        self.start(6)
         self.together([(lambda h=h, n=n: self.chat_session("turn " * n, {h: "s-" + h}))
                        for n, h in enumerate(("x-llm-flow-id", "x-claude-code-session-id", "x-session-id",
-                                              "x-session-affinity"))])
-        for h in ("x-llm-flow-id", "x-claude-code-session-id", "x-session-id", "x-session-affinity"):
-            self.assertIn("s-" + h, self.engine.session_slot, h)
+                                              "x-session-affinity", "x-grok-conv-id", "x-grok-session-id"))])
+        for h in ("x-llm-flow-id", "x-claude-code-session-id", "x-session-id", "x-session-affinity",
+                  "x-grok-conv-id", "x-grok-session-id"):
+            self.assertIn("s-" + h, self.engine.slot_owner.values(), h)
 
     def test_overlapping_requests_of_one_session_spread_over_slots(self):
         """A session's slot is busy with its first request: the second takes the normal pick and owns the slot after."""
@@ -1443,12 +1544,8 @@ class ParallelService(unittest.TestCase):
             self.assertEqual(r["choices"][0]["message"]["content"], "ok, done.")
         slots = [int(x.split()[1]) for x in self.log.read_text().splitlines() if x.startswith(("BGEN", "SGEN"))]
         self.assertEqual(len(set(slots)), 2, slots)                  # two slots, not one request queued behind the other
-        self.assertEqual(list(self.engine.session_slot), ["s1"])     # one slot owned by the session, the later claim
-        self.assertEqual(self.engine.slot_owner, {self.engine.session_slot["s1"]: "s1"})
-        self.assertFalse(any(self.engine.slot_busy))                 # nothing is left held
-        # the next turn goes back to the slot it owns
-        self.chat_session("gamma " * 9, {"x-claude-code-session-id": "s1"})
-        self.assertEqual(len(self.engine.session_slot), 1)
+        self.assertEqual(self.engine.slot_owner, dict.fromkeys(slots, "s1"))
+        self.assertFalse(any(self.engine.slot_busy))
 
     def test_timings_of_a_solo_request_carry_its_draft_counts(self):
         self.start(2, counts=True)
@@ -1499,6 +1596,37 @@ class ParallelService(unittest.TestCase):
         th.join(30)
         self.assertEqual(self.slot_drafts(), {0: (None, None), 1: (None, None)})
 
+    def test_slot_payload_preserves_request_mode_not_display_order(self):
+        self.start(2)
+        first = dict(request_id="first", slot=0, busy=True, started=1, first_token=2,
+                     generated=1, decode_mode="BGEN", native_slot=1)
+        second = dict(request_id="second", slot=1, busy=True, started=2, first_token=3,
+                      generated=1, decode_mode="GEN", native_slot=None)
+        with self.svc.status_lock:
+            self.svc.live_reqs = {id(first): (first, []), id(second): (second, [])}
+        rows = self.get("/slots")
+        self.assertEqual([(r["id"], r["request_id"], r["decode_mode"], r["native_slot"]) for r in rows],
+                         [(0, "first", "BGEN", 1), (1, "second", "GEN", None)])
+        with self.svc.status_lock:
+            self.svc.live_reqs.pop(id(second))
+            first["decode_mode"] = "SGEN"
+        rows = self.get("/slots")
+        self.assertEqual((rows[0]["decode_mode"], rows[0]["native_slot"]), ("SGEN", 1))
+        self.assertFalse(rows[1]["is_processing"])
+        self.assertIsNone(rows[1]["decode_mode"])
+        self.assertIsNone(rows[1]["native_slot"])
+        with self.svc.status_lock:
+            self.svc.live_reqs.clear()
+
+    def test_failed_gen_write_never_publishes_a_mode(self):
+        self.start(2, fit=0)
+        observed = []
+        with mock.patch.object(self.engine.proc.stdin, "write", side_effect=BrokenPipeError):
+            with self.assertRaises(EngineDied):
+                list(self.engine.generate([1], 24, {}, threading.Event(),
+                                          on_decode_mode=lambda mode, slot: observed.append((mode, slot))))
+        self.assertEqual(observed, [])
+
     def test_context_is_what_each_slot_holds(self):
         # the engine's context is the slots' own (the server divides --max-context): /slots, /props and /v1/models
         # say it, and the 400 for a prompt over it names it
@@ -1515,16 +1643,82 @@ class ParallelService(unittest.TestCase):
 class SessionAffinity(PickSlot):
     """A session header keeps a conversation in its own slot, so the next turn continues the K/V already there."""
 
-    def test_a_repeated_session_takes_its_own_slot(self):
+    def test_a_repeated_session_chooses_its_matching_branch(self):
+        e = self.engine(4)
+        e.slot_held = [[], [1, 2, 3, 4], [1, 2, 9, 9], []]
+        e.claim_slot(1, "parent")
+        e.claim_slot(2, "parent")
+        self.assertEqual(e.pick_slot([1, 2, 3, 4, 5], session="parent"), 1)
+        self.assertEqual(e.pick_slot([1, 2, 9, 9, 5], session="parent"), 2)
+        self.assertEqual(e.pick_slot([1, 2, 7, 7, 5], session="parent"), 0)
+        self.assertEqual(e.pick_slot([1, 2, 3, 4, 5], session="independent"), 0)
+
+    def test_a_short_warm_branch_survives_another_claim(self):
+        e = self.engine(4)
+        root = [3] * 2200
+        branch = root + [7] * 9800
+        e.slot_held = [[], branch, root + [8] * 9800, []]
+        e.slot_adapters = [1] * 4
+        e.info = {"cold_shared_recovery_min_tokens": 32768}
+        e.claim_slot(1, "parent")
+        e.claim_slot(2, "parent")
+        self.assertEqual(e.pick_slot(branch + [9] * 25, session="parent", adapter=1), 1)
+
+    def test_solo_near_complete_owned_branch_beats_an_unowned_slot(self):
         e = self.engine(3)
-        e.slot_held = [[1, 2, 3, 4], [9, 9], [1, 2]]
-        e.slot_used = [0.0, 1.0, 2.0]
-        # the longest held prefix would be slot 0; the session owns slot 1 and that wins
-        self.assertEqual(e.pick_slot([1, 2, 3, 4, 5], session="s1"), 0)
-        e.claim_slot(1, "s1")
-        self.assertEqual(e.pick_slot([1, 2, 3, 4, 5], session="s1"), 1)
-        self.assertEqual(e.session_slot, {"s1": 1})
-        self.assertEqual(e.slot_owner, {1: "s1"})
+        prefix = [4] * 121867
+        prompt = prefix + [6] * 660
+        e.slot_held = [[], prefix + [7] * 247, []]
+        e.slot_adapters = [4] * 3
+        e.info = {"cold_shared_recovery_min_tokens": 8192}
+        e.claim_slot(1, "flow")
+
+        self.assertEqual(e.pick_slot(prompt, "flow", 4), 1)
+        self.assertEqual(e.pick_slot(prompt, "other", 4), 1)  # existing global long-prefix rule
+        self.assertEqual(e.pick_slot(prompt, "flow", 0), 0)
+        self.assertEqual(e.pick_slot(prompt, "flow", 4, recover_owned=False), 0)
+        self.assertEqual(e.pick_slot(prompt + [8] * 4096, "flow", 4), 0)
+
+        e.slot_held[2] = prompt[:-1]
+        e.claim_slot(2, "peer")
+        self.assertEqual(e.pick_slot(prompt, "flow", 4), 2)
+        e.claim_slot(2, "flow")
+        self.assertEqual(e.pick_slot(prompt, "flow", 4), 2)
+
+    def test_retokenization_is_confined_to_a_prior_generated_suffix(self):
+        class Tokenizer:
+            tokens = ["", "system", "user", "ab", "a", "b", "next", "<control>", "other"]
+            special_tokens = {"<control>": 7}
+
+            def token_bytes(self, token):
+                return self.tokens[token].encode()
+
+        tokenizer = Tokenizer()
+        e = self.engine(2)
+        e.slot_adapters = [1, 1]
+        e.claim_slot(1, "parent")
+        e.slot_held[1] = RenderedIds([1, 2, 3], tokenizer, input_tokens=2)
+        prompt = RenderedIds([1, 2, 4, 5, 6], tokenizer)
+        self.assertEqual(e._retokenized_prompt(prompt, "parent", 1, True, 5), [1, 2, 3, 6])
+        for request, session, adapter, projection, limit in (
+            (prompt, "another", 1, True, 5),
+            (prompt, "parent", 0, True, 5),
+            (prompt, "parent", 1, False, 5),
+            (prompt, "parent", 1, True, 3),
+            (RenderedIds([1, 8, 4, 5, 6], tokenizer), "parent", 1, True, 5),
+            (RenderedIds([1, 2, 4, 5], tokenizer), "parent", 1, True, 5),
+            (RenderedIds([1, 2, 7, 6], tokenizer), "parent", 1, True, 5),
+        ):
+            with self.subTest(ids=request, session=session, adapter=adapter, limit=limit):
+                self.assertIsNone(e._retokenized_prompt(request, session, adapter, projection, limit))
+
+        # A sliced request retains the original rendered boundary and the prior splice across a third turn.
+        prompt.canonical = tuple(prompt)
+        prompt[:] = [1, 2, 3, 6]
+        e.slot_held[1] = e._held_text(list(prompt) + [6], [8], prompt, True, "stop")
+        next_turn = RenderedIds([1, 2, 4, 5, 6, 6, 8, 6], tokenizer)
+        self.assertEqual(e._retokenized_prompt(next_turn, "parent", 1, True, 8), [1, 2, 3, 6, 6, 8, 6])
+        self.assertIsNone(e._retokenized_prompt(next_turn, "parent", 1, True, 6))
 
     def test_another_sessions_slot_is_taken_only_when_no_unowned_one_is_free(self):
         e = self.engine(3)
@@ -1540,15 +1734,16 @@ class SessionAffinity(PickSlot):
         self.assertEqual(e.pick_slot([7], session="s3"), 1)   # slot 1 is the least recently used of {0, 1}
         e.claim_slot(1, "s3")
         # s2 lost its slot and s3 owns it now; one slot, one owner
-        self.assertNotIn("s2", e.session_slot)
+        self.assertNotIn("s2", e.slot_owner.values())
         self.assertEqual(e.slot_owner, {0: "s1", 1: "s3"})
 
-    def test_claiming_frees_the_sessions_previous_slot(self):
+    def test_claiming_preserves_the_sessions_previous_branch(self):
         e = self.engine(3)
         e.claim_slot(0, "s1")
-        e.claim_slot(2, "s1")            # the same session moved
-        self.assertEqual(e.session_slot, {"s1": 2})
-        self.assertEqual(e.slot_owner, {2: "s1"})   # slot 0 is free of the stale claim
+        e.claim_slot(2, "s1")
+        self.assertEqual(e.slot_owner, {0: "s1", 2: "s1"})
+        e.claim_slot(0, None)
+        self.assertEqual(e.slot_owner, {2: "s1"})
 
     def test_no_session_behaves_exactly_as_before(self):
         e = self.engine(3)
@@ -1557,7 +1752,6 @@ class SessionAffinity(PickSlot):
         before = [e.pick_slot(p) for p in ([1, 2, 3, 4, 5, 6], [1, 2, 3, 9], [7, 8], [1, 2, 3])]
         e.claim_slot(0, None)            # a claim with no session is a no-op
         self.assertEqual(e.slot_owner, {})
-        self.assertEqual(e.session_slot, {})
         after = [e.pick_slot(p, None) for p in ([1, 2, 3, 4, 5, 6], [1, 2, 3, 9], [7, 8], [1, 2, 3])]
         self.assertEqual(before, after)
 

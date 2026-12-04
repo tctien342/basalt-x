@@ -226,11 +226,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sink_.ctx = this;
     }
 
+    const bool row_probe = lb_ == 0 && le_ == g.n_layers && g.n_layers > 2 &&
+                           exp_flag("shared_first_row_trace_pos", -1) >= 0;
     // ---- the device arena: the same sequence counted, then carved
     auto carve = [&](Bump& b) {
         tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(T * basalt::kernels::kStepCount);
         pos_ = b.take<int32_t>(T * (NH + NKV + IQ)); commit_ = b.take<int32_t>(2 + T);
         ple_ = b.take<float>(T * N); emb_ = b.take<float>(T * N); R_ = b.take<float>(T * HC * N);
+        row_boundaries_ = row_probe ? b.take<float>((1 + g.n_layers + 6) * (HC * N + N + HC) + 1) : nullptr;
         mixed_ = b.take<float>(T * N); bo_ = b.take<float>(T * N);
         inj_ = b.take<float>(T * HC); inj2_ = b.take<float>(T * HC);
         lo_ = b.take<float>(T * (uint64_t) g.hc_lr); rs_ = b.take<float>(T * HC); xn_ = b.take<float>(T * HC * N);
@@ -402,5 +405,22 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
 }
 
 const float* Verifier::final_R(int t) const { return R_ + (size_t) t * (size_t) (g_->hc * g_->n_embd); }
+
+bool Verifier::copy_row_boundaries(std::vector<uint64_t>& hashes) const {
+    if (!row_boundaries_ || last_t_ != 1) return false;
+    const OnDevice on_device(device_);
+    const size_t stride = (g_->hc + 1) * g_->n_embd + g_->hc;
+    const size_t count = 1 + g_->n_layers + 6;   // embedding, layer ends, three layer-2 boundaries and three projection rows
+    std::vector<uint32_t> bits(count * stride + 1);   // final word is the recorded layer-2 mixer choice
+    if (cudaMemcpyAsync(bits.data(), row_boundaries_, bits.size() * sizeof(uint32_t),
+                        cudaMemcpyDeviceToHost, cs_) != cudaSuccess ||
+        cudaStreamSynchronize(cs_) != cudaSuccess) return false;
+    hashes.assign(count, 1469598103934665603ull);
+    for (size_t i = 0; i < count; ++i)
+        for (size_t j = 0; j < stride; ++j)
+            hashes[i] = (hashes[i] ^ bits[i * stride + j]) * 1099511628211ull;
+    hashes.push_back(bits.back());
+    return true;
+}
 
 }  // namespace basalt::core

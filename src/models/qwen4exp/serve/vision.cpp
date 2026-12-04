@@ -42,6 +42,7 @@ void image_reply(const std::string& id, const std::string& status) {
 QfnRuntime::~QfnRuntime() {
     stop_input();
     if (frozen_recovery.valid()) frozen_recovery.wait();
+    if (rewind_park.valid()) rewind_park.wait();
     std::string error;
     (void) close_vision_tail(error);  // no more requests read these slots during teardown
 }

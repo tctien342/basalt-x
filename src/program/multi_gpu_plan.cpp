@@ -272,6 +272,24 @@ PsPrice price_prompt_split(const PsCard& main_tier, const PsCard& main_split, co
         };
         rec(rec, 0);
         if (!found) continue;
+        // With substantially unequal links, near-equal estimates for adjacent cuts can hide
+        // a stall on the slower peer. Consider exactly one neighbor of the cost minimum.
+        if (part.prefer_peer_link_slack && s_max == 2 && part.split_chunks.size() >= 4 &&
+            st[0]->link_gbps > 0 && main_split.link_gbps >= 1.5 * st[0]->link_gbps) {
+            const int cut = best_cuts[0];
+            const int next = cut + 1;
+            if (next < layers) {
+                const auto peer_ms = [&](int lo) { return (*links[0])[(size_t) lo * (layers + 1) + layers]; };
+                const double saved = peer_ms(cut) - peer_ms(next);
+                const double later = ps_pipeline(main_split, st, links, main_link, &next, part, layers);
+                constexpr double kAdjacentPriceFraction = 0.005;
+                if (saved > 0 && later - best <= saved && later <= best * (1.0 + kAdjacentPriceFraction) &&
+                    later < kPsMargin * p.tier_ms) {
+                    best = later;
+                    best_cuts[0] = next;
+                }
+            }
+        }
         p.stage_ms[(size_t) s] = best;
         p.stage_cuts[(size_t) s] = best_cuts;
         if (p.stages == 0 || best < p.split_ms) {

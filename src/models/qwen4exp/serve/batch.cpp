@@ -28,9 +28,71 @@ uint64_t QfnRuntime::row_hash(int t) {
     return h;
 }
 
+// Isolated synthetic diagnostics only. Never a sampling input.
+bool QfnRuntime::trace_first_row(int slot, int64_t pos, int rows) const {
+    static const double first = basalt::core::exp_flag("shared_first_row_trace_pos", -1);
+    static const double selected = basalt::core::exp_flag("shared_first_row_trace_slot", -1);
+    const bool selected_slot = selected < 0 ? slot > 0 : slot >= 0 && slot == selected;
+    return first >= 0 && selected_slot && rows == 1 && !mtp_on && shared_pages &&
+           pos >= first && pos - first < 16;
+}
+
+void QfnRuntime::trace_first_row_state(const char* route, int slot, int64_t pos,
+                                       const basalt::core::SessionState& state) {
+    uint64_t digest[10] = {};
+    const bool ok = session_digest(state, pos, digest);
+    std::string parts;
+    for (uint64_t word : digest) {
+        char buf[19];
+        std::snprintf(buf, sizeof buf, " %016llx", (unsigned long long) word);
+        parts += buf;
+    }
+    uint64_t ple = 1469598103934665603ull;
+    for (int i = 0; i < 2; ++i) ple = (ple ^ (uint32_t) state.ple_prev[i]) * 1099511628211ull;
+    basalt::log::raw("BOUNDARY pre %s %d %lld covered=%d ple=%016llx%s\n", route, slot, (long long) pos,
+                     (int) ok, (unsigned long long) ple, parts.c_str());
+}
+
+void QfnRuntime::trace_first_row_residual(const char* route, int slot, int64_t pos) {
+    const basalt::core::OnDevice on_device(0);
+    const size_t n = size_t(g.hc) * size_t(g.n_embd);
+    std::vector<uint32_t> bits(n);
+    const bool ok = cudaMemcpy(bits.data(), ver.final_R(0), n * sizeof(uint32_t),
+                               cudaMemcpyDeviceToHost) == cudaSuccess;
+    uint64_t h = 1469598103934665603ull;
+    if (ok) for (auto word : bits) h = (h ^ word) * 1099511628211ull;
+    basalt::log::raw("BOUNDARY post %s %d %lld residual=%016llx words=%zu\n", route, slot, (long long) pos,
+                     (unsigned long long) (ok ? h : 0), n);
+    std::vector<uint64_t> hashes;
+    if (!ver.copy_row_boundaries(hashes)) return;
+    const size_t n_layers = 1 + g.n_layers;
+    if (hashes.size() != n_layers + 7) return;
+    const char* mixer = hashes.back() == 0x01010101u ? "mid" : hashes.back() == 0x02020202u ? "split" :
+                        hashes.back() == 0x03030303u ? "regular" : "unknown";
+    std::string parts;
+    for (size_t i = 0; i < n_layers; ++i) {
+        char buf[19];
+        std::snprintf(buf, sizeof buf, " %016llx", (unsigned long long) hashes[i]);
+        parts += buf;
+    }
+    basalt::log::raw("BOUNDARY layers %s %d %lld count=%zu%s\n", route, slot, (long long) pos,
+                     n_layers, parts.c_str());
+    basalt::log::raw("BOUNDARY mix2 %s %d %lld hc0=%016llx mixer=%016llx hc1=%016llx graph=%s\n", route, slot,
+                     (long long) pos, (unsigned long long) hashes[n_layers],
+                     (unsigned long long) hashes[n_layers + 1], (unsigned long long) hashes[n_layers + 2], mixer);
+    if (std::strcmp(mixer, "split") != 0)
+        basalt::log::raw("BOUNDARY proj2 %s %d %lld packed=%016llx actual=%016llx regular=%016llx\n",
+                         route, slot, (long long) pos, (unsigned long long) hashes[n_layers + 3],
+                         (unsigned long long) hashes[n_layers + 4], (unsigned long long) hashes[n_layers + 5]);
+}
+
 // one batch window over the active slots only (row t is the t-th active slot): an idle slot is not touched,
 // so it keeps the conversation it holds
 bool QfnRuntime::batch_step(bool beside_prefill) {
+    return batch_step(beside_prefill, -1);
+}
+
+bool QfnRuntime::batch_step(bool beside_prefill, int seal_donor) {
     observe_scheduler(beside_prefill ? SchedulerPhase::overlap : SchedulerPhase::batch_decode);
     constexpr int MR = basalt::kernels::kVerifyMaxT;
     int MB = std::min(MR, ver.max_t());
@@ -168,7 +230,7 @@ bool QfnRuntime::batch_step(bool beside_prefill) {
         !vision_decode_lease.load() &&
         std::count_if(bs.begin(), bs.end(), [](const BSlot& slot) { return slot.active; }) == S;
     const basalt::kernels::RopeContextScope scope(context);
-    const bool ok = prompt ? batch_prompt_rows(S, MB, rows, pos) : batch_rows(S, MB, rows, pos, tune);
+    const bool ok = prompt ? batch_prompt_rows(S, MB, rows, pos) : batch_rows(S, MB, rows, pos, tune, seal_donor, beside_prefill);
     if (switched && beside_prefill && !upload(mrope_host)) {
         std::printf("ERR shared KV: unable to restore the prefill rotary table\n");
         return false;
@@ -179,6 +241,7 @@ bool QfnRuntime::batch_step(bool beside_prefill) {
 bool QfnRuntime::batch_prompt_rows(int slots, int budget, const int* rows, const int64_t* pos) {
     pcie_state = "idle";
     pcie_applied_q8 = 0;
+    ver.pause_cold_policy();
     if (!ver.prepare_batch_pcie(0, -1, 0.0, 0.0, err)) {
         std::printf("ERR %s\n", err.c_str());
         return false;
@@ -253,7 +316,7 @@ bool QfnRuntime::batch_prompt_rows(int slots, int budget, const int* rows, const
     return true;
 }
 
-bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
+bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune, int seal_donor, bool beside_prefill) {
     constexpr int MR = basalt::kernels::kVerifyMaxT;
     int R = 0;
     int lens[MR] = {}, n_keep[MR] = {}, r0s[MR] = {};
@@ -263,6 +326,23 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
     std::fill_n(lens, S, 1);
     bool scripted = false;
     for (int sg = 0; sg < S; ++sg) scripted = scripted || !bs[(size_t) rows[sg]].script.empty();
+    bool sample_refresh = refresh_enabled && batch_adapt && !scripted && !beside_prefill &&
+                          !ov_active && !vision_decode_lease.load() && stages.empty();
+    if (refresh_enabled) {
+        basalt::qwen4exp::ExpertRefresh::Cohort cohort;
+        for (size_t b = 0; sample_refresh && b < bs.size(); ++b) {
+            const auto& sl = bs[b];
+            if (!sl.active) continue;
+            if (sl.stop || !sl.short_prompt.empty() || std::find(rows, rows + S, int(b)) == rows + S) {
+                sample_refresh = false;
+                break;
+            }
+            cohort.emplace_back(int(b), sl.t0.time_since_epoch().count());
+        }
+        sample_refresh = sample_refresh && cohort.size() == size_t(S);
+        if (sample_refresh) refresh.membership(std::move(cohort));
+        else refresh.reset();
+    }
     const bool real = batch_spec && !scripted;
     tune = tune && real && MB > S;
     const bool measure_batch = scheduler_enabled && S >= 2 && scheduler_phase == SchedulerPhase::batch_decode;
@@ -338,7 +418,7 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
                 if (rope_context_profiles)
                     workload = (workload ^ basalt::kernels::rope_context_index()) * 1099511628211ull;
             }
-            MB = decode_rows.choose(cohort, S, MB, sum, workload);
+            MB = decode_rows.choose(cohort, S, MB, sum, workload, ver.cold_probe());
             limited = MB < std::min(scheduler_hard_rows, sum);
             scheduler_trial_rows = decode_rows.trial();
             if (workload && decode_rows.starting_trial())
@@ -443,13 +523,20 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
                     }
                     acted = true;
                 }
-            } else if (ba_win % o.adapt_every == 0) {
-                const int64_t np0 = xq_noplace;
-                ok = xq_round();
-                ba_swaps += (int64_t) xq.size();
-                ba_noplace += xq_noplace - np0;
-                ++ba_rounds;
-                acted = true;
+            } else {
+                std::vector<Swap> ranked;
+                if (sample_refresh && refresh.ready() && refresh_safe()) {
+                    rank_refresh(ranked);
+                    refresh.attempted();
+                }
+                if (!ranked.empty() || ba_win % o.adapt_every == 0) {
+                    const int64_t np0 = xq_noplace;
+                    ok = ranked.empty() ? xq_round() : xq_round(&ranked, true);
+                    ba_swaps += (int64_t) xq.size();
+                    ba_noplace += xq_noplace - np0;
+                    ++ba_rounds;
+                    acted = true;
+                }
             }
         }
         std::string perr;
@@ -470,8 +557,8 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
         bt_wait0 = ver.ms_wait; bt_pool0 = ver.ms_pool;
         bt_miss0 = drive.d.multi_misses; bt_hits0 = drive.d.cache_hits; bt_pcie0 = drive.d.pcie_experts;
     }
-    const bool pcie_enabled = ver.batch_pcie_tunable() && measure_batch && !tune && !ov_active &&
-        !vision_decode_lease.load() && std::none_of(rows, rows + S, [&](int b) { return bs[(size_t) b].stop; });
+    const bool pcie_clean = measure_batch && !ov_active && !vision_decode_lease.load() &&
+        std::none_of(rows, rows + S, [&](int b) { return bs[(size_t) b].stop; });
     static const int pinned_q8 = [] {
         const double pin = basalt::core::exp_flag("pcie_tuner_pin_q8", -1.0);
         return pin >= 0.0 && pin <= 256.0 ? (int) pin : -1;
@@ -480,17 +567,34 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
         const double cap = basalt::core::exp_flag("pcie_tuner_cap", 1.0);
         return cap >= 0.0 && cap <= 1.0 ? cap : 0.0;
     }();
+    const bool cold = pcie_clean && !scripted && pinned_q8 == 46 && ver.batch_cold_mode();
+    const bool pcie_enabled = ver.batch_pcie_tunable() && pcie_clean && (!tune || cold);
+    uint64_t shape = cold ? 1 + uint64_t(R) + (uint64_t(real) << 8) +
+        (uint64_t(basalt::kernels::rope_context_index()) << 9) : 0;
+    if (cold) for (int i = 0; i < S; ++i)
+        shape = (shape ^ (1 + 4 * uint64_t(rows[i]) + uint64_t(cached_adapter(rows[i])))) * 1099511628211ull;
+    if (ver.prepare_cold_policy(shape, decode_rows.trial() != 0, pcie_cap)) decode_rows.reanchor();
     if (!ver.prepare_batch_pcie(pcie_enabled ? R : 0, pinned_q8, main_link_gbps, pcie_cap, err)) {
         std::printf("ERR %s\n", err.c_str());
         return false;
     }
-    pcie_state = !pcie_enabled ? "idle" : pinned_q8 >= 0 ? "pinned" :
+    pcie_state = !pcie_enabled ? "idle" : cold ? "cold_stage" : pinned_q8 >= 0 ? "pinned" :
         ver.batch_pcie_active() ? "layer_budget" : "budget_zero";
     const Clock::time_point w0 = Clock::now();
+    // BGEN 0 emits its admission pick in the ordinary verifier before its first segmented row.
+    const bool boundary_trace = S == 1 && bs[(size_t) rows[0]].produced == (rows[0] == 0 ? 1 : 0) &&
+                                trace_first_row(rows[0], pos[0], R);
+    if (boundary_trace) trace_first_row_state("batch", rows[0], pos[0], *bslot_ss[0][(size_t) rows[0]]);
     drive.d.cpu_lora_rows = ver.batch_adapter_scales();
-    const bool verified = ver.run_slot_segs(rows, lens, S, tok, pos, win_pool_fn, win_pool_user, outb, err);
+    if (sample_refresh) refresh.begin(host_res.size(), g.n_layers);
+    const bool verified = [&] {
+        basalt::qwen4exp::ExpertRefreshCapture capture(sample_refresh ? &refresh : nullptr);
+        return ver.run_slot_segs(rows, lens, S, tok, pos, win_pool_fn, win_pool_user, outb, err);
+    }();
     drive.d.cpu_lora_rows = nullptr;
+    if (boundary_trace && verified) trace_first_row_residual("batch", rows[0], pos[0]);
     if (!verified || drive.d.failed) {
+        ver.pause_cold_policy();
         std::printf("ERR %s\n", drive.d.failed && drive.d.fail ? drive.d.fail : err.c_str());
         return false;
     }
@@ -512,41 +616,55 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
         }
         n_keep[sg] = k;
     }
-    // grammar: a slot with a guard scans its kept picks; the first one the grammar refuses is drawn again
-    // under the mask (the solo rule) and the segment ends at that row, which stays committed
-    std::vector<float> grammar_bias;
+    // Keep the input of a refused row committed. A dead-end prediction is never emitted or retained.
+    int n_emit[MR] = {};
     for (int sg = 0; sg < S; ++sg) {
+        n_emit[sg] = n_keep[sg];
         BSlot& sl = bs[(size_t) rows[sg]];
         if (sl.guard == nullptr || !sl.guard->on()) continue;
         const int miss = sl.guard->scan(outb + r0s[sg], n_keep[sg]);
-            if (miss < 0) continue;
-        sl.guard->mask_bias({}, grammar_bias);
-        int32_t gtok = 0;
-        if (!ver.resample_row(r0s[sg] + miss, p0s[sg], grammar_bias, gtok, err)) {
-            std::printf("ERR %s\n", err.c_str());
+        if (miss < 0) continue;
+        const int row = r0s[sg] + miss;
+        const auto result = sl.guard->redraw({},
+            [&](const std::vector<float>& bias, int32_t& token) {
+                return ver.resample_row(row, p0s[sg], bias, token, err);
+            },
+            [&](std::vector<float>& logits) {
+                logits.resize((size_t) n_vocab);
+                return ver.copy_logits(row, logits.data());
+            }, outb[row]);
+        if (result == basalt::program::grammar::Redraw::failed) {
+            std::printf("ERR grammar: %s\n", err.empty() ? "masked redraw failed" : err.c_str());
             return false;
         }
-        outb[r0s[sg] + miss] = gtok;
-        if (!sl.guard->take(gtok))
-            basalt::log::info("basalt grammar", "slot %d: the masked draw at row %d was token %d", rows[sg], miss, (int) gtok);
         n_keep[sg] = miss + 1;
-        fin_of[sg] = fin_at(sl, rows[sg], gtok, miss);
+        const bool dead = result == basalt::program::grammar::Redraw::dead;
+        n_emit[sg] = dead ? miss : miss + 1;
+        fin_of[sg] = dead ? "grammar_error" : fin_at(sl, rows[sg], outb[row], miss);
     }
     // logprobs: a slot that asked gets a BP line per kept pick, read before the commit and the drafts touch the head
     std::string lp_lines[MR];
     for (int sg = 0; sg < S; ++sg) {
         const int top = bs[(size_t) rows[sg]].lp_top;
-        if (top < 0) continue;
+        if (top < 0 || n_emit[sg] == 0) continue;
         constexpr int LS = basalt::kernels::kLogprobStride;
-        lh_buf.resize((size_t) n_keep[sg] * LS);
-        if (!ver.row_logprobs(r0s[sg], n_keep[sg], outb + r0s[sg], top, lh_buf.data())) {
+        lh_buf.resize((size_t) n_emit[sg] * LS);
+        if (!ver.row_logprobs(r0s[sg], n_emit[sg], outb + r0s[sg], top, lh_buf.data())) {
             std::printf("ERR logprobs: the head logits read failed\n");
             return false;
         }
-        for (int e = 0; e < n_keep[sg]; ++e)
+        for (int e = 0; e < n_emit[sg]; ++e)
             lp_lines[sg] += "BP " + std::to_string(rows[sg]) +
                             basalt::program::serve::logprob_fields(lh_buf.data() + (size_t) e * LS, outb[r0s[sg] + e], top) + "\n";
     }
+    static const double mtp_trace_slot = basalt::core::exp_flag("shared_mtp_window_trace_slot", -1);
+    if (real && mtp_trace_slot >= 0)
+        for (int sg = 0; sg < S; ++sg) {
+            if (rows[sg] != mtp_trace_slot) continue;
+            const auto& sl = bs[(size_t) rows[sg]];
+            basalt::log::raw("MTP_BATCH %d %lld %d %d %d %d\n", rows[sg], (long long) sl.p,
+                             lens[sg], n_keep[sg], n_emit[sg], (int) sl.from_sfx);
+        }
     if (logit_hash)
         for (int sg = 0; sg < S; ++sg)
             for (int e = 0; e < n_keep[sg]; ++e)
@@ -581,10 +699,10 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
         std::string bt = "BT " + std::to_string(b);   // one line per slot and window: every token it kept
         for (int e = 0; e < k; ++e) {
             sl.ids.push_back(tok[r0s[sg] + e]);    // the window fed it: the slot's sessions hold it now
-            bt += " " + std::to_string((int) outb[r0s[sg] + e]);
+            if (e < n_emit[sg]) bt += " " + std::to_string((int) outb[r0s[sg] + e]);
         }
-        basalt::protocol::emit_text(lp_lines[sg] + bt + "\n");
-        if (tune || scheduler_enabled) {
+        if (n_emit[sg] > 0) basalt::protocol::emit_text(lp_lines[sg] + bt + "\n");
+        if (n_emit[sg] > 0 && (tune || scheduler_enabled)) {
             const auto emitted_at = Clock::now();
             if (scheduler_enabled && sl.last_emit > sl.t0)
                 output_gap_ms = std::max(output_gap_ms, msd(sl.last_emit, emitted_at));
@@ -592,19 +710,19 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
             if (overlap_settlement) observe_overlap_emission((size_t) b, emitted_at);
         }
         if (tune) emitted[sg] = msd(Clock::time_point{}, sl.last_emit);
-        sl.produced += k;
+        sl.produced += n_emit[sg];
         if (real) {   // the window's verdict on its drafts: the draft-length rule, the lookup history, the policy
             const int a = k - 1, Tw = lens[sg];
             if (Tw > 1 && !sl.from_sfx) sl.cum.observe(sl.dprob, Tw - 1, a);
             if (Tw > 1) sl.acc = 0.8 * sl.acc + 0.2 * ((double) a / (double) (Tw - 1));
             sl.drafts_offered += Tw - 1;
             sl.drafts_accepted += a;
-            if (sl.sfx) for (int e = 0; e < k; ++e) sl.sfx->append(outb[r0s[sg] + e]);
+            if (sl.sfx) for (int e = 0; e < n_emit[sg]; ++e) sl.sfx->append(outb[r0s[sg] + e]);
             if (sl.windows > 0 && fin_of[sg] == nullptr)
                 bpolicy->observe(sl.from_sfx, Tw, a, sl.smatch, (msd(w0, w2) + bt_draft_last) * (double) Tw / (double) R);
             ++sl.windows;
             bt_slotwin += 1;
-            bt_tokens += k;
+            bt_tokens += n_emit[sg];
             bt_dr_off += Tw - 1;
             bt_dr_acc += a;
             p0s[sg] = sl.p;
@@ -617,8 +735,8 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
             std::printf("\n");
         }
         if (fin_of[sg] != nullptr) {
-            sl.cached = o.prompt_cache > 0;
-            if (!settle_shared_slot(b, true)) {
+            sl.cached = o.prompt_cache > 0 && std::strcmp(fin_of[sg], "grammar_error") != 0;
+            if (!settle_shared_slot(b, sl.cached)) {
                 std::printf("ERR shared KV: slot completion failed: %s\n", err.c_str());
                 return false;
             }
@@ -660,7 +778,15 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
             const int a = n_keep[sg] - 1;
             mtp.set_ple_session(bslot_ss[0][(size_t) b].get());
             sl.n_dr = 0;
-            if (ci < nfull) {
+            if (b == seal_donor) {
+                // Install actual accepted rows and their next tokens. Never
+                // create new proposals while this donor is sealing its tail.
+                if (!mtp.catch_up(b, Rw + (size_t) r0s[sg] * HCN, outb + r0s[sg],
+                                  n_keep[sg], p0s[sg], err)) {
+                    std::printf("ERR %s\n", err.c_str());
+                    return false;
+                }
+            } else if (ci < nfull) {
                 mtp.set_cum_th(sl.cum.th());
                 int nd = 0;
                 const bool drafted = direct_draft
@@ -695,15 +821,24 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
         }
         bt_commit += msd(c0, Clock::now());
     }
-    if (pcie_enabled && (pinned_q8 < 0 || ver.batch_pcie_active() || ver.windows % 32 == 0)) {
+    if (pcie_enabled && (cold || pinned_q8 < 0 || ver.batch_pcie_active() || ver.windows % 32 == 0)) {
         pcie_last_window = ver.batch_pcie_window();
         ++pcie_tuner_windows;
-        pcie_tuner_bytes += pcie_last_window.staged_bytes;
+        pcie_tuner_bytes += pcie_last_window.staged_bytes + pcie_last_window.peer_bytes;
         const int misses = pcie_last_window.misses;
-        pcie_applied_q8 = misses > 0 ? (256 * pcie_last_window.staged + misses / 2) / misses : 0;
+        const int staged = pcie_last_window.staged + pcie_last_window.peer_groups;
+        pcie_applied_q8 = misses > 0 ? (256 * staged + misses / 2) / misses : 0;
         const double pcie_window_ms = msd(tune_start, Clock::now());
         pcie_window_payload_mbps = pcie_window_ms > 0.0
-            ? (long long) (pcie_last_window.staged_bytes / (pcie_window_ms * 1000.0) + 0.5) : 0;
+            ? (long long) ((pcie_last_window.staged_bytes + pcie_last_window.peer_bytes) / (pcie_window_ms * 1000.0) + 0.5) : 0;
+        if (cold && ver.windows % 32 == 0)
+            basalt::log::info("basalt cold stage", "eligible=%d misses=%d main=%d peer=%d main_bytes=%llu peer_bytes=%llu "
+                "main_copy_us=%.1f peer_copy_us=%.1f join_us=%.1f cpu_wait_us=%.1f peer_wait_us=%.1f timed=%d rejected=%d",
+                pcie_last_window.eligible, pcie_last_window.misses, pcie_last_window.staged, pcie_last_window.peer_groups,
+                (unsigned long long) pcie_last_window.staged_bytes, (unsigned long long) pcie_last_window.peer_bytes,
+                pcie_last_window.main_copy_us, pcie_last_window.peer_copy_us, pcie_last_window.join_us,
+                pcie_last_window.cpu_wait_us, pcie_last_window.peer_wait_us,
+                pcie_last_window.timed_layers, pcie_last_window.rejected_layers);
     } else {
         pcie_applied_q8 = 0;
         pcie_last_window = {};
@@ -720,8 +855,12 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
             scheduler_limited_ms += window_ms;
         }
     }
-    if (tune) {
-        if (std::any_of(fin_of, fin_of + S, [](const char* reason) { return reason != nullptr; })) {
+    const bool cold_probe = cold && ver.cold_probe();
+    const bool complete = std::none_of(fin_of, fin_of + S, [](const char* reason) { return reason != nullptr; });
+    const bool pcie_change = cold && ver.observe_cold_policy(output_gap_ms, complete);
+    if (pcie_change) decode_rows.reanchor();
+    if (tune && !cold_probe && !pcie_change) {
+        if (!complete) {
             decode_rows.reset();
         } else {
             int committed[MR] = {};
@@ -788,6 +927,7 @@ bool QfnRuntime::batch_rows(int S, int MB, int* rows, int64_t* pos, bool tune) {
         bt_run = bt_commit = bt_emit = bt_draft = 0;
         bt_windows = bt_rows = bt_tokens = bt_slotwin = bt_dr_off = bt_dr_acc = 0;
     }
+    if (sample_refresh) refresh.finish(true);
     return true;
 }
 

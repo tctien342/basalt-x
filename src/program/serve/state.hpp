@@ -54,6 +54,10 @@
 
 namespace basalt::program::serve {
 
+// Scripted batch windows can bypass real MTP on unscripted peers as well.
+// Native test commands keep their behavior; only new active-tail copies stop.
+inline std::atomic<bool> scripted_batch_seen{false};
+
 namespace cli = basalt::program::cli;
 using Clock = std::chrono::steady_clock;
 using ImgKey = basalt::core::ConversationImageKey;
@@ -132,6 +136,7 @@ public:
     virtual bool copy_to_slot(int b, const std::vector<int32_t>& ids, std::string& e) = 0;
     virtual bool slots_share_cells() const { return true; }   // one slot's positional state can be copied to another
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
+    virtual bool supports_solo_slot(int, bool) const { return true; }
     virtual void enc_command(const std::string& cmd) = 0;
     virtual bool submit_async_image(const std::string&) { return false; }
     virtual bool async_image_active() const { return false; }

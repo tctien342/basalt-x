@@ -3,6 +3,7 @@
 // are in dec_moe_kernels.cuh and dec_moe_peer.cuh, the launchers in dec_moe_host.cuh.
 #pragma once
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/models/qwen4exp/kernels/cold_stage_contract.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
@@ -161,12 +162,13 @@ __device__ void dm_stage_split(const DmRouteArgs& a, const int32_t* s_ids, int32
     __syncthreads();
     int m = 0;
     for (int j = 0; j < n; ++j) m += q[j];
-    const int k = a.stage_k[m];
+    const int k = a.stage_k[m] & (DmRouteArgs::cold_peer_bit - 1);
     if (k <= 0) {
         __syncthreads();
         return;
     }
-    bool el = first && a.stage_src[e] != 0ull;
+    bool el = first && a.stage_src[e] != 0ull &&
+              (a.cold_epoch == nullptr || a.res1 == nullptr || a.res1[e] < 0);
     int reuse = 0, prior_row = -1;
     for (int j = 0; el && j < n; ++j) {
         if (s_ids[j] != e) continue;
@@ -205,6 +207,37 @@ __device__ void dm_stage_split(const DmRouteArgs& a, const int32_t* s_ids, int32
     __syncthreads();
 }
 
+// A peer probe moves the lowest-ranked main selection. A missing destination
+// alias leaves ownership on main; neither the set of misses nor payload grows.
+__device__ int dm_cold_peer(const DmRouteArgs& a, const int32_t* ids,
+                            int32_t* kind, int n, int tid, int32_t* scratch) {
+    // The same-stream stage table upload precedes this graph replay. All
+    // threads see the same header; a clear bit means no cell can move work.
+    if (a.cold_peer_src == nullptr || !(a.stage_k[0] & DmRouteArgs::cold_peer_any)) return -1;
+    if (tid == 0) {
+        int misses = 0, resident = 0, selected = -1, score = n + 1;
+        for (int i = 0; i < n; ++i) {
+            if (kind[i] == 0 || kind[i] >= 3 || ids[i] < 0 || ids[i] >= a.n_expert) continue;
+            int j = 0;
+            for (; j < i; ++j) if (ids[j] == ids[i]) break;
+            if (j != i) continue;
+            if (kind[i] == 2) { ++resident; continue; }
+            ++misses;
+            if (kind[i] != 1) continue;
+            int rows = 0;
+            for (j = i; j < n; ++j) rows += ids[j] == ids[i] && kind[j] == 1;
+            if (rows < score) { score = rows; selected = ids[i]; }
+        }
+        scratch[0] = selected >= 0 && misses > 0 && (a.stage_k[misses] & DmRouteArgs::cold_peer_bit) &&
+            (a.peer_cap <= 0 || resident < a.peer_cap) && a.cold_peer_src[selected] != 0 ? selected : -1;
+    }
+    __syncthreads();
+    const int selected = scratch[0];
+    if (tid < n && selected >= 0 && ids[tid] == selected && kind[tid] == 1) kind[tid] = 2;
+    __syncthreads();
+    return selected;
+}
+
 // The tier of expert e from CUDA0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
 // peer) and the further peers' rows: CUDA0, the peer, a further peer (3 + q) or the CPU pool (-1).
 __device__ __forceinline__ int dm_tier_rows(const DmRouteArgs& a, const int32_t* res0, const int32_t* res1, int32_t e) {
@@ -232,6 +265,7 @@ __device__ void dm_xring_headers(const DmRouteArgs& a, const int32_t* ids, const
             r->n_vram = n_vram;
             r->n_peer = nx[q];
             r->n_cpu = n_cpu;
+            r->stage_id = r->stage_epoch = r->stage_bytes = 0;
         }
     }
 }
@@ -308,6 +342,7 @@ __device__ void dm_ring_head(const DmRouteArgs& a, const int32_t* res0, const in
         r->n_vram = r_cnt[2];
         r->n_peer = r_cnt[1];
         r->n_cpu = r_cnt[0];
+        r->stage_id = r->stage_epoch = r->stage_bytes = 0;
         if (a.kinds) {
             a.plan->counts[2] = npeers;
             a.plan->counts[3] = r_cnt[0];
@@ -1030,7 +1065,8 @@ template<int TG, int TD, bool Q2 = false, int TU = TG>
 __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, const NativeExpertLayout& L, float* gate,
                            float* up, float* out, unsigned int* done, int b, int nb, bool gu2 = false,
                            const DmWatch* watch = nullptr, bool out_fp16 = false, const float* lora_a = nullptr,
-                           const float* lora_b = nullptr, float lora_scale = 0, const float* lora_rows = nullptr) {
+                           const float* lora_b = nullptr, float lora_scale = 0, const float* lora_rows = nullptr,
+                           float* cold_rows = nullptr, unsigned long long cold_blob = 0) {
     const int tid = threadIdx.x;
     if (tid == 0) sm.stop = 0;
     constexpr bool SG = kStageIqGrid<TG>;
@@ -1107,7 +1143,10 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
                     v.z = fmaf(gain, lora_b[r0 + 2], v.z);
                     v.w = fmaf(gain, lora_b[r0 + 3], v.w);
                 }
-                if (out_fp16) {
+                if (cold_rows && sm.gptr[g] == cold_blob) {
+                    const auto idx = (size_t) sm.tok[e0 + e] * L.n_embd + r0;
+                    *reinterpret_cast<float4*>(cold_rows + idx) = v;
+                } else if (out_fp16) {
                     auto* dst = reinterpret_cast<__half2*>(out) + off / 2;
                     dst[0] = __floats2half2_rn(v.x, v.y);
                     dst[1] = __floats2half2_rn(v.z, v.w);
@@ -1133,11 +1172,12 @@ template<bool Q2 = false>
 __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeExpertLayout& L, float* gate, float* up,
                                float* out, unsigned int* done, int b, int nb, bool gu2 = false,
                                const DmWatch* watch = nullptr, bool out_fp16 = false,
-                               const float* lora_a = nullptr, const float* lora_b = nullptr, float lora_scale = 0, const float* lora_rows = nullptr) {
+                               const float* lora_a = nullptr, const float* lora_b = nullptr, float lora_scale = 0, const float* lora_rows = nullptr,
+                               float* cold_rows = nullptr, unsigned long long cold_blob = 0) {
     if (L.up_type != L.gu_type) {
         switch ((L.gu_type * 100 + L.up_type) * 100 + L.d_type) {
 #define DM_MIX_CASE(TG, TU, TD) \
-            case (TG * 100 + TU) * 100 + TD: dm_experts<TG, TD, Q2, TU>(sm, xq, L, gate, up, out, done, b, nb, gu2, watch, out_fp16, lora_a, lora_b, lora_scale, lora_rows); break;
+            case (TG * 100 + TU) * 100 + TD: dm_experts<TG, TD, Q2, TU>(sm, xq, L, gate, up, out, done, b, nb, gu2, watch, out_fp16, lora_a, lora_b, lora_scale, lora_rows, cold_rows, cold_blob); break;
             DM_MIX(DM_MIX_CASE)
 #undef DM_MIX_CASE
             default: break;
@@ -1146,7 +1186,7 @@ __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeE
     }
     switch (L.gu_type * 100 + L.d_type) {
 #define DM_CASE(TG, TD) \
-        case TG * 100 + TD: dm_experts<TG, TD, Q2>(sm, xq, L, gate, up, out, done, b, nb, gu2, watch, out_fp16, lora_a, lora_b, lora_scale, lora_rows); break;
+        case TG * 100 + TD: dm_experts<TG, TD, Q2>(sm, xq, L, gate, up, out, done, b, nb, gu2, watch, out_fp16, lora_a, lora_b, lora_scale, lora_rows, cold_rows, cold_blob); break;
         DM_PAIRS(DM_CASE)
 #undef DM_CASE
         default: break;

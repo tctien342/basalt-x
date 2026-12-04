@@ -204,6 +204,12 @@ struct ConversationCheckpoint {
         return out;
     }
 
+    void account_payload(ConversationPayloadLedger& ledger) const {
+        for (const auto* part : {&state_a, &state_b, &state_c, &state_d, &state_e})
+            ledger.account(part->data(), part->capacity());
+        for (const auto& part : stage_parts) part.account_payload(ledger);
+    }
+
     size_t bytes() const {
         size_t n = ids.capacity() * sizeof(int32_t) + imgs.capacity() * sizeof(ConversationImageKey) +
                state_a.capacity() + state_b.capacity() + state_c.capacity() + state_d.capacity() + state_e.capacity() +
@@ -223,6 +229,9 @@ struct ConversationKv {
         return k.bytes(only_unique) + v.bytes(only_unique) + k_scale.bytes(only_unique) +
                v_scale.bytes(only_unique) + pooled.bytes(only_unique);
     }
+    void account_payload(ConversationPayloadLedger& ledger) const {
+        for (const auto* part : {&k, &v, &k_scale, &v_scale, &pooled}) part->account_payload(ledger);
+    }
     ConversationKv shared_copy() const {
         return {format, cells, heads, head_dim, page_size, pooled_rows, idx_dim,
                 k.shared_copy(), v.shared_copy(), k_scale.shared_copy(), v_scale.shared_copy(), pooled.shared_copy()};
@@ -231,6 +240,10 @@ struct ConversationKv {
 
 struct ConversationKvReuse {
     std::vector<ConversationKv> kv;
+    void account_payload(ConversationPayloadLedger& ledger) const {
+        for (const auto& layer : kv) layer.account_payload(ledger);
+        for (const auto& stage : stages) stage.account_payload(ledger);
+    }
     // Original image extent for validation, and the earliest subsequent rewrite.
     int64_t captured_tokens = 0, unchanged_tokens = 0;
     // With a layer split: the later stages' own retained K/V, one per stage, same extents (empty: none)
@@ -334,6 +347,13 @@ struct SavedConversation {
         return out;
     }
 
+    void account_payload(ConversationPayloadLedger& ledger) const {
+        live.account_payload(ledger);
+        for (const auto& checkpoint : checkpoints) checkpoint.account_payload(ledger);
+        for (const auto& layer : kv) layer.account_payload(ledger);
+        for (const auto& stage : stage_images) stage.account_payload(ledger);
+    }
+
     size_t bytes() const {
         size_t n = live.bytes() + checkpoints.capacity() * sizeof(ConversationCheckpoint) +
                    kv.capacity() * sizeof(ConversationKv);
@@ -388,6 +408,12 @@ public:
     bool enabled() const { return budget_ != 0 && slots_ != 0; }
     size_t bytes() const { return bytes_ + retained_bytes(); }
     size_t size() const { return entries_.size(); }
+    void account_payload(ConversationPayloadLedger& ledger) const {
+        for (const auto& image : entries_) image.account_payload(ledger);
+        for (const auto& image : spilled_) image.account_payload(ledger);
+        reuse_.account_payload(ledger);
+        if (ready_) ready_->account_payload(ledger);
+    }
     /// the idle slots' conversations among them (put_slot) and their bytes
     size_t slot_size() const { return slot_count_; }
     size_t slot_bytes() const { return slot_bytes_; }

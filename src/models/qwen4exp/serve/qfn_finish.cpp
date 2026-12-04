@@ -12,7 +12,8 @@ Flow QfnRequest::complete_begin() {
         return Flow::error;
     }
     if (runtime_.shared_pages && runtime_.solo_slot == 0) {
-        const bool keep = !cancelled && runtime_.o.prompt_cache > 0 && req_think_close < 0;
+        const bool keep = !cancelled && runtime_.o.prompt_cache > 0 && req_think_close < 0 &&
+                          std::strcmp(finish, "grammar_error") != 0;
         const int64_t cells = keep ? (int64_t) consumed.size() : 0;
         if (!runtime_.settle_shared_slot(0, keep, cells)) {
             std::printf("ERR shared KV: solo completion failed: %s\n", runtime_.err.c_str());

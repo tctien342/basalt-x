@@ -43,8 +43,8 @@ struct ConversationSharedKvSource {
 bool conversation_kv_seal_shared(ConversationKv& image, ConversationSharedKvSource& copy,
                                  const QsaState& state, const ModelGeometry& g, int64_t upto,
                                  std::span<const uint32_t> pages, std::string& error, bool frozen_index);
-bool conversation_kv_finish_shared(ConversationKv& image, const ConversationSharedKvSource& copy,
-                                   std::span<const uint32_t> pages, std::string& error,
+bool conversation_kv_copy_shared_pages(ConversationKv& image, const ConversationSharedKvSource& copy,
+                                       std::span<const uint32_t> pages, size_t first, size_t end, std::string& error,
                                    const ConversationCaptureStop* stop = nullptr);
 
 // No CUDA calls or destination writes. Used for whole-session prevalidation.
@@ -56,6 +56,10 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& state,
 // restore of it into `to` leave there.
 bool conversation_kv_copy(const QsaState& from, const QsaState& to, const ModelGeometry& g, int64_t upto,
                           bool include_index, std::string& error);
+// Copy the authoritative payload of one shared-pool page to a new
+// physical page before a writer remaps a partially retained boundary.
+bool conversation_kv_copy_page(const QsaState& state, const ModelGeometry& g,
+                               uint32_t from, uint32_t to, std::string& error);
 // Diagnostic read-back after a synchronized restore. Uses 64 KiB of stack
 // workspace, compares authoritative bytes and resident draft-ring pages, and
 // fingerprints the authoritative payload only. Never changes model state.
@@ -124,6 +128,7 @@ struct ConversationSharedSnapshot {
     std::vector<uint32_t> pages;
     std::vector<ConversationSharedKvSource> sources;
     int index_device = -1;
+    size_t prefix_to_copy = 0;  // zero means the full page map
     ConversationSharedDraftTail draft_tail;
 };
 // Seal the private chain, running state and draft under the outgoing profile.
@@ -137,6 +142,8 @@ bool conversation_snapshot_seal_shared(ConversationSharedSnapshot& job, SavedCon
 // The owner protects the page-rounded draft range until this copy completes.
 bool conversation_snapshot_read_shared_draft(ConversationSharedSnapshot& job, std::string& error);
 bool conversation_snapshot_read_shared_index(ConversationSharedSnapshot& job, std::string& error);
+// Copy the mutable suffix before the source slot is rewound. The worker will finish only the preceding pages.
+bool conversation_snapshot_seal_shared_suffix(ConversationSharedSnapshot& job, size_t prefix_pages, std::string& error);
 // The finish step reads the frozen target host pages and requires completed index copies.
 bool conversation_snapshot_finish_shared(SavedConversation& result, ConversationSharedSnapshot&& job,
                                          std::string& error, const ConversationCaptureStop* stop = nullptr);

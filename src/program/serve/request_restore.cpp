@@ -1,5 +1,6 @@
 // src/program/serve/request_restore.cpp - request restore operations.
 #include "request.hpp"
+#include "basalt/program/conv_cache.hpp"
 
 namespace basalt::program::serve {
 
@@ -92,6 +93,20 @@ Flow Request::restore() {
     resumed_from0 = false;   // a prompt read parked in a slot (BYIELD) that had started at token 0
     resumed_chunk = 0;    // its chunk, if it was read beside decoding slots: its first part's plan
     slot_ck = nullptr;   // the slot's checkpoint the prompt continues from (else its end)
+    bool peer_from_solo_book = false;
+    Clock::time_point active_peer_started{};
+    bool active_peer_selected = false;
+    // Direct materialization is synchronous and runs on the single scheduler,
+    // after the donor's prior accepted window. Never borrow a pipelined tail.
+    const bool active_peer_enabled = basalt::core::exp_flag("active_peer_text_prefix") != 0 &&
+                                     !runtime_.pipelined() &&
+                                     !scripted_batch_seen.load(std::memory_order_relaxed);
+    const auto committed_text_tail = [&](const BSlot& peer, int64_t tokens) {
+        // Draft KV for the last consumed cell includes the next token x.
+        return tokens >= 0 && tokens < n && peer.active && !peer.stop && !peer.partial &&
+               peer.short_prompt.empty() && peer.imgs.empty() && peer.p == tokens &&
+               (int64_t) peer.ids.size() == tokens && ids32[(size_t) tokens] == peer.x;
+    };
     // the slot this request reads into: its own conversation is `live` already
     own_slot = in_slot ? slot_b : runtime_.slot0_solo() ? 0 : -1;
     // A decoding slot's checkpoints are sources too: the K/V before a checkpoint never changes, so requests that
@@ -101,11 +116,25 @@ Flow Request::restore() {
             const BSlot& sl = runtime_.bs[(size_t) b];
             if (b == own_slot || (!sl.active && !sl.cached) || sl.cvec != want_cvec ||
                 !slot_prefix_compatible(b)) continue;
-            if (!in_slot && !sl.active && (int64_t) sl.ids.size() > std::max(resume, slot_tokens) &&
-                slot_prefix_compatible(b, (int64_t) sl.ids.size()) && starts_with(sl.ids, sl.imgs)) {
+            const auto held = static_cast<int64_t>(sl.ids.size());
+            // A batch placement can miss its warm slot. Limit full peer copies to idle nonzero
+            // slots with a long tail that covers almost the entire request.
+            const bool near_complete_peer = b > 0 && runtime_.req_imgs.empty() && held >= 32768 && n - held <= 4096;
+            const bool active_tail = active_peer_enabled && near_complete_peer && committed_text_tail(sl, held);
+            const bool idle_tail = (!in_slot || near_complete_peer) && !sl.active;
+            if (active_peer_enabled && near_complete_peer && sl.active && !active_tail &&
+                basalt::core::exp_flag("cache_tier_trace") != 0 && starts_with(sl.ids, sl.imgs))
+                basalt::log::info("basalt cache", "active target denied slot=%d retained=%lld "
+                                  "committed=%lld deferred=%zu stopped=%d",
+                                  b, (long long) held, (long long) sl.p, sl.short_prompt.size(), (int) sl.stop);
+            if ((idle_tail || active_tail) &&
+                held > std::max(resume, slot_tokens) && slot_prefix_compatible(b, held) &&
+                starts_with(sl.ids, sl.imgs)) {
                 slot_source = b;
-                slot_tokens = (int64_t) sl.ids.size();
+                slot_tokens = held;
                 slot_ck = nullptr;
+                active_peer_selected = active_tail;
+                active_peer_started = sl.t0;
             }
             for (const ConvCheckpoint& c : sl.checks)
                 if ((int64_t) c.ids.size() > std::max(resume, slot_tokens) &&
@@ -113,6 +142,7 @@ Flow Request::restore() {
                     slot_source = b;
                     slot_tokens = (int64_t) c.ids.size();
                     slot_ck = &c;
+                    active_peer_selected = false;
                 }
         }
     // a request in another slot: the solo session's chain is slot 0's conversation, a source like the rest
@@ -124,18 +154,45 @@ Flow Request::restore() {
                 slot_source = 0;
                 slot_tokens = (int64_t) c.ids.size();
                 slot_ck = &c;
+                peer_from_solo_book = true;
+                active_peer_selected = false;
             }
     parked = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec);
 
     in_tokens = parked.tokens;   // where the incoming image continues: the RAM tier's match or the disk's
     in_live = parked.live;
+    const bool tier_trace = basalt::core::exp_flag("cache_tier_trace") != 0;
+    const int64_t own_eligible = resume;
+    const size_t traced_held = runtime_.live.size();
+    const int traced_live_ok = runtime_.live_ok;
+    const int traced_projection = want_cvec == runtime_.cvec_cached;
+    int64_t traced_common = -1, traced_media_change = -1, traced_compatible = -1;
+    size_t traced_checkpoint = 0;
+    const size_t traced_media_held = runtime_.live_imgs.size();
+    if (req_cache_trace != 0) {
+        if (traced_held != 0) {
+            const auto& held = runtime_.live;
+            traced_common = std::mismatch(held.begin(), held.end(), ids32.begin(), ids32.end()).first - held.begin();
+            traced_media_change = conv_cache::first_media_change(
+                runtime_.live_imgs, runtime_.req_imgs, std::min<int64_t>(n, traced_held));
+            traced_compatible = traced_media_change < 0 ? traced_common : std::min(traced_common, traced_media_change);
+        }
+        for (const auto& c : runtime_.checks) traced_checkpoint = std::max(traced_checkpoint, c.ids.size());
+    }
+    const int64_t peer_eligible = slot_tokens;
+    const char* reuse_source = from_live ? "own_live" : "own_checkpoint";
+    const char* fallback_reason = "none";
+    const char* image_source = "parked";
     // the disk tier, when it holds a longer start than every other source: read back cut at its match, after the
     // RAM guard's wait below (the read takes RAM)
     auto* read_store = &runtime_.disk_store();
     on_disk = read_store->enabled() ? read_store->best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec)
                                    : basalt::core::ConversationStore::Match{};
+    const int64_t disk_eligible = on_disk.tokens;
+    int64_t recovery_eligible = 0;
     if (auto* recovery = runtime_.ram_checkpoint_store()) {
         const auto saved = recovery->best(ids32.data(), ids32.size(), runtime_.req_imgs, want_cvec);
+        recovery_eligible = saved.tokens;
         if (saved.tokens > 0 && saved.tokens >= on_disk.tokens) {
             on_disk = saved;
             read_store = recovery;
@@ -200,10 +257,12 @@ Flow Request::restore() {
         basalt::core::SavedConversation image;
         std::string de;
         if (!runtime_.capture_admit(need, floor)) {
+            fallback_reason = "read_ram_admission";
             basalt::log::info("basalt serve", "conversation cache: %lld tokens on disk not read (physical RAM "
                               "admission; need %llu MiB)", (long long) on_disk.tokens,
                               (unsigned long long) (need >> 20));
         } else if (!read_store->load(on_disk, image, de)) {
+            fallback_reason = "store_load";
             basalt::log::warn("basalt serve", "conversation cache: reading from %s failed (%s); the file is "
                               "dropped", source, de.c_str());
         } else {
@@ -211,6 +270,7 @@ Flow Request::restore() {
             basalt::log::info("basalt serve", "conversation cache: read %lld tokens from %s in %.1f ms "
                               "(%.2f GB of state)", (long long) on_disk.tokens, source, ms, (double) image.bytes() / 1e9);
             incoming.emplace(std::move(image));
+            image_source = read_store == &runtime_.disk_store() ? "nvme" : "ram_recovery";
             in_tokens = on_disk.tokens;
             in_live = true;
         }
@@ -231,7 +291,9 @@ Flow Request::restore() {
     }
     // Reject the entire image before parking/overwriting the outgoing
     // state. Invalid entries can safely fall back to its existing prefix.
+    const bool had_incoming = incoming.has_value();
     validate_incoming();
+    if (had_incoming && !incoming) fallback_reason = "image_validation";
     // Preserve the outgoing branch before any checkpoint rewind, reset,
     // or incoming restore overwrites the positional state it requires.
     if (const Flow flow = make_room(); flow != Flow::proceed) return flow;
@@ -240,13 +302,42 @@ Flow Request::restore() {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    if (slot_source >= 0 && active_peer_selected) {
+        const BSlot& donor = runtime_.bs[(size_t) slot_source];
+        // Revalidate after make_room and parking, immediately before taking
+        // state. No decode window or admission runs during copy_from_slot.
+        if (donor.t0 != active_peer_started || donor.cvec != want_cvec ||
+            !committed_text_tail(donor, slot_tokens) || !slot_prefix_compatible(slot_source, slot_tokens) ||
+            !starts_with(donor.ids, donor.imgs)) {
+            fallback_reason = "active_peer_changed";
+            slot_source = -1;
+        }
+    }
+    if (!prepare_restore_writes(incoming || slot_source >= 0 ? 0 : resume, slot_source, slot_tokens)) {
+        std::printf("ERR shared KV restore: %s\n", runtime_.err.c_str());
+        return Flow::error;
+    }
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
         if (!runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
+            // A failed synchronous active copy may have left the shared MTP
+            // working buffer only partly switched. Stop before any slot reuses it.
+            if (active_peer_selected) {
+                std::printf("ERR active peer prefix copy: %s\n", runtime_.err.c_str());
+                std::fflush(stdout);
+                return Flow::error;
+            }
+            fallback_reason = "peer_copy";
             // the main session may be half written: read this prompt from the start
             basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
                          slot_source, runtime_.err.c_str());
             runtime_.err.clear();
+            // A peer restore can fail after its pages are attached. Cold
+            // replay must obtain private backing before it can overwrite them.
+            if (!prepare_restore_writes(0, -1, 0)) {
+                std::printf("ERR shared KV peer fallback: %s\n", runtime_.err.c_str());
+                return Flow::error;
+            }
             runtime_.slot_held = SlotHeld{};
             runtime_.live.clear();
             runtime_.live_imgs.clear();
@@ -261,18 +352,24 @@ Flow Request::restore() {
             if (slot_ck == nullptr && runtime_.bs[(size_t) slot_source].partial && runtime_.admit_slot == slot_source) {
                 resumed_from0 = runtime_.bs[(size_t) slot_source].partial_from0;
                 resumed_chunk = runtime_.bs[(size_t) slot_source].partial_chunk;
-                for (const ConvCheckpoint& c : runtime_.bs[(size_t) slot_source].checks) runtime_.checks.push_back(c);
                 runtime_.bs[(size_t) slot_source].partial = false;
             }
             if (slot_ck != nullptr) {
                 runtime_.live = slot_ck->ids;
-                runtime_.checks.push_back(*slot_ck);   // the main session's chain has it now
-                runtime_.checks.back().used = ++runtime_.check_clock;
             } else {
                 runtime_.live = runtime_.bs[(size_t) slot_source].ids;
             }
             runtime_.live_imgs = slot_ck != nullptr ? slot_ck->imgs : runtime_.bs[(size_t) slot_source].imgs;
+            // The copy owns the prefix through slot_tokens. Older checkpoints on that
+            // branch can serve later forks even if the donor is released.
+            auto& donor_checks = peer_from_solo_book ? solo_book.checks : runtime_.bs[(size_t) slot_source].checks;
+            for (ConvCheckpoint& c : donor_checks) {
+                if ((int64_t) c.ids.size() > slot_tokens || !starts_with(c.ids, c.imgs)) continue;
+                runtime_.checks.push_back(c.shared_copy());
+                if (&c == slot_ck) runtime_.checks.back().used = ++runtime_.check_clock;
+            }
             resume = slot_tokens;
+            reuse_source = active_peer_selected ? "active_peer_tail" : slot_ck ? "peer_checkpoint" : "peer_live";
             from_live = true;
             basalt::log::info("basalt batch", "slot %d gave back %lld tokens of this conversation (%s) in "
                          "%.1f ms", slot_source, (long long) slot_tokens,
@@ -284,8 +381,10 @@ Flow Request::restore() {
     restore_t0 = Clock::now();
     if (incoming) {
         if (const Flow flow = restore_image(); flow != Flow::proceed) return flow;
+        if (!incoming) fallback_reason = "image_restore";
     }
     if (incoming) {
+        reuse_source = image_source;
         runtime_.live = std::move(incoming->live.ids);
         runtime_.live_imgs = std::move(incoming->live.imgs);
         adopt_checkpoints();
@@ -340,6 +439,23 @@ Flow Request::restore() {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    if (tier_trace)
+        basalt::log::info("basalt cache", "restore slot=%d prompt=%lld own=%lld peer=%lld parked=%lld "
+                          "recovery=%lld nvme=%lld source=%s reuse=%lld fallback=%s elapsed_ms=%.1f",
+                          slot_b, (long long) n, (long long) own_eligible, (long long) peer_eligible,
+                          (long long) parked.tokens, (long long) recovery_eligible, (long long) disk_eligible,
+                          read_from > 0 ? reuse_source : "cold", (long long) read_from, fallback_reason,
+                          std::chrono::duration<double, std::milli>(Clock::now() - r0).count());
+    if (req_cache_trace != 0)
+        basalt::log::info("basalt cache", "cache-trace-native id=%llu slot=%d prompt=%lld held=%zu common=%lld "
+                          "compatible=%lld media_change=%lld media_held=%zu media_prompt=%zu "
+                          "checkpoint=%zu live_ok=%d projection_match=%d own=%lld peer=%lld parked=%lld "
+                          "recovery=%lld nvme=%lld reuse=%lld source=%s fallback=%s",
+                          req_cache_trace, slot_b, (long long) n, traced_held, (long long) traced_common,
+                          (long long) traced_compatible, (long long) traced_media_change,
+                          traced_media_held, runtime_.req_imgs.size(), traced_checkpoint, traced_live_ok, traced_projection, (long long) own_eligible,
+                          (long long) peer_eligible, (long long) parked.tokens, (long long) recovery_eligible,
+                          (long long) disk_eligible, (long long) read_from, read_from > 0 ? reuse_source : "cold", fallback_reason);
     std::printf("RESUME %lld\n", (long long) resume);   // before reading: this many prompt tokens are reused
     basalt::core::progress_at("reading the prompt, from token", read_from);
     std::fflush(stdout);

@@ -80,7 +80,9 @@ public:
     bool trial_from_profile() const { return trial() != 0 && trial_from_profile_; }
     bool starting_trial() const { return trial() != 0 && step_ == 0; }
 
-    int choose(uint64_t cohort, int slots, int hard, int requested, uint64_t workload = 0) {
+    void reanchor() { clear_trial(); cooldown_ = 24; last_emit_.fill(0); }
+
+    int choose(uint64_t cohort, int slots, int hard, int requested, uint64_t workload = 0, bool freeze = false) {
         if (cohort_ != cohort || slots_ != slots || hard_ != hard) {
             cohort_ = cohort;
             slots_ = slots;
@@ -92,6 +94,7 @@ public:
             last_emit_.fill(0);
             ++epoch_;
         }
+        if (freeze) return incumbent_;
         const int demand = std::min(hard_, requested);
         if (demand > qualified_demand_) {
             incumbent_ = hard_;

@@ -3,6 +3,7 @@
 #include "qfn_request.hpp"
 #include "prefill_chunk.hpp"
 #include "overlap_trial.hpp"
+#include "tuner_trace.hpp"
 #include <ctime>
 #include <tuple>
 
@@ -14,8 +15,14 @@ int64_t QfnRequest::read_alone_limit() const {
 }
 
 bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo_at) {
+    const unsigned path = ++tuner_path;
+    const auto trace_route = [&](const char* route) {
+        tuner_trace(tuner_request, tuner_part, "route", "path=%u from=%lld to=%lld route=%s batch=%d",
+                    path, (long long)a0, (long long)b0, route, runtime_.batch_on());
+    };
     // (a layer split reads its stages as a pipeline over one run's chunks: in pieces only beside slots)
     if (runtime_.o.batch <= 0 || runtime_.piped || (!runtime_.stages.empty() && !runtime_.batch_on()) || (b0 - a0 <= read_alone_limit() && resumed_chunk <= 0)) {
+        trace_route(runtime_.batch_on() ? "serial_beside_slots" : "solo");
         // no window runs meanwhile, so the CPU pool is free: it takes its share of the streamed experts
         const bool lend_pool = runtime_.o.batch > 0 && !runtime_.multi_gpu && !runtime_.o.no_pool;
         if (lend_pool) { runtime_.sp.set_cpu_pool(&runtime_.pool); runtime_.sp.set_cpu_share(runtime_.o.prefill_cpu_share); }
@@ -25,6 +32,7 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
     }
     // Shared residency maps are mutated by both prefill and decode. Alternate at chunk boundaries.
     if (runtime_.batch_on() && runtime_.stages.empty() && !runtime_.shared_pages) {
+        trace_route("threaded_overlap");
         // the whole range is read on a side thread, in the prompt path's own chunks, while this thread keeps
         // running the slots' windows; the work that touches the draft layer or the output runs here, between
         // two windows, when the prompt path asks for it
@@ -157,6 +165,7 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
         if (!ok) e = terr;
         return ok;
     }
+    trace_route(runtime_.batch_on() ? "interleaved" : "solo_chunks");
     const int64_t C = std::max<int64_t>(runtime_.sp.chunk(), 1);
     constexpr int64_t fixed_chunk = 1024;
     const bool adaptive = runtime_.o.prefill_auto_fit && read_alone_limit() == fixed_chunk;
@@ -249,14 +258,41 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
     if (measure_overlap)
         basalt::log::info("basalt batch", "tuner overlap: requested %.0f tokens, layout %lld, fixed slice %lld, decode share %.2f",
                           chunk_override, (long long) C, (long long) measured_chunk, measured_share);
-    struct DecodeProgress { int64_t produced; Clock::time_point when; };
+    struct DecodeProgress {
+        int64_t produced;
+        Clock::time_point when;
+        int64_t trace_tokens = 0;
+        double trace_gap_ms = 0;
+    };
     std::vector<DecodeProgress> progress;
     if (adaptive)
         for (const auto& slot : runtime_.bs)
             progress.push_back({slot.produced, runtime_.scheduler_enabled && slot.last_emit > slot.t0
                                                ? slot.last_emit : Clock::now()});
+    const auto trace_peers = [&](const char* event, unsigned cycle) {
+        const auto observed_at = Clock::now();
+        for (size_t i = 0; i < runtime_.bs.size(); ++i) {
+            const auto& slot = runtime_.bs[i];
+            if (!slot.active) continue;
+            tuner_trace(tuner_request, tuner_part, event,
+                        "path=%u cycle=%u peer=%zu context=%lld config=%u produced=%lld output_cap=%lld "
+                        "age_us=%lld since_output_us=%lld", path, cycle, i, (long long)slot.p,
+                        runtime_.cached_context_key((int)i), (long long)slot.produced, (long long)slot.max_new,
+                        (long long)std::chrono::duration_cast<std::chrono::microseconds>(observed_at - slot.t0).count(),
+                        slot.last_emit > slot.t0 ? (long long)std::chrono::duration_cast<std::chrono::microseconds>(
+                            observed_at - slot.last_emit).count() : -1LL);
+        }
+    };
+    TunerAttemptTrace trace_attempt{tuner_request, tuner_part};
+    unsigned cycle = 0, trial_cycle = 0;
     for (int64_t q = a0; q < b0;) {
-        if (trial_possible && !trial_started && b0 - q > trial_room && runtime_.scheduler_pressure_class(true) == 0) {
+        ++cycle;
+        const bool room = trial_possible && !trial_started && b0 - q > trial_room;
+        const int pressure = room ? runtime_.scheduler_pressure_class(true) : -2;
+        const char* gate_reason = !runtime_.batch_on() ? "no_decoder" :
+            !trial_possible ? "policy_or_layout" : !room ? "short_part" :
+            pressure < 0 ? "queue_stale" : pressure > 0 ? "queue_busy" : "evaluate";
+        if (room && pressure == 0) {
             auto active = cohort();
             const auto scope = scope_for(active);
             const bool text_only = text_overlap(active);
@@ -276,6 +312,8 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
                     candidate = 0;
             }
             const bool eligible = learning ? candidate != 0 : !hinted || (text_only && scope == runtime_.overlap_hint_scope);
+            gate_reason = !text_only && (learning || hinted) ? "media" :
+                          !eligible ? "candidate_or_scope" : active.empty() ? "no_decoder" : "eligible";
             if (eligible) {
                 trial_started = true;
                 if (learning) {
@@ -291,6 +329,20 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
                                       (unsigned long long) scope,
                                       learned_replay ? "learned_replay" : learning ? "online_learning" :
                                       hinted ? "restart_hint" : "manual", text_only);
+                    if (tuner_request) {
+                        trace_attempt.pending = true;
+                        trial_cycle = cycle;
+                        const auto& queued = runtime_.scheduler_pressure;
+                        tuner_trace(tuner_request, tuner_part, "trial",
+                                    "path=%u cycle=%u left=%lld incumbent=%lld candidate=%lld cap=%lld scope=%llu source=%s "
+                                    "peers=%zu admission=%d control=%d parked=%d oldest_ms=%lld free_pages=%lld",
+                                    path, cycle, (long long)(b0-q), (long long)fixed_chunk, (long long)candidate,
+                                    (long long)layout_cap, (unsigned long long)scope,
+                                    learned_replay ? "learned_replay" : learning ? "online_learning" : hinted ? "restart_hint" : "manual",
+                                    trial_cohort.size(), queued.admission, queued.control, queued.parked,
+                                    queued.oldest_ms, queued.free_pages);
+                        trace_peers("trial_peer", cycle);
+                    }
                     publish_trial("overlap_calibrating");
                 }
             } else if (hinted && !scope_miss_logged) {
@@ -299,8 +351,18 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
                                   (unsigned long long) scope, text_only);
             }
         }
+        if (tuner_request && cycle == 1) {
+            tuner_trace(tuner_request, tuner_part, "gate",
+                        "path=%u left=%lld cap=%lld room=%lld pressure=%d adaptive=%d shared=%d measure=%d "
+                        "learning=%d batch=%d vision=%d incumbent=%lld reason=%s",
+                        path, (long long)(b0-q), (long long)layout_cap, (long long)trial_room, pressure,
+                        adaptive, runtime_.shared_pages != nullptr, measure_overlap, learning, runtime_.batch_on(),
+                        runtime_.async_image_active(), (long long)policy.tokens(), gate_reason);
+            trace_peers("gate_peer", cycle);
+        }
         if (trial) {
             if (const char* reason = changed()) {
+                trace_attempt.end(reason, (int)Trial::State::interrupted);
                 publish_trial("overlap_interrupted", reason);
                 trial.reset();
             }
@@ -322,6 +384,7 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
         if (terminal_split)
             basalt::log::info("basalt batch", "overlap learning: reserve %lld terminal tokens after a %lld-token slice",
                               (long long) terminal_tokens, (long long) (r - q));
+        const int trace_state = trial ? (int)trial->state() : -1;
         const auto tq = Clock::now();
         if (measure_overlap && runtime_.batch_on()) {
             ++measured_slices;
@@ -335,9 +398,16 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
         const auto slice_tokens = r - q;
         runtime_.scheduler_chunk = slice_tokens;
         q = r;
+        const auto log_slice = [&] {
+            tuner_trace(tuner_request, tuner_part, "slice",
+                        "path=%u cycle=%u state=%d warmup=%d tokens=%lld chunk=%lld read_us=%lld terminal=%d",
+                        path, cycle, trace_state, trace_state >= 0 && cycle - trial_cycle < 2, (long long)slice_tokens,
+                        (long long)live_chunk, (long long)(prefill_ms * 1000), q >= b0);
+        };
         runtime_.observe_scheduler(runtime_.batch_on() ? QfnRuntime::SchedulerPhase::overlap
                                                       : QfnRuntime::SchedulerPhase::prefill, n - q);
         if (q >= b0) {
+            log_slice();
             if (adaptive && runtime_.batch_on()) {
                 const auto now = Clock::now();
                 double gap_ms = 0;
@@ -372,12 +442,16 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
                                      "holds it (copied in %.1f ms)", (long long) q, (long long) n, ys,
                              std::chrono::duration<double, std::milli>(Clock::now() - ty).count());
                 e = "yield";
+                log_slice();
                 return false;
             }
             basalt::log::info("basalt batch", "BYIELD %d not taken at %lld of %lld%s%s", ys, (long long) q,
                          (long long) n, ye.empty() ? "" : ": ", ye.c_str());
         }
-        if (decode_share <= 0.0 || !runtime_.batch_on()) continue;
+        if (decode_share <= 0.0 || !runtime_.batch_on()) {
+            log_slice();
+            continue;
+        }
         const double budget = trial ? 0.50 * prefill_ms : measured_share > 0.0 ? measured_share * prefill_ms
             : adaptive_quantum ? policy.decode_budget(prefill_ms)
             : decode_share * std::chrono::duration<double, std::milli>(Clock::now() - tq).count();
@@ -385,7 +459,9 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
         const auto td = Clock::now();
         double gap_ms = 0.0;
         int64_t decoded = 0;
+        unsigned windows = 0;
         do {
+            ++windows;
             if (measure_overlap) ++measured_windows;
             if (!runtime_.batch_step(true)) { batch_fatal = true; e = "a batch window failed"; return false; }
             if (!adaptive) continue;
@@ -396,17 +472,22 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
                 if (slot.produced == last.produced) continue;
                 decoded += std::max<int64_t>(0, slot.produced - last.produced);
                 const auto sent = runtime_.scheduler_enabled ? slot.last_emit : now;
-                gap_ms = std::max(gap_ms, std::chrono::duration<double, std::milli>(sent - last.when).count());
-                last = {slot.produced, sent};
+                const double peer_gap = std::chrono::duration<double, std::milli>(sent - last.when).count();
+                gap_ms = std::max(gap_ms, peer_gap);
+                last = {slot.produced, sent,
+                        last.trace_tokens + std::max<int64_t>(0, slot.produced - last.produced),
+                        std::max(last.trace_gap_ms, peer_gap)};
             }
         } while (runtime_.batch_on() && std::chrono::duration<double, std::milli>(Clock::now() - td).count() < budget);
         if (runtime_.shared_pages && runtime_.mtp_on && !runtime_.mtp.use_main(e)) return false;
+        double trace_cycle_ms = -1;
         if (adaptive && runtime_.batch_on()) {
             const auto now = Clock::now();
             for (size_t b = 0; b < progress.size(); ++b)
                 if (runtime_.bs[b].active)
                     gap_ms = std::max(gap_ms, std::chrono::duration<double, std::milli>(now - progress[b].when).count());
             const double cycle_ms = std::chrono::duration<double, std::milli>(now - tq).count();
+            trace_cycle_ms = cycle_ms;
             if (trial) {
                 const auto previous = trial->state();
                 if (const char* reason = changed()) trial->interrupt(reason);
@@ -432,7 +513,12 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
                                           "opening max gap %.1f ms, confirming max gap %.1f ms, active limit %.1f ms",
                                           cycle_ms, gap_ms, trial->opening_gap_ms(), trial->confirmed_gap_ms(), trial->gap_limit_ms());
                     }
-                    if (current == Trial::State::rejected || current == Trial::State::interrupted) trial.reset();
+                    if (current == Trial::State::rejected || current == Trial::State::interrupted) {
+                    const char* reason = trial->interruption_reason();
+                    trace_attempt.end(std::string_view(reason) != "none" ? reason :
+                                      gap_ms > trial->gap_limit_ms() ? "cycle_gap" : "rate_rejected", (int)current);
+                    trial.reset();
+                }
                 }
             } else {
                 policy.observe(gap_ms, prefill_ms, runtime_.scheduler_enabled, decoded, cycle_ms);
@@ -442,11 +528,30 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
             }
         }
         if (trial && !runtime_.batch_on()) {
+            trace_attempt.end("decoder_drained", (int)Trial::State::interrupted);
             publish_trial("overlap_interrupted", "decoder_drained");
             trial.reset();
         }
         ++il_parts;
         const double decode_ms = std::chrono::duration<double, std::milli>(Clock::now() - td).count();
+        log_slice();
+        if (tuner_request) {
+            tuner_trace(tuner_request, tuner_part, "cycle",
+                        "path=%u cycle=%u state=%d decoded=%lld windows=%u budget_us=%lld decode_us=%lld cycle_us=%lld gap_us=%lld",
+                        path, cycle, trace_state, (long long)decoded, windows, (long long)(budget * 1000),
+                        (long long)(1000 * decode_ms), trace_cycle_ms >= 0 ? (long long)(1000 * trace_cycle_ms) : -1LL,
+                        (long long)(1000 * gap_ms));
+            for (size_t b = 0; b < progress.size(); ++b) {
+                auto& seen = progress[b];
+                const auto& slot = runtime_.bs[b];
+                if (!slot.active && !seen.trace_tokens) continue;
+                tuner_trace(tuner_request, tuner_part, "cycle_peer",
+                            "path=%u cycle=%u peer=%zu active=%d decoded=%lld gap_us=%lld",
+                            path, cycle, b, slot.active, (long long)seen.trace_tokens, (long long)(1000 * seen.trace_gap_ms));
+                seen.trace_tokens = 0;
+                seen.trace_gap_ms = 0;
+            }
+        }
         il_ms += decode_ms;
         if (measure_overlap) {
             measured_budget_ms += budget;
@@ -467,9 +572,13 @@ bool QfnRequest::read_part(int64_t a0, int64_t b0, std::string& e, int64_t* solo
             return true;
         }
     }
-    if (learning_scope && trial && trial->settled_winner() && !changed())
-        overlap_learning_sample = OverlapLearningSample{learning_scope, candidate, trial->gap_limit_ms(),
+    if (learning_scope && trial && trial->settled_winner() && !changed()) {
+        trace_attempt.end("await_settlement", (int)trial->state());
+        overlap_learning_sample = OverlapLearningSample{tuner_part, learning_scope, candidate, trial->gap_limit_ms(),
                                                        std::move(trial_cohort)};
+    } else if (trial) {
+        trace_attempt.end("part_finished", (int)trial->state());
+    }
     if (measure_overlap)
         basalt::log::info("basalt batch", "tuner overlap: %lld tokens in %lld slices, %lld windows in %.1f ms, budget %.1f ms",
                           (long long) measured_tokens, (long long) measured_slices, (long long) measured_windows,

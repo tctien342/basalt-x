@@ -141,7 +141,11 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
             if (tid == 0) {
                 uint32_t v = 0xffffffffu;   // an aborted window stops here
                 if (*(volatile unsigned int*) abort == 0u)
-                    while (((v = *a.seq_m) & 0xffffu) < ring) spin_pause();
+                    while (((v = *a.seq_m) & 0xffffu) < ring) {
+                        if (a.cold_stop != nullptr && *a.cold_stop != 0) { v = 0xffffffffu; break; }
+                        spin_pause();
+                    }
+                if (a.cold_stop != nullptr && *a.cold_stop != 0) v = 0xffffffffu;
                 __threadfence_system();
                 s_seq = v;
                 if (warm && s > 0)   // the warm-up stops
@@ -193,13 +197,29 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
         const int n_tok = min(hdr->n_tok, kVerifyMaxT), layer = hdr->layer;
         const int k = layer < a.first_wide_layer ? 10 : a.k;
         const int n = n_tok * k;
+        if (n <= 0 || n > kDmCap || n > kDmThreads || (a.cold_epoch != 0 && layer != s)) {
+            if (blockIdx.x == 0 && tid == 0) dm_abort(w, nullptr, 4u, 0u, -1, 0u, 0u);
+            return;
+        }
         w.layer = layer; w.n_tok = n_tok; w.n = n;
+        const bool cold = a.cold_epoch != 0 && (hdr->stage_id || hdr->stage_epoch || hdr->stage_bytes);
+        unsigned long long source = 0;
+        if (cold && cold_descriptor_valid(hdr->stage_id, hdr->stage_epoch, hdr->stage_bytes, a.cold_epoch,
+                                          layer, s, a.steps, a.n_expert, a.cold_capacity) &&
+            hdr->stage_bytes == a.cold_bytes[layer]) {
+            const size_t at = (size_t) layer * a.n_expert + hdr->stage_id - 1;
+            if (a.ptr[at] == 0) source = a.cold_src[at];
+        }
         unsigned long long blob = 0ull;   // a peer entry's blob, loaded while the block groups
         if (tid < n) {
             const int32_t id = hdr->ids[tid], kd = hdr->kind[tid];
             sm.ids[tid] = id;
             sm.kind[tid] = kd;
-            if (kd == 2) blob = a.ptr[(size_t) layer * a.n_expert + id];
+            if (kd == 2 && id >= 0 && id < a.n_expert) {
+                blob = a.ptr[(size_t) layer * a.n_expert + id];
+                if (cold && (uint32_t) id + 1 == hdr->stage_id && source && !(source & 15u))
+                    blob = (unsigned long long) a.cold_buf;
+            }
         }
         __syncthreads();
         dm_group(sm.ids, sm.kind, n, 2, tid, sm.first, sm.cnt, sm.gstart, sm.gidx, sm.pos, sm.start, &sm.ng, &sm.ne);
@@ -215,23 +235,81 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
             bad |= sm.gptr[g] == 0ull;
             big |= sm.start[g + 1] - sm.start[g] > kDmMaxEnt;
         }
-        if (big && tid == 0) dm_abort(w, &sm, 2u, 0u, -1, 0u, 0u);
+        if (cold) {
+            bool found = false;
+            for (int g = 0; g < sm.ng; ++g) found |= sm.gptr[g] == (unsigned long long) a.cold_buf;
+            bad |= !found || !source || (source & 15u);
+            if (a.cold_fp32_rows) {
+                // The compact result slot is indexed by token, so a duplicate
+                // cold contribution in one token is a malformed publication.
+                for (int row = 0; row < n_tok; ++row) {
+                    int hits = 0;
+                    for (int j = row * k; j < (row + 1) * k; ++j)
+                        hits += sm.kind[j] == 2 && (uint32_t) sm.ids[j] + 1 == hdr->stage_id;
+                    bad |= hits > 1;
+                }
+            }
+        }
+        if (bad || big) {
+            if (blockIdx.x == 0 && tid == 0) dm_abort(w, &sm, bad ? 4u : 2u, 0u, -1, 0u, 0u);
+            return; // identical ring, immutable tables and decision in every CTA
+        }
+        auto* ct = a.cold_timing != nullptr ? a.cold_timing + s * DmPcieTimingWords : nullptr;
+        if (ct && blockIdx.x == 0 && tid == 0) ct[DmPciePeerStart] = dm_clock();
+        if (cold) {
+            // Copy exact aligned payload. Each CTA fences its writes before the
+            // existing resident-grid barrier. Slot 0 remains owned until dm_arrive.
+            if (ct && blockIdx.x == 0 && tid == 0) ct[DmPciePeerCopyBegin] = dm_clock();
+            if (!dm_grid_sync(w, bar, ++bars * (unsigned int) nb, &s_ok)) return;
+            const unsigned words = hdr->stage_bytes / 16;
+            const unsigned first = blockIdx.x * kDmThreads + tid, stride = gridDim.x * kDmThreads;
+            auto copy = [&](unsigned off, unsigned end) {
+                for (unsigned i = off + first; i < end; i += stride)
+                    ((uint4*) a.cold_buf)[i] = __ldcv((const uint4*) source + i);
+                __threadfence();
+            };
+            unsigned prefix = 0;
+            if (a.cold_test_copy_prefix != nullptr) {
+                prefix = words / 2;
+                copy(0, prefix);
+                if (!dm_grid_sync(w, bar, ++bars * (unsigned int) nb, &s_ok)) return;
+                if (blockIdx.x == 0 && tid == 0) {
+                    __threadfence_system();
+                    *a.cold_test_copy_prefix = prefix;
+                    const auto start = dm_clock();
+                    while (*a.cold_stop == 0 && dm_clock() - start < 1000000000ull) spin_pause();
+                    if (*a.cold_stop == 0) dm_abort(w, &sm, 5u, 0u, -1, 0u, 0u);
+                }
+                if (!dm_grid_sync(w, bar, ++bars * (unsigned int) nb, &s_ok) || dm_ld(abort)) return;
+            }
+            copy(prefix, words);
+            if (!dm_grid_sync(w, bar, ++bars * (unsigned int) nb, &s_ok)) return;
+            if (blockIdx.x == 0 && tid == 0) {
+                if (ct) ct[DmPciePeerCopyEnd] = dm_clock();
+                if (a.cold_stop && *a.cold_stop != 0) dm_abort(w, &sm, 3u, 0u, -1, 0u, 0u);
+            }
+            if (!dm_grid_sync(w, bar, ++bars * (unsigned int) nb, &s_ok) || dm_ld(abort)) return;
+        }
         stamp(s, 2);
         if (!bad && !big) {
             const float scale = !a.lora_rows && a.lora_scale ? *a.lora_scale : 0;
             const float* factor = (a.lora_rows || scale != 0) ? a.lora_routed[layer] : nullptr;
             dm_experts_any<Q2>(sm, xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0,
-                                &w, a.rows_fp16, factor, a.lora_b, scale, a.lora_rows);
+                                &w, a.rows_fp16, factor, a.lora_b, scale, a.lora_rows,
+                                cold ? a.cold_fp32_rows : nullptr, (unsigned long long) a.cold_buf);
         }
         stamp(s, 3);
         __threadfence_system();
         ++served;
         if (dm_arrive(a.arrive, served * (unsigned int) nb, done, sm.ng)) {
             __threadfence_system();
-            *(volatile uint32_t*) a.done_m = ring;
+            if (ct != nullptr) ct[DmPciePeerComputeEnd] = dm_clock();
+            if (*(volatile unsigned int*) abort == 0u && (a.cold_stop == nullptr || *a.cold_stop == 0))
+                *(volatile uint32_t*) a.done_m = ring;
             __threadfence_system();
-            // an abort raised meanwhile: its own store past every ring may have landed first
-            if (*(volatile unsigned int*) abort != 0u) *(volatile uint32_t*) a.done_m = 0xffffffffu;
+            // The stop word (when supplied) is authoritative even if a release races the ACK.
+            if (*(volatile unsigned int*) abort != 0u || (a.cold_stop != nullptr && *a.cold_stop != 0))
+                *(volatile uint32_t*) a.done_m = 0xffffffffu;
             if (a.stamps_m != nullptr) {
                 unsigned long long t;
                 asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t));

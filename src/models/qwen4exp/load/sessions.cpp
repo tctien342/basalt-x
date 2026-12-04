@@ -132,7 +132,9 @@ int sessions(Context& context) {
         {
             std::string bursts;
             const double bw = probe_pcie_h2d_gbps(&bursts);
-            if (bw > 0.0) st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
+            const double pcie_pin = basalt::core::exp_flag("pcie_tuner_pin_q8", -1.0);
+            if (bw > 0.0 && !(pcie_pin >= 0.0 && pcie_pin <= 256.0))
+                st.pcie_frac = pcie_frac_for_gbps(bw, 0.55);
             basalt::log::info("basalt generate", "layer split: CUDA%d PCIe probe %.1f GB/s (best of %s) -> pcie_frac "
                                  "%.2f", st.dev, bw, bursts.c_str(), st.pcie_frac);
         }

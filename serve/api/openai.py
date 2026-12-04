@@ -10,6 +10,13 @@ from serve.frontend import Event
 from serve.service import Service
 
 
+def checked_return_progress(req: dict) -> bool:
+    value = req.get("return_progress")
+    if value is not None and not isinstance(value, bool):
+        raise ValueError("return_progress: expected a boolean")
+    return bool(value) and bool(req.get("stream"))
+
+
 def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel, force=None, session=None, live=None):
     cid, created = live.id if live else "chatcmpl-" + uuid.uuid4().hex[:24], int(time.time())
     model = svc.response_model()
@@ -31,12 +38,15 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
         return {"id": cid, "object": "chat.completion.chunk", "created": created, "model": model,
                 "choices": [choice]}
 
+    progress = {"report_progress": True} if checked_return_progress(req) else {}
     yield chunk({"role": "assistant", "content": ""})
     calls = 0
     streamed = {}                                  # tool call id -> index, for calls sent piece by piece
     finished = set()                               # ... and the ones whose final tool_call came
-    for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live):
-        if kind == "ping":
+    for kind, x in svc.run(ids, thinking, tools, max_new, req, cancel, force=force, session=session, live=live, **progress):
+        if kind == "prompt_progress":
+            yield {**chunk({"role": "assistant", "content": None}), "prompt_progress": x}
+        elif kind == "ping":
             yield None
         elif kind == "logprobs":
             channel, entry, index = x
@@ -73,10 +83,11 @@ def openai_chunks(svc: Service, req: dict, ids, thinking, tools, max_new, cancel
             whole = calls and streamed.keys() <= finished
             finish = "tool_calls" if whole and x["finish"] == "stop" else {"cancel": "stop"}.get(x["finish"], x["finish"])
             last = chunk({}, finish)
-            last["usage"] = {"prompt_tokens": len(ids), "completion_tokens": x["completion_tokens"],
-                             "total_tokens": len(ids) + x["completion_tokens"],
+            prompt_tokens = x.get("prompt_tokens", len(ids))
+            last["usage"] = {"prompt_tokens": prompt_tokens, "completion_tokens": x["completion_tokens"],
+                             "total_tokens": prompt_tokens + x["completion_tokens"],
                              # prompt tokens served from the conversation cache
-                             "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, len(ids))}}
+                             "prompt_tokens_details": {"cached_tokens": min(x.get("reused") or 0, prompt_tokens)}}
             if x.get("timings"):
                 last["timings"] = x["timings"]          # llama.cpp's field: the speed its clients show
             yield last

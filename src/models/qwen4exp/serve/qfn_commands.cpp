@@ -2,13 +2,16 @@
 #include "models/qwen4exp/adapter.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_request.hpp"
+#include "tuner_trace.hpp"
 #include "basalt/vision/ffmpeg_api.hpp"
 #include "basalt/models/qwen4exp/decode/kv_arena.hpp"
 #include "basalt/core/conversation_memory.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include <charconv>
 #include <cstdlib>
+#include <optional>
 #include <set>
+#include <tuple>
 #include <string_view>
 #include <stdexcept>
 #include "../../../program/tokenizer/unicode_flags.hpp"
@@ -137,8 +140,10 @@ void QfnRuntime::between_requests(const std::string& line) {
         Clock::now() - profile_saved_at >= std::chrono::duration<double>(o.expert_profile_save_min * 60.0))
         save_profile("periodic");
     if (ba_job) { ba_thr.join(); ba_job = false; }   // (a request runs the same copy steps itself)
-    if (line != "QUIT" && !batch_on() && !vram_evicted.empty() &&
-        shared_pages && basalt::core::exp_flag("shared_kv_expert_lending")) {
+    if (line != "QUIT" && !batch_on() && shared_pages &&
+        basalt::core::exp_flag("shared_kv_expert_lending") &&
+        !vision_queued.load() && !vision_decode_lease.load() &&
+        (!vram_evicted.empty() || xcache.next_segment_bytes() > 0)) {
         std::string error;
         if (!kv_drain(error) || !cache_regrow(error))
             basalt::log::warn("basalt serve", "shared KV expert refill: %s", error.c_str());
@@ -201,13 +206,26 @@ void QfnRuntime::observe_scheduler(SchedulerPhase phase, int64_t prompt_left) {
         if (stage->lent_slots > 0 && stage->buf) peer_prefill_scratch += stage->buf_bytes;
     }
     uint64_t recovery_bytes = 0, disk_bytes = 0, recovery_queued = 0;
+    uint64_t disk_queued = 0, disk_written = 0, disk_whole = 0, disk_read = 0;
+    size_t disk_commits = 0, disk_evictions = 0, disk_dropped = 0;
+    const bool tier_trace = basalt::core::exp_flag("cache_tier_trace") != 0;
     uint64_t parked_bytes = conversations ? conversations->bytes() : 0;
     for (const auto& cache : parked_conversations)
         if (cache) parked_bytes += cache->bytes();
     for (unsigned mode = 0; mode < cache_count; ++mode) {
         recovery_bytes += recovery_stores[mode].stats().bytes;
         recovery_queued += recovery_stores[mode].queued_bytes();
-        disk_bytes += disk_store(mode).stats().bytes;
+        const auto disk = disk_store(mode).stats();
+        disk_bytes += disk.bytes;
+        if (tier_trace) {
+            disk_queued += disk_store(mode).queued_bytes();
+            disk_written += disk.written_bytes;
+            disk_whole += disk.whole_bytes;
+            disk_read += disk.read_bytes;
+            disk_commits += disk.written;
+            disk_evictions += disk.evicted;
+            disk_dropped += disk.dropped;
+        }
     }
     const auto expert_arena_bytes = o.mmap_experts ? src.resident_bytes()
                                                    : basalt::kernels::cpu::expert_layout().total;
@@ -260,7 +278,45 @@ void QfnRuntime::observe_scheduler(SchedulerPhase phase, int64_t prompt_left) {
                 ver.batch_pcie_tunable() ? pcie_applied_q8 : -1, -1,
                 (unsigned long long) pcie_tuner_windows, (unsigned long long) pcie_tuner_bytes,
                 pcie_last_window.eligible, pcie_last_window.staged, pcie_window_payload_mbps);
+    if (tier_trace) {
+        basalt::core::ConversationPayloadLedger payload;
+        if (conversations) conversations->account_payload(payload);
+        for (const auto& cache : parked_conversations)
+            if (cache) cache->account_payload(payload);
+        for (unsigned mode = 0; mode < cache_count; ++mode) {
+            recovery_stores[mode].account_queue_payload(payload);
+            disk_store(mode).account_queue_payload(payload);
+        }
+        // Scheduler polls can repeat an idle snapshot. Epoch alone does not change cache state.
+        auto ledger = std::tuple{parked_bytes, recovery_bytes, recovery_queued, frozen_recovery_bytes,
+                                 disk_bytes, disk_queued, payload.bytes(), payload.allocations(),
+                                 disk_written, disk_whole, disk_read, disk_commits, disk_evictions, disk_dropped};
+        static thread_local std::optional<decltype(ledger)> last_ledger;
+        if (!last_ledger || *last_ledger != ledger) {
+            last_ledger = ledger;
+            basalt::log::info("basalt cache", "ledger epoch=%llu parked_logical=%llu recovery_stored=%llu "
+                              "recovery_queued=%llu frozen_reserve=%llu nvme_stored=%llu nvme_queued=%llu "
+                              "heap_payload_bytes=%zu heap_allocations=%zu "
+                              "nvme_written=%llu nvme_whole=%llu nvme_read=%llu commits=%zu evictions=%zu dropped=%zu",
+                              (unsigned long long) scheduler_epoch, (unsigned long long) parked_bytes,
+                              (unsigned long long) recovery_bytes, (unsigned long long) recovery_queued,
+                              (unsigned long long) frozen_recovery_bytes, (unsigned long long) disk_bytes,
+                              (unsigned long long) disk_queued, payload.bytes(), payload.allocations(),
+                              (unsigned long long) disk_written,
+                              (unsigned long long) disk_whole, (unsigned long long) disk_read,
+                              disk_commits, disk_evictions, disk_dropped);
+        }
+    }
     std::fflush(stdout);
+}
+
+bool QfnRuntime::shared_solo_any_slot() const {
+    return shared_pages && slot0_is_solo && stages.empty() && !pipe_on && !piped &&
+           basalt::core::exp_flag("shared_solo_any_slot");
+}
+
+bool QfnRuntime::supports_solo_slot(int slot, bool image) const {
+    return slot == 0 || !shared_pages || (!image && shared_solo_any_slot());
 }
 
 void QfnRuntime::print_info() {
@@ -331,6 +387,7 @@ void QfnRuntime::print_info() {
         if (shared_pages)
             std::printf("INFO shared_kv_pages=%u shared_kv_page_cells=%lld shared_kv_mixed_adapters=%d shared_kv_grow=1\n", shared_pages->capacity(),
                         (long long) basalt::kernels::qsa_real_shapes().page_size, configured_adapters() ? 1 : 0);
+        if (shared_solo_any_slot()) std::printf("INFO shared_solo_any_slot=1\n");
         if (main_link_gbps > 0.0)
             std::printf("INFO pcie_h2d_cuda0_mbps=%lld\n", (long long) (main_link_gbps * 1000.0 + 0.5));
         for (const auto& stage : pstages)
@@ -350,8 +407,15 @@ void QfnRuntime::print_info() {
 }
 
 Flow QfnRuntime::run_request() {
-    QfnRequest request(*this);
-    return request.execute();
+    using Projection = basalt::core::Verifier::GdnProjection;
+    const bool compatible = solo_slot >= 0 && line.rfind("GEN ", 0) == 0 && shared_solo_any_slot();
+    // A primary request reads its standalone prompt like GEN/BGEN 0. In-slot prompt reads retain their policy.
+    const bool in_slot_projection = compatible && solo_slot > 0;
+    basalt::core::Verifier::GdnProjectionScope projection(ver, in_slot_projection ? Projection::regular : Projection::fused);
+    QfnRequest request(*this, compatible);
+    const auto flow = request.execute();
+    finish_rewind_park();
+    return flow;
 }
 
 void QfnRuntime::bind_lora_ple(basalt::core::SessionState& session,
@@ -429,6 +493,7 @@ void QfnRuntime::observe_overlap_emission(size_t slot, Clock::time_point emitted
             return !state.active || state.stop || state.t0 != decoder.started || state.p / 32768 != decoder.context ||
                    cached_context_key((int) decoder.slot) != decoder.cache_key || !sequence.image_rope.empty();
         })) {
+        tuner_trace(sample.trace_request, sample.trace_part, "settlement_end", "reason=%s", "cohort_or_pressure");
         overlap_settlement.reset();
         return;
     }
@@ -437,7 +502,11 @@ void QfnRuntime::observe_overlap_emission(size_t slot, Clock::time_point emitted
         const double gap = std::chrono::duration<double, std::milli>(emitted - decoder.last_emit).count();
         basalt::log::info("basalt batch", "overlap learning settlement: slot %zu gap %.1f ms, limit %.1f ms",
                           slot, gap, sample.gap_limit_ms);
+        tuner_trace(sample.trace_request, sample.trace_part, "settlement_peer",
+                    "peer=%zu gap_us=%lld limit_us=%lld", slot, (long long)(1000 * gap),
+                    (long long)(1000 * sample.gap_limit_ms));
         if (gap > sample.gap_limit_ms) {
+            tuner_trace(sample.trace_request, sample.trace_part, "settlement_end", "reason=%s", "settlement_gap");
             reject_overlap_learning(sample.scope, sample.chunk);
             overlap_settlement.reset();
             return;
@@ -445,12 +514,14 @@ void QfnRuntime::observe_overlap_emission(size_t slot, Clock::time_point emitted
         decoder.seen = true;
     }
     if (std::all_of(sample.decoders.begin(), sample.decoders.end(), [](const auto& decoder) { return decoder.seen; })) {
+        tuner_trace(sample.trace_request, sample.trace_part, "settlement_end", "reason=%s", "win");
         report_overlap_learning("win", sample.scope, sample.chunk);
         overlap_settlement.reset();
     }
 }
 
 int QfnRuntime::init_before_input() {
+    (void)TunerTrace::instance();
     const auto take = [](std::string_view& fields, auto& value, int base) {
         const auto comma = fields.find(',');
         if (comma != std::string_view::npos && comma == fields.size() - 1) return false;

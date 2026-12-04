@@ -22,6 +22,7 @@ bool resize_shared_index(const basalt::core::SharedKvTable::Stage& stage, int64_
 // request that runs in that slot
 bool QfnRuntime::settle_shared_slot(int slot, bool retain, int64_t solo_cells) {
     if (!shared_pages) return true;
+    if (slot == 0) finish_rewind_park();
     const bool retire_frozen = slot == 0 && frozen_recovery.valid();
     if (retire_frozen) finish_frozen_recovery();
     auto& sequence = *shared_sequences[(size_t) slot];
@@ -116,10 +117,20 @@ Flow QfnRuntime::publish_shared_request(int slot, uint32_t pages, unsigned adapt
     for (size_t b = first_victim; b < shared_sequences.size() &&
          pages - lease.pages().size() > shared_pages->available(); ++b) {
         if (b == (size_t) slot || bs[b].active) continue;
+        const bool preserve = solo_slot == slot && slot > 0 && b > 0 &&
+                              !shared_sequences[b]->lease.pages().empty() &&
+                              basalt::core::exp_flag("shared_solo_park_idle");
+        const auto available = shared_pages->available();
+        const auto tokens = preserve ? bs[b].ids.size() : 0;
+        const auto parked = preserve ? park_shared_idle_prefix((int) b) : 0;
         if (!settle_shared_slot((int) b, false)) {
             std::printf("ERR shared KV: idle eviction failed: %s\n", err.c_str());
             return Flow::error;
         }
+        if (preserve && basalt::core::exp_flag("cache_tier_trace"))
+            basalt::log::info("basalt cache", "shared solo reclaim slot=%d victim=%zu tokens=%zu "
+                              "pages_freed=%u parked_bytes=%zu", slot, b, tokens,
+                              (unsigned) (shared_pages->available() - available), parked);
     }
     if (pages - lease.pages().size() > shared_pages->available() && frozen_recovery.valid() &&
         !settle_shared_slot(0, false)) {
@@ -195,6 +206,86 @@ Flow QfnRuntime::publish_shared_request(int slot, uint32_t pages, unsigned adapt
     }
     std::printf("ERR shared KV: page publication failed: %s\n", cudaGetErrorString(status));
     return Flow::error;
+}
+
+bool QfnRuntime::supports_shared_prefix_pages() const {
+    return shared_pages && slot0_solo() && !pipelined() && stages.empty();
+}
+
+bool QfnRuntime::cross_slot_write_has_aliases(int slot) const {
+    return shared_pages && bslot_ss[0][(size_t) slot]->gdn_state != rsp->gdn_state &&
+           std::ranges::any_of(shared_sequences[(size_t) slot]->lease.pages(),
+                               [&](uint32_t id) { return shared_pages->refs(id) > 1; });
+}
+
+bool QfnRuntime::prepare_shared_writes(int slot, int64_t first_write, int peer, int64_t peer_tokens) {
+    if (!shared_pages) return true;
+    if (slot == 0 && rewind_park.valid() && (first_write < rewind_park_prefix || peer >= 0))
+        finish_rewind_park();
+    using Table = basalt::core::SharedKvTable;
+    auto& pool = *shared_pages;
+    auto& sequence = *shared_sequences[(size_t) slot];
+    const auto ids = sequence.lease.pages();
+    const int64_t page_cells = basalt::kernels::qsa_real_shapes().page_size;
+    const auto boundary = static_cast<uint32_t>(first_write / page_cells);
+    std::span<const uint32_t> prefix;
+    // The production slot-zero scheduler gives each logical slot its own
+    // state and borrows the same physical host pool and residency per layer.
+    if (supports_shared_prefix_pages() && peer >= 0 && peer != slot) {
+        const auto& source = *shared_sequences[(size_t) peer];
+        const auto pages = static_cast<uint32_t>(peer_tokens / page_cells);
+        if (pages <= ids.size() && Table::covers_prefix(source.lease, source.stages, pages))
+            prefix = source.lease.pages().first(pages);
+    }
+
+    const auto first = prefix.empty() ? boundary : 0;
+    if (first >= ids.size()) return true;
+    const auto private_start = std::max(first, static_cast<uint32_t>(prefix.size()));
+    const bool has_shared_writer = std::ranges::any_of(ids.subspan(private_start),
+        [&](uint32_t id) { return pool.refs(id) > 1; });
+    if (prefix.empty() && !has_shared_writer) return true;
+    if (!drain_windows() || !ver.wait_commit(err) ||
+        (thinking_ver && !thinking_ver->wait_commit(err))) return false;
+    for (const auto& stage : sequence.stages) {
+        const basalt::core::OnDevice device(stage.device);
+        if (const auto status = cudaDeviceSynchronize(); status != cudaSuccess) {
+            err = cudaGetErrorString(status);
+            return false;
+        }
+    }
+
+    std::vector<uint32_t> replacement(ids.begin() + first, ids.end());
+    for (uint32_t i = 0; i < prefix.size(); ++i) {
+        if (ids[i] == prefix[i]) continue;
+        pool.pin_page(prefix[i]);
+        replacement[i] = prefix[i];
+    }
+    for (uint32_t i = private_start; i < ids.size(); ++i) {
+        if (pool.refs(ids[i]) == 1) continue;
+        const auto fresh = pool.take_page();
+        replacement[i - first] = fresh;
+        if (i != boundary || first_write % page_cells == 0) continue;
+        for (const auto& stage : sequence.stages) {
+            const basalt::core::OnDevice device(stage.device);
+            for (int64_t q = 0; q < stage.session.qsa_alloc; ++q) {
+                const auto& state = stage.session.qsa_states[stage.session.qsa_ord0 + q];
+                if (!basalt::core::conversation_kv_copy_page(state, g, ids[i], fresh, err)) return false;
+            }
+        }
+    }
+    // Omit unchanged trailing mappings from the transfer.
+    while (!replacement.empty() && replacement.back() == ids[first + replacement.size() - 1])
+        replacement.pop_back();
+    const auto status = Table::remap(pool, sequence.lease, first, replacement, sequence.stages);
+    if (status != cudaSuccess) {
+        err = cudaGetErrorString(status);
+        return false;
+    }
+    if (!prefix.empty() && basalt::core::exp_flag("cache_tier_trace") != 0)
+        basalt::log::info("basalt cache", "shared prefix source=%d slot=%d pages=%zu tokens=%lld edge=%lld",
+                          peer, slot, prefix.size(), (long long) prefix.size() * page_cells,
+                          (long long) peer_tokens % page_cells);
+    return true;
 }
 
 bool QfnRuntime::append_shared_session(std::string& error) {
@@ -295,6 +386,12 @@ bool QfnRuntime::copy_to_slot(int b, const std::vector<int32_t>& ids, std::strin
         e = "cold shared snapshot owns slot zero";
         return false;
     }
+    if (cross_slot_write_has_aliases(b)) {
+        // A cross-slot BYIELD is optional and can continue prefill in place.
+        // Never write into an alias from this recovery path.
+        e = "cross-slot park destination has shared KV pages";
+        return false;
+    }
     const int64_t upto = (int64_t) ids.size();
     for (size_t k = 0; k < bslot_ss.size(); ++k) {
         basalt::core::SessionState& from = k == 0 ? *rsp : stages[k - 1]->ss;
@@ -357,6 +454,11 @@ bool QfnRuntime::hold_slot(int b, const ConvCheckpoint* at, std::string& e) {
 bool QfnRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) {
     const int64_t upto = at != nullptr ? (int64_t) at->ids.size() : (int64_t) bs[(size_t) b].ids.size();
     if (at != nullptr && at->stage_parts.size() != stages.size()) { e = "a checkpoint without its stage parts"; return false; }
+    if (!at && bs[(size_t) b].active && mtp_on &&
+        (!batch_spec || !mtp.active_prefix_store_ready(b, mtp.main_store(), upto))) {
+        e = "active batch prefix has no complete materializable draft store";
+        return false;
+    }
     const bool held = slot_held.b == b;
     for (size_t k = 0; k < bslot_ss.size(); ++k) {
         basalt::core::SessionState& from = *bslot_ss[k][(size_t) b];
@@ -388,6 +490,7 @@ bool QfnRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string& e)
     }
     if (held) slot_held = SlotHeld{};
     if (batch_spec && !mtp.copy_store(b, mtp.main_store(), upto, e)) return false;
+    if (!at && bs[(size_t) b].active && batch_spec && (!mtp.use_main(e) || !mtp.idle(e))) return false;
     return true;
 }
 
@@ -405,6 +508,10 @@ void QfnRuntime::solo_draft_back(bool keep) {
 // indexer tails, dead rows, block positions, K, V, scales, pooled rows), for comparing a slot's state window by
 // window against another run of the same request
 bool QfnRuntime::slot_digest(int b, int64_t upto, uint64_t* part) {
+    return session_digest(*bslot_ss[0][(size_t) b], upto, part);
+}
+
+bool QfnRuntime::session_digest(const basalt::core::SessionState& from, int64_t upto, uint64_t* part) {
     for (int i = 0; i < 10; ++i) part[i] = 1469598103934665603ull;
     auto mix = [&](int i, const uint8_t* p, size_t n) {
         uint64_t h = part[i];
@@ -419,7 +526,6 @@ bool QfnRuntime::slot_digest(int b, int64_t upto, uint64_t* part) {
         part[i] = h;
     };
     std::string e;
-    const basalt::core::SessionState& from = *bslot_ss[0][(size_t) b];
     if (cudaDeviceSynchronize() != cudaSuccess) return false;
     basalt::core::ConversationCheckpoint ck;
     ck.ids.assign((size_t) upto, 0);

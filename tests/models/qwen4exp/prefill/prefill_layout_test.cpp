@@ -88,6 +88,17 @@ int main(int argc, char** argv) {
                 }
             }
         }
+        if (kv_mode == 1) {
+            uint64_t used = 0, capacity = 0;
+            ++cases;
+            if (!Prefill::layout_fits(g, ss, 1479, true, &used, &capacity, 1497) ||
+                Prefill::bytes_needed(g, ss, 1479, 1497) != Prefill::bytes_needed(g, ss, 1479, 1500) ||
+                Prefill::bytes_needed(g, ss, 1479, 1497) >= Prefill::bytes_needed(g, ss, 1479) ||
+                Prefill::bytes_needed(g, ss, 1479, 1501) <= Prefill::bytes_needed(g, ss, 1479, 1500)) {
+                ++fails;
+                std::printf("  FAIL bounded QSA staging size or final-page rounding\n");
+            }
+        }
         ss.qsa_states = nullptr;
     }
     std::printf("layout %s: %d cases, %d failed, least headroom %llu B\n", mode.c_str(), cases, fails,

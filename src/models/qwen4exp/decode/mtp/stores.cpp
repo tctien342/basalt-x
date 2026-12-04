@@ -1,4 +1,5 @@
 #include "common.hpp"
+#include "basalt/core/diag.hpp"
 
 namespace basalt::core {
 
@@ -70,7 +71,7 @@ void MtpDrafter::note_cells(int64_t lo, int64_t hi) {
     end = lo + 4 * (int64_t) max_t_ + 64 < end ? hi : std::max(end, hi);
 }
 
-void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int64_t a, int64_t b, const KvArr* lay,
+cudaError_t MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int64_t a, int64_t b, const KvArr* lay,
                             int na) {
     // the working state holds every page in place, or with KV streaming its ring (`block % n_slots`), which reaches as
     // far back as any store (load)
@@ -86,11 +87,15 @@ void MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int6
     };
     for (int64_t p = a; p < b;) {
         const int64_t n = std::min({b - p, run(to, to_work, p), run(from, from_work, p)});
-        for (int i = 0; i < na; ++i)
-            cudaMemcpyAsync(at(to, to_work, i, p), at(from, from_work, i, p), (size_t) ((uint64_t) n * lay[i].page_bytes),
-                            cudaMemcpyDeviceToDevice, cs_);
+        for (int i = 0; i < na; ++i) {
+            const auto status = cudaMemcpyAsync(at(to, to_work, i, p), at(from, from_work, i, p),
+                                                (size_t) ((uint64_t) n * lay[i].page_bytes),
+                                                cudaMemcpyDeviceToDevice, cs_);
+            if (status != cudaSuccess) return status;
+        }
         p += n;
     }
+    return cudaSuccess;
 }
 
 uint64_t MtpDrafter::shared_store_bytes(int slot) const {
@@ -215,12 +220,24 @@ bool MtpDrafter::use_store(int id, std::string& err) {
         const size_t c = (size_t) cur_;
         const int64_t pg1 = std::min<int64_t>(store_pages_[c], (std::min(dirty_hi_, store_hi_[c]) + ps - 1) / ps);
         if (!ensure_store(cur_, lay, na, err)) return false;
-        copy_pages(cur_, false, cur_, true, std::max<int64_t>(dirty_lo_ / ps, pg1 - store_ring_[c]), pg1, lay, na);
+        const auto saved = copy_pages(cur_, false, cur_, true,
+                                      std::max<int64_t>(dirty_lo_ / ps, pg1 - store_ring_[c]), pg1, lay, na);
+        if (saved != cudaSuccess) {
+            (void) cudaStreamSynchronize(cs_);
+            err = cudaGetErrorString(saved);
+            return false;
+        }
     }
     // the new sequence's last pages: all its window reads
     const int64_t n1 = std::min<int64_t>(store_pages_[(size_t) id], (store_hi_[(size_t) id] + ps - 1) / ps);
     if (n1 > 0 && !ensure_store(id, lay, na, err)) return false;
-    copy_pages(id, true, id, false, std::max<int64_t>(0, n1 - store_ring_[(size_t) id]), n1, lay, na);
+    const auto loaded = copy_pages(id, true, id, false,
+                                   std::max<int64_t>(0, n1 - store_ring_[(size_t) id]), n1, lay, na);
+    if (loaded != cudaSuccess) {
+        (void) cudaStreamSynchronize(cs_);
+        err = cudaGetErrorString(loaded);
+        return false;
+    }
     if (h_adapter_rows_ && store_adapter_scale_[(size_t) cur_] != store_adapter_scale_[(size_t) id]) {
         if (const auto status = cudaStreamSynchronize(cs_); status != cudaSuccess) {
             err = cudaGetErrorString(status);
@@ -232,6 +249,47 @@ bool MtpDrafter::use_store(int id, std::string& err) {
     dirty_lo_ = dirty_hi_ = 0;
     if (cudaGetLastError() != cudaSuccess) { err = "mtp: swapping the K/V failed"; return false; }
     return true;
+}
+
+int64_t MtpDrafter::active_prefix_seal_gap(int from, int64_t cells) const {
+    if (from < 0 || from >= n_stores_ || cells <= 0 || st_.kv_hybrid ||
+        max_t_ <= 1 || max_drafts_ <= 0) return 0;
+    const size_t i = (size_t) from;
+    if (store_hi_[i] <= cells) return 0;
+    const int64_t ps = shapes_of(*g_).page_size;
+    return std::max<int64_t>(0, ((store_hi_[i] - 1) / ps) * ps + 1 - cells);
+}
+
+bool MtpDrafter::active_prefix_store_ready(int from, int to, int64_t cells) const {
+    const auto deny = [&](const char* reason) {
+        if (exp_flag("cache_tier_trace") != 0)
+            basalt::log::info("basalt cache", "active draft denied slot=%d cells=%lld reason=%s",
+                              from, (long long) cells, reason);
+        return false;
+    };
+    if (from < 0 || from >= n_stores_ || to != n_stores_ || st_.kv_hybrid || max_t_ <= 1 ||
+        max_drafts_ <= 0 || cells <= 0 || cells > st_.max_cells) return deny("layout");
+    const auto src = (size_t) from, dst = (size_t) to;
+    if (!pend_tok_[src].empty()) return deny("pending");
+    if (store_hi_[src] < cells || (from != cur_ && !stores_[src][0])) return deny("unbacked");
+    const int64_t ps = shapes_of(*g_).page_size;
+    const int64_t end = 1 + (cells - 1) / ps;
+    if (store_pages_[src] < end || store_pages_[dst] < end) return deny("capacity");
+    const int64_t source_end = 1 + (store_hi_[src] - 1) / ps;
+    if (source_end > store_pages_[src]) return deny("speculation_exceeds_store");
+    const int64_t work_ring = st_.kv_mode == 2 ? st_.n_slots : st_.max_cells / ps + 1;
+    const int64_t source_ring = from == cur_ ? std::min(work_ring, store_ring_[src]) : store_ring_[src];
+    const int64_t needed_ring = std::min(end, work_ring);
+    const bool destination_fits = to == cur_ || store_ring_[dst] >= needed_ring;
+    const bool source_fits = source_ring > 0 && needed_ring > 0 &&
+                            std::max<int64_t>(0, source_end - source_ring) <= end - needed_ring;
+    if ((!source_fits || !destination_fits) && exp_flag("cache_tier_trace") != 0)
+        basalt::log::info("basalt cache", "active draft ring slot=%d current=%d page=%lld end=%lld hi=%lld "
+                          "source_ring=%lld dest_ring=%lld work_ring=%lld window=%lld",
+                          from, cur_, (long long) ps, (long long) end, (long long) source_end,
+                          (long long) source_ring, (long long) store_ring_[dst], (long long) work_ring,
+                          (long long) window_);
+    return source_fits && destination_fits;
 }
 
 bool MtpDrafter::copy_store(int from, int to, int64_t cells, std::string& err) {
@@ -248,10 +306,18 @@ bool MtpDrafter::copy_store(int from, int to, int64_t cells, std::string& err) {
     const int64_t keep = std::min(from == cur_ ? n1 : store_ring_[(size_t) from], to == cur_ ? n1 : store_ring_[(size_t) to]);
     if (n1 > 0 && ((from != cur_ && !ensure_store(from, lay, na, err)) ||
                   (to != cur_ && !ensure_store(to, lay, na, err)))) return false;
-    copy_pages(to, to == cur_, from, from == cur_, std::max<int64_t>(0, n1 - keep), n1, lay, na);
+    const auto submitted = copy_pages(to, to == cur_, from, from == cur_,
+                                      std::max<int64_t>(0, n1 - keep), n1, lay, na);
+    const auto finished = cudaStreamSynchronize(cs_);
+    if (submitted != cudaSuccess || finished != cudaSuccess) {
+        store_hi_[(size_t) to] = 0;
+        if (to == cur_) dirty_lo_ = dirty_hi_ = 0;
+        err = std::string("mtp: copying the K/V failed: ") +
+              cudaGetErrorString(submitted != cudaSuccess ? submitted : finished);
+        return false;
+    }
     if (to == cur_) note_cells(0, cells);
     store_hi_[(size_t) to] = std::min<int64_t>({cells, st_.max_cells, store_pages_[(size_t) to] * ps});
-    if (cudaStreamSynchronize(cs_) != cudaSuccess) { err = "mtp: copying the K/V failed"; return false; }
     return true;
 }
 

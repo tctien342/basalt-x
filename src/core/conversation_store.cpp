@@ -15,6 +15,7 @@
 // A conversation stores the state of its root checkpoint (the end of the system prompt) and of its last kTurnStates
 // turn ends; the checkpoints a stride inside a long prompt and older turn ends are not written.
 #include "basalt/core/conversation_store.hpp"
+#include "basalt/core/conversation_write_budget.hpp"
 
 #include "basalt/log.hpp"
 #include "basalt/platform/direct_file.hpp"
@@ -26,12 +27,22 @@
 #include <atomic>
 #include <cstdlib>
 #include <cstring>
+#include <filesystem>
 #include <functional>
 #include <limits>
 #include <string_view>
 
+#if defined(BASALT_HAVE_ZSTD)
+#include <zstd.h>
+#include <zstd_errors.h>
+#endif
+
 #if defined(__linux__)
+#include <cerrno>
+#include <fcntl.h>
+#include <sys/file.h>
 #include <sys/stat.h>
+#include <unistd.h>
 #endif
 
 namespace basalt::core {
@@ -56,6 +67,7 @@ constexpr uint64_t kAlign = 4096;
 constexpr uint64_t kBlock = 1ull << 20;    // one hash per block
 constexpr uint64_t kStage = 8ull << 20;    // one write
 constexpr uint64_t kPiece = 4ull << 20;    // one read
+constexpr uint32_t kPackedConversationFormat = 3;   // version 2 remains the raw format
 constexpr int kReaders = 8;                // reads in flight
 constexpr uint64_t kSpaceFloor = 4ull << 30;   // a write leaves this much of the volume free
 constexpr int64_t kBlockCells = 4096;      // K/V cells per block file
@@ -94,6 +106,8 @@ struct Section {
     int64_t meta[8];
 };
 static_assert(sizeof(Section) == 96, "a fixed section record");
+
+bool kv_payload(const Section& s) { return s.kind >= kK && s.kind <= kPooled; }
 
 uint64_t align_up(uint64_t v, uint64_t a) { return (v + a - 1) / a * a; }
 uint64_t blocks_of(uint64_t bytes) { return (bytes + kBlock - 1) / kBlock; }
@@ -245,7 +259,7 @@ void hash_srcs(const Srcs& srcs, Aligned& stage, std::vector<uint64_t>& hashes) 
 // same directory.  `hashes`: the block hashes when known, else computed on the way.  The file's size in `file_bytes`.
 template<class Admit>
 bool write_container(const std::string& path, Header h, Srcs& srcs, std::vector<uint64_t>* known, Aligned& stage,
-                     uint64_t& file_bytes, std::string& error, const Admit& admit) {
+                     uint64_t& file_bytes, std::string& error, const Admit& admit, bool compress_kv = false) {
     std::memcpy(h.magic, kMagic, sizeof kMagic);
     h.version = kConversationFormat;
     h.header_bytes = kAlign;
@@ -256,7 +270,48 @@ bool write_container(const std::string& path, Header h, Srcs& srcs, std::vector<
     h.hash_count = number_blocks(srcs);
     uint64_t at = align_up(h.hash_offset + h.hash_count * 8, kAlign);
     const uint64_t payload_at = at;
-    for (auto& s : srcs) { s.s.offset = at; at = align_up(at + s.s.bytes, kAlign); }
+    std::vector<std::vector<uint8_t>> frames;
+#if defined(BASALT_HAVE_ZSTD)
+    if (compress_kv && known && h.file_kind == kBlockFile && stage.p) {
+        try {
+            constexpr size_t kFrameBudget = 16ull << 20;
+            size_t remaining = kFrameBudget;
+            Aligned packed(kPiece);
+            if (packed.p) {
+                frames.resize(srcs.size());
+                for (size_t i = 0; i < srcs.size() && remaining >= kAlign; ++i) {
+                    auto& src = srcs[i];
+                    const uint64_t raw = src.s.bytes;
+                    if (!kv_payload(src.s) || raw < (64ull << 10) || raw > kPiece) continue;
+                    const uint8_t* data = src.view ? src.view(0, raw) : nullptr;
+                    if (!data) {
+                        src.copy(0, stage.data(), raw);
+                        data = stage.data();
+                    }
+                    const size_t size = ZSTD_compress(packed.data(), kPiece, data, raw, 1);
+                    if (ZSTD_isError(size) || align_up(size, kAlign) >= align_up(raw, kAlign) ||
+                        align_up(size, kAlign) > remaining) continue;
+                    frames[i].assign(packed.data(), packed.data() + size);
+                    src.s.meta[7] = static_cast<int64_t>(size);
+                    remaining -= align_up(size, kAlign);
+                    h.version = kPackedConversationFormat;
+                }
+            }
+        } catch (const std::bad_alloc&) {
+            frames.clear();
+            for (auto& src : srcs) {
+                if (kv_payload(src.s)) src.s.meta[7] = 0;
+            }
+            h.version = kConversationFormat;
+        }
+    }
+#else
+    (void) compress_kv;
+#endif
+    for (auto& src : srcs) {
+        src.s.offset = at;
+        at = align_up(at + (src.s.meta[7] > 0 && kv_payload(src.s) ? uint64_t(src.s.meta[7]) : src.s.bytes), kAlign);
+    }
     h.file_bytes = at;
     file_bytes = at;
     if (!admit(file_bytes, error)) return false;
@@ -270,7 +325,16 @@ bool write_container(const std::string& path, Header h, Srcs& srcs, std::vector<
     bool ok = stage.p != nullptr && hashes.size() == h.hash_count;
     const char* opt = std::getenv("BASALT_BCS_DIRECT_WRITE");
     const bool direct_write = opt && std::strcmp(opt, "1") == 0;
-    for (const auto& s : srcs) {
+    for (size_t i = 0; i < srcs.size() && ok; ++i) {
+        const auto& s = srcs[i];
+        if (i < frames.size() && !frames[i].empty()) {
+            const auto& frame = frames[i];
+            const size_t aligned = align_up(frame.size(), kAlign);
+            std::memcpy(stage.data(), frame.data(), frame.size());
+            std::memset(stage.data() + frame.size(), 0, aligned - frame.size());
+            ok = basalt::platform::pwrite_all(fd, stage.data(), aligned, s.s.offset);
+            continue;
+        }
         for (uint64_t from = 0; ok && from < s.s.bytes; from += kStage) {
             const uint64_t n = std::min(kStage, s.s.bytes - from), len = align_up(n, kAlign);
             // The queued image owns these immutable bytes until publication.
@@ -356,6 +420,7 @@ struct ConversationStore::Entry {
     int64_t mtime = 0;
     auto recency() const { return std::pair{used, mtime}; }
     bool mine = true;                         ///< written under this identity (others count for the budget only)
+    bool unlink_failed = false;
     bool cvec = true;
     std::vector<int32_t> ids;                 ///< live tokens
     std::vector<ConversationImageKey> imgs;   ///< live pictures
@@ -371,10 +436,106 @@ struct ConversationStore::Entry {
 
 // One writer reserves space at a time. The metadata lock protects file-backed
 // restores from eviction without making them wait for a writer's payload I/O.
+namespace {
+bool sync_cache_directory(const std::string& directory) {
+#if defined(__linux__)
+    const int fd = ::open(directory.c_str(), O_RDONLY | O_DIRECTORY | O_CLOEXEC);
+    if (fd < 0) return false;
+    const bool synced = basalt::platform::sync_fd(fd);
+    basalt::platform::close_fd(fd);
+    return synced;
+#else
+    (void) directory;
+    return false;
+#endif
+}
+
+struct NvmeWriteJournal {
+    static constexpr uint64_t version = 0x4e564d4557520001ULL;
+    static constexpr uint64_t journal_allowance = 8192;
+    struct Record {
+        uint64_t format = version, checksum = 0;
+        struct Payload {
+            ConversationWriteBudget usage;
+            uint64_t pending_at = 0, pending_bound = 0;
+        } data;
+    };
+
+    std::string directory;
+    ConversationWriteBudget::Limits limits;
+    ConversationWriteBudget usage;
+    bool valid = false;
+    std::shared_ptr<int> write_lock;
+
+    std::string path() const { return directory + "/.basalt-nvme-writes"; }
+
+    static uint64_t now_seconds() {
+        const auto now = std::chrono::duration_cast<std::chrono::seconds>(
+            std::chrono::system_clock::now().time_since_epoch()).count();
+        return now > 0 ? static_cast<uint64_t>(now) : 0;
+    }
+
+    bool load() {
+#if defined(__linux__)
+        if (directory.empty() || !write_lock) return false;
+        const int fd = basalt::platform::open_fd_utf8(path());
+        if (fd < 0) return errno == ENOENT;
+        Record in;
+        const bool read = basalt::platform::pread_all(fd, &in, sizeof in, 0);
+        basalt::platform::close_fd(fd);
+        if (!read || in.format != version ||
+            in.checksum != conversation_store_hash(&in.data, sizeof in.data, version)) return false;
+        usage = in.data.usage;
+        if (!in.data.pending_bound) return true;
+        auto conservative = usage;
+        conservative.settle(limits, in.data.pending_at, now_seconds(), in.data.pending_bound, in.data.pending_bound);
+        return persist(conservative);
+#else
+        return false;
+#endif
+    }
+
+    // Write-ahead reservation. On a crash the upper bound remains charged.
+    // The destination has the same filesystem as the cache parts.
+    bool persist(const ConversationWriteBudget& next, uint64_t reserved_at = 0, uint64_t reserved = 0) {
+#if defined(__linux__)
+        Record out;
+        out.data = {next, reserved_at, reserved};
+        out.checksum = conversation_store_hash(&out.data, sizeof out.data, version);
+        const std::string journal = path();
+        const std::string temporary = journal + ".tmp";
+        const int fd = basalt::platform::open_write_utf8(temporary);
+        if (fd < 0) return false;
+        const bool written = basalt::platform::pwrite_all(fd, &out, sizeof out, 0) && basalt::platform::sync_fd(fd);
+        basalt::platform::close_fd(fd);
+        if (!written || !basalt::platform::rename_replace(temporary, journal)) {
+            basalt::platform::remove_file(temporary);
+            return false;
+        }
+        if (!sync_cache_directory(directory)) return false;
+        usage = next;
+        return true;
+#else
+        (void) next;
+        (void) reserved_at;
+        (void) reserved;
+        return false;
+#endif
+    }
+};
+}  // namespace
+
 struct ConversationStore::SharedBudget {
     std::mutex writers;
     std::mutex mutex;
     std::vector<ConversationStore*> stores;
+    uint64_t min_write_tokens = 0;
+    std::optional<NvmeWriteJournal> journal;
+    bool recovery_envelope = false;
+    std::shared_ptr<int> recovery_lock;
+    bool compress_kv = false;
+    std::shared_ptr<int> compression_lock;
+    std::atomic<bool> recovery_unsafe{false};
 };
 
 // ------------------------------------------------------------------------------------------------ file reading
@@ -393,7 +554,9 @@ bool read_index(int fd, uint64_t file_bytes, Header& h, std::vector<Section>& ta
     std::memcpy(&h, buf.data(), sizeof h);
     Header z = h;
     z.header_hash = 0;
-    if (std::memcmp(h.magic, kMagic, sizeof kMagic) != 0 || h.version != kConversationFormat || h.header_bytes != kAlign ||
+    const bool packed = h.version == kPackedConversationFormat && h.file_kind == kBlockFile;
+    if (std::memcmp(h.magic, kMagic, sizeof kMagic) != 0 ||
+        (h.version != kConversationFormat && !packed) || h.header_bytes != kAlign ||
         conversation_store_hash(&z, sizeof z, 7) != h.header_hash) { error = "not a conversation file"; return false; }
     const bool conv = h.file_kind == kConversationFile;
     if (h.file_bytes != file_bytes || h.n_sections == 0 || h.n_sections > 100000 || h.file_kind > kStateFile ||
@@ -419,14 +582,22 @@ bool read_index(int fd, uint64_t file_bytes, Header& h, std::vector<Section>& ta
         return false;
     }
     uint64_t at = meta_end, next_hash = 0;
-    for (const Section& s : table) {
-        if (s.offset % kAlign || s.offset < at || s.bytes > file_bytes || s.offset > file_bytes - s.bytes ||
+    for (Section& s : table) {
+        if (!packed && kv_payload(s)) s.meta[7] = 0;
+        const int64_t frame = packed && kv_payload(s) ? s.meta[7] : 0;
+        if (frame < 0 || (frame > 0 && (s.bytes > kPiece || uint64_t(frame) >= s.bytes ||
+            align_up(uint64_t(frame), kAlign) >= align_up(s.bytes, kAlign)))) {
+            error = "invalid compressed section";
+            return false;
+        }
+        const uint64_t stored = frame > 0 ? uint64_t(frame) : s.bytes;
+        if (s.offset % kAlign || s.offset < at || stored > file_bytes || s.offset > file_bytes - stored ||
             s.first_hash != next_hash || blocks_of(s.bytes) > h.hash_count - next_hash) {
             error = "inconsistent section table";
             return false;
         }
         next_hash += blocks_of(s.bytes);
-        at = align_up(s.offset + s.bytes, kAlign);
+        at = align_up(s.offset + stored, kAlign);
         if (at > file_bytes) { error = "truncated payload"; return false; }
     }
     if (next_hash != h.hash_count) { error = "inconsistent block hashes"; return false; }
@@ -448,6 +619,8 @@ struct Part {
     std::function<uint8_t*(uint64_t, uint64_t)> direct_dst = nullptr;
 };
 
+constexpr size_t kReadDeferred = SIZE_MAX - 1;
+
 // Reads and verifies pieces into private snapshot storage or a worker's aligned staging buffer.
 bool read_parts(const std::vector<Source>& files, const std::vector<Part>& parts, uint64_t& bytes_read,
                 std::string& error, size_t& bad_file, std::vector<std::unique_ptr<Aligned>>& bufs) {
@@ -462,7 +635,8 @@ bool read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
         for (uint64_t from = 0; from < end; from += kPiece) {
             const uint64_t to = std::min(end, from + kPiece);
             uint8_t* dst = nullptr;
-            if (direct_restore && p.direct_dst && to <= p.need && (to - from) % kAlign == 0) {
+            if (direct_restore && (!kv_payload(*p.s) || !p.s->meta[7]) &&
+                p.direct_dst && to <= p.need && (to - from) % kAlign == 0) {
                 // Resolve writable views before workers start. A piece must fit inside one segment without padding.
                 dst = p.direct_dst(from, to - from);
                 if (reinterpret_cast<uintptr_t>(dst) % kAlign != 0) dst = nullptr;
@@ -478,13 +652,16 @@ bool read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
     const int n_threads = (int) std::min<size_t>(kReaders, std::max<size_t>(1, pieces.size()));
     while ((int) bufs.size() < n_threads) bufs.push_back(std::make_unique<Aligned>(kPiece));
     auto fail = [&](const char* why, size_t file) {
-        failed = true;
+        if (failed.exchange(true)) return;
         std::lock_guard<std::mutex> lk(emu);
         error = why;
         bad_file = file;
     };
     auto work = [&](int t) {
         Aligned& buf = *bufs[(size_t) t];
+#if defined(BASALT_HAVE_ZSTD)
+        std::optional<Aligned> frame_buf;
+#endif
         if (!buf.p) { fail("no read buffer", SIZE_MAX); return; }
         for (;;) {
             const size_t i = next.fetch_add(1);
@@ -492,9 +669,37 @@ bool read_parts(const std::vector<Source>& files, const std::vector<Part>& parts
             const Piece& pc = pieces[i];
             const Section& s = *pc.part->s;
             const Source& f = files[pc.part->file];
-            const uint64_t n = pc.to - pc.from, len = align_up(n, kAlign);
+            const uint64_t frame = kv_payload(s) ? uint64_t(s.meta[7]) : 0;
+            const uint64_t n = pc.to - pc.from, len = align_up(frame ? frame : n, kAlign);
             uint8_t* data = pc.direct ? pc.direct : buf.data();
-            if (!read_exact(f.fd, data, len, s.offset + pc.from)) { fail("read failed", pc.part->file); return; }
+            if (frame) {
+#if defined(BASALT_HAVE_ZSTD)
+                if (!frame_buf) frame_buf.emplace(kPiece);
+                if (!frame_buf->p || !read_exact(f.fd, frame_buf->data(), len, s.offset)) {
+                    fail("could not read Zstd frame", kReadDeferred);
+                    return;
+                }
+                if (pc.from != 0 || ZSTD_getFrameContentSize(frame_buf->data(), frame) != s.bytes ||
+                    ZSTD_findFrameCompressedSize(frame_buf->data(), frame) != frame) {
+                    fail("invalid Zstd frame", pc.part->file);
+                    return;
+                }
+                const size_t decoded = ZSTD_decompress(data, s.bytes, frame_buf->data(), frame);
+                if (decoded != s.bytes) {
+                    if (ZSTD_getErrorCode(decoded) == ZSTD_error_memory_allocation)
+                        fail("no Zstd decode memory", kReadDeferred);
+                    else
+                        fail("invalid Zstd frame", pc.part->file);
+                    return;
+                }
+#else
+                fail("Zstd support is unavailable", kReadDeferred);
+                return;
+#endif
+            } else if (!read_exact(f.fd, data, len, s.offset + pc.from)) {
+                fail("read failed", pc.part->file);
+                return;
+            }
             for (uint64_t b = 0; b < n; b += kBlock) {
                 const uint64_t bn = std::min(kBlock, n - b);
                 const uint64_t idx = s.first_hash + (pc.from + b) / kBlock;
@@ -565,8 +770,140 @@ void ConversationStore::share_budget_with(ConversationStore& peer) {
 }
 
 void ConversationStore::share_budget(std::span<ConversationStore* const> stores) {
-    if (stores.size() < 2) return;
+    share_budget(stores, 0, {}, 0, 0, {});
+}
+
+void ConversationStore::share_recovery_budget(std::span<ConversationStore* const> stores,
+                                               std::shared_ptr<int> root_lock) {
+    share_budget(stores, 0, {}, 0, 0, std::move(root_lock), true);
+}
+
+uint64_t ConversationStore::serialized_write_bound(uint64_t bytes) {
+    constexpr uint64_t metadata_margin = 64ULL << 20;
+    return bytes > UINT64_MAX - metadata_margin ? UINT64_MAX : bytes + metadata_margin;
+}
+
+namespace {
+bool unlink_recovery_file(const std::string& path) {
+#if defined(__linux__)
+    return ::unlink(path.c_str()) == 0 || errno == ENOENT;
+#else
+    return basalt::platform::remove_file(path);
+#endif
+}
+
+bool list_recovery_files(const std::string& path, std::vector<basalt::platform::DirFile>& files) {
+#if defined(__linux__)
+    namespace fs = std::filesystem;
+    std::error_code error;
+    for (fs::directory_iterator file(path, error), end; !error && file != end; file.increment(error)) {
+        struct stat info{};
+        if (::lstat(file->path().c_str(), &info) != 0 || S_ISLNK(info.st_mode)) return false;
+        if (S_ISREG(info.st_mode)) {
+            if (info.st_size < 0) return false;
+            files.push_back({file->path().filename().string(), uint64_t(info.st_size), info.st_mtime});
+        }
+    }
+    return !error;
+#else
+    (void) path;
+    (void) files;
+    return false;
+#endif
+}
+
+std::shared_ptr<int> lock_cache_root(const std::string& root, const char* file) {
+#if defined(__linux__)
+    if (root.empty() || !basalt::platform::make_dirs(root)) return {};
+    const int fd = ::open((root + "/" + file).c_str(), O_CREAT | O_RDWR | O_CLOEXEC, 0600);
+    if (fd < 0) return {};
+    if (::flock(fd, LOCK_EX | LOCK_NB) != 0) {
+        basalt::platform::close_fd(fd);
+        return {};
+    }
+    return std::shared_ptr<int>(new int(fd), [](int* descriptor) {
+        basalt::platform::close_fd(*descriptor);
+        delete descriptor;
+    });
+#else
+    (void) root;
+    (void) file;
+    return {};
+#endif
+}
+}  // namespace
+
+std::shared_ptr<int> ConversationStore::lock_write_root(const std::string& root) {
+    return lock_cache_root(root, ".basalt-nvme-writes.lock");
+}
+
+std::shared_ptr<int> ConversationStore::lock_recovery_root(const std::string& root) {
+    return lock_cache_root(root, ".basalt-ram-recovery.lock");
+}
+
+bool ConversationStore::managed_recovery() const {
+    return shared_budget_ && shared_budget_->recovery_envelope;
+}
+
+bool ConversationStore::recovery_unsafe() const {
+    return managed_recovery() && shared_budget_->recovery_unsafe.load(std::memory_order_acquire);
+}
+
+uint64_t ConversationStore::recovery_file_bytes(const std::string& root) const {
+    if (!enabled()) return 0;
+#if defined(__linux__)
+    if (!managed_recovery() || !shared_budget_->recovery_lock) return UINT64_MAX;
+    std::unique_lock writers(shared_budget_->writers, std::try_to_lock);
+    if (!writers) return UINT64_MAX;
+    std::unique_lock metadata(shared_budget_->mutex, std::try_to_lock);
+    if (!metadata || recovery_unsafe()) return UINT64_MAX;
+
+    namespace fs = std::filesystem;
+    uint64_t bytes = 0;
+    std::error_code error;
+    for (fs::recursive_directory_iterator file(root, error), end; !error && file != end; file.increment(error)) {
+        struct stat info{};
+        if (::lstat(file->path().c_str(), &info) != 0 || S_ISLNK(info.st_mode)) return UINT64_MAX;
+        if (!S_ISREG(info.st_mode)) continue;
+        if (info.st_size < 0 || info.st_blocks < 0 || uint64_t(info.st_blocks) > UINT64_MAX / 512)
+            return UINT64_MAX;
+        const uint64_t used = std::max(uint64_t(info.st_size), uint64_t(info.st_blocks) * 512);
+        if (used > UINT64_MAX - bytes) return UINT64_MAX;
+        bytes += used;
+    }
+    return error ? UINT64_MAX : bytes;
+#else
+    (void) root;
+    return UINT64_MAX;
+#endif
+}
+
+bool ConversationStore::supports_zstd() {
+#if defined(BASALT_HAVE_ZSTD)
+    return true;
+#else
+    return false;
+#endif
+}
+
+void ConversationStore::share_budget(std::span<ConversationStore* const> stores, uint64_t min_write_tokens,
+                                     const std::string& journal_dir, uint64_t daily_bytes, uint64_t burst_bytes,
+                                     std::shared_ptr<int> write_lock, bool recovery_envelope, bool compress_kv) {
+    if (stores.empty() || (stores.size() == 1 && !min_write_tokens && !daily_bytes && !burst_bytes &&
+                           !recovery_envelope && !compress_kv)) return;
     auto budget = std::make_shared<SharedBudget>();
+    budget->min_write_tokens = min_write_tokens;
+    budget->recovery_envelope = recovery_envelope;
+    budget->compress_kv = compress_kv && !recovery_envelope && supports_zstd();
+    if (budget->compress_kv) budget->compression_lock = write_lock;
+    if (recovery_envelope) budget->recovery_lock = std::move(write_lock);
+    if (daily_bytes || burst_bytes) {
+        auto& journal = budget->journal.emplace();
+        journal.directory = journal_dir;
+        journal.limits = {daily_bytes, burst_bytes};
+        journal.write_lock = std::move(write_lock);
+        journal.valid = journal.load();
+    }
     budget->stores.assign(stores.begin(), stores.end());
     std::vector<std::unique_lock<std::mutex>> locks;
     locks.reserve(stores.size());
@@ -582,6 +919,17 @@ ConversationStore::Entry* ConversationStore::entry_locked(uint64_t id) const {
 }
 
 bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t budget, std::string& error) {
+    return open_impl(dir, identity, budget, error, false);
+}
+
+bool ConversationStore::open_recovery(const std::string& dir, uint64_t identity, uint64_t budget,
+                                      std::string& error, const std::shared_ptr<int>& root_lock) {
+    if (!root_lock) { error = "conversation recovery: the root is not owned"; return false; }
+    return open_impl(dir, identity, budget, error, true);
+}
+
+bool ConversationStore::open_impl(const std::string& dir, uint64_t identity, uint64_t budget,
+                                   std::string& error, bool exclusive_recovery) {
     if (open_) { error = "conversation store: already open"; return false; }
     if (dir.empty() || !basalt::platform::make_dirs(dir)) {
         error = "conversation store: cannot create the directory " + dir;
@@ -591,7 +939,9 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
     identity_ = identity;
     budget_ = budget;
     std::vector<basalt::platform::DirFile> files;
-    if (!basalt::platform::list_files(dir_, files)) {
+    const bool listed = exclusive_recovery ? list_recovery_files(dir_, files)
+                                           : basalt::platform::list_files(dir_, files);
+    if (!listed) {
         error = "conversation store: cannot list " + dir;
         return false;
     }
@@ -601,8 +951,26 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
     for (const auto& f : files) {
         const std::string path = dir_ + "/" + f.name;
         if (f.name.size() > 4 && f.name.compare(f.name.size() - 4, 4, ".tmp") == 0) {
-            // a write cut short an hour ago or more (a newer one may be another process's write in progress)
-            if (now - f.mtime >= 3600) basalt::platform::remove_file(path);
+            // A current temp may belong to another writer unless the recovery root is locked.
+            if (exclusive_recovery) {
+                const auto pid_sep = f.name.rfind('.', f.name.size() - 5);
+                if (pid_sep != std::string::npos) {
+                    const auto base = f.name.substr(0, pid_sep);
+                    const auto pid = f.name.substr(pid_sep + 1, f.name.size() - pid_sep - 5);
+                    if (!pid.empty() && pid.front() != '0' && pid.size() <= 10 &&
+                        pid.find_first_not_of("0123456789") == std::string::npos &&
+                        base.ends_with(kExt) && base.size() >= 37 && base[16] == '-' &&
+                        base.substr(0, 16).find_first_not_of("0123456789abcdef") == std::string::npos &&
+                        name_kind(base, base.substr(0, 17)) != NameKind::kOther &&
+                        base.substr(base.size() - 20, 16).find_first_not_of("0123456789abcdef") == std::string::npos &&
+                        !unlink_recovery_file(path)) {
+                        // Keep a failed cleanup in the same byte counter as orphan parts.
+                        parts_[f.name] = {f.bytes, 0, f.mtime};
+                    }
+                }
+            } else if (now - f.mtime >= 3600) {
+                basalt::platform::remove_file(path);
+            }
             continue;
         }
         if (f.name.size() <= 4 || f.name.compare(f.name.size() - 4, 4, kExt) != 0) continue;
@@ -667,7 +1035,11 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                 basalt::log::warn("basalt serve", "conversation cache: %s dropped (%s)", f.name.c_str(),
                                   why.empty() ? "its tokens do not match its key" : why.c_str());
                 rf.close();
-                basalt::platform::remove_file(path);
+                if (exclusive_recovery && !unlink_recovery_file(path)) {
+                    error = "conversation recovery: cannot remove corrupt manifest " + path;
+                    return false;
+                }
+                if (!exclusive_recovery) basalt::platform::remove_file(path);
                 ++stats_.dropped;
                 continue;
             }
@@ -686,7 +1058,12 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
         if (!whole) {
             basalt::log::warn("basalt serve", "conversation cache: %s dropped (a block or state file is missing)",
                               e.name.c_str());
-            basalt::platform::remove_file(dir_ + "/" + e.name);
+            const auto path = dir_ + "/" + e.name;
+            if (exclusive_recovery && !unlink_recovery_file(path)) {
+                error = "conversation recovery: cannot remove manifest with missing parts " + path;
+                return false;
+            }
+            if (!exclusive_recovery) basalt::platform::remove_file(path);
             entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
             ++stats_.dropped;
             continue;
@@ -697,8 +1074,8 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
     open_ = true;
     {
         std::lock_guard<std::mutex> lk(mu_);
-        gc_locked(kOrphanAge);
-        evict_locked();
+        gc_locked(exclusive_recovery ? 0 : kOrphanAge);
+        if (!exclusive_recovery) evict_locked();
     }
     thread_ = std::thread([this] { writer(); });
     return true;
@@ -708,13 +1085,20 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
                                                  const std::vector<ConversationImageKey>& images, bool cvec) const {
+    return best(prompt, n, images, cvec, false);
+}
+
+ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
+                                                 const std::vector<ConversationImageKey>& images,
+                                                 bool cvec, bool committed) const {
     Match best;
     if (!open_ || n < 2) return best;
     std::lock_guard<std::mutex> lk(mu_);
+    if (recovery_unsafe()) return best;
     std::pair<uint64_t, int64_t> best_used{};
     for (size_t i = 0; i < entries_.size(); ++i) {
         const Entry& e = *entries_[i];
-        if (!e.mine || e.cvec != cvec || e.ids.empty()) continue;
+        if (!e.mine || (committed && e.job) || e.cvec != cvec || e.ids.empty()) continue;
         // the common prefix, in bulk first
         const size_t lim = std::min(e.ids.size(), n - 1);
         size_t common = 0;
@@ -745,11 +1129,18 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
 
 bool ConversationStore::holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
                               bool cvec) const {
+    return holds(ids, images, cvec, false);
+}
+
+bool ConversationStore::holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
+                              bool cvec, bool committed) const {
     if (!open_) return false;
     const uint64_t key = key_of(ids, images, cvec);
     std::lock_guard<std::mutex> lk(mu_);
+    if (recovery_unsafe()) return false;
     for (const auto& e : entries_)
-        if (e->mine && e->key == key && e->ids == ids && e->imgs == images && e->cvec == cvec) return true;
+        if (e->mine && (!committed || !e->job) && e->key == key &&
+            e->ids == ids && e->imgs == images && e->cvec == cvec) return true;
     return false;
 }
 
@@ -809,6 +1200,7 @@ uint64_t ConversationStore::load_bytes(const Match& m) const {
 }
 
 bool ConversationStore::load(const Match& m, SavedConversation& out, std::string& error) {
+    if (recovery_unsafe()) { error = "RAM recovery quarantined"; return false; }
     // Queued images live in an immutable Job. Only file-backed restores need the
     // shared budget lock to keep writers from unlinking the files they read.
     std::unique_lock<std::mutex> budget_lock;
@@ -830,7 +1222,11 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
             lk.lock();
             entry = entry_locked(m.entry_id);
         }
-        if (!entry || m.tokens <= 0) { error = "conversation store: no such entry"; return false; }
+        if (recovery_unsafe()) { error = "RAM recovery quarantined"; return false; }
+        if (!entry || m.tokens <= 0 || (managed_recovery() && !entry->mine)) {
+            error = "conversation store: no such entry";
+            return false;
+        }
         Entry& e = *entry;
         e.used = ++next_use;
         job = e.job;
@@ -919,12 +1315,21 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
         std::lock_guard<std::mutex> lk(mu_);
         if (bad != SIZE_MAX && bad > 0 && bad < opened.size()) {
             // a block or state file that does not check out goes; every conversation that refers to it fails its read
-            basalt::platform::remove_file(dir_ + "/" + opened[bad].name);
-            parts_.erase(opened[bad].name);
+            const auto path = dir_ + "/" + opened[bad].name;
+            if (!managed_recovery()) {
+                basalt::platform::remove_file(path);
+                parts_.erase(opened[bad].name);
+            } else if (unlink_recovery_file(path)) {
+                parts_.erase(opened[bad].name);
+            } else {
+                // A later writer may otherwise deduplicate against this corrupt part.
+                shared_budget_->recovery_unsafe.store(true, std::memory_order_release);
+                error += "; RAM recovery quarantined";
+            }
             error += " (" + opened[bad].name + ")";
         }
         for (size_t i = 0; i < entries_.size(); ++i)
-            if (entries_[i]->name == name && !entries_[i]->job) { drop_locked(i); break; }
+            if (entries_[i]->name == name && !entries_[i]->job) { drop_locked(i, true); break; }
         ++stats_.dropped;
         return false;
     };
@@ -1109,7 +1514,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     size_t bad = SIZE_MAX;
     std::vector<Source> sources;
     for (const auto& f : opened) sources.push_back({f.rf->fd, &f.hashes});
-    if (!read_parts(sources, parts, read, error, bad, read_bufs_)) return fail(error, bad);
+    if (!read_parts(sources, parts, read, error, bad, read_bufs_))
+        return bad == kReadDeferred ? false : fail(error, bad);
     auto source_of = [&](int j) {
         return j >= 0 && (size_t) j < kinds.size() ? (ConversationCheckpoint::Source) kinds[(size_t) j]
                                                       : ConversationCheckpoint::kTurnEnd;
@@ -1156,10 +1562,29 @@ void keep_stored_checkpoints(std::vector<ConversationCheckpoint>& v) {
 
 }  // namespace
 
+bool ConversationStore::accepts_token_extent(uint64_t tokens) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    return !shared_budget_ || tokens >= shared_budget_->min_write_tokens;
+}
+
+bool ConversationStore::write_budget_may_fit_locked(uint64_t bytes) const {
+    if (!shared_budget_ || !shared_budget_->journal) return true;
+    // The scheduler already owns the store lock. Never wait for a writer
+    // which may need that lock; a busy capped group can defer this capture.
+    std::unique_lock<std::mutex> writer(shared_budget_->writers, std::try_to_lock);
+    if (!writer) return false;
+    const auto& journal = *shared_budget_->journal;
+    auto probe = journal.usage;
+    return journal.valid && probe.reserve(journal.limits, NvmeWriteJournal::now_seconds(),
+                                          serialized_write_bound(bytes));
+}
+
 bool ConversationStore::can_queue(uint64_t bytes, uint64_t queue_cap) const {
     std::lock_guard<std::mutex> lk(mu_);
+    if (recovery_unsafe() ||
+        (bytes && managed_recovery() && serialized_write_bound(bytes) > budget_)) return false;
     return open_ && !stop_ && std::chrono::steady_clock::now() >= retry_write_after_ &&
-           bytes <= queue_cap - std::min(queue_cap, queue_bytes_);
+           bytes <= queue_cap - std::min(queue_cap, queue_bytes_) && write_budget_may_fit_locked(bytes);
 }
 
 bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) {
@@ -1184,16 +1609,27 @@ bool ConversationStore::put(SavedConversation&& image, uint64_t queue_cap) {
     }
     const uint64_t bytes = image.bytes();
     std::lock_guard<std::mutex> lk(mu_);
-    if (stop_ || std::chrono::steady_clock::now() < retry_write_after_ ||
+    if (stop_ || recovery_unsafe() || std::chrono::steady_clock::now() < retry_write_after_ ||
         bytes > queue_cap - std::min(queue_cap, queue_bytes_)) return false;
+    if (shared_budget_ && shared_budget_->recovery_envelope &&
+        serialized_write_bound(bytes) > budget_) return false;
+    if ((shared_budget_ && image.live.ids.size() < shared_budget_->min_write_tokens) ||
+        !write_budget_may_fit_locked(bytes)) return false;
     auto job = std::make_shared<Job>();
     job->key = key_of(image.live.ids, image.live.imgs, image.cvec);
     job->name = conversation_name(identity_, job->key);
     job->bytes = bytes;
+    // A quota rejection or failed write must not unlink the same-key
+    // committed image before its replacement exists. Keep that image (or
+    // the pending job); a prefix with new coverage has a different key.
+    if (shared_budget_ && (shared_budget_->journal || shared_budget_->min_write_tokens ||
+                           shared_budget_->recovery_envelope) &&
+        std::any_of(entries_.begin(), entries_.end(), [&](const auto& entry) {
+            return entry->mine && entry->key == job->key;
+        })) return false;
     // Different keys keep their last committed snapshot until this write succeeds.
     for (size_t i = 0; i < entries_.size();)
-        if (entries_[i]->mine && entries_[i]->key == job->key) drop_locked(i);
-        else ++i;
+        if (!(entries_[i]->mine && entries_[i]->key == job->key && drop_locked(i))) ++i;
     job->image = std::move(image);
     auto e = std::make_unique<Entry>();
     e->name = job->name;
@@ -1223,20 +1659,30 @@ void ConversationStore::release_locked(const std::vector<std::string>& refs) {
     }
 }
 
-void ConversationStore::drop_locked(size_t index) {
+bool ConversationStore::drop_locked(size_t index, bool corrupt) {
     Entry& e = *entries_[index];
     if (e.job) {   // queued: it never reaches the disk
         auto it = std::find(queue_.begin(), queue_.end(), e.job);
-        if (it != queue_.end()) {
+        if (it != queue_.end() && (!busy_ || it != queue_.begin())) {
             queue_bytes_ -= (*it)->bytes;
             queue_.erase(it);
         }
-        // a write in progress finishes into a file nobody indexes: the writer removes it (see writer)
+        // A write in progress still owns its queue charge until it finishes.
+        // Its now-unindexed file is removed by the writer.
     } else {
-        basalt::platform::remove_file(dir_ + "/" + e.name);
+        const auto path = dir_ + "/" + e.name;
+        if (managed_recovery() && !unlink_recovery_file(path)) {
+            e.unlink_failed = true;
+            if (corrupt) e.mine = false;
+            basalt::log::warn("basalt serve", "conversation recovery: retaining file and parts after unlink failed: %s",
+                              path.c_str());
+            return false;
+        }
+        if (!managed_recovery()) basalt::platform::remove_file(path);
         release_locked(e.refs);
     }
     entries_.erase(entries_.begin() + (std::ptrdiff_t) index);
+    return true;
 }
 
 void ConversationStore::gc_locked(int64_t min_age) {
@@ -1276,7 +1722,7 @@ bool ConversationStore::evict_one_locked(std::span<ConversationStore* const> sto
         if (!store) continue;
         for (size_t i = 0; i < store->entries_.size(); ++i) {
             const auto& entry = store->entries_[i];
-            if (entry->job || (owned_only && !entry->mine)) continue;
+            if (entry->job || entry->unlink_failed || (owned_only && !entry->mine)) continue;
             if (!victim || entry->recency() < victim->entries_[index]->recency()) {
                 victim = store;
                 index = i;
@@ -1284,7 +1730,7 @@ bool ConversationStore::evict_one_locked(std::span<ConversationStore* const> sto
         }
     }
     if (!victim) return false;
-    victim->drop_locked(index);
+    if (!victim->drop_locked(index)) return false;
     victim->gc_locked(0);
     ++victim->stats_.evicted;
     return true;
@@ -1297,6 +1743,10 @@ bool ConversationStore::make_write_room(std::span<ConversationStore* const> stor
     const uint64_t needed = bytes + kSpaceFloor;
     auto free = [&] { return basalt::platform::disk_free_bytes(dir_); };
     if (free() >= needed) return true;
+    if (shared_budget_ && shared_budget_->recovery_envelope) {
+        error = dir_ + ": insufficient tmpfs room for a recovery write";
+        return false;
+    }
     std::unique_lock<std::mutex> budget_lock;
     if (shared_budget_) budget_lock = std::unique_lock<std::mutex>(shared_budget_->mutex);
     std::vector<ConversationStore*> local{this};
@@ -1361,7 +1811,45 @@ void ConversationStore::writer() {
         }
         std::string why;
         uint64_t wrote = 0, whole = 0;
-        bool ok = write_job(*job, stores, wrote, whole, why);
+        bool ok;
+        if (budget && budget->journal) {
+            auto& journal = *budget->journal;
+            const auto now = NvmeWriteJournal::now_seconds();
+            // Reserve a conservative serialized upper bound, then settle
+            // using aligned writes actually attempted after part dedup.
+            const uint64_t journal_allowance = NvmeWriteJournal::journal_allowance;
+            const uint64_t upper = serialized_write_bound(job->bytes);
+            auto next = journal.usage;
+            if (!journal.valid) {
+                why = "NVMe write journal unavailable";
+                ok = false;
+            } else if (!next.reserve(journal.limits, now, upper)) {
+                why = "NVMe write budget exhausted";
+                ok = false;
+            } else if (!(journal.valid = journal.persist(next, now, upper))) {
+                why = "cannot persist NVMe write reservation";
+                ok = false;
+            } else {
+                uint64_t attempted = 0;
+                ok = write_job(*job, stores, wrote, whole, why, &attempted, upper - journal_allowance);
+                if (ok && !sync_cache_directory(dir_)) {
+                    basalt::platform::remove_file(dir_ + "/" + job->name);
+                    why = "cannot make the snapshot directory durable";
+                    ok = false;
+                }
+                next.settle(journal.limits, now, NvmeWriteJournal::now_seconds(), upper,
+                            attempted + journal_allowance);
+                if (!(journal.valid = journal.persist(next)))
+                    basalt::log::warn("basalt serve", "NVMe write settlement failed; new writes paused");
+            }
+        } else if (budget && budget->recovery_envelope) {
+            uint64_t attempted = 0;
+            ok = !recovery_unsafe() &&
+                write_job(*job, stores, wrote, whole, why, &attempted, serialized_write_bound(job->bytes));
+            if (!ok && why.empty()) why = "RAM recovery quarantined";
+        } else {
+            ok = write_job(*job, stores, wrote, whole, why);
+        }
         std::unique_lock<std::mutex> budget_lock;
         if (budget) budget_lock = std::unique_lock<std::mutex>(budget->mutex);
         std::lock_guard<std::mutex> lk(mu_);
@@ -1371,8 +1859,9 @@ void ConversationStore::writer() {
             if (store && store != this) peer_locks.emplace_back(store->mu_);
         // A concurrent restore can invalidate a corrupt shared part. A new
         // manifest must not be published if any of its dependencies disappeared.
-        if (ok && std::any_of(job->held.begin(), job->held.end(),
-                             [&](const auto& name) { return parts_.find(name) == parts_.end(); })) {
+        if (ok && (recovery_unsafe() ||
+                   std::any_of(job->held.begin(), job->held.end(),
+                               [&](const auto& name) { return parts_.find(name) == parts_.end(); }))) {
             basalt::platform::remove_file(dir_ + "/" + job->name);
             why = "snapshot dependency was invalidated during write";
             ok = false;
@@ -1423,9 +1912,8 @@ void ConversationStore::writer() {
                          std::find(mine->checks.begin(), mine->checks.end(), deepest) != mine->checks.end()) &&
                         conversation_ids_equal(prior.ids.data(), static_cast<size_t>(deepest), mine->ids.data()) &&
                         imgs_below(prior.imgs, deepest) == imgs_below(mine->imgs, deepest);
-                    if (covered) {
+                    if (covered && drop_locked(i)) {
                         ++stats_.dropped;
-                        drop_locked(i);
                     } else {
                         ++i;
                     }
@@ -1446,8 +1934,17 @@ void ConversationStore::writer() {
 }
 
 bool ConversationStore::write_job(Job& job, std::span<ConversationStore* const> stores,
-                                  uint64_t& wrote, uint64_t& whole, std::string& error) {
-    const auto admit = [&](uint64_t bytes, std::string& reason) { return make_write_room(stores, bytes, reason); };
+                                  uint64_t& wrote, uint64_t& whole, std::string& error,
+                                  uint64_t* attempted, uint64_t attempted_limit) {
+    const auto admit = [&](uint64_t bytes, std::string& reason) {
+        if (attempted && bytes > attempted_limit - *attempted) {
+            reason = "snapshot write exceeds its reserved envelope";
+            return false;
+        }
+        if (!make_write_room(stores, bytes, reason)) return false;
+        if (attempted) *attempted += bytes;
+        return true;
+    };
     const SavedConversation& img = job.image;
     const int64_t n_ids = (int64_t) img.live.ids.size();
     const int64_t ib = std::max<int64_t>(1, row_cells_);
@@ -1501,7 +1998,8 @@ bool ConversationStore::write_job(Job& job, std::span<ConversationStore* const> 
         h.layer_lo = img.layer_lo;
         h.layer_hi = img.layer_hi;
         uint64_t file_bytes = 0;
-        if (!write_container(dir_ + "/" + name, h, srcs, &hashes, stage, file_bytes, error, admit)) {
+        const bool compress_kv = shared_budget_ && shared_budget_->compress_kv;
+        if (!write_container(dir_ + "/" + name, h, srcs, &hashes, stage, file_bytes, error, admit, compress_kv)) {
             std::lock_guard<std::mutex> lk(mu_);
             parts_.erase(name);
             job.held.pop_back();
@@ -1631,15 +2129,34 @@ ConversationStore::Stats ConversationStore::stats() const {
     Stats s = stats_;
     s.files = 0;
     s.bytes = 0;
-    for (const auto& e : entries_)
-        if (e->mine && !e->job) { ++s.files; s.bytes += e->bytes; }
+    for (const auto& e : entries_) {
+        if (e->job) continue;
+        if (e->mine) ++s.files;
+        if (e->mine || (shared_budget_ && shared_budget_->recovery_envelope)) s.bytes += e->bytes;
+    }
     for (const auto& [n, p] : parts_) s.bytes += p.bytes;
     return s;
+}
+
+void ConversationStore::account_queue_payload(ConversationPayloadLedger& ledger) const {
+    std::lock_guard<std::mutex> lk(mu_);
+    for (const auto& job : queue_) job->image.account_payload(ledger);
 }
 
 uint64_t ConversationStore::queued_bytes() const {
     std::lock_guard<std::mutex> lk(mu_);
     return queue_bytes_;
+}
+
+uint64_t ConversationStore::queued_serialized_bound() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    uint64_t total = 0;
+    for (const auto& job : queue_) {
+        const auto bound = serialized_write_bound(job->bytes);
+        if (bound > UINT64_MAX - total) return UINT64_MAX;
+        total += bound;
+    }
+    return total;
 }
 
 uint64_t conversation_store_hash_file(const std::string& path, uint64_t seed) {

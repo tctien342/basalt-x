@@ -9,9 +9,7 @@ from __future__ import annotations
 
 import json
 import re
-import threading
 import uuid
-from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -51,8 +49,8 @@ class ChatTemplate:
 
     def render(self, messages: list[dict], tools: list[dict] | None = None, add_generation_prompt: bool = True,
                **kwargs) -> str:
-        return self.template.render(messages=messages, tools=tools, add_generation_prompt=add_generation_prompt,
-                                    **kwargs)
+        return self.template.render(messages=messages, tools=[_tool_for_prompt(t) for t in tools] if tools else tools,
+                                    add_generation_prompt=add_generation_prompt, **kwargs)
 
 
 # ------------------------------------------------------------------------------------------------ requests
@@ -387,42 +385,23 @@ def _object_list(value, name: str) -> list[dict]:
     return value
 
 
-_TOOL_ORDERS: "OrderedDict[tuple, None]" = OrderedDict()   # orders of tool names seen, least recently used first
-_TOOL_ORDERS_LOCK = threading.Lock()
-_TOOL_ORDERS_MAX = 64
+def _tool_for_prompt(tool: dict) -> dict:
+    """Sort schema object keys for rendering only. Preserve arrays and the parsed tool."""
+    if tool.get("type") == "function" and isinstance(tool.get("function"), dict):
+        return {**tool, "function": _tool_for_prompt(tool["function"])}
+    schema_key = "input_schema" if "input_schema" in tool else "parameters"
+    schema = tool.get(schema_key)
+    if not isinstance(schema, dict):
+        return tool
+    return {**tool, schema_key: json.loads(json.dumps(schema, sort_keys=True))}
 
 
 def stable_tool_order(tools: list[dict], name_of) -> list[dict]:
-    """Put `tools` in the order their names were first seen, so a client that lists the same tools in another order
-    keeps the prompt prefix (the template renders tools before the system prompt, so one swap re-reads the whole
-    conversation). The closest remembered order that shares at least half the names decides: its tools keep its
-    order and tools it lacks follow in the order sent, which moves the prefix back the least. A tool set with no such
-    relative, a single tool, or duplicate names is left as sent. Based on Strata 1a62f6d."""
-    if len(tools) < 2:
+    """Keep unique tool names in the same order across sessions and worker starts."""
+    names = [name_of(tool) for tool in tools]
+    if len(set(names)) != len(names):
         return tools
-    names = [name_of(t) for t in tools]
-    have = set(names)
-    if len(have) != len(names):
-        return tools
-    with _TOOL_ORDERS_LOCK:
-        best, shared = None, 0
-        for order in reversed(_TOOL_ORDERS):         # most recent first, so ties go to the newest
-            n = len(have.intersection(order))
-            if n > shared:
-                best, shared = order, n
-        if best is None or shared * 2 < len(names):
-            result = tuple(names)
-        else:
-            known = set(best)
-            result = tuple([n for n in best if n in have] + [n for n in names if n not in known])
-        _TOOL_ORDERS.pop(result, None)
-        _TOOL_ORDERS[result] = None
-        while len(_TOOL_ORDERS) > _TOOL_ORDERS_MAX:
-            _TOOL_ORDERS.popitem(last=False)
-    if list(result) == names:
-        return tools
-    pos = {n: k for k, n in enumerate(result)}
-    return sorted(tools, key=lambda t: pos[name_of(t)])
+    return sorted(tools, key=name_of)
 
 
 def _tool_list(value, wrapper: str | None) -> list[dict]:
@@ -500,13 +479,16 @@ def openai_to_messages(req: dict) -> tuple[list[dict], list[dict] | None, dict]:
     _order_chat_tool_results(messages)
     tools = [t.get("function", t) if t.get("type") == "function" else t
              for t in _tool_list(req.get("tools"), "function")] or None
-    # Thinking, strongest first: off from any field (enable_thinking false, an effort of none, reasoning_budget 0),
-    # then chat_template_kwargs.reasoning_effort, "reasoning_effort" or Responses-style "reasoning": {"effort": ...},
-    # and last the level a reasoning_budget implies (-1: the highest, N: as Anthropic's budget_tokens)
+    # Thinking, strongest first: off from any field (enable_thinking false, an effort of none, reasoning_budget 0,
+    # a "reasoning": {"enabled": false}), then chat_template_kwargs.reasoning_effort, "reasoning_effort" or
+    # Responses-style "reasoning": {"effort": ...}, and last the level a reasoning_budget implies
+    # (-1: the highest, N: as Anthropic's budget_tokens)
     reasoning = req.get("reasoning") if isinstance(req.get("reasoning"), dict) else {}
     template_kw = req.get("chat_template_kwargs") or {}
     kwargs = {**llama_budget(req.get("reasoning_budget")),
               **effort_kwargs(req.get("reasoning_effort") or reasoning.get("effort"))}
+    if reasoning.get("enabled") is False:                 # the generic off switch; true is the route's default
+        kwargs["enable_thinking"] = False
     if "reasoning_effort" in template_kw:
         kwargs.update(effort_kwargs(template_kw["reasoning_effort"]))
     if "enable_thinking" in template_kw and not template_kw["enable_thinking"]:
@@ -620,9 +602,40 @@ FUNC_START = "<function="
 _QUOTED_OPEN = re.compile(r"<function=[^<>\s]+>\s*(?:<parameter=|</function>)")
 
 
-def param_end(text: str, final: bool = False, name: str | None = None) -> int:
-    """Find a structural parameter close, keeping quoted calls and a reopened parameter inside its value.
-    -1: none yet; -2: candidate awaiting more output. `final` falls back to the plain structural close."""
+_WAIT_CALL_CLOSE = -3
+_CALL_TAG_OVERLAP = max(len(CALL_START), len(CALL_END)) - 1
+
+
+def _full_close_end(text: str, at: int) -> int:
+    """For the `</parameter>` at `at`: the index just past the `</function>` and `</tool_call>` that follow it
+    (whitespace between), or -1 when the three are not all there."""
+    s = text[at + len(PARAM_END):].lstrip()
+    if not s.startswith(FUNC_END):
+        return -1
+    s = s[len(FUNC_END):].lstrip()
+    return len(text) - len(s) + len(CALL_END) if s.startswith(CALL_END) else -1
+
+
+def _closes_again(rest: str, final: bool) -> bool | None:
+    """The output after a whole `</parameter></function></tool_call>`: True when it reaches another whole close
+    before any `<tool_call>` opens. The first close was then text inside the value: a string that holds the three
+    tags on their own lines, whose real end comes later. False for a real end (output that ends, prose that never
+    closes, a next call that opens first); None while the output so far cannot tell."""
+    if not rest.strip():
+        return False if final else None
+    opener = rest.find(CALL_START)
+    at = rest.find(PARAM_END)
+    while at >= 0 and (opener < 0 or at < opener):
+        if _full_close_end(rest, at) >= 0:
+            return True
+        at = rest.find(PARAM_END, at + 1)
+    return False if final or opener >= 0 else None
+
+
+def param_end(text: str, final: bool = False, name: str | None = None, *, wait_for_close: bool = True) -> int:
+    """Find a structural parameter close, keeping quoted calls, a reopened parameter and a quoted whole call close
+    inside its value. -1: none yet; -2: partial candidate; _WAIT_CALL_CLOSE: a whole close awaiting disambiguation.
+    `final` falls back to the plain structural close."""
     at = text.find(PARAM_END)
     fallback = -1
     while at >= 0:
@@ -635,7 +648,14 @@ def param_end(text: str, final: bool = False, name: str | None = None) -> int:
             elif name is None or after[len(PARAM_START):gt].strip() != name:
                 candidate = at
         elif after.startswith(FUNC_END):
-            candidate = at
+            end = _full_close_end(text, at)
+            if end >= 0:
+                again = _closes_again(text[end:], final) if wait_for_close else False
+                candidate = _WAIT_CALL_CLOSE if again is None else (-1 if again else at)
+            else:
+                tail = after[len(FUNC_END):].lstrip()
+                # the </tool_call> may still be arriving: what follows it decides
+                candidate = -2 if not final and (not tail or CALL_END.startswith(tail)) else at
         elif not after or PARAM_START.startswith(after) or FUNC_END.startswith(after):
             candidate = at if final else -2
         if candidate != -1:
@@ -648,8 +668,8 @@ def param_end(text: str, final: bool = False, name: str | None = None) -> int:
     return fallback if final else (-2 if fallback >= 0 else -1)
 
 
-def call_end(text: str, final: bool = False) -> int:
-    """Where a call body ends: the `</tool_call>` after its own `</function>` (found via param_end); -1: incomplete.
+def call_end(text: str, final: bool = False, *, wait_for_close: bool = True) -> int:
+    """Where a call body ends: the `</tool_call>` after its own `</function>` (found via param_end); -1: incomplete, or _WAIT_CALL_CLOSE.
     A body not in the call format ends at the first `</tool_call>`."""
     s = text.lstrip()
     pos = len(text) - len(s)
@@ -667,9 +687,10 @@ def call_end(text: str, final: bool = False) -> int:
             gt = text.find(">", pos)
             if gt < 0:
                 return -1
-            end = param_end(text[gt + 1:], final=final, name=text[pos:gt].split("=", 1)[1].strip())
+            end = param_end(text[gt + 1:], final=final, name=text[pos:gt].split("=", 1)[1].strip(),
+                            wait_for_close=wait_for_close)
             if end < 0:
-                return -1
+                return _WAIT_CALL_CLOSE if end == _WAIT_CALL_CLOSE else -1
             pos = gt + 1 + end + len(PARAM_END)
         elif s.startswith(FUNC_END):
             rest = text[pos + len(FUNC_END):]
@@ -851,7 +872,10 @@ def parse_tool_call(body: str, schema: dict | None = None) -> ToolCall:
         rest = rest[rest.index("<parameter=") + len("<parameter="):]
         pname = rest[:rest.index(">")]
         rest = rest[rest.index(">") + 1:]
-        end = param_end(rest, final=True, name=pname.strip())
+        # the body stops before its </tool_call>: put it back, so a quoted whole close inside a value is told from
+        # the real one the same way as in the output
+        end = param_end(rest + "\n" + CALL_END, final=True, name=pname.strip())
+        end = end if end < len(rest) else -1
         value = rest[:end] if end >= 0 else rest
         rest = rest[end + len(PARAM_END):] if end >= 0 else ""
         if value.startswith("\n"):
@@ -913,6 +937,8 @@ class OutputParser:
         self.sdeclared = {}
         self.spname = ""
         self.svstart = 0
+        self._close_tail: str | None = None
+        self._close_fragments: list[str] = []
 
     def _scan(self, final: bool = False) -> list[Event]:
         """Advance the streaming view of the call body."""
@@ -979,7 +1005,7 @@ class OutputParser:
                     self.ss = "between"
                     continue
                 # an undecided </parameter> is held from its start
-                safe = rest.find(PARAM_END) if end == -2 else len(rest) - self._hold(rest, (PARAM_END,))
+                safe = rest.find(PARAM_END) if end in (-2, _WAIT_CALL_CLOSE) else len(rest) - self._hold(rest, (PARAM_END,))
                 if safe > 0 and rest[safe - 1] == "\n":   # maybe the newline before </parameter>
                     safe -= 1
                 if safe > 0:
@@ -1045,6 +1071,15 @@ class OutputParser:
         return best
 
     def feed(self, delta: str, *, final: bool = False) -> list[Event]:
+        if self._close_tail is not None:
+            self._close_fragments.append(delta)
+            tags = self._close_tail + delta
+            if not final and CALL_START not in tags and CALL_END not in tags:
+                self._close_tail = tags[-_CALL_TAG_OVERLAP:]
+                return []
+            delta = "".join(self._close_fragments)
+            self._close_fragments.clear()
+            self._close_tail = None
         self.buf += delta
         out: list[Event] = []
         while True:
@@ -1078,7 +1113,8 @@ class OutputParser:
                             out.append(emit(CALL_START))
                             self.buf = body
                             continue
-                        end = call_end(body, final=final)
+                        # A private mini batch must execute before the engine generates its next segment.
+                        end = call_end(body, final=final, wait_for_close=False)
                         if end < 0:
                             if final:
                                 self.buf = ""
@@ -1221,13 +1257,17 @@ class OutputParser:
                 i = call_end(self.buf, final=final)
                 if self.stream_tools:
                     if i >= 0:
-                        whole, self.buf = self.buf, self.buf[:i]     # scan only the body
-                        out += self._scan(final=final)
+                        # scan only the call, closed: its </tool_call> tells a quoted close inside a value
+                        whole, self.buf = self.buf, self.buf[:i + len(CALL_END)]
+                        out += self._scan(final=True)
                         out += self._close_scan()
                         self.buf = whole
                     else:
                         out += self._scan(final=final)
                 if i < 0:
+                    if i == _WAIT_CALL_CLOSE:
+                        # Another complete tag or EOF can decide whether the close belonged to the argument.
+                        self._close_tail = self.buf[-_CALL_TAG_OVERLAP:]
                     return out
                 body = self.buf[:i]
                 self.buf = self.buf[i + len(CALL_END):]

@@ -12,7 +12,8 @@ namespace basalt::models::qwen4exp::serve {
 
 class QfnRequest final : public Request {
 public:
-    explicit QfnRequest(QfnRuntime& runtime) : Request(runtime), runtime_(runtime) {}
+    QfnRequest(QfnRuntime& runtime, bool batch_compatible_projection)
+        : Request(runtime), runtime_(runtime), batch_compatible_projection_(batch_compatible_projection) {}
 
     static constexpr bool kSpeculates = true;
     // ---- the window loop's calls; defined in the one file that instantiates it
@@ -104,6 +105,7 @@ public:
 
 private:
     QfnRuntime& runtime_;
+    const bool batch_compatible_projection_;
     std::optional<basalt::kernels::RopeContextScope> rope_scope_;
     bool max_thinking{};
     bool thinking_mtp{};
@@ -150,7 +152,11 @@ private:
     ShortPrefillTiming* short_prefill_timing(int64_t at);
     using OverlapDecoder = std::tuple<size_t, Clock::time_point, int64_t, unsigned>;
     bool overlap_learning_attempted = false;
+    uint64_t tuner_request{};
+    unsigned tuner_part{};
+    unsigned tuner_path{};
     struct OverlapLearningSample {
+        unsigned trace_part;
         uint64_t scope;
         int64_t chunk;
         double gap_limit_ms;
@@ -220,7 +226,8 @@ private:
     bool refill_wait(PfPart& p, std::string& e);
     bool refill_one(PfPart& p, std::string& e);
     bool refill(std::string& e);
-    bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0);
+    bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0,
+              int64_t initial_end = 0);
     bool can_yield(int64_t q, int64_t b0, int ys, bool beside = false);
     bool park_read(int64_t q, int ys, std::string& ye, int64_t chunk = 0);
     SplitPlan split_plan(int64_t a0, int64_t b0, const char* no_split);
@@ -236,6 +243,7 @@ private:
     Flow prepare_image() override;
     Flow check_prepared_capacity(int64_t cells) override;
     bool settle_unadmitted_slot(int slot) override { return runtime_.settle_shared_slot(slot, false); }
+    bool settle_solo_slot(int slot, bool keep) override { return runtime_.settle_shared_slot(slot, keep); }
     bool prompt_begin() override;
     Flow set_sampling() override;
     void limit_parts() override;
@@ -266,6 +274,7 @@ private:
     Flow slot_bind() override;
     void validate_incoming() override;
     Flow make_room() override;
+    bool prepare_restore_writes(int64_t first_write, int peer, int64_t peer_tokens) override;
     Flow restore_image() override;
     void adopt_checkpoints() override;
     void retain_image() override;

@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/kv.cpp - kv operations.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_state.hpp"
+#include "expert_regrow_budget.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -164,17 +165,40 @@ bool QfnRuntime::shared_expert_room(uint64_t bytes, std::string& e, bool lend_an
 // back: each with the expert it held, or (when that one is resident again, or has no RAM copy any more) the
 // layer's most-routed expert that no GPU holds and RAM does
 bool QfnRuntime::cache_regrow(std::string& e) {
-    if (!xcache.segmented() || xcache.mapped_bytes() >= xcache.full_bytes()) return true;
+    if (!xcache.segmented()) return true;
+    const basalt::core::OnDevice device(0);
+    const auto before = xcache.mapped_bytes();
+    const uint64_t target = uint64_t(std::max<int64_t>(0, o.vram_reserve_mib)) << 20;
     size_t free_b = 0, total_b = 0;
-    cudaMemGetInfo(&free_b, &total_b);
-    const int64_t room = (int64_t) free_b - ((int64_t) o.vram_reserve_mib << 20);
-    if (room <= 0) return true;
+    if (cudaMemGetInfo(&free_b, &total_b) != cudaSuccess) {
+        e = "elastic KV: cannot read available CUDA 0 memory";
+        return false;
+    }
+    const size_t first_free = free_b;
+    const auto first_segment = xcache.next_segment_bytes();
     std::string gerr;
-    (void) xcache.grow(xcache.mapped_bytes() + room, gerr);   // what it could not map stays with the driver
+    bool mapped_ok = true, soft = false;
+    if (first_segment > 0 && free_b > target && free_b - target >= uint64_t(first_segment))
+        mapped_ok = xcache.grow(before + int64_t(free_b - target), gerr);
+    if (mapped_ok && xcache.next_segment_bytes() > 0 &&
+        cudaMemGetInfo(&free_b, &total_b) == cudaSuccess &&
+        expert_regrow_nearer_target(free_b, target, uint64_t(xcache.next_segment_bytes()))) {
+        soft = free_b - xcache.next_segment_bytes() < target;
+        mapped_ok = xcache.grow(xcache.mapped_bytes() + xcache.next_segment_bytes(), gerr);
+    }
+    if (first_segment > 0)
+        basalt::log::info("basalt expert regrow", "free=%zu target=%llu next=%lld mapped=%lld->%lld soft=%d result=%s",
+                         first_free, (unsigned long long) target, (long long) first_segment, (long long) before,
+                         (long long) xcache.mapped_bytes(), int(soft), !mapped_ok ? gerr.c_str() :
+                         xcache.mapped_bytes() == before ? "no-fit" : "mapped");
     const int64_t live = xcache.slots();
+    if (xcache.mapped_bytes() == before &&
+        std::none_of(vram_evicted.begin(), vram_evicted.end(), [live](const auto& x) { return x.second < live; })) return true;
+    std::vector<uint8_t> selected(host_res.size(), 0);
+    std::vector<std::pair<int32_t, int32_t>> filled;
     auto usable = [&](int64_t j) {
         const int64_t l = j / g.n_expert, ex = j % g.n_expert;
-        return host_res[(size_t) j] < 0 && (!src.complement_ready() || src.has_resident(l, ex)) &&
+        return !selected[(size_t) j] && host_res[(size_t) j] < 0 && (!src.complement_ready() || src.has_resident(l, ex)) &&
                !(peer.valid() && peer.has(l, ex));
     };
     std::vector<std::pair<int32_t, int32_t>> keep_out;
@@ -196,13 +220,17 @@ bool QfnRuntime::cache_regrow(std::string& e) {
         const uint8_t* b = srcp->blob(layer, pick % g.n_expert);
         if (b == nullptr || !xcache.fill_slot_queued(slot, b, ferr,
                 (int64_t) basalt::kernels::cpu::expert_layout().blob_bytes(layer))) {
-            e = "elastic KV: refilling the cache failed: " + ferr;
+            std::string wait_error;
+            const bool drained = xcache.sync_queued(wait_error);
+            e = "elastic KV: refilling the cache failed: " + ferr + (drained ? "" : "; " + wait_error);
             return false;
         }
-        host_res[(size_t) pick] = slot;
+        selected[(size_t) pick] = 1;
+        filled.emplace_back((int32_t) pick, slot);
     }
-    vram_evicted.swap(keep_out);
     if (!xcache.sync_queued(ferr)) { e = "elastic KV: " + ferr; return false; }
+    for (const auto& [pick, slot] : filled) host_res[(size_t) pick] = slot;
+    vram_evicted.swap(keep_out);
     res_upload();
     relend();
     return true;
@@ -402,6 +430,7 @@ bool QfnRuntime::kv_release(basalt::core::SessionState& s, int64_t cells, std::s
         basalt::core::session_kv_bytes_for(s, cells)) return true;
     const auto t0 = Clock::now();
     if (!kv_drain(e)) return false;
+    if (s.qsa_states == ss.qsa_states && cells < rewind_park_prefix) finish_rewind_park();
     const int64_t before = xcache.slots(), had = basalt::core::session_kv_cells(s);
     if (!basalt::core::session_kv_unmap(s, cells, e)) { e = "elastic KV: " + e; return false; }
     if (!cache_regrow(e)) return false;

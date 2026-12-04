@@ -42,6 +42,7 @@ class SwapEngine(ProcessEngine):
         self.hold_start = False
         self.release = threading.Event()
         self.release.set()
+        self.quit = threading.Event()
         self.generating = 0
 
     def alive(self):
@@ -68,6 +69,8 @@ class SwapEngine(ProcessEngine):
         self.generating += 1
         try:
             while not self.release.wait(0.02):
+                if self.quit.is_set():
+                    return
                 yield None
             yield from self.reply.generate(*args, **kwargs)
         finally:
@@ -213,6 +216,9 @@ class Routing(Base):
         self.assertEqual(data["A"]["status"]["value"], "loaded")
         self.assertEqual(data["B"]["status"]["value"], "unloaded")
         self.assertEqual(data["B"]["meta"]["n_ctx"], 4096)
+        for row in data.values():   # the OpenAI model object's required fields
+            self.assertIs(type(row["created"]), int)
+            self.assertEqual(row["owned_by"], "basalt")
 
     def test_status_routes_answer_for_the_loaded_model(self):
         self.assertEqual(self.chat("B")[0], 200)
@@ -490,8 +496,53 @@ class Turns(Base):
         self.router.stop()
         tb.join(10)
         self.assertEqual(later["B"][0], 503)
+        self.assertIn("the server is stopping", later["B"][1])
+        self.assertNotIn("restarts it", later["B"][1])
         self.engines["A"].release.set()
         t.join(10)
+
+
+    def test_stopping_marks_an_interrupted_response(self):
+        out, t = self.run_with_a_running_request()
+        self.router.stop()
+        self.engines["A"].quit.set()
+        t.join(10)
+        status, body = out["first"]
+        self.assertEqual(status, 503)
+        self.assertIn("the server is stopping", body)
+        self.assertNotIn("restarts it", body)
+
+    def test_stopping_emits_the_responses_failure_event(self):
+        self.assertEqual(self.chat("A")[0], 200)
+        self.engines["A"].release.clear()
+        out = {}
+        body = {**ROUTES["/v1/responses"], "model": "A", "stream": True}
+        t = threading.Thread(target=lambda: out.update(result=self.post("/v1/responses", body)), daemon=True)
+        t.start()
+        self.wait_until(lambda: self.engines["A"].generating == 1)
+        self.router.stop()
+        self.engines["A"].quit.set()
+        t.join(10)
+        status, response = out["result"]
+        self.assertEqual(status, 200)
+        self.assertIn("event: response.failed", response)
+        self.assertIn("the server is stopping", response)
+        self.assertNotIn("response.completed", response)
+
+    def test_a_reply_that_reaches_its_cap_during_a_stop_keeps_length(self):
+        self.assertEqual(self.chat("A")[0], 200)
+        self.engines["A"].release.clear()
+        out = {}
+        body = {**ROUTES["/v1/chat/completions"], "model": "A", "max_tokens": 5}
+        t = threading.Thread(target=lambda: out.update(result=self.post("/v1/chat/completions", body)), daemon=True)
+        t.start()
+        self.wait_until(lambda: self.engines["A"].generating == 1)
+        self.svcs["A"].stop()
+        self.engines["A"].release.set()
+        t.join(10)
+        status, response = out["result"]
+        self.assertEqual(status, 200)
+        self.assertEqual(json.loads(response)["choices"][0]["finish_reason"], "length")
 
 
 class FailedLoad(Base):

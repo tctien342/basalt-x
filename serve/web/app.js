@@ -348,6 +348,15 @@ const LEARNING_STORE = { synced: "Synced", pending: "Write pending", error: "Wri
 const reading = (value, unit = "") => num(value) && value >= 0 ? `${fmt(value)}${unit}` : "-";
 const memorySize = value => !num(value) || value < 0 ? "-" : value >= 1024 ** 3
   ? `${fmt(value / 1024 ** 3, 2)} GiB` : `${fmt(value / 1024 ** 2, 1)} MiB`;
+function pcieStagingRows(p, now = Date.now() / 1000) {
+  const fresh = num(p?.sampled_at) && Math.abs(now - p.sampled_at) <= 15;
+  const cap = fresh && num(p.ceiling) && p.ceiling >= 0 && p.ceiling <= 1
+    ? `${fmt(100 * p.ceiling, 1)}%` : "—";
+  const last = fresh ? p.last_batch : null;
+  const measured = Number.isInteger(last?.q8) && last.q8 >= 0 && last.q8 <= 256 && num(last.sampled_at)
+    ? `${fmt(100 * last.q8 / 256, 1)}% · ${clock(last.sampled_at * 1000)}` : "—";
+  return [["Configured PCIe staging ceiling", cap], ["Last measured batch staging fraction", measured]];
+}
 function schedulerPane(m) {
   const s = m.scheduler;
   if (!s) return '<p class="empty">Scheduler telemetry is unavailable for this worker.</p>';
@@ -373,8 +382,7 @@ function schedulerPane(m) {
   });
   const f = typeof engine.pcie_frac === "string" && engine.pcie_frac !== "" ? Number(engine.pcie_frac) : engine.pcie_frac;
   const pcie = [
-    ["Batch expert staging fraction", num(s.pcie_frac_q8) && s.pcie_frac_q8 >= 0
-      ? `${fmt(100 * s.pcie_frac_q8 / 256, 1)}%` : "-"],
+    ...pcieStagingRows(m.pcieStaging),
     ["Startup expert fraction", num(f) && f >= 0 ? `${fmt(100 * f, 1)}%` : "-"],
     ["Trial fraction", num(s.pcie_trial_q8) && s.pcie_trial_q8 >= 0
       ? `${fmt(100 * s.pcie_trial_q8 / 256, 1)}%` : "-"],
@@ -624,7 +632,10 @@ function clearLog(note) {
 let lastLog = 0;
 async function pollMetrics() {
   try {
-    const m = await get("metrics");
+    const [m, pcieStaging] = await Promise.all([
+      get("metrics"), get("web/scheduler-pcie-live.js").catch(() => null),
+    ]);
+    m.pcieStaging = pcieStaging;
     m.slots = await get("slots").catch(() => []);
     M = m; $("#auth").hidden = true; draw();
   } catch (e) {

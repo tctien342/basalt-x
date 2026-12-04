@@ -62,6 +62,46 @@ int main() {
         const size_t b = eviction_victim(stamps.data(), stamps.size(), 4);
         check(a == 1 && b == 1, "ties among equally stale leaves: the earlier index, deterministically");
     }
+    {
+        using namespace basalt::program::conv_cache;
+        struct Media {
+            int64_t start;
+            uint64_t hash;
+            bool operator==(const Media&) const = default;
+        };
+        const std::vector<Media> held{{10, 3}, {30, 5}}, unchanged = held;
+        const std::vector<Media> replaced{{10, 8}, {30, 5}}, shifted{{11, 3}, {30, 5}};
+        const std::vector<Media> appended{{10, 3}, {30, 5}, {90, 9}}, empty;
+        check(first_media_change(held, unchanged, 100) == -1, "same media stays compatible");
+        check(first_media_change(held, replaced, 100) == 10, "same pad IDs but changed embedding stops reuse");
+        check(first_media_change(held, shifted, 100) == 10, "shifted image stops reuse at earliest start");
+        check(first_media_change(held, empty, 100) == 10, "removed image stops reuse at its old start");
+        check(first_media_change(held, appended, 90) == -1, "image at or after held extent leaves old prefix intact");
+        check(first_media_change(held, replaced, 8) == -1, "media after a short comparison does not change that prefix");
+        check(after_last_media(held, 40, 8, 99, 98),
+              "complete pictures allow a terminal checkpoint");
+        check(!after_last_media(held, 30, 8, 99, 98) &&
+              !after_last_media(held, 31, 99, 99, 98) &&
+              !after_last_media(held, 40, 98, 99, 98) &&
+              !after_last_media(empty, 40, 8, 99, -1),
+              "terminal media path requires media and a boundary after its padding");
+
+        constexpr int64_t root = 22004, terminal = 297572;
+        std::vector<int32_t> previous(terminal + 8, 1);
+        auto retry = previous;
+        retry[terminal] = 7;   // the previous output tail is not part of this request
+        const int64_t raw = std::mismatch(previous.begin(), previous.end(), retry.begin(), retry.end()).first
+                         - previous.begin();
+        const auto restore = [&](const auto& media, bool saved_terminal) {
+            const auto changed = first_media_change(held, media, raw);
+            const auto compatible = changed < 0 ? raw : std::min(raw, changed);
+            if (saved_terminal && compatible >= terminal) return terminal;
+            return compatible >= root ? root : int64_t{0};
+        };
+        check(restore(unchanged, false) == root && restore(unchanged, true) == terminal,
+              "returning branch can reuse its parked prompt when its output tail diverges");
+        check(restore(replaced, true) == 0, "saved checkpoint never bypasses a changed image");
+    }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
 }

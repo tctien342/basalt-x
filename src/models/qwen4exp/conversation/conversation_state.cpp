@@ -507,14 +507,28 @@ bool conversation_snapshot_read_shared_index(ConversationSharedSnapshot& job, st
     return true;
 }
 
+bool conversation_snapshot_seal_shared_suffix(ConversationSharedSnapshot& job, size_t prefix_pages,
+                                              std::string& error) {
+    if (job.sources.empty() || job.sources.size() > job.image.kv.size() || !prefix_pages ||
+        prefix_pages >= job.pages.size() || job.index_device >= 0 || job.draft_tail.end_cell)
+        return fail(error, "conversation snapshot: invalid shared rewind seal");
+    for (size_t i = 0; i < job.sources.size(); ++i)
+        if (!conversation_kv_copy_shared_pages(job.image.kv[i], job.sources[i], job.pages,
+                                               prefix_pages, job.pages.size(), error)) return false;
+    job.prefix_to_copy = prefix_pages;
+    return true;
+}
+
 bool conversation_snapshot_finish_shared(SavedConversation& result, ConversationSharedSnapshot&& job,
                                          std::string& error, const ConversationCaptureStop* stop) {
     if (job.sources.empty() || job.sources.size() > job.image.kv.size())
         return fail(error, "conversation snapshot: invalid frozen capture");
     if (job.index_device >= 0 || job.draft_tail.end_cell)
         return fail(error, "frozen index or draft copy has not completed");
+    const size_t end = job.prefix_to_copy ? job.prefix_to_copy : job.pages.size();
     for (size_t i = 0; i < job.sources.size(); ++i)
-        if (!conversation_kv_finish_shared(job.image.kv[i], job.sources[i], job.pages, error, stop)) return false;
+        if (!conversation_kv_copy_shared_pages(job.image.kv[i], job.sources[i], job.pages, 0, end, error, stop))
+            return false;
     if (conversation_capture_interrupted(stop, error)) return false;
     result = std::move(job.image);
     return true;
