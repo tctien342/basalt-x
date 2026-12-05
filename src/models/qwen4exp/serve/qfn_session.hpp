@@ -65,6 +65,14 @@ public:
     void images_done() override;
     basalt::model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, basalt::model::ImageGrid grid) override;
 
+    // Looped-Qwen4: the engine's seats (qfn_slots.cpp)
+    bool has_loop() const override { return e_.loop_depth > 1; }
+    void set_loop(bool on) override { (void) e_.loop_bind(b_, on); }
+    std::vector<int> loop_seats() const override { return e_.seat_holder_; }
+    void loop_release() override { e_.loop_unbind(b_); }
+    int batch_class() const override { return e_.slot_looped(b_) ? 1 : 0; }
+    std::string loop_identity() const override { return e_.loop_identity_; }
+
     // the engine's facts
     basalt::model::Result probe_env(basalt::program::ProbeEnv& env) override;
     basalt::model::Result probe_command(const std::string& line) override { return e_.probe_command(line); }

@@ -40,6 +40,8 @@ bool QfnEngine::round_begin(int running, std::string& e) {
         }
         const std::string pr = ver.profile_report();   // --profile: the window's GPU stages
         if (!pr.empty()) basalt::log::raw("basalt batch GPU stages (ms/window):%s\n", pr.c_str());
+        if (loop_depth > 1)   // Looped-Qwen4: the looped windows' pieces since the last report (empty when none ran)
+            if (const std::string lr = ver.loop_report(); !lr.empty()) basalt::log::raw("basalt batch looped windows:\n%s", lr.c_str());
         basalt::log::info("basalt batch", "per window: %.2f slots, %.2f tokens kept, %.2f drafts offered, %.2f accepted",
                           (double) bt_slotwin / w, (double) bt_tokens / w, (double) bt_dr_off / w, (double) bt_dr_acc / w);
         bt_slotwin = bt_tokens = bt_dr_off = bt_dr_acc = 0;
@@ -149,8 +151,16 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     drive.d.layers = 0;
     drive.d.experts = 0;
     drive.d.failed = false;
+    // Looped-Qwen4: a window holds only looped slots (each runs its passes on its loop sessions) or only plain ones
+    const bool looped = slot_looped(slots[0]);
+    int loop_slots[2 * MR] = {};   // [(pass - 1) * n + segment]: the engine slot index of the segment's pass-`pass` loop session
+    for (int i = 0; i < n; ++i) {
+        if (slot_looped(slots[i]) != looped) { e = "a batch window mixes looped and plain slots"; return false; }
+        for (int p = 1; looped && p < loop_depth; ++p) loop_slots[(p - 1) * n + i] = loop_index(slots[i], p);
+    }
     const Clock::time_point w0 = Clock::now();
-    if (!ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e) || drive.d.failed) {
+    if (!(looped ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, win_pool_fn, win_pool_user, win_out, e)
+                 : ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e)) || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return false;
     }

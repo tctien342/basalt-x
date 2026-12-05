@@ -33,9 +33,12 @@ void log_two_pass_counts(cudaStream_t cs);
 struct Prefill::Run {
     struct Chunk;
     Run(Prefill& owner, const int64_t* tokens, int64_t n, int64_t pos0, std::string& err)
-        : owner(owner), tokens(tokens), n(n), pos0(pos0), err(err) {}
+        : owner(owner), tokens(tokens), n(n), pos0(pos0), err(err), lp(owner.lp_), looped(owner.lp_on_) {
+        owner.lp_on_ = false;   // a piece serves one run
+    }
     bool execute();
     bool finish();
+    bool loop_check();   // loop.cpp: the piece is consistent with the stage, the weights and the host rows
     const uint8_t* remote_blob(int64_t l, int32_t e);
     int64_t chunk_len(int64_t at) { return std::min(at == 0 && head > 0 ? head : m.T, n - at); }
     bool ple_gather(int64_t c0, int buf, std::string& e);
@@ -44,12 +47,14 @@ struct Prefill::Run {
     const int64_t* tokens;
     int64_t n, pos0;
     std::string& err;
+    const LoopPiece lp;      ///< set_loop_piece (copied): meaningful when `looped`
+    const bool looped;
     Impl& m = *owner.impl_;
     const core::OnDevice on_device{m.device};
     const core::ModelGeometry& g = *m.g;
     core::SessionState& ss = *m.ss;
     const Clock::time_point t_start = Clock::now();
-    const int64_t LB = owner.stage_lb_, LE = owner.stage_le_;
+    const int64_t LB = looped ? lp.lb : owner.stage_lb_, LE = looped ? lp.le : owner.stage_le_;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
@@ -58,8 +63,10 @@ struct Prefill::Run {
     int32_t prev[2] = {ss.ple_prev[0], ss.ple_prev[1]};
     // the first stage embeds the tokens; a later one reads the previous stage's rows (handed on, or in its own buffers)
     const bool rows_in_place = owner.rows_in_place_;
-    const bool first_stage = owner.hand_in_ == nullptr && !rows_in_place;
-    const bool single_chunk = first_stage ? n <= m.T : owner.single_chunk_;
+    // (a piece reads its own `in` rows, or embeds the tokens when it has none)
+    const float* const in_rows = looped ? lp.in : owner.hand_in_;
+    const bool first_stage = looped ? lp.in == nullptr : owner.hand_in_ == nullptr && !rows_in_place;
+    const bool single_chunk = first_stage || looped ? n <= m.T : owner.single_chunk_;
     // the first chunk may be shorter (head_chunk_); the rest are m.T long
     const int64_t head = first_stage && n > m.T ? std::min(owner.head_chunk_, m.T) : 0;
     const cudaStream_t cs = (cudaStream_t) m.cs;
@@ -84,6 +91,12 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
+    // looped pieces (loop.cpp): the loop ops before layer l, the piece's end, and whether one changes R before layer nl
+    bool loop_before(int64_t l);
+    bool loop_end();
+    bool loop_core_end();
+    bool rows_out(float* host);
+    bool loop_changes(int64_t nl) const;
     // y (T rows) += the slot's LoRA modules (kind, the current layer) on input x (kernels/lora.hpp)
     bool lora(int kind, const void* x, const float* x2, int input, float* y);
     int64_t cur_layer = -1;

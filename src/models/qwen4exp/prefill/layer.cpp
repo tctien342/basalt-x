@@ -69,8 +69,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         // touches R in between (not the stage's last half, not before the PLE block of layer 1, not under a
         // control vector)
         const int64_t nl = half == 0 ? l : l + 1;
+        // (nor where a loop op changes R before layer nl)
         const bool fuse = nl < LE && !(half == 1 && nl == 1 && ple_on) &&
-                          !(half == 1 && basalt::kernels::cvec().covers(l));
+                          !(half == 1 && basalt::kernels::cvec().covers(l)) && !(half == 1 && run.looped && loop_changes(nl));
         const core::WeightRef* wnn = nullptr;
         if (fuse) {
             const core::LayerView vn(*m.wt, nl);

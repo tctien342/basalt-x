@@ -73,6 +73,11 @@ void stall_report(std::FILE* f, uint64_t layers_during);
 /// naming it ("stall", "error").  Registered on the recorder; does nothing without one.
 void last_look_dump(const char* why);
 
+/// The conversation profile (`cvec`, a u32): bit 0 the ucen projection (always set without one), bits 1.. the request's K/V-changing
+/// LoRA adapters (`lora_kv_mask() << 1`, so at most bit 30 with 30 adapters), and this top bit a Looped-Qwen4 request (`loop=1`):
+/// its cells and running state hold the loop passes' too, and only a looped request reuses them.
+inline constexpr uint32_t kLoopProfileBit = 0x80000000u;
+
 enum class Flow { proceed, next, quit, error };
 
 struct SlotWin;

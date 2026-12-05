@@ -128,6 +128,7 @@ struct Prefill::Impl {
     std::vector<uint32_t> ple_rows[2];
     float* ple_norm = nullptr;
     float* lora_scr = nullptr;   // the LoRA hooks' scratch (kernels/lora.hpp), when an adapter has layer modules
+    void* loop_scr = nullptr;    // the loop ops' scratch (kernels::loop_scratch_bytes), when set_loop_scratch is on
     uint8_t* region = nullptr;               // the attention/MoE scratch region (idle while the PLE block runs)
     uint64_t region_bytes = 0;
     PrefillStats* stats = nullptr;

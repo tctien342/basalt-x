@@ -10,9 +10,11 @@ class QfnRead {
 public:
     using PfPart = QfnEngine::PfPart;
     /// `ids`: the prompt's tokens indexed by position (valid from the part's first), `view`: the session state the part is
-    /// read into, `last`: the position of the prompt's last token (the one its first window feeds).
-    QfnRead(QfnEngine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last, int draft_slot = -1)
-        : rt_(rt), view(view), ids(ids), last(last), draft_slot_(draft_slot) {}
+    /// read into, `last`: the position of the prompt's last token (the one its first window feeds), `loop_slot`: the
+    /// slot whose looped state the part is read into (Looped-Qwen4: `slot_looped`), else -1.
+    QfnRead(QfnEngine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last, int draft_slot = -1,
+            int loop_slot = -1)
+        : rt_(rt), view(view), ids(ids), last(last), draft_slot_(draft_slot), loop_slot_(loop_slot) {}
 
     /// Positions [a0, b0) read into the session (across the cards when the part is long enough and they are idle).
     bool read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e);
@@ -32,12 +34,16 @@ private:
     bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0);
     SplitPlan split_plan(int64_t a0, int64_t b0, const char* no_split);
     bool read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool& ran, std::string& e);
+    int64_t loop_chunk() const;
+    bool read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e);
+    void make_loop_view(basalt::core::SessionState& v, size_t stage, int pass) const;
 
     QfnEngine& rt_;
     basalt::core::SessionState* view;
     const int64_t* ids;
     int64_t last;
     int draft_slot_;
+    int loop_slot_;
     std::function<void(int64_t)> progress_;
     bool ov_copied = false;
     bool beside_ = false;

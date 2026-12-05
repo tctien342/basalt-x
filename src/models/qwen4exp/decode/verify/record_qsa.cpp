@@ -42,7 +42,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         native_qsa_rms_norm_weighted(data, (const float*) norm->data, data, cols, rows, EPS, cs);
         native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), pos, cs);
     };
-    float* idx_raw = v_.idx_raw_L_ + (size_t) qi * MT * ID;
+    float* idx_raw = v_.rep_idx(pass_, qi);   // (pass 0: idx_raw_L_ + qi * MT * ID)
     // the per-token GEMVs / norms / RoPEs / copies of this layer as one launch over the window's rows each
     // - row-wise identical arithmetic
     const bool qb = n > 1 && !st.kv_q4;

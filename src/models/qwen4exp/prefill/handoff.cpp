@@ -19,6 +19,7 @@ int Prefill::Run::Chunk::finish() {
     }
     owner.stats_.tokens += T;
     core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
+    if (run.looped && !run.lp.last) return 0;   // a piece of a looped read: the serve layer runs the next one
     if (owner.next_ != nullptr && owner.keep_last_ && c0 + T >= n) return 0;   // kept: its later layers run on this card next
     if (owner.next_ != nullptr && owner.keep_last_ && owner.keep_here && owner.keep_here(p0 + T)) return 1;   // kept, and the run ends with it
     if (owner.next_ != nullptr) {

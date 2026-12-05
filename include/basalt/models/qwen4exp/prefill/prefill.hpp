@@ -26,6 +26,7 @@
 
 namespace basalt::core { class PeerExperts; }
 namespace basalt::kernels::cpu { class ExpertPool; }
+namespace basalt::kernels { struct LoopDev; }
 
 namespace basalt::prefill {
 
@@ -45,6 +46,27 @@ struct PrefillStats {
 }  // namespace basalt::prefill
 namespace basalt::core { class MtpDrafter; }
 namespace basalt::prefill {
+
+/// Looped-Qwen4 (kernels/loop.hpp): the next `run()` reads a sub-range of the stage's layers as ONE PIECE of a looped
+/// read - explicit host input and output rows, the loop ops at the core's boundaries, no hand-off to the next stage.
+/// Every host pointer addresses the rows of the run's own tokens ([n][hc*n_embd] floats, row 0 = the run's first
+/// token; a chunk adds its offset), and must be device-accessible on this stage's card (mapped pinned memory under
+/// unified addressing: kernels read and write it in place).  Only the pointers a piece's layer range reaches are used.
+struct LoopPiece {
+    const kernels::LoopDev* dev = nullptr;   ///< this device's loop weights (needed by pass >= 1 and loop_cd)
+    int64_t lb = 0, le = 0;                  ///< the layers this run reads, inside the stage's range
+    int pass = 0;                            ///< 0: a pass-0 piece (anchor tap / s0); 1..P-1: entry and mixers of that pass
+    int64_t core_lb = 12, core_le = 28;      ///< the looped core [core_lb, core_le)
+    const float* in = nullptr;    ///< rows the piece starts from (null: the tokens' embeddings / image rows; needs lb == 0)
+    float* out = nullptr;         ///< the rows after layer le - 1 are copied here (null: none)
+    float* anchor = nullptr;      ///< pass 0, lb <= core_lb < le: the rows before layer core_lb go here; pass >= 1 entry reads it
+    float* s_prev = nullptr;      ///< pass >= 1: entry (lb == core_lb) writes the rows it started from here, mixers read it; at core_le written when write_sprev
+    float* s0 = nullptr;          ///< pass 0: written at core_le when write_sprev; loop_cd reads it
+    bool write_sprev = false;     ///< at core_le (the piece contains layer core_le - 1): rows -> s_prev (pass 0: also s0)
+    bool loop_cd = false;         ///< at core_le, after write_sprev: rows <- loop_cd(rows, s0)
+    bool last = false;            ///< the piece ends at the model's last layer (needs le == n_layers and no successor stage):
+                                  ///< the chunk then ends as a plain last stage (on_stage_chunk, on_chunk); any other piece ends silently
+};
 
 class Prefill {
 public:
@@ -95,6 +117,21 @@ public:
     void set_ucen(bool enabled) { ucen_ = enabled; }
     /// The slot's LoRA adapters (kernels/lora.hpp): each chunk's projections take their layer modules.
     void set_lora(uint32_t mask) { lora_ = mask; }
+
+    /// The next `run()` (once; cleared by it, also when it fails) reads as this piece instead of the stage's whole layer
+    /// range: layers [p.lb, p.le), with `p.in` as its input rows when set.  It never hands a chunk to the next stage, never
+    /// keeps the last chunk, and calls neither on_chunk nor on_stage_chunk unless `p.last`.  A run of several chunks
+    /// offsets every host pointer by its chunk's first row.  Refused (run returns false with an error) when the piece is
+    /// inconsistent: a range outside the stage, a missing pointer or loop weights, no loop scratch, continue_in_place.
+    /// Pair with `set_session` on the loop session's state.  Plain runs are bit-identical when no piece is set.
+    void set_loop_piece(const LoopPiece& p) {
+        lp_ = p;
+        lp_on_ = true;
+    }
+    /// Layouts made from now on (`init`, `relayout`, `bytes_needed`, `layout_fits`) carve the loop ops' scratch
+    /// (`kernels::loop_scratch_bytes(chunk)`) after their buffers; off (the default): layouts and byte counts are unchanged.
+    /// Call once before sizing/init.  Needed by any prefill that runs a piece with loop ops (pass >= 1, loop_cd).
+    static void set_loop_scratch(bool on);
 
     /// The share of the streamed experts' bytes DMA-able straight from pinned RAM (1 = all); sizes the prompt path's
     /// lend cap.
@@ -241,6 +278,8 @@ private:
     const float* hand_in_ = nullptr;    ///< the previous stage's rows of the chunk being read (host, pinned)
     bool rows_in_place_ = false;        ///< the next run's rows are in this stage's own buffers (continue_in_place)
     bool keep_last_ = false;            ///< set_keep_last
+    LoopPiece lp_;                      ///< set_loop_piece: read by the next run
+    bool lp_on_ = false;
 
     std::string next_err_;
     std::future<bool> next_run_;

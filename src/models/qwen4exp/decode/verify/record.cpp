@@ -26,23 +26,27 @@ using namespace verify_detail;
 //
 // The stream is ordered pre(0) | post(0) pre(1) | post(1) pre(2) | ...: each layer's mixer and router, then its
 // experts and combine, with the next layer's mixer launched behind them.
-bool Verifier::record_window(int T, cudaStream_t cs, std::string& err) {
-    WindowRecorder recorder(*this, T, cs, err);
+bool Verifier::record_window(int T, cudaStream_t cs, std::string& err, const LoopPiece* pc) {
+    WindowRecorder recorder(*this, T, cs, err, pc);
     return recorder.run();
 }
 
 bool Verifier::WindowRecorder::run() {
     using namespace basalt::kernels;
     if (!inputs()) return false;
-    fuse_head_gr = (v_.le_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
+    fuse_head_gr = (b_ == g.n_layers) && (v_.head_ != nullptr && v_.head_->loaded()) &&
                               !cvec().covers(g.n_layers - 1);
-    if (!pre(v_.lb_)) return false;
-    for (int64_t l = v_.lb_; l < v_.le_; ++l) {
+    if (pc_ != nullptr && !loop_before(a_)) return false;
+    if (!pre(a_)) return false;
+    for (int64_t l = a_; l < b_; ++l) {
         if (!post(l)) return false;
-        if (l + 1 < v_.le_ && !pre(l + 1)) return false;
+        if (l + 1 < b_ && !(pc_ == nullptr || loop_before(l + 1))) return false;
+        if (l + 1 < b_ && !pre(l + 1)) return false;
     }
+    if (pc_ != nullptr && !loop_after()) return false;
     if (lz_open) cudaStreamWaitEvent(cs, v_.lz_join_, 0);
-    if (v_.le_ < g.n_layers) {   // a layer split's earlier stage: hand the residual on, no head
+    if (pc_ != nullptr && b_ < g.n_layers) return loop_out();
+    if (v_.le_ < g.n_layers && pc_ == nullptr) {   // a layer split's earlier stage: hand the residual on, no head
         float* hout = v_.hand_out_;
         copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);
         copy_from_mapped(hout + (size_t) T * HC * N, v_.bo_, (int64_t) T * N, cs);

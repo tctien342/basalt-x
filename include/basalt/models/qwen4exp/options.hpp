@@ -6,6 +6,9 @@
 
 namespace basalt::models::qwen4exp {
 
+/// Looped-Qwen4's core: the layers [12, 28) a looped request runs again (the .bsltloop's core_start / core_end).
+inline constexpr int64_t kLoopCoreLb = 12, kLoopCoreHi = 28;
+
 struct Options : CommonOptions {
     int64_t ple_row_cache = 1 << 20;   ///< bounded row cache (rows of 90 B); 0 disables
     int ple_inflight = 256;   // the prompt path reads a chunk's rows at once, so the SSD stays busy
@@ -130,6 +133,10 @@ struct Options : CommonOptions {
     /// --lora NAME=FILE (repeatable): adapters in the engine's LoRA file format (lora_file.hpp); a request's `lora=`
     /// mask names them by position.
     std::vector<std::pair<std::string, std::string>> lora_files;
+    /// --loop FILE --loop-depth N: Looped-Qwen4 (kernels/loop.hpp).  FILE is a `.bsltloop` (serve/engine/loop.py); depth 1
+    /// is off, 2 or 3 runs a request with `loop=1` through the core layers that many times and needs FILE's passes to equal N.
+    std::string loop_file;
+    int loop_depth = 1;
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere

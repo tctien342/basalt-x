@@ -23,16 +23,35 @@ using namespace verify_detail;
 
 // ================================ BATCH WINDOWS (see init_slots) ================================
 
-bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& err) {
+bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& err, int n_loop) {
     const OnDevice on_device(device_);
     if (g_ == nullptr || ss_ == nullptr) { err = "verify: init_slots before init"; return false; }
     if (slots.empty() || (int) slots.size() > basalt::kernels::kMaxBatchSlots) {
         err = "verify: init_slots needs 1.." + std::to_string(basalt::kernels::kMaxBatchSlots) + " sessions";
         return false;
     }
-    for (SessionState* x : slots) {
-        if (x == nullptr || x->layer_lo != ss_->layer_lo || x->layer_hi != ss_->layer_hi ||
-            x->max_cells > ss_->max_cells || x->gdn_ord0 != ss_->gdn_ord0 || x->qsa_ord0 != ss_->qsa_ord0) {
+    if (n_loop < 0 || n_loop >= (int) slots.size() || (n_loop > 0 && loop_dev_ == nullptr)) {
+        err = "verify: init_slots: n_loop needs set_loop first and fewer loop sessions than sessions";
+        return false;
+    }
+    // Looped-Qwen4: the last n_loop sessions are carved over this stage's part of the core only
+    const int64_t lp_a = std::max(lb_, loop_cl_), lp_b = std::min(le_, loop_ch_);
+    auto is_loop = [&](size_t i) { return i >= slots.size() - (size_t) n_loop; };
+    for (size_t i = 0; i < slots.size(); ++i) {
+        SessionState* x = slots[i];
+        if (x != nullptr && is_loop(i) && lp_a < lp_b) {
+            int64_t g0 = 0, q0 = 0;
+            for (int64_t l = 0; l < lp_a; ++l) (is_qsa_layer(*g_, l) ? q0 : g0) += 1;
+            if (x->layer_lo != lp_a || x->layer_hi != lp_b || x->max_cells > ss_->max_cells || x->gdn_ord0 != g0 ||
+                x->qsa_ord0 != q0) {
+                err = "verify: a loop session is not carved over the stage's part of the core [" + std::to_string(lp_a) + ", " +
+                      std::to_string(lp_b) + ")";
+                return false;
+            }
+            continue;
+        }
+        if (x == nullptr || (is_loop(i) ? false : (x->layer_lo != ss_->layer_lo || x->layer_hi != ss_->layer_hi ||
+            x->max_cells > ss_->max_cells || x->gdn_ord0 != ss_->gdn_ord0 || x->qsa_ord0 != ss_->qsa_ord0))) {
             err = "verify: a slot's session is not carved like the stage's own (layer range, a context at most the stage's)";
             return false;
         }
@@ -65,7 +84,9 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         if (!is_qsa_layer(*g_, l)) continue;
         int64_t qi = 0;
         for (int64_t m = 0; m < l; ++m) qi += is_qsa_layer(*g_, m) ? 1 : 0;
-        for (SessionState* x : slots) {
+        for (size_t xi = 0; xi < slots.size(); ++xi) {
+            if (is_loop(xi) && !(l >= lp_a && l < lp_b)) continue;   // (a loop session holds only the core's layers)
+            SessionState* x = slots[xi];
             const QsaState& st = x->qsa_states[qi];
             if (st.kv_mode > 1 || (st.kv_rot && !st.kv_k8v5) || st.kv_hybrid || st.kv_q4) {
                 err = "verify: batch windows need INT8, K8V5 or FP16 K/V";
@@ -113,6 +134,7 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
             for (int64_t m = 0; m < l; ++m) qi += is_qsa_layer(*g_, m) ? 1 : 0;
             std::vector<QsaSegSlot> hs((size_t) S);
             for (int64_t i = 0; i < S; ++i) {
+                if (is_loop((size_t) i) && !(l >= lp_a && l < lp_b)) continue;   // (zeroed entry: no row of the window names it here)
                 const QsaState& st = slots[(size_t) i]->qsa_states[qi];
                 QsaSegSlot& e = hs[(size_t) i];
                 e.k_pool = st.k_pool; e.v_pool = st.v_pool; e.k_q = st.k_q; e.v_q = st.v_q;
@@ -129,10 +151,14 @@ bool Verifier::init_slots(const std::vector<SessionState*>& slots, std::string& 
         }
     }
     slots_ = slots;
+    loop_n_sess_ = n_loop;
     batch_dm_ = dm_ != nullptr;
     slot_sp_.assign(slots.size(), sampling_);   // greedy until set_slot_sampling
     basalt::log::info("basalt verify", "batch windows of up to %lld sequences (layers [%lld, %lld))%s", (long long) S,
                  (long long) lb_, (long long) le_, batch_stream_ ? ", the slots' K/V streamed from RAM" : "");
+    if (n_loop > 0)
+        basalt::log::info("basalt verify", "looped windows: %d of the sessions are loop sessions over layers [%lld, %lld)", n_loop,
+                          (long long) lp_a, (long long) lp_b);
     if (dm_ != nullptr && dm_->stage_src != nullptr)
         basalt::log::info("basalt verify", "batch windows: a layer with %d+ CPU misses sends a share of them over PCIe to "
                           "CUDA0", dm_->stage_min);

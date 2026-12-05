@@ -47,6 +47,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/mrope.hpp"
+#include "basalt/models/qwen4exp/kernels/loop.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
@@ -170,6 +171,17 @@ public:
     int init();
     int init_slots();
     int batch_check(basalt::model::Started& started);
+
+    // ---- Looped-Qwen4 (--loop-depth 2 or 3).  A looped slot (profile `loop=1`) holds one of the engine's loop seats while its conversation
+    // lives; a seat is depth - 1 extra sessions per stage after the real slots' (load/sessions.cpp), which carry the extra passes'
+    // GDN rows and K/V over the core layers.  The seat table and the per-slot operations over the loop sessions are in qfn_slots.cpp,
+    // the upload of the loop file and the verifiers' setup in verify.cpp.
+    int loop_depth = 1;                                          ///< --loop-depth (1 = off)
+    std::vector<const basalt::kernels::LoopDev*> loop_dev;       ///< per stage k (0 = CUDA0's), uploaded on that stage's device; empty when off
+    /// The engine slot index of real slot b's pass-p (1 .. depth - 1) loop session, the same on every stage; -1 when b holds no seat.
+    int loop_index(int b, int p) const;
+    /// Slot b's current profile is looped: it holds a seat.
+    bool slot_looped(int b) const;
 
 private:
     friend class QfnSession;
@@ -505,6 +517,30 @@ private:
     int solo_n_ = 0, solo_chain_ = 0, solo_kept_ = 1;
     bool solo_own_ = false;
     basalt::core::DraftCumAdapt solo_cum_{};
+    // ---- Looped-Qwen4 seats (qfn_slots.cpp; the loop file's upload and the verifiers' setup are in verify.cpp)
+    std::vector<basalt::kernels::LoopDev> loop_devs_{};   ///< the uploaded loop file, one per stage (freed with the engine)
+    float* loop_back_host_ = nullptr;                    ///< the shared loop-back rows (mapped, portable), freed with the engine
+    std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
+    std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
+    std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none)
+    struct LoopSet {                                     ///< the engine slot indices of one slot's loop sessions
+        int n = 0;
+        int v[2] = {-1, -1};
+    };
+    LoopSet loop_of(int b) const;                        ///< empty for a slot without a seat and for a loop session itself
+    bool loop_bind(int b, bool on);                      ///< on: the slot holds a seat (its own, else a free one); off: it gives its seat back
+    void loop_unbind(int b);                             ///< the slot gives its seat back, its loop sessions' cells go back to the pool
+    void loop_flags(int b);                              ///< the slot's ucen / LoRA / max-thinking flags onto its loop sessions
+    void loop_free();                                    ///< the loop file's device copies and the loop-back rows
+    bool loop_setup(std::string& e);                     ///< uploads the loop file per stage, the loop-back rows, the seat table (init_verify)
+    float* loop_back_ = nullptr;                         ///< the loop-back rows as the devices address them
+    struct Shard {                                       ///< one session of a slot on one stage: the real slot's, then each loop session's
+        size_t k;
+        basalt::core::SessionState* s;
+        bool real;
+    };
+    std::vector<Shard> slot_shards(int b);
+
     // ---- what a slot's session asks of the engine (qfn_slots.cpp)
     basalt::core::SessionState& slot_state(int b);
     basalt::core::SessionState& stage_slot_state(size_t k, int b);
@@ -512,12 +548,16 @@ private:
     bool fence_slot_devices(std::string& e);
     bool update_shared_table(size_t k, int b, size_t offset, size_t count, const int32_t* ids, bool invalidate);
     basalt::model::Result remap_shared_slot(int b, size_t first, std::span<const int32_t> replacement);
-    bool shared_write(int b, int64_t first, int64_t end, std::string& e);
+    bool shared_write(int b, int64_t first, int64_t end, std::string& e);   ///< the slot's and its loop sessions'
+    bool shared_write_one(int b, int64_t first, int64_t end, std::string& e);
     bool copy_shared_edge(int b, int32_t from, int32_t to, int cells, std::string& e);
     basalt::model::Result fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen);
+    basalt::model::Result fork_shared_core(int b, int donor, int64_t cells, int64_t committed, bool ucen, bool real);
     bool zero_slot(int b, std::string& e);
-    basalt::model::Result slot_kv_back(int b, int64_t positions);
+    basalt::model::Result slot_kv_back(int b, int64_t positions);   ///< the slot's and its loop sessions'
+    basalt::model::Result slot_kv_back_one(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);
+    void slot_kv_trim_one(int b, int64_t positions);
     void room_take();
     uint64_t slot_room_wanted(int b, int64_t positions);
     int64_t room_above_reserve() const;   ///< free device memory past the reserve and the window graphs' room

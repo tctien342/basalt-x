@@ -15,9 +15,9 @@
 namespace basalt::core {
 using namespace verify_detail;
 
-bool Verifier::capture_batch(int R, std::string& err) {
-    const uint64_t key = bkey(R);
-    cudaGraphExec_t& ex = exec_bm_[key];
+bool Verifier::capture_batch(int R, std::string& err, const LoopPiece* pc) {
+    const uint64_t key = pc != nullptr ? lkey_of(bkey(R), pc->idx) : bkey(R);
+    cudaGraphExec_t& ex = pc != nullptr ? exec_lp_[key] : exec_bm_[key];   // (a looped piece's graph: its own map and key)
     if (ex != nullptr) return true;
     size_t free_before = 0, total_b = 0;
     cudaDeviceSynchronize();
@@ -30,7 +30,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
         (void) cudaGetLastError();
         pdl_off_ = true;
         ex = nullptr;
-        return capture_batch(R, err);
+        return capture_batch(R, err, pc);
     };
     if (cudaStreamBeginCapture(cs_, cudaStreamCaptureModeThreadLocal) != cudaSuccess) {
         err = "verify: begin batch capture failed";
@@ -39,7 +39,7 @@ bool Verifier::capture_batch(int R, std::string& err) {
     batch_rec_ = true;
     pdl_rec_ = pdl_try;
     std::string rerr;
-    const bool ok = record_window(R, cs_, rerr);
+    const bool ok = record_window(R, cs_, rerr, pc);
     batch_rec_ = false;
     pdl_rec_ = false;
     cudaGraph_t graph = nullptr;
@@ -52,12 +52,17 @@ bool Verifier::capture_batch(int R, std::string& err) {
     }
     if (!instantiate_batch(ex, graph, err, true)) {
         // out of device memory: a row count that has not run lately gives its graphs up, then this one is captured again
-        if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); ex = nullptr; return capture_batch(R, err); }
+        if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); ex = nullptr; return capture_batch(R, err, pc); }
         if (pdl_try) return retry_plain(err);
         return false;
     }
     size_t free_after = 0;
     basalt::core::gpu_mem_info(&free_after, &total_b);
+    if (pc != nullptr)
+        basalt::log::info("basalt verify", "captured looped piece %d (layers [%lld, %lld), pass %d) for %d rows (%.1f MiB)", pc->idx,
+                          (long long) pc->a, (long long) pc->b, pc->pass, R,
+                          free_before > free_after ? (double) (free_before - free_after) / 1048576.0 : 0.0);
+    else
     basalt::log::info("basalt verify", "captured the batch window for %d rows (%.1f MiB)", R,
                       free_before > free_after ? (double) (free_before - free_after) / 1048576.0 : 0.0);
     return true;
@@ -73,13 +78,15 @@ bool Verifier::instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::st
     return true;
 }
 
-bool Verifier::capture_commit_batch(int R, std::string& err) {
-    cudaGraphExec_t& cex = commit_bm_[R];
+bool Verifier::capture_commit_batch(int R, std::string& err, const LoopPiece* pc) {
+    cudaGraphExec_t& cex = pc != nullptr ? commit_lp_[lkey_of((uint64_t) R, pc->idx)] : commit_bm_[R];
     if (cex != nullptr) return true;
+    const int64_t la = pc != nullptr ? pc->a : lb_, lb = pc != nullptr ? pc->b : le_;   // the layers committed
+    const int pass = pc != nullptr ? pc->pass : 0;
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
     const QsaShapes s = shapes_of(g);
-    const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim, MT = max_t_;
+    const int64_t C = g.ssm_conv_channels, HV = g.ssm_v_heads, MT = max_t_;
     const int64_t CB = 2 + MT;
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
@@ -94,36 +101,36 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
         copy_i32_from_mapped((int32_t*) segb_, (const int32_t*) m_segb_, (int64_t) R * kSegRowWords, cs_);
         copy_i32_from_mapped((int32_t*) d_qrows_, (const int32_t*) m_qseg_, (int64_t) (kQsaSegMaxRows + kVerifyMaxT) * kQsaSegWords, cs_);
         int64_t qsa_index = 0, gdn_index = 0;
-        for (int64_t l = 0; l < lb_; ++l) (is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
+        for (int64_t l = 0; l < la; ++l) (is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
         {   // every segment's GDN layers in one launch (the keep counts come from the table)
             GdnCommitSeg ga;
             ga.rows = segb_; ga.state_off = (size_t) gdn_index * gdn_floats; ga.state_stride = gdn_floats;
-            ga.h = h_L_ + (size_t) gdn_index * MT * C; ga.qkv = qkv_L_ + (size_t) gdn_index * MT * C;
-            ga.gate = gate_L_ + (size_t) gdn_index * MT * HV; ga.beta = beta_L_ + (size_t) gdn_index * MT * HV;
+            ga.h = rep_h(pass, gdn_index); ga.qkv = rep_qkv(pass, gdn_index);   // (pass 0: the window's own rows, indexed by ordinal)
+            ga.gate = rep_gate(pass, gdn_index); ga.beta = rep_beta(pass, gdn_index);
             ga.h_stride = (size_t) MT * C; ga.gb_stride = (size_t) MT * HV;
             ga.C = (int) C; ga.h_k = (int) g.ssm_k_heads; ga.h_v = (int) HV; ga.n_rows = R;
             ga.single_in_place = batch_gdn_in_place(g.n_embd) ? 1 : 0;
-            for (int64_t l = lb_; l < le_; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
-            gdn_commit_layers_seg(ga, cs_, kCommitBlocks);
+            for (int64_t l = la; l < lb; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
+            if (pc == nullptr || ga.n_layers > 0) gdn_commit_layers_seg(ga, cs_, kCommitBlocks);
         }
         {   // every QSA layer's indexer tail restore and appends, per segment, in one launch
             QsaSegCommit qc;
             qc.segs = d_qsegs_; qc.pos = commitb_ + 2; qc.pos_stride = (int) CB; qc.epsilon = EPS; qc.n_seg = R;
             qc.rope_pos = pos_ + MT * g.n_head; qc.rope_stride = (int) g.n_head_kv;   // the window's rows, as its appends rotated them
-            for (int64_t l = lb_; l < le_ && ok; ++l) {
+            for (int64_t l = la; l < lb && ok; ++l) {
                 if (!is_qsa_layer(g, l)) continue;
                 const LayerView v(*wt_, l);
                 const WeightRef* wikn = need(v, "indexer.k_norm.weight", err);
                 if (!wikn || qc.n_layers >= kQsaCommitMaxLayers) { ok = false; break; }
                 QsaSegCommitLayer& q = qc.layer[qc.n_layers++];
                 q.slots = d_qslots_[(size_t) qsa_index];
-                q.raw = idx_raw_L_ + (size_t) (qsa_index * MT) * ID;
+                q.raw = rep_idx(pass, qsa_index);
                 q.gamma = (const float*) wikn->data;
                 ++qsa_index;
             }
-            if (ok) native_qsa_indexer_commit_seg(qc, s, rope_scaling(), cs_);
+            if (ok && (pc == nullptr || qc.n_layers > 0)) native_qsa_indexer_commit_seg(qc, s, rope_scaling(), cs_);
         }
-        if (ok && ss_->ple.ready() && ple_stage()) ple_hist_scatter(d_ple_slots_, hist_snap_, segb_, HS, R, cs_);
+        if (ok && ss_->ple.ready() && ple_stage() && (pc == nullptr || (la <= 1 && 1 < lb))) ple_hist_scatter(d_ple_slots_, hist_snap_, segb_, HS, R, cs_);
     } catch (const std::exception& e) {
         err = std::string("verify batch commit: ") + e.what();
         ok = false;
@@ -140,7 +147,7 @@ bool Verifier::capture_commit_batch(int R, std::string& err) {
         return false;
     }
     if (instantiate_batch(cex, graph, err)) return true;
-    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); cex = nullptr; return capture_commit_batch(R, err); }
+    if (err.find("out of memory") != std::string::npos && evict_batch_graph(R)) { (void) cudaGetLastError(); cex = nullptr; return capture_commit_batch(R, err, pc); }
     return false;
 }
 
@@ -154,12 +161,29 @@ bool Verifier::evict_batch_graph(int keep) {
         const uint64_t used = u == bm_used_.end() ? 0 : u->second;
         if (used < at) { at = used; victim = r; }
     }
+    for (const auto& kv : exec_lp_) {   // a looped window's piece graphs go with their row count too (their key: bits 48-52 the piece)
+        const int r = (int) ((kv.first >> 32) & 0xffffu);
+        if (kv.second == nullptr || r == keep || r == last_t_) continue;
+        const auto u = bm_used_.find(r);
+        const uint64_t used = u == bm_used_.end() ? 0 : u->second;
+        if (used < at) { at = used; victim = r; }
+    }
     if (victim < 0) return false;
     (void) cudaDeviceSynchronize();
     for (auto x = exec_bm_.begin(); x != exec_bm_.end();) {   // every variant of the row count (doorbell, adapters)
         if ((int) ((x->first >> 32) & 0x07ffffffu) != victim) { ++x; continue; }
         if (x->second != nullptr) cudaGraphExecDestroy(x->second);
         x = exec_bm_.erase(x);
+    }
+    for (auto x = exec_lp_.begin(); x != exec_lp_.end();) {
+        if ((int) ((x->first >> 32) & 0xffffu) != victim) { ++x; continue; }
+        if (x->second != nullptr) cudaGraphExecDestroy(x->second);
+        x = exec_lp_.erase(x);
+    }
+    for (auto x = commit_lp_.begin(); x != commit_lp_.end();) {
+        if ((int) (x->first & 0xffffffffu) != victim) { ++x; continue; }   // (a commit's key: the row count, then the piece in bits 48-52)
+        if (x->second != nullptr) cudaGraphExecDestroy(x->second);
+        x = commit_lp_.erase(x);
     }
     auto c = commit_bm_.find(victim);
     if (c != commit_bm_.end()) { if (c->second != nullptr) cudaGraphExecDestroy(c->second); commit_bm_.erase(c); }

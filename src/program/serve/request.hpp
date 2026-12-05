@@ -52,6 +52,7 @@ protected:
     int req_cvec{};
     bool req_ucen = false;
     uint32_t req_lora = 0;   ///< lora=<hex>: the request's LoRA adapters, one bit per --lora
+    bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
@@ -196,6 +197,12 @@ protected:
     virtual bool release_room() = 0;
     virtual bool checkpoint_mount(const ConvCheckpoint& c) = 0;
     virtual bool restore_begin() { return true; }
+    /// A looped request (`loop=1`) checked against the engine's loop and its seats before anything moves: an error (ERR, the engine
+    /// serves on) or a wait (BWAIT, every seat is held by a running slot) answers here, Flow::next; else proceed.
+    virtual Flow loop_admit() { return Flow::proceed; }
+    /// The slot's profile reaches its session once the outgoing conversation is parked: the loop seat binds (or goes back),
+    /// the seat a cached slot held is taken from it.  False: `runtime_.err`.
+    virtual bool profile_bind() { return true; }
     virtual void slot_draft_out() {}
     virtual Flow slot_bind() { return Flow::proceed; }
     virtual void validate_incoming() {}

@@ -69,6 +69,7 @@ Flow Request::restore() {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    if (const Flow flow = loop_admit(); flow != Flow::proceed) return flow;
     // A request for a slot other than 0 reads its prompt in that slot: the request path works on a view of the
     // solo session that carries the slot's state, with the slot's own conversation bookkeeping swapped in
     // for the request (the solo one is put back after it)
@@ -307,6 +308,10 @@ Flow Request::restore() {
     // slot_ck stays valid: the ckd_finish at the read's start drained every save, none starts before here, a failed one leaves every chain
     if ((!from_live || incoming || slot_source >= 0) &&
         !runtime_.park_current(incoming ? incoming->bytes() : 0, incoming || slot_source >= 0 ? 0 : resume)) {
+        std::printf("ERR %s\n", runtime_.err.c_str());
+        return Flow::error;
+    }
+    if (!profile_bind()) {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }

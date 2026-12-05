@@ -173,6 +173,8 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
         if (!ok) { basalt::log::error("basalt generate", "--lora needs NAME=FILE (NAME of letters, digits, '-', '_', '.')"); { code = 2; return true; } }
         o.lora_files.emplace_back(v.substr(0, eq), v.substr(eq + 1));
     }
+    else if (a == "--loop") o.loop_file = args.next("--loop");
+    else if (a == "--loop-depth") o.loop_depth = std::atoi(args.next("--loop-depth"));
     else if (a == "--decode-timing") basalt::core::diagnostics().decode_timing = true;
     else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
     else if (a == "--exp") {
@@ -196,6 +198,15 @@ std::optional<int> finish_flags(Options& o) {
         basalt::log::error("basalt generate", "--diag-gpu-check does not run in Qwen3.8-Flash-Next's serving engine; tools/gpu_identity.py compares its greedy tokens");
         return 2;
     }
+    if (o.loop_depth != 1 && o.loop_depth != 2 && o.loop_depth != 3) {
+        basalt::log::error("basalt", "--loop-depth expects 1 (off), 2 or 3");
+        return 2;
+    }
+    if (o.loop_depth > 1 && (o.loop_file.empty() || !o.serve)) {
+        basalt::log::error("basalt", "--loop-depth %d needs --loop FILE and --serve (the loop runs in the batch slots)", o.loop_depth);
+        return 2;
+    }
+    if (o.loop_depth == 1) o.loop_file.clear();   // off: a file given alone is not read
     if (o.diag_batch_check) o.serve = true;   // the batch slots exist in the serving engine, which runs the check
     // every request is served in a slot; a K/V whose attention has no batch kernels (rotated 4-bit and K8Vx formats) runs
     // each slot's window on the verifier's solo path, the slots taking turns

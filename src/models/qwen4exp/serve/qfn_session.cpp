@@ -267,6 +267,7 @@ uint32_t QfnSession::lora_kv_mask() const { return basalt::kernels::lora_kv_mask
 void QfnSession::set_ucen(bool enabled) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).ucen = enabled;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].ucen = enabled;
+    e_.loop_flags(b_);
 }
 
 uint32_t QfnSession::lora_runnable() const { return basalt::kernels::lora_runnable_mask(); }
@@ -274,6 +275,7 @@ uint32_t QfnSession::lora_runnable() const { return basalt::kernels::lora_runnab
 void QfnSession::set_lora(uint32_t mask) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).lora = mask;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].lora = mask;
+    e_.loop_flags(b_);
 }
 
 bool QfnSession::has_think_wide() const { return e_.o.target_k_thinking_num > 0; }
@@ -282,6 +284,7 @@ void QfnSession::set_think_wide(bool enabled) {
     const bool on = enabled && has_think_wide();
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).wide = on;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].wide = on;
+    e_.loop_flags(b_);
 }
 
 Result QfnSession::kv_back(int64_t positions) { return e_.slot_kv_back(b_, positions); }

@@ -35,6 +35,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/fused_gr.cu
   src/models/qwen4exp/kernels/cvec.cu
   src/models/qwen4exp/kernels/lora.cu
+  src/models/qwen4exp/kernels/loop.cu
   src/models/qwen4exp/kernels/qsa_decode_attn.cu
   src/models/qwen4exp/kernels/qsa_dec_attn.cu
   src/models/qwen4exp/kernels/qsa_dec_fused.cu
@@ -66,6 +67,7 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
   src/models/qwen4exp/decode/native_dense.cpp
   src/models/qwen4exp/decode/verify/batch_capture.cpp
   src/models/qwen4exp/decode/verify/batch_execution.cpp
+  src/models/qwen4exp/decode/verify/loop_window.cpp
   src/models/qwen4exp/decode/verify/batch_sessions.cpp
   src/models/qwen4exp/decode/verify/capture.cpp
   src/models/qwen4exp/decode/verify/commit.cpp
@@ -120,6 +122,7 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/pipeline.cpp
   src/models/qwen4exp/prefill/statistics.cpp
   src/models/qwen4exp/prefill/run.cpp
+  src/models/qwen4exp/prefill/loop.cpp
   src/models/qwen4exp/prefill/inputs.cpp
   src/models/qwen4exp/prefill/ple.cpp
   src/models/qwen4exp/prefill/stream.cpp

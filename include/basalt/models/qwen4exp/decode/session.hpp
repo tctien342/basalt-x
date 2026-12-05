@@ -118,10 +118,12 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 /// A batch slot's session: only the state a sequence keeps (the GDN recurrences, the QSA layers' indexer tails and K/V
 /// pools, the PLE history), carved over `base` (`slot_state_bytes` long, device memory).  The scratch a window runs on is
 /// the verifier's, and the rope table is `rope_from`'s (the stage's own session).  A layer range as `session_init`.
+/// `own_lease`: with shared host pages, the state takes a lease even though its range starts past layer 0 (a loop session).
 uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1,
-                         std::span<const basalt::kernels::KvHostPools> host_backing = {}, SharedKvPages* shared_pages = nullptr);
+                         std::span<const basalt::kernels::KvHostPools> host_backing = {}, SharedKvPages* shared_pages = nullptr,
+                         bool own_lease = false);
 /// A slot whose state was given back and backed again (zeroed): its page tables and PLE window as a new session's.
 void slot_state_remap(SessionState& s);
 /// Zeroes what a slot's session keeps, as `session_zero` does for a whole one.

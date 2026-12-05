@@ -171,7 +171,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // the read's first kernel follows a combine, copy or wait: a plain launch, except after the device-planned
         // tail's combine kernel (PDL2)
         const bool projected_prev = v_.ucen_rows_d_ != nullptr && ucen_covers(l - 1, N);
-        const bool after_kernel = pdl && dm && dec_hc && l > v_.lb_ && !(l == 1 && ple_on) && !projected_prev;
+        // (a piece's first read follows a copy, and a read after a loop op follows that op: neither is a combine kernel)
+        const bool after_kernel = pdl && dm && dec_hc && l > a_ && !after_loop_op_ && !(l == 1 && ple_on) && !projected_prev;
+        after_loop_op_ = false;
         PdlScope ps(pdl, !after_kernel);
         if (dec_hc) {
             HcFusedArgs h = hc_args(0, pending, v_.inj2_, v_.inj_);

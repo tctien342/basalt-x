@@ -160,6 +160,7 @@ QfnEngine::~QfnEngine() {
         p.own = nullptr;
         p.own_bytes = 0;
     }
+    loop_free();
     for (float* hh : hand_hosts)
         if (hh != nullptr) cudaFreeHost(hh);
     hand_hosts.clear();
@@ -221,6 +222,7 @@ std::string QfnEngine::info_words() {
                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
     const std::string lora = basalt::kernels::lora_info();
     return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") +
+           "loop=" + std::to_string(loop_depth) + " " +
            (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ");
 }
 

@@ -80,4 +80,5 @@ bool native_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y
 bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, int64_t T, const std::string& name,
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;
+extern bool g_loop_scratch;   // Prefill::set_loop_scratch: layouts carve the loop ops' scratch
 }  // namespace basalt::prefill::detail

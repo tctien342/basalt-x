@@ -23,8 +23,10 @@ bool Prefill::Run::execute() {
     s.n_head = g.n_head; s.n_head_kv = g.n_head_kv; s.head_dim = g.head_dim; s.idx_n_head = g.idx_q_heads;
     s.idx_dim = g.idx_key_dim;
     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
+    if (looped && !loop_check()) return false;
     owner.rows_in_place_ = false;
-    if (m.hist_on && !rows_in_place) m.hist_tokens += n;   // a kept chunk's tokens counted in the run that kept it
+    // (a piece counts its tokens once per stage: at its pass-0 read of the stage's first layer)
+    if (m.hist_on && !rows_in_place && (!looped || (lp.pass == 0 && lp.lb == owner.stage_lb_))) m.hist_tokens += n;   // a kept chunk's tokens counted in the run that kept it
     // the MMQ row table lives in the borrowed cache slots, which the refill after a prompt overwrites with experts:
     // write it again for every prompt (a layout is reused as long as the chunk and the slots are the same)
     if (m.ids_identity != nullptr) mmq::iota(m.ids_identity, m.T * K, m.cs);
@@ -70,9 +72,10 @@ bool Prefill::Run::Chunk::execute() {
     if (!start_stream()) return false;
     m.ahead_layer[0] = m.ahead_layer[1] = m.guess_layer = -1;
     for (int64_t l = LB; l < LE; ++l) {
+        if (run.looped && !loop_before(l)) return false;
         if (!layer(l)) return false;
     }
-    return true;
+    return !run.looped || loop_end();
 }
 
 }  // namespace basalt::prefill

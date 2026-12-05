@@ -70,6 +70,7 @@ public:
             const auto t0 = Clock::now();
             std::string text = "basalt conversation state " + model_.desc().arch + " vision_in_engine " + (o.vision_in_engine ? "1" : "0");
             if (const std::string rope = basalt::model::rope_flag_words(o.rope); !rope.empty()) text += " " + rope;
+            if (const std::string loop = session().loop_identity(); !loop.empty()) text += " " + loop;   // looped conversations: this depth and loop file only
             const uint64_t identity = basalt::core::conversation_store_hash_file(
                 o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
             std::string de;
@@ -1095,11 +1096,82 @@ private:
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
     uint32_t cvec_wanted() const override {
-        return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1;
+        return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
+               (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u);
     }
     void set_cvec() override {
         rt_.session().set_ucen(req_ucen);
         rt_.session().set_lora(req_lora);
+        rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
+    }
+    // ---- Looped-Qwen4: a looped slot holds a loop seat (the extra passes' state) for as long as its conversation does.  A
+    // request takes its own seat, a free one, or the one of an idle slot, whose conversation then leaves the card with it.
+    int loop_slot() const {
+        return runtime_.solo_slot >= 0 ? runtime_.solo_slot : runtime_.admit_slot >= 0 ? runtime_.admit_slot : 0;
+    }
+    /// -1: slot b has its seat or one is free; -2: every seat is held by a running slot; else the idle holder to take it from
+    /// (the one that went idle first).
+    int loop_victim(int b) {
+        int victim = -2;
+        for (const int h : runtime_.slot_session(b).loop_seats()) {
+            if (h == b || h < 0) return -1;
+            if (!runtime_.bs[(size_t) h].active &&
+                (victim < 0 || runtime_.bs[(size_t) h].idle_busy < runtime_.bs[(size_t) victim].idle_busy))
+                victim = h;
+        }
+        return victim;
+    }
+    Flow loop_admit() override {
+        if (!req_loop) return Flow::proceed;
+        const int b = loop_slot();
+        if (!runtime_.slot_session(b).has_loop()) {
+            std::printf("ERR loop: this engine was started without --loop-depth >= 2\n");
+            return Flow::next;
+        }
+        if (loop_victim(b) != -2) return Flow::proceed;
+        if (runtime_.admit_slot >= 0 && rt_.batch_running()) {   // a slot's end gives a seat back: the request waits for it
+            basalt::log::info("basalt serve", "a looped request waits for slot %d: every loop seat is held by a running slot", b);
+            std::printf("BWAIT %d\n", b);
+            runtime_.admit_slot = -1;
+        } else {
+            std::printf("ERR loop: every loop seat is held by a running slot\n");
+        }
+        return Flow::next;
+    }
+    bool profile_bind() override {
+        basalt::model::ModelSession& s = rt_.session();
+        const int b = rt_.active_slot();
+        const bool on = req_loop && s.has_loop();
+        if (on) {
+            const int v = loop_victim(b);
+            if (v == -2) {
+                runtime_.err = "loop: every loop seat is held by a running slot";
+                return false;
+            }
+            if (v >= 0) {
+                // the idle holder's conversation is parked (its loop passes with it) when RAM or disk takes it, else dropped
+                if (!rt_.park_idle_slot(v)) runtime_.slot_session(v).kv_trim(0);   // (kept in VRAM: its cells go back too)
+                BSlot& sl = runtime_.bs[(size_t) v];
+                sl.cached = false;
+                sl.partial = false;
+                sl.ids.clear();
+                sl.imgs.clear();
+                sl.checks.clear();
+                sl.partial_prompt.clear();
+                sl.partial_imgs.clear();
+                if (v == 0 && runtime_.slot0_solo()) runtime_.clear_solo_book();
+                runtime_.slot_session(v).loop_release();
+                basalt::log::info("basalt serve", "loop seat: slot %d takes the seat of idle slot %d, whose conversation leaves the card", b, v);
+            }
+        }
+        s.set_loop(on);
+        if (on) {
+            const std::vector<int> held = s.loop_seats();
+            const auto seat = std::find(held.begin(), held.end(), b);
+            basalt::log::info("basalt serve", "looped request: slot %d on loop seat %d of %zu", b,
+                              seat == held.end() ? -1 : (int) (seat - held.begin()), held.size());
+        }
+        return true;
     }
     bool restore_begin() override {
         if ((req_lora & ~rt_.session().lora_runnable()) != 0) {

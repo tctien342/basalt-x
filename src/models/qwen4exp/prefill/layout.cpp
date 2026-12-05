@@ -9,6 +9,7 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
+#include "basalt/models/qwen4exp/kernels/loop.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_stream.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q4.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_k8v5.hpp"
@@ -35,6 +36,7 @@ namespace detail {
 int64_t g_stream_all_min = Prefill::kStreamAllMinDefault;
 int g_ring_depth = kPrefillRingDeep;
 double g_pinned_share = 1.0;
+bool g_loop_scratch = false;
 // Whether the fused experts' buffers apply: a streamed chunk of a pack the fused kernels cover.
 bool fused_ring() {
     if (!fused::enabled()) return false;
@@ -372,6 +374,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     m.ple_norm = o.take<float>((size_t) basalt::kernels::ple_hc_dim(), ok);
     m.lora_scr = basalt::kernels::lora_kv_mask() != 0 ? o.take<float>((size_t) basalt::kernels::lora_scratch_floats((int) T), ok)
                                                        : nullptr;
+    m.loop_scr = g_loop_scratch ? o.take<uint8_t>(basalt::kernels::loop_scratch_bytes((int) T), ok) : nullptr;
     if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, m.stage, ok);
     m.T = (int64_t) T;
     return ok;
@@ -408,6 +411,7 @@ void Prefill::set_pinned_share(double share) { g_pinned_share = share; }
 void Prefill::set_stream_all_min(int64_t tokens) { g_stream_all_min = tokens; }
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0, std::min(share, 1.0)); }
+void Prefill::set_loop_scratch(bool on) { g_loop_scratch = on; }
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
 int Prefill::ring_depth() const { return impl_->ring; }
 double Prefill::pinned_share() { return g_pinned_share; }
@@ -449,6 +453,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     f(T * N);
     f((size_t) basalt::kernels::ple_hc_dim());
     if (basalt::kernels::lora_kv_mask() != 0) f((size_t) basalt::kernels::lora_scratch_floats((int) T));
+    if (g_loop_scratch) o.take<uint8_t>(basalt::kernels::loop_scratch_bytes((int) T), ok);
     basalt::kernels::KvHostPools stage;
     if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, stage, ok);
     return o.used + kSizingSlack;

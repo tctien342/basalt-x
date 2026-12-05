@@ -60,6 +60,9 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     auto& main_cs = *context.main_cs;
     auto& ple_table = *context.ple_table;
 
+    // Looped-Qwen4: every prefill layout (here and later: the loans' sizing, the stages') carves the loop ops' scratch
+    if (o.loop_depth > 1) basalt::prefill::Prefill::set_loop_scratch(true);
+
     using basalt::core::SharedKvPages;
     using basalt::kernels::KvHostPools;
     auto unpin = [](void* h) {
@@ -450,6 +453,78 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                                  "the expert cache would otherwise hold", o.batch, (double) per_slot / 1073741824.0,
                          (long long) slot_cap[0], (double) (per_slot * (uint64_t) o.batch) / 1073741824.0,
                          (double) kept / 1073741824.0);
+        }
+    }
+
+    // ---- Looped-Qwen4 (--loop-depth 2 or 3): the loop seats' sessions.  A looped slot's extra passes 1 .. depth-1 each keep their own GDN
+    // rows and QSA K/V over the core layers [12, 28) of every stage (its part: [max(lo, 12), min(hi, 28))), sessions of the slots'
+    // kind appended after the o.batch real ones on every stage: engine slot index o.batch + seat * (depth - 1) + (pass - 1), the
+    // same on every stage (QfnEngine::loop_index).  Depth 3 has one seat, depth 2 two.  The stage holding layer 12 gives them
+    // their host leases (the pass's K/V pages, from the same pool as the slots'); the later stages' tables follow.  What they take
+    // is logged per device; one that does not fit is a start error (nothing else shrinks for it).
+    if (o.loop_depth > 1) {
+        if (o.batch < 1 || bslot_ss.empty())
+            return fatal_start_error("--loop-depth " + std::to_string(o.loop_depth) + " needs the batch slots, and they are off");
+        const int passes = o.loop_depth;
+        const int seats = passes == 3 ? 1 : 2;
+        const size_t n_loop = (size_t) seats * (size_t) (passes - 1);
+        for (size_t k = 0; k < bslot_ss.size(); ++k) {
+            const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
+            const int64_t hi = k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le;
+            if (std::max(lo, kLoopCoreLb) >= std::min(hi, kLoopCoreHi))
+                return fatal_start_error("--loop-depth: stage " + std::to_string(k) + " [" + std::to_string(lo) + ", " + std::to_string(hi) +
+                                         ") holds none of the loop's core layers [" + std::to_string(kLoopCoreLb) + ", " + std::to_string(kLoopCoreHi) + ")");
+        }
+        for (size_t k = 0; k < bslot_ss.size(); ++k) {
+            const int dev = k == 0 ? 0 : stages[k - 1]->dev;
+            const int64_t lo = std::max<int64_t>(k == 0 ? 0 : stages[k - 1]->lb, kLoopCoreLb);
+            const int64_t hi = std::min<int64_t>(k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le, kLoopCoreHi);
+            const basalt::core::OnDevice on_k(dev);
+            const int64_t cap = slot_cap[0];
+            const uint64_t bytes = basalt::core::slot_state_bytes(g, cap, lo, hi);
+            for (size_t i = 0; i < n_loop; ++i) {
+                SlotSession u(new basalt::core::SessionState(), SlotDelete{true, dev, nullptr});
+                void* buf = nullptr;
+                basalt::core::KvArena* lazy = nullptr;   // (an elastic KV: its first cells are mapped on demand, as a slot's)
+                if (kv_floor > 0 && k == 0) {
+                    lazy = new basalt::core::KvArena();
+                    std::string ae;
+                    if (!lazy->open({bytes}, 1, cap, ae)) { delete lazy; lazy = nullptr; }
+                    else buf = lazy->array(0);
+                }
+                basalt::core::qsa_set_kv_lazy(lazy != nullptr);
+                if ((lazy == nullptr && cudaMalloc(&buf, bytes) != cudaSuccess) ||
+                    basalt::core::slot_state_init(g, cap, K, buf, *u, k == 0 ? ss : stages[k - 1]->ss, lo, hi, host_backing,
+                                                  shared_pages, k == 0) == 0) {
+                    cudaGetLastError();
+                    basalt::core::qsa_set_kv_lazy(false);
+                    if (lazy != nullptr) delete lazy;
+                    else if (buf != nullptr) cudaFree(buf);
+                    size_t fb = 0, tb = 0;
+                    basalt::core::gpu_mem_info(&fb, &tb);
+                    return fatal_start_error("--loop-depth " + std::to_string(passes) + ": loop session " + std::to_string(i) + " on CUDA" +
+                                             std::to_string(dev) + " (" + std::to_string(bytes >> 20) + " MiB, " + std::to_string(fb >> 20) +
+                                             " MiB free) could not be made");
+                }
+                basalt::core::qsa_set_kv_lazy(false);
+                if (lazy != nullptr) {
+                    u.get_deleter().arena = lazy;
+                    u->kv_extra.push_back(lazy);
+                    u->ple_prev[0] = u->ple_prev[1] = u->ple_token = -1;
+                } else {
+                    u.get_deleter().buf = buf;
+                    basalt::core::slot_state_zero(*u, g, nullptr);
+                }
+                bslot_ss[k].push_back(std::move(u));
+            }
+            if (cudaDeviceSynchronize() != cudaSuccess)
+                return fatal_start_error("--loop-depth: the loop sessions' initialization on CUDA" + std::to_string(dev) + " did not complete");
+            size_t fb = 0, tb = 0;
+            basalt::core::gpu_mem_info(&fb, &tb);
+            basalt::log::info("basalt generate", "loop: %zu loop sessions (%d seat%s, depth %d) on CUDA%d, layers [%lld, %lld): %.2f GiB (%.2f GiB each); "
+                              "%.2f GiB free", n_loop, seats, seats == 1 ? "" : "s", passes, dev, (long long) lo, (long long) hi,
+                              (double) (bytes * n_loop) / 1073741824.0, (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
+            if (k == 0) slot_kv_cuda0 += bytes * n_loop;
         }
     }
 

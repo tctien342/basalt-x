@@ -199,13 +199,30 @@ int QfnEngine::init_verify() {
     }
     // each stage's verifier gets its stage's slot sessions (a K/V without batch kernels has none: the slots take turns)
     turns = o.batch > 0 && !cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
+    // Looped-Qwen4: the loop file on every stage's device and the loop sessions after the real slots (load/sessions.cpp)
+    int n_loop = 0;
+    if (o.loop_depth > 1) {
+        n_loop = bslot_ss.empty() ? 0 : (int) bslot_ss[0].size() - o.batch;
+        if (turns || split_same || n_loop < 1) {
+            basalt::log::error("basalt serve", "--loop-depth %d needs the batch windows over loop sessions on distinct devices", o.loop_depth);
+            return 1;
+        }
+        if (!loop_setup(err)) {
+            basalt::log::error("basalt serve", "--loop-depth %d: %s", o.loop_depth, err.c_str());
+            return 1;
+        }
+    }
     if (o.batch > 0 && !turns) {
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             std::vector<basalt::core::SessionState*> ptrs;
             for (auto& u : bslot_ss[k]) ptrs.push_back(u.get());
             basalt::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
             const basalt::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
-            if (!vk.init_slots(ptrs, err)) {
+            if (n_loop > 0 && !vk.set_loop(loop_dev[k], kLoopCoreLb, kLoopCoreHi, loop_back_, err)) {
+                basalt::log::error("basalt serve", "loop, stage %zu: %s", k + 1, err.c_str());
+                return 1;
+            }
+            if (!vk.init_slots(ptrs, err, n_loop)) {
                 basalt::log::error("basalt serve", "slots, stage %zu: %s", k + 1, err.c_str());
                 return 1;
             }
@@ -219,6 +236,67 @@ int QfnEngine::init_verify() {
     win_pool_fn = n_stages > 1 ? &drive_pool_split : &drive_pool_multi;
     win_pool_user = n_stages > 1 ? (void*) &split_drive : (void*) &drive;
     return 0;
+}
+
+// Looped-Qwen4: the loop file once per stage device (it must run the depth's passes), the loop-back rows every stage reads and writes
+// (mapped, portable, the hand-off's layout), the seat table, and what the conversations of this loop are tied to.
+bool QfnEngine::loop_setup(std::string& e) {
+    std::vector<uint8_t> file;
+    {
+        std::ifstream f(o.loop_file, std::ios::binary | std::ios::ate);
+        if (!f) { e = "cannot read the loop file " + o.loop_file; return false; }
+        file.resize((size_t) f.tellg());
+        f.seekg(0);
+        if (!f.read((char*) file.data(), (std::streamsize) file.size())) { e = "cannot read the loop file " + o.loop_file; return false; }
+    }
+    const size_t n_dev = bslot_ss.size();
+    loop_devs_.assign(n_dev, basalt::kernels::LoopDev{});   // (no reallocation after: loop_dev points into it)
+    loop_dev.clear();
+    for (size_t k = 0; k < n_dev; ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e)) { e = "CUDA" + std::to_string(stage_device(k)) + ": " + e; return false; }
+        if (loop_devs_[k].passes != o.loop_depth) {
+            e = "the loop file runs " + std::to_string(loop_devs_[k].passes) + " passes, not --loop-depth " + std::to_string(o.loop_depth);
+            return false;
+        }
+        loop_dev.push_back(&loop_devs_[k]);
+        size_t fb = 0, tb = 0;
+        basalt::core::gpu_mem_info(&fb, &tb);
+        basalt::log::info("basalt serve", "loop: %s (%zu MiB, %d passes) on CUDA%d; %.2f GiB free", o.loop_file.c_str(), file.size() >> 20,
+                          loop_devs_[k].passes, stage_device(k), (double) fb / 1073741824.0);
+    }
+    const size_t bytes = (size_t) basalt::kernels::kVerifyMaxT * (size_t) basalt::core::Verifier::handoff_floats(g) * sizeof(float);
+    float* back = nullptr;
+    if (cudaHostAlloc((void**) &loop_back_host_, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**) &back, loop_back_host_, 0) != cudaSuccess) {
+        (void) cudaGetLastError();
+        e = "the loop-back rows could not be allocated";
+        return false;
+    }
+    std::memset(loop_back_host_, 0, bytes);
+    loop_back_ = back;
+    const int n_sessions = (int) bslot_ss[0].size() - o.batch;   // per stage: seats * (depth - 1)
+    seat_holder_.assign((size_t) n_sessions / (size_t) (o.loop_depth - 1), -1);
+    seat_of_.assign((size_t) o.batch, -1);
+    char id[128];
+    std::snprintf(id, sizeof id, "loop depth=%d size=%zu hash=%016llx", o.loop_depth, file.size(),
+                  (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
+    loop_identity_ = id;
+    loop_depth = o.loop_depth;
+    basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s", loop_depth, seat_holder_.size(), seat_holder_.size() == 1 ? "" : "s", id);
+    return true;
+}
+
+void QfnEngine::loop_free() {
+    for (size_t k = 0; k < loop_devs_.size(); ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        (void) cudaDeviceSynchronize();
+        basalt::kernels::loop_free(loop_devs_[k]);
+    }
+    loop_devs_.clear();
+    loop_dev.clear();
+    if (loop_back_host_ != nullptr) { cudaFreeHost(loop_back_host_); loop_back_host_ = nullptr; }
+    loop_back_ = nullptr;
 }
 
 int QfnEngine::capture_windows() {

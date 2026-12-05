@@ -1,6 +1,10 @@
 // src/models/qwen4exp/serve/qfn_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
 // memory of its own, and gives them back.
+#include <algorithm>
+
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/host_plan.hpp"
+#include "basalt/models/qwen4exp/kernels/loop.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_read.hpp"
 
@@ -9,6 +13,45 @@ namespace basalt::models::qwen4exp::serve {
 namespace {
 // The ring depth of a read laid out for an idle card: deeper than any chunk needs, so the layout takes its own.
 constexpr int kFullRing = 1 << 20;
+
+// Looped-Qwen4 (see README): the looped core [kCoreLb, kCoreLe) the loop file describes (Verifier::set_loop gets the same),
+// and the most rows a looped read's chunk may have (the four host buffers below hold that many).
+constexpr int64_t kCoreLb = 12, kCoreLe = 28;
+constexpr int64_t kLoopRows = 4096;
+
+// The host rows a looped read's pieces pass on, each [kLoopRows][hc * n_embd] floats of mapped portable pinned memory (the
+// loop ops and the pieces' copies address them directly from every card): X carries a piece's output to the next piece,
+// A the anchor (the state before the core), SP the previous pass's output, S0 pass 0's.  Allocated by the first looped read,
+// freed at exit.
+struct LoopHost {
+    float* x = nullptr;
+    float* a = nullptr;
+    float* sp = nullptr;
+    float* s0 = nullptr;
+    ~LoopHost() {
+        for (float* p : {x, a, sp, s0})
+            if (p != nullptr) (void) cudaFreeHost(p);
+    }
+    bool ensure(int64_t row_floats, std::string& e) {
+        if (x != nullptr) return true;
+        for (float** p : {&x, &a, &sp, &s0})
+            if (basalt::core::host_alloc((void**) p, (size_t) (kLoopRows * row_floats) * sizeof(float),
+                                         cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+                (void) cudaGetLastError();
+                e = "looped read: the host rows' buffers (4 x " + std::to_string(kLoopRows * row_floats * 4 >> 20) + " MiB of pinned memory)";
+                for (float* q : {x, a, sp, s0})
+                    if (q != nullptr) (void) cudaFreeHost(q);
+                x = a = sp = s0 = nullptr;
+                return false;
+            }
+        return true;
+    }
+};
+
+LoopHost& loop_host() {
+    static LoopHost h;
+    return h;
+}
 }  // namespace
 
 // the batched path's slots are lent just before its first run and given back (refilled) before a window
@@ -304,12 +347,16 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
     };
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
     head.on_chunk = on_chunk;
-    const SplitPlan split = split_plan(a0, b0, rt_.ss.host_lease ? "shared host KV uses one QSA stage" :
-                                      rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
-    bool ok = lend(b0 - a0, e, split.chunk, split.head);
+    // a looped slot's part is read chunk by chunk through the looped sequence (read_looped), never across the tier cards
+    const int64_t lchunk = loop_slot_ >= 0 ? loop_chunk() : 0;
+    const SplitPlan split = lchunk > 0 ? SplitPlan{} :
+        split_plan(a0, b0, rt_.ss.host_lease ? "shared host KV uses one QSA stage" :
+                           rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+    bool ok = lend(b0 - a0, e, lchunk > 0 ? lchunk : split.chunk, lchunk > 0 ? 0 : split.head);
     bool ran = true;
     if (ok) {
-        if (split.chunk > 0) ok = read_split(a0, b0, split, ran, e);
+        if (lchunk > 0) ok = read_looped(a0, b0, lchunk, e);
+        else if (split.chunk > 0) ok = read_split(a0, b0, split, ran, e);
         else ok = read_part(a0, b0, e);
         if (!ok && !ran) {   // the split could not start: the main card reads the part
             basalt::log::warn("basalt serve", "%s; read on CUDA0", e.c_str());
@@ -329,6 +376,175 @@ bool QfnRead::read_part(int64_t a0, int64_t b0, std::string& e) {
     const bool ok = rt_.sp.run(ids + a0, b0 - a0, a0, e);
     if (lend_pool) rt_.sp.set_cpu_pool(nullptr);
     return ok;
+}
+
+// ---- the looped read (Looped-Qwen4)
+//
+// The looped sequence runs per chunk, serially over the cards (no overlap across stages: every piece needs the rows the
+// piece before it wrote), as Prefill pieces (prefill.hpp LoopPiece) whose host rows travel in LoopHost:
+//   pass 0   the slot's session, layers [0, 28) split by stage: the anchor (before layer 12) goes to A, the state after layer 27
+//            to SP and S0 (the pass's last piece);
+//   pass p   the slot's loop session p, layers [12, 28) split by stage: the first piece starts from SP and runs the entry on A,
+//            the mixers read SP; the last writes SP (p < P-1) or runs LoopCD against S0;
+//   tail     the slot's session, layers [28, n_layers): the plain end of a chunk (K/V, logits, draft rows).
+// Each piece's output rows are the next piece's input (X), unless the next piece starts from SP.
+int64_t QfnRead::loop_chunk() const {
+    int64_t c = std::min<int64_t>({kLoopRows, rt_.o.prefill_chunk, rt_.read_cap()});
+    if (c >= 256) c = c / 256 * 256;
+    return std::max<int64_t>(c, 1);
+}
+
+// a view of the solo session of `stage` carrying the slot's loop session of `pass` there: what a loop piece's prompt path
+// works on.  Like `make_view`, plus the carve of the loop session (it holds the stage's core layers only, so its ordinals
+// start past the first), with the slot's own flags (the loop session has none of its own).
+void QfnRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int pass) const {
+    const basalt::core::SessionState& t = rt_.stage_slot_state(stage, rt_.loop_index(loop_slot_, pass));
+    const basalt::core::SessionState& real = stage == 0 ? *view : rt_.sviews[stage - 1][(size_t) loop_slot_];
+    v = stage == 0 ? rt_.ss : rt_.stages[stage - 1]->ss;
+    v.ucen = real.ucen;
+    v.lora = real.lora;
+    v.wide = real.wide;
+    v.gdn_state = t.gdn_state;
+    v.qsa_states = t.qsa_states;
+    v.gdn_ord0 = t.gdn_ord0;
+    v.gdn_alloc = t.gdn_alloc;
+    v.qsa_ord0 = t.qsa_ord0;
+    v.qsa_alloc = t.qsa_alloc;
+}
+
+bool QfnRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e) {
+    using basalt::prefill::LoopPiece;
+    const auto t0 = std::chrono::steady_clock::now();
+    const int P = rt_.loop_depth;
+    const int64_t n_layers = rt_.g.n_layers;
+    const int64_t row_floats = rt_.g.hc * rt_.g.n_embd;
+    if (loop_slot_ < 0 || P < 2 || !rt_.slot_looped(loop_slot_) || view == nullptr) {
+        e = "looped read: the slot holds no loop seat";
+        return false;
+    }
+    // the stages of the read, in layer order: the prompt path of each card with the slot's view on it
+    struct Stg {
+        basalt::prefill::Prefill* sp;
+        basalt::core::SessionState* slot_view;
+        int64_t lo, hi;
+        int dev;
+    };
+    std::vector<Stg> stg;
+    stg.push_back({&rt_.sp, view, 0, rt_.multi_gpu ? rt_.split_at[0] : n_layers, rt_.stage_device(0)});
+    for (size_t k = 1; k <= rt_.stages.size(); ++k)
+        stg.push_back({&rt_.stages[k - 1]->sp, &rt_.sviews[k - 1][(size_t) loop_slot_], rt_.stages[k - 1]->lb,
+                       rt_.stages[k - 1]->le, rt_.stage_device(k)});
+    if (rt_.loop_dev.size() < stg.size() || std::any_of(rt_.loop_dev.begin(), rt_.loop_dev.end(), [](auto* d) { return d == nullptr; })) {
+        e = "looped read: the loop weights are not on every stage's card";
+        return false;
+    }
+    for (const Stg& s : stg) chunk = std::min(chunk, s.sp->chunk());
+    LoopHost& h = loop_host();
+    if (chunk < 1 || !h.ensure(row_floats, e)) return false;
+
+    // the pieces of one chunk, in order
+    struct Piece {
+        size_t k;
+        int64_t lb, le;
+        int pass;       // 0: the slot's session (pass 0 and the tail), p: the loop session of pass p
+        bool tail;
+        enum { Embed, FromSP, FromX } in;
+    };
+    std::vector<Piece> plan;
+    const auto add = [&](int pass, bool tail, int64_t from, int64_t to) {
+        for (size_t k = 0; k < stg.size(); ++k) {
+            const int64_t lb = std::max(stg[k].lo, from), le = std::min(stg[k].hi, to);
+            if (lb >= le) continue;
+            Piece pc{k, lb, le, pass, tail, Piece::FromX};
+            if (pass == 0 && !tail && lb == 0) pc.in = Piece::Embed;
+            else if (pass >= 1 && lb == kCoreLb) pc.in = Piece::FromSP;
+            plan.push_back(pc);
+        }
+    };
+    add(0, false, 0, kCoreLe);
+    for (int p = 1; p < P; ++p) add(p, false, kCoreLb, kCoreLe);
+    add(0, true, kCoreLe, n_layers);
+    if (plan.empty() || plan.front().in != Piece::Embed || plan.back().le != n_layers) {
+        e = "looped read: the stages' layers do not make a looped sequence";
+        return false;
+    }
+
+    // the passes' sessions: one view per (pass, stage), built once for the read
+    std::vector<basalt::core::SessionState> loop_views((size_t) (P - 1) * stg.size());
+    for (int p = 1; p < P; ++p)
+        for (size_t k = 0; k < stg.size(); ++k) make_loop_view(loop_views[(size_t) (p - 1) * stg.size() + k], k, p);
+
+    // every prompt path goes back to the slot's own view when the read ends, whatever way it ends
+    std::vector<const basalt::core::SessionState*> bound;   // the session each prompt path holds now: the slot's, set by slot_read
+    for (const Stg& s : stg) bound.push_back(s.slot_view);
+    struct Rebind {
+        std::vector<Stg>& stg;
+        ~Rebind() {
+            for (Stg& s : stg) {
+                s.sp->set_session(*s.slot_view);
+                s.sp->set_ucen(s.slot_view->ucen);
+                s.sp->set_lora(s.slot_view->lora);
+            }
+        }
+    } rebind{stg};
+    const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
+    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+    struct PoolBack {
+        QfnEngine& rt;
+        bool on;
+        ~PoolBack() { if (on) rt.sp.set_cpu_pool(nullptr); }
+    } pool_back{rt_, lend_pool};
+
+    int64_t chunks = 0;
+    for (int64_t c0 = a0; c0 < b0; c0 += chunk, ++chunks) {
+        if (rt_.sp.should_stop && rt_.sp.should_stop()) { e = "cancelled"; return false; }
+        const int64_t n = std::min(chunk, b0 - c0);
+        for (size_t i = 0; i < plan.size(); ++i) {
+            const Piece& pc = plan[i];
+            Stg& s = stg[pc.k];
+            LoopPiece lp;
+            lp.lb = pc.lb;
+            lp.le = pc.le;
+            lp.pass = pc.tail ? 0 : pc.pass;
+            lp.core_lb = kCoreLb;
+            lp.core_le = kCoreLe;
+            lp.dev = pc.pass >= 1 ? rt_.loop_dev[pc.k] : nullptr;
+            lp.in = pc.in == Piece::Embed ? nullptr : pc.in == Piece::FromSP ? h.sp : h.x;
+            // the rows go on in X unless the next piece starts from SP (or none follows)
+            lp.out = i + 1 < plan.size() && plan[i + 1].in == Piece::FromX ? h.x : nullptr;
+            const bool core_end = !pc.tail && pc.le == kCoreLe;
+            if (pc.pass == 0 && !pc.tail && pc.lb <= kCoreLb && kCoreLb < pc.le) lp.anchor = h.a;
+            if (pc.pass >= 1 && pc.lb == kCoreLb) lp.anchor = h.a;
+            if (pc.pass >= 1 || (pc.pass == 0 && core_end)) lp.s_prev = h.sp;
+            if (core_end) {
+                lp.write_sprev = pc.pass < P - 1;     // the last pass has no later reader of the state before LoopCD
+                lp.loop_cd = pc.pass == P - 1;
+                lp.s0 = h.s0;
+            }
+            lp.last = pc.le == n_layers;
+            const basalt::core::SessionState& v = pc.pass == 0 ? *s.slot_view : loop_views[(size_t) (pc.pass - 1) * stg.size() + pc.k];
+            const basalt::core::OnDevice on(s.dev);
+            if (bound[pc.k] != &v) {
+                s.sp->set_session(const_cast<basalt::core::SessionState&>(v));
+                s.sp->set_ucen(s.slot_view->ucen);
+                s.sp->set_lora(s.slot_view->lora);
+                bound[pc.k] = &v;
+            }
+            // (a run advances its session's PLE token window: the slot's own window is advanced by its first piece only)
+            const int32_t keep0 = s.slot_view->ple_prev[0], keep1 = s.slot_view->ple_prev[1];
+            s.sp->set_loop_piece(lp);
+            const bool ok = s.sp->run(ids + c0, n, c0, e);
+            if (&v == s.slot_view && !(pc.pass == 0 && !pc.tail && pc.lb == 0)) {
+                s.slot_view->ple_prev[0] = keep0;
+                s.slot_view->ple_prev[1] = keep1;
+            }
+            if (!ok) return false;
+        }
+    }
+    basalt::log::info("basalt serve", "looped read: %lld tokens, %d passes, %lld chunks of at most %lld, %zu pieces each, "
+                         "%.0f ms", (long long) (b0 - a0), P, (long long) chunks, (long long) chunk, plan.size(),
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return true;
 }
 
 bool QfnRead::finish(std::string& e) {

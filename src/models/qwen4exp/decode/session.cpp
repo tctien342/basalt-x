@@ -40,8 +40,10 @@ uint64_t gdn_state_floats(const ModelGeometry& g) {
            (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
 }
 
+/// `own_lease`: the session owns a lease although its carve does not begin at layer 0 (a Looped-Qwen4 loop session on the
+/// stage that holds the first loop layers: its pages are its own, the other stages' tables follow its lease).
 bool init_host_lease(const ModelGeometry& g, int64_t max_cells, SessionState& s, int64_t lo, int64_t hi,
-                     std::span<const basalt::kernels::KvHostPools> backing, SharedKvPages* pool) {
+                     std::span<const basalt::kernels::KvHostPools> backing, SharedKvPages* pool, bool own_lease = false) {
     if (s.host_lease || s.host_pages) return false;
     if (pool == nullptr) return backing.empty();
     const int64_t interval = std::max<int64_t>(g.qsa_interval, 1);
@@ -54,7 +56,7 @@ bool init_host_lease(const ModelGeometry& g, int64_t max_cells, SessionState& s,
         return false;
     }
     std::unique_ptr<SharedKvPages::Lease> lease;
-    if (lo == 0) lease = std::make_unique<SharedKvPages::Lease>(*pool);
+    if (lo == 0 || own_lease) lease = std::make_unique<SharedKvPages::Lease>(*pool);
     const size_t bytes = SharedKvPages::pages_for((uint32_t) max_cells) * sizeof(int32_t);
     auto e = cudaMalloc(&s.host_pages, bytes);
     if (e == cudaSuccess) e = cudaMemsetAsync(s.host_pages, 0xff, bytes, nullptr);
@@ -188,10 +190,10 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
 
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo, int64_t layer_hi,
-                         std::span<const basalt::kernels::KvHostPools> host_backing, SharedKvPages* shared_pages) {
+                         std::span<const basalt::kernels::KvHostPools> host_backing, SharedKvPages* shared_pages, bool own_lease) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
-    if (!init_host_lease(g, max_cells, s, layer_lo, layer_hi, host_backing, shared_pages)) return 0;
+    if (!init_host_lease(g, max_cells, s, layer_lo, layer_hi, host_backing, shared_pages, own_lease)) return 0;
     uint8_t* p = (uint8_t*) base;
     uint64_t used = 0;
     auto take = [&](uint64_t bytes) {

@@ -767,7 +767,7 @@ bool Runtime::batch_round() {
             }
         }
         const auto all_pipe_ok = [&](const std::vector<int>& ss) {
-            return !ss.empty() && std::all_of(ss.begin(), ss.end(), [&](int b) { return slot_session(b).split_pipeline_capable(); });
+            return !ss.empty() && std::all_of(ss.begin(), ss.end(), [&](int b) { return slot_session(b).split_pipeline_capable() && slot_session(b).batch_class() == 0; });
         };
         const int cap = !avail.empty() ? slot_session(avail[0]).batch_rows() : 0;
         if (!avail.empty() && !any_reading && all_pipe_ok(avail)) {
@@ -881,7 +881,7 @@ bool Runtime::batch_round() {
     }
     lone_round = act.size() == 1;
     const auto all_act_pipe_ok = [&] {
-        return std::all_of(act.begin(), act.end(), [&](int b) { return slot_session(b).split_pipeline_capable(); });
+        return std::all_of(act.begin(), act.end(), [&](int b) { return slot_session(b).split_pipeline_capable() && slot_session(b).batch_class() == 0; });
     };
     const auto ms_since = [](const Clock::time_point t0) {
         return std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
@@ -993,8 +993,24 @@ bool Runtime::batch_round() {
         }
     }
 
-    const std::vector<std::vector<size_t>> groups =
+    // a window never mixes session classes (a looped slot's window runs its passes beside nothing else): the groups the policy
+    // formed are cut by class, keeping the slot order inside each
+    std::vector<std::vector<size_t>> groups =
         measured ? gpolicy.groups(rows, batch_cap, basalt::kernels::kWindowSegsMax) : batch_groups(rows, batch_cap);
+    {
+        std::vector<std::vector<size_t>> by_class;
+        for (const std::vector<size_t>& group : groups) {
+            std::vector<std::pair<int, std::vector<size_t>>> parts;   // (class, members), in order of first appearance
+            for (const size_t i : group) {
+                const int cls = slot_session(act[i]).batch_class();
+                auto it = std::find_if(parts.begin(), parts.end(), [&](const auto& p) { return p.first == cls; });
+                if (it == parts.end()) it = parts.insert(parts.end(), {cls, {}});
+                it->second.push_back(i);
+            }
+            for (auto& p : parts) by_class.push_back(std::move(p.second));
+        }
+        groups = std::move(by_class);
+    }
     last_round_rows = 0;
     for (const int r : rows) last_round_rows += r;
     if (measured && (n_act > 1 || serial_measured) && ++gp_rounds_ % 256 == 0)

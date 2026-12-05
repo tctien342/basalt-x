@@ -17,7 +17,9 @@
 namespace basalt::core {
 
 struct Verifier::WindowRecorder {
-    WindowRecorder(Verifier& v, int T, cudaStream_t cs, std::string& err) : v_(v), T(T), cs(cs), err(err) {}
+    /// `pc`: a looped window's piece (null: the stage's whole window, as ever); it records layers [a_, b_) of the stage.
+    WindowRecorder(Verifier& v, int T, cudaStream_t cs, std::string& err, const LoopPiece* pc = nullptr)
+        : v_(v), T(T), cs(cs), err(err), pc_(pc), a_(pc ? pc->a : v.lb_), b_(pc ? pc->b : v.le_), pass_(pc ? pc->pass : 0) {}
 
     bool run();
     bool inputs();
@@ -29,6 +31,10 @@ struct Verifier::WindowRecorder {
     bool dense_ffn(int64_t l, const LayerView& v);   // a dense model's feed-forward in place of the router, the experts and the combine
     bool layer_tail(int64_t l);                       // after the layer's output: the last layer's write, a control vector
     bool head();
+    // Looped-Qwen4 hooks (loop_window.cpp): before pre(l) (anchor tap, entry, mixer) and after the piece's last core layer
+    bool loop_before(int64_t l);
+    bool loop_after();
+    bool loop_out();                                  // a piece that ends before the head: hand-out, loop back or keep
     float* Rt(int t) const { return v_.R_ + (size_t) t * HC * N; }
     void stamp(int64_t l, int i) const {
         if (v_.prof_on_) kernels::gpu_stamp(v_.prof_, (int) (l * kProfPer + i), cs);
@@ -39,6 +45,10 @@ struct Verifier::WindowRecorder {
     int T;
     cudaStream_t cs;
     std::string& err;
+    const LoopPiece* pc_;                 // null: a plain window
+    const int64_t a_, b_;                 // the layers recorded: [lb_, le_) for a plain window
+    const int pass_;                      // the loop pass whose replay rows and sessions the piece uses (0: the window's own)
+    bool after_loop_op_ = false;          // the next read follows a loop op, not a combine kernel
     const ModelGeometry& g = *v_.g_;
     const WeightTable& wt = *v_.wt_;
     SessionState& ss = *v_.ss_;
@@ -51,7 +61,7 @@ struct Verifier::WindowRecorder {
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     const int64_t HS = (int64_t) kernels::NG_HIST * kernels::ple_hc_dim();
     const int64_t TS = (s.idx_block - 1) * ID;
-    const bool ple_on = ss.ple.ready() && v_.ple_stage();
+    const bool ple_on = ss.ple.ready() && v_.ple_stage() && a_ <= 1 && 1 < b_;
     const bool dm = v_.dm_ != nullptr && (!v_.batch_rec_ || (v_.batch_dm_ && T <= v_.dm_rows_));   // the device-planned tail (one group; a batch window of more rows than it holds plans on the host)
     // max thinking: a layer past the wide boundary routes every row with the wide stride (a row that does not think
     // keeps the model's picks and pads the rest); only the device-planned all-resident path takes it

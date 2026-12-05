@@ -24,6 +24,76 @@ basalt::core::SessionState& QfnEngine::stage_slot_state(size_t k, int b) {
 
 int QfnEngine::stage_device(size_t k) const { return k == 0 ? 0 : stages[k - 1]->dev; }
 
+// ---- Looped-Qwen4 seats.  The loop sessions (depth - 1 per seat, per stage) follow the real slots in the stage lists: engine index
+// o.batch + seat * (depth - 1) + (pass - 1).  A slot holds at most one seat; every per-slot operation below that moves the slot's
+// state or cells (zero, K/V backing and trim, copy-on-write, prefix fork, running state, saved cells) covers its loop sessions too, at
+// the same positions.  What stays the real slot's alone: the draft layer's K/V, the pictures, the PLE history, the slot's cap.
+int QfnEngine::loop_index(int b, int p) const {
+    if (b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0 || p < 1 || p >= loop_depth) return -1;
+    return o.batch + seat_of_[(size_t) b] * (loop_depth - 1) + (p - 1);
+}
+
+bool QfnEngine::slot_looped(int b) const { return b >= 0 && b < (int) seat_of_.size() && seat_of_[(size_t) b] >= 0; }
+
+QfnEngine::LoopSet QfnEngine::loop_of(int b) const {
+    LoopSet s;
+    for (int p = 1; p < loop_depth && s.n < 2; ++p)
+        if (const int i = loop_index(b, p); i >= 0) s.v[s.n++] = i;
+    return s;
+}
+
+// the slot's sessions on every stage: its own, then each loop session's (the order its saved state is in)
+std::vector<QfnEngine::Shard> QfnEngine::slot_shards(int b) {
+    std::vector<Shard> v;
+    const LoopSet ls = loop_of(b);
+    for (int i = -1; i < ls.n; ++i)
+        for (size_t k = 0; k < snapshot_stages(); ++k)
+            v.push_back({k, &stage_slot_state(k, i < 0 ? b : ls.v[i]), i < 0});
+    return v;
+}
+
+// the loop sessions carry the slot's per-row flags (the verifier reads them from the real slot, the prompt path's views from these)
+void QfnEngine::loop_flags(int b) {
+    const LoopSet ls = loop_of(b);
+    for (int i = 0; i < ls.n; ++i)
+        for (size_t k = 0; k <= stages.size(); ++k) {
+            const basalt::core::SessionState& r = stage_slot_state(k, b);
+            basalt::core::SessionState& l = stage_slot_state(k, ls.v[i]);
+            l.ucen = r.ucen;
+            l.lora = r.lora;
+            l.wide = r.wide;
+        }
+}
+
+// on: slot b holds a seat (its own, else a free one: the program layer freed one beforehand); off: it gives its seat back
+bool QfnEngine::loop_bind(int b, bool on) {
+    if (!on) {
+        loop_unbind(b);
+        return true;
+    }
+    if (loop_depth < 2 || b < 0 || b >= (int) seat_of_.size()) return false;
+    if (seat_of_[(size_t) b] < 0) {
+        const auto free_seat = std::find(seat_holder_.begin(), seat_holder_.end(), -1);
+        if (free_seat == seat_holder_.end()) {
+            basalt::log::error("basalt serve", "loop: slot %d finds no free loop seat", b);
+            return false;
+        }
+        seat_of_[(size_t) b] = (int) (free_seat - seat_holder_.begin());
+        *free_seat = b;
+    }
+    loop_flags(b);
+    return true;
+}
+
+// the seat goes back; the cells of its loop sessions go back to the pool with it (their state is garbage for the next holder)
+void QfnEngine::loop_unbind(int b) {
+    if (!slot_looped(b)) return;
+    const LoopSet ls = loop_of(b);
+    for (int i = 0; i < ls.n; ++i) slot_kv_trim_one(ls.v[i], 0);
+    seat_holder_[(size_t) seat_of_[(size_t) b]] = -1;
+    seat_of_[(size_t) b] = -1;
+}
+
 // a view of the stage's solo session (its scratch) carrying slot b's sequence state on that stage: what the prompt path
 // works on for a prompt read into that slot
 void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
@@ -57,6 +127,8 @@ bool QfnEngine::zero_slot(int b, std::string& e) {
         const basalt::core::OnDevice on(k == 0 ? 0 : stages[k - 1]->dev);
         if (bslot_ss.empty() || (&u == &ss && stages.empty())) basalt::core::session_zero(u, g, nullptr, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
         else basalt::core::slot_state_zero(u, g, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
+        const LoopSet ls = loop_of(b);   // a looped slot's extra passes start from nothing with it
+        for (int i = 0; i < ls.n; ++i) basalt::core::slot_state_zero(*bslot_ss[k][(size_t) ls.v[i]], g, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
         if (cudaStreamSynchronize(k == 0 ? main_stream : stages[k - 1]->stream) != cudaSuccess) {
             e = std::string("zeroing slot ") + std::to_string(b) + "'s state: " + cudaGetErrorString(cudaGetLastError());
             return false;
@@ -179,6 +251,14 @@ bool QfnEngine::copy_shared_edge(int b, int32_t from, int32_t to, int cells, std
 }
 
 bool QfnEngine::shared_write(int b, int64_t first, int64_t end, std::string& e) {
+    if (!shared_write_one(b, first, end, e)) return false;
+    const LoopSet ls = loop_of(b);
+    for (int i = 0; i < ls.n; ++i)
+        if (!shared_write_one(ls.v[i], first, end, e)) return false;
+    return true;
+}
+
+bool QfnEngine::shared_write_one(int b, int64_t first, int64_t end, std::string& e) {
     auto* lease = slot_state(b).host_lease;
     if (!lease || first >= end) return true;
     const auto cow = basalt::core::prepare_shared_kv_write(*lease, (uint32_t) first, (uint32_t) end,
@@ -193,7 +273,17 @@ bool QfnEngine::shared_write(int b, int64_t first, int64_t end, std::string& e) 
     return cow.has_value();
 }
 
+// the donor's loop sessions fork into the recipient's (a looped conversation is reused only by a looped request, so both hold seats)
 Result QfnEngine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen) {
+    if (slot_looped(b) != slot_looped(donor)) return {Status::Refused, "shared host KV: donor and recipient differ in the loop"};
+    Result r = fork_shared_core(b, donor, cells, committed, ucen, true);
+    const LoopSet to = loop_of(b), from = loop_of(donor);
+    for (int i = 0; r.ok() && i < to.n; ++i) r = fork_shared_core(to.v[i], from.v[i], cells, committed, ucen, false);
+    return r;
+}
+
+// `real`: the slot's own session (its draft store forks with it); else one of its loop sessions
+Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t committed, bool ucen, bool real) {
     using basalt::core::SharedKvPages;
     constexpr auto ps = SharedKvPages::cells_per_page;
     auto& source = slot_state(donor);
@@ -207,7 +297,7 @@ Result QfnEngine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t co
     if (!backed.ok()) return backed;
     std::string e;
     if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return {Status::Error, e};
-    if (mtp_on && (!batch_spec || !mtp.fork_store(donor, b, cells, committed, e)))
+    if (real && mtp_on && (!batch_spec || !mtp.fork_store(donor, b, cells, committed, e)))
         return {Status::Refused, e.empty() ? "shared host KV: private draft store unavailable" : e};
     // Restore only the retained edge and pooled indexer. GDN/PLE/tail were restored privately by the caller.
     const size_t pages = (size_t) cells / ps;
@@ -241,6 +331,13 @@ Result QfnEngine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t co
 }
 
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+    Result r = slot_kv_back_one(b, positions);
+    const LoopSet ls = loop_of(b);
+    for (int i = 0; r.ok() && i < ls.n; ++i) r = slot_kv_back_one(ls.v[i], positions);
+    return r;
+}
+
+Result QfnEngine::slot_kv_back_one(int b, int64_t positions) {
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {
         using basalt::core::SharedKvPages;
@@ -276,6 +373,13 @@ Result QfnEngine::slot_kv_back(int b, int64_t positions) {
 void QfnEngine::slot_kv_trim(int b, int64_t positions) {
     std::string e;
     if (positions <= 0 && !mrope_host.empty()) vis_set(b, {}, false, e);
+    slot_kv_trim_one(b, positions);
+    const LoopSet ls = loop_of(b);
+    for (int i = 0; i < ls.n; ++i) slot_kv_trim_one(ls.v[i], positions);
+}
+
+void QfnEngine::slot_kv_trim_one(int b, int64_t positions) {
+    std::string e;
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {
         using basalt::core::SharedKvPages;
@@ -324,10 +428,14 @@ void QfnEngine::room_take() {
 
 uint64_t QfnEngine::slot_room_wanted(int b, int64_t positions) {
     if (kv_floor <= 0) return 0;
-    basalt::core::SessionState& u = slot_state(b);
-    if (o.batch > 0 && cells_needed(u, positions) <= basalt::core::session_kv_cells(u)) return 0;   // no grow is due (slot_kv_back)
-    const int64_t cells = o.batch > 0 ? slot_cells(u, positions) : std::min<int64_t>(std::max<int64_t>(positions + kKvGrowCells, kv_floor), u.max_cells);
-    const int64_t add = std::max<int64_t>(0, (int64_t) basalt::core::session_kv_grow_bytes(u, cells));
+    int64_t add = 0;   // the slot's grow and its loop sessions'
+    const LoopSet ls = loop_of(b);
+    for (int i = -1; i < ls.n; ++i) {
+        basalt::core::SessionState& u = slot_state(i < 0 ? b : ls.v[i]);
+        if (o.batch > 0 && cells_needed(u, positions) <= basalt::core::session_kv_cells(u)) continue;   // no grow is due (slot_kv_back)
+        const int64_t cells = o.batch > 0 ? slot_cells(u, positions) : std::min<int64_t>(std::max<int64_t>(positions + kKvGrowCells, kv_floor), u.max_cells);
+        add += std::max<int64_t>(0, (int64_t) basalt::core::session_kv_grow_bytes(u, cells));
+    }
     if (add <= 0) return 0;
     const int64_t room = room_above_reserve();
     return add > room ? (uint64_t) (add - room) : 0;
@@ -340,8 +448,13 @@ int64_t QfnEngine::room_above_reserve() const {
 }
 
 int64_t QfnEngine::slot_kv_bytes(int b) {
-    basalt::core::SessionState& u = slot_state(b);
-    return (int64_t) (basalt::core::session_kv_mapped_bytes(u) + basalt::core::session_kv_bytes_for(u, 0));
+    int64_t n = 0;
+    const LoopSet ls = loop_of(b);
+    for (int i = -1; i < ls.n; ++i) {
+        basalt::core::SessionState& u = slot_state(i < 0 ? b : ls.v[i]);
+        n += (int64_t) (basalt::core::session_kv_mapped_bytes(u) + basalt::core::session_kv_bytes_for(u, 0));
+    }
+    return n;
 }
 
 std::string QfnEngine::kv_line(int b) {
@@ -364,12 +477,12 @@ std::string QfnEngine::kv_line(int b) {
 
 size_t QfnEngine::running_bytes(int b) {
     size_t bytes = kHeadBytes;
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
-        const auto& u = stage_slot_state(k, b);
+    for (const Shard& sh : slot_shards(b)) {   // (a loop session keeps no PLE history)
+        const auto& u = *sh.s;
         basalt::core::ConversationStateSizes z;
         std::string err;
         if (!basalt::core::conversation_session_sizes(g, u, z, err)) return 0;
-        bytes += z.gdn + (u.ple_hist ? z.ple : 0) + (size_t) u.qsa_alloc * (z.tail + z.dead + z.block_pos);
+        bytes += z.gdn + (sh.real && u.ple_hist ? z.ple : 0) + (size_t) u.qsa_alloc * (z.tail + z.dead + z.block_pos);
     }
     return bytes;
 }
@@ -395,20 +508,16 @@ bool QfnEngine::slot_running_state(int b, int64_t pos, bool save, basalt::core::
     s.peer_device = -1;
     s.peer_stream = nullptr;
     s.further.clear();
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
-        const auto& shard = stage_slot_state(k, b);
+    if (snapshot_stages() > 1) s.peer_device = stage_device(1);
+    for (size_t k = 2; k < snapshot_stages(); ++k) s.further.push_back({{}, nullptr, stage_device(k)});
+    for (const Shard& sh : slot_shards(b)) {   // the slot's regions on each stage, then each loop session's after them
+        const size_t k = sh.k;
+        const auto& shard = *sh.s;
         basalt::core::ConversationStateSizes z;
         if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
-        auto* regions = &s.regions;
-        if (k == 1) {
-            s.peer_device = stage_device(k);
-            regions = &s.peer_regions;
-        } else if (k > 1) {
-            s.further.push_back({{}, nullptr, stage_device(k)});
-            regions = &s.further.back().regions;
-        }
+        auto* regions = k == 0 ? &s.regions : k == 1 ? &s.peer_regions : &s.further[k - 2].regions;
         regions->push_back({shard.gdn_state, z.gdn});
-        if (shard.ple_hist) regions->push_back({shard.ple_hist, z.ple});
+        if (sh.real && shard.ple_hist) regions->push_back({shard.ple_hist, z.ple});
         for (int64_t j = 0; j < shard.qsa_alloc; ++j) {
             const auto& st = shard.qsa_states[shard.qsa_ord0 + j];
             regions->push_back({st.idx_tail, z.tail});
@@ -434,9 +543,10 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
     }
     // The indexer's spare pooled row is a copy of the partial block's dead keys.
     const size_t row = (size_t) pos / (size_t) basalt::kernels::qsa_real_shapes().idx_block;
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
+    for (const Shard& sh : slot_shards(b)) {   // (a looped slot's loop sessions too)
+        const size_t k = sh.k;
         const basalt::core::OnDevice on(stage_device(k));
-        const auto& shard = stage_slot_state(k, b);
+        const auto& shard = *sh.s;
         basalt::core::ConversationStateSizes z;
         if (!shared_device_current(stage_device(k)) || !basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
         for (int64_t j = 0; z.dead > 0 && j < shard.qsa_alloc; ++j) {
@@ -454,8 +564,8 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
 
 size_t QfnEngine::slot_cells_bytes(int b, int64_t positions) {
     size_t n = 0;
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
-        const auto& u = stage_slot_state(k, b);
+    for (const Shard& sh : slot_shards(b)) {
+        const auto& u = *sh.s;
         for (int64_t j = 0; j < u.qsa_alloc; ++j)
             n += basalt::core::conversation_kv_bytes(u.qsa_states[u.qsa_ord0 + j], g, positions, true);
     }
@@ -467,10 +577,11 @@ bool QfnEngine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>
     solo_leave(e);
     if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
     kv.clear();
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
+    for (const Shard& sh : slot_shards(b)) {
+        const size_t k = sh.k;
         const basalt::core::OnDevice on(stage_device(k));
         if (!shared_device_current(stage_device(k))) { e = "saving cells: wrong stage device"; return false; }
-        const auto& u = stage_slot_state(k, b);
+        const auto& u = *sh.s;
         for (int64_t j = 0; j < u.qsa_alloc; ++j) {
             kv.emplace_back();
             if (!basalt::core::conversation_kv_save(kv.back(), u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
@@ -488,13 +599,14 @@ bool QfnEngine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>
 bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e) {
     solo_leave(e);
     size_t count = draft_cells() ? 1 : 0;
-    for (size_t k = 0; k < snapshot_stages(); ++k) count += (size_t) stage_slot_state(k, b).qsa_alloc;
+    const std::vector<Shard> shards = slot_shards(b);   // the slot's layers, then each loop session's
+    for (const Shard& sh : shards) count += (size_t) sh.s->qsa_alloc;
     if (kv.size() != count) { e = "cells of another layout"; return false; }
     if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
     if (slot_state(b).host_lease) {
         size_t i = 0;
-        for (size_t k = 0; k < snapshot_stages(); ++k) {
-            const auto& u = stage_slot_state(k, b);
+        for (const Shard& sh : shards) {
+            const auto& u = *sh.s;
             for (int64_t j = 0; j < u.qsa_alloc; ++j)
                 if (!basalt::core::conversation_kv_validate(kv[i++], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e))
                     return false;
@@ -508,10 +620,11 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
     }
     if (!shared_write(b, 0, positions, e)) return false;
     size_t i = 0;
-    for (size_t k = 0; k < snapshot_stages(); ++k) {
+    for (const Shard& sh : shards) {
+        const size_t k = sh.k;
         const basalt::core::OnDevice on(stage_device(k));
         if (!shared_device_current(stage_device(k))) { e = "restoring cells: wrong stage device"; return false; }
-        const auto& u = stage_slot_state(k, b);
+        const auto& u = *sh.s;
         for (int64_t j = 0; j < u.qsa_alloc; ++j)
             if (!basalt::core::conversation_kv_restore(kv[i++], u.qsa_states[u.qsa_ord0 + j], g, positions, true, e)) return false;
         if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "restoring cells: synchronizing the shard failed"; return false; }
@@ -617,7 +730,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         return back.finish(e) && read_windows(*self, ids, r.pos, r.pos + r.n_tokens, r, e);
     };
     const auto read_prompt = [&] {
-        QfnRead rd(*this, &view, ids, last, !stages.empty() && batch_spec ? b : -1);
+        QfnRead rd(*this, &view, ids, last, !stages.empty() && batch_spec ? b : -1, slot_looped(b) ? b : -1);
         const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
         // the read advanced the PLE hash's token window on the view: it is the slot's
         slot.ple_prev[0] = view.ple_prev[0];

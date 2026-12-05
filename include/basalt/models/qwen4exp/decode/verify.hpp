@@ -42,7 +42,7 @@
 #include <vector>
 
 namespace basalt::kernels::cpu { class ExpertPool; }
-namespace basalt::kernels { struct DmMixLayer; }
+namespace basalt::kernels { struct DmMixLayer; struct LoopDev; }
 
 namespace basalt::core {
 class LoadPlan;
@@ -313,7 +313,11 @@ public:
     //
     // No drafting here: the caller supplies the tokens of every segment.  `init_slots` once after `init` (S <= max_t); a layer
     // split's stages each get their own sessions, and run_slot_segs/commit_slots continue into the next stage.
-    bool init_slots(const std::vector<SessionState*>& slots, std::string& err);
+    ///
+    /// `n_loop` > 0 (Looped-Qwen4, set_loop first): the LAST n_loop sessions are loop sessions, carved over this stage's part of the
+    /// core, [max(lb_, core_lb), min(le_, core_le)) (their gdn_ord0 / qsa_ord0 are that range's); their QSA tables exist only
+    /// for those layers and they have no PLE history.  They are run only by run_loop_segs.
+    bool init_slots(const std::vector<SessionState*>& slots, std::string& err, int n_loop = 0);
     int n_slots() const { return (int) slots_.size(); }
     /// Captures every window width's graph now (the solo windows, and the batch windows when slots exist), so no
     /// request pays a capture while others decode.  After the verifier is configured.
@@ -323,6 +327,21 @@ public:
     /// not listed are not touched, so an idle slot keeps its state (a finished conversation it may continue later).
     bool run_slot_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0,
                        PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+    /// Looped-Qwen4: this stage's loop weights (kernels/loop.hpp, uploaded on this verifier's device), the core [core_lb, core_le)
+    /// (12, 28) and the shared mapped "loop back" rows (max_t rows: [R][bo][inj], cudaHostAllocMapped|Portable, the engine owns it).
+    /// Allocates this stage's anchor / s0 / s_prev rows, loop scratch and per-pass commit replay rows for its core layers.
+    /// Call after init (and set_stage/set_next) and before init_slots, on every stage, with the same back buffer.
+    bool set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, int64_t core_le, float* back, std::string& err);
+    /// A looped window (call on stage 0; it drives every stage through next_, piece by piece - see loop_window.cpp): rows / lens / S /
+    /// tokens / pos / pool / user / out as run_slot_segs (every segment looped); loop_slots[(p - 1) * S + s] = the slot index
+    /// of segment s's pass-p loop session (the same index on every stage).  The slots' sampling, ucen, LoRA mask and max
+    /// thinking apply to every pass.  The window's commit is commit_slots / commit_slots_begin / commit_slots_end as for a
+    /// plain window: every piece is committed with the same n_keep.
+    bool run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
+                       const int* loop_slots, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+    /// --profile: host-measured ms per window of each piece of the looped windows since the last call (launch to sync, the
+    /// CPU experts' service included), one line per piece; empty before any looped window.  Stage 0 reports the chain.
+    std::string loop_report();
     /// Keep the first n_keep[s] (1..lens[s]) rows of segment s: its slot's state advances by those tokens only and
     /// is exactly what a solo commit of that many leaves.
     bool commit_slots(const int* n_keep, std::string& err);
@@ -544,10 +563,64 @@ private:
     bool batch_stream_ = false;            ///< a slot's QSA K/V is streamed: batch windows resolve before attending
     void* arena_b_ = nullptr;
     int64_t last_pos_b_[basalt::kernels::kVerifyMaxT] = {};
-    bool capture_batch(int R, std::string& err);
+    struct LoopPiece;
+    bool capture_batch(int R, std::string& err, const LoopPiece* pc = nullptr);
     void collect_profile();   // --profile: add the last window's stamps to prof_sum_
-    bool capture_commit_batch(int R, std::string& err);
-    bool stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0, std::string& err);
+    bool capture_commit_batch(int R, std::string& err, const LoopPiece* pc = nullptr);
+    /// `flag_slots` (looped pieces): the REAL slot of each segment, whose ucen / LoRA mask / max thinking / rope offset / sampling the
+    /// rows carry while `slots` names the sessions (loop sessions) whose state the rows use; null: the same.
+    bool stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0, std::string& err,
+                     const int* flag_slots = nullptr, const LoopPiece* pc = nullptr);
+    /// The launch of a staged batch window's graph `ex` over layers [a, b) of this stage and the wait for it (the host serves the
+    /// rings of those layers, with the device-planned tail's begin / end around it), the window checks and the counters.
+    bool batch_launch(cudaGraphExec_t ex, int64_t a, int64_t b, PoolMultiFn pool, void* user, std::string& err);
+
+    // ---- Looped-Qwen4 windows (loop_window.cpp): a window is a sequence of PIECES, each one captured batch graph on one stage
+    // over a layer sub-range, whose rows are bound to the real slots or to the pass-p loop sessions.
+    enum LoopIn { kLpEmbed, kLpHandIn, kLpBack, kLpKeep };
+    enum LoopOut { kLpHandOut, kLpBackOut, kLpKeepOut, kLpHead };
+    struct LoopPiece {
+        Verifier* v = nullptr;     ///< the stage that runs it
+        int idx = 0;               ///< its number in the window's list (the graph key)
+        int64_t a = 0, b = 0;      ///< its layers [a, b) (physical ids; ring and plan indices stay l - lb_)
+        int pass = 0;              ///< 0: the real slots' rows (the model's own layers, the tail); p >= 1: pass p's loop sessions
+        bool tail = false;         ///< layers past the core, after the last pass
+        LoopIn in = kLpEmbed;
+        LoopOut out = kLpHead;
+    };
+    const basalt::kernels::LoopDev* loop_dev_ = nullptr;
+    int64_t loop_cl_ = 0, loop_ch_ = 0;   ///< the core [loop_cl_, loop_ch_)
+    int loop_n_sess_ = 0;                 ///< the loop sessions at the end of slots_
+    float* loop_back_ = nullptr;          ///< the shared loop-back rows
+    float *loop_anchor_ = nullptr, *loop_s0_ = nullptr, *loop_sp_ = nullptr;   ///< [max_t][hc][n] each (null where this stage has no use)
+    void* loop_scratch_ = nullptr;
+    void* loop_arena_ = nullptr;
+    struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
+    std::vector<LoopRep> loop_rep_;       ///< pass p >= 1's replay rows of this stage's core GDN / QSA layers ([p - 1])
+    int64_t loop_g0_ = 0, loop_ng_ = 0, loop_q0_ = 0, loop_nq_ = 0;   ///< those layers' first ordinals and counts
+    /// The replay rows of the layer with ordinal `gi` / `qi` of pass `pass` (0: the window's own, indexed by ordinal).
+    float* rep_qkv(int pass, int64_t gi) const;
+    float* rep_h(int pass, int64_t gi) const;
+    float* rep_gate(int pass, int64_t gi) const;
+    float* rep_beta(int pass, int64_t gi) const;
+    float* rep_idx(int pass, int64_t qi) const;
+    static uint64_t lkey_of(uint64_t bk, int idx) { return bk | ((uint64_t) idx << 48); }   ///< a piece's graph key (bits 48-52)
+    std::map<uint64_t, cudaGraphExec_t> exec_lp_;   ///< a piece's window graph, by lkey_of(bkey(R), idx)
+    std::map<uint64_t, cudaGraphExec_t> commit_lp_; ///< its commit graph, by lkey_of(R, idx)
+    // stage 0 only: the plan and the window just run, for its commit
+    std::vector<LoopPiece> loop_plan_;
+    struct LoopRun { int piece = 0; int R = 0, S = 0; std::vector<int> slots, lens; std::vector<int64_t> pos0; std::vector<int32_t> tokens; };
+    std::vector<LoopRun> loop_runs_;
+    bool loop_commit_pending_ = false;    ///< a looped window ran and is not committed
+    bool loop_commit_done_ = false;       ///< commit_slots_begin committed every piece: commit_slots_end has nothing left
+    std::vector<double> loop_ms_;         ///< per piece: host ms summed since loop_report
+    int64_t loop_windows_ = 0;
+    bool loop_plan(std::string& err);     ///< builds loop_plan_ from the chain (once)
+    bool loop_run_piece(const LoopPiece& pc, const int* slot_ids, const int* flag_slots, const int* lens, int S,
+                        const int32_t* tokens, const int64_t* pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+    bool loop_commit(const int* n_keep, std::string& err);
+    bool loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, std::string& err);
+    void loop_release();
     basalt::kernels::SamplerParams sampling_ = [] {
         basalt::kernels::SamplerParams s;
         s.greedy = true;
@@ -588,7 +661,7 @@ private:
     void stage_inputs(int T, const int32_t* tokens, int64_t pos0);
     bool staged_ = false;
     bool capture_commit(std::string& err);
-    bool record_window(int T, cudaStream_t cs, std::string& err);
+    bool record_window(int T, cudaStream_t cs, std::string& err, const LoopPiece* pc = nullptr);
     double prof_graph0_ = 0;                        // the graph's start to layer 0's first stamp (ns, summed)
     static constexpr int kProfPer = 33;              // stamps per layer (32 left the hc-read second
                                       // half's up-stamp at slot 32 = the next layer's slot 0: D8)

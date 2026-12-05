@@ -29,10 +29,10 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     const int64_t gi = gdn_idx[(size_t) l];
     float* state = ss.gdn_state + (size_t) (gi - ss.gdn_ord0) * gdn_floats;
     float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
-    float* qkv = v_.qkv_L_ + (size_t) gi * MT * C;
-    float* hb = v_.h_L_ + (size_t) gi * MT * C;
-    float* gate = v_.gate_L_ + (size_t) gi * MT * HV;
-    float* beta = v_.beta_L_ + (size_t) gi * MT * HV;
+    float* qkv = v_.rep_qkv(pass_, gi);   // (pass 0: qkv_L_ + gi * MT * C, the window's own rows; a loop pass: its own)
+    float* hb = v_.rep_h(pass_, gi);
+    float* gate = v_.rep_gate(pass_, gi);
+    float* beta = v_.rep_beta(pass_, gi);
     PdlScope ps(pdl);   // the layer's GDN kernels, after the hc read
     namespace lk = basalt::models::qwen4exp::lora;
     const bool lw = (v_.lora_win_ & Verifier::kLwGdn) != 0;   // GDN adapter hooks

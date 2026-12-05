@@ -1,0 +1,120 @@
+// src/models/qwen4exp/prefill/loop.cpp - Looped-Qwen4 prompt pieces; see the folder README.
+//
+// A piece (Prefill::set_loop_piece) is one run() over a sub-range of the stage's layers.  Between layers the prefill's R
+// is the FLUSHED state ([T][hc*n_embd], bo already folded in by gr_write), so the loop ops take bo = null and the
+// next layer's norm starts from the changed R: the write that precedes a boundary where an op changes R is never
+// fused with the next half's norm (loop_changes), and `normed` is false there.
+#include "run.hpp"
+#include "basalt/models/qwen4exp/kernels/loop.hpp"
+#include <exception>
+#include <string>
+
+namespace basalt::prefill {
+using namespace detail;
+
+namespace {
+
+int mixer_index(const kernels::LoopDev& d, int64_t l) {
+    for (int i = 0; i < d.n_mix; ++i)
+        if (d.mix_layer[i] == l) return i;
+    return -1;
+}
+
+}  // namespace
+
+bool Prefill::Run::loop_check() {
+    auto fail = [&](const std::string& why) {
+        err = "prefill: loop piece: " + why;
+        return false;
+    };
+    if (owner.rows_in_place_) return fail("cannot follow continue_in_place");
+    if (lp.lb < owner.stage_lb_ || lp.le > owner.stage_le_ || lp.lb >= lp.le) return fail("layers outside the stage's range");
+    if (lp.in == nullptr && lp.lb != 0) return fail("a piece that does not start at layer 0 needs input rows");
+    if (lp.last != (lp.le == g.n_layers)) return fail("last must be set exactly when the piece ends at the last layer");
+    if (lp.last && owner.next_ != nullptr) return fail("the last piece's stage has a successor");
+    if (lp.pass < 0 || lp.core_lb >= lp.core_le) return fail("pass or core range");
+    const bool core_end = lp.lb < lp.core_le && lp.core_le <= lp.le;   // the piece contains layer core_le - 1 as a layer it ends or passes
+    const bool entry = lp.pass >= 1 && lp.lb == lp.core_lb;
+    if (lp.pass >= 1 && lp.lb < lp.core_lb) return fail("a pass >= 1 piece cannot start before the core");
+    bool mixers = false;
+    if (lp.pass >= 1 && lp.dev != nullptr) {
+        for (int i = 0; i < lp.dev->n_mix; ++i) {
+            const int64_t l = lp.dev->mix_layer[i];
+            mixers = mixers || (l >= std::max(lp.lb, lp.core_lb) && l < std::min(lp.le, lp.core_le));
+        }
+    }
+    const bool ops = lp.pass >= 1 || (core_end && lp.loop_cd);
+    if (ops && lp.dev == nullptr) return fail("the loop weights are missing");
+    if (lp.dev != nullptr && (lp.dev->hc != HC || lp.dev->n != N)) return fail("the loop weights' shape differs from the model's");
+    if (lp.pass >= 1 && lp.dev != nullptr && lp.pass > lp.dev->passes - 1) return fail("pass beyond the loop's depth");
+    if (ops && m.loop_scr == nullptr) return fail("this prompt path's layout has no loop scratch (set_loop_scratch before init)");
+    if (entry && (lp.anchor == nullptr || lp.s_prev == nullptr)) return fail("the entry needs anchor and s_prev");
+    if (!entry && mixers && lp.s_prev == nullptr) return fail("the mixers need s_prev");
+    if (core_end && lp.write_sprev && lp.s_prev == nullptr) return fail("write_sprev needs s_prev");
+    if (core_end && lp.write_sprev && lp.pass == 0 && lp.s0 == nullptr) return fail("write_sprev in pass 0 needs s0");
+    if (core_end && lp.loop_cd && lp.s0 == nullptr) return fail("loop_cd needs s0");
+    return true;
+}
+
+// Whether an op changes R at the boundary before layer nl (LB < nl < LE): a mixer, or loop_cd after the core.
+bool Prefill::Run::Chunk::loop_changes(int64_t nl) const {
+    const LoopPiece& lp = run.lp;
+    if (lp.pass >= 1 && lp.dev != nullptr && nl >= lp.core_lb && nl < lp.core_le && mixer_index(*lp.dev, nl) >= 0) return true;
+    return lp.loop_cd && nl == lp.core_le;
+}
+
+namespace {
+
+// this chunk's rows of a run-wide host buffer
+inline float* rows_at(float* base, int64_t c0, int64_t D_) { return base != nullptr ? base + (size_t) c0 * D_ : nullptr; }
+
+}  // namespace
+
+// This chunk's rows of R to the run-wide host buffer `host`.
+bool Prefill::Run::Chunk::rows_out(float* host) {
+    if (cudaMemcpyAsync(rows_at(host, c0, D), m.R, (size_t) T * D * 4, cudaMemcpyDeviceToHost, m.cs) != cudaSuccess) {
+        err = std::string("prefill: loop piece: the host rows' copy failed: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    return true;
+}
+
+bool Prefill::Run::Chunk::loop_before(int64_t l) {
+    const LoopPiece& lp = run.lp;
+    try {
+        if (l > LB && l == lp.core_le && !loop_core_end()) return false;
+        if (lp.pass == 0 && lp.anchor != nullptr && l == lp.core_lb && !rows_out(lp.anchor)) return false;
+        if (lp.pass >= 1 && l == lp.core_lb && l == LB)
+            kernels::loop_entry(m.R, nullptr, m.inj, rows_at(lp.anchor, c0, D), rows_at(lp.s_prev, c0, D), lp.pass, (int) T,
+                                *lp.dev, m.loop_scr, cs);
+        if (lp.pass >= 1 && lp.dev != nullptr && l >= lp.core_lb && l < lp.core_le) {
+            if (const int mi = mixer_index(*lp.dev, l); mi >= 0)
+                kernels::loop_mixer(m.R, nullptr, m.inj, rows_at(lp.s_prev, c0, D), mi, lp.pass, (int) T, *lp.dev, m.loop_scr, cs);
+        }
+    } catch (const std::exception& e) {
+        err = std::string("prefill: loop piece: ") + e.what();
+        return false;
+    }
+    return true;
+}
+
+// The state after the core's last layer: it goes to s_prev (and s0 in pass 0), then loop_cd.
+bool Prefill::Run::Chunk::loop_core_end() {
+    const LoopPiece& lp = run.lp;
+    if (lp.write_sprev && (!rows_out(lp.s_prev) || (lp.pass == 0 && !rows_out(lp.s0)))) return false;
+    if (lp.loop_cd) kernels::loop_cd(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), (int) T, *lp.dev, m.loop_scr, cs);
+    return true;
+}
+
+bool Prefill::Run::Chunk::loop_end() {
+    const LoopPiece& lp = run.lp;
+    try {
+        if (LE == lp.core_le && !loop_core_end()) return false;
+    } catch (const std::exception& e) {
+        err = std::string("prefill: loop piece: ") + e.what();
+        return false;
+    }
+    return lp.out == nullptr || rows_out(lp.out);
+}
+
+}  // namespace basalt::prefill
