@@ -3,7 +3,9 @@
 Protocol (one line each):
   * start: stdout `INFO k=v ...` lines, then `READY <ctx> [stop]` (stop: STOP is honoured mid-request).
     An engine launched with `--ucen-artifact` must report `INFO ucen=1` before READY. `ucen=1` on a GEN-family
-    command or `PMATCH <handle> ucen=1` selects that immutable projection; absence selects base.
+    command or `PMATCH <handle> ucen=1` selects that immutable projection; absence selects base. An engine given
+    `--lora NAME=FILE` reports `INFO lora=NAME:r|-,...`. A GEN-family `lora=<hex>` key selects those adapters by
+    position (`r`: runnable).
   * solo: `GEN <max_new> [k=v ...] <ids>` (GENI with embeddings) -> `T <id>`, `PP <read> <total> ...`,
     `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
     `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `ERR ...` is a failure; a prompt that does not fit the
@@ -1424,8 +1426,13 @@ class ProcessEngine:
     def ucen_artifact(self) -> str | None:
         return getattr(self, "_ucen_artifact", None)
 
+    def lora_runnable(self) -> int:
+        """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""
+        from serve.engine.lora import lora_info
+        return sum(1 << i for i, on in enumerate(lora_info(self.info).values()) if on)
+
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False, *, ucen=False):
+                         pin_session=False, *, ucen=False, lora=0):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -1441,7 +1448,7 @@ class ProcessEngine:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
-            extra = {"ucen": True} if ucen else {}
+            extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {})}
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, **extra)
         finally:
@@ -1453,8 +1460,9 @@ class ProcessEngine:
             self._forget_dispatch()     # done, failed or given up: this thread runs no native command
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False, *, ucen=False):
-        adapter = " ucen=1" if ucen else ""
+                          pin_session=False, *, ucen=False, lora=0):
+        # lora: head adapters only (Phase A), which leave the K/V as base: the conversation profile stays ucen's
+        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
         keys = self.sampling_keys(sampling or {}) + adapter
         if self.ucen_artifact and session is not None:
             session = (ucen, session)  # do not let a client session own the other profile's conversation
@@ -2088,7 +2096,7 @@ class ProcessEngine:
             return rows
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                 pin_session=False, *, ucen=False):
+                 pin_session=False, *, ucen=False, lora=0):
         """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
@@ -2097,19 +2105,21 @@ class ProcessEngine:
             raise EngineDied("the engine is unavailable; this request was not sent")
         if ucen and (not self.ucen_artifact or self.info.get("ucen") != 1):
             raise EngineError("the engine has no loaded ucen artifact")
+        if lora & ~self.lora_runnable():
+            raise EngineError("the engine does not run every LoRA adapter this request names")
         text = ids if isinstance(ids, PromptText) else None
         if text is not None and (embeddings or not self.info.get("text_prompt")):
             ids, max_new = text.resolve(int(max_new), self.max_context)    # this engine takes ids
             text = None
         if getattr(self, "batch", 0):
-            extra = {"ucen": True} if ucen else {}
+            extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {})}
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, **extra)
             return
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
-        keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "")
+        keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
         head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         try:
             if text is not None:

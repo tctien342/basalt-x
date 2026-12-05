@@ -1,0 +1,391 @@
+"""LoRA adapters for a model entry: the config's `adapters`/`aliases`, and the engine's LoRA file made from a PEFT adapter.
+
+A model entry declares each adapter once and each alias as a list of them (docs: serve/README.md, "LoRA adapters"):
+
+    "adapters": {"ucen": {"kind": "ucen"},
+                 "multilingual": {"kind": "lora", "path": "/srv/.../multilingual", "strength": 1.0}},
+    "aliases":  {"qwen4-35b-multi": ["multilingual"], "qwen4": {"adapters": [], "hidden": true}}
+
+A `lora` adapter is a PEFT directory: only `adapter_config.json` and `adapter_model.safetensors` are read, as data (no
+code, tokenizer or template of the repo is used). It is converted once into the engine's file (`--lora NAME=FILE`,
+include/basalt/models/qwen4exp/lora_file.hpp): each module in the pack's tensor order, alpha / r x strength folded
+into its scale, A and B as BF16. The file is cached by the hash of its inputs. A `ucen` adapter is the engine's
+`--ucen-artifact` (its `path`, else the one the command line gives).
+
+Each `lora` adapter owns one bit of a request's `lora=<hex>` mask, in the order declared. An alias is served only when
+the engine runs every adapter it names (INFO `ucen=1`, INFO `lora=NAME:r,...`); the others are named and refused.
+"""
+from __future__ import annotations
+
+import hashlib
+import json
+import math
+import os
+import re
+import struct
+from dataclasses import dataclass, field
+from pathlib import Path
+
+import numpy as np
+
+FORMAT_VERSION = 1
+CONVERTER_VERSION = 1           # bump when the conversion changes: the cache key includes it
+MAX_ADAPTERS = 32
+MAX_RANK = 64
+NAME = re.compile(r"[A-Za-z0-9._-]+")
+HEADER_MAX = 64 << 20           # a safetensors header larger than this is refused unread
+
+# the engine's module kinds (lora_file.hpp); KINDS_RUN: the ones this engine build applies
+KIND = {"lm_head": 0, "q_proj": 1, "k_proj": 2, "v_proj": 3, "o_proj": 4, "in_proj_qkv": 5, "in_proj_z": 6,
+        "in_proj_a": 7, "in_proj_b": 8, "out_proj": 9, "shared_expert.gate_proj": 10, "shared_expert.up_proj": 11,
+        "shared_expert.down_proj": 12}
+ATTN_KINDS = {"q_proj", "k_proj", "v_proj", "o_proj"}
+GDN_KINDS = {"in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"}
+TARGET = re.compile(r"base_model\.model\.(?:model\.)?(?:language_model\.)?(?:"
+                    r"layers\.(?P<layer>\d+)\.(?P<block>self_attn|linear_attn|mlp)\.(?P<mod>[a-z_]+(?:\.[a-z_]+)?)"
+                    r"|(?P<head>lm_head))\.lora_(?P<ab>[AB])\.weight")
+DTYPES = {"F32": np.dtype("<f4"), "F16": np.dtype("<f2"), "BF16": np.dtype("<u2")}
+
+
+class AdapterError(ValueError):
+    """An adapter or alias the server cannot use; the message names it."""
+
+
+# ---- the config ----
+
+@dataclass(frozen=True)
+class Adapter:
+    name: str
+    kind: str                   # "ucen" | "lora"
+    path: str | None = None
+    strength: float = 1.0
+
+
+@dataclass(frozen=True)
+class Alias:
+    name: str
+    adapters: tuple[str, ...]
+    hidden: bool = False
+
+
+@dataclass
+class Plan:
+    adapters: dict[str, Adapter] = field(default_factory=dict)    # declared order
+    aliases: dict[str, Alias] = field(default_factory=dict)
+
+    @property
+    def loras(self) -> list[Adapter]:
+        """The `lora` adapters in mask-bit order (the engine's --lora order)."""
+        return [a for a in self.adapters.values() if a.kind == "lora"]
+
+    @property
+    def ucen(self) -> Adapter | None:
+        return next((a for a in self.adapters.values() if a.kind == "ucen"), None)
+
+
+def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
+    """The `adapters` and `aliases` of a model entry; AdapterError for anything malformed."""
+    if not isinstance(adapters, dict) or not isinstance(aliases, dict) or not aliases:
+        raise AdapterError('"adapters" must be an object and "aliases" a non-empty object')
+    plan = Plan()
+    for name, spec in adapters.items():
+        if not NAME.fullmatch(name):
+            raise AdapterError(f"adapters.{name}: a name of letters, digits, '-', '_' or '.'")
+        if not isinstance(spec, dict) or set(spec) - {"kind", "path", "strength"}:
+            raise AdapterError(f'adapters.{name}: an object of "kind", "path" and "strength"')
+        kind, path, strength = spec.get("kind"), spec.get("path"), spec.get("strength", 1.0)
+        if kind not in ("ucen", "lora"):
+            raise AdapterError(f'adapters.{name}: "kind" is "ucen" or "lora"')
+        if path is not None and (not isinstance(path, str) or not path.strip()):
+            raise AdapterError(f'adapters.{name}: "path" names a file or directory')
+        if kind == "lora" and path is None:
+            raise AdapterError(f'adapters.{name}: a lora adapter needs "path" (its PEFT directory)')
+        if isinstance(strength, bool) or not isinstance(strength, (int, float)) or not math.isfinite(strength):
+            raise AdapterError(f'adapters.{name}: "strength" is a number')
+        if kind == "ucen" and strength != 1.0:
+            raise AdapterError(f'adapters.{name}: a ucen adapter has no "strength"')
+        if path is not None and here is not None:
+            path = str(here / os.path.expanduser(path))
+        plan.adapters[name] = Adapter(name, kind, path, float(strength))
+    if sum(a.kind == "ucen" for a in plan.adapters.values()) > 1:
+        raise AdapterError("adapters: at most one ucen adapter")
+    if len(plan.loras) > MAX_ADAPTERS:
+        raise AdapterError(f"adapters: at most {MAX_ADAPTERS} lora adapters")
+    for name, spec in aliases.items():
+        if not NAME.fullmatch(name):
+            raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
+        hidden = False
+        if isinstance(spec, dict):
+            if set(spec) - {"adapters", "hidden"} or not isinstance(spec.get("hidden", False), bool):
+                raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true}}')
+            hidden, spec = spec.get("hidden", False), spec.get("adapters", [])
+        if not isinstance(spec, list) or not all(isinstance(x, str) for x in spec):
+            raise AdapterError(f"aliases.{name}: a list of adapter names")
+        for x in spec:
+            if x not in plan.adapters:
+                raise AdapterError(f"aliases.{name}: no adapter {x!r}")
+        if len(set(spec)) != len(spec):
+            raise AdapterError(f"aliases.{name}: an adapter named twice")
+        plan.aliases[name] = Alias(name, tuple(spec), hidden)
+    return plan
+
+
+# ---- what the engine runs ----
+
+@dataclass(frozen=True)
+class Variant:
+    """What a request for one alias sends: the ucen projection, the lora mask, and the conversation profile."""
+    name: str
+    adapters: tuple[str, ...]
+    hidden: bool
+    ucen: bool
+    lora: int                   # one bit per `lora` adapter, in Plan.loras order
+    kv: tuple[str, ...]         # the adapters that change the K/V: conversations are shared only within one such set
+    refused: str | None         # why this engine cannot serve it (None: served)
+
+
+def lora_info(info: dict) -> dict[str, bool]:
+    """The engine's INFO `lora=NAME:r,NAME:-`: each adapter it was given, and whether it runs it."""
+    text = info.get("lora")
+    out = {}
+    for item in (text.split(",") if isinstance(text, str) and text else []):
+        name, _, state = item.partition(":")
+        out[name] = state == "r"
+    return out
+
+
+def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool) -> dict[str, Variant]:
+    """Each alias as this engine can serve it. `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
+    per lora adapter, whether it has a module other than the head (its conversion); `ucen_given`: the engine was
+    launched with --ucen-artifact (its start fails without INFO ucen=1). Before the engine reports its adapters, an
+    adapter is taken as run when it changes only the head, the one kind every engine with --lora applies."""
+    order = [a.name for a in plan.loras]
+    engine = lora_info(info) if "lora" in info else None
+    out = {}
+    for al in plan.aliases.values():
+        ucen, mask, kv, why = False, 0, [], None
+        for name in al.adapters:
+            ad = plan.adapters[name]
+            if ad.kind == "ucen":
+                ucen = True
+                kv.append(name)
+                if not ucen_given and why is None:
+                    why = f"adapter {name!r} (ucen) is not loaded"
+                continue
+            mask |= 1 << order.index(name)
+            layers = kv_affecting.get(name, True)
+            if layers:
+                kv.append(name)
+            runs = engine.get(name, False) if engine is not None else not layers
+            if not runs and why is None:
+                why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
+                       f"adapter {name!r} changes the model's layers, which this engine does not run adapters on yet")
+        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why)
+    return out
+
+
+# ---- PEFT to the engine's file ----
+
+@dataclass(frozen=True)
+class Geometry:
+    """What the conversion needs of the model (its pack's meta)."""
+    n_embd: int
+    n_vocab: int
+    n_layers: int
+    attn_every: int             # full attention on layers l % attn_every == attn_every - 1
+    v_heads: int                # GDN value heads, key heads and head width
+    k_heads: int
+    head: int
+
+    @classmethod
+    def from_meta(cls, meta: dict) -> "Geometry":
+        kv = meta.get("gguf_kv") or {}
+        arch = kv.get("general.architecture")
+        try:
+            out = next(t for n, t in (meta.get("tensors") or {}).items() if n == "output.weight")
+            vocab = int(max(out["shape"]))
+            return cls(int(kv[f"{arch}.embedding_length"]), vocab, int(kv[f"{arch}.block_count"]),
+                       int(kv.get(f"{arch}.full_attention_interval", 4)), int(kv[f"{arch}.ssm.time_step_rank"]),
+                       int(kv[f"{arch}.ssm.group_count"]), int(kv[f"{arch}.ssm.state_size"]))
+        except (KeyError, StopIteration, TypeError, ValueError) as e:
+            raise AdapterError(f"the model's geometry is not in its meta ({e}): LoRA adapters need it") from None
+
+    def key(self) -> str:
+        return ",".join(str(x) for x in (self.n_embd, self.n_vocab, self.n_layers, self.attn_every, self.v_heads,
+                                          self.k_heads, self.head))
+
+
+def gdn_block_source(v_heads: int, k_heads: int) -> np.ndarray:
+    """The checkpoint's value head at each of the pack's positions (tools/convert/model_sections.py)."""
+    j = np.arange(v_heads)
+    return (j % k_heads) * (v_heads // k_heads) + j // k_heads
+
+
+def gdn_index(n: int, first: int, g: Geometry, head: int | None = None) -> np.ndarray:
+    """The checkpoint index of each of the pack's n positions: identity below `first`, value heads reordered above."""
+    head = g.head if head is None else head
+    idx = np.arange(n)
+    blocks = (n - first) // head
+    idx[first:] = first + (gdn_block_source(g.v_heads, g.k_heads)[:blocks, None] * head + np.arange(head)).reshape(-1)
+    return idx
+
+
+def read_safetensors(path: Path) -> dict[str, np.ndarray]:
+    """Every tensor of a .safetensors file as float32, read as data; AdapterError for anything malformed."""
+    with open(path, "rb") as f:
+        raw = f.read(8)
+        if len(raw) != 8:
+            raise AdapterError(f"{path.name}: not a safetensors file")
+        (hlen,) = struct.unpack("<Q", raw)
+        if hlen < 2 or hlen > HEADER_MAX:
+            raise AdapterError(f"{path.name}: bad header length")
+        try:
+            header = json.loads(f.read(hlen))
+        except (UnicodeDecodeError, json.JSONDecodeError):
+            raise AdapterError(f"{path.name}: unreadable header") from None
+        body = f.read()
+    if not isinstance(header, dict):
+        raise AdapterError(f"{path.name}: unreadable header")
+    out = {}
+    for name, t in header.items():
+        if name == "__metadata__":
+            continue
+        try:
+            dt, shape, (lo, hi) = DTYPES[t["dtype"]], [int(x) for x in t["shape"]], t["data_offsets"]
+        except (KeyError, TypeError, ValueError):
+            raise AdapterError(f"{path.name}: {name}: unsupported dtype or entry") from None
+        if len(shape) != 2 or min(shape) < 1 or not (0 <= lo <= hi <= len(body)) or hi - lo != dt.itemsize * shape[0] * shape[1]:
+            raise AdapterError(f"{path.name}: {name}: bad shape or offsets")
+        a = np.frombuffer(body, dtype=dt, count=shape[0] * shape[1], offset=lo).reshape(shape)
+        a = read_bf16(a, shape) if t["dtype"] == "BF16" else a.astype(np.float32)
+        out[name] = a
+    return out
+
+
+def read_bf16(u: np.ndarray, shape) -> np.ndarray:
+    """BF16 bits as float32."""
+    return (np.asarray(u).astype(np.uint32) << 16).view(np.float32).reshape(shape)
+
+
+def to_bf16(a: np.ndarray) -> np.ndarray:
+    """float32 to BF16 bits, round to nearest even."""
+    u = np.ascontiguousarray(a, dtype=np.float32).view(np.uint32)
+    return ((u + 0x7FFF + ((u >> 16) & 1)) >> 16).astype("<u2")
+
+
+@dataclass
+class Module:
+    kind: str
+    layer: int                  # -1: the head
+    scale: float
+    a: np.ndarray               # rank x in, the pack's order
+    b: np.ndarray               # out x rank
+
+
+def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
+    """The modules of a PEFT adapter directory in the pack's order; AdapterError for what the engine cannot apply."""
+    try:
+        cfg = json.loads((src / "adapter_config.json").read_text(encoding="utf-8"))
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError) as e:
+        raise AdapterError(f"{src}: adapter_config.json: {e}") from None
+    if not isinstance(cfg, dict) or cfg.get("peft_type", "LORA") != "LORA":
+        raise AdapterError(f"{src}: not a LoRA adapter")
+    for key in ("use_dora", "fan_in_fan_out", "rank_pattern", "alpha_pattern", "modules_to_save", "layers_to_transform"):
+        if cfg.get(key):
+            raise AdapterError(f"{src}: {key} is not supported")
+    if cfg.get("bias", "none") != "none":
+        raise AdapterError(f"{src}: LoRA biases are not supported")
+    r, alpha = cfg.get("r"), cfg.get("lora_alpha")
+    if not isinstance(r, int) or isinstance(r, bool) or not 1 <= r <= MAX_RANK or \
+            not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not math.isfinite(alpha):
+        raise AdapterError(f"{src}: r must be 1..{MAX_RANK} and lora_alpha a number")
+    scale = (alpha / math.sqrt(r) if cfg.get("use_rslora") else alpha / r) * strength
+    tensors = read_safetensors(src / "adapter_model.safetensors")
+    pairs: dict[tuple[str, int], dict[str, np.ndarray]] = {}
+    for name, t in tensors.items():
+        m = TARGET.fullmatch(name)
+        mod = None if m is None else ("lm_head" if m["head"] else m["mod"])
+        block = {**dict.fromkeys(ATTN_KINDS, "self_attn"), **dict.fromkeys(GDN_KINDS, "linear_attn")}.get(mod, "mlp")
+        if mod not in KIND or (not m["head"] and m["block"] != block):
+            raise AdapterError(f"{src.name}: {name}: a target this engine cannot apply LoRA to")
+        layer = -1 if m["head"] else int(m["layer"])
+        pairs.setdefault((mod, layer), {})[m["ab"]] = t
+    if not pairs:
+        raise AdapterError(f"{src.name}: no LoRA tensors")
+    out = []
+    for (mod, layer), ab in sorted(pairs.items(), key=lambda kv: (kv[0][1], KIND[kv[0][0]])):
+        where = f"{src.name}: {mod}" + ("" if layer < 0 else f" of layer {layer}")
+        if set(ab) != {"A", "B"}:
+            raise AdapterError(f"{where}: lora_A and lora_B both")
+        a, b = ab["A"], ab["B"]
+        if a.shape[0] != r or b.shape[1] != r:
+            raise AdapterError(f"{where}: rank {a.shape[0]}/{b.shape[1]}, the config says {r}")
+        if not (np.isfinite(a).all() and np.isfinite(b).all()):
+            raise AdapterError(f"{where}: a non-finite weight")
+        if layer >= g.n_layers:
+            raise AdapterError(f"{where}: the model has {g.n_layers} layers")
+        full = layer >= 0 and layer % g.attn_every == g.attn_every - 1
+        if (mod in ATTN_KINDS and not full) or (mod in GDN_KINDS and full):
+            raise AdapterError(f"{where}: layer {layer} has no {mod}")
+        if mod == "lm_head" and (a.shape[1] != g.n_embd or b.shape[0] != g.n_vocab):
+            raise AdapterError(f"{where}: {b.shape[0]} x {a.shape[1]}, the head is {g.n_vocab} x {g.n_embd}")
+        qk = 2 * g.k_heads * g.head                   # GDN qkv: q and k rows, then the value heads
+        if mod == "in_proj_qkv":
+            if b.shape[0] != qk + g.v_heads * g.head:
+                raise AdapterError(f"{where}: {b.shape[0]} rows")
+            b = b[gdn_index(b.shape[0], qk, g)]
+        elif mod == "in_proj_z":
+            if b.shape[0] != g.v_heads * g.head:
+                raise AdapterError(f"{where}: {b.shape[0]} rows")
+            b = b[gdn_index(b.shape[0], 0, g)]
+        elif mod in ("in_proj_a", "in_proj_b"):
+            if b.shape[0] != g.v_heads:
+                raise AdapterError(f"{where}: {b.shape[0]} rows")
+            b = b[gdn_block_source(g.v_heads, g.k_heads)]
+        elif mod == "out_proj":
+            if a.shape[1] != g.v_heads * g.head:
+                raise AdapterError(f"{where}: {a.shape[1]} columns")
+            a = a[:, gdn_index(a.shape[1], 0, g)]
+        out.append(Module(mod, layer, scale, a, b))
+    return out
+
+
+def lora_bytes(modules: list[Module]) -> bytes:
+    """The engine's LoRA file (lora_file.hpp) for these modules."""
+    parts = [b"BSLTLORA", struct.pack("<II", FORMAT_VERSION, len(modules))]
+    for m in modules:
+        rank, n_in = m.a.shape
+        parts.append(struct.pack("<IiIIIf", KIND[m.kind], m.layer, rank, n_in, m.b.shape[0], m.scale))
+        parts.append(to_bf16(m.a).tobytes())
+        parts.append(to_bf16(m.b).tobytes())
+    return b"".join(parts)
+
+
+def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
+    """The engine's file for a `lora` adapter, converted once and cached by the hash of its inputs; and whether it
+    changes the K/V (a module other than the head)."""
+    src = Path(ad.path)
+    h = hashlib.sha256(f"{CONVERTER_VERSION}|{g.key()}|{ad.strength!r}|".encode())
+    for part in ("adapter_config.json", "adapter_model.safetensors"):
+        try:
+            with open(src / part, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 22), b""):
+                    h.update(chunk)
+        except OSError as e:
+            raise AdapterError(f"adapter {ad.name}: {e}") from None
+    key = h.hexdigest()[:24]
+    out, meta = cache / f"{ad.name}-{key}.bsltlora", cache / f"{ad.name}-{key}.json"
+    try:
+        kv = bool(json.loads(meta.read_text())["kv_affecting"])
+        if out.is_file():
+            return out, kv
+    except (OSError, ValueError, KeyError, TypeError):
+        pass
+    modules = peft_modules(src, ad.strength, g)
+    cache.mkdir(parents=True, exist_ok=True)
+    kv = any(m.kind != "lm_head" for m in modules)
+    for path, data in ((out, lora_bytes(modules)), (meta, json.dumps({"kv_affecting": kv}).encode())):
+        tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    return out, kv

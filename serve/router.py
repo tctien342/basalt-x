@@ -192,9 +192,11 @@ class Router:
         rows = self.models()
         by_name = {row["id"]: row for row in rows}
         for svc in list(self.services):
-            ucen = getattr(svc, "ucen_name", None)
-            if ucen and svc.model in by_name:
-                rows.append({**by_name[svc.model], "id": ucen})
+            if svc.model not in by_name or not hasattr(svc, "variants"):
+                continue
+            for v in svc.variants().values():
+                if v.name != svc.model and not v.hidden and v.refused is None:
+                    rows.append({**by_name[svc.model], "id": v.name, "adapters": list(v.adapters)})
         return rows
 
     def _row(self, svc) -> dict:

@@ -335,12 +335,21 @@ function slotRows(rows, series) {
       </div>`;
     }).join("");
 }
+/* the aliases /v1/models lists with their adapters (a configured model), else the legacy `<model>-ucen` alias */
+function adapterAliases(base) {
+  return catalog.filter(x => x.id !== base && (Array.isArray(x.adapters) ? x.adapters.length : x.id === `${base}-ucen`))
+    .map(x => ({id: x.id, adapters: Array.isArray(x.adapters) ? x.adapters : ["ucen"]}));
+}
+function adapterTip(model) {
+  const row = catalog.find(x => x.id === model);
+  return Array.isArray(row?.adapters) && row.adapters.length ? `${model} · ${row.adapters.join(" + ")}` : model;
+}
 function requestIdentity(r) {
   const model = r.model, base = M.engine?.model;
   const ctx = r.n_ctx ?? catalog.find(x => x.id === model)?.meta?.n_ctx;
   const badge = (label, value, hint) => `<span class="request-badge" title="${esc(hint)}" aria-label="${esc(label)}: ${esc(value)}">${esc(value)}</span>`;
   const pieces = [];
-  if (model) pieces.push(badge("Variant", model === base ? "base" : model === `${base}-ucen` ? "ucen" : model, model));
+  if (model) pieces.push(badge("Variant", model, model === base ? `${model} · no adapters` : adapterTip(model)));
   if (num(ctx)) pieces.push(badge("Context", ctx % 1024 === 0 ? `${ctx / 1024}K` : fmt(ctx), `${fmt(ctx)} tokens`));
   const vision = visionBadge(r);
   if (vision) pieces.push(vision);
@@ -416,7 +425,7 @@ function schedulerPane(m) {
       ["Max thinking (startup)", wide ? `K=${wide.k} · layers ${wide.first}–${wide.last}` : null],
       ["Image input", health ? health.images ? "Enabled" : "Disabled" : null],
       ["Vision policy", typeof m.vision_policy === "string" && m.vision_policy.trim() ? m.vision_policy.trim() : null],
-      ["LoRA alias", catalog.some(x => x.id === `${e.model}-ucen`) ? `${e.model}-ucen` : null],
+      ["LoRA aliases", adapterAliases(e.model).map(x => x.id).join(", ") || null],
     ])}
     ${box("PCIe · device observations", gpu.flatMap(g => [[`GPU ${g.index} current link`, link(g) || null],
       [`GPU ${g.index} RX / TX`, num(g.pcie_rx_mb) && num(g.pcie_tx_mb) ? `${fmt(g.pcie_rx_mb, 2)} / ${fmt(g.pcie_tx_mb, 2)} MiB/s` : null]]))}
@@ -475,12 +484,16 @@ function drawMain(hist, reqs, slots) {
 
 function drawModel(name, slots, active) {
   text($("#model"), name || "");
-  const root = $("#loras"), alias = `${name}-ucen`;
-  root.hidden = !name || !catalog.some(model => model.id === alias);
-  const running = slots.filter(s => s.is_processing), count = running.filter(s => s.model === alias).length;
+  const root = $("#loras"), aliases = name ? adapterAliases(name) : [];
+  root.hidden = !aliases.length;
+  const running = slots.filter(s => s.is_processing);
   const known = active === running.length && running.every(s => s.model);
-  const status = known ? count ? `${count} active` : "Idle" : "Usage unavailable";
-  html(root, `<span class="lora" data-active="${known && count > 0}" title="${esc(alias)} LoRA · ${status}">Uncen${known && count ? ` <b>${count}</b>` : ""}</span>`);
+  html(root, aliases.map(({id, adapters}) => {
+    const count = running.filter(s => s.model === id).length;
+    const status = known ? count ? `${count} active` : "Idle" : "Usage unavailable";
+    const label = id.startsWith(`${name}-`) ? id.slice(name.length + 1) : id;
+    return `<span class="lora" data-active="${known && count > 0}" title="${esc(id)} · ${esc(adapters.join(" + "))} · ${status}">${esc(label)}${known && count ? ` <b>${count}</b>` : ""}</span>`;
+  }).join(""));
 }
 
 /* ---- the whole page ---- */

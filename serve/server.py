@@ -280,7 +280,44 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
         cfg["model_name"] = Path(a.model).name
     if "--ucen-artifact" in file_engine + cli_engine and cfg["model_name"] + "-ucen" == Path(a.model).name:
         raise ModelError("--ucen-artifact: the -ucen alias would shadow the model file name; choose a different --alias")
+    if a.lora_plan is not None:
+        lora_words(a, cfg, file_engine + cli_engine)
     return cfg
+
+
+def lora_words(a, cfg: dict, words: list[str]) -> None:
+    """A model's adapters and aliases (serve.engine.lora): each lora adapter converted (cached) and given to the engine
+    as --lora NAME=FILE in declared order, the ucen adapter's file as --ucen-artifact; ModelError for what cannot be."""
+    from serve.engine import lora
+    from serve.engine.modelfile import ModelFile
+    plan = a.lora_plan
+    base = plan.aliases.get(cfg["model_name"])
+    if base is None or base.adapters:
+        raise ModelError(f"aliases: the model's alias {cfg['model_name']!r} must be one of them, with no adapters")
+    if Path(a.model).name in plan.aliases:
+        raise ModelError(f"aliases: {Path(a.model).name!r} would shadow the model file name")
+    ucen = plan.ucen
+    if ucen is not None:
+        given = flag_value(words, "--ucen-artifact")
+        if ucen.path and given and os.path.abspath(given) != os.path.abspath(ucen.path):
+            raise ModelError(f"adapters.{ucen.name}: --ucen-artifact names another file")
+        if ucen.path and not given:
+            cfg["args"] += ["--ucen-artifact", ucen.path]
+        elif not given:
+            raise ModelError(f"adapters.{ucen.name}: no \"path\" and no --ucen-artifact")
+    kv = {}
+    if plan.loras:
+        if a.mock_engine:
+            raise ModelError("lora adapters need the engine, not --mock-engine")
+        try:
+            geo = lora.Geometry.from_meta(json.loads(ModelFile(a.model).read("meta")))
+            cache = Path(cfg["log"]).parent / "lora"
+            for ad in plan.loras:
+                path, kv[ad.name] = lora.converted(ad, geo, cache)
+                cfg["args"] += ["--lora", f"{ad.name}={path}"]
+        except lora.AdapterError as e:
+            raise ModelError(str(e)) from None
+    cfg["lora_plan"], cfg["lora_kv"] = plan, kv
 
 
 TOKENIZER_NEEDED = ("vocab.json", "merges.txt", "token_type.json")
@@ -440,6 +477,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   video_max_tokens=a.video_max_tokens or dialect.video_max_tokens or VIDEO_MAX_TOKENS,
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
+    svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0

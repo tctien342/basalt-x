@@ -105,6 +105,7 @@ class ModelEntry:
     argv: list[str] = field(default_factory=list)
     shared_words: list[str] = field(default_factory=list)
     own_words: list[str] = field(default_factory=list)
+    lora: object = None         # its "adapters" and "aliases" (serve.engine.lora.Plan), None without
 
 
 @dataclass
@@ -229,8 +230,17 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
             raise ValueError(f'{where}: "model" names the model file')
         entry_model: dict[str, list[str]] = {}
         entry_engine: dict[str, list[str]] = {}
+        plan = None
+        if "adapters" in entry or "aliases" in entry:
+            from serve.engine.lora import AdapterError, parse_plan
+            try:
+                plan = parse_plan(entry.get("adapters", {}), entry.get("aliases"), here)
+            except AdapterError as e:
+                raise ValueError(f"{where}.{e}") from None
         for key, value in entry.items():
             name = config_name(key)
+            if name in ("adapters", "aliases"):
+                continue
             if name in ENTRY_OPTIONS or name in MODEL_OPTIONS:
                 entry_model[name] = option_words(where, key, value, known[name], here)
             elif name in known:
@@ -241,7 +251,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         argv += [w for words in entry_model.values() for w in words]
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
         own_words = [w for words in entry_engine.values() for w in words]
-        models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words))
+        models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan))
     return ConfigFile(server_argv, models)
 
 
@@ -270,6 +280,7 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) ->
                 kept += group
         settings = parse_settings(ap, cli, cfg.server_argv, entry.argv, kept + entry.own_words)
         settings[0].skipped = skipped
+        settings[0].lora_plan = entry.lora
         out.append(settings)
     return out
 
@@ -283,6 +294,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     file_argv, file_words = [*server_argv, *model_argv], list(words)
     a = ap.parse_known_args(file_argv + cli)[0]
     a.skipped = []
+    a.lora_plan = None                                     # a config entry's adapters and aliases (model_settings)
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}
     a.sampling_cli = {k for k in a.sampling_launch if getattr(a_cli, k) is not None}
     a.pricing_cli = set()

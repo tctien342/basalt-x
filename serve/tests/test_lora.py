@@ -1,0 +1,295 @@
+"""LoRA adapters in the bridge: the config's adapters/aliases, PEFT to the engine's file (names, the GDN order, scales,
+refusals) against a NumPy reference, the aliases an engine serves, and the wire key. No GPU or weights."""
+import json
+import struct
+import tempfile
+import unittest
+from pathlib import Path
+
+import numpy as np
+
+from serve.engine import lora
+
+G = lora.Geometry(n_embd=8, n_vocab=12, n_layers=4, attn_every=4, v_heads=4, k_heads=2, head=2)
+PFX = "base_model.model.model.language_model.layers"
+
+
+def bf16_exact(rng, shape, scale=1.0):
+    """Random values a BF16 holds exactly, so the file's weights compare bitwise."""
+    return lora.read_bf16(lora.to_bf16(rng.standard_normal(shape).astype(np.float32) * scale), shape)
+
+
+def write_peft(where: Path, tensors: dict, r=2, alpha=4, **cfg) -> Path:
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "adapter_config.json").write_text(json.dumps({"peft_type": "LORA", "r": r, "lora_alpha": alpha, **cfg}))
+    header, body = {}, b""
+    for name, a in tensors.items():
+        raw = np.ascontiguousarray(a, dtype="<f4").tobytes()
+        header[name] = {"dtype": "F32", "shape": list(a.shape), "data_offsets": [len(body), len(body) + len(raw)]}
+        body += raw
+    h = json.dumps(header).encode()
+    (where / "adapter_model.safetensors").write_bytes(struct.pack("<Q", len(h)) + h + body)
+    return where
+
+
+def read_file(data: bytes) -> list[tuple]:
+    """The engine's LoRA file, as lora_file.hpp reads it: (kind, layer, scale, A, B) per module."""
+    assert data[:8] == b"BSLTLORA"
+    version, count = struct.unpack_from("<II", data, 8)
+    assert version == 1
+    at, out = 16, []
+    for _ in range(count):
+        kind, layer, rank, n_in, n_out, scale = struct.unpack_from("<IiIIIf", data, at)
+        at += 24
+        a = lora.read_bf16(np.frombuffer(data, "<u2", rank * n_in, at), (rank, n_in))
+        at += 2 * rank * n_in
+        b = lora.read_bf16(np.frombuffer(data, "<u2", n_out * rank, at), (n_out, rank))
+        at += 2 * n_out * rank
+        out.append((kind, layer, scale, a, b))
+    assert at == len(data)
+    return out
+
+
+class Config(unittest.TestCase):
+    def test_adapters_and_aliases(self):
+        plan = lora.parse_plan({"u": {"kind": "ucen"}, "m": {"kind": "lora", "path": "m", "strength": 0.5},
+                                "w": {"kind": "lora", "path": "/abs/w"}},
+                               {"base": [], "multi": ["m"], "both": ["u", "w", "m"],
+                                "old": {"adapters": ["u"], "hidden": True}}, Path("/cfg"))
+        self.assertEqual([a.name for a in plan.loras], ["m", "w"])       # mask bits in declared order
+        self.assertEqual(plan.adapters["m"].path, "/cfg/m")
+        self.assertEqual(plan.adapters["w"].path, "/abs/w")
+        self.assertEqual(plan.adapters["m"].strength, 0.5)
+        self.assertEqual(plan.ucen.name, "u")
+        self.assertTrue(plan.aliases["old"].hidden)
+        self.assertEqual(plan.aliases["both"].adapters, ("u", "w", "m"))
+
+    def test_refusals(self):
+        bad = [({"x": {"kind": "merge"}}, {"a": []}, "kind"),
+               ({"x": {"kind": "lora"}}, {"a": []}, "path"),
+               ({"x": {"kind": "lora", "path": "p", "strength": "1"}}, {"a": []}, "strength"),
+               ({"x": {"kind": "lora", "path": "p", "scale": 2}}, {"a": []}, "object of"),
+               ({"u": {"kind": "ucen"}, "v": {"kind": "ucen"}}, {"a": []}, "at most one ucen"),
+               ({}, {"a": ["nope"]}, "no adapter"),
+               ({"x": {"kind": "lora", "path": "p"}}, {"a": ["x", "x"]}, "twice"),
+               ({}, {"bad name": []}, "name"),
+               ({}, {}, "non-empty"),
+               ({}, {"a": {"adapters": [], "hidden": "yes"}}, "hidden")]
+        for adapters, aliases, why in bad:
+            with self.subTest(why=why), self.assertRaisesRegex(lora.AdapterError, why):
+                lora.parse_plan(adapters, aliases)
+
+    def test_config_file_entry(self):
+        from serve.config import load_config_file, build_parser
+        with tempfile.TemporaryDirectory() as tmp:
+            cfg = Path(tmp) / "serve.json"
+            cfg.write_text(json.dumps({"version": 2, "models": [{
+                "model": "m.basalt", "alias": "fam-base",
+                "adapters": {"ml": {"kind": "lora", "path": "loras/ml"}},
+                "aliases": {"fam-base": [], "fam-multi": ["ml"]}}]}))
+            entry = load_config_file(str(cfg), build_parser()).models[0]
+            self.assertEqual(entry.lora.adapters["ml"].path, str(Path(tmp).resolve() / "loras/ml"))
+            self.assertNotIn("--adapters", entry.own_words + entry.shared_words)
+            cfg.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", "aliases": {"a": ["x"]}}]}))
+            with self.assertRaisesRegex(ValueError, r"models\[0\]\.aliases\.a: no adapter"):
+                load_config_file(str(cfg), build_parser())
+
+
+class Convert(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.rng = np.random.default_rng(3)
+
+    def ab(self, n_in, n_out, r=2):
+        return bf16_exact(self.rng, (r, n_in)), bf16_exact(self.rng, (n_out, r))
+
+    def test_modules_match_the_dense_delta_in_the_packs_order(self):
+        qk, v = 2 * G.k_heads * G.head, G.v_heads * G.head
+        shapes = {(0, "linear_attn.in_proj_qkv"): (8, qk + v), (0, "linear_attn.in_proj_z"): (8, v),
+                  (0, "linear_attn.in_proj_a"): (8, G.v_heads), (1, "linear_attn.in_proj_b"): (8, G.v_heads),
+                  (2, "linear_attn.out_proj"): (v, 8), (3, "self_attn.q_proj"): (8, 16),
+                  (3, "self_attn.o_proj"): (16, 8), (1, "mlp.shared_expert.down_proj"): (6, 8)}
+        tensors, dense = {}, {}
+        for (layer, mod), (n_in, n_out) in shapes.items():
+            a, b = self.ab(n_in, n_out)
+            tensors[f"{PFX}.{layer}.{mod}.lora_A.weight"] = a
+            tensors[f"{PFX}.{layer}.{mod}.lora_B.weight"] = b
+            dense[(mod.split(".", 1)[1], layer)] = b.astype(np.float64) @ a
+        a, b = self.ab(G.n_embd, G.n_vocab)
+        tensors["base_model.model.lm_head.lora_A.weight"], tensors["base_model.model.lm_head.lora_B.weight"] = a, b
+        dense[("lm_head", -1)] = b.astype(np.float64) @ a
+        src = write_peft(self.tmp / "ad", tensors, r=2, alpha=4)
+        modules = read_file(lora.lora_bytes(lora.peft_modules(src, 0.5, G)))
+        self.assertEqual(len(modules), len(dense))
+        names = {v: k for k, v in lora.KIND.items()}
+        src_v = lora.gdn_block_source(G.v_heads, G.k_heads)
+        np.testing.assert_array_equal(src_v, [0, 2, 1, 3])     # (key head k, ratio r) as r * k_heads + k
+        for kind, layer, scale, fa, fb in modules:
+            mod = names[kind]
+            with self.subTest(mod=mod, layer=layer):
+                self.assertAlmostEqual(scale, 4 / 2 * 0.5)    # alpha / r x strength
+                want = dense[(mod, layer)]
+                if mod == "in_proj_qkv":                       # the value heads' rows reordered, q and k kept
+                    want = want[np.r_[np.arange(qk), qk + (src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]]
+                elif mod == "in_proj_z":
+                    want = want[(src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]
+                elif mod in ("in_proj_a", "in_proj_b"):
+                    want = want[src_v]
+                elif mod == "out_proj":                        # its input columns are the value heads
+                    want = want[:, (src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]
+                np.testing.assert_allclose(fb.astype(np.float64) @ fa, want, rtol=0, atol=1e-12)
+
+    def test_head_only_adapter_from_a_bf16_file(self):
+        a, b = self.ab(G.n_embd, G.n_vocab, r=3)
+        src = write_peft(self.tmp / "ml", {"base_model.model.lm_head.lora_A.weight": a,
+                                           "base_model.model.lm_head.lora_B.weight": b}, r=3, alpha=3)
+        path, kv = lora.converted(lora.Adapter("ml", "lora", str(src), 2.0), G, self.tmp / "cache")
+        self.assertFalse(kv)
+        ((kind, layer, scale, fa, fb),) = read_file(path.read_bytes())
+        self.assertEqual((kind, layer, scale), (0, -1, 2.0))
+        h = self.rng.standard_normal(G.n_embd)
+        np.testing.assert_allclose(scale * (fb @ (fa @ h)), 2.0 * (b @ (a @ h)), rtol=1e-6)
+
+    def test_rslora_scale(self):
+        a, b = self.ab(G.n_embd, G.n_vocab, r=4)
+        src = write_peft(self.tmp / "rs", {"base_model.model.lm_head.lora_A.weight": a,
+                                           "base_model.model.lm_head.lora_B.weight": b}, r=4, alpha=8, use_rslora=True)
+        self.assertAlmostEqual(lora.peft_modules(src, 1.0, G)[0].scale, 8 / 2)
+
+    def test_unsupported_targets_and_settings(self):
+        a, b = self.ab(8, 8)
+        cases = [({f"{PFX}.0.mlp.experts.3.down_proj.lora_A.weight": a,
+                   f"{PFX}.0.mlp.experts.3.down_proj.lora_B.weight": b}, {}, "cannot apply LoRA to"),
+                 ({f"{PFX}.0.mlp.gate.lora_A.weight": a, f"{PFX}.0.mlp.gate.lora_B.weight": b}, {}, "cannot apply"),
+                 ({f"{PFX}.0.mlp.q_proj.lora_A.weight": a, f"{PFX}.0.mlp.q_proj.lora_B.weight": b}, {}, "cannot apply"),
+                 ({f"{PFX}.0.self_attn.q_proj.lora_A.weight": a,
+                   f"{PFX}.0.self_attn.q_proj.lora_B.weight": b}, {}, "layer 0 has no q_proj"),
+                 ({f"{PFX}.9.mlp.shared_expert.up_proj.lora_A.weight": a,
+                   f"{PFX}.9.mlp.shared_expert.up_proj.lora_B.weight": b}, {}, "4 layers"),
+                 ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a}, {}, "both"),
+                 ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
+                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"use_dora": True}, "use_dora"),
+                 ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
+                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"modules_to_save": ["lm_head"]}, "modules_to_save"),
+                 ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
+                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b * np.inf}, {}, "non-finite"),
+                 ({"base_model.model.lm_head.lora_A.weight": a, "base_model.model.lm_head.lora_B.weight": b}, {},
+                  "the head is 12 x 8")]
+        for i, (tensors, cfg, why) in enumerate(cases):
+            with self.subTest(why=why), self.assertRaisesRegex(lora.AdapterError, why):
+                lora.peft_modules(write_peft(self.tmp / f"bad{i}", tensors, **cfg), 1.0, G)
+
+    def test_cache_key_follows_inputs(self):
+        a, b = self.ab(G.n_embd, G.n_vocab)
+        src = write_peft(self.tmp / "ml", {"base_model.model.lm_head.lora_A.weight": a,
+                                           "base_model.model.lm_head.lora_B.weight": b})
+        one, _ = lora.converted(lora.Adapter("ml", "lora", str(src)), G, self.tmp / "c")
+        again, _ = lora.converted(lora.Adapter("ml", "lora", str(src)), G, self.tmp / "c")
+        stronger, _ = lora.converted(lora.Adapter("ml", "lora", str(src), 0.5), G, self.tmp / "c")
+        self.assertEqual(one, again)
+        self.assertNotEqual(one, stronger)
+
+
+class Variants(unittest.TestCase):
+    plan = lora.parse_plan(
+        {"ucen": {"kind": "ucen"}, "multilingual": {"kind": "lora", "path": "m"},
+         "pi-agent": {"kind": "lora", "path": "p"}, "antislop": {"kind": "lora", "path": "a"}},
+        {"f-base": [], "f-uncen": ["ucen"], "f-multi": ["multilingual"], "f-uncen-multi": ["ucen", "multilingual"],
+         "f-agent": ["pi-agent", "multilingual"], "f-uncen-writer": ["ucen", "antislop", "multilingual"],
+         "f": {"adapters": [], "hidden": True}})
+    kv = {"multilingual": False, "pi-agent": True, "antislop": True}
+
+    def test_masks_profiles_and_what_is_served(self):
+        info = {"ucen": 1, "lora": "multilingual:r,pi-agent:-,antislop:-"}
+        v = lora.variants(self.plan, info, self.kv, True)
+        self.assertEqual({n for n, x in v.items() if x.refused is None},
+                         {"f-base", "f-uncen", "f-multi", "f-uncen-multi", "f"})
+        self.assertEqual((v["f-uncen-multi"].ucen, v["f-uncen-multi"].lora), (True, 0b001))
+        self.assertEqual(v["f-agent"].lora, 0b011)
+        self.assertEqual(v["f-uncen-writer"].lora, 0b101)
+        self.assertIn("layers", v["f-agent"].refused)
+        # the conversation profile: a head adapter shares base's (and ucen's) K/V, a layer adapter does not
+        self.assertEqual(v["f-multi"].kv, v["f-base"].kv)
+        self.assertEqual(v["f-uncen-multi"].kv, v["f-uncen"].kv)
+        self.assertEqual(v["f-agent"].kv, ("pi-agent",))
+        self.assertEqual(v["f-uncen-writer"].kv, ("antislop", "ucen"))
+
+    def test_before_the_engine_reports_and_without_adapters(self):
+        v = lora.variants(self.plan, {}, self.kv, True)          # not loaded yet: the head-only ones
+        self.assertIsNone(v["f-uncen-multi"].refused)
+        self.assertIsNotNone(v["f-agent"].refused)
+        v = lora.variants(self.plan, {"ucen": 1, "lora": "pi-agent:r"}, self.kv, True)
+        self.assertIn("not loaded", v["f-multi"].refused)
+        v = lora.variants(self.plan, {"lora": "multilingual:r"}, self.kv, False)
+        self.assertIn("ucen", v["f-uncen"].refused)
+        self.assertEqual(lora.lora_info({"lora": "a:r,b:-"}), {"a": True, "b": False})
+
+
+
+class Wire(unittest.TestCase):
+    """HTTP to the pipe with the stock fake worker: listing, routing, the `lora=` key and the refusal."""
+
+    def test_aliases_over_http(self):
+        import sys
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+        from serve.engine.process import ProcessEngine
+        from serve.frontend import ChatTemplate
+        from serve.handler import serve
+        from serve.service import Service
+        from serve.tests.test_ucen_bridge import WORKER
+        from serve.util.text import ByteTokenizer
+        worker = WORKER.replace('    print("INFO ucen=1", flush=True)\n', '    print("INFO ucen=1", flush=True)\n'
+                                '    print("INFO lora=multilingual:r,pi-agent:-,antislop:-", flush=True)\n').replace(
+            '        if ucen:\n            toks[0] = ord("U")',
+            '        log.write("LORA " + next((w[5:] for w in f[1:-1] if w.startswith("lora=")), "0") + "\\n"); '
+            'log.flush()\n        if ucen:\n            toks[0] = ord("U")')
+        self.assertIn("LORA", worker)
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        script = tmp / "worker.py"
+        script.write_text(f"#!{sys.executable}\n" + worker, encoding="utf-8")
+        script.chmod(0o700)
+        log = tmp / "wire.log"
+        engine = ProcessEngine(str(script), ["--max-running", "2", "--log", str(log), "--continuous", "--share-head",
+                                             "--multi", "1", "--ucen-artifact", str(tmp / "u")])
+        self.addCleanup(engine.unload)
+        template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
+        svc = Service(engine, ByteTokenizer(), template, model_name="f-base")
+        svc.lora_plan, svc.lora_kv = Variants.plan, Variants.kv
+        with patch("serve.router.Router.start_telemetry"):
+            httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/v1"
+
+        def complete(name):
+            req = urllib.request.Request(url + "/completions", headers={"Content-Type": "application/json"},
+                                         data=json.dumps({"model": name, "max_tokens": 8, "prompt": "hi"}).encode())
+            with urllib.request.urlopen(req, timeout=10) as response:
+                result = json.load(response)
+            self.assertEqual(result["model"], name)
+            return result["choices"][0]["text"], log.read_text().split("\n")[-2]
+
+        with urllib.request.urlopen(url + "/models", timeout=10) as response:
+            rows = {row["id"]: row for row in json.load(response)["data"]}
+        self.assertEqual(set(rows), {"f-base", "f-uncen", "f-multi", "f-uncen-multi"})   # hidden and refused: not listed
+        self.assertEqual(rows["f-uncen-multi"]["adapters"], ["ucen", "multilingual"])
+        for name, ucen, mask in (("f-base", False, "0"), ("f-multi", False, "1"), ("f-uncen", True, "0"),
+                                 ("f-uncen-multi", True, "1"), ("f", False, "0")):
+            with self.subTest(name=name):
+                text, wire = complete(name)
+                self.assertEqual(text.startswith("U"), ucen)
+                self.assertEqual(wire, f"LORA {mask}")
+        for name in ("f-agent", "f-uncen-writer"):
+            with self.subTest(name=name), self.assertRaises(urllib.error.HTTPError) as failure:
+                complete(name)
+            body = json.load(failure.exception)
+            failure.exception.close()
+            self.assertEqual(failure.exception.code, 400)
+            self.assertEqual(body["error"]["code"], "model_not_available")
+            self.assertIn("not available on this server yet", body["error"]["message"])
+
+
+if __name__ == "__main__":
+    unittest.main()

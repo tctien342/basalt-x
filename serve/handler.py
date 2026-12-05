@@ -781,11 +781,19 @@ def make_handler(target: Service | Router):
                 if self.svc is None:
                     self._unknown_model(path, requested)
                     return
+                # an alias of this model whose adapters the engine does not run (yet): named, refused
+                variant = self.svc.variants().get(requested) if isinstance(requested, str) else None
+                if variant is not None and variant.refused is not None:
+                    text = f"The model '{requested}' is not available on this server yet: {variant.refused}"
+                    if path == "/v1/messages":
+                        return self._json(400, {"type": "error", "error": {"type": "invalid_request_error",
+                                                                           "message": text}})
+                    return self._json(400, {"error": {"type": "invalid_request_error", "param": "model",
+                                                      "code": "model_not_available", "message": text}})
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
-                ucen = self.svc.ucen_name
-                self.svc.request_ctx.model = ucen if ucen is not None and requested == ucen else self.svc.model
+                self.svc.request_ctx.model = requested if variant is not None else self.svc.model
                 self.svc.request_ctx.arrived = time.time()   # arrival timestamp for end-to-end / TTFT histograms
                 with document_sources(self._image_access()):   # a document by URL or path follows the image rules
                     if path == "/v1/responses":

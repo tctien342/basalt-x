@@ -156,8 +156,30 @@ class Service:
 
     @property
     def ucen_name(self) -> str | None:
-        """The exact adapter alias, only for a worker launched with an artifact."""
+        """The exact adapter alias, only for a worker launched with an artifact (and no configured aliases)."""
+        if getattr(self, "lora_plan", None) is not None:
+            return None
         return self.model + "-ucen" if getattr(self.engine, "ucen_artifact", None) else None
+
+    def variants(self) -> dict:
+        """Every alias of this model and what it sends (serve.engine.lora.Variant): the configured ones, else the model
+        and, with a ucen artifact, its `-ucen` alias."""
+        from serve.engine.lora import Plan, Alias, parse_plan, variants
+        plan = getattr(self, "lora_plan", None)
+        if plan is None:
+            plan = Plan()
+            plan.aliases[self.model] = Alias(self.model, ())
+            if self.ucen_name is not None:
+                plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
+        info = getattr(self.engine, "info", None) or {}
+        return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)))
+
+    def request_adapter(self) -> dict:
+        """The engine keywords of this request's alias: ucen=True and lora=<mask> as it names them."""
+        v = self.variants().get(self.request_model)
+        if v is None:
+            return {}
+        return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {})}
 
     @property
     def request_model(self) -> str:
@@ -170,8 +192,7 @@ class Service:
         path = getattr(self.engine, "model_path", None)
         if isinstance(path, str) and path:
             names.append(path.replace("\\", "/").rsplit("/", 1)[-1])
-        if self.ucen_name is not None:
-            names.append(self.ucen_name)
+        names += [n for n in self.variants() if n not in names]
         return names
 
     def __init__(self, engine: Engine, tokenizer, template: ChatTemplate, model_name: str = "basalt",
@@ -1873,7 +1894,7 @@ class Service:
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
-                    use_ucen = self.request_model == self.ucen_name
+                    adapter = self.request_adapter()
                     for ev in opening:
                         yield "event", ev
                     while True:
@@ -1881,8 +1902,7 @@ class Service:
                         # next pass extends exactly what it holds and reads only the close
                         soft = threading.Event() if soft_stops else None
                         more = {"stop_soon": soft} if soft is not None else {}
-                        if use_ucen:
-                            more["ucen"] = True
+                        more.update(adapter)
                         # A thinking budget caps the pass itself, so the engine stops on the budget's token and holds
                         # exactly what was kept: the next pass extends its live state instead of reading the overshoot
                         # again through the prompt path (which rounds differently from decoding). A text prompt the
@@ -2408,7 +2428,7 @@ class Service:
         engine_last0 = getattr(self.engine, "last", None)
         counted_last = engine_last0
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
-        adapter = {"ucen": True} if self.request_model == self.ucen_name else {}
+        adapter = self.request_adapter()
         emb = getattr(self.embeddings, "path", None)
         with self.status_lock:
             self.status["queued"] += 1
