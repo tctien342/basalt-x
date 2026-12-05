@@ -2552,10 +2552,13 @@ class WebApp(unittest.TestCase):
         code, ctype, body = self.get("/")
         self.assertEqual(code, 200)
         self.assertIn("text/html", ctype)
-        self.assertIn(b"\"web/app.js\"", body)   # relative (works behind a path-prefixed proxy)
+        self.assertIn(b'"web/basalt-x.js"', body)   # relative (works behind a path-prefixed proxy)
+        self.assertIn(b'"web/basalt-x.css"', body)
         for icon in (b'"web/favicon.svg"', b'"web/favicon-32.png"', b'"web/apple-touch-icon.png"'):
             self.assertIn(icon, body)
-        for path, want in (("/web/app.js", "javascript"), ("/web/app.css", "text/css"), ("/web/mark.svg", "image/svg+xml"),
+        for path, want in (("/web/basalt-x.js", "javascript"), ("/web/basalt-x.css", "text/css"),
+                           ("/web/app.js", "javascript"), ("/web/app.css", "text/css"), ("/web/mark.svg", "image/svg+xml"),
+                           ("/web/logs.js", "javascript"), ("/web/monitor.js", "javascript"), ("/api-monitor", "text/html"),
                            ("/web/favicon.svg", "image/svg+xml"), ("/web/favicon-32.png", "image/png"),
                            ("/web/apple-touch-icon.png", "image/png"),
                            ("/fonts/geist-latin-wght.woff2", "font/woff2"),

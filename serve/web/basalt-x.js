@@ -1,0 +1,586 @@
+"use strict";
+const $ = s => document.querySelector(s);
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+const num = v => typeof v === "number" && Number.isFinite(v);
+const fmt = (v, d = 0) => num(v) ? v.toLocaleString("en-US", { minimumFractionDigits: d, maximumFractionDigits: d }) : "-";
+const p2 = n => String(n).padStart(2, "0");
+const clock = ms => { const d = new Date(ms); return `${p2(d.getHours())}:${p2(d.getMinutes())}:${p2(d.getSeconds())}`; };
+const gib = n => num(n) ? (n / 1024 ** 3).toFixed(1) : "-";
+const ESC = { "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" };
+const esc = s => String(s ?? "").replace(/[&<>"']/g, c => ESC[c]);
+const drawn = new WeakMap();
+const html = (el, h) => { if (drawn.get(el) !== h) { el.innerHTML = h; drawn.set(el, h); } };   // skip unchanged redraws
+const text = (el, v) => { if (el.textContent !== v) el.textContent = v; };
+const HIST = 60;
+const kt = n => n >= 100000 ? `${Math.round(n / 1000)}k` : n >= 1000 ? `${(n / 1000).toFixed(1)}k` : String(n);   // 41.2k, 262k
+const lim = n => n >= 10000 ? kt(n) : fmt(n);   // token limit: 8,192, 41.2k, 262k
+const tick = n => n >= 1000 ? `${+(n / 1000).toFixed(1)}k` : String(Math.round(n));
+const API = { openai: "OpenAI", anthropic: "Anthropic" };
+const shortGpu = s => String(s || "").replace(/^NVIDIA\s+/i, "").replace(/^GeForce\s+/i, "");
+const shortCpu = s => String(s || "").replace(/\((R|TM)\)/gi, "").replace(/\s+\d+-Core Processor$/i, "")
+  .replace(/\s+CPU\s+@.*$/i, "").replace(/\s+Processor$/i, "").replace(/\s+/g, " ").trim();
+
+let apiKey = sessionStorage.getItem("basalt.key") || "";
+let M = null;          // latest /metrics and /slots readings
+let catalog = [], catalogKey, health;
+
+async function get(path) {
+  const r = await fetch(path, { cache: "no-store", headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} });
+  if (r.status === 401) throw Object.assign(new Error("locked"), { locked: true });
+  if (!r.ok) throw new Error(`HTTP ${r.status}`);
+  return r.json();
+}
+
+/* ---- series and charts ---- */
+// the last HIST samples, padded at the start with null (no line) so the newest sample sits at the right edge
+const tail = a => { const v = (a || []).slice(-HIST).map(x => num(x) ? x : null); while (v.length < HIST) v.unshift(null); return v; };
+const stats = a => {
+  const v = a.filter(num);
+  return v.length ? { min: Math.min(...v), max: Math.max(...v), avg: v.reduce((t, x) => t + x, 0) / v.length, last: v[v.length - 1] } : null;
+};
+const busyStats = a => stats(a.map(x => x > 0 ? x : null));     // over the samples that ran
+const STEPS = [10, 20, 50, 100, 120, 150, 160, 200, 250, 300, 400, 500, 600, 800, 1000, 1200, 1500, 2000, 3000, 4000, 5000,
+  8000, 10000, 16000, 20000, 32000, 50000];
+const nice = v => STEPS.find(s => s >= v * 1.15) || Math.ceil(v * 1.15 / 10000) * 10000;
+// polyline points in a 0..W x 0..100 box; a null sample breaks the line
+function lines(a, y, W = 100) {
+  const out = []; let cur = [];
+  a.forEach((v, i) => {
+    if (v == null) { if (cur.length) out.push(cur); cur = []; return; }
+    cur.push(`${(i / (a.length - 1) * W).toFixed(2)},${y(v).toFixed(2)}`);
+  });
+  if (cur.length) out.push(cur);
+  return out.map(c => c.length === 1 ? [c[0], c[0].replace(/^[\d.]+/, x => String(+x + .01))] : c);
+}
+const poly = (pts, attrs) => `<polyline points="${pts.join(" ")}" fill="none" vector-effect="non-scaling-stroke" stroke-linejoin="round" ${attrs}/>`;
+const area = (pts, fill) => `<polygon points="${pts[0].split(",")[0]},100 ${pts.join(" ")} ${pts[pts.length - 1].split(",")[0]},100" fill="${fill}"/>`;
+const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" stroke-width="1" vector-effect="non-scaling-stroke"/>`;
+let gid = 0;
+// a sidebar chart: filled line between lo and hi; `limit` draws a dashed line at the top
+function sbChart(a, lo, hi, accent, limit) {
+  const id = `sbg${++gid}`, tint = accent ? "255,122,61" : "154,164,173";
+  const segs = lines(a, v => clamp(100 - (v - lo) / (hi - lo) * 100, 1, 99));
+  return `<div class="sb-ch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">`
+    + `<stop offset="0" stop-color="rgba(${tint},.13)"/><stop offset="1" stop-color="rgba(${tint},.02)"/></linearGradient></defs>${baseLine}`
+    + (limit ? `<line x1="0" y1="1" x2="100" y2="1" stroke="var(--basalt-500)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : "")
+    + segs.map(p => area(p, `url(#${id})`) + poly(p, `stroke="${accent ? "var(--accent)" : "var(--fg-2)"}" stroke-width="1.5"`)).join("")
+    + `</svg></div>`;
+}
+function spark(a, max) {
+  const segs = lines(a.map(v => v == null ? null : v), v => 100 - Math.min(v, max) / max * 96 - 2);
+  return `<div class="spark"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true">${baseLine}`
+    + segs.map(p => area(p, "rgba(154,164,173,.08)") + poly(p, `stroke="var(--fg-2)" stroke-width="1.4"`)).join("") + `</svg></div>`;
+}
+const gy = t => t ? 100 - t * 92 - 4 : 4;             // gridline height for a fraction of the axis
+const grid = fr => fr.map(t => `<line x1="0" x2="100" y1="${gy(t)}" y2="${gy(t)}" stroke="var(--line-soft)" vector-effect="non-scaling-stroke"/>`).join("");
+// small tick labels at the right edge, at the top and middle gridlines, skipped where an end label sits
+const ticks = (max, labels) => [[4, max], [50, max / 2]].filter(t => !labels.some(l => Math.abs(l - t[0]) < 12))
+  .map(t => `<span class="tk" style="top:${t[0]}%">${tick(t[1])}</span>`).join("");
+
+/* ---- top bar ---- */
+function setState(s, label) { $("#state").dataset.s = s; text($("#state"), label); }
+
+/* ---- session figures ---- */
+const big = n => !num(n) ? "-" : n >= 1e6 ? `${+(n / 1e6).toFixed(1)}M` : kt(n);
+const dur = ms => !num(ms) || ms <= 0 ? "-" : ms < 60000 ? `${Math.round(ms / 1000)} s` : ms < 3600000 ? `${Math.round(ms / 60000)} min` : `${(ms / 3600000).toFixed(1)} h`;
+// the state word, annotated by the phase: exactly one running request (with several, one request's phase would stand for all)
+function stateWord(live, name) {
+  const p = live.phase;
+  if (live.state !== "generating" || (live.slots || {}).active !== 1 || !p) return [name, ""];
+  if (p === "thinking") return ["Thinking", ""];
+  if (p === "answering") return ["Answering", ""];
+  if (p.startsWith("writing a tool call") || p === "tool call complete") return ["Tool call", p.replace(/^writing a tool call: /, "Tool call: ")];
+  return [name, ""];
+}
+// one chip in the Speed footer, only when something is cached; the rest is its tooltip
+function cacheChip(conv, live) {
+  if (["unloaded", "asleep", "loading"].includes(live.state) || !conv || !num(conv.parked) || conv.parked < 1) return "";
+  const tip = [`${conv.parked} conversations cached, ${gib(conv.bytes)} GiB`, num(conv.evictions) ? `${conv.evictions} evicted to make room` : "",
+    num(conv.restored) ? `last restore: ${fmt(conv.restored)} tokens${num(conv.restored_ms) ? ` in ${Math.round(conv.restored_ms)} ms` : ""}` : ""].filter(Boolean).join("\n");
+  return `<span class="cc" title="${esc(tip)}">${conv.parked} chat${conv.parked === 1 ? "" : "s"} cached · ${gib(conv.bytes)} GiB</span>`;
+}
+function drawTotals(t) {
+  const n = t && num(t.requests) && t.requests > 0 ? t : null;
+  text($("#totals"), n ? `${fmt(n.requests)} requests served · ${fmt(n.written)} tokens written` : "");
+  $("#totals").hidden = !n;
+  $("#totals").title = n ? `Since ${new Date(n.since * 1000).toLocaleString()}: ${fmt(n.prompt)} prompt tokens (${fmt(n.reused)} reused), ${dur(n.prompt_ms)} reading, ${dur(n.decode_ms)} generating` : "";
+}
+
+/* ---- sidebar ---- */
+const sbRow = (k, v, u, st) => `<div class="sb-row"><span class="k">${k}</span>${st ? `<span class="st">${st}</span>` : ""}<span class="num">${v}${u ? `<span class="u">${u}</span>` : ""}</span></div>`;
+const bar = f => `<div class="bar4"><i style="width:${(clamp(f || 0, 0, 1) * 100).toFixed(1)}%"></i></div>`;
+const r0 = v => num(v) ? String(Math.round(v)) : "-";
+function sbLoad(h, now, label = "Load") {
+  const s = stats(h);
+  return `<div class="sb-met grow">${sbRow(label, num(now) ? `${Math.round(now)}%` : "-", "", s ? `Min ${Math.round(s.min)} · Avg ${Math.round(s.avg)}%` : "")}${sbChart(h, 0, 100, true)}</div>`;
+}
+function sbPower(h, now, lim) {
+  const s = stats(h), top = num(lim) && lim > 0 ? lim : Math.max(1, s ? s.max : 1);
+  return `<div class="sb-met grow">${sbRow("Power", `${r0(now)}${num(lim) ? ` / ${Math.round(lim)}` : ""}`, "W", s ? `Avg ${Math.round(s.avg)} W` : "")}${sbChart(h, 0, top, false, num(lim))}</div>`;
+}
+function sbTemp(h, now) {
+  const s = stats(h), lo = Math.min(40, s ? Math.floor(s.min) - 5 : 40), hi = Math.max(85, s ? Math.ceil(s.max) + 5 : 85);
+  return `<div class="sb-met grow">${sbRow("Temp", r0(now), "°C", s ? `Min ${Math.round(s.min)} · Max ${Math.round(s.max)} °C` : "")}${sbChart(h, lo, hi, false)}</div>`;
+}
+const link = g => num(g.pcie_gen) ? `Gen${g.pcie_gen}${num(g.pcie_width) ? ` ×${g.pcie_width}` : ""}` : "";
+const vramRow = g => `<div class="sb-met">${sbRow("VRAM", num(g.mem_used) ? `${gib(g.mem_used)} / ${gib(g.mem_total)}` : "-", "GiB")}${bar(num(g.mem_total) ? g.mem_used / g.mem_total : 0)}</div>`;
+function sbGpu(g, h, name, alone) {
+  const right = alone ? `<span class="num">${esc(link(g))}</span>`
+    : `<span class="num">${num(g.temp) ? `<b>${Math.round(g.temp)}</b><span class="u">°C</span>` : ""}${num(g.temp) && link(g) ? " · " : ""}${esc(link(g))}</span>`;
+  return `<div class="sb-gpu"><div class="sb-gt"><span>${esc(name)}</span>${right}</div>${vramRow(g)}`
+    + sbLoad(tail(h.util), g.util) + sbPower(tail(h.power), g.power, g.power_limit) + (alone ? sbTemp(tail(h.temp), g.temp) : "") + `</div>`;
+}
+function sbTable(G, H, names) {
+  let h = `<div class="sb-tbl"><div class="h l">Load</div><div class="h">VRAM GiB</div><div class="h">Power W</div><div class="h">°C</div>`;
+  G.forEach(g => {
+    h += `<div class="t"><span>${esc(names(g))}</span><span class="num">${esc(link(g))}</span></div>`
+      + `<div class="c l">${num(g.util) ? `${Math.round(g.util)}%` : "-"}</div>`
+      + `<div class="c"><span>${gib(g.mem_used)}<span class="u">/${gib(g.mem_total)}</span></span></div>`
+      + `<div class="c"><span>${r0(g.power)}<span class="u">/${r0(g.power_limit)}</span></span></div>`
+      + `<div class="c">${r0(g.temp)}</div>`;
+  });
+  // the mean load and total power of all cards, sample by sample
+  const series = k => tail(H[0] ? H[0][k] : []).map((_, i) => {
+    const v = H.map(x => tail(x[k])[i]).filter(num);
+    return v.length ? v.reduce((t, x) => t + x, 0) / (k === "util" ? v.length : 1) : null;
+  });
+  const sum = k => G.reduce((t, g) => t + (num(g[k]) ? g[k] : 0), 0);
+  const load = G.filter(g => num(g.util)), mean = load.length ? load.reduce((t, g) => t + g.util, 0) / load.length : null;
+  return h + `</div><div class="sb-agg"><div class="sb-gt"><span>All ${G.length} GPUs</span></div>`
+    + sbLoad(series("util"), mean, "Mean load") + sbPower(series("power"), sum("power"), sum("power_limit") || null) + `</div>`;
+}
+function drawSide(hw, st, hist) {
+  gid = 0;
+  const G = hw.gpus || [], H = Object.fromEntries((hist.gpus || []).map(x => [x.index, x]));
+  const named = Object.fromEntries((st.gpus || []).map(g => [g.index, shortGpu(g.name)]));
+  const title = g => `GPU ${g.index} · ${named[g.index] || "GPU"}`;
+  html($("#gpus"), !G.length ? `<div class="sb-none">No GPU readings.</div>`
+    : G.length >= 3 ? sbTable(G, G.map(g => H[g.index] || {}), title)
+    : G.map(g => sbGpu(g, H[g.index] || {}, G.length === 1 ? named[g.index] || title(g) : title(g), G.length === 1)).join(""));
+
+  const cpu = shortCpu(st.cpu_name);
+  text($("#cpu-name"), cpu); $("#cpu-name").title = st.cpu_name || "";
+  html($("#sys"), sbRow("CPU", num(hw.cpu) ? `${Math.round(hw.cpu)}%` : "-")
+    + `<div class="sb-met">${sbRow("RAM", num(hw.ram_total) ? `${gib(hw.ram_used)} / ${gib(hw.ram_total)}` : "-", "GiB")}${bar(num(hw.ram_total) ? hw.ram_used / hw.ram_total : 0)}</div>`
+    + sbRow("Disk read", num(hw.disk_read_mb) ? hw.disk_read_mb.toFixed(1) : "-", "MiB/s")
+    + (st.driver ? `<div class="sb-foot">Driver ${esc(st.driver)}${st.cuda ? ` · CUDA ${esc(st.cuda)}` : ""}</div>` : ""));
+
+}
+
+const mapCanvas = $("#expert-map");
+const tierNames = ["Local VRAM", "Other GPU VRAM", "Host RAM", "SSD"];
+const tierColors = ["#79f2d6", "#8fbeca", "#a4b1ad", "#ffb66c"];
+let mapKey = "";
+function drawExperts(map) {
+  const tiers = map?.tier || [], counts = [0, 0, 0, 0];
+  for (const t of tiers) if (t in counts) counts[t]++;
+  const label = tiers.length ? `${fmt(tiers.length)} of ${fmt(map.total)} experts sampled` : "No residency sample";
+  text($("#exp-note"), label);
+  html($("#experts"), `<div class="expert-tiers">${counts.map((n, i) => n ? `<div style="--c:${tierColors[i]}"><span>${tierNames[i]}</span><b>${fmt(n)}</b></div>` : "").join("")}</div>`);
+  mapCanvas.setAttribute("aria-label", [label, ...counts.map((n, i) => n ? `${tierNames[i]} ${n}` : "").filter(Boolean)].join("; "));
+  if (document.hidden) return;
+  const dpr = Math.min(devicePixelRatio, 2), w = Math.round(mapCanvas.clientWidth * dpr), h = Math.round(mapCanvas.clientHeight * dpr);
+  const key = `${w}:${h}:${tiers}:${map?.recent}`;
+  if (key === mapKey) return;
+  mapKey = key;
+  const c = mapCanvas.getContext("2d");
+  mapCanvas.width = w; mapCanvas.height = h;
+  if (!c || !tiers.length) return;
+  const cols = Math.min(64, tiers.length), rows = Math.ceil(tiers.length / cols);
+  const dx = w * .90 / cols, dy = h * .38 / rows;
+  tiers.forEach((t, i) => {
+    c.fillStyle = tierColors[t] || "#536964";
+    c.globalAlpha = .22 + .78 * (1 - Math.exp(-(map.recent?.[i] || 0) / 8));
+    c.fillRect(w * .05 + (i % cols) * dx, h * .29 + Math.floor(i / cols) * dy, dx * .78, dy * .62);
+  });
+}
+new ResizeObserver(() => drawExperts(M?.experts_map)).observe(mapCanvas);
+
+/* ---- Speed ---- */
+const SC = ["#79F2D6", "#FFB66C", "#A0CEFF", "#D69FF3", "#E3CB76", "#82BFCC", "#ABD481", "#FF94A2"], SD = ["", "7 3", "1.5 3", "8 3 1.5 3"];
+const off = new Set();       // decode lines switched off: "t" (total) and slot numbers
+let offFor = 0;              // the slot count `off` was set up for
+let chip = "";
+function drawHero(live, hist, reqs, best, slots, total) {
+  const multi = total > 1, generating = live.state === "generating", reading = live.state === "reading";
+  // the live rate while generating, else the newest finished request's that has one
+  const r = reqs[0], rd = reqs.find(x => num(x.decode_tok_s)), last = rd ? rd.decode_tok_s : null;
+  const liveDec = generating && num(live.tok_s), dec = liveDec ? live.tok_s : last;
+  const running = slots.filter(s => s.is_processing);
+  const mode = liveDec && running.length === 1 ? slotDecodeMode(running[0]) : "";
+  text($("#dec-k"), liveDec ? (mode ? `Decode · ${mode}` : multi ? "Decode · All slots" : "Decode") : last != null ? "Decode · Last request" : "Decode");
+  html($("#dec-v"), num(dec) ? `${dec.toFixed(1)}<small>tok/s</small>` : "-");
+  $("#dec-v").classList.toggle("idle", !liveDec);
+
+  if (offFor !== total) { offFor = total; off.clear(); if (total >= 4) off.add("t"); }
+  const ss = multi ? Array.from({ length: total }, (_, k) => tail((hist.slot_tok_s || [])[k])) : [tail(hist.tok_s)];
+  const agg = tail(hist.tok_s);
+  $("#chips").hidden = !multi;
+  if (multi) {
+    const filtersLeft = $("#chips .cks")?.scrollLeft || 0;
+    const items = [["t", "Total", "var(--fg)", ""]].concat(ss.map((_, k) => [String(k), `s${k + 1}`, SC[k % 8], SD[k % 4]]));
+    html($("#chips"), `<div class="cks" role="group" aria-label="Decode lines">${items.map(x => `<button type="button" class="ck" data-k="${x[0]}" aria-pressed="${!off.has(x[0])}" style="color:${x[2]}"><i class="bx"></i>`
+      + `<svg viewBox="0 0 12 6"><line x1="0" x2="12" y1="3" y2="3" stroke="${x[2]}" stroke-width="1.8" ${x[3] ? `stroke-dasharray="${x[3]}"` : ""}/></svg>${x[1]}</button>`).join("")}</div>`);
+    $("#chips .cks").scrollLeft = filtersLeft;
+  }
+  const showT = multi && !off.has("t"), vis = ss.map((_, k) => !multi || !off.has(String(k)));
+  const peak = a => Math.max(0, ...a.filter(num));
+  const max = nice(Math.max(showT ? peak(agg) : 0, ...ss.map((a, k) => vis[k] ? peak(a) : 0), 40));
+  const y = v => 100 - 4 - Math.min(v, max) / max * 92;
+  let svg = grid([0, .25, .5, .75]);
+  const labels = [];
+  ss.forEach((a, k) => {
+    if (!vis[k]) return;
+    lines(a, y).forEach(p => { svg += poly(p, `stroke="${SC[k % 8]}" stroke-width="${multi ? 1.3 : 1.7}" ${multi && SD[k % 4] ? `stroke-dasharray="${SD[k % 4]}"` : ""}`); });
+  });
+  const anyS = vis.some(Boolean) && multi;
+  if (showT) lines(agg, y).forEach(p => { svg += poly(p, `stroke="${anyS ? "var(--fg)" : "var(--accent)"}" stroke-width="1.8"`); });
+  let lab = "";
+  const end = a => { const s = stats(a); return s ? y(s.last) : null; };
+  if (showT && end(agg) != null) { labels.push(end(agg)); lab += `<span class="cl" style="top:${end(agg).toFixed(1)}%;color:${anyS ? "var(--fg)" : "var(--accent)"}">All</span>`; }
+  if (!multi && end(ss[0]) != null) { labels.push(end(ss[0])); lab += `<span class="cl" style="top:${end(ss[0]).toFixed(1)}%;color:${SC[0]}">s1</span>`; }
+  html($("#dec-chart"), `<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Decode tokens per second, last 60 seconds">${svg}</svg>${lab}${ticks(max, labels)}`);
+
+  // the live read rate while reading, else the newest finished request's that read part of its prompt
+  const readOf = r => freshTokens(r.prompt_tokens, r.reused);
+  const rp = reqs.find(x => x.prompt_ms > 0 && readOf(x) > 0), lastPre = rp ? readOf(rp) / (rp.prompt_ms / 1000) : null;
+  const livePre = reading && num(live.prefill_tok_s_mean) && live.prefill_tok_s_mean > 0;
+  const pre = livePre ? live.prefill_tok_s_mean : lastPre;
+  text($("#pre-k"), livePre ? "Prefill" : lastPre != null ? "Prefill · Last request" : "Prefill");
+  html($("#pre-v"), num(pre) ? `${fmt(pre)}<small>tok/s</small>` : "-");
+  const pa = tail(hist.prefill_tok_s_mean).map(v => v > 0 ? v : v === 0 ? 0 : null);
+  const pmax = nice(Math.max(1000, ...pa.filter(num)));
+  html($("#pre-chart"), `<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Prefill tokens per second, last 60 seconds">${grid([0, .5])}`
+    + lines(pa, v => 100 - 4 - Math.min(v, pmax) / pmax * 92).map(p => poly(p, `stroke="var(--fg)" stroke-width="1.6"`)).join("") + `</svg>${ticks(pmax, [])}`);
+  html($("#pre-last"), r && num(r.prompt_tokens) ? `<b>${fmt(r.prompt_tokens)}</b> tok${num(r.prompt_ms) ? ` in <b>${(r.prompt_ms / 1000).toFixed(2)}</b> s` : ""}` : "-");
+  text($("#pre-hit"), r && r.prompt_tokens > 0 && num(r.reused) ? `${fmt(r.reused / r.prompt_tokens * 100, 2)}%` : "-");
+
+  const bd = best.decode, bp = best.prefill;
+  html($("#foot-dec"), `<span>Best <b>${bd ? fmt(bd.tok_s, 1) : "-"}</b> tok/s</span>${chip}`);
+  html($("#foot-pre"), `Best <b>${bp ? fmt(bp.tok_s) : "-"}</b> tok/s`);
+  $("#foot-dec").title = bd ? `Best eligible decode this worker: ${bd.id}, ${fmt(bd.output_tokens)} tokens, ${clock(bd.time * 1000)}` : "";
+  $("#foot-pre").title = bp ? `Best eligible prompt read this worker: ${bp.id}, ${fmt(bp.read_tokens)} tokens read, ${clock(bp.time * 1000)}` : "";
+}
+$("#chips").addEventListener("click", e => {
+  const b = e.target.closest(".ck"); if (!b) return;
+  off.has(b.dataset.k) ? off.delete(b.dataset.k) : off.add(b.dataset.k);
+  draw();
+});
+
+/* ---- main card: Slots (Context for one slot) | Requests | Queue ---- */
+let tab = sessionStorage.getItem("basalt.tab") || "slots";
+$("#tabs").addEventListener("click", e => {
+  const b = e.target.closest("button[data-t]"); if (!b) return;
+  const pane = $("#pane");
+  if (tab !== b.dataset.t) pane.scrollTo(0, 0);
+  tab = b.dataset.t; try { sessionStorage.setItem("basalt.tab", tab); } catch (err) { /* private mode */ }
+  if ($(".lay").classList.contains("stale")) drawMain(M?.history || {}, M?.requests || [], M?.slots || []);
+  else draw();
+  $(`#tab-${tab}`).focus();
+});
+$("#tabs").addEventListener("keydown", e => {
+  const tabs = Array.from($("#tabs").querySelectorAll("[role=tab]"));
+  if (!tabs.includes(e.target)) return;
+  const i = tabs.indexOf(e.target);
+  const next = {ArrowRight: (i + 1) % tabs.length, ArrowLeft: (i - 1 + tabs.length) % tabs.length, Home: 0, End: tabs.length - 1}[e.key];
+  if (next == null) return;
+  e.preventDefault(); tabs[next].click();
+});
+const accept = s => s.drafts_offered > 0 && num(s.drafts_accepted) ? s.drafts_accepted / s.drafts_offered * 100 : null;
+const acceptance = s => {
+  const p = accept(s);
+  return p == null ? "—" : `<span title="${fmt(s.drafts_accepted)} accepted / ${fmt(s.drafts_offered)} offered">${fmt(p, 1)}%</span>`;
+};
+const freshTokens = (seen, reused) => num(seen) && num(reused) ? Math.max(0, seen - reused) : null;
+const prefixHit = s => num(s.reused) && s.prompt_tokens > 0 ? Math.round(s.reused / s.prompt_tokens * 100) : null;
+const ACC_NOTE = "Accepted / offered across draft sources. Running request if reported; otherwise idle slot’s last request.";
+const identityCell = r => `<span class="identity"><span class="identity-model" title="${esc(r.model || "Model unavailable")}">${esc(r.model || "—")}</span><span class="effort" title="${r.reasoning_effort == null ? "Thinking unavailable" : "Thinking effort"}">${esc(r.reasoning_effort ?? "—")}</span></span>`;
+const slotPhase = s => ({ prefill: "Prefill", decoding: "Decode", idle: "Idle", preempted: "Preempted" })[s.state] || "Unknown";
+const slotDecodeMode = s => s?.is_processing && ["GEN", "SGEN", "BGEN"].includes(s.decode_mode) ? s.decode_mode : "";
+function slotPhaseLabel(s, phase) {
+  const mode = slotDecodeMode(s);
+  if (!mode) return phase;
+  const native = Number.isInteger(s.native_slot) && s.native_slot >= 0 ? ` · Native slot ${s.native_slot} (zero-based)` : "";
+  return `${phase} · <span title="Last dispatched native command${native}">${mode}</span>`;
+}
+function slotRows(rows, series) {
+  if (!rows.length) return '<div class="empty">Waiting for slot telemetry.</div>';
+  const max = nice(Math.max(20, ...rows.map(s => Math.max(0, ...(series[s.id] || []).filter(num)))));
+  return `<div class="slot-head slot-grid"><span>Slot / Model / Thinking</span><span>Rate</span><span class="slot-trend">Last 60 s</span><span>Output</span><span>Context</span><span class="slot-accept" title="${ACC_NOTE}">Accept</span></div>`
+    + rows.map(s => {
+      const phase = slotPhase(s), a = series[s.id] || [], pre = phase === "Prefill", dec = phase === "Decode";
+      const rate = pre ? (num(s.prefill_done) && s.prompt_tokens ? `${Math.round(s.prefill_done / s.prompt_tokens * 100)}%` : "…") : dec ? fmt(s.tok_s, 1) : "—";
+      const hit = prefixHit(s), recent = busyStats(a);
+      return `<div class="slot-grid slot-row" data-phase="${phase.toLowerCase()}">
+        <div class="slot-id"><div><b>Slot ${s.id + 1}</b><span class="slot-phase">${slotPhaseLabel(s, phase)}</span></div>${s.is_processing ? identityCell(s) : ""}</div>
+        <div><b>${rate}</b><small>${pre ? "Read" : dec ? "tok/s" : !s.is_processing && recent ? `Recent avg ${Math.round(recent.avg)} tok/s` : ""}</small></div>
+        <div class="slot-trend">${spark(a, max)}</div>
+        <div><b>${s.is_processing ? fmt(s.generated) : "—"}</b><small>${s.is_processing && num(s.max_tokens) ? `/ ${lim(s.max_tokens)}` : ""}</small>${num(s.ttft_s) && s.is_processing ? `<small>TTFT ${fmt(s.ttft_s, 2)} s</small>` : ""}</div>
+        <div><b>${fmt(s.ctx_used)}</b><small>/ ${fmt(s.n_ctx)}</small>${hit != null ? `<small>Hit ${hit}%</small>` : ""}${bar(s.n_ctx ? s.ctx_used / s.n_ctx : 0)}</div>
+        <div class="slot-accept"><b>${acceptance(s)}</b><small>${num(s.draft_len) ? `${s.draft_len.toFixed(2)} tok/window` : ""}</small></div>
+      </div>`;
+    }).join("");
+}
+function requestIdentity(r) {
+  const model = r.model, base = M.engine?.model;
+  const ctx = r.n_ctx ?? catalog.find(x => x.id === model)?.meta?.n_ctx;
+  const badge = (label, value, hint) => `<span class="request-badge" title="${esc(hint)}" aria-label="${esc(label)}: ${esc(value)}">${esc(value)}</span>`;
+  const pieces = [];
+  if (model) pieces.push(badge("Variant", model === base ? "base" : model === `${base}-ucen` ? "ucen" : model, model));
+  if (num(ctx)) pieces.push(badge("Context", ctx % 1024 === 0 ? `${ctx / 1024}K` : fmt(ctx), `${fmt(ctx)} tokens`));
+  if (r.reasoning_effort != null) pieces.push(badge("Thinking", r.reasoning_effort, "Thinking effort"));
+  return pieces.length ? `<span class="request-badges">${pieces.join("")}</span>` : "—";
+}
+function requestsPane(reqs, slots) {
+  const now = Date.now() / 1000;
+  const active = slots.filter(s => s.is_processing).map(s => ({
+    ...s, time: s.started, duration_s: s.started ? Math.max(0, now - s.started) : null,
+    id: s.request_id || "Running", slot: s.id, finish: slotPhase(s),
+    output_tokens: s.generated, decode_tok_s: s.state === "decoding" ? s.tok_s : null, active: true
+  }));
+  const rows = active.concat(reqs);
+  if (!rows.length) return '<div class="empty">No requests yet.</div>';
+  const endpoint = r => r.path ? r.path.replace("/v1/", "").replace("chat/completions", "chat") : API[r.api] || "—";
+  return `<table class="request-table"><thead><tr><th>Request</th><th>Slot</th><th title="The bridge presently supplies identity for active rows only">Variant / Context</th><th>API</th><th class="r" title="Time to first generated token">TTFT</th><th class="r" title="Fresh prompt tokens read">Prefill tokens</th><th class="r" title="Fresh prompt tokens per second">Prefill rate</th><th class="r" title="Reused prefix tokens over prompt tokens">Cache hit</th><th class="r">Output</th><th class="r">Decode tok/s</th><th class="r" title="Drafts accepted / offered (combined sources)">Draft accept</th><th class="r">Duration</th></tr></thead><tbody>`
+    + rows.map(r => {
+      const state = r.active ? "live" : r.finish === "error" ? "err" : r.finish && r.finish !== "stop" ? "warn" : "dim";
+      const seen = r.active ? r.prefill_done : r.prompt_tokens;
+      const fresh = freshTokens(seen, r.reused);
+      const prefillRate = fresh > 0 && r.prompt_ms > 0 ? fresh * 1000 / r.prompt_ms : null;
+      const hit = num(r.reused) && r.prompt_tokens > 0 ? 100 * r.reused / r.prompt_tokens : null;
+      const hitDetail = hit == null ? "" : ` title="${fmt(r.reused)} of ${fmt(r.prompt_tokens)} prompt tokens reused"`;
+      return `<tr${r.active ? ' class="live"' : ""}><td><span class="request-id" title="${esc(r.request_id || r.id)}">${esc(r.request_id || r.id)}</span><small class="${state}">${esc(r.finish || "—")}${num(r.time) ? ` · ${clock(r.time * 1000)}` : ""}</small></td>
+        <td>${num(r.slot) ? `S${r.slot + 1}` : "—"}</td><td>${requestIdentity(r)}</td><td>${esc(endpoint(r))}</td>
+        <td class="r">${num(r.ttft_s) ? `${fmt(r.ttft_s, 2)} s` : "—"}</td>
+        <td class="r">${num(fresh) ? fmt(fresh) : "—"}</td>
+        <td class="r">${num(prefillRate) ? `${fmt(prefillRate, 1)} tok/s` : "—"}</td>
+        <td class="r"${hitDetail}>${num(hit) ? `${fmt(hit, 2)}%` : "—"}</td>
+        <td class="r">${fmt(r.output_tokens)}</td><td class="r">${fmt(r.decode_tok_s, 1)}</td><td class="r">${acceptance(r)}</td>
+        <td class="r">${num(r.duration_s) ? `${r.duration_s.toFixed(1)} s` : "—"}</td></tr>`;
+    }).join("") + "</tbody></table>";
+}
+const reading = (value, unit = "", decimals = 0) => num(value) ? `${fmt(value, decimals)}${unit}` : "—";
+const memorySize = value => !num(value) || value < 0 ? "—" : value >= 1024 ** 3
+  ? `${fmt(value / 1024 ** 3, 2)} GiB` : `${fmt(value / 1024 ** 2, 1)} MiB`;
+function box(title, items) {
+  const rows = items.filter(([, value]) => value != null).map(([label, value]) => `<div><dt>${esc(label)}</dt><dd>${esc(value)}</dd></div>`);
+  return rows.length ? `<section class="sched-box"><h3>${esc(title)}</h3><dl>${rows.join("")}</dl></section>` : "";
+}
+const stateLabel = s => ({ idle: "Idle", reading: "Prefill", generating: "Decode", loading: "Loading",
+  unloaded: "Unloaded", asleep: "Asleep" })[s] || "Unavailable";
+function schedulerPane(m) {
+  const e = m.engine || {}, live = m.live || {}, counts = live.slots || {}, q = live.queue || [];
+  const contexts = new Set(m.slots.map(s => s.n_ctx));
+  const ctx = contexts.size === 1 ? m.slots[0].n_ctx : e.max_context;
+  const wide = startupWide && num(m.gaps?.engine_start) && Math.abs(startupWide.t - m.gaps.engine_start) < 30 ? startupWide : null;
+  const gpu = m.hardware?.gpus || [];
+  return `<div class="sched"><div class="sched-head"><strong>${stateLabel(live.state)}</strong></div><div class="sched-grid">
+    ${box("Slots and admission", [
+      ["Slot configuration", num(counts.total) && num(ctx) ? `${fmt(counts.total)} × ${fmt(ctx)} tokens` : null],
+      ["Active slots", reading(counts.active)], ["Waiting", reading(counts.queue_depth)],
+      ["Oldest reported waiter", q.length ? reading(Math.max(...q.map(r => r.waited_s)), " s", 1) : null],
+      ["Preempted slots", num(e.preempted) ? fmt(e.preempted) : null],
+      ["Preemptions this worker", num(e.preemptions) ? fmt(e.preemptions) : null],
+    ])}
+    ${box("Engine policy", [
+      ["Speculative window", num(e.spec) ? reading(e.spec, " tokens") : null],
+      ["MTP limit", num(e.mtp_max) ? reading(e.mtp_max, " tokens") : null],
+      ["Suffix lookup minimum", num(e.lookup) ? e.lookup ? reading(e.lookup, " tokens") : "Off" : null],
+      ["Max thinking (startup)", wide ? `K=${wide.k} · layers ${wide.first}–${wide.last}` : null],
+      ["Image input", health ? health.images ? "Enabled" : "Disabled" : null],
+      ["LoRA alias", catalog.some(x => x.id === `${e.model}-ucen`) ? `${e.model}-ucen` : null],
+    ])}
+    ${box("PCIe · device observations", gpu.flatMap(g => [[`GPU ${g.index} current link`, link(g) || null],
+      [`GPU ${g.index} RX / TX`, num(g.pcie_rx_mb) && num(g.pcie_tx_mb) ? `${fmt(g.pcie_rx_mb, 2)} / ${fmt(g.pcie_tx_mb, 2)} MiB/s` : null]]))}
+    </div>${q.length ? `<table class="queue-table"><thead><tr><th>API</th><th>Model</th><th class="r">Prompt</th><th class="r">Waiting</th></tr></thead><tbody>${
+      q.map(r => `<tr><td>${esc(API[r.api] || r.api)}</td><td>${esc(r.model)}</td><td class="r">${reading(r.prompt_tokens)}</td><td class="r">${reading(r.waited_s, " s", 1)}</td></tr>`).join("")}</tbody></table>` : ""}</div>`;
+}
+function memoryPane(m) {
+  const e = m.engine || {}, h = m.hardware || {}, conv = m.conversation || {};
+  const slots = m.slots, complete = slots.length && slots.length === m.live?.slots?.total && slots.every(s => num(s.n_ctx) && num(s.ctx_used));
+  const used = slots.reduce((n, s) => n + (s.ctx_used || 0), 0), cap = slots.reduce((n, s) => n + (s.n_ctx || 0), 0);
+  const context = complete ? box("Logical slot context · not physical KV occupancy", [
+    ["Sum of used / limit", `${fmt(used)} / ${fmt(cap)} tokens`],
+    ...slots.map(s => [`Slot ${s.id + 1} · ${slotPhase(s)}`, `${fmt(s.ctx_used)} / ${fmt(s.n_ctx)}`]),
+  ]) : "";
+  const gpus = (h.gpus || []).map(g => box(`GPU ${g.index} · VRAM`, [
+    ["Device used / total", `${memorySize(g.mem_used)} / ${memorySize(g.mem_total)}`],
+    ["Expert allocation", num(g.vram_parts?.experts) ? memorySize(g.vram_parts.experts) : null],
+    ["Expert slots", num(g.expert_slots) ? fmt(g.expert_slots) : null],
+  ])).join("");
+  return `<div class="sched"><div class="sched-grid">${context}${gpus}
+    ${box("Host memory", [
+      ["System used / total", `${memorySize(h.ram_used)} / ${memorySize(h.ram_total)}`],
+      ["Engine RAM expert complement", num(e.ram_experts_mib) ? memorySize(e.ram_experts_mib * 1024 ** 2) : null],
+    ])}
+    ${box("Conversation cache", [
+      ["Parked", num(conv.parked) ? fmt(conv.parked) : null],
+      ["Current bytes / configured budget", num(conv.bytes) && num(e.conversation_cache_mib) ? `${memorySize(conv.bytes)} / ${memorySize(e.conversation_cache_mib * 1024 ** 2)}` : null],
+      ["Evictions", num(conv.evictions) ? fmt(conv.evictions) : null], ["Refused", num(conv.refused) ? fmt(conv.refused) : null],
+      ["Last restore", num(conv.restored) ? `${fmt(conv.restored)} tokens${num(conv.restored_ms) ? ` in ${fmt(conv.restored_ms, 1)} ms` : ""}` : null],
+    ])}</div></div>`;
+}
+const TABS = [["scheduler", "Scheduler"], ["req", "Requests"], ["memory", "Memory Detail"], ["slots", "Slots"], ["logs", "Logs"]];
+function drawMain(hist, reqs, slots) {
+  if (!TABS.some(t => t[0] === tab)) tab = "slots";
+  html($("#tabs"), TABS.map(([id, label]) => `<button type="button" role="tab" id="tab-${id}" aria-controls="pane" data-t="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}">${label}</button>`).join(""));
+  const pane = $("#pane"), logPanel = $("#log-panel"), inTab = tab === "logs";
+  pane.setAttribute("aria-labelledby", `tab-${tab}`);
+  $("#logs-moved").hidden = !inTab;
+  if (!inTab && logPanel.parentNode === pane) {
+    $(".a-logs").prepend(logPanel);
+    if (follow) logEl.scrollTop = 0;
+  }
+  if (inTab) {
+    html(pane, "");
+    if (logPanel.parentNode !== pane) {
+      pane.append(logPanel);
+      if (follow) logEl.scrollTop = 0;
+    }
+    return;
+  }
+  if (!M) return html(pane, '<p class="empty">Waiting for telemetry.</p>');
+  const series = Object.fromEntries(slots.map(s => [s.id, tail(hist.slot_tok_s?.[s.id])]));
+  html(pane, tab === "scheduler" ? schedulerPane(M) : tab === "memory" ? memoryPane(M) :
+    tab === "req" ? requestsPane(reqs, slots) : slotRows(slots, series));
+}
+
+function drawModel(name, slots, active) {
+  text($("#model"), name || "");
+  const root = $("#loras"), alias = `${name}-ucen`;
+  root.hidden = !name || !catalog.some(model => model.id === alias);
+  const running = slots.filter(s => s.is_processing), count = running.filter(s => s.model === alias).length;
+  const known = active === running.length && running.every(s => s.model);
+  const status = known ? count ? `${count} active` : "Idle" : "Usage unavailable";
+  html(root, `<span class="lora" data-active="${known && count > 0}" title="${esc(alias)} LoRA · ${status}">Uncen${known && count ? ` <b>${count}</b>` : ""}</span>`);
+}
+
+/* ---- the whole page ---- */
+function draw() {
+  if (!M) return drawMain({}, [], []);
+  const live = M.live || {}, eng = M.engine || {}, hist = M.history || {}, reqs = M.requests || [];
+  const total = (live.slots || {}).total || 1, slots = M.slots || [];
+  const name = (live.state || "idle")[0].toUpperCase() + (live.state || "idle").slice(1);
+  const ld = live.state === "loading" ? live.load || {} : null, weights = ld && ld.kind !== "wake";
+  const models = M.models || [];
+  const none = models.length > 0 && !models.some(m => m.status.value === "loaded" || m.status.value === "loading");
+  const [sw, swTip] = stateWord(live, name);
+  $("#state").title = swTip;
+  setState(live.state || "idle", weights ? "Loading" : ld ? "Waking up" : live.queued > 0 ? `${name} · ${live.queued} queued` : none ? models.some(m => m.status.value === "failed") ? "Load failed" : "No model" : sw);
+  const pct = weights && num(ld.percent) ? ld.percent : null;
+  text($("#pct"), pct === null ? "" : `${pct}%`); $("#pct").hidden = pct === null;
+  $("#pbar").hidden = !weights; $("#pbar").firstElementChild.style.width = `${pct || 0}%`;
+  drawModel(eng.model, slots, live.slots?.active);
+  chip = cacheChip(M.conversation, live);
+  drawTotals(M.totals);
+  drawSide(M.hardware || {}, M.hardware_static || {}, hist);
+  drawExperts(M.experts_map);
+  drawHero(live, hist, reqs, M.best || {}, slots, total);
+  drawMain(hist, reqs, slots);
+  drawEngine(live, eng);
+}
+
+/* ---- logs ---- */
+// the engine's long conversation cache lines, shortened for the panel (the log and the API keep the raw line)
+function shortLog(msg) {
+  const k = n => n >= 1000 ? `${Math.round(n / 1000)}k` : String(n), g = b => `${(b / 1024 ** 3).toFixed(1)} GiB`;
+  let m = /conversation cache: parked (\d+) tokens in [\d.]+ ms; parked=(\d+) bytes=(\d+)/.exec(msg);
+  if (m) return `cache: parked ${k(+m[1])} tokens · ${m[2]} cached · ${g(+m[3])}`;
+  m = /conversation cache: restored (\d+) tokens \(\w+\) in ([\d.]+) ms/.exec(msg);
+  return m ? `cache: restored ${k(+m[1])} tokens in ${Math.round(+m[2])} ms` : msg;
+}
+const logEl = $("#log"), MAXLOG = 400;
+let logCount = 0, follow = true, startupWide = null;
+function lineEl(e, arrival, i) {
+  const row = document.createElement("div");
+  row.className = "log-entry";
+  row.dataset.level = e.lvl;
+  row.title = e.msg;
+  const time = document.createElement("time");
+  time.textContent = clock(e.t * 1000);
+  const message = document.createElement("span");
+  message.textContent = (e.src === "srv" ? "[server] " : "") + shortLog(e.msg);
+  row.append(time, message);
+  if (i >= arrival) {
+    row.classList.add("log-arrival");
+    row.style.setProperty("--arrival-delay", `${(i - arrival) * 24}ms`);
+  }
+  return row;
+}
+function append(lines, animate) {
+  logEl.querySelector(".empty")?.remove();
+  const arrival = animate && follow && !document.hidden ? Math.max(0, lines.length - 8) : lines.length;
+  const oldHeight = logEl.scrollHeight;
+  for (const line of lines) {
+    const wide = /basalt serve: max thinking: (\d+) routed experts per thinking row in layers (\d+)-(\d+)$/.exec(line.msg);
+    if (line.src === "eng" && wide) startupWide = { t: line.t, k: +wide[1], first: +wide[2], last: +wide[3] };
+  }
+  logEl.prepend(...lines.map((line, i) => lineEl(line, arrival, i)).reverse());
+  while (logEl.childElementCount > MAXLOG) logEl.lastChild.remove();
+  logCount += lines.length;
+  text($("#log-count"), `${fmt(logEl.childElementCount)} shown`);
+  if (follow) logEl.scrollTop = 0;
+  else logEl.scrollTop += logEl.scrollHeight - oldHeight;
+}
+logEl.addEventListener("scroll", () => { follow = logEl.scrollTop < 12; });
+function clearLog(note) {
+  logCount = 0; follow = true; text($("#log-count"), "");
+  const d = document.createElement("div"); d.className = "empty"; d.textContent = note; logEl.replaceChildren(d);
+}
+
+/* ---- polling ---- */
+let lastLog = 0, logReady = false;
+async function pollMetrics() {
+  try {
+    const [m, slots] = await Promise.all([get("metrics"), get("slots")]);
+    const key = `${m.engine?.model}:${m.gaps?.engine_start}`;
+    if (key !== catalogKey) {
+      const [models, h] = await Promise.all([get("v1/models").catch(() => null), get("health").catch(() => null)]);
+      catalog = models?.data || []; health = h;
+      if (models && h) catalogKey = key;
+    }
+    m.slots = slots;
+    M = m; $("#auth").hidden = true; $("#keyed").hidden = !health?.api_key;
+    $(".lay").classList.remove("stale");
+    if (!document.hidden) draw();
+  } catch (e) {
+    $("#auth").hidden = !e.locked;
+    setState("offline", e.locked ? "Locked" : "Offline · stale");
+    $(".lay").classList.add("stale");
+  }
+  setTimeout(pollMetrics, 1000);
+}
+async function pollLog() {
+  try {
+    const r = await get(`api/logs?after=${lastLog}&limit=500`);
+    if (r.last < lastLog) {
+      lastLog = 0;
+      startupWide = null;
+      logReady = false;
+      clearLog("The server restarted.");
+    } else {
+      if (r.lines.length) { lastLog = r.last; append(r.lines, logReady); }
+      else if (!logCount && !logEl.firstChild) clearLog("No log lines yet.");
+      logReady = true;
+    }
+  } catch (e) { /* the metrics poll reports the connection */ }
+  setTimeout(pollLog, 1000);
+}
+$("#auth").onsubmit = e => {
+  e.preventDefault(); apiKey = $("#key").value.trim(); sessionStorage.setItem("basalt.key", apiKey);
+};
+
+$("#host").textContent = location.host;
+function drawEngine(live, eng) {
+  $("#tuner").dataset.mode = live.state === "reading" ? "prefill" : live.state || "idle";
+  text($("#tuner-phase"), stateLabel(live.state));
+  text($("#tuner-decision"), "Expert residency sample · brightness shows recent lookups");
+  const counts = live.slots || {};
+  text($("#tuner-slots"), num(counts.active) && num(counts.total) ? `${counts.active} / ${counts.total}` : "—");
+  text($("#tuner-queued"), reading(counts.queue_depth));
+  text($("#tuner-context"), reading(eng.max_context));
+  text($("#tuner-kv"), eng.kv?.toUpperCase() || "—");
+}
+
+draw();
+pollMetrics(); pollLog();

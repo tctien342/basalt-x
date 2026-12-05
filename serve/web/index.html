@@ -3,31 +3,29 @@
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
-<title>Basalt</title>
-<link rel="icon" href="web/favicon.svg" type="image/svg+xml">
-<link rel="icon" href="web/favicon-32.png" type="image/png" sizes="32x32">
-<link rel="apple-touch-icon" href="web/apple-touch-icon.png" sizes="180x180">
+<title>BASALT-X</title>
+<link rel="icon" type="image/svg+xml" href="web/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="web/favicon-32.png">
+<link rel="apple-touch-icon" href="web/apple-touch-icon.png">
 <link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
-<link rel="stylesheet" href="web/app.css">
-<script defer src="web/logs.js"></script>
-<script defer src="web/app.js"></script>
+<link rel="stylesheet" href="web/basalt-x.css">
+<script defer src="web/basalt-x.js"></script>
 </head>
 <body>
 
-<header class="top">
-  <div class="brand"><img src="web/mark.svg" alt=""><span class="wordmark">Basalt</span></div>
+<header class="bar">
+  <div class="brand"><img src="web/mark.svg" alt=""><span class="wordmark">BASALT<span class="brand-x">-X</span></span></div>
   <div class="crumb">
-    <span class="crumb-sep" aria-hidden="true">/</span>
     <span class="model" id="model"></span>
-    <div class="ms" id="models" hidden></div>
-    <button type="button" class="unload" id="unload" hidden>Unload</button>
+    <span class="loras" id="loras" aria-label="LoRA usage" hidden></span>
   </div>
   <span class="grow"></span>
   <span class="sp">
     <span class="lab"><span class="state" id="state" data-s="offline">Connecting</span><span class="state" id="pct" data-s="loading" hidden></span></span>
     <span class="pbar" id="pbar" hidden><i></i></span>
   </span>
+  <a class="where monitor-link" href="api-monitor">API monitor</a>
   <span class="where" id="host"></span>
   <span class="where" id="keyed" hidden>API key</span>
 </header>
@@ -38,56 +36,76 @@
   <button>Connect</button>
 </form>
 
-<main>
-  <!-- decode, prefill and where the experts are; with no model, the screen saver -->
-  <section class="hero" aria-label="Speed and where the experts live">
-    <div class="col dec">
-      <div class="hd"><div class="k" id="dec-k">Decode</div><div class="v big" id="dec-v">-</div><div class="sub" id="dec-sub"></div></div>
-      <div class="ch big" id="dec-chart"></div>
+<main class="lay">
+  <aside class="a-side sb" aria-label="Hardware">
+    <div class="sb-h">GPUs<span>Charts · Last 60 s</span></div>
+    <div class="sb-gpus" id="gpus"></div>
+    <div class="sb-sys">
+      <div class="sb-h">System<span id="cpu-name"></span></div>
+      <div class="sb-body" id="sys"></div>
     </div>
-    <div class="col pc">
-      <div class="hd"><div class="k" id="pre-k">Prefill</div><div class="v mid" id="pre-v">-</div><div class="sub" id="pre-sub"></div></div>
-      <div class="ch big" id="pre-chart"></div>
-    </div>
-    <div class="none" id="none" hidden></div>
-    <div class="col exp">
-      <div class="k" id="exp-h">Experts</div>
-      <div class="leg" id="exp-leg"></div>
-      <div class="map" id="exp-map"></div>
-      <div class="key" id="exp-key"></div>
-    </div>
-  </section>
+  </aside>
 
-  <!-- everything else: a panel of fixed height under the hero; tables and the log scroll inside it -->
-  <section class="panel" aria-label="Details">
-    <nav class="tabs" aria-label="Details">
-      <div id="tabs" role="tablist"></div>
-      <span class="grow"></span>
-      <div class="tog" id="lfilter" role="group" aria-label="Log level" hidden>
-        <button type="button" data-f="all" aria-pressed="true">All</button><span aria-hidden="true">·</span><button type="button" data-f="warn" aria-pressed="false">Warnings</button>
-      </div>
-      <button type="button" class="jump" id="jump" hidden>Jump to latest</button>
-    </nav>
-    <div class="body">
-      <section class="pane" id="p-req" role="tabpanel" hidden></section>
-      <section class="pane" id="p-slots" role="tabpanel" hidden></section>
-      <section class="pane" id="p-hw" role="tabpanel" hidden></section>
-      <section class="pane logs" id="p-logs" role="tabpanel" hidden>
-        <div class="lstat" id="log-status">Connecting</div>
-        <div id="log" role="log" aria-live="off" tabindex="0"></div>
+  <section class="a-hero card" aria-label="Engine and throughput">
+    <div class="hd flight-title"><b>Engine telemetry</b><span>Speed · last 60 s</span></div>
+    <div class="flight-body">
+      <section class="tuner" id="tuner" data-mode="idle" aria-label="Qwen4 engine">
+        <canvas id="expert-map" role="img" aria-label="Expert residency map"></canvas>
+        <div class="tuner-top">
+          <div>
+            <div class="tuner-label">Engine scheduler</div>
+            <h1 id="tuner-phase">Connecting</h1>
+            <p id="tuner-decision"></p>
+          </div>
+        </div>
+        <div class="tuner-overlay">
+          <section class="expert-hud" aria-label="Expert routing">
+            <div class="expert-hud-head"><b>Experts</b><span id="exp-note">Awaiting data</span></div>
+            <div id="experts"></div>
+          </section>
+          <dl class="tuner-readout">
+            <div><dt>Active slots</dt><dd id="tuner-slots">—</dd></div>
+            <div><dt>Queued</dt><dd id="tuner-queued">—</dd></div>
+            <div><dt>Context / slot</dt><dd id="tuner-context">—</dd></div>
+            <div><dt>KV format</dt><dd id="tuner-kv">—</dd></div>
+          </dl>
+        </div>
       </section>
+      <div class="trio">
+        <div class="dec">
+          <div class="k" id="dec-k">Decode</div>
+          <div class="v big" id="dec-v">-</div>
+          <div class="ch" id="chips" hidden></div>
+          <div class="cw" id="dec-chart"></div>
+        </div>
+        <div class="pre">
+          <div class="k" id="pre-k">Prefill</div>
+          <div class="v mid" id="pre-v">-</div>
+          <div class="pcw" id="pre-chart"></div>
+          <div class="pst">
+            <div><span>Last prompt</span><span id="pre-last">-</span></div>
+            <div><span>Prefix cache hit</span><b id="pre-hit">-</b></div>
+          </div>
+        </div>
+      </div>
     </div>
+    <div class="hfoot"><div id="foot-dec"></div><div id="foot-pre"></div></div>
   </section>
 
-</main>
+  <section class="a-main card" aria-label="Slots, requests and scheduler">
+    <div class="tabs" role="tablist" id="tabs"></div>
+    <div class="pane" id="pane" role="tabpanel" tabindex="0"></div>
+    <div class="tot" id="totals"></div>
+  </section>
 
-<!-- always on screen: the newest log line (opens Logs) and the session totals -->
-<footer class="tail">
-  <button type="button" class="ticker" id="ticker" title="Open the logs (L)"><span id="ticker-t"></span></button>
-  <button type="button" class="tot" id="totals" title="Pricing and totals"></button>
-  <a class="tot" id="monitor" href="api-monitor" title="Every request with its input, answer and reasoning">Requests</a>
-  <button type="button" class="heart" id="support" title="Support Basalt" aria-label="Support Basalt"><svg viewBox="0 0 16 16" width="15" height="15" aria-hidden="true"><path d="M8 14s-5.5-3.4-5.5-7.4A3 3 0 0 1 8 4.6a3 3 0 0 1 5.5 2c0 4-5.5 7.4-5.5 7.4z" fill="currentColor"/></svg></button>
-</footer>
+  <section class="a-logs card" aria-label="Logs">
+    <div class="log-panel" id="log-panel">
+      <div class="hd lh"><b><span class="log-prompt" aria-hidden="true">&gt;_</span> Logs</b><span id="log-count"></span></div>
+      <div class="logs" id="log" role="log" aria-live="off" tabindex="0"></div>
+    </div>
+    <div class="hd lh" id="logs-moved" hidden><b>Logs shown in the selected tab</b></div>
+  </section>
+</main>
 
 </body>
 </html>
