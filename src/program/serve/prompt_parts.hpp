@@ -7,6 +7,8 @@
 #include <utility>
 #include <vector>
 
+#include "basalt/program/conv_cache.hpp"
+
 namespace basalt::program::serve {
 
 /// The last complete part of a stopped prompt. The session may have advanced past it, so its running state
@@ -41,13 +43,29 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
     return -1;
 }
 
-/// The checkpoints a batch slot keeps at admission, moved out of `checks`: the conversation's shortest (the system prompt,
+/// The checkpoints a batch slot keeps at admission, moved out of `checks`.  With `keep` (--prompt-cache) of 4 or more:
+/// every checkpoint on `live`'s path, so earlier turns' ends stay restore points when a later request edits a recent
+/// turn (at most `keep`, dropped by conv_cache::chain_victim).  Below 4: the conversation's shortest (the system prompt,
 /// which other requests may share) and longest (its next turn).  Includes a checkpoint whose length equals `live.size()`,
 /// which is where `in_slot` admissions leave `live` when the turn checkpoint sits at `n - 1` before any decode step runs.
 /// Moved, not copied: a checkpoint is the model's whole running state, and the admission waits for its copy.
 template <class Checkpoint, class IdsEqual>
 void select_slot_checkpoints(std::vector<Checkpoint>& checks, const std::vector<int32_t>& live, IdsEqual ids_equal,
-                             std::vector<Checkpoint>& out) {
+                             std::vector<Checkpoint>& out, int64_t keep = 0) {
+    if (keep >= 4) {
+        for (size_t i = 0; i < checks.size();) {
+            const Checkpoint& c = checks[i];
+            if (!c.ids.empty() && c.ids.size() <= live.size() && ids_equal(c.ids.data(), c.ids.size(), live.data())) {
+                out.push_back(std::move(checks[i]));
+                checks.erase(checks.begin() + (std::ptrdiff_t) i);
+            } else {
+                ++i;
+            }
+        }
+        while ((int64_t) out.size() > keep)
+            out.erase(out.begin() + (std::ptrdiff_t) basalt::program::conv_cache::chain_victim(out, keep));
+        return;
+    }
     size_t best = checks.size(), root = checks.size();
     for (size_t i = 0; i < checks.size(); ++i) {
         const Checkpoint& c = checks[i];

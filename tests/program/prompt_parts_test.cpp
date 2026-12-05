@@ -90,6 +90,7 @@ int run_prompt_parts_test() {
     struct FakeCk {
         std::vector<int32_t> ids;
         std::vector<int32_t> imgs;
+        uint64_t used = 0;
     };
     auto eq = [](const int32_t* a, size_t n_ids, const int32_t* b) {
         return std::equal(a, a + n_ids, b);
@@ -126,6 +127,37 @@ int run_prompt_parts_test() {
         check(kept.size() == 1 && kept[0].ids.size() == 5,
               "single turn checkpoint at live.size() is kept once without root duplication");
         check(checks.empty(), "a lone kept checkpoint leaves the chain once");
+    }
+    {
+        // --prompt-cache 6: the slot keeps every checkpoint on live's path (earlier turns' ends), not just root and turn
+        struct UsedCk {
+            std::vector<int32_t> ids;
+            std::vector<int32_t> imgs;
+            uint64_t used;
+        };
+        const std::vector<int32_t> live = {1, 2, 3, 4, 5, 6, 7, 8};
+        std::vector<UsedCk> checks = {
+            {{1, 2}, {}, 1},
+            {{1, 2, 3, 4, 5, 6, 7, 8}, {}, 5},   // this turn's checkpoint at live.size()
+            {{1, 2, 3, 4}, {}, 2},
+            {{1, 9, 3}, {}, 3},                // different branch: stays behind
+            {{1, 2, 3, 4, 5, 6}, {}, 4},
+        };
+        std::vector<UsedCk> kept;
+        basalt::program::serve::select_slot_checkpoints(checks, live, eq, kept, 6);
+        check(kept.size() == 4 && checks.size() == 1 && checks[0].ids.size() == 3,
+              "--prompt-cache 6: every checkpoint on live's path moves to the slot, the others stay");
+        std::vector<UsedCk> many;
+        for (int n = 1; n <= 8; ++n) many.push_back({std::vector<int32_t>(live.begin(), live.begin() + n), {}, (uint64_t) n});
+        std::vector<UsedCk> capped;
+        basalt::program::serve::select_slot_checkpoints(many, live, eq, capped, 6);
+        size_t shortest = 99, longest = 0;
+        for (const UsedCk& c : capped) {
+            shortest = std::min(shortest, c.ids.size());
+            longest = std::max(longest, c.ids.size());
+        }
+        check(capped.size() == 6 && many.empty() && shortest == 1 && longest == 8,
+              "--prompt-cache 6: at most six kept, the root and the deepest among them");
     }
     {
         std::vector<FakeCk> dst = {{{1, 2}, {}}, {{1, 2, 3, 4}, {}}};

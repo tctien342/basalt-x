@@ -43,15 +43,55 @@ inline size_t eviction_victim(const uint64_t* stamps, size_t n, int64_t cap) {
     return v;
 }
 
-/// The most checkpoints the chains can hold together: `prompt_cache` in the solo chain and in a batch slot's request, two
-/// in every other slot (`slots` 0: the solo chain alone).
+/// The checkpoint to drop from a chain of `prompt_cache` >= 4 that is over its budget, favouring depth: a divergence near
+/// the tail (an edited last turn) then goes back to a recent turn instead of the root.  The root (shortest) and the three
+/// deepest stay; of the rest, the one whose removal adds the least replay - (depth - previous) * (next - depth), the
+/// tokens a fork between its neighbours reads again - leaves, the least recently used on a tie.  With fewer than five
+/// the shallowest leaf leaves.  `Checkpoints` has `.ids.size()` and `.used`.
+template <class Checkpoints>
+size_t coverage_eviction_victim(const Checkpoints& checks) {
+    std::vector<size_t> order(checks.size());
+    for (size_t i = 0; i < order.size(); ++i) order[i] = i;
+    std::stable_sort(order.begin(), order.end(),
+                     [&](size_t a, size_t b) { return checks[a].ids.size() < checks[b].ids.size(); });
+    if (order.size() < 2) return 0;
+    size_t victim = order[1];
+    uint64_t least = UINT64_MAX;
+    for (size_t i = 1; i + 3 < order.size(); ++i) {
+        const size_t at = order[i];
+        const uint64_t left = checks[at].ids.size() - checks[order[i - 1]].ids.size();
+        const uint64_t right = checks[order[i + 1]].ids.size() - checks[at].ids.size();
+        const uint64_t cost = left * right;
+        if (cost < least || (cost == least && checks[at].used < checks[victim].used)) {
+            least = cost;
+            victim = at;
+        }
+    }
+    return victim;
+}
+
+/// The checkpoints a chain of `prompt_cache` keeps over its budget: index of the one to drop (coverage for 4 and more,
+/// else the root-pinned least recent use above).
+template <class Checkpoints>
+size_t chain_victim(const Checkpoints& checks, int64_t prompt_cache) {
+    if (prompt_cache >= 4) return coverage_eviction_victim(checks);
+    std::vector<uint64_t> stamps;
+    stamps.reserve(checks.size());
+    for (const auto& k : checks) stamps.push_back(k.used);
+    return eviction_victim(stamps.data(), stamps.size(), prompt_cache);
+}
+
+/// The most checkpoints the chains can hold together: `prompt_cache` in every batch slot and in the chain a request builds
+/// before it is admitted (`slots` 0: the solo chain alone).  Below 4 a slot keeps two (its root and its deepest).
 /// The checkpoints every chain of a server holds together (the solo session's and every batch slot's) under a pool of
 /// `pool_bytes`: as many as it fits past the one a save fills before the least recently used leaves, and no more than
-/// the chains can hold (`prompt_cache` in the solo chain and in a batch slot's request, two in every other slot; `slots`
-/// 0: the solo chain alone).  A checkpoint with no bytes takes nothing from the pool.  0: the pool fits fewer than two.
+/// the chains can hold (pool_most).  A checkpoint with no bytes takes nothing from the pool.  0: the pool fits fewer
+/// than two.
 inline size_t pool_most(int64_t prompt_cache, int64_t slots) {
     if (prompt_cache <= 0) return 0;
-    return (size_t) (slots > 0 ? 2 * (uint64_t) prompt_cache + 2 * (uint64_t) slots : (uint64_t) prompt_cache);
+    if (slots <= 0) return (size_t) prompt_cache;
+    if (prompt_cache < 4) return (size_t) (2 * (uint64_t) prompt_cache + 2 * (uint64_t) slots);
+    return (size_t) ((uint64_t) prompt_cache * ((uint64_t) slots + 1));
 }
 inline size_t pool_checkpoints(uint64_t pool_bytes, uint64_t checkpoint_bytes, int64_t prompt_cache, int64_t slots) {
     if (prompt_cache <= 0) return 0;

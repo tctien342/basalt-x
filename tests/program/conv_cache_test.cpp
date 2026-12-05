@@ -13,6 +13,8 @@
 //   4. a one-slot budget has no room for root and leaf, so the pin is off and the oldest leaves (the
 //      newest point stays, as before);
 //   5. the policy is pure: the same stamps, the same victim;
+//   7. a chain of 4 and more favours depth: the root and the three deepest stay, the midpoint whose loss adds the
+//      least replay leaves (an edited recent turn goes back to an earlier turn's end, not to the root);
 //   6. a pool shared by every chain: sized by its bytes, never past what the chains can hold, and its victim the least
 //      recently used checkpoint across the chains, a chain's root only when nothing else is left.
 #include "basalt/program/conv_cache.hpp"
@@ -21,6 +23,7 @@
 #include <cstdio>
 #include <vector>
 
+using basalt::program::conv_cache::chain_victim;
 using basalt::program::conv_cache::eviction_victim;
 using basalt::program::conv_cache::pool_checkpoints;
 using basalt::program::conv_cache::pool_victim;
@@ -70,9 +73,10 @@ int run_conv_cache_test() {
         const uint64_t mib = 1ull << 20;
         check(pool_checkpoints(4096 * mib, 128 * mib, 6, 64) == 31, "a 4 GiB pool of 128 MiB checkpoints: 32 fit, one for the save");
         check(pool_checkpoints(4096 * mib, 128 * mib, 6, 0) == 6, "one chain: never past --prompt-cache");
-        check(pool_checkpoints(4096 * mib, 128 * mib, 6, 2) == 16, "two slots: two chains of --prompt-cache, two per slot");
+        check(pool_checkpoints(4096 * mib, 128 * mib, 6, 2) == 18, "two slots: a chain of --prompt-cache per slot and the request's");
         check(pool_checkpoints(200 * mib, 128 * mib, 6, 8) == 0, "a pool of fewer than two checkpoints: 0");
-        check(pool_checkpoints(0, 0, 6, 4) == 20, "checkpoints of no bytes: the chains' own limit");
+        check(pool_checkpoints(0, 0, 6, 4) == 30, "checkpoints of no bytes: the chains' own limit");
+        check(pool_checkpoints(0, 0, 2, 4) == 12, "--prompt-cache below 4: two per slot, as before");
         check(pool_checkpoints(4096 * mib, 128 * mib, 0, 4) == 0, "--prompt-cache 0: none");
     }
     {
@@ -84,6 +88,27 @@ int run_conv_cache_test() {
         check(r.first == 2 && r.second == 0, "only roots left: the least recently used root");
         const auto e = pool_victim({{}, {}});
         check(e.first == 2, "every chain empty: none");
+    }
+    {
+        struct Ck {
+            std::vector<int32_t> ids;
+            uint64_t used;
+        };
+        const auto at = [](size_t n, uint64_t used) { return Ck{std::vector<int32_t>(n, 1), used}; };
+        // a 465K conversation: the root, a midpoint, then one checkpoint per turn end, the newest just taken
+        std::vector<Ck> chain = {at(3000, 1), at(200000, 2), at(455000, 3), at(459000, 4), at(463000, 5), at(465000, 6),
+                                 at(465200, 7)};
+        const size_t v = chain_victim(chain, 6);
+        check(v != 0 && v != 4 && v != 5 && v != 6, "coverage: neither the root nor the three deepest leave");
+        check(v == 3, "coverage: the midpoint whose loss adds the least replay leaves");
+        std::vector<Ck> tie = {at(10, 1), at(20, 9), at(30, 2), at(40, 3), at(50, 4), at(60, 5)};
+        check(chain_victim(tie, 5) == 2, "coverage: equal replay, the least recently used leaves");
+        std::vector<Ck> shuffled = {at(465200, 7), at(3000, 1), at(465000, 6), at(200000, 2), at(463000, 5)};
+        check(chain_victim(shuffled, 4) == 3, "coverage: order in the chain does not matter, five: the shallowest leaf");
+        std::vector<uint64_t> stamps = {5, 1, 2};
+        std::vector<Ck> small = {at(10, 5), at(20, 1), at(30, 2)};
+        check(chain_victim(small, 2) == eviction_victim(stamps.data(), stamps.size(), 2),
+              "below 4: least recent use, the root pinned (as before)");
     }
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
     return g_fail ? 1 : 0;
