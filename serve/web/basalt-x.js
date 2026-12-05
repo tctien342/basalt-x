@@ -294,19 +294,33 @@ const acceptance = s => {
 const freshTokens = (seen, reused) => num(seen) && num(reused) ? Math.max(0, seen - reused) : null;
 const prefixHit = s => num(s.reused) && s.prompt_tokens > 0 ? Math.round(s.reused / s.prompt_tokens * 100) : null;
 const ACC_NOTE = "Accepted / offered across draft sources. Running request if reported; otherwise idle slot’s last request.";
-const identityCell = r => `<span class="identity"><span class="identity-model" title="${esc(r.model || "Model unavailable")}">${esc(r.model || "—")}</span><span class="effort" title="${r.reasoning_effort == null ? "Thinking unavailable" : "Thinking effort"}">${esc(r.reasoning_effort ?? "—")}</span></span>`;
+// thinking effort as the server reports it; max and default are levels, off means the request disabled thinking
+const EFFORT_NOTE = { max: "widest thinking", default: "template's own level", off: "thinking disabled" };
+const effortTip = v => v == null ? "Thinking effort not reported" : `Thinking effort: ${v}${EFFORT_NOTE[v] ? ` · ${EFFORT_NOTE[v]}` : ""}`;
+// image encoding route; vision_encode_ms is the encoder's own metric, not the request's wall time
+const VISION_NOTE = { cpu: "encoded on the CPU sidecar", gpu: "encoded on the GPU encoder", cache: "encoding reused from cache" };
+function visionBadge(r) {
+  const route = r.vision_route == null ? "" : String(r.vision_route);
+  const ms = num(r.vision_encode_ms) && r.vision_encode_ms >= 0 ? r.vision_encode_ms : null;
+  if (!route && ms == null) return "";
+  const tip = [route ? `Image ${VISION_NOTE[route] || `route ${route}`}` : "Image encoding reported",
+    ms == null ? "" : `encoder ${fmt(ms, 1)} ms (encoder time, not request wall time)`].filter(Boolean).join("; ");
+  return `<span class="request-badge" title="${esc(tip)}" aria-label="Vision route ${esc(route || "image")}">${esc(route || "image")}</span>`;
+}
+const identityCell = r => `<span class="identity"><span class="identity-model" title="${esc(r.model || "Model unavailable")}">${esc(r.model || "—")}</span><span class="effort" title="${esc(effortTip(r.reasoning_effort))}">${esc(r.reasoning_effort ?? "—")}</span>${visionBadge(r)}</span>`;
 const slotPhase = s => ({ prefill: "Prefill", decoding: "Decode", idle: "Idle", preempted: "Preempted" })[s.state] || "Unknown";
-const slotDecodeMode = s => s?.is_processing && ["GEN", "SGEN", "BGEN"].includes(s.decode_mode) ? s.decode_mode : "";
+// decode_mode is the last dispatched native command for a decode: it says nothing while the slot is reading a prompt
+const slotDecodeMode = s => s?.state === "decoding" && ["GEN", "SGEN", "BGEN"].includes(s.decode_mode) ? s.decode_mode : "";
 function slotPhaseLabel(s, phase) {
   const mode = slotDecodeMode(s);
   if (!mode) return phase;
   const native = Number.isInteger(s.native_slot) && s.native_slot >= 0 ? ` · Native slot ${s.native_slot} (zero-based)` : "";
-  return `${phase} · <span title="Last dispatched native command${native}">${mode}</span>`;
+  return `${phase} · <span title="Last dispatched native command for this decode${native}">${mode}</span>`;
 }
 function slotRows(rows, series) {
   if (!rows.length) return '<div class="empty">Waiting for slot telemetry.</div>';
   const max = nice(Math.max(20, ...rows.map(s => Math.max(0, ...(series[s.id] || []).filter(num)))));
-  return `<div class="slot-head slot-grid"><span>Slot / Model / Thinking</span><span>Rate</span><span class="slot-trend">Last 60 s</span><span>Output</span><span>Context</span><span class="slot-accept" title="${ACC_NOTE}">Accept</span></div>`
+  return `<div class="slot-head slot-grid"><span>Slot / Model / Thinking / Vision</span><span>Rate</span><span class="slot-trend">Last 60 s</span><span>Output</span><span>Context</span><span class="slot-accept" title="${ACC_NOTE}">Accept</span></div>`
     + rows.map(s => {
       const phase = slotPhase(s), a = series[s.id] || [], pre = phase === "Prefill", dec = phase === "Decode";
       const rate = pre ? (num(s.prefill_done) && s.prompt_tokens ? `${Math.round(s.prefill_done / s.prompt_tokens * 100)}%` : "…") : dec ? fmt(s.tok_s, 1) : "—";
@@ -328,7 +342,9 @@ function requestIdentity(r) {
   const pieces = [];
   if (model) pieces.push(badge("Variant", model === base ? "base" : model === `${base}-ucen` ? "ucen" : model, model));
   if (num(ctx)) pieces.push(badge("Context", ctx % 1024 === 0 ? `${ctx / 1024}K` : fmt(ctx), `${fmt(ctx)} tokens`));
-  if (r.reasoning_effort != null) pieces.push(badge("Thinking", r.reasoning_effort, "Thinking effort"));
+  const vision = visionBadge(r);
+  if (vision) pieces.push(vision);
+  if (r.reasoning_effort != null) pieces.push(badge("Thinking", r.reasoning_effort, effortTip(r.reasoning_effort)));
   return pieces.length ? `<span class="request-badges">${pieces.join("")}</span>` : "—";
 }
 function requestsPane(reqs, slots) {
@@ -341,7 +357,7 @@ function requestsPane(reqs, slots) {
   const rows = active.concat(reqs);
   if (!rows.length) return '<div class="empty">No requests yet.</div>';
   const endpoint = r => r.path ? r.path.replace("/v1/", "").replace("chat/completions", "chat") : API[r.api] || "—";
-  return `<table class="request-table"><thead><tr><th>Request</th><th>Slot</th><th title="The bridge presently supplies identity for active rows only">Variant / Context</th><th>API</th><th class="r" title="Time to first generated token">TTFT</th><th class="r" title="Fresh prompt tokens read">Prefill tokens</th><th class="r" title="Fresh prompt tokens per second">Prefill rate</th><th class="r" title="Reused prefix tokens over prompt tokens">Cache hit</th><th class="r">Output</th><th class="r">Decode tok/s</th><th class="r" title="Drafts accepted / offered (combined sources)">Draft accept</th><th class="r">Duration</th></tr></thead><tbody>`
+  return `<table class="request-table"><thead><tr><th>Request</th><th>Slot</th><th title="Model, context, vision route and thinking effort as reported; encoder time is not request wall time">Variant / Context</th><th>API</th><th class="r" title="Time to first generated token">TTFT</th><th class="r" title="Fresh prompt tokens read">Prefill tokens</th><th class="r" title="Fresh prompt tokens per second">Prefill rate</th><th class="r" title="Reused prefix tokens over prompt tokens">Cache hit</th><th class="r">Output</th><th class="r">Decode tok/s</th><th class="r" title="Drafts accepted / offered (combined sources)">Draft accept</th><th class="r">Duration</th></tr></thead><tbody>`
     + rows.map(r => {
       const state = r.active ? "live" : r.finish === "error" ? "err" : r.finish && r.finish !== "stop" ? "warn" : "dim";
       const seen = r.active ? r.prefill_done : r.prompt_tokens;
@@ -368,6 +384,16 @@ function box(title, items) {
 }
 const stateLabel = s => ({ idle: "Idle", reading: "Prefill", generating: "Decode", loading: "Loading",
   unloaded: "Unloaded", asleep: "Asleep" })[s] || "Unavailable";
+// /metrics.kv_pool: the engine's physical K/V cells when it pools them across sessions; absent when unsupported
+const kvPool = m => {
+  const p = m.kv_pool;
+  return p && num(p.used_cells) && num(p.free_cells) && num(p.total_cells) && p.total_cells > 0 ? p : null;
+};
+const kvRows = m => {
+  const p = kvPool(m);
+  return p ? [["Used / total cells", `${fmt(p.used_cells)} / ${fmt(p.total_cells)}`], ["Free cells", fmt(p.free_cells)],
+    ["Used share", `${fmt(p.used_cells / p.total_cells * 100, 1)}%`]] : [];
+};
 function schedulerPane(m) {
   const e = m.engine || {}, live = m.live || {}, counts = live.slots || {}, q = live.queue || [];
   const contexts = new Set(m.slots.map(s => s.n_ctx));
@@ -382,12 +408,14 @@ function schedulerPane(m) {
       ["Preempted slots", num(e.preempted) ? fmt(e.preempted) : null],
       ["Preemptions this worker", num(e.preemptions) ? fmt(e.preemptions) : null],
     ])}
+    ${box("KV pool · physical cells, separate from logical context", kvRows(m))}
     ${box("Engine policy", [
       ["Speculative window", num(e.spec) ? reading(e.spec, " tokens") : null],
       ["MTP limit", num(e.mtp_max) ? reading(e.mtp_max, " tokens") : null],
       ["Suffix lookup minimum", num(e.lookup) ? e.lookup ? reading(e.lookup, " tokens") : "Off" : null],
       ["Max thinking (startup)", wide ? `K=${wide.k} · layers ${wide.first}–${wide.last}` : null],
       ["Image input", health ? health.images ? "Enabled" : "Disabled" : null],
+      ["Vision policy", typeof m.vision_policy === "string" && m.vision_policy.trim() ? m.vision_policy.trim() : null],
       ["LoRA alias", catalog.some(x => x.id === `${e.model}-ucen`) ? `${e.model}-ucen` : null],
     ])}
     ${box("PCIe · device observations", gpu.flatMap(g => [[`GPU ${g.index} current link`, link(g) || null],
@@ -408,7 +436,7 @@ function memoryPane(m) {
     ["Expert allocation", num(g.vram_parts?.experts) ? memorySize(g.vram_parts.experts) : null],
     ["Expert slots", num(g.expert_slots) ? fmt(g.expert_slots) : null],
   ])).join("");
-  return `<div class="sched"><div class="sched-grid">${context}${gpus}
+  return `<div class="sched"><div class="sched-grid">${context}${box("KV pool · physical cells, not logical slot context", kvRows(m))}${gpus}
     ${box("Host memory", [
       ["System used / total", `${memorySize(h.ram_used)} / ${memorySize(h.ram_total)}`],
       ["Engine RAM expert complement", num(e.ram_experts_mib) ? memorySize(e.ram_experts_mib * 1024 ** 2) : null],
