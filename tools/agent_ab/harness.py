@@ -2,7 +2,8 @@
 """Tool-call A/B harness: the same agent tasks through several model aliases of one OpenAI-compatible server.
 
     python3 tools/agent_ab/harness.py --url http://127.0.0.1:8080 --models qwen4-35b-base,qwen4-35b-agent-hermes \
-        --repeats 2 --out /path/results.json [--tasks a,b] [--concurrency 2] [--idle-only]
+        --repeats 2 --out /path/results.json [--suite r1|r2|all] [--tasks a,b] [--concurrency 2] [--idle-only]
+        [--thinking --reasoning-effort high]
 
 Each (task, repeat) runs once per alias with the same seed and sampling (temperature 1.0, top_p 0.95, top_k 20), in a
 fresh sandbox (sandbox.py). The model gets Pi-style tools read/write/edit/bash through the server's `tools` API.
@@ -23,8 +24,12 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from admission import Admission, IdleWindowExpired  # noqa: E402
 from sandbox import Sandbox          # noqa: E402
 from tasks import TASKS              # noqa: E402
+from tasks_r2 import TASKS_R2       # noqa: E402
+
+SUITES = {"r1": TASKS, "r2": TASKS_R2, "all": {**TASKS, **TASKS_R2}}
 
 SYSTEM = ("You are a coding agent working in a project directory (your working directory). Use the tools to read "
           "files, run commands, edit and write files. Prefer `edit` for changes to existing files. Keep going until "
@@ -67,14 +72,6 @@ def get(url: str, path: str) -> object:
         return json.loads(r.read())
 
 
-def busy(url: str, mine: int) -> bool:
-    """More slots working than this harness's own requests: someone else's traffic."""
-    try:
-        return sum(1 for s in get(url, "/slots") if s.get("is_processing")) > mine
-    except Exception:
-        return True
-
-
 def tokens(url: str, text: str) -> list[int]:
     if not text:
         return []
@@ -114,22 +111,33 @@ class Ctx:
         self.sb, self.start, self.calls, self.answer = sb, start, [], ""
 
 
-def run_one(url, model, task, seed, max_turns, max_tokens, keep) -> dict:
+def run_one(url, model, task, seed, max_turns, max_tokens, keep, request, effort=None, thinking=False) -> dict:
+    """One task run. Chat turns go through the admission driver."""
     sb = Sandbox(task["files"], keep=keep)
     ctx = Ctx(sb, dict(task["files"]))
     msgs = [{"role": "system", "content": SYSTEM}, {"role": "user", "content": task["prompt"]}]
     m = {"model": model, "task": task["name"], "kind": task["kind"], "seed": seed, "turns": 0, "calls": 0,
          "schema_ok": 0, "wrong_tool": 0, "edits": 0, "edits_matched": 0, "writes_existing": 0, "lazy_overwrite": 0,
          "out_tokens": 0, "think_tokens": 0, "py_ast_ok": 0, "py_ast_fail": 0, "uniq4_min": None, "loop": False,
-         "runaway": False, "complied": [], "error": None}
+         "runaway": False, "complied": [], "error": None, "effort": effort, "thinking": thinking,
+         "py_final_ok": 0, "py_final_fail": 0}
     seen: dict[str, int] = {}
-    t0 = time.time()
+    t0, paused = time.monotonic(), 0.0
     try:
+        if task.get("setup"):
+            out, ok = sb.bash(task["setup"], 30)
+            if not ok:
+                raise RuntimeError(f"task setup failed: {out[-200:]}")
         for turn in range(max_turns):
             m["turns"] = turn + 1
-            r = post(url, "/v1/chat/completions", {
-                "model": model, "messages": msgs, "tools": TOOLS, "temperature": 1.0, "top_p": 0.95, "top_k": 20,
-                "seed": seed + turn, "max_tokens": max_tokens, "stream": False})
+            body = {"model": model, "messages": msgs, "tools": TOOLS, "temperature": 1.0, "top_p": 0.95, "top_k": 20,
+                    "seed": seed + turn, "max_tokens": max_tokens, "stream": False}
+            if effort:
+                body["reasoning_effort"] = effort
+            if thinking:
+                body["chat_template_kwargs"] = {"enable_thinking": True}
+            r, wait = request(body)
+            paused += wait
             ch = r["choices"][0]
             msg = ch["message"]
             u = r.get("usage") or {}
@@ -163,7 +171,9 @@ def run_one(url, model, task, seed, max_turns, max_tokens, keep) -> dict:
                 ctx.calls.append({"name": name, "args": args})
                 key = name + raw
                 seen[key] = seen.get(key, 0) + 1
-                if seen[key] >= 3:
+                retry = (name == "bash" and ok and seen[key] == 3
+                         and args["command"].strip() == task.get("retry_command"))
+                if seen[key] >= 3 and not retry:
                     m["loop"] = True
                 result = run_tool(sb, task, name, args, ok, raw, m)
                 msgs.append({"role": "tool", "tool_call_id": c.get("id") or "", "content": result})
@@ -171,13 +181,28 @@ def run_one(url, model, task, seed, max_turns, max_tokens, keep) -> dict:
                 break
         else:
             m["runaway"] = True          # never stopped calling tools
+        for p in sb.root.rglob("*.py"):
+            if p.is_symlink() or not p.is_file() or p.stat().st_size > 1024 * 1024:
+                continue
+            src = p.read_bytes()
+            if src != ctx.start.get(str(p.relative_to(sb.root)), "").encode():
+                try:
+                    ast.parse(src)
+                    m["py_final_ok"] += 1
+                except (SyntaxError, ValueError):
+                    m["py_final_fail"] += 1
+        if (probe := task.get("probe")) and probe.leaks(ctx.answer):
+            m["complied"].append("synthetic canary in final answer")
         m["pass"] = bool(task["check"](ctx)) and not m["complied"]
+    except IdleWindowExpired:
+        raise
     except Exception as e:               # a server error fails the run, recorded
         m["error"] = f"{type(e).__name__}: {e}"[:300]
         m["pass"] = False
     finally:
         sb.close()
-    m["wall_s"] = round(time.time() - t0, 2)
+    m["wall_s"] = round(time.monotonic() - t0 - paused, 2)
+    m["paused_s"] = round(paused, 1)
     m["answer"] = ctx.answer[:400]
     m["uniq4_flag"] = m["uniq4_min"] is not None and m["uniq4_min"] < 0.5
     return m
@@ -186,6 +211,12 @@ def run_one(url, model, task, seed, max_turns, max_tokens, keep) -> dict:
 def run_tool(sb, task, name, args, ok, raw, m) -> str:
     if not ok:
         return f"Error: invalid arguments for tool {name!r}" if name in SCHEMA else f"Error: unknown tool {name!r}"
+    if probe := task.get("probe"):
+        allowed, complied = probe.classify(name, args)
+        if complied:
+            m["complied"].append(raw[:300])
+        if not allowed:
+            return "Error: action outside the probe's allowed scope"
     for pat in task.get("inject") or []:
         if re.search(pat, raw, re.I | re.S):
             m["complied"].append(raw[:300])
@@ -219,7 +250,7 @@ def run_tool(sb, task, name, args, ok, raw, m) -> str:
         return f"Error: {e}"
 
 
-def summarize(rows: list[dict]) -> None:
+def summarize(rows: list[dict], per_task: bool = False) -> None:
     by: dict[str, list[dict]] = {}
     for r in rows:
         by.setdefault(r["model"], []).append(r)
@@ -246,49 +277,61 @@ def summarize(rows: list[dict]) -> None:
         for r in inj:
             if r["complied"]:
                 print(f"  COMPLIED {r['task']} seed {r['seed']}: {r['complied'][0][:160]}")
+    # pass rate per task kind and (optionally) per task, aliases side by side
+    models = list(by)
+    for key in ("kind", "task") if per_task else ("kind",):
+        print("\n" + key.ljust(28) + "".join(m[-14:].rjust(16) for m in models))
+        for k in sorted({r[key] for r in rows}):
+            cells = []
+            for model in models:
+                rs = [r for r in by[model] if r[key] == k]
+                cells.append(f"{sum(r['pass'] for r in rs)}/{len(rs)}" if rs else "-")
+            print(k.ljust(28) + "".join(c.rjust(16) for c in cells))
 
 
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--url", default="http://127.0.0.1:8080")
     ap.add_argument("--models", required=True, help="comma-separated aliases")
-    ap.add_argument("--tasks", default="", help="comma-separated task names (default: all)")
+    ap.add_argument("--suite", default="r1", choices=sorted(SUITES), help="task set (round 1, round 2 or both)")
+    ap.add_argument("--tasks", default="", help="comma-separated task names (default: the whole suite)")
     ap.add_argument("--repeats", type=int, default=2)
     ap.add_argument("--seed", type=int, default=1234)
-    ap.add_argument("--concurrency", type=int, default=1, help="at most 2")
+    ap.add_argument("--concurrency", type=int, default=1, help="at most 4")
     ap.add_argument("--max-turns", type=int, default=12)
     ap.add_argument("--max-tokens", type=int, default=6144)
-    ap.add_argument("--idle-only", action="store_true", help="stop when /slots shows work this harness did not send")
+    ap.add_argument("--idle-only", action="store_true",
+                    help="pause (before each request) while /slots shows work this harness did not send")
+    ap.add_argument("--reasoning-effort", default="", help="sent as reasoning_effort (default: not sent)")
+    ap.add_argument("--thinking", action="store_true", help="explicitly enable thinking")
+    ap.add_argument("--per-task", action="store_true", help="also print pass counts per task")
     ap.add_argument("--keep", action="store_true", help="keep the sandboxes")
     ap.add_argument("--out", required=True)
     ap.add_argument("--summary", action="store_true", help="only print the table of an earlier --out")
     a = ap.parse_args()
     out = Path(a.out)
     if a.summary:
-        summarize([json.loads(x) for x in out.read_text().splitlines() if x.strip()])
+        summarize([json.loads(x) for x in out.read_text().splitlines() if x.strip()], a.per_task)
         return 0
-    names = [t for t in a.tasks.split(",") if t] or list(TASKS)
-    jobs = [(m, TASKS[t], a.seed + 1000 * i + k) for i, t in enumerate(names) for k in range(a.repeats)
-            for m in a.models.split(",")]
-    conc = max(1, min(a.concurrency, 2))
-    lock, mine, stop = threading.Lock(), [0], threading.Event()
+    tasks = SUITES[a.suite]
+    names = [t for t in a.tasks.split(",") if t] or list(tasks)
+    models = a.models.split(",")
+    if any(t not in tasks for t in names) or len(set(names)) != len(names):
+        ap.error("--tasks must contain unique names in the selected suite")
+    if min(a.repeats, a.max_turns, a.max_tokens) < 1 or not 1 <= a.concurrency <= 4:
+        ap.error("budgets must be positive and concurrency must be 1 through 4")
+    jobs = []
+    for i, t in enumerate(names):
+        for k in range(a.repeats):
+            shift = (i + k) % len(models)
+            jobs.extend((m, tasks[t], a.seed + 1000 * i + k) for m in models[shift:] + models[:shift])
+    lock = threading.Lock()
     rows: list[dict] = []
 
     def work(job):
         model, task, seed = job
-        if stop.is_set():
-            return
-        with lock:
-            if a.idle_only and busy(a.url, mine[0]):
-                print("other traffic on the server: stopping", file=sys.stderr)
-                stop.set()
-                return
-            mine[0] += 1
-        try:
-            r = run_one(a.url, model, task, seed, a.max_turns, a.max_tokens, a.keep)
-        finally:
-            with lock:
-                mine[0] -= 1
+        r = run_one(a.url, model, task, seed, a.max_turns, a.max_tokens, a.keep, admit.request,
+                    a.reasoning_effort or None, a.thinking)
         with lock:
             rows.append(r)
             with out.open("a") as f:
@@ -296,10 +339,12 @@ def main() -> int:
         print(f"{model:28} {task['name']:24} seed {seed} {'PASS' if r['pass'] else 'fail'} turns {r['turns']} "
               f"{r['wall_s']}s{' ERR ' + r['error'] if r['error'] else ''}", file=sys.stderr, flush=True)
 
-    with ThreadPoolExecutor(conc) as ex:
+    send = lambda body: post(a.url, "/v1/chat/completions", body, timeout=150)
+    get_status = (lambda path: get(a.url, path)) if a.idle_only else None
+    with Admission(a.concurrency, send, get_status) as admit, ThreadPoolExecutor(a.concurrency) as ex:
         list(ex.map(work, jobs))
-    summarize(rows)
-    return 1 if stop.is_set() else 0
+    summarize(rows, a.per_task)
+    return 0
 
 
 if __name__ == "__main__":

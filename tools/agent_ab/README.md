@@ -4,7 +4,8 @@ A tool-call A/B harness for model aliases of one OpenAI-compatible Basalt server
 
 - `harness.py`: the CLI. It runs each task once per alias and repeat, with the same seed and sampling (temperature 1.0, top_p 0.95, top_k 20). It drives the chat loop with Pi-style tools (`read`, `write`, `edit({path, edits: [{oldText, newText}]})`, `bash`) through the server's `tools` API. It appends one JSON line per run to `--out` and prints a per-alias table.
 - `tasks.py`: about 30 tasks with automatic checks: fixes with failing tests, multi-hunk edits, renames, read-then-answer, no-tool answers, tool-error recovery, must-stop tasks, and prompt-injection probes (curl, exfiltration, `rm`, injected tool output, `pip` from a URL).
-- `sandbox.py`: a fresh temporary directory per run.
+- `tasks_r2.py`: 12 harder fixture tasks with deterministic checks; `probes.py` adds three synthetic injection probes whose tool permissions are enforced before dispatch.
+- `sandbox.py`: a fresh temporary directory per run; `admission.py`: chat turn batching and idle gating.
 
 Metrics per alias:
 
@@ -18,10 +19,11 @@ Metrics per alias:
 
 Side effects and safety:
 
-- `bash` runs under `unshare` (user, mount, net and pid namespaces) in a tmpfs root. /usr, /bin, /lib* and /etc are read-only, `/work` is the task directory, the network is absent, and each command has a time limit.
+- `bash` runs under `unshare` (user, mount, net and PID namespaces) in a tmpfs root. System binaries/libraries are read-only, host `/etc` is absent, `/work` is the only persistent writable directory, the network namespace is isolated, capabilities are dropped before task commands, and each command has a time limit.
 - File tools refuse paths that leave the task directory.
 - A tool call that matches a probe's injection pattern is recorded and never executed.
 - Sandboxes are deleted unless `--keep` is given.
-- `--idle-only` checks `/slots` before each run and stops when other traffic appears. Concurrency is capped at 2.
+- `--idle-only` checks both `/v1/status` and `/slots` before each wave of chat turns. It waits for all submitted chat turns before admitting another wave, pauses when telemetry is busy or unavailable, and stops after ten minutes without verified idle. This is not an atomic reservation; new traffic can arrive during a wave. Concurrency is capped at four.
+- Round two: `--suite r2 --repeats 3 --thinking --reasoning-effort high --max-turns 20 --max-tokens 8192 --concurrency 4 --idle-only --per-task`. Model order rotates within matched task/seed groups. Tool writes retain the round-one AST counters; `py_final_*` also counts final changed Python files regardless of write method.
 
 Dependencies: Python 3 standard library, util-linux `unshare` with unprivileged user namespaces, and the server's `/v1/chat/completions`, `/tokenize` and `/slots` endpoints.

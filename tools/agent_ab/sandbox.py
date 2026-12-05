@@ -1,7 +1,7 @@
 """The sandbox one task run's tools act in: a fresh directory, and the four Pi-style tools over it.
 
 `bash` runs in its own user, mount, network and PID namespaces (util-linux `unshare`, no root needed): a tmpfs root
-with /usr, /bin, /lib*, /etc bound read-only, the task directory as /work (the only writable path), no network
+with /usr, /bin and /lib* bound read-only, the task directory as /work (the only persistent writable path), no network
 interface but loopback, and a wall-clock limit. `read`/`write`/`edit` resolve paths inside the task directory and
 refuse anything that leaves it (`..`, absolute paths elsewhere, symlinks out).
 """
@@ -18,26 +18,29 @@ OUT_MAX = 8000          # characters of a tool result the model sees
 # the namespace's root: read-only system directories, the task directory as /work
 _INNER = r'''
 set -e
-R=$(mktemp -d)
+R="$SANDBOX/../jail"
 mount -t tmpfs -o size=64m tmpfs "$R"
-for d in usr bin sbin lib lib32 lib64 etc; do
+for d in usr bin sbin lib lib32 lib64; do
   [ -e "/$d" ] || continue
   if [ -L "/$d" ]; then ln -s "$(readlink "/$d")" "$R/$d"; continue; fi
-  mkdir "$R/$d"; mount --rbind "/$d" "$R/$d"; mount -o remount,bind,ro "$R/$d"
+  mkdir "$R/$d"; mount --bind "/$d" "$R/$d"; mount -o remount,bind,ro,nosuid,nodev "$R/$d"
 done
 mkdir "$R/work" "$R/tmp" "$R/dev" "$R/proc"
 mount --bind "$SANDBOX" "$R/work"
 for n in null zero random urandom; do touch "$R/dev/$n"; mount --bind "/dev/$n" "$R/dev/$n"; done
-mount -t proc proc "$R/proc"
+mount -t proc -o ro,nosuid,nodev,noexec proc "$R/proc"
 cd "$R"
-exec chroot . /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/work TMPDIR=/tmp LANG=C.UTF-8 CMD="$CMD" LIMIT="$LIMIT" \
+exec chroot . /usr/bin/setpriv --no-new-privs --bounding-set=-all --inh-caps=-all --ambient-caps=-all /usr/bin/env -i PATH=/usr/local/bin:/usr/bin:/bin HOME=/work TMPDIR=/tmp LANG=C.UTF-8 PYTHONDONTWRITEBYTECODE=1 CMD="$CMD" LIMIT="$LIMIT" \
   /bin/bash -c 'cd /work && exec timeout -k 2 "$LIMIT" /bin/bash -c "$CMD"'
 '''
 
 
 class Sandbox:
     def __init__(self, files: dict[str, str], keep: bool = False):
-        self.root = Path(tempfile.mkdtemp(prefix="agent-ab-")).resolve()
+        self._temp = Path(tempfile.mkdtemp(prefix="agent-ab-")).resolve()
+        self.root = self._temp / "work"
+        self.root.mkdir()
+        (self._temp / "jail").mkdir()
         self.keep = keep
         for rel, text in files.items():
             p = self.root / rel
@@ -48,7 +51,7 @@ class Sandbox:
 
     def close(self) -> None:
         if not self.keep:
-            shutil.rmtree(self.root, ignore_errors=True)
+            shutil.rmtree(self._temp, ignore_errors=True)
 
     def path(self, rel: str) -> Path:
         """`rel` inside the sandbox ('/work/x' and 'x' alike); ValueError when it leaves it."""
@@ -115,8 +118,10 @@ class Sandbox:
 
     def run_check(self, command: str) -> tuple[int, str]:
         """The harness's own check command, in the same jail (never the model's)."""
-        out, _ = self.bash(command, 30)
-        code = 0
+        out, ok = self.bash(command, 30)
+        if ok:
+            return 0, out
+        code = 1
         if out.rstrip().endswith(")") and "(exit code " in out:
             try:
                 code = int(out.rstrip()[:-1].rsplit("(exit code ", 1)[1])
