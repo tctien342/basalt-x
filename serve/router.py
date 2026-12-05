@@ -196,7 +196,8 @@ class Router:
                 continue
             for v in svc.variants().values():
                 if v.name != svc.model and not v.hidden and v.refused is None:
-                    rows.append({**by_name[svc.model], "id": v.name, "adapters": list(v.adapters)})
+                    rows.append({**by_name[svc.model], "id": v.name, "adapters": list(v.adapters),
+                                 **({"loop": v.loop} if v.loop else {})})
         return rows
 
     def _row(self, svc) -> dict:

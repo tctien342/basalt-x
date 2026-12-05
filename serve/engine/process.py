@@ -5,7 +5,8 @@ Protocol (one line each):
     An engine launched with `--ucen-artifact` must report `INFO ucen=1` before READY. `ucen=1` on a GEN-family
     command or `PMATCH <handle> ucen=1` selects that immutable projection; absence selects base. An engine given
     `--lora NAME=FILE` reports `INFO lora=NAME:r|-,...`. A GEN-family `lora=<hex>` key selects those adapters by
-    position (`r`: runnable).
+    position (`r`: runnable). An engine started with `--loop FILE --loop-depth N` reports `INFO loop=N`; `loop=1` on a
+    GEN-family command or `PMATCH <handle> loop=1` (after any `lora=`) selects the looped run and its own conversations.
   * solo: `GEN <max_new> [k=v ...] <ids>` (GENI with embeddings) -> `T <id>`, `PP <read> <total> ...`,
     `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
     `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `ERR ...` is a failure; a prompt that does not fit the
@@ -303,6 +304,8 @@ class ProcessEngine:
         self.spawn = (engine_bin, list(args), cwd, log, env)   # to start it again
         self.model_path = flag_value(args, "--model") or ""
         self._ucen_artifact = flag_value(args, "--ucen-artifact")
+        depth = flag_value(args, "--loop-depth")
+        self._loop_depth = int(depth) if depth and depth.isdigit() and int(depth) >= 2 else 0   # the loop it was started with
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
         if "slot_cv" not in self.__dict__:               # restart() wakes waiters even when the start failed
@@ -415,8 +418,10 @@ class ProcessEngine:
             except OSError:
                 self.log_ready_pos = 0
         ucen_missing = bool(self._ucen_artifact and self.max_context > 0 and self.info.get("ucen") != 1)
-        if self.max_context <= 0 or ucen_missing:
-            if timed_out or ucen_missing:                               # still loading, or hung: end it so the turn is not held
+        from serve.engine.lora import loop_info
+        loop_wrong = bool(self._loop_depth and self.max_context > 0 and loop_info(self.info) != self._loop_depth)
+        if self.max_context <= 0 or ucen_missing or loop_wrong:
+            if timed_out or ucen_missing or loop_wrong:                               # still loading, or hung: end it so the turn is not held
                 try:
                     self.proc.kill()
                 except OSError:
@@ -437,6 +442,9 @@ class ProcessEngine:
             self.log = None
             if ucen_missing:
                 reason = "--ucen-artifact requires INFO ucen=1 before READY (adapter protocol unavailable)"
+            elif loop_wrong:
+                reason = (f"--loop-depth {self._loop_depth} requires INFO loop={self._loop_depth} before READY "
+                          f"(the engine reported {'loop=' + str(self.info['loop']) if 'loop' in self.info else 'no loop'})")
             elif timed_out:
                 reason = f"the engine did not report READY within {ENGINE_READY_S:.0f} s"
             elif errors := start_errors(log, log_start):   # the engine's own reason
@@ -472,7 +480,7 @@ class ProcessEngine:
         # conversation stays in the slot where its K/V sits, so its next turn continues it instead of being admitted
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent
         # sends its parent's header), a retry while the first request runs.
-        self.slot_owner: dict[int, str | tuple[bool, str]] = {}
+        self.slot_owner: dict[int, str | tuple[bool, int, bool, str]] = {}
         # the request thread that last took each slot: the slot table shows a running request on its own slot
         self.slot_thread: list[int | None] = [None] * self.batch
         # admission state outlives engine processes: restart() re-runs this while requests wait on it
@@ -1426,13 +1434,19 @@ class ProcessEngine:
     def ucen_artifact(self) -> str | None:
         return getattr(self, "_ucen_artifact", None)
 
+    @property
+    def loop_depth(self) -> int:
+        """The passes the engine runs a looped request with (INFO `loop=`); 0 when it was started without the loop."""
+        from serve.engine.lora import loop_info
+        return loop_info(getattr(self, "info", None) or {})
+
     def lora_runnable(self) -> int:
         """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""
         from serve.engine.lora import lora_info
         return sum(1 << i for i, on in enumerate(lora_info(self.info).values()) if on)
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False, *, ucen=False, lora=0):
+                         pin_session=False, *, ucen=False, lora=0, loop=False):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -1448,7 +1462,8 @@ class ProcessEngine:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
                 max_new = ids.settle(n, int(max_new), self.max_context)
                 yield None
-            extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {})}
+            extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
+                     **({"loop": True} if loop else {})}
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, **extra)
         finally:
@@ -1460,14 +1475,14 @@ class ProcessEngine:
             self._forget_dispatch()     # done, failed or given up: this thread runs no native command
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False, *, ucen=False, lora=0):
-        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
+                          pin_session=False, *, ucen=False, lora=0, loop=False):
+        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + (" loop=1" if loop else "")
         keys = self.sampling_keys(sampling or {}) + adapter
-        # the conversation profile: ucen and the adapters that change the K/V (INFO lora_kv; head adapters leave it
-        # base). A client session does not own another profile's conversation.
+        # the conversation profile: ucen, the adapters that change the K/V (INFO lora_kv; head adapters leave it
+        # base) and the loop. A client session does not own another profile's conversation.
         kv = lora & int(self.info.get("lora_kv") or 0)
-        if session is not None and (self.ucen_artifact or kv):
-            session = (ucen, kv, session)
+        if session is not None and (self.ucen_artifact or kv or loop):
+            session = (ucen, kv, loop, session)
         out: list[int] = []
         pending: list[int] = []
         left = int(max_new)
@@ -1984,7 +1999,7 @@ class ProcessEngine:
         with self.slot_cv:
             return self.waiting + len(self.admission)
 
-    def pick_slot(self, meet: list[int], size: int, session: str | tuple[bool, str] | None = None,
+    def pick_slot(self, meet: list[int], size: int, session: str | tuple[bool, int, bool, str] | None = None,
                   pin_session: bool = False) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
@@ -2026,7 +2041,7 @@ class ProcessEngine:
             return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
 
         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
-        if getattr(self, "ucen_artifact", None):
+        if getattr(self, "ucen_artifact", None) or self.loop_depth:
             # PMATCH is profile-scoped. Recover a long entire idle tail before
             # replacing a stale session owner or bypassing it for an empty slot.
             donor = max(free, key=held_prefix)
@@ -2042,12 +2057,12 @@ class ProcessEngine:
             return best(unowned)
         return best(mine or free)
 
-    def claim_slot(self, slot: int, session: str | tuple[bool, str] | None) -> None:
+    def claim_slot(self, slot: int, session: str | tuple[bool, int, bool, str] | None) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
         if session is None:
-            if self.ucen_artifact:
+            if self.ucen_artifact or self.loop_depth:
                 self.slot_owner.pop(slot, None)  # an anonymous run may overwrite the other profile's slot
             return
         self.slot_owner[slot] = session
@@ -2098,7 +2113,7 @@ class ProcessEngine:
             return rows
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                 pin_session=False, *, ucen=False, lora=0):
+                 pin_session=False, *, ucen=False, lora=0, loop=False):
         """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
@@ -2109,19 +2124,23 @@ class ProcessEngine:
             raise EngineError("the engine has no loaded ucen artifact")
         if lora & ~self.lora_runnable():
             raise EngineError("the engine does not run every LoRA adapter this request names")
+        if loop and not self.loop_depth:
+            raise EngineError("the engine was started without the loop")
         text = ids if isinstance(ids, PromptText) else None
         if text is not None and (embeddings or not self.info.get("text_prompt")):
             ids, max_new = text.resolve(int(max_new), self.max_context)    # this engine takes ids
             text = None
         if getattr(self, "batch", 0):
-            extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {})}
+            extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
+                     **({"loop": True} if loop else {})}
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, **extra)
             return
         self.progress = None
         self._reset_read()
         self.prefill_tok_s_mean = None
-        keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
+        keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") \
+            + (" loop=1" if loop else "")
         head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         try:
             if text is not None:

@@ -142,6 +142,7 @@ class Variant:
     lora: int                   # one bit per `lora` adapter, in Plan.loras order
     kv: tuple[str, ...]         # the adapters that change the K/V: conversations are shared only within one such set
     refused: str | None         # why this engine cannot serve it (None: served)
+    loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
 
 
 def lora_info(info: dict) -> dict[str, bool]:
@@ -154,11 +155,24 @@ def lora_info(info: dict) -> dict[str, bool]:
     return out
 
 
-def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool) -> dict[str, Variant]:
-    """Each alias as this engine can serve it. `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
+LOOPED = ":looped"
+
+
+def loop_info(info: dict) -> int:
+    """The engine's INFO `loop=N`: the passes it runs a looped request with; 0 when absent or off (0 or 1)."""
+    n = info.get("loop")
+    return n if isinstance(n, int) and not isinstance(n, bool) and n >= 2 else 0
+
+
+def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool,
+             loop_depth: int = 0) -> dict[str, Variant]:
+    """Each alias as this engine can serve it, and each listed (not hidden) alias again as `NAME:looped`: the same
+    adapters with the loop. `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
     per lora adapter, whether it has a module other than the head (its conversion); `ucen_given`: the engine was
-    launched with --ucen-artifact (its start fails without INFO ucen=1). Before the engine reports its adapters, an
-    adapter is taken as run (the engine refuses to start on one it cannot apply)."""
+    launched with --ucen-artifact (its start fails without INFO ucen=1); `loop_depth`: the depth the server started
+    it with. Before the engine reports its adapters, an adapter is taken as run (the engine refuses to start on one
+    it cannot apply), and before it reports anything the loop runs at `loop_depth`; once it does, `:looped` needs its
+    INFO loop=N with N of 2 or more."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     out = {}
@@ -181,6 +195,11 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
                        f"adapter {name!r} is not run by this engine")
         out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why)
+        if not al.hidden:
+            depth = loop_info(info) if info else loop_depth
+            looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
+            out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
+                                            looped, depth)
     return out
 
 

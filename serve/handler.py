@@ -773,23 +773,23 @@ def make_handler(target: Service | Router):
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
                 if (self.svc is None and not router.multi and isinstance(requested, str) and requested.strip()
-                        and not requested.endswith("-ucen")):
+                        and not requested.endswith(("-ucen", ":looped"))):
                     # One model loaded: the name cannot route anywhere else, so an unknown one is still served by it,
                     # as Strata and llama.cpp's single-model servers do (#456). The reply names the served model, never
                     # the requested one (below). A missing or blank name stays a 404: a conversation must name its model.
                     self.svc = router.shown()
                 if self.svc is None:
-                    self._unknown_model(path, requested)
+                    if isinstance(requested, str) and requested.endswith(":looped"):   # never another model's plain run
+                        self._model_not_available(path, f"The model '{requested}' is not available on this server: "
+                                                        "only a listed alias has a ':looped' variant")
+                    else:
+                        self._unknown_model(path, requested)
                     return
                 # an alias of this model whose adapters the engine does not run (yet): named, refused
                 variant = self.svc.variants().get(requested) if isinstance(requested, str) else None
                 if variant is not None and variant.refused is not None:
-                    text = f"The model '{requested}' is not available on this server yet: {variant.refused}"
-                    if path == "/v1/messages":
-                        return self._json(400, {"type": "error", "error": {"type": "invalid_request_error",
-                                                                           "message": text}})
-                    return self._json(400, {"error": {"type": "invalid_request_error", "param": "model",
-                                                      "code": "model_not_available", "message": text}})
+                    return self._model_not_available(
+                        path, f"The model '{requested}' is not available on this server yet: {variant.refused}")
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
@@ -996,6 +996,13 @@ def make_handler(target: Service | Router):
                 self._json(404, {"type": "error", "error": {"type": "not_found_error", "message": text}})
             else:
                 self._json(404, responses_error_body(text, "invalid_request_error", "model", "model_not_found"))
+
+        def _model_not_available(self, path, text) -> None:
+            """400 `model_not_available` for a name the server knows it cannot serve, in the shape of the API called."""
+            if path == "/v1/messages":
+                return self._json(400, {"type": "error", "error": {"type": "invalid_request_error", "message": text}})
+            self._json(400, {"error": {"type": "invalid_request_error", "param": "model",
+                                       "code": "model_not_available", "message": text}})
 
         def _one_model(self, name: str) -> None:
             """OpenAI's model retrieve (GET /v1/models/{id}): the row the list has for this id, else OpenAI's 404."""

@@ -172,14 +172,16 @@ class Service:
             if self.ucen_name is not None:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
         info = getattr(self.engine, "info", None) or {}
-        return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)))
+        return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
+                        getattr(self, "loop_depth", 0))
 
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True and lora=<mask> as it names them."""
+        """The engine keywords of this request's alias: ucen=True, lora=<mask> and loop=True as it names them."""
         v = self.variants().get(self.request_model)
         if v is None:
             return {}
-        return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {})}
+        return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
+                **({"loop": True} if v.loop else {})}
 
     @property
     def request_model(self) -> str:

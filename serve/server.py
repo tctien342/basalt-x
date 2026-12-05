@@ -282,7 +282,33 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
         raise ModelError("--ucen-artifact: the -ucen alias would shadow the model file name; choose a different --alias")
     if a.lora_plan is not None:
         lora_words(a, cfg, file_engine + cli_engine)
+    loop_words(a, cfg)
     return cfg
+
+
+def loop_words(a, cfg: dict) -> None:
+    """A model's loop (serve.engine.loop): the folder of its depth converted (cached) and given to the engine as
+    `--loop FILE --loop-depth N`; nothing at depth 1 or without a "loop" folder. ModelError for what cannot be."""
+    cfg["loop_depth"] = 0
+    if a.loop_dir is None:
+        if a.loop_depth not in (None, 1):
+            raise ModelError(f'loop-depth {a.loop_depth} needs the model\'s "loop" folder')
+        return
+    depth = a.loop_depth or 3
+    if depth == 1:
+        return
+    if a.mock_engine:
+        raise ModelError("loop needs the engine, not --mock-engine")
+    src = Path(a.loop_dir) / f"default_t{depth}"
+    if not src.is_dir():
+        raise ModelError(f"loop: no folder {src} for loop-depth {depth}")
+    from serve.engine import loop
+    try:
+        path = loop.engine_file(str(src), depth, str(Path(cfg["log"]).parent / "loop"))
+    except (OSError, ValueError) as e:
+        raise ModelError(f"loop: {e}") from None
+    cfg["args"] += ["--loop", path, "--loop-depth", str(depth)]
+    cfg["loop_depth"] = depth
 
 
 def lora_words(a, cfg: dict, words: list[str]) -> None:
@@ -478,6 +504,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
+    svc.loop_depth = cfg.get("loop_depth") or 0
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0

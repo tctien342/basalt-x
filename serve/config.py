@@ -106,12 +106,21 @@ class ModelEntry:
     shared_words: list[str] = field(default_factory=list)
     own_words: list[str] = field(default_factory=list)
     lora: object = None         # its "adapters" and "aliases" (serve.engine.lora.Plan), None without
+    loop: str | None = None     # its "loop": the folder of the loop adapters (default_t2/, default_t3/), None without
+    loop_depth: int | None = None   # "loop-depth" (its own, else the top-level engine's): 1 (off), 2 or 3; None: unset
 
 
 @dataclass
 class ConfigFile:
     server_argv: list[str]
     models: list[ModelEntry]
+
+
+def loop_depth_of(where: str, key, value) -> int:
+    """A "loop-depth" value: 1 (the loop off), 2 or 3 passes."""
+    if isinstance(value, bool) or not isinstance(value, int) or value not in (1, 2, 3):
+        raise ValueError(f"{where}.{key}: the loop depth is 1 (off), 2 or 3, not {value!r}")
+    return value
 
 
 def option_words(where: str, key, value, act, here: Path) -> list[str]:
@@ -213,8 +222,14 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         server_argv += option_words("server", key, value, known[name], here)
     shared_model: dict[str, list[str]] = {}
     shared_engine: dict[str, list[str]] = {}
+    shared_depth = None
     for key, value in shared.items():
         name = config_name(key)
+        if name == "loop-depth":                       # the server's own: it converts the loop file and sends the flags
+            shared_depth = loop_depth_of("engine", key, value)
+            continue
+        if name == "loop":
+            raise ValueError(f"engine.{key}: set it in a model entry")
         if name in ENTRY_OPTIONS:
             raise ValueError(f"engine.{key}: set it in a model entry")
         if name in MODEL_OPTIONS:
@@ -230,7 +245,8 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
             raise ValueError(f'{where}: "model" names the model file')
         entry_model: dict[str, list[str]] = {}
         entry_engine: dict[str, list[str]] = {}
-        plan = None
+        plan = loop = None
+        depth = shared_depth
         if "adapters" in entry or "aliases" in entry:
             from serve.engine.lora import AdapterError, parse_plan
             try:
@@ -240,6 +256,14 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         for key, value in entry.items():
             name = config_name(key)
             if name in ("adapters", "aliases"):
+                continue
+            if name == "loop":
+                if not isinstance(value, str) or not value.strip():
+                    raise ValueError(f'{where}.{key}: the folder that holds default_t2/ and default_t3/')
+                loop = str(here / os.path.expanduser(value))
+                continue
+            if name == "loop-depth":
+                depth = loop_depth_of(where, key, value)
                 continue
             if name in ENTRY_OPTIONS or name in MODEL_OPTIONS:
                 entry_model[name] = option_words(where, key, value, known[name], here)
@@ -251,7 +275,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         argv += [w for words in entry_model.values() for w in words]
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
         own_words = [w for words in entry_engine.values() for w in words]
-        models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan))
+        models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan, loop, depth))
     return ConfigFile(server_argv, models)
 
 
@@ -281,6 +305,7 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) ->
         settings = parse_settings(ap, cli, cfg.server_argv, entry.argv, kept + entry.own_words)
         settings[0].skipped = skipped
         settings[0].lora_plan = entry.lora
+        settings[0].loop_dir, settings[0].loop_depth = entry.loop, entry.loop_depth
         out.append(settings)
     return out
 
@@ -295,6 +320,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     a = ap.parse_known_args(file_argv + cli)[0]
     a.skipped = []
     a.lora_plan = None                                     # a config entry's adapters and aliases (model_settings)
+    a.loop_dir = a.loop_depth = None                       # a config entry's loop folder and depth (model_settings)
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}
     a.sampling_cli = {k for k in a.sampling_launch if getattr(a_cli, k) is not None}
     a.pricing_cli = set()
