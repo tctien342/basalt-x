@@ -304,7 +304,7 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
     if (cells % ps && (!shared_write(b, cells, cells + 1, e) ||
         !copy_shared_edge(b, from->pages()[pages], to->pages()[pages], (int) (cells % ps), e)))
         return {Status::Error, e};
-    const size_t pooled_bytes = (size_t) (cells / g.idx_block) * g.idx_key_dim * sizeof(float);
+    const size_t pooled_bytes = (size_t) (cells / g.idx_block) * g.idx_key_dim * sizeof(uint16_t);   // f16 bits
     for (size_t k = 0; k <= stages.size(); ++k) {
         const int dev = stage_device(k);
         const basalt::core::OnDevice on(dev);

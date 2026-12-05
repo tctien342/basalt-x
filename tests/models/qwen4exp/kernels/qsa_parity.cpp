@@ -35,11 +35,15 @@
 //     arithmetic is a conversion, and section 0 checks that conversion against numpy's float16 over 395
 //     vectors covering ties in both directions, subnormals and overflow - an oracle sharing no code with it -
 //     plus all 65,536 fp16 patterns in the reverse direction.
-//   * the pooled block keys: 1e-6.  The pooling and the norm are double on both sides and are bit-exact
-//     BEFORE the rotation; the residual is `rope_neox_apply` (f32, reused rather than re-implemented) against
-//     the reference's float64 rotation, a class of error around 1e-7.
-//   * the indexer scores: 1e-6 against Sum|dot_h| + |bias|, set by the fp32 storage of the pooled keys -
-//     2^-24 per element over a 128-term dot.
+//   * the pooled block keys (stored as f16 bits, rounded once after the rotation): half an fp16 ulp of the
+//     reference value, plus 1e-6 of the rope's terms.  The pooling and the norm are double on both sides and are
+//     bit-exact BEFORE the rotation; the residual is `rope_neox_apply` (f32, reused rather than re-implemented)
+//     against the reference's float64 rotation, a class of error around 1e-7 - which can move a value across an
+//     fp16 rounding boundary, hence the 1e-6 slack beyond the half ulp (the spare key, whose rotation is exact, is
+//     compared bit for bit against the reference rounded to fp16).
+//   * the indexer scores: 1e-6 against Sum|dot_h| + |bias|, on the SAME fp16 keys the kernel reads (the reference
+//     is handed the stored keys widened exactly), so the storage rounding is not in this number - 2^-24 per
+//     element over a 128-term dot.
 //   * the selected ids: EXACT.  the capture format gives `indexer_ids` no tolerance.
 //   * the attention against a reference reading the SAME fp16 cache: 1e-5, set by f32 accumulation over
 //     256-term dots plus `expf`'s 2 ulp.  This is the KERNEL's number.
@@ -103,6 +107,20 @@ struct Dev {
 };
 
 std::vector<double> as_d(const std::vector<float>& v) { return std::vector<double>(v.begin(), v.end()); }
+/// The stored pooled keys (fp16 bits) widened exactly.
+std::vector<float> widen16(const std::vector<uint16_t>& v) {
+    std::vector<float> o(v.size());
+    for (size_t i = 0; i < v.size(); ++i) o[i] = f32_from_f16(v[i]);
+    return o;
+}
+/// Half an fp16 ulp at `v`: the most rounding a stored key can carry.
+double half_ulp16(double v) {
+    const double a = std::fabs(v);
+    if (a < 6.103515625e-05) return 0.5 * 5.9604644775390625e-08;   // subnormal range: spacing 2^-24
+    int e = 0;
+    std::frexp(a, &e);   // a = m * 2^e, m in [0.5, 1): the binade's spacing is 2^(e-11)
+    return 0.5 * std::ldexp(1.0, e - 11);
+}
 std::vector<float> as_f(const std::vector<double>& v) {
     std::vector<float> o(v.size());
     for (size_t i = 0; i < v.size(); ++i) o[i] = (float) v[i];
@@ -566,7 +584,8 @@ int main(int argc, char** argv) {
 
     const int64_t n_bid = NT / R;
     const size_t pooled_n = (size_t) (n_bid + 1) * IDXD;
-    Dev<float> dpooled(pooled_n), ddead((size_t) IDXD), dtail((size_t) (R - 1) * IDXD);
+    Dev<uint16_t> dpooled(pooled_n), ddead((size_t) IDXD);   // fp16 bits
+    Dev<float> dtail((size_t) (R - 1) * IDXD);
     Dev<int32_t> dblockpos(1);      // the rotation position, which only the DEVICE may read
     // The POSITION is a device value now, because a host scalar would be baked into a captured graph.  One
     // `cudaMemcpy` per cell here; the layer keeps this buffer and updates it per token.
@@ -582,16 +601,19 @@ int main(int argc, char** argv) {
             basalt::kernels::indexer_key_append(draw.p, dpos.p, POS_BASE, dw_kn.p, EPS, bufs, S, dcos.p, dsin.p,
                                                 nullptr);
         }
-        const std::vector<float> got = dpooled.get(pooled_n), got_dead = ddead.get((size_t) IDXD);
+        const std::vector<float> got = widen16(dpooled.get(pooled_n));
+        const std::vector<uint16_t> got_dead_bits = ddead.get((size_t) IDXD);
+        const std::vector<float> got_dead = widen16(got_dead_bits);
         std::vector<double> terms;
         const std::vector<double> want = ref_pooled(rc, w_kn, EPS, (int) S.n_rot, THETA, Alt{}, &terms);
         const std::vector<double> want_raw = ref_pooled_raw(rc);
 
         // (a) the spare slot: BIT-EXACT, because rope at position 0 is the identity in both (cos = 1, sin = 0
-        //     exactly), so the residual the pooled rows carry from the f32 rope cannot appear here.
+        //     exactly), so the residual the pooled rows carry from the f32 rope cannot appear here.  The stored
+        //     key is the reference value rounded to fp16.
         int dead_bad = 0;
         for (int64_t d = 0; d < IDXD; ++d)
-            if (got_dead[(size_t) d] != (float) want[(size_t) n_bid * IDXD + d]) ++dead_bad;
+            if (got_dead_bits[(size_t) d] != f16_from_f32((float) want[(size_t) n_bid * IDXD + d])) ++dead_bad;
         require("the spare slot's key (rms_norm of cell 0) is BIT-EXACT", dead_bad == 0,
                 std::to_string(dead_bad) + " of " + std::to_string(IDXD) + " wrong");
         require("the spare slot is at row n_bid and nowhere else", n_bid == 2,
@@ -606,9 +628,11 @@ int main(int argc, char** argv) {
             for (int64_t d = 0; d < IDXD; ++d) {
                 const double wv = want[(size_t) b * IDXD + d];
                 const double tm = terms[(size_t) b * IDXD + d];
-                worst = std::max(worst, rel_terms(wv, (double) got[(size_t) b * IDXD + d], tm));
+                // the stored key is the value rounded to fp16: only the excess over half an fp16 ulp counts
+                const double excess = std::max(0.0, std::fabs(wv - (double) got[(size_t) b * IDXD + d]) - half_ulp16(wv));
+                worst = std::max(worst, rel_terms(0.0, excess, tm));
             }
-        report("pooled block keys vs the reference", worst, "rel/|rope terms|");
+        report("pooled block keys vs the reference (beyond the fp16 rounding)", worst, "rel/|rope terms|");
         if (!(worst <= 1e-6)) { std::printf("    *** over 1e-6 ***\n"); ++g_bad; }
 
         // (c) THE INCOMPLETE TAIL IS NOT POOLED: the two tail cells take the SPARE slot's score, which is cell
@@ -702,12 +726,13 @@ int main(int argc, char** argv) {
     std::vector<float> bias((size_t) (n_bid + 1));
     for (auto& x : bias) x = rnd(8.0f);
     {
-        const std::vector<float> got_pooled = dpooled.get(pooled_n);
-        const std::vector<double> p64 = as_d(got_pooled);
+        const std::vector<uint16_t> got_pooled_bits = dpooled.get(pooled_n);   // the stored keys, handed to both sides
+        const std::vector<double> p64 = as_d(widen16(got_pooled_bits));
         const std::vector<double> q_idx64 = as_d(q_idx);
         const int64_t n_kv = NT;
-        Dev<float> dp, dqi, dbias, dsc;
-        dp.put(got_pooled);
+        Dev<uint16_t> dp;
+        Dev<float> dqi, dbias, dsc;
+        dp.put(got_pooled_bits);
         dqi.put(q_idx);
         dbias.put(bias);
         dsc.alloc((size_t) n_kv);
@@ -764,9 +789,10 @@ int main(int argc, char** argv) {
         const int64_t max_n = 20480;
         const int64_t max_blocks = max_n / R + 1;
         const int64_t cap = basalt::kernels::qsa_selection_width(max_n, S);
-        Dev<float> pooled, query, scores((size_t) max_n);
+        Dev<uint16_t> pooled;
+        Dev<float> query, scores((size_t) max_n);
         Dev<int32_t> ids((size_t) cap), step(basalt::kernels::kStepCount);
-        pooled.put(std::vector<float>((size_t) max_blocks * IDXD, 0.0f));
+        pooled.put(std::vector<uint16_t>((size_t) max_blocks * IDXD, 0));
         query.put(std::vector<float>((size_t) IDXN * IDXD, 0.0f));
 
         cudaStream_t stream;
@@ -1024,7 +1050,8 @@ int main(int argc, char** argv) {
                                        dpv_all.p + (size_t) t * NKV * HD, Sp, nullptr);
 
         const size_t ppooled_n = (size_t) (p_nbid + 1) * IDXD;
-        Dev<float> dpp((size_t) ppooled_n), dpdead((size_t) IDXD), dptail((size_t) (R - 1) * IDXD);
+        Dev<uint16_t> dpp((size_t) ppooled_n), dpdead((size_t) IDXD);
+        Dev<float> dptail((size_t) (R - 1) * IDXD);
         Dev<int32_t> dblockpos2(1);
         Dev<int32_t> dpos2(1);
         Dev<float> draw((size_t) IDXD);
@@ -1044,7 +1071,7 @@ int main(int argc, char** argv) {
         Dev<int32_t> dsel((size_t) T);
         basalt::kernels::topk_512(dsc.p, T, S, T, dsel.p, nullptr);
         const std::vector<int32_t> sel_sparse = dsel.get((size_t) width);
-        const std::vector<float> pool32 = dpp.get(ppooled_n);
+        const std::vector<float> pool32 = widen16(dpp.get(ppooled_n));
         const std::vector<double> pool64 = as_d(pool32);
         const std::vector<double> q_idx64 = as_d(q_idx);
         const std::vector<double> sc_want =
@@ -1234,9 +1261,11 @@ int main(int argc, char** argv) {
         basalt::kernels::kv_append(dpk.p, dpv.p, dtab.p, 0, dkz.p, dvz.p, S, nullptr);
 
         const size_t ppooled_n = (size_t) (nbid + 1) * IDXD;
-        Dev<float> dpp((size_t) ppooled_n), dsc((size_t) T);
-        std::vector<float> pz(ppooled_n), sz((size_t) T);
-        for (auto& x : pz) x = rnd(0.1f);
+        Dev<uint16_t> dpp((size_t) ppooled_n);
+        Dev<float> dsc((size_t) T);
+        std::vector<uint16_t> pz(ppooled_n);
+        std::vector<float> sz((size_t) T);
+        for (auto& x : pz) x = f16_from_f32(rnd(0.1f));
         for (auto& x : sz) x = std::fabs(rnd(1.0f));
         dpp.put(pz);
         dsc.put(sz);
@@ -1308,7 +1337,8 @@ int main(int argc, char** argv) {
         for (size_t i = 0; i < raw2.size(); ++i) raw2[i] = (float) std::sin((double) i * 0.013) * 2.0f - 0.3f;
 
         const int64_t nb2 = NCELL / R2;
-        Dev<float> pooled2((size_t) (nb2 + 2) * IDXD2), dead2(IDXD2), tail2((size_t) (R2 - 1) * IDXD2);
+        Dev<uint16_t> pooled2((size_t) (nb2 + 2) * IDXD2), dead2(IDXD2);   // fp16 bits
+        Dev<float> tail2((size_t) (R2 - 1) * IDXD2);
         Dev<int32_t> bpos2(1), pos2(1);
         Dev<float> raw2d(IDXD2);
         basalt::kernels::QsaIndexerBuffers bufs2{tail2.p, dead2.p, pooled2.p, bpos2.p};
@@ -1334,7 +1364,7 @@ int main(int argc, char** argv) {
             check(cudaMemcpy(pos2.p, &tp, 4, cudaMemcpyHostToDevice), "p2");
             check(cudaGraphLaunch(ex2, nullptr), "launchA");
         }
-        const std::vector<float> afterA = pooled2.get((size_t) (nb2 + 2) * IDXD2);
+        const std::vector<uint16_t> afterA = pooled2.get((size_t) (nb2 + 2) * IDXD2);
 
         // replay B: cells 4..7 through the SAME graph, which completes block 1
         for (int t = 4; t < 8; ++t) {
@@ -1344,7 +1374,7 @@ int main(int argc, char** argv) {
             check(cudaGraphLaunch(ex2, nullptr), "launchB");
         }
         check(cudaDeviceSynchronize(), "sync2");
-        const std::vector<float> afterB = pooled2.get((size_t) (nb2 + 2) * IDXD2);
+        const std::vector<uint16_t> afterB = pooled2.get((size_t) (nb2 + 2) * IDXD2);
 
         std::printf("  %-44s %zu nodes for one call\n", "the pooled kernel is capturable", nodes2);
 
@@ -1359,7 +1389,7 @@ int main(int argc, char** argv) {
         // row 1 must now be FILLED by the captured graph - the whole point
         int row1_nonzero = 0;
         for (size_t d = 0; d < IDXD2; ++d)
-            if (afterB[IDXD2 + d] != 0.0f) ++row1_nonzero;
+            if (afterB[IDXD2 + d] != 0) ++row1_nonzero;
         std::printf("  %-44s %d of %zu non-zero\n", "the SECOND block's row arrives through the same graph",
                     row1_nonzero, IDXD2);
         if (row1_nonzero != (int) IDXD2) ++g_bad;
@@ -1405,18 +1435,19 @@ int main(int argc, char** argv) {
                 raws[(size_t) t * IDXD + d] = (float) (gauss(rng) * std::pow(4.0, (double) (t % 4)));
         cudaStream_t cs = nullptr;
         check(cudaStreamCreate(&cs), "cs");
-        std::vector<float> none_pooled;
+        std::vector<uint16_t> none_pooled;
         for (const Variant& var : variants) {
             basalt::kernels::RopeScaling sc;
             sc.type = var.type;
             sc.factor = var.factor;
             sc.ext_factor = var.ext;
             const size_t prows = (size_t) (MC / R + 1) * IDXD, trows = (size_t) (R - 1) * IDXD;
-            Dev<float> pooledA(prows), deadA(IDXD), tailA(trows), pooledB(prows), deadB(IDXD), tailB(trows);
+            Dev<uint16_t> pooledA(prows), deadA(IDXD), pooledB(prows), deadB(IDXD);   // fp16 bits
+            Dev<float> tailA(trows), tailB(trows);
             Dev<int32_t> bposA(1), bposB(1), dpos(1);
-            for (Dev<float>* dp : {&pooledA, &deadA, &tailA, &pooledB, &deadB, &tailB})
-                check(cudaMemset(dp->p, 0, dp == &pooledA || dp == &pooledB ? prows * 4
-                                : dp == &deadA || dp == &deadB ? IDXD * 4 : trows * 4), "zero");
+            for (Dev<uint16_t>* dp : {&pooledA, &pooledB}) check(cudaMemset(dp->p, 0, prows * 2), "zero");
+            for (Dev<uint16_t>* dp : {&deadA, &deadB}) check(cudaMemset(dp->p, 0, IDXD * 2), "zero");
+            for (Dev<float>* dp : {&tailA, &tailB}) check(cudaMemset(dp->p, 0, trows * 4), "zero");
             check(cudaMemset(bposA.p, 0, 4), "zero"); check(cudaMemset(bposB.p, 0, 4), "zero");
             Dev<float> draw((size_t) IDXD), drawAll;
             drawAll.put(raws);
@@ -1430,13 +1461,13 @@ int main(int argc, char** argv) {
             }
             basalt::kernels::native_qsa_indexer_append_batch(drawAll.p, NB, 0, BASE, dw_kn.p, EPS, bufsB, S, MC, sc, cs);
             check(cudaStreamSynchronize(cs), "sync");
-            const std::vector<float> pa = pooledA.get(prows), pb = pooledB.get(prows);
-            const std::vector<float> da = deadA.get((size_t) IDXD), db = deadB.get((size_t) IDXD);
+            const std::vector<uint16_t> pa = pooledA.get(prows), pb = pooledB.get(prows);
+            const std::vector<uint16_t> da = deadA.get((size_t) IDXD), db = deadB.get((size_t) IDXD);
             const std::vector<float> ta = tailA.get(trows), tbb = tailB.get(trows);
             const std::vector<int32_t> ba = bposA.get(1), bb = bposB.get(1);
             long long bad = 0;
-            for (size_t i = 0; i < pa.size(); ++i) bad += std::memcmp(&pa[i], &pb[i], 4) != 0;
-            for (size_t i = 0; i < da.size(); ++i) bad += std::memcmp(&da[i], &db[i], 4) != 0;
+            for (size_t i = 0; i < pa.size(); ++i) bad += pa[i] != pb[i];
+            for (size_t i = 0; i < da.size(); ++i) bad += da[i] != db[i];
             for (size_t i = 0; i < ta.size(); ++i) bad += std::memcmp(&ta[i], &tbb[i], 4) != 0;
             bad += std::memcmp(&ba[0], &bb[0], 4) != 0;
             std::printf("  %-44s %s (%lld of %zu state words differ)\n",
@@ -1446,7 +1477,7 @@ int main(int argc, char** argv) {
             if (var.type == RST::None) none_pooled = pa;
             else {
                 int moved = 0;
-                for (size_t i = 0; i < pa.size(); ++i) moved += std::memcmp(&pa[i], &none_pooled[i], 4) != 0;
+                for (size_t i = 0; i < pa.size(); ++i) moved += pa[i] != none_pooled[i];
                 std::printf("  %-44s %d of %zu pooled words differ from the none baseline\n",
                             (std::string("the scaling is visible, ") + var.name).c_str(), moved, pa.size());
                 if (!moved) { std::printf("    *** the batched append ignored its scaling ***\n"); ++g_bad; }
@@ -1483,12 +1514,13 @@ int main(int argc, char** argv) {
         check(cudaStreamCreate(&cs), "cs");
         const size_t prows = (size_t) (MC / R + 1) * IDXD, trows = (size_t) (R - 1) * IDXD;
         // one cell at position 0 through either kernel; returns (dead, pooled[0])
-        auto spare = [&](bool native, const basalt::kernels::RopeScaling& sc, std::vector<float>& dead,
-                         std::vector<float>& pooled0) {
-            Dev<float> pooled(prows), dd((size_t) IDXD), tail(trows);
+        auto spare = [&](bool native, const basalt::kernels::RopeScaling& sc, std::vector<uint16_t>& dead,
+                         std::vector<uint16_t>& pooled0) {   // fp16 bits
+            Dev<uint16_t> pooled(prows), dd((size_t) IDXD);
+            Dev<float> tail(trows);
             Dev<int32_t> bpos(1);
-            check(cudaMemset(pooled.p, 0, prows * 4), "zero");
-            check(cudaMemset(dd.p, 0, (size_t) IDXD * 4), "zero");
+            check(cudaMemset(pooled.p, 0, prows * 2), "zero");
+            check(cudaMemset(dd.p, 0, (size_t) IDXD * 2), "zero");
             check(cudaMemset(tail.p, 0, trows * 4), "zero");
             check(cudaMemset(bpos.p, 0, 4), "zero");
             basalt::kernels::QsaIndexerBuffers bufs{tail.p, dd.p, pooled.p, bpos.p};
@@ -1506,7 +1538,7 @@ int main(int argc, char** argv) {
             dead = dd.get((size_t) IDXD);
             pooled0 = pooled.get((size_t) IDXD);
         };
-        std::vector<float> t_none, t_none_p, n_none, n_none_p;
+        std::vector<uint16_t> t_none, t_none_p, n_none, n_none_p;
         for (const Variant& var : variants) {
             basalt::kernels::RopeScaling sc;
             sc.type = var.type;
@@ -1514,21 +1546,25 @@ int main(int argc, char** argv) {
             sc.ext_factor = var.ext;
             std::vector<float> row0c((size_t) (MC * HALF)), row0s(row0c.size());
             basalt::kernels::build_rope_table((int) NROT, sc, (int) MC, row0c.data(), row0s.data());
-            std::vector<float> td, tp, nd, np;
+            std::vector<uint16_t> td, tp, nd, np;
             spare(false, sc, td, tp);
             spare(true, sc, nd, np);
             if (var.type == RST::None) { t_none = td; t_none_p = tp; n_none = nd; n_none_p = np; }
             long long tbad = 0, pbad = 0, sin_bad = 0;
             double nworst = 0;
             for (int64_t i = 0; i < HALF; ++i) sin_bad += row0s[(size_t) i] != 0.0f;
+            // The spare is stored as fp16 bits: rounded once after the factor.  A scaled spare is therefore the
+            // unscaled spare's STORED value times the factor to within the two roundings; factor 1 is bit-exact.
             for (int64_t d = 0; d < IDXD; ++d) {
                 const float c0 = d < NROT ? row0c[(size_t) (d % HALF)] : 1.0f;
-                const float want = d < NROT ? t_none[(size_t) d] * c0 : t_none[(size_t) d];
-                tbad += std::memcmp(&td[(size_t) d], &want, 4) != 0;
-                pbad += std::memcmp(&tp[(size_t) d], &td[(size_t) d], 4) != 0;
-                const double nwant = (double) n_none[(size_t) d] * (double) c0;
+                const double tv = f32_from_f16(td[(size_t) d]), t0 = f32_from_f16(t_none[(size_t) d]);
+                tbad += c0 == 1.0f ? td[(size_t) d] != t_none[(size_t) d]
+                                   : std::fabs(tv - t0 * (double) c0) > half_ulp16(tv) + half_ulp16(t0) * std::fabs((double) c0);
+                pbad += tp[(size_t) d] != td[(size_t) d];
+                const double nv = f32_from_f16(nd[(size_t) d]), n0 = f32_from_f16(n_none[(size_t) d]);
+                const double nwant = n0 * (double) c0;
                 const double den = std::max(std::fabs(nwant), 1e-6);
-                nworst = std::max(nworst, std::fabs((double) nd[(size_t) d] - nwant) / den);
+                nworst = std::max(nworst, std::max(0.0, std::fabs(nv - nwant) - half_ulp16(nv) - half_ulp16(n0) * std::fabs((double) c0)) / den);
             }
             require(std::string("  ") + var.name + ": row 0 of the table is (c, 0)", sin_bad == 0,
                     std::to_string(sin_bad) + " nonzero sines");
@@ -1540,7 +1576,7 @@ int main(int argc, char** argv) {
                     "worst relative " + std::to_string(nworst));
             if (var.type == RST::YaRN) {
                 int moved = 0;
-                for (int64_t d = 0; d < NROT; ++d) moved += std::memcmp(&td[(size_t) d], &t_none[(size_t) d], 4) != 0;
+                for (int64_t d = 0; d < NROT; ++d) moved += td[(size_t) d] != t_none[(size_t) d];
                 require("  yarn 2: the magnitude correction is observable on the table spare",
                         row0c[0] != 1.0f && moved > NROT / 2,
                         "row0 cos " + std::to_string(row0c[0]) + ", " + std::to_string(moved) + " dims moved");
@@ -1562,10 +1598,11 @@ int main(int argc, char** argv) {
         const size_t prows = (size_t) (MC2 / R + 1) * IDXD, trows = (size_t) (R - 1) * IDXD;
         cudaStream_t cs = nullptr;
         check(cudaStreamCreate(&cs), "cs");
-        Dev<float> pooled(prows), dead(IDXD), tail(trows), raw;
+        Dev<uint16_t> pooled(prows), dead(IDXD);   // fp16 bits
+        Dev<float> tail(trows), raw;
         Dev<int32_t> bpos(1);
-        check(cudaMemset(pooled.p, 0, prows * 4), "zero");
-        check(cudaMemset(dead.p, 0, IDXD * 4), "zero");
+        check(cudaMemset(pooled.p, 0, prows * 2), "zero");
+        check(cudaMemset(dead.p, 0, IDXD * 2), "zero");
         check(cudaMemset(tail.p, 0, trows * 4), "zero");
         check(cudaMemset(bpos.p, 0, 4), "zero");
         raw.put(std::vector<float>((size_t) NB2 * IDXD, 0.25f));

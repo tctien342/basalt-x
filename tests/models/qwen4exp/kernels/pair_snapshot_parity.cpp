@@ -4,7 +4,7 @@
 //
 // word_copy_list copies up to kWordCopyMax disjoint word ranges in one launch (the snapshot of a stage's indexer rows and
 // block positions, and their restore).  For lists of every length, with ranges of one word (a block position) and of the
-// indexer's pooled rows (kRows x the model's key dimension, the snapshot's unit) at random offsets, it must write exactly
+// indexer's pooled rows (kRows x the model's key dimension of fp16 keys, two to a word: the snapshot's unit) at random offsets, it must write exactly
 // those words, bit for bit as a CPU copy does, and leave every other word alone.  signal_flag raises a mapped host flag
 // behind everything queued on its stream: the host that sees the flag must see every word the stream wrote before it, and
 // a stream waiting on another flag must not raise it early.  Inputs are random.
@@ -32,7 +32,7 @@ using namespace basalt::kernels;
 
 constexpr int kKeyDim = 128;       // the model's indexer key dimension
 constexpr int kRows = 4;           // pooled rows a window's commit can complete
-constexpr int kRowWords = kRows * kKeyDim;
+constexpr int kRowWords = kRows * kKeyDim / 2;   // the pooled keys are fp16 bits: two to a word
 
 bool ck(cudaError_t e, const char* what) {
     if (e == cudaSuccess) return true;

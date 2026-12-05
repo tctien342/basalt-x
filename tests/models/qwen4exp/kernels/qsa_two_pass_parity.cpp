@@ -12,6 +12,7 @@
 //   qsa_two_pass_parity --selftest   parity (exit 0 = identical everywhere); skipped (exit 0) where the 3xTF32 scorer
 //                                    does not run
 //   qsa_two_pass_parity --bench      per-call times and TFLOP/s of both scorers at 32K / 128K / 256K
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_two_pass.hpp"
@@ -44,7 +45,9 @@ const char* kKindName[kKinds] = {"normal", "indexer-like", "wide magnitudes", "s
 
 struct Case { int64_t ctx, queries; Kind kind; };
 
-// One synthetic chunk: pooled keys, the dead key, the queries and their step records (the chunk ends at ctx).
+// One synthetic chunk: pooled keys, the dead key, the queries and their step records (the chunk ends at ctx).  The
+// keys are stored as fp16 bits, so the chunk's host copy holds the keys already rounded to fp16 (a near-duplicate
+// key is therefore often an exact duplicate: the case still exercises ties).
 struct Chunk {
     int64_t max_blocks = 0, nq = 0;
     std::vector<float> pooled, dead, q;
@@ -113,6 +116,8 @@ Chunk make_chunk(const Case& c, int64_t stride) {
                 }
             }
         }
+    for (auto& v : ch.pooled) v = k::f32_from_f16(k::f16_from_f32(v));
+    for (auto& v : ch.dead) v = k::f32_from_f16(k::f16_from_f32(v));
     ch.steps.resize((size_t) (ch.nq * k::kStepCount));
     for (int64_t i = 0; i < ch.nq; ++i) {
         int32_t* st = ch.steps.data() + i * k::kStepCount;
@@ -126,7 +131,8 @@ Chunk make_chunk(const Case& c, int64_t stride) {
 }
 
 struct Dev {
-    float *pooled = nullptr, *dead = nullptr, *q = nullptr, *ref = nullptr, *two = nullptr;
+    uint16_t *pooled = nullptr, *dead = nullptr;   // fp16 bits
+    float *q = nullptr, *ref = nullptr, *two = nullptr;
     int32_t *steps = nullptr, *ref_ids = nullptr, *two_ids = nullptr;
     void* scratch = nullptr;
     uint64_t sbytes = 0;
@@ -138,12 +144,17 @@ Dev upload(const Chunk& ch, int64_t nq_cap, int64_t cap) {
     d.sbytes = k::qsa_two_pass_scratch_bytes(nq_cap, ch.max_blocks);
     d.n_sc = (size_t) (ch.nq * ch.max_blocks);
     d.n_id = (size_t) (ch.nq * cap);
-    ck(cudaMalloc(&d.pooled, ch.pooled.size() * 4)); ck(cudaMalloc(&d.dead, ch.dead.size() * 4));
+    ck(cudaMalloc(&d.pooled, ch.pooled.size() * 2)); ck(cudaMalloc(&d.dead, ch.dead.size() * 2));
     ck(cudaMalloc(&d.q, ch.q.size() * 4)); ck(cudaMalloc(&d.steps, ch.steps.size() * 4));
     ck(cudaMalloc(&d.ref, d.n_sc * 4)); ck(cudaMalloc(&d.two, d.n_sc * 4));
     ck(cudaMalloc(&d.ref_ids, d.n_id * 4)); ck(cudaMalloc(&d.two_ids, d.n_id * 4)); ck(cudaMalloc(&d.scratch, d.sbytes));
-    ck(cudaMemcpy(d.pooled, ch.pooled.data(), ch.pooled.size() * 4, cudaMemcpyHostToDevice));
-    ck(cudaMemcpy(d.dead, ch.dead.data(), ch.dead.size() * 4, cudaMemcpyHostToDevice));
+    {
+        std::vector<uint16_t> pb(ch.pooled.size()), db(ch.dead.size());
+        for (size_t i = 0; i < pb.size(); ++i) pb[i] = k::f16_from_f32(ch.pooled[i]);   // exact: already fp16 values
+        for (size_t i = 0; i < db.size(); ++i) db[i] = k::f16_from_f32(ch.dead[i]);
+        ck(cudaMemcpy(d.pooled, pb.data(), pb.size() * 2, cudaMemcpyHostToDevice));
+        ck(cudaMemcpy(d.dead, db.data(), db.size() * 2, cudaMemcpyHostToDevice));
+    }
     ck(cudaMemcpy(d.q, ch.q.data(), ch.q.size() * 4, cudaMemcpyHostToDevice));
     ck(cudaMemcpy(d.steps, ch.steps.data(), ch.steps.size() * 4, cudaMemcpyHostToDevice));
     ck(cudaMemset(d.ref, 0x7f, d.n_sc * 4)); ck(cudaMemset(d.two, 0x3e, d.n_sc * 4));

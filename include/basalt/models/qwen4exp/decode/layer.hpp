@@ -249,8 +249,8 @@ struct QsaState {
     int64_t idx_pooled_rows = 0;     ///< rows of `idx_pooled` (a ring, which has no indexer, keeps 2)
 
     float* idx_tail = nullptr;       ///< (idx_block - 1, idx_dim): the raw tail of the block being filled
-    float* idx_dead = nullptr;       ///< (idx_dim,): the spare slot's key, CONSTANT for the sequence
-    float* idx_pooled = nullptr;     ///< (max_cells/idx_block + 2, idx_dim)
+    uint16_t* idx_dead = nullptr;    ///< (idx_dim,) f16 bits: the spare slot's key, CONSTANT for the sequence
+    uint16_t* idx_pooled = nullptr;  ///< (max_cells/idx_block + 2, idx_dim) f16 bits
     int32_t* idx_block_pos = nullptr;
 
     float* cos_tab = nullptr;        ///< (max_cells, n_rot/2), built on the HOST in float64

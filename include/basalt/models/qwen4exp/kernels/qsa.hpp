@@ -73,20 +73,43 @@
 // page_size 1, 4 and 512 with a permuted page table and requires the attention output to be IDENTICAL, so the
 // granule cannot leak into the result.
 //
-// INDEXER KEYS: FP32, not fp16 and not the plan's INT8.  These carry no tolerance anywhere in the contract:
-// the capture format makes `indexer_ids` an EXACT key, because a different selected cell is a
-// different attention input.  The key is a pooled MEAN of four raw keys followed by a norm and a rotation, so
-// an fp16 store perturbs every score by ~2^-11 relative, and the selection boundary is exactly where that
-// matters.  The cost of fp32 is 512 B per block per layer = 128 B/token/layer = 1.5 KiB/token over the 12 QSA
-// layers, i.e. 50 MiB at 32K: cheap next to a correctness contract.  The plan's INT8 indexer key is a Phase 3
-// optimisation and it has to be justified by a measured selection-flip rate against this baseline.
+// INDEXER KEYS: the POOLED keys (and the spare `dead` key, which is a copy of pooled row n_bid) are stored as FP16 bits
+// (round-to-nearest-even, `f16_from_f32`); the raw tail, the queries, the scores and every accumulation stay fp32 (the
+// scoring kernels widen a key exactly and accumulate as before).  An fp16 store perturbs a key by <= 2^-11 relative, so
+// a near-tie at the selection boundary can pick a different cell than an fp32 key would: the overlap of the two
+// selections is measured by tests/models/qwen4exp/kernels/idx_f16_overlap.cpp.  Stored fp32 a pooled row cost 512 B per
+// block per layer (128 B/token/layer); fp16 halves that, which is what frees VRAM at long context.  The plan's INT8
+// indexer key remains unjustified.
 //
 // The RAW tail is fp32 for the same reason and because it is only `idx_block - 1` rows.
 #pragma once
 
 #include <cstdint>
 
+#if defined(__CUDACC__)
+#include <cuda_fp16.h>
+#endif
+
 namespace basalt::kernels {
+
+#if defined(__CUDACC__)
+/// Four consecutive pooled-key elements (fp16 bits; `p` 8-byte aligned) widened to f32: exact, no rounding.
+__device__ __forceinline__ float4 idx_key4(const uint16_t* p) {
+    const uint2 u = *reinterpret_cast<const uint2*>(p);
+    return make_float4(__half2float(__ushort_as_half((unsigned short) (u.x & 0xffffu))),
+                       __half2float(__ushort_as_half((unsigned short) (u.x >> 16))),
+                       __half2float(__ushort_as_half((unsigned short) (u.y & 0xffffu))),
+                       __half2float(__ushort_as_half((unsigned short) (u.y >> 16))));
+}
+/// The same for four elements already loaded as one 8-byte word.
+__device__ __forceinline__ float4 idx_key4(uint2 u) {
+    return make_float4(__half2float(__ushort_as_half((unsigned short) (u.x & 0xffffu))),
+                       __half2float(__ushort_as_half((unsigned short) (u.x >> 16))),
+                       __half2float(__ushort_as_half((unsigned short) (u.y & 0xffffu))),
+                       __half2float(__ushort_as_half((unsigned short) (u.y >> 16))));
+}
+#endif
+
 
 /// Geometry of one QSA layer.  The real artifact: n_head 24, n_head_kv 2, head_dim 256, n_rot 64,
 /// idx_n_head 4, idx_dim 128, idx_block 4, idx_top_k 2048, freq_base 1e7, rms_eps 1e-6.
@@ -194,8 +217,8 @@ void kv_gather(const uint16_t* k_pool, const uint16_t* v_pool, const int32_t* pa
 /// WHERE THE INDEXER'S PER-SEQUENCE STATE LIVES.  One set per QSA layer per sequence.
 ///
 ///   tail      (idx_block - 1, idx_dim) f32  the RAW tail: cells of the block being filled, slot = pos % idx_block
-///   dead      (idx_dim,) f32                the spare slot's key, = rms_norm(raw key of cell 0), CONSTANT
-///   pooled    (max_cells/idx_block + 1, idx_dim) f32  block b at row b, the spare slot at row n_bid
+///   dead      (idx_dim,) f16 bits           the spare slot's key, = rms_norm(raw key of cell 0), CONSTANT
+///   pooled    (max_cells/idx_block + 1, idx_dim) f16 bits  block b at row b, the spare slot at row n_bid
 ///   block_pos (1,) i32                      scratch: the kernel writes the completed block's first-cell
 ///                                           position here so the rotation can read it ON THE DEVICE
 ///
@@ -211,8 +234,8 @@ void kv_gather(const uint16_t* k_pool, const uint16_t* v_pool, const int32_t* pa
 /// this key at all after the first block.
 struct QsaIndexerBuffers {
     float* tail = nullptr;
-    float* dead = nullptr;
-    float* pooled = nullptr;
+    uint16_t* dead = nullptr;     ///< f16 bits
+    uint16_t* pooled = nullptr;   ///< f16 bits
     int32_t* block_pos = nullptr;
 };
 
@@ -247,7 +270,7 @@ void indexer_key_append(const float* raw, const int32_t* pos_dev, int32_t pos_ba
 
 /// Per-CELL indexer scores, `n_kv = pos + 1` of them, fp32.
 ///
-///   pooled  (n_bid + 1, idx_dim)   block keys, the spare slot last, as `indexer_key_append` maintains them
+///   pooled  (n_bid + 1, idx_dim) f16 bits   block keys, the spare slot last, as `indexer_key_append` maintains them
 ///   q_idx   (idx_n_head, idx_dim)  ALREADY normed and rotated by the caller
 ///   bias    (n_bid + 1,) or null   optional additional per-block bias
 ///
@@ -259,7 +282,7 @@ void indexer_key_append(const float* raw, const int32_t* pos_dev, int32_t pos_ba
 /// The Relu is PER HEAD and the sum is over heads AFTERWARDS: `relu(sum_h dot_h)` is the rival reading, and it
 /// is a different number whenever any head's dot is negative.  Flipping one query head's sign can never lower
 /// the score, which is the property the test asserts.  There is NO softmax and NO 1/sqrt(d) here.
-void qsa_index(const float* pooled, int64_t n_bid, const float* q_idx, const float* bias, const QsaShapes& s,
+void qsa_index(const uint16_t* pooled, int64_t n_bid, const float* q_idx, const float* bias, const QsaShapes& s,
                int64_t n_kv, float* cell_scores, void* stream);
 
 /// The largest `qsa_selection_width(n_kv)` cells of `cell_scores`, ascending, into `ids`.
@@ -324,7 +347,7 @@ void qsa_gate_apply(const float* attn, const float* q_full, const QsaShapes& s, 
 // capacity LARGER than this token needs is correct, not merely safe.
 
 /// `max_blocks` must be at least `(max_cells / idx_block) + 2`.
-void qsa_index_step(const float* pooled, const float* q_idx, const float* bias, const QsaShapes& s,
+void qsa_index_step(const uint16_t* pooled, const float* q_idx, const float* bias, const QsaShapes& s,
                     const int32_t* step, int64_t max_blocks, float* cell_scores, void* stream);
 
 /// `cap` must be `qsa_selection_width(kTopkMaxCells, s)` - the largest width the kernel can ever write.

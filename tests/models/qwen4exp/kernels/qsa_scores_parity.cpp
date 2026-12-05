@@ -4,6 +4,7 @@
 // identical to the reference top-k on continuous, tied and equal scores; then a microbench line per kernel with the keys
 // warm in L2 and flushed from it.
 //   qsa_scores_parity [iters]
+#include "basalt/kernels/f16_bits.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_seg.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
@@ -30,6 +31,15 @@ template <typename T> T* dalloc(size_t n) {
     ck(cudaMalloc(&p, n * sizeof(T) + 256), "malloc");
     ck(cudaMemset(p, 0, n * sizeof(T) + 256), "memset");
     return p;
+}
+/// Rounds `v` in place to fp16-representable values (what the kernels read back) and returns the stored bits.
+std::vector<uint16_t> f16_store(std::vector<float>& v) {
+    std::vector<uint16_t> bits(v.size());
+    for (size_t i = 0; i < v.size(); ++i) {
+        bits[i] = k::f16_from_f32(v[i]);
+        v[i] = k::f32_from_f16(bits[i]);
+    }
+    return bits;
 }
 template <typename T> void up(T* d, const std::vector<T>& h) { ck(cudaMemcpy(d, h.data(), h.size() * sizeof(T), cudaMemcpyHostToDevice), "up"); }
 template <typename T> std::vector<T> down(const T* d, size_t n) {
@@ -68,9 +78,10 @@ int main(int argc, char** argv) {
     std::vector<float> pooled((size_t) MAXB * ID), dead(ID);
     for (auto& x : pooled) x = nd(rng);
     for (auto& x : dead) x = nd(rng);
-    float *d_pooled = dalloc<float>(pooled.size()), *d_dead = dalloc<float>(dead.size());
-    up(d_pooled, pooled);
-    up(d_dead, dead);
+    // the pooled and spare keys are stored as fp16 bits: the host reference holds the rounded values
+    uint16_t *d_pooled = dalloc<uint16_t>(pooled.size()), *d_dead = dalloc<uint16_t>(dead.size());
+    up(d_pooled, f16_store(pooled));
+    up(d_dead, f16_store(dead));
     float* d_q = dalloc<float>((size_t) 16 * IQ * ID);
     int32_t* d_steps = dalloc<int32_t>(16 * k::kStepCount);
     float *d_a = dalloc<float>((size_t) 16 * MAXB), *d_b = dalloc<float>((size_t) 16 * MAXB);
@@ -135,9 +146,9 @@ int main(int argc, char** argv) {
         std::vector<float> pooled2((size_t) MAXB * ID), dead2(ID);
         for (auto& x : pooled2) x = nd(rng);
         for (auto& x : dead2) x = nd(rng);
-        float *d_p2 = dalloc<float>(pooled2.size()), *d_dd2 = dalloc<float>(dead2.size());
-        up(d_p2, pooled2);
-        up(d_dd2, dead2);
+        uint16_t *d_p2 = dalloc<uint16_t>(pooled2.size()), *d_dd2 = dalloc<uint16_t>(dead2.size());
+        up(d_p2, f16_store(pooled2));
+        up(d_dd2, f16_store(dead2));
         k::QsaSegSlot slots[2];
         slots[0].pooled = d_pooled; slots[0].dead = d_dead;
         slots[1].pooled = d_p2; slots[1].dead = d_dd2;
@@ -283,8 +294,8 @@ int main(int argc, char** argv) {
         const int64_t mb = 131072 / R + 1;
         std::vector<float> kh((size_t) mb * ID);
         for (auto& x : kh) x = nd(rng);
-        float* d_k = dalloc<float>(kh.size());
-        up(d_k, kh);
+        uint16_t* d_k = dalloc<uint16_t>(kh.size());
+        up(d_k, f16_store(kh));
         float* d_s = dalloc<float>((size_t) 8 * mb);
         std::vector<float> q((size_t) 8 * IQ * ID);
         for (auto& x : q) x = nd(rng);
@@ -301,7 +312,7 @@ int main(int argc, char** argv) {
                 steps[i * k::kStepCount + k::kStepWidth] = (int) k::qsa_selection_width(nkv, S_);
             }
             up(d_steps, steps);
-            const double bytes = (double) (ctx / R) * ID * 4;
+            const double bytes = (double) (ctx / R) * ID * 2;   // fp16 keys
             for (int cold = 0; cold < 2; ++cold) {
                 const double us = time_us(st, iters, cold ? flush : nullptr, flush_n,
                                           [&] { k::qsa_block_scores(d_k, d_dead, d_q, d_steps, nq, mb, S_, d_s, st, -1, true); });

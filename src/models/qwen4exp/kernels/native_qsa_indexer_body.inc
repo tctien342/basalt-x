@@ -15,8 +15,8 @@ __device__ float warp_sum(float x) {
 template <bool TAB>
 __device__ __forceinline__ void append_one(const float* __restrict__ raw, const int32_t* __restrict__ pos_dev,
                         int pos_base, const float* __restrict__ gamma, float epsilon,
-                        float* __restrict__ tail, float* __restrict__ dead,
-                        float* __restrict__ pooled, int32_t* __restrict__ block_pos,
+                        float* __restrict__ tail, uint16_t* __restrict__ dead,
+                        uint16_t* __restrict__ pooled, int32_t* __restrict__ block_pos,
                         int max_cells, float theta_scale, float freq_scale, float corr_low,
                         float corr_high, float ext_factor, float mscale,
                         const int32_t* __restrict__ mtab, const RopeTab& rt, int rope_off = 0) {
@@ -69,16 +69,17 @@ __device__ __forceinline__ void append_one(const float* __restrict__ raw, const 
         const float a = values[pair], z = values[pair + ROT / 2];
         y = d < ROT / 2 ? a * c - z * s : a * s + z * c;
     }
-    pooled[std::size_t(b) * D + d] = y;
-    if (pos == 0) dead[d] = y;
+    const uint16_t yh = f16_from_f32(y);   // the pooled row is stored as f16 bits, rounded once, after the rotation
+    pooled[std::size_t(b) * D + d] = yh;
+    if (pos == 0) dead[d] = yh;
     else pooled[std::size_t(b + 1) * D + d] = dead[d];
     if (d == 0 && pos != 0) *block_pos = rope_pos;
 }
 template <bool TAB>
 __global__ void append(const float* __restrict__ raw, const int32_t* __restrict__ pos_dev,
                         int pos_base, const float* __restrict__ gamma, float epsilon,
-                        float* __restrict__ tail, float* __restrict__ dead,
-                        float* __restrict__ pooled, int32_t* __restrict__ block_pos,
+                        float* __restrict__ tail, uint16_t* __restrict__ dead,
+                        uint16_t* __restrict__ pooled, int32_t* __restrict__ block_pos,
                         int max_cells, float theta_scale, float freq_scale, float corr_low,
                         float corr_high, float ext_factor, float mscale,
                         const int32_t* __restrict__ mtab, RopeTab rt, const int32_t* __restrict__ rope_pos) {
@@ -162,7 +163,7 @@ __device__ __forceinline__ float norm_scale(float mean, float* partials, int d) 
 // cell 0 of a sequence: the spare (every gather index names cell 0), written to pooled[0] and dead
 template <bool TAB>
 __global__ void append_first(const float* __restrict__ raw, const float* __restrict__ gamma, float epsilon,
-                             float* __restrict__ dead, float* __restrict__ pooled, float theta_scale,
+                             uint16_t* __restrict__ dead, uint16_t* __restrict__ pooled, float theta_scale,
                              float freq_scale, float corr_low, float corr_high, float ext_factor, float mscale,
                              const int32_t* __restrict__ mtab, RopeTab rt) {
     const int d = threadIdx.x;
@@ -183,13 +184,14 @@ __global__ void append_first(const float* __restrict__ raw, const float* __restr
     if (d >= D) return;
     const float y = pooled_value<TAB>(values, d, 0, theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale,
                                  mtab, true, rt);
-    pooled[d] = y;
-    dead[d] = y;
+    const uint16_t yh = f16_from_f32(y);
+    pooled[d] = yh;
+    dead[d] = yh;
 }
 template <bool TAB>
 __global__ void append_blocks(const float* __restrict__ raw, int64_t n, int64_t p0, int pos_base,
                               const float* __restrict__ gamma, float epsilon, const float* __restrict__ tail,
-                              const float* __restrict__ dead, float* __restrict__ pooled, int32_t* __restrict__ block_pos,
+                              const uint16_t* __restrict__ dead, uint16_t* __restrict__ pooled, int32_t* __restrict__ block_pos,
                               int64_t first_block, int64_t last_block, float theta_scale, float freq_scale,
                               float corr_low, float corr_high, float ext_factor, float mscale,
                               const int32_t* __restrict__ mtab, RopeTab rt) {
@@ -214,8 +216,8 @@ __global__ void append_blocks(const float* __restrict__ raw, int64_t n, int64_t 
     __syncthreads();
     if (d >= D) return;
     const int rope_pos = pos_base + R * (int) b;
-    pooled[std::size_t(b) * D + d] = pooled_value<TAB>(values, d, rope_pos, theta_scale, freq_scale, corr_low, corr_high,
-                                                  ext_factor, mscale, mtab, false, rt);
+    pooled[std::size_t(b) * D + d] = f16_from_f32(pooled_value<TAB>(values, d, rope_pos, theta_scale, freq_scale, corr_low,
+                                                                    corr_high, ext_factor, mscale, mtab, false, rt));
     if (b == last_block) {
         pooled[std::size_t(b + 1) * D + d] = dead[d];
         if (d == 0) *block_pos = rope_pos;
@@ -280,7 +282,7 @@ void native_qsa_indexer_append(const float* raw, const int32_t* relative_pos_dev
         rope_scaling_invalid(scaling) != nullptr)
         throw std::invalid_argument("native QSA indexer requires fixed geometry, aligned position base, positive capacity/epsilon, valid frequency/scaling and explicit stream");
     const Span spans[] = {{raw,D*4},{relative_pos_device,4},{gamma,D*4},{b.tail,(R-1)*D*4},
-        {b.dead,D*4},{b.pooled,std::size_t(max_cells/R+1)*D*4},{b.block_pos,4}};
+        {b.dead,D*2},{b.pooled,std::size_t(max_cells/R+1)*D*2},{b.block_pos,4}};
     for (const auto& span : spans) validate(span);
     for (int i = 0; i < 7; ++i) for (int j = i + 1; j < 7; ++j)
         if (overlaps(spans[i], spans[j])) throw std::invalid_argument("native QSA indexer buffers overlap");

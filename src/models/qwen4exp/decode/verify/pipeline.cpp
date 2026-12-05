@@ -20,7 +20,7 @@ uint64_t Verifier::pair_snapshot_bytes(const ModelGeometry& g, const SessionStat
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
     uint64_t n_gdn = 0, n_qsa = 0;
     for (int64_t l = lb; l < le; ++l) (is_qsa_layer(g, l) ? n_qsa : n_gdn) += 1;
-    return n_gdn * gdn_floats * 4 + n_qsa * (uint64_t) (kPairRows * g.idx_key_dim + 4) * 4 + 256;
+    return n_gdn * gdn_floats * 4 + n_qsa * (uint64_t) (kPairRows * g.idx_key_dim / 2 + 4) * 4 + 256;   // pooled rows are f16 bits: ID / 2 words a row
 }
 
 // The state an optimistic commit changes, taken before it: the stage's recurrent state and conv history, and per QSA layer
@@ -94,7 +94,7 @@ bool Verifier::pl_qsa_copy(bool save, std::string& err) {
         const int64_t b0 = snap_pos0_ / block;
         const int64_t rows = std::max<int64_t>(0, std::min<int64_t>(kPairRows, st.idx_pooled_rows - b0));
         float* const mine = buf;
-        buf += kPairRows * ID + 4;
+        buf += kPairRows * ID / 2 + 4;   // (the pooled rows are f16 bits: ID / 2 words each)
         auto add = [&](const void* state, void* snap, int words) {
             WordCopy& e = list.e[list.n++];
             e.src = (const int32_t*) (save ? state : snap);
@@ -105,8 +105,8 @@ bool Verifier::pl_qsa_copy(bool save, std::string& err) {
                 list.n = 0;
             }
         };
-        if (rows > 0) add(st.idx_pooled + (size_t) b0 * ID, mine, (int) (rows * ID));
-        add(st.idx_block_pos, mine + kPairRows * ID, 1);
+        if (rows > 0) add(st.idx_pooled + (size_t) b0 * ID, mine, (int) (rows * ID / 2));
+        add(st.idx_block_pos, mine + kPairRows * ID / 2, 1);
     }
     if (list.n > 0) word_copy_list(list, cs_);
     const cudaError_t e = cudaGetLastError();

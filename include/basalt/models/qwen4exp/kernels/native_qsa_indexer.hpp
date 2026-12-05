@@ -7,11 +7,11 @@ namespace basalt::kernels {
 // Configure before session construction/capture. Disabled independently of the
 // native QSA norm/gate switch; existing captures retain their selected kernels.
 
-// Pinned F16 raw-key cache / F32 pooling / weighted RMSNorm / text IMRoPE.
+// Pinned F16 raw-key cache / F32 pooling (the pooled row is stored as F16 bits) / weighted RMSNorm / text IMRoPE.
 // Fixed single-sequence geometry: idx_dim=128, idx_block=4, n_rot=64.
 // Uses the existing buffers: tail[3,128] stores half-rounded raw values expanded
-// to F32; dead[128] is the repeated-cell0 spare key; pooled[max_cells/4+1,128]
-// contains completed blocks followed by the spare; block_pos[1] changes only on
+// to F32; dead[128] (F16 bits) is the repeated-cell0 spare key; pooled[max_cells/4+1,128]
+// (F16 bits, round-to-nearest-even of the F32 row) contains completed blocks followed by the spare; block_pos[1] changes only on
 // completion and records that block's first absolute position.
 //
 // relative_pos_device is a cell index, advancing 0..max_cells-1 (use kStepPos,
@@ -45,7 +45,8 @@ struct QsaCommitLayer {
     const float* raw = nullptr;
     const float* tail_snap = nullptr;
     const float* gamma = nullptr;
-    float *tail = nullptr, *dead = nullptr, *pooled = nullptr;
+    float* tail = nullptr;
+    uint16_t *dead = nullptr, *pooled = nullptr;   ///< f16 bits (qsa.hpp)
     int32_t* block_pos = nullptr;
     int max_cells = 0;
 };

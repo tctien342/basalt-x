@@ -33,7 +33,8 @@ namespace basalt::core {
 /// The stored-conversation format, written in every file header; a file of another format is dropped.  Change it
 /// whenever the stored bytes of a conversation change: the file layouts, the snapshot layout, the K/V or GDN state
 /// layout, a checkpoint state.
-inline constexpr uint32_t kConversationFormat = 2;
+/// 3: the Qwen4 indexer's pooled keys and spare key are stored as f16 bits (they were f32); a format-2 file is dropped.
+inline constexpr uint32_t kConversationFormat = 3;
 
 struct ConversationStoreBuffer;
 

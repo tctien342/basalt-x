@@ -18,9 +18,9 @@ namespace {
 constexpr int W = 256, HEADS = 4, R = 4, WARPS = 8;
 
 // the four heads' relu-summed dot products of a lane's eight dimensions of the key with the query rows `q` (head stride W)
-__device__ __forceinline__ float score_block(const float* key, const float* q, int lane) {
-    const float4 k0 = *reinterpret_cast<const float4*>(key + lane * 4);
-    const float4 k1 = *reinterpret_cast<const float4*>(key + 128 + lane * 4);
+__device__ __forceinline__ float score_block(const uint16_t* key, const float* q, int lane) {
+    const float4 k0 = idx_key4(key + lane * 4);
+    const float4 k1 = idx_key4(key + 128 + lane * 4);
     float score = 0.0f;
 #pragma unroll
     for (int h = 0; h < HEADS; ++h) {
@@ -35,8 +35,8 @@ __device__ __forceinline__ float score_block(const float* key, const float* q, i
     return score;
 }
 
-__global__ void __launch_bounds__(WARPS * 32) block_scores_wide_kernel(const float* __restrict__ pooled,
-                                                                       const float* __restrict__ dead,
+__global__ void __launch_bounds__(WARPS * 32) block_scores_wide_kernel(const uint16_t* __restrict__ pooled,
+                                                                       const uint16_t* __restrict__ dead,
                                                                        const float* __restrict__ q_idx,
                                                                        const int32_t* __restrict__ steps,
                                                                        int64_t max_blocks, float* __restrict__ out) {
@@ -76,7 +76,7 @@ __global__ void __launch_bounds__(WARPS * 32) block_scores_seg_wide_kernel(QsaSe
 
 }  // namespace
 
-void qsa_block_scores_wide(const float* pooled, const float* dead, const float* q_idx, const int32_t* steps, int64_t nq,
+void qsa_block_scores_wide(const uint16_t* pooled, const uint16_t* dead, const float* q_idx, const int32_t* steps, int64_t nq,
                            int64_t max_blocks, const QsaShapes& s, float* scores, void* stream, int64_t active_blocks) {
     if (nq <= 0) return;
     if (s.idx_dim != W || s.idx_n_head != HEADS || s.idx_block != R || nq > 65535) {

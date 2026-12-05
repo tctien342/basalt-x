@@ -33,7 +33,8 @@ struct Geometry {
     /// [2560, 128] = **ONE shared KEY head**.  The queries are not cached; only the key is.  So the cache
     /// holds one 128-wide key per TOKEN, pooled to one per `qsa_block`-token block - which
     /// `include/basalt/models/qwen4exp/kernels/qsa.hpp` states directly: `pooled (max_cells/idx_block + 1, idx_dim)`, and
-    /// its own note that the fp32 store is "50 MiB at 32K" (12 layers x 8192 blocks x 128 x 4 B = 48 MiB).
+    /// its own note on the store (now fp16 bits: 12 layers x 8192 blocks x 128 x 2 B = 24 MiB at 32K; it was fp32).  The
+    /// planner's term below counts one byte per key element, as it always has (it models the plan's INT8 key).
     ///
     ///   original      indexer_heads(1) * head_dim(256) / 4  = 64 B/token/layer   2x too big
     ///   wrong         indexer_heads(4) * key_dim(128) / 4   = 128 B/token/layer  4x too big

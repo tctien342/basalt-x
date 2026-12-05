@@ -1743,6 +1743,14 @@ target_include_directories(qsa_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(qsa_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME qsa_parity COMMAND qsa_parity --selftest)
 
+# the top-512 selection of fp32 pooled keys against fp16 ones, at 128K / 256K / 512K cells (no argument); the test
+# runs one small size and fails only when the engine's score kernel disagrees with the host
+add_executable(idx_f16_overlap tests/models/qwen4exp/kernels/idx_f16_overlap.cpp)
+target_include_directories(idx_f16_overlap PRIVATE ${_gpu_include_directories})
+target_link_libraries(idx_f16_overlap PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME idx_f16_overlap COMMAND idx_f16_overlap --selftest)
+set_tests_properties(idx_f16_overlap PROPERTIES SKIP_RETURN_CODE 77)
+
 # the QSA top-k the engine dispatches against the original kernel: identical ids on both sides of the register
 # kernel's reach, with tied and with equal scores (synthetic, no model)
 add_executable(qsa_scores_parity tests/models/qwen4exp/kernels/qsa_scores_parity.cpp)

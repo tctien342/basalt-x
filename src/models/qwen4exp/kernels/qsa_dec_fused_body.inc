@@ -92,7 +92,7 @@ __device__ __forceinline__ void append_q8_row(float x, int d, long long pos, int
 // native_qsa_indexer.cu's append<TAB> for one row (pos_base 0)
 template <bool TAB>
 __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, const float* gamma, float epsilon,
-                                                   float* tail, float* dead, float* pooled, int32_t* block_pos,
+                                                   float* tail, uint16_t* dead, uint16_t* pooled, int32_t* block_pos,
                                                    int max_cells, const RopeArgs& ra, float* values, float* partials, int rope_off) {
     const int d = threadIdx.x;
     if (pos < 0 || pos >= max_cells) return;
@@ -135,8 +135,9 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
             const float a = values[pair], z = values[pair + ROT / 2];
             y = d < ROT / 2 ? a * c - z * s : a * s + z * c;
         }
-        pooled[std::size_t(b) * ID + d] = y;
-        if (pos == 0) dead[d] = y;
+        const uint16_t yh = f16_from_f32(y);   // the pooled row is stored as f16 bits, rounded once, after the rotation
+        pooled[std::size_t(b) * ID + d] = yh;
+        if (pos == 0) dead[d] = yh;
         else pooled[std::size_t(b + 1) * ID + d] = dead[d];
         if (d == 0 && pos != 0) *block_pos = rope_pos;
     }
