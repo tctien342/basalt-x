@@ -265,6 +265,8 @@ private:
     void* pair_snap{};
     std::vector<float*> hand_hosts{};
     float* hb_host{};
+    std::vector<std::pair<int, float*>> link_vram{};   ///< (device, rows) of the card-to-card rows held in a reader's VRAM (link_rows)
+    float* link_rows(int writer, int reader, size_t bytes, float*& host);
     int n_stages{};
     bool pipe_on{};
     basalt::core::PoolMultiFn win_pool_fn{};
@@ -519,7 +521,7 @@ private:
     basalt::core::DraftCumAdapt solo_cum_{};
     // ---- Looped-Qwen4 seats (qfn_slots.cpp; the loop file's upload and the verifiers' setup are in verify.cpp)
     std::vector<basalt::kernels::LoopDev> loop_devs_{};   ///< the uploaded loop file, one per stage (freed with the engine)
-    float* loop_back_host_ = nullptr;                    ///< the shared loop-back rows (mapped, portable), freed with the engine
+    float* loop_back_host_ = nullptr;                    ///< the loop-back rows when they are in mapped host memory (else in link_vram)
     std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
     std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
     std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none)
