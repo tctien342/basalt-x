@@ -50,7 +50,7 @@ class UcenBridge(unittest.TestCase):
         script.chmod(0o700)
         self.log = Path(tmp) / "wire.log"
         self.artifact = str(Path(tmp) / "immutable.ucen")
-        return ProcessEngine(str(script), ["--batch", "2", "--log", str(self.log), *extra,
+        return ProcessEngine(str(script), ["--max-running", "2", "--log", str(self.log), *extra,
                                            "--ucen-artifact", self.artifact])
 
     def test_refuses_worker_that_would_silently_ignore_the_key(self):

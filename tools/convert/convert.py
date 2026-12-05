@@ -693,6 +693,23 @@ DENSE_METHODS = {"q6_k_method": "least-squares 16-value group scales, 8-bit grou
                  "q8_0_method": "ggml reference rounding"}
 
 
+QWEN4_DRAFT_VOCAB = HERE.parent.parent / "data" / "draft-vocab" / "qwen4-mtp.txt"
+
+
+def qwen4_draft_vocab(n_vocab: int) -> bytes | None:
+    """The shipped MTP draft vocabulary as int32 ids, for a checkpoint whose vocabulary it was made for; None for others."""
+    text = QWEN4_DRAFT_VOCAB.read_text()
+    m = re.search(r"n_vocab=(\d+)", text)
+    if not m or int(m.group(1)) != n_vocab:
+        print(f"no draft vocabulary: {QWEN4_DRAFT_VOCAB.name} is for {m.group(1) if m else '?'} tokens, the model has "
+              f"{n_vocab}", flush=True)
+        return None
+    ids = [int(x) for line in text.splitlines() if not line.startswith("#") for x in line.split()]
+    if not ids or min(ids) < 0 or max(ids) >= n_vocab:
+        die(f"{QWEN4_DRAFT_VOCAB}: an id lies outside the vocabulary")
+    return struct.pack(f"<{len(ids)}i", *ids)
+
+
 def from_checkpoint(a) -> None:
     """The language model straight from an NVFP4 safetensors checkpoint (routed experts moved into Basalt's layout,
     every other tensor converted once from BF16, the n-gram table from FP8 or NVFP4, metadata and tokenizer from the
@@ -756,6 +773,7 @@ def from_checkpoint(a) -> None:
             ck_mtp = C.CheckpointMtp(ck)
         except S.ConvertError as e:
             die(str(e))
+    draft_vocab = qwen4_draft_vocab(len(kv["tokenizer.ggml.tokens"])) if ck_mtp is not None else None
     if vision:
         import checkpoint_qwen35 as Q35
         if not (ck.dir / "preprocessor_config.json").is_file():
@@ -809,6 +827,8 @@ def from_checkpoint(a) -> None:
                 job.chunks("mtp/dense", ck_mtp.dense_chunks())
                 job.bytes("mtp/dense.index", ck_mtp.dense_index())
                 job.chunks("mtp/experts", ck_mtp.expert_chunks(pool), ck_mtp.expert_bytes)
+                if draft_vocab is not None:
+                    job.bytes("mtp/draft_vocab", draft_vocab)
             if vision:   # no BASE: the vision tower from the checkpoint, as the clip GGUF the encoder reads
                 mp, tv = Path(tmp) / "mmproj.gguf", Path(tmp) / "text_vocab.gguf"
                 Q35.mmproj(ck, mp, a.name or ck.dir.name)
@@ -846,7 +866,8 @@ def from_checkpoint(a) -> None:
             if vision:
                 meta["vision"] = vision_meta
             if ck_mtp is not None:
-                meta["mtp"] = {"source_sha256": ck_mtp.source_sha256(), "expert_format": "q2_0", "draft_vocab": False,
+                meta["mtp"] = {"source_sha256": ck_mtp.source_sha256(), "expert_format": "q2_0",
+                               "draft_vocab": draft_vocab is not None,
                                "dense": {"tuning": None}, "from": "checkpoint mtp.*"}
             if tuned_sha:
                 meta["mtp"] = {**meta["mtp"], "dense": {"tuning": "self_distilled", "sha256": tuned_sha}}
@@ -855,11 +876,15 @@ def from_checkpoint(a) -> None:
             meta["checkpoint"] = {
                 "dir": Path(a.checkpoint).name, "config_sha256": hashlib.sha256((ck.dir / "config.json").read_bytes()).hexdigest(),
                 "experts": None if experts is None else {
-                            "format": "nvfp4", "source": "weight (E2M1 pairs), weight_scale (UE4M3 per 16"
-                            + (", stored as CSF stream pairs and decoded bit for bit" if experts.csf else "")
-                            + "), weight_scale_2 (FP32); input_scale unused",
+                            "format": "nvfp4",
+                            "source": {None: "weight (E2M1 pairs), weight_scale (UE4M3 per 16"
+                                       + (", stored as CSF stream pairs and decoded bit for bit" if experts.csf else "")
+                                       + "), weight_scale_2 (FP32); input_scale unused",
+                                       "bf16": "weight (BF16)",
+                                       "fp8": "weight (E4M3 codes), weight_scale_inv (one scale per 128 x 128 block, "
+                                              "the factor the codes are multiplied by)"}[experts.source_form],
                             "repack": "codes and scales unchanged, nibbles moved into 64-value blocks"
-                            if not experts.quantized else "quantized from BF16: matrix scale amax / (6 * 448), UE4M3 per 16, nearest E2M1",
+                            if not experts.quantized else "dequantized and quantized to NVFP4: matrix scale amax / (6 * 448), UE4M3 per 16, nearest E2M1",
                             "tail": "fp32 {s_gate, s_up, s_down, 0} per expert"},
                 "dense": {"projections": "Q6_K where rows are whole 256-value blocks, else Q8_0" if q6k else "Q8_0",
                           **DENSE_METHODS, "from": {f: srcs.count(f) for f in sorted(set(srcs))},

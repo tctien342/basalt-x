@@ -52,13 +52,13 @@ struct Verifier::WindowRecorder {
     const int64_t HS = (int64_t) kernels::NG_HIST * kernels::ple_hc_dim();
     const int64_t TS = (s.idx_block - 1) * ID;
     const bool ple_on = ss.ple.ready() && v_.ple_stage();
-    const bool dm = v_.dm_ != nullptr && (!v_.batch_rec_ || (v_.batch_dm_ && T <= kernels::kVerifyDmMaxT));
+    const bool dm = v_.dm_ != nullptr && (!v_.batch_rec_ || (v_.batch_dm_ && T <= v_.dm_rows_));   // the device-planned tail (one group; a batch window of more rows than it holds plans on the host)
     // max thinking: a layer past the wide boundary routes every row with the wide stride (a row that does not think
     // keeps the model's picks and pads the rest); only the device-planned all-resident path takes it
     bool wide_at(int64_t l) const { return v_.wide_rows_d_ != nullptr && l >= v_.wide_from_ && !dm && v_.ar_on(); }
     int64_t k_at(int64_t l) const { return wide_at(l) ? (int64_t) v_.wide_k_ : K; }
     // the plan's entry stride: the device plan is laid out for the widest window, a host plan for the model's count
-    int64_t k_plan() const { return v_.ar_on() ? std::max<int64_t>(K, v_.wide_k_) : K; }   // the device-planned tail (one group; a batch window of more rows than it holds plans on the host)
+    int64_t k_plan() const { return v_.ar_on() ? std::max<int64_t>(K, v_.wide_k_) : K; }
     // each hyper-connection read (and the FFN read's router) as one kernel; the next read's w_norm is prefetched into
     // L2 at its end
     // (the fused read is built for Flash-Next's widths only)

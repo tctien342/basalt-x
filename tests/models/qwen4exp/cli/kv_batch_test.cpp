@@ -11,9 +11,13 @@ static void check(bool ok, const char* what) {
 
 int main() {
     using basalt::models::qwen4exp::cli::kv_has_batch_kernels;
-    check(kv_has_batch_kernels("int8"), "int8 runs joint windows");
-    check(kv_has_batch_kernels("fp16"), "fp16 runs joint windows");
-    for (const char* kv : {"q4_0", "nvfp4", "k8v4", "k8v5"}) check(!kv_has_batch_kernels(kv), "a format without segment attention takes turns");
+    check(kv_has_batch_kernels("int8", 0), "int8 runs shared windows");
+    check(kv_has_batch_kernels("int8", 1024), "a resident-budget int8 runs shared windows");
+    check(kv_has_batch_kernels("fp16", 0), "a resident fp16 runs shared windows");
+    check(kv_has_batch_kernels("fp16", 1024), "a streamed fp16 runs shared windows (its host copy is appended)");
+    check(kv_has_batch_kernels("k8v5", 0), "k8v5 runs shared windows");
+    check(kv_has_batch_kernels("k8v5", 1024), "a resident-budget k8v5 runs shared windows");
+    for (const char* kv : {"q4_0", "nvfp4", "k8v4"}) check(!kv_has_batch_kernels(kv, 0), "a format without segment attention takes turns");
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

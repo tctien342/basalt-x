@@ -42,8 +42,8 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     if (!native_proj(m.gemm, wq, m.mixed_h, m.Qf, T, v.name("attn_q.weight"), err)) return false;
     if (!bf16_proj(m.gemm, wik, m.mixed_bf, m.idx_raw, T, v.name("indexer.k_proj.weight"), err)) return false;
     if (!bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err)) return false;
-    rms_rows(m.Kc, (const float*) wkn->data, T * 2, 256, 256, EPS, m.cs);
-    rope(m.Kc, T, 2, 256, 512, p0, basalt::kernels::rope_scaling(), m.cs);
+    norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0, basalt::kernels::rope_scaling(),
+              m.cs);
     // KV streaming: this layer's cells [0, p0) come in from the host copy to the staging pool, and the
     // chunk's cells go to the host copy, the staging pool, and the VRAM slots of resident blocks
     const bool selective = mapped_split_kv(ss, *m.g);
@@ -68,7 +68,9 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
                 basalt::kernels::fwht256_inplace_cuda(m.Vc, T * 2, m.cs);
             }
             if (st.kv_k8v5)
-                basalt::kernels::kv_append_k8v5(st.k_q80, st.v_q51, st.page_table, p0, T, m.Kc, m.Vc, s, m.cs);
+                basalt::kernels::kv_append_k8v5(st.k_q80, st.v_q51, st.page_table, p0, T, m.Kc, m.Vc, s, m.cs,
+                                                st.host.k_q80, st.host.v_q51,
+                                                stage ? stage->k_q80 : nullptr, stage ? stage->v_q51 : nullptr);
             else if (st.kv_q4)
                 basalt::kernels::kv_append_q4(st.k_q4, st.v_q4, st.page_table, p0, T, m.Kc, m.Vc, s, m.cs,
                                               host_w, stage, st.kv_fp4);
@@ -79,12 +81,12 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         }
     };
     if (!selective) append_kv(staged ? &m.stage : nullptr);
-    split_q(m.Qf, m.q, T, m.cs);
-    rms_rows(m.q, (const float*) wqn->data, T * NH, 256, 256, EPS, m.cs);
-    rope(m.q, T, NH, 256, ZV, p0, basalt::kernels::rope_scaling(), m.cs);
+    // q from q_full's q halves, normed and rotated
+    norm_rope(m.Qf, NH * 512, 512, m.q, ZV, 256, (const float*) wqn->data, T, NH, 256, EPS, p0,
+              basalt::kernels::rope_scaling(), m.cs);
     if (st.kv_rot) basalt::kernels::fwht256_inplace_cuda(m.q, T * NH, m.cs);
-    rms_rows(m.q_idx, (const float*) wiqn->data, T * 4, IDXD, IDXD, EPS, m.cs);
-    rope(m.q_idx, T, 4, IDXD, IDXQ, p0, basalt::kernels::rope_scaling(), m.cs);
+    norm_rope(m.q_idx, IDXQ, IDXD, m.q_idx, IDXQ, IDXD, (const float*) wiqn->data, T, 4, IDXD, EPS, p0,
+              basalt::kernels::rope_scaling(), m.cs);
     // the indexer appends, token by token; then scores + selection for many queries at once:
     // a query reads completed blocks (final once completed) and `dead` for its own tail block
     const basalt::kernels::QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_block_pos};
@@ -94,7 +96,16 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw, T, p0, 0, (const float*) wikn->data,
                                                          EPS, ib, s, st.max_cells,
                                                          basalt::kernels::rope_scaling(), m.cs);
-    } catch (const std::exception& e) { err = std::string("prefill indexer: ") + e.what(); return false; }
+    } catch (const std::exception& e) {
+        // which state this ran on, so a call that names the wrong one says so: the layer, its QSA ordinal, the
+        // session's layer range and cells, and the state's own cells.
+        err = std::string("prefill indexer: layer ") + std::to_string(v.layer()) + " (state " +
+              std::to_string(qsa_index) + " of session [" + std::to_string(ss.layer_lo) + ", " +
+              std::to_string(ss.layer_hi) + ") cells " + std::to_string(ss.max_cells) + ", states " +
+              std::to_string(ss.qsa_ord0) + " +" + std::to_string(ss.qsa_alloc) + ", state cells " +
+              std::to_string(st.max_cells) + "): " + e.what();
+        return false;
+    }
     // A call whose last query has two_pass::kMinBlocks blocks or more takes the two-pass scores (qsa_two_pass.hpp):
     // qsa_block_topk returns the cells it returns from the 3xTF32 row.  Its scratch is m.attn, which the attention below
     // writes and nothing reads before; the key norms are this layer's and chunk's (the appends above are complete).
@@ -225,11 +236,25 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
             attend(pools, begin, tile);
             begin += tile;
         }
+        gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);   // (unrotated FP16 only: no output rotation)
     } else {
-        attend(staged ? pools_of(m.stage, m.ident_table) : core::qsa_attn_pools(st), 0, T);
+        basalt::kernels::QsaAttnPools pools = staged ? pools_of(m.stage, m.ident_table)
+                                                     : core::qsa_attn_pools(st);
+        pools.kv_fp4 = st.kv_fp4;
+        // the whole chunk on tensor cores, one block per (query, KV head), FP32-level
+        // accuracy but not bitwise (qsa_prompt_attn.hpp). Q4_0 KV (or a shape it does not take): the
+        // decode kernel, 32 queries at a time (K8V4 runs the tensor kernel's mode 3: INT8 K,
+        // V dequantized from its q4_0 blocks to fp16 at gather)
+        // INT8 / FP16 KV without the rotation: the gate runs in the attention kernel's epilogue
+        const bool gated = !st.kv_rot && !st.kv_hybrid &&
+                           basalt::kernels::qsa_prompt_attn_gated(m.q, pools, m.sel_ids, m.steps_dev, m.cap, s, m.Qf,
+                                                                  m.attn_h, T, m.cs);
+        if (!gated) {
+            attend(pools, 0, T);
+            if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_cuda(m.attn, T * NH, m.cs);
+            gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);
+        }
     }
-    if (st.kv_rot || st.kv_hybrid) basalt::kernels::fwht256_inplace_cuda(m.attn, T * NH, m.cs);
-    gate_attn(m.attn, m.Qf, m.attn_h, T, m.cs);
     if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err)) return false;
     ++qsa_index;
     return true;
