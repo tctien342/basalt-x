@@ -13,7 +13,7 @@
 //
 // (P - 1 loop passes, p = 1..P - 1; the list is built from the chain's stage ranges, so one card and other splits follow.)
 // The pending state between graphs is (R_, bo_, inj2_) as between layers; "keep" continues from the stage's own buffers, "loop back"
-// is the shared mapped rows the stage of layer 27 writes and the stage of layer 12 reads.
+// is the rows the stage of layer 27 writes and the stage of layer 12 reads (in that reader's VRAM, written peer to peer; see link_rows).
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"

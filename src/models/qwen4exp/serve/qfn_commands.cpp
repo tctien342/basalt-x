@@ -165,6 +165,11 @@ QfnEngine::~QfnEngine() {
         if (hh != nullptr) cudaFreeHost(hh);
     hand_hosts.clear();
     if (hb_host != nullptr) { cudaFreeHost(hb_host); hb_host = nullptr; }
+    for (const auto& [dev, p] : link_vram) {
+        const basalt::core::OnDevice on(dev);
+        cudaFree(p);
+    }
+    link_vram.clear();
     if (d_hist != nullptr) {
         const basalt::core::OnDevice on_h(hist_dev >= 0 ? hist_dev : 0);
         cudaFree(d_hist);

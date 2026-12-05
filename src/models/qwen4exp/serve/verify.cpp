@@ -37,6 +37,46 @@ bool QfnEngine::fixed_experts(basalt::core::VerifyHits& h, int dev) {
 
 basalt::core::Verifier & QfnEngine::stage_verb(int st) { return st == 0 ? ver_b : stages[(size_t) st - 1]->ver_b; }
 
+// Rows one card's graphs write and another card's graphs read (the layer split's hand-off, the loop-back rows): in the
+// READER's VRAM when the writer reaches it peer to peer (the writer's copy kernel stores across the link once and the reader
+// copies from its own memory), else mapped pinned host memory both cards address (`host` = that block, to free; null for VRAM).
+// A reader starts after the writer's stream ended (the batch windows run the stages host-serially).  Without batch windows
+// (o.batch <= 0: the solo and pipelined windows) the stages are chained by a mapped flag in host memory, which orders host rows
+// but not a peer store landing in the reader's VRAM: those rows stay in host memory.
+float* QfnEngine::link_rows(int writer, int reader, size_t bytes, float*& host) {
+    host = nullptr;
+    int can = writer == reader ? 1 : 0;
+    if (writer != reader && cudaDeviceCanAccessPeer(&can, writer, reader) != cudaSuccess) can = 0;
+    if (o.batch <= 0) can = 0;
+    if (can && writer != reader) {
+        const basalt::core::OnDevice on(writer);
+        const cudaError_t pe = cudaDeviceEnablePeerAccess(reader, 0);
+        if (pe != cudaSuccess && pe != cudaErrorPeerAccessAlreadyEnabled) can = 0;
+    }
+    (void) cudaGetLastError();
+    if (can) {
+        const basalt::core::OnDevice on(reader);
+        float* d = nullptr;
+        if (cudaMalloc((void**) &d, bytes) == cudaSuccess && cudaMemset(d, 0, bytes) == cudaSuccess) {
+            link_vram.emplace_back(reader, d);
+            return d;
+        }
+        if (d != nullptr) cudaFree(d);
+        (void) cudaGetLastError();
+    }
+    float* hh = nullptr;
+    float* d = nullptr;
+    if (cudaHostAlloc((void**) &hh, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+        cudaHostGetDevicePointer((void**) &d, hh, 0) != cudaSuccess) {
+        if (hh != nullptr) cudaFreeHost(hh);
+        (void) cudaGetLastError();
+        return nullptr;
+    }
+    std::memset(hh, 0, bytes);
+    host = hh;
+    return d;
+}
+
 int QfnEngine::init_verify() {
 
     d_hist = nullptr;
@@ -84,18 +124,16 @@ int QfnEngine::init_verify() {
         const size_t hb = (size_t) basalt::kernels::kVerifyMaxT *
                           (size_t) basalt::core::Verifier::handoff_floats(g) * sizeof(float);
         std::vector<float*> hand((size_t) n_stages - 1, nullptr);
-        for (float*& h : hand) {
+        bool hand_vram = true;
+        for (size_t st = 0; st < hand.size(); ++st) {   // stage st writes it, stage st + 1 reads it
             float* hh = nullptr;
-            if (cudaHostAlloc((void**) &hh, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
+            hand[st] = link_rows(split_same ? 0 : stage_device(st), split_same ? 0 : stage_device(st + 1), hb, hh);
+            if (hand[st] == nullptr) {
                 basalt::log::error("basalt serve", "the layer-split hand-off allocation failed");
                 return 1;
             }
-            hand_hosts.push_back(hh);
-            if (cudaHostGetDevicePointer((void**) &h, hh, 0) != cudaSuccess) {
-                basalt::log::error("basalt serve", "the layer-split hand-off allocation failed");
-                return 1;
-            }
-            std::memset(hh, 0, hb);
+            if (hh != nullptr) hand_hosts.push_back(hh);
+            hand_vram = hand_vram && hh == nullptr;
         }
         split_drive.base = &drive;
         split_drive.n = n_stages;
@@ -137,14 +175,12 @@ int QfnEngine::init_verify() {
         for (int st = 0; st + 1 < n_stages; ++st) stage_ver(st).set_next(&stage_ver(st + 1), &split_drive);
         if (pipe_on) {
             GpuStage& gs = *stages[0];
-            float* hand_b = nullptr;
-            if (cudaHostAlloc((void**) &hb_host, hb, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostGetDevicePointer((void**) &hand_b, hb_host, 0) != cudaSuccess ||
+            float* hand_b = link_rows(0, gs.dev, hb, hb_host);
+            if (hand_b == nullptr ||
                 cudaMalloc(&pair_snap, basalt::core::Verifier::pair_snapshot_bytes(g, ss, 0, split_at[0])) != cudaSuccess) {
                 basalt::log::error("basalt serve", "the pipelined windows' buffers failed");
                 return 1;
             }
-            std::memset(hb_host, 0, hb);
             ver_b.set_route_tail_skip(o.route.tail_skip);
             gs.ver_b.set_route_tail_skip(o.route.tail_skip);
             ver_b.set_route_prior(o.route.prior);
@@ -174,7 +210,8 @@ int QfnEngine::init_verify() {
         for (int st = 1; st < n_stages; ++st)
             plan_s += ", " + std::to_string(split_at[(size_t) st - 1]) + "-" + std::to_string(split_drive.end[st] - 1) +
                       " (CUDA" + std::to_string(split_same ? 0 : stages[(size_t) st - 1]->dev) + ")";
-        basalt::log::info("basalt serve", "layer split: layers %s, one hand-off per window", plan_s.c_str());
+        basalt::log::info("basalt serve", "layer split: layers %s, one hand-off per window (%s)", plan_s.c_str(),
+                          hand_vram ? "peer to peer, into the next card's VRAM" : "through mapped host memory");
     }
     ver.set_route_tail_skip(o.route.tail_skip);
     ver.set_route_prior(o.route.prior);
@@ -266,14 +303,17 @@ bool QfnEngine::loop_setup(std::string& e) {
                           loop_devs_[k].passes, stage_device(k), (double) fb / 1073741824.0);
     }
     const size_t bytes = (size_t) basalt::kernels::kVerifyMaxT * (size_t) basalt::core::Verifier::handoff_floats(g) * sizeof(float);
-    float* back = nullptr;
-    if (cudaHostAlloc((void**) &loop_back_host_, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
-        cudaHostGetDevicePointer((void**) &back, loop_back_host_, 0) != cudaSuccess) {
-        (void) cudaGetLastError();
+    // the stage of the core's last layer writes them, the stage of its first layer reads them
+    auto stage_of = [&](int64_t l) {
+        size_t k = 0;
+        while (k < split_at.size() && l >= split_at[k]) ++k;
+        return k;
+    };
+    float* back = link_rows(stage_device(stage_of(kLoopCoreHi - 1)), stage_device(stage_of(kLoopCoreLb)), bytes, loop_back_host_);
+    if (back == nullptr) {
         e = "the loop-back rows could not be allocated";
         return false;
     }
-    std::memset(loop_back_host_, 0, bytes);
     loop_back_ = back;
     const int n_sessions = (int) bslot_ss[0].size() - o.batch;   // per stage: seats * (depth - 1)
     seat_holder_.assign((size_t) n_sessions / (size_t) (o.loop_depth - 1), -1);
@@ -283,7 +323,8 @@ bool QfnEngine::loop_setup(std::string& e) {
                   (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
     loop_identity_ = id;
     loop_depth = o.loop_depth;
-    basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s", loop_depth, seat_holder_.size(), seat_holder_.size() == 1 ? "" : "s", id);
+    basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s", loop_depth, seat_holder_.size(),
+                      seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
     return true;
 }
 
