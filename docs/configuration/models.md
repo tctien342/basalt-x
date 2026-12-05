@@ -26,6 +26,32 @@ and starts the next, or [parks](#parking-models-in-ram) it.
 - `version` is `2`. A file in the old shape (no `models`) is refused.
 - The command line wins for every model.
 
+## LoRA adapters and aliases
+
+A native model entry may declare adapters once and name aliases as lists of them. Every alias runs on the same engine
+process and the same weights:
+
+```json
+{"model": "/srv/qwen38-models/qwen4-35b-a3b-nvfp4/Qwen4-35B-A3B-NVFP4.basalt", "alias": "qwen4-35b-base",
+ "adapters": {"ucen": {"kind": "ucen"},
+              "multilingual": {"kind": "lora", "path": "/srv/qwen38-models/qwen4-loras/multilingual", "strength": 1.0}},
+ "aliases": {"qwen4-35b-base": [], "qwen4-35b-uncen": ["ucen"], "qwen4-35b-multi": ["multilingual"],
+             "qwen4-35b-uncen-multi": ["ucen", "multilingual"],
+             "qwen4": {"adapters": [], "hidden": true}, "qwen4-ucen": {"adapters": ["ucen"], "hidden": true}}}
+```
+
+- `kind: "lora"` is a PEFT adapter directory. Only `adapter_config.json` and `adapter_model.safetensors` are read, and
+  only as data. `strength` multiplies the adapter's alpha/r. DoRA, `modules_to_save`, rank/alpha patterns, biases, and
+  targets other than lm_head, attention q/k/v/o, linear-attention in_proj_qkv/z/a/b and out_proj, and the shared
+  expert's gate/up/down are refused at start.
+- `kind: "ucen"` is the engine's `--ucen-artifact`: its `path`, or else the one given on the command line. There is at
+  most one.
+- The entry's `alias` must be one of the aliases, with no adapters. `hidden` aliases are served but not listed.
+- A request for an alias whose adapters the engine does not run gets a 400 `model_not_available` that names the adapter.
+  This build runs head (lm_head) adapters only. Aliases using layer adapters are refused until the engine runs them.
+- Head-only adapters leave the K/V as base, so they share base's (or ucen's) cached conversations. Adapters that change
+  layers will get their own conversation profile.
+
 ## Checks at start
 
 Each entry is checked before anything loads, by the engine's own rules:

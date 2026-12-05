@@ -7,3 +7,5 @@ Slot context is logical, not physical KV pool allocation. `/metrics.kv_pool` (`u
 `/metrics.vision_policy` names the server's image routing policy (for example `auto`) in the Scheduler's Engine policy box. A request's `vision_route` (`cpu`, `gpu`, `cache`) is a badge in Requests and in the active Slots row; the optional `vision_encode_ms` appears in that badge's tooltip and is labelled as the encoder's own time, never as request wall time.
 
 `decode_mode` (`GEN`, `SGEN`, `BGEN`) is the last dispatched native command, so it is shown only while that slot decodes; its tooltip carries `native_slot`, the zero-based native slot from the same dispatch. Neither is current GPU kernel telemetry or proof that a transition happened. The API monitor uses its own `monitor.html`, `monitor.js` and upstream `app.css`.
+
+The request Variant badge shows the alias the request named. The header's LoRA chips list the aliases /v1/models reports with adapters, each with its active count. Without configured aliases they fall back to the `-ucen` alias.

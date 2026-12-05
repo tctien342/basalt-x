@@ -1,3 +1,5 @@
 # serve/engine
 
 `process.py` owns the native subprocess and slot routing. The `ucen=1` request key comes from the registered alias and partitions affinity and prefix matching. The slot view may report the last GEN-family command written for the current owner; `GENI`/`GENT` count as `GEN`, and a native slot is present only for a numbered dispatch. Vision `auto` records a cache hit separately from a successful encoder reply and sums encode times from those replies, never counting cache lookup or queue time. After a refused KV admission, the head retries first on every slot end. Younger requests may make one ordered backfill probe per slot-end count, without preemption or eviction of other slots to manufacture room.
+
+`lora.py` parses a model's `adapters`/`aliases`, converts a PEFT adapter into the engine's LoRA file (in the pack's tensor order, with the GDN value-head permutation, and alpha/r x strength folded into the scale), and resolves each alias to its `ucen` flag, its `lora=` mask, and its K/V-affecting adapter set. Head-only adapters share base's conversations. `process.py` adds `lora=<hex>` to GEN-family commands and checks the mask against INFO `lora=`.
