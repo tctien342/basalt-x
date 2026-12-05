@@ -5,12 +5,29 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
+#include "basalt/kernels/elementwise.hpp"
 #include <algorithm>
 #include <chrono>
 #include <cstring>
 #include <string>
 
 namespace basalt::core::verify_detail {
+
+// The rows a window hands to the next stage (and the loop-back rows), per token [R hc*n][bo n] as fp16, then [inj hc] as fp32.
+// Both ends call these, so the layout is one contract; fp16 halves the bytes on the link (inj is 16 bytes a token).
+inline void hand_pack(float* out, const float* R, const float* bo, const float* inj, int64_t T, int64_t HC, int64_t N, cudaStream_t cs) {
+    uint16_t* h = (uint16_t*) out;
+    basalt::kernels::f32_to_f16_bulk(R, h, T * HC * N, cs);
+    basalt::kernels::f32_to_f16_bulk(bo, h + (size_t) T * HC * N, T * N, cs);
+    basalt::kernels::copy_from_mapped((float*) (h + (size_t) T * (HC + 1) * N), inj, T * HC, cs);
+}
+inline void hand_unpack(const float* in, float* R, float* bo, float* inj, int64_t T, int64_t HC, int64_t N, cudaStream_t cs) {
+    const uint16_t* h = (const uint16_t*) in;
+    basalt::kernels::f16_to_f32_bulk(h, R, T * HC * N, cs);
+    basalt::kernels::f16_to_f32_bulk(h + (size_t) T * HC * N, bo, T * N, cs);
+    basalt::kernels::copy_from_mapped(inj, (const float*) (h + (size_t) T * (HC + 1) * N), T * HC, cs);
+}
+
 
 constexpr float EPS = 1e-6f;
 using Clock = std::chrono::steady_clock;

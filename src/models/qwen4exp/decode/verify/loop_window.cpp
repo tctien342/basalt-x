@@ -218,10 +218,7 @@ bool Verifier::WindowRecorder::loop_after() {
 bool Verifier::WindowRecorder::loop_out() {
     using namespace basalt::kernels;
     if (pc_->out == Verifier::kLpKeepOut) return true;
-    float* hout = pc_->out == Verifier::kLpBackOut ? v_.loop_back_ : v_.hand_out_;
-    copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);
-    copy_from_mapped(hout + (size_t) T * HC * N, v_.bo_, (int64_t) T * N, cs);
-    copy_from_mapped(hout + (size_t) T * (HC + 1) * N, v_.inj2_, (int64_t) T * HC, cs);
+    hand_pack(pc_->out == Verifier::kLpBackOut ? v_.loop_back_ : v_.hand_out_, v_.R_, v_.bo_, v_.inj2_, T, HC, N, cs);
     return true;
 }
 
