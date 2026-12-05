@@ -459,14 +459,14 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     // ---- Looped-Qwen4 (--loop-depth 2 or 3): the loop seats' sessions.  A looped slot's extra passes 1 .. depth-1 each keep their own GDN
     // rows and QSA K/V over the core layers [12, 28) of every stage (its part: [max(lo, 12), min(hi, 28))), sessions of the slots'
     // kind appended after the o.batch real ones on every stage: engine slot index o.batch + seat * (depth - 1) + (pass - 1), the
-    // same on every stage (QfnEngine::loop_index).  Depth 3 has one seat, depth 2 two.  The stage holding layer 12 gives them
+    // same on every stage (QfnEngine::loop_index).  Depth 3 has two seats, depth 2 four.  The stage holding layer 12 gives them
     // their host leases (the pass's K/V pages, from the same pool as the slots'); the later stages' tables follow.  What they take
     // is logged per device; one that does not fit is a start error (nothing else shrinks for it).
     if (o.loop_depth > 1) {
         if (o.batch < 1 || bslot_ss.empty())
             return fatal_start_error("--loop-depth " + std::to_string(o.loop_depth) + " needs the batch slots, and they are off");
         const int passes = o.loop_depth;
-        const int seats = passes == 3 ? 1 : 2;
+        const int seats = passes == 3 ? 2 : 4;   // four loop sessions per stage (measured fit with f16 indexer keys, 512K)
         const size_t n_loop = (size_t) seats * (size_t) (passes - 1);
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
