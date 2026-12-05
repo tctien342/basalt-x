@@ -371,6 +371,9 @@ public:
     virtual void kv_trim(int64_t positions) { (void) positions; }
     /// The pool's figures for the log, empty without a pool: its bytes, what is free and what this session backs.
     virtual std::string kv_pool_line() const { return {}; }
+    // Physical free/total cells in a shared allocator, not admission credits. Zero total means unsupported.
+    struct KvPoolCells { uint64_t free = 0, total = 0; };
+    virtual KvPoolCells physical_kv_pool() const { return {}; }
     virtual bool has_ucen() const { return false; }
     virtual void set_ucen(bool) {}
     /// Max thinking: the session can route its decode rows with a wider expert count while it thinks.

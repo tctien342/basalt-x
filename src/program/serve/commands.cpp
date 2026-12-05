@@ -131,6 +131,9 @@ void Runtime::stats_tick(bool force) {
     gaps_flush();   // after every solo window and every batch round, never inside one
     if (!stats.due(Clock::now(), force)) return;
     std::string out = stats.slot_lines();
+    const auto kv = physical_kv_pool();
+    if (kv.total) out += "INFO kv_pool_free_cells=" + std::to_string(kv.free) +
+                         " kv_pool_total_cells=" + std::to_string(kv.total) + "\n";
     int64_t total = 0;
     std::vector<uint8_t> homes;
     std::vector<uint32_t> routed;

@@ -281,6 +281,13 @@ void QfnSession::kv_trim(int64_t positions) { e_.slot_kv_trim(b_, positions); }
 
 std::string QfnSession::kv_pool_line() const { return e_.kv_line(b_); }
 
+QfnSession::KvPoolCells QfnSession::physical_kv_pool() const {
+    const auto* lease = e_.slot_state(b_).host_lease;
+    if (!lease) return {};
+    constexpr auto cells = basalt::core::SharedKvPages::cells_per_page;
+    return {lease->pool.physical_available() * cells, lease->pool.capacity() * cells};
+}
+
 int64_t QfnSession::kv_bytes() const { return e_.slot_kv_bytes(b_); }
 
 uint64_t QfnSession::kv_room_wanted(int64_t positions) { return e_.slot_room_wanted(b_, positions); }

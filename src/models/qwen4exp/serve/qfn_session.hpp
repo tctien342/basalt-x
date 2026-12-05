@@ -40,6 +40,7 @@ public:
     basalt::model::Result kv_back(int64_t positions) override;
     void kv_trim(int64_t positions) override;
     std::string kv_pool_line() const override;
+    KvPoolCells physical_kv_pool() const override;
     int64_t kv_bytes() const override;
     uint64_t kv_room_wanted(int64_t positions) override;
     void kv_room_take() override;
