@@ -4,9 +4,14 @@
 #include "context.hpp"
 #include "basalt/models/qwen4exp/decode/dflash2.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/lora_file.hpp"
+#include "basalt/log.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <fstream>
+#include <iterator>
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -169,6 +174,56 @@ int weights(Context& context) {
             !std::all_of(basis.begin(), basis.end(), [](float x) { return std::isfinite(x); }))
             return fatal_start_error("--ucen-artifact: expected 26x2048x2 finite FP32-LE values");
         if (!basalt::kernels::ucen_upload(basis, err)) return fatal_start_error(err);
+    }
+    // --lora: every adapter is read and checked; the ones of kinds this build runs are kept for the devices that apply
+    // them (the head's tables go up where the head is, Verifier::init)
+    if (!o.lora_files.empty()) {
+        namespace lora = basalt::models::qwen4exp::lora;
+        if (o.lora_files.size() > (size_t) lora::kMaxAdapters) return fatal_start_error("--lora: at most 32 adapters");
+        std::vector<std::string> names;
+        std::vector<basalt::kernels::LoraHeadHost> heads;
+        uint32_t runnable = 0;
+        int64_t head_vocab = -1;
+        for (size_t i = 0; i < o.lora_files.size(); ++i) {
+            const std::string& name = o.lora_files[i].first;
+            const std::string& path = o.lora_files[i].second;
+            if (std::find(names.begin(), names.end(), name) != names.end())
+                return fatal_start_error("--lora: '" + name + "' is named twice");
+            std::ifstream in(path, std::ios::binary);
+            std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+            if (!in.is_open() || bytes.empty()) return fatal_start_error("--lora " + name + ": cannot read " + path);
+            lora::Adapter a;
+            const std::string why = lora::parse(name, bytes, g.n_embd, -1, g.n_layers, a);
+            if (!why.empty()) return fatal_start_error("--lora " + name + ": " + why);
+            names.push_back(name);
+            if (!a.runnable()) {
+                std::string kinds;
+                for (const lora::Module& m : a.modules)
+                    if (!lora::kind_runs(m.kind) && kinds.find(lora::kind_name(m.kind)) == std::string::npos)
+                        kinds += std::string(kinds.empty() ? "" : ", ") + lora::kind_name(m.kind);
+                basalt::log::info("basalt generate", "lora %s: listed, not loaded: this build does not run %s",
+                                  name.c_str(), kinds.c_str());
+                continue;
+            }
+            runnable |= 1u << i;
+            for (lora::Module& m : a.modules) {
+                if (m.kind != lora::kHead) continue;
+                if (head_vocab >= 0 && (int64_t) m.out != head_vocab)
+                    return fatal_start_error("--lora " + name + ": its head is of another width than the others'");
+                head_vocab = m.out;
+                basalt::kernels::LoraHeadHost h;
+                h.bit = (int) i;
+                h.rank = (int) m.rank;
+                h.scale = m.scale;
+                h.a = std::move(m.a);
+                h.b = std::move(m.b);
+                heads.push_back(std::move(h));
+            }
+            basalt::log::info("basalt generate", "lora %s: %zu module(s) loaded", name.c_str(), a.modules.size());
+        }
+        if (!heads.empty() && !basalt::kernels::lora_head_set(std::move(heads), g.n_embd, head_vocab, err))
+            return fatal_start_error(err);
+        basalt::kernels::lora_register(names, runnable);
     }
     std::string cvec_summary = "0";
     if (!o.cvec_files.empty()) {

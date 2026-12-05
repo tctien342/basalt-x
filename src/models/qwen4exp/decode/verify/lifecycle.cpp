@@ -1,6 +1,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "common.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "expert_plan.hpp"
 #include "diagnostics.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -109,7 +110,7 @@ Verifier::~Verifier() {
     if (slot_off_d_) cudaFree(slot_off_d_);
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, wide_rows_h_};
+                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, wide_rows_h_, lora_rows_h_};
     for (void* h : hosts)
         if (h) cudaFreeHost(h);
 }
@@ -206,6 +207,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
               mapped(64, (void**) &h_head_from_, (void**) &m_head_from_) &&
               mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_);
     if (!ok) { err = "verify: mapped staging allocation failed"; return false; }
+    // the head adapters, where the head is: their tables on this device and the rows' masks
+    if (head_ != nullptr && le_ >= g.n_layers && basalt::kernels::lora_head_mask() != 0) {
+        if (!basalt::kernels::lora_head_replicate(g.n_embd, n_vocab_, err)) return false;
+        if (!mapped(T * 4, (void**) &lora_rows_h_, (void**) &lora_rows_d_)) {
+            err = "verify: mapped staging allocation failed";
+            return false;
+        }
+    }
     // the GPU plan: counts(4) | start(cap+1) | dst(cap) | tok(cap) | pad | ptr(cap u64) | ptr2(cap u64) | start2(cap+1)
     {
         const int64_t cap = (int64_t) (T * K);
@@ -268,6 +277,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sh_gate_ = b.take<float>(T * (uint64_t) g.ffn_width());
         sh_up_ = b.take<float>(T * (uint64_t) g.ffn_width()); sh_g_ = b.take<float>(T + 4);
         head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);
+        if (lora_rows_d_ != nullptr) lora_scratch_ = b.take<float>((uint64_t) basalt::kernels::lora_head_scratch_floats((int) T));
         if (head_ != nullptr && head_->vproxy() != nullptr) {
             vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q6k_vhead_scratch_bytes());
             head_from_d_ = b.take<int32_t>(4);

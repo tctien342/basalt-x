@@ -645,6 +645,11 @@ private:
     int wide_k_ = 0;
     int64_t wide_from_ = 1ll << 40;
     uint8_t* ucen_rows_d_ = nullptr;
+    uint32_t* lora_rows_h_ = nullptr;   // per row: its slot's LoRA mask (the head's stage only), mapped
+    uint32_t* lora_rows_d_ = nullptr;
+    float* lora_scratch_ = nullptr;
+    /// The head adapters' delta on the window's logits, for rows [0, T) (none without head adapters).
+    void lora_head(int T, cudaStream_t s) const;
     int32_t* h_tok_ = nullptr;   int32_t* m_tok_ = nullptr;     // T
     int32_t* h_step_ = nullptr;  int32_t* m_step_ = nullptr;    // T * kStepCount
     int32_t* h_pos_ = nullptr;   int32_t* m_pos_ = nullptr;     // T * n_head

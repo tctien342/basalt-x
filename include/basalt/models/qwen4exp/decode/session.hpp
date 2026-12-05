@@ -41,6 +41,8 @@ struct SessionState {
     void* qsa_state_arena = nullptr;
     // Owned by the real slot, never copied to solo/read views. Released with session_release.
     bool ucen = false;
+    /// The slot's LoRA adapters (one bit per --lora, kernels/lora.hpp); its verify rows carry it.
+    uint32_t lora = 0;
     /// Max thinking: this slot's verify rows route the wide expert count in the last layers (Verifier::set_wide).
     bool wide = false;
     SharedKvPages::Lease* host_lease = nullptr;

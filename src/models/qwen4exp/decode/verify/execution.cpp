@@ -38,6 +38,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     for (int t = 0; t < T; ++t) {
         h_tok_[t] = tokens[t];
         if (ucen_rows_h_) ucen_rows_h_[t] = ss_->ucen;
+        if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = (int32_t) (pos0 + t) + solo_rope_off_;

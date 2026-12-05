@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/models/qwen4exp/kernels/q5k_head.hpp"
 #include "basalt/models/qwen4exp/kernels/q6k_head.hpp"
@@ -121,7 +122,8 @@ bool Verifier::WindowRecorder::head() {
                     if (!ok) { err = "verify: the split head's hand-off failed"; return false; }
                 } else if (v_.head_->type() == 13 && q5k_head_supported((int) N, T))   // the same bits, one wave
                     q5k_head_mmvq(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T, cs);
-                else if (v_.head_->type() == 14 && v_.vhead_scratch_ != nullptr && q6k_vhead_supported((int) N, (int) v_.n_vocab_, T))
+                else if (v_.head_->type() == 14 && v_.vhead_scratch_ != nullptr && v_.lora_rows_d_ == nullptr &&   // (a head adapter needs every logit)
+                         q6k_vhead_supported((int) N, (int) v_.n_vocab_, T))
                     q6k_vhead(v_.head_->vproxy(), v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T,
                               v_.vhead_scratch_, cs, v_.batch_rec_ ? nullptr : v_.head_from_d_);
                 else if (v_.head_->type() == 14 && q6k_head_supported((int) N, T))
@@ -139,6 +141,12 @@ bool Verifier::WindowRecorder::head() {
                 err = std::string("verify head: ") + e.what();
                 return false;
             }
+        }
+        try {
+            v_.lora_head(T, cs);   // the rows' head adapters, before the recorded pick
+        } catch (const std::exception& e) {
+            err = std::string("verify head: ") + e.what();
+            return false;
         }
         // Greedy, the default, is recorded here as before (no extra launch or sync per window). A request that
         // samples or penalizes is sampled again host-side after the replay (run()) with its own parameters and a

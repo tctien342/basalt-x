@@ -127,6 +127,9 @@ struct Options : CommonOptions {
     /// 4 44 --cvec-mode project --cvec-dir per-layer`.  None by default; --serve switches a loaded one per request.
     std::vector<std::pair<std::string, float>> cvec_files;
     std::string ucen_artifact;
+    /// --lora NAME=FILE (repeatable): adapters in the engine's LoRA file format (lora_file.hpp); a request's `lora=`
+    /// mask names them by position.
+    std::vector<std::pair<std::string, std::string>> lora_files;
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere

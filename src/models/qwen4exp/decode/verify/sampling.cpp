@@ -12,6 +12,7 @@
 #include "basalt/models/qwen4exp/kernels/q80_vhead.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/kernels/sampler.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include <exception>
 #include <string>
 #include <vector>
@@ -41,8 +42,14 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
     return true;
 }
 
+void Verifier::lora_head(int T, cudaStream_t s) const {
+    if (lora_rows_d_ != nullptr) basalt::kernels::lora_head_apply(head_logits_, head_mixed_, T, lora_rows_d_, lora_scratch_, s);
+}
+
 int Verifier::head_keep() const {
     using namespace basalt::kernels;
+    // a head adapter moves logits the screen did not bound: its rows take the exact head
+    if (lora_rows_d_ != nullptr && ss_ != nullptr && (ss_->lora & lora_head_mask()) != 0) return 0;
     if (!head_sampling_) return 1;   // the recorded greedy pick only
     if (sampling_.logit_bias != nullptr) return 0;
     if (hist_d_ != nullptr && sampling_.penalty_last_n > 0 &&
@@ -68,6 +75,11 @@ bool Verifier::head_exact_again() const {
     const OnDevice on_device(device_);
     basalt::kernels::q80p_mmvq(head_->weights(), xq_, head_logits_, (int) g_->n_embd, (int) n_vocab_, last_t_, cs_);
     head_screened_ = false;
+    try {
+        lora_head(last_t_, cs_);   // the exact logits again: the rows' head adapters again
+    } catch (const std::exception&) {
+        return false;
+    }
     return cudaPeekAtLastError() == cudaSuccess;
 }
 
@@ -79,6 +91,7 @@ bool Verifier::exact_head_rows(int T, std::string& err) {
         return false;
     }
     if (head_ == nullptr || !head_->loaded() || head_->type() != 14 || vhead_scratch_ == nullptr || hs_rows_ > 0 ||
+        lora_rows_d_ != nullptr ||   // the window recorded the exact head (record_head)
         g_ == nullptr || !q6k_vhead_supported((int) g_->n_embd, (int) n_vocab_, T))
         return true;                         // this window's head was exact
     const OnDevice on_device(device_);

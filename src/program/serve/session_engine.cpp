@@ -1094,8 +1094,15 @@ private:
     Flow prepare_image() override;
     // Shared text sessions have one optional projection. Reuse the existing binary profile key for L1.
     bool cvec_wanted() const override { return !rt_.session().has_ucen() || req_ucen; }
-    void set_cvec() override { rt_.session().set_ucen(req_ucen); }
+    void set_cvec() override {
+        rt_.session().set_ucen(req_ucen);
+        rt_.session().set_lora(req_lora);
+    }
     bool restore_begin() override {
+        if ((req_lora & ~rt_.session().lora_runnable()) != 0) {
+            runtime_.err = "lora: the request names an adapter this engine has not loaded";
+            return false;
+        }
         if (!req_ucen || rt_.session().has_ucen()) return true;
         runtime_.err = "ucen projection is not loaded";
         return false;

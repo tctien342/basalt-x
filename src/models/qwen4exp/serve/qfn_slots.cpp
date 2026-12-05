@@ -33,6 +33,7 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     const basalt::core::SessionState& t = stage_slot_state(stage, b);
     v = stage == 0 ? ss : stages[stage - 1]->ss;
     v.ucen = t.ucen;
+    v.lora = t.lora;
     v.wide = t.wide;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;

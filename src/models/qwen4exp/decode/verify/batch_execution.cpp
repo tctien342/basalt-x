@@ -90,6 +90,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             const int64_t pos = pos0[sg] + j;
             h_tok_[t] = tokens[t];
             if (ucen_rows_h_) ucen_rows_h_[t] = sx.ucen;
+            if (lora_rows_h_) lora_rows_h_[t] = sx.lora;
             if (wide_rows_h_) wide_rows_h_[t] = sx.wide;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
             const int32_t rope_pos = (int32_t) pos + ((size_t) slots[sg] < slot_rope_off_.size() ? slot_rope_off_[(size_t) slots[sg]] : 0);

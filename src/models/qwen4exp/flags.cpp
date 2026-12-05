@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <charconv>
 #include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
+#include <cctype>
 #include <cstdio>
 #include <cstdlib>
 #include <sstream>
@@ -163,6 +164,15 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--wait-stats") basalt::core::diagnostics().wait_stats = true;
     else if (a == "--force-zero-doorbell") basalt::core::diagnostics().zero_doorbell = true;
     else if (a == "--ucen-artifact") o.ucen_artifact = args.next("--ucen-artifact");
+    else if (a == "--lora") {
+        const std::string v = args.next("--lora");   // NAME=FILE
+        const size_t eq = v.find('=');
+        bool ok = eq != std::string::npos && eq > 0 && eq + 1 < v.size();
+        for (size_t i = 0; ok && i < eq; ++i)
+            ok = std::isalnum((unsigned char) v[i]) || v[i] == '-' || v[i] == '_' || v[i] == '.';
+        if (!ok) { basalt::log::error("basalt generate", "--lora needs NAME=FILE (NAME of letters, digits, '-', '_', '.')"); { code = 2; return true; } }
+        o.lora_files.emplace_back(v.substr(0, eq), v.substr(eq + 1));
+    }
     else if (a == "--decode-timing") basalt::core::diagnostics().decode_timing = true;
     else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
     else if (a == "--exp") {

@@ -376,6 +376,10 @@ public:
     virtual KvPoolCells physical_kv_pool() const { return {}; }
     virtual bool has_ucen() const { return false; }
     virtual void set_ucen(bool) {}
+    /// The LoRA adapters (one bit per --lora) a request may name; 0 without any.
+    virtual uint32_t lora_runnable() const { return 0; }
+    /// The adapters this session's rows apply from now on (a subset of lora_runnable()).
+    virtual void set_lora(uint32_t) {}
     /// Max thinking: the session can route its decode rows with a wider expert count while it thinks.
     virtual bool has_think_wide() const { return false; }
     /// Its following decode rows take the wide count (true) or the model's own (false).

@@ -1,3 +1,5 @@
 # Qwen4Exp loading
 
 `sessions.cpp` initializes QSA/GDN slots and optionally pins shared FP16 K/V once. The shared pool defaults to `--max-context`; `--kv-pool-cells` overrides only the pinned backing and lease capacity, rounded to whole pages (up to 2,097,152 cells). Slot state and admission use `--max-context` (up to 1,048,576 for shared streaming). On a layer split, each plane maps only into its owning stage and requires full per-stage expert residency. CUDA0 slot zero can borrow the shared split's scratch-bearing session. Loader ownership outlives slot and graph use. UCEN factors are replicated before each stage's capture. With MTP, every shared-host target slot retains its private bounded upstream draft ring; the shared lease covers target cells only.
+
+`weights.cpp` reads each `--lora NAME=FILE` (`include/basalt/models/qwen4exp/lora_file.hpp`). It refuses a malformed file at startup, keeps the head modules for the head's device, and registers every adapter in order. Each adapter's position is its bit in a request's `lora=` mask. An adapter with a module kind this build does not run is listed as not runnable, and requests for it are refused.

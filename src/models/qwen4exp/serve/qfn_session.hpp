@@ -96,6 +96,8 @@ private:
     friend class QfnEngine;
     bool has_ucen() const override;
     void set_ucen(bool enabled) override;
+    uint32_t lora_runnable() const override;
+    void set_lora(uint32_t mask) override;
     bool has_think_wide() const override;
     void set_think_wide(bool enabled) override;
     QfnEngine& e_;

@@ -51,6 +51,7 @@ protected:
     std::string req_grammar_text{};   // grammar=<compact ASCII JSON, spaces as \u0020>: the request's grammar (--grammar on)
     int req_cvec{};
     bool req_ucen = false;
+    uint32_t req_lora = 0;   ///< lora=<hex>: the request's LoRA adapters, one bit per --lora
     float req_relax{};
     int req_ppl{};
     int req_ppl_t{};
