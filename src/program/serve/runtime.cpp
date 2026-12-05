@@ -109,10 +109,7 @@ void Runtime::keep_check(ConvCheckpoint&& c) {
     c.used = ++check_clock;
     checks.push_back(std::move(c));
     while ((int) checks.size() > o.prompt_cache) {
-        std::vector<uint64_t> stamps;
-        stamps.reserve(checks.size());
-        for (const ConvCheckpoint& k : checks) stamps.push_back(k.used);
-        const size_t victim = basalt::program::conv_cache::eviction_victim(stamps.data(), stamps.size(), o.prompt_cache);
+        const size_t victim = basalt::program::conv_cache::chain_victim(checks, o.prompt_cache);
         if (ckd_inflight(checks[victim].state_a.data())) {
             ckd_finish();   // a failed save drops its own checkpoint: look again
             continue;
@@ -219,6 +216,19 @@ bool Runtime::slot_turn_checkpoint(int b) {
         return true;
     }
     c.used = ++check_clock;
+    if (o.prompt_cache >= 4) {   // the slot keeps a chain like the solo one: the deepest points and the root
+        sl.checks.push_back(std::move(c));
+        while ((int) sl.checks.size() > o.prompt_cache) {
+            const size_t victim = basalt::program::conv_cache::chain_victim(sl.checks, o.prompt_cache);
+            if (ckd_inflight(sl.checks[victim].state_a.data())) {
+                ckd_finish();   // a failed save drops its own checkpoint: look again
+                continue;
+            }
+            sl.checks.erase(sl.checks.begin() + (std::ptrdiff_t) victim);
+        }
+        trim_check_pool();
+        return true;
+    }
     // the slot's shortest checkpoint stays (a system prompt other requests may share); its longest gives way to this one
     if (sl.checks.size() > 1) {
         size_t longest = 0;
