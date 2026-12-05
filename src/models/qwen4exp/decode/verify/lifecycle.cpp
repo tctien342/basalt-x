@@ -59,18 +59,20 @@ Verifier::~Verifier() {
         if (e) cudaGraphExecDestroy(e);
     for (auto& e : exec_nr_)
         if (e) cudaGraphExecDestroy(e);
-    for (auto& row : exec_lw_)
-        for (auto& e : row)
-            if (e) cudaGraphExecDestroy(e);
+    for (auto& cls : exec_lw_)
+        for (auto& row : cls)
+            for (auto& e : row)
+                if (e) cudaGraphExecDestroy(e);
     if (commit_exec_) cudaGraphExecDestroy(commit_exec_);
     for (auto& kv : solo_sets_) {
         for (auto& e : kv.second.exec)
             if (e) cudaGraphExecDestroy(e);
         for (auto& e : kv.second.exec_nr)
             if (e) cudaGraphExecDestroy(e);
-        for (auto& row : kv.second.exec_lw)
-            for (auto& e : row)
-                if (e) cudaGraphExecDestroy(e);
+        for (auto& cls : kv.second.exec_lw)
+            for (auto& row : cls)
+                for (auto& e : row)
+                    if (e) cudaGraphExecDestroy(e);
         if (kv.second.commit) cudaGraphExecDestroy(kv.second.commit);
     }
     for (auto& kv : exec_bm_)
@@ -217,7 +219,13 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     // rows' masks
     lora_head_on_ = head_ != nullptr && le_ >= g.n_layers && basalt::kernels::lora_head_mask() != 0;
     lora_layers_ = basalt::kernels::lora_layer_mask(lb_, le_);
-    lora_win_ = false;
+    lora_win_ = 0;
+    {
+        static const int gdn[] = {5, 6, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12};   // (lora_file.hpp's kinds)
+        lora_cls_[0] = basalt::kernels::lora_kind_mask(gdn, 3, lb_, le_);
+        lora_cls_[1] = basalt::kernels::lora_kind_mask(qsa, 4, lb_, le_);
+        lora_cls_[2] = basalt::kernels::lora_kind_mask(sh, 3, lb_, le_);
+    }
     if (lora_head_on_ && !basalt::kernels::lora_head_replicate(g.n_embd, n_vocab_, err)) return false;
     if (lora_layers_ != 0) {
         uint64_t bytes = 0;

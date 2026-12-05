@@ -48,8 +48,15 @@ void Verifier::lora_head(int T, cudaStream_t s) const {
 
 void Verifier::lora_layer(int kind, int64_t l, const void* x, const float* x2, int input, float* y, int T, cudaStream_t s,
                           bool side) const {
-    if (lora_win_)
+    if (lora_win_ & lora_class_of(kind))
         basalt::kernels::lora_apply(kind, l, x, x2, input, y, T, lora_rows_d_, 0, side ? lora_sh_scratch_ : lora_scratch_, s);
+}
+
+void Verifier::lora_pair(int kind0, float* y0, int kind1, float* y1, int64_t l, const float* x, int T, cudaStream_t s,
+                         bool side) const {
+    if (lora_win_ & lora_class_of(kind0))
+        basalt::kernels::lora_apply_pair(kind0, y0, kind1, y1, l, x, T, lora_rows_d_, 0,
+                                         side ? lora_sh_scratch_ : lora_scratch_, s);
 }
 
 int Verifier::head_keep() const {

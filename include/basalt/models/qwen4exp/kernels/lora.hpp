@@ -51,7 +51,7 @@ uint32_t lora_head_mask();
 /// Upload the head tables on the current device (the head's, n_embd x n_vocab); false when the adapters' head is of
 /// another width.
 bool lora_head_replicate(int64_t n_embd, int64_t n_vocab, std::string& err);
-/// Scratch floats a head or layer hook needs for T rows (the widest module's).
+/// Scratch floats a head or layer hook needs for T rows (the widest module's, or pair's: lora_apply_pair).
 int64_t lora_head_scratch_floats(int T);
 /// logits (T x n_vocab) += the head adapters of each row's mask (row_masks: T u32, GPU-visible), on `stream`.
 void lora_head_apply(float* logits, const float* h, int T, const uint32_t* row_masks, float* scratch,
@@ -66,7 +66,10 @@ uint32_t lora_layer_mask(int64_t lb, int64_t le);
 uint32_t lora_kv_mask();
 /// Whether any adapter has the module (kind, layer).
 bool lora_module_on(int kind, int64_t layer);
-/// Upload the modules of layers [lb, le) on the current device (once per device and layer); the bytes it took.
+/// The bits of the adapters with a module of one of `kinds` (n of them) in layers [lb, le).
+uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le);
+/// Upload the modules of layers [lb, le) on the current device (once per device and layer); `bytes`: their tables'
+/// size on the device (uploaded now or before).
 bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* bytes = nullptr);
 /// Scratch floats lora_apply needs for T rows (every module's; 0 without layer modules).
 int64_t lora_scratch_floats(int T);
@@ -80,5 +83,10 @@ enum LoraInput : int {
 /// row (a prefill chunk is one slot).  No-op for a module no adapter has; throws when its tables are not on the device.
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
                 const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
+/// lora_apply of two modules that read the same FP32 rows x (k + v, GDN qkv + z, shared gate + up) in one launch pair
+/// (scratch: lora_head_scratch_floats).  A window of at most 64 rows takes one warp per A row over tiles of rows;
+/// a longer chunk, each module's row kernels.
+void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
 
 }  // namespace basalt::kernels

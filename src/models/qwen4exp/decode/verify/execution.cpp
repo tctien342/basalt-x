@@ -113,7 +113,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     SessionState& ss = *ss_;
     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
     refresh_ar();
-    lora_win_ = (ss.lora & lora_layers_) != 0;   // the slot's adapters change this stage's layers: the adapter graphs
+    lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
     if (!capture(T, err) || !capture_commit(err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
@@ -135,8 +135,8 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
     gm.mark(12);
-    gs_split_ = dm_ != nullptr && gs_mixl_ != nullptr && !lora_win_;   // (an adapter window runs the mixer whole)
-    if (lora_win_ && gs_live_ && !gs_move(false, err)) return false;
+    gs_split_ = dm_ != nullptr && gs_mixl_ != nullptr && !(lora_win_ & kLwGdn);   // (GDN adapters: the mixer whole)
+    if ((lora_win_ & kLwGdn) && gs_live_ && !gs_move(false, err)) return false;
     if (gs_split_ && !gs_live_ && !gs_move(true, err)) return false;
     if (dm_ != nullptr) {   // this window's residency, then the peer window ahead of CUDA0's
         if (!dm_begin(err, &gm)) return false;

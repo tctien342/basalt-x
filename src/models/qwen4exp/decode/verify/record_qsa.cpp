@@ -90,7 +90,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     // K, V and the indexer key/query each on a branch of their own, beside the query (one row: the
     // multi-row GEMV is the one-row one)
     // (an adapter window: K, V and Q projected on the main stream, each hooked before its norm reads it)
-    const bool qsaf_wide = ((fused_pre && (qb || n == 1)) || fused_q4) && v_.qs_[0] != nullptr && !v_.lora_win_;
+    const bool qsaf_wide = ((fused_pre && (qb || n == 1)) || fused_q4) && v_.qs_[0] != nullptr &&
+                           !(v_.lora_win_ & Verifier::kLwQsa);
     namespace lk = basalt::models::qwen4exp::lora;
     // the query projection's query rows first; its gate rows, which only the merge reads, beside the selection and the
     // attention chunks
@@ -174,8 +175,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         dense_proj(32, wk->native_type, wk->native_data, v_.xq_, v_.kcur_, (int) N, (int) (NKV * HD), n, cs);
         dense_proj(32, wv->native_type, wv->native_data, v_.xq_, v_.vcur_, (int) N, (int) (NKV * HD), n, cs);
     }
-    v_.lora_layer(lk::kK, l, xm, nullptr, kLoraInF32, v_.kcur_, n, cs);
-    v_.lora_layer(lk::kV, l, xm, nullptr, kLoraInF32, v_.vcur_, n, cs);
+    v_.lora_pair(lk::kK, v_.kcur_, lk::kV, v_.vcur_, l, xm, n, cs);
     if (fused_pre || fused_q4) {
         kv_post(kv_post_args(), cs);
         stamp(l, 8);
