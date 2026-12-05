@@ -1166,6 +1166,14 @@ private:
         }
         s.set_loop(on);
         if (on) {
+            // admit_room backed the slot's K/V before the seat was bound: back the loop sessions to the same extent now
+            const int cap = ppl != nullptr ? max_verify_window() : max_window();
+            const int64_t want = std::min<int64_t>(n + cap, runtime_.o.max_context);
+            if (const basalt::model::Result r = s.kv_back(want); !r.ok()) {
+                runtime_.err = "loop: the loop passes' K/V could not be backed: " + r.message;
+                s.set_loop(false);
+                return false;
+            }
             const std::vector<int> held = s.loop_seats();
             const auto seat = std::find(held.begin(), held.end(), b);
             basalt::log::info("basalt serve", "looped request: slot %d on loop seat %d of %zu", b,
