@@ -26,7 +26,7 @@ from serve.models import Dialect, dialect_for
 from serve.prompt import CTX_SLACK, REPLY_KEY, PromptText, overflow_error, room_error
 from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
-from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
+from serve.engine.vision import AutoVision, IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
 from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
@@ -1038,6 +1038,7 @@ class Service:
         view = self._engine_slots(total)
         owners = {v["owner"]: b for b, v in enumerate(view or []) if v["owner"] is not None}
         with self.status_lock:
+            dispatch_cutoff = time.time()
             if self.live_reqs:
                 live = [st for st, _ in self.live_reqs.values()]
                 rates = {id(st): list(rt) for st, rt in self.live_reqs.values()}
@@ -1066,6 +1067,7 @@ class Service:
         pre = str((getattr(self.engine, "info", {}) or {}).get("preempted_slots") or "")
         preempted = {int(x) for x in pre.split(",") if x.strip().isdigit()}
         progress = getattr(self.engine, "progress", None)
+        dispatch_of = getattr(self.engine, "dispatch_of", None)
         console = getattr(self.engine, "console", None)
         with self.status_lock:      # each slot's last request's start, for an idle slot's console figures
             last_start = {}
@@ -1092,6 +1094,12 @@ class Service:
                 row["ctx_used"] = view[i]["held"]
             if i in by_slot:
                 st, rate = by_slot[i]
+                thread = st.get("thread")
+                dispatch = dispatch_of(thread) if thread is not None and dispatch_of is not None else None
+                # A dispatch newer than the status snapshot might belong to a recycled request thread.
+                if dispatch and st.get("started") and st["started"] <= dispatch["dispatch_at"] <= dispatch_cutoff \
+                        and dispatch["native_slot"] in (None, i):
+                    row.update(decode_mode=dispatch["decode_mode"], native_slot=dispatch["native_slot"])
                 prompt, gen = int(st.get("prompt_tokens") or 0), int(st.get("generated") or 0)
                 decoding = st.get("first_token") is not None
                 done = prompt if decoding else (min(progress[0], prompt) if progress and reading == [i] else None)
@@ -1099,6 +1107,8 @@ class Service:
                 windows = (st.get("windows") or 0) + (st.get("run_windows") or 0)
                 win_tokens = (st.get("window_tokens") or 0) + (st.get("run_tokens") or 0)
                 row.update(state="decoding" if decoding else "prefill", api=st.get("api"), model=st.get("model"),
+                           reasoning_effort=st.get("reasoning_effort"), vision_route=st.get("vision_route"),
+                           vision_encode_ms=st.get("vision_encode_ms"),
                            tok_s=round(self._rate_of(st, rate), 1), generated=gen, max_tokens=st.get("max_tokens"),
                            prompt_tokens=prompt, prefill_done=done, ctx_used=prompt + gen, reused=st.get("reused"),
                            ttft_s=round(st["first_token"] - st["started"], 2) if decoding and st.get("started")
@@ -1177,7 +1187,14 @@ class Service:
             self._drop_stale_best()
             best = {k: dict(v) for k, v in self.best.items()}
         console = getattr(self.engine, "console", None)
-        return {**({"slots": rows if self.loaded() else []} if include_slots else {}),
+        free, total = info.get("kv_pool_free_cells"), info.get("kv_pool_total_cells")
+        extra = {}
+        if state not in ("unloaded", "loading") and type(free) is int and type(total) is int and 0 <= free <= total and total > 0:
+            extra["kv_pool"] = {"used_cells": total - free, "free_cells": free, "total_cells": total}
+        if getattr(self.vision, "policy", None):
+            extra["vision_policy"] = self.vision.policy
+        return {**extra,
+                **({"slots": rows if self.loaded() else []} if include_slots else {}),
                 "engine": engine, "live": live, "requests": hist[::-1][:REQUESTS_SHOWN], "best": best,
                 "experts_map": console.expert_map() if console is not None else None,
                 "gaps": console.gaps() if console is not None else None,
@@ -1395,13 +1412,19 @@ class Service:
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy."""
         self.embeddings.path = None
+        self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
+        effective = self.minimal_off(kwargs)
+        effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
+        prepared = {"reasoning_effort": effort}
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.name == "qwen4" and kwargs.get("reasoning_effort") == "max" and self.thinking_on(kwargs)
         try:
-            return self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
-                                 max_thinking=max_thinking)
+            result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
+                                   max_thinking=max_thinking, report=prepared)
+            self.request_ctx.prepared = prepared
+            return result
         except BaseException:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
@@ -1437,7 +1460,7 @@ class Service:
         if not all(images):
             _refuse_images(IMAGE_USAGE)
 
-    def _prepare(self, messages, tools, kwargs, max_new, force, image_access, *, max_thinking=False):
+    def _prepare(self, messages, tools, kwargs, max_new, force, image_access, *, max_thinking=False, report=None):
         media = media_of(messages)
         images = [item["source"] for item in media if item["type"] == "image"]
         videos = [item for item in media if item["type"] == "video"]
@@ -1449,7 +1472,7 @@ class Service:
             return self._prepare_text(messages, tools, kwargs, max_new, force, max_thinking=max_thinking)
         results, spliced = [], None
         if media:
-            results = self._encode_media(media, images, videos, image_access)
+            results = self._encode_media(media, images, videos, image_access, report=report)
             # each video's marker becomes its groups' text before the prompt is tokenized
             spliced = [self.dialect.video_text(r.times, r.rows) for r in results if not isinstance(r, int)] if videos else None
         ids = self.encode_prompt(messages, tools, kwargs, spliced)
@@ -1459,7 +1482,7 @@ class Service:
             ids = self._expand_images(ids, [r for r in results if isinstance(r, int)])
         return self._fit(_MaxThinkingIds(ids) if max_thinking else ids, kwargs, max_new)
 
-    def _encode_media(self, media, images, videos, image_access) -> list:
+    def _encode_media(self, media, images, videos, image_access, *, report=None) -> list:
         """The request's images and videos read and encoded into one embeddings file in prompt order
         (self.embeddings.path); per item its result: an image's token count, a video's VideoRows."""
         if videos and getattr(self.vision, "in_engine", False):   # the engine's encoder says whether it reads video
@@ -1496,13 +1519,14 @@ class Service:
                 if getattr(self.vision, "in_engine", False) or self._vision_down():
                     self.ensure_loaded()
                 try:
+                    telemetry = {"report": report} if report is not None and isinstance(self.vision, AutoVision) else {}
                     if not videos:
-                        self.embeddings.path, counts = self.vision.encode(datas)
+                        self.embeddings.path, counts = self.vision.encode(datas, **telemetry)
                         return counts
                     jobs = [(item["type"], data, None if item["type"] == "image" else
                              {"max_tokens": self.video_max_tokens, **{k: item[k] for k in ("fps", "max_frames") if k in item}})
                             for item, data in zip(media, datas)]
-                    self.embeddings.path, results = self.vision.encode_media(jobs)
+                    self.embeddings.path, results = self.vision.encode_media(jobs, **telemetry)
                     return results
                 except ValueError as e:                 # a refused image or video: the client gets the 400, the log says why
                     print(f"[server] error: {e}", flush=True)
@@ -1658,6 +1682,7 @@ class Service:
             # thinking
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
+        prepared = self.request_ctx.__dict__.pop("prepared", {})
         max_thinking = thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText))
         budget = self.reasoning_budget(sampling) if thinking else None
         budget_asked = budget           # the request's own budget, before the answer room
@@ -1802,7 +1827,8 @@ class Service:
                                   window_tokens=None,
                                   max_tokens=max_new, slot=None, reused=None, thread=threading.get_ident(),
                                   api="anthropic" if path == "/v1/messages" else "openai",
-                                  model=getattr(self.request_ctx, "model", None) or self.model)
+                                  model=self.request_model, reasoning_effort=prepared.get("reasoning_effort"),
+                                  vision_route=prepared.get("vision_route"), vision_encode_ms=prepared.get("vision_encode_ms"))
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
@@ -2299,6 +2325,9 @@ class Service:
                             self.history.append({
                                 "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
                                 "time": started, "duration_s": round(now_done - started, 1), "finish": finish,
+                                "model": st.get("model"), "n_ctx": self.engine.max_context,
+                                "reasoning_effort": st.get("reasoning_effort"),
+                                "vision_route": st.get("vision_route"), "vision_encode_ms": st.get("vision_encode_ms"),
                                 "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
                                 "prompt_ms": last.get("prompt_ms"),
                                 "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)
@@ -2436,7 +2465,7 @@ class Service:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,
                                   slot=None, reused=None, thread=threading.get_ident(), api="completions",
-                                  model=self.request_model)
+                                  model=self.request_model, reasoning_effort=None, vision_route=None, vision_encode_ms=None)
                         if par:
                             self.live_reqs[id(st)] = (st, rate)
                             self.status.update(st)
@@ -2574,6 +2603,7 @@ class Service:
                             self.history.append({
                                 "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st),
                                 "time": started, "duration_s": round(time.time() - started, 1), "finish": finish,
+                                "model": st.get("model"), "n_ctx": self.engine.max_context,
                                 "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": n,
                                 "prompt_ms": last.get("prompt_ms"),
                                 "decode_tok_s": round(last["generated"] / (last["decode_ms"] / 1000), 1)

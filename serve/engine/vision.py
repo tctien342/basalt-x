@@ -178,6 +178,20 @@ def video_rows(line: str) -> VideoRows:
     return VideoRows(int(w[1]), int(w[2]) * int(w[3]), [float(t) for t in w[5].split(",")])
 
 
+def note_encode(report: dict | None, route: str, line: str) -> None:
+    """Report work from an encoder reply, not a cache hit or wall time in the bridge."""
+    if report is None:
+        return
+    report["vision_route"] = route
+    ms = line.split()[4:5]
+    try:
+        elapsed = int(ms[0]) if ms else None
+    except ValueError:
+        elapsed = None
+    total = report.get("vision_encode_ms", 0)
+    report["vision_encode_ms"] = total + elapsed if total is not None and elapsed is not None and elapsed >= 0 else None
+
+
 class Vision:
     """The resident `basalt-vision` encoder: `ENC <image> <out>` and `ENCV <video> <out>` lines in, embeddings out,
     cached by content hash."""
@@ -189,6 +203,7 @@ class Vision:
         for flag, var in (("--threads", "BASALT_VISION_THREADS"), ("--max-tokens", "BASALT_VISION_MAX_TOKENS")):
             if os.environ.get(var):
                 args += [flag, str(int(os.environ[var]))]
+        self.encoder_route = "gpu" if cfg.get("gpu") else "cpu"
         self._owns_log = owns_log
         if isinstance(log, (str, os.PathLike)):
             log = open(log, "a", encoding="utf-8")
@@ -404,11 +419,11 @@ class Vision:
         im.save(out, format="PNG", compress_level=1)
         return out.getvalue()
 
-    def encode(self, images: list[bytes]) -> tuple[Path, list[int]]:
+    def encode(self, images: list[bytes], *, report: dict | None = None) -> tuple[Path, list[int]]:
         """Encode a request's images (from read) into one embeddings file; return it and each image's token count."""
         pins = []
         try:
-            encoded = self._encode_pinned(images, pins)
+            encoded = self._encode_pinned(images, pins, **({"report": report} if report is not None else {}))
             combined = self.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
             try:
                 with open(combined, "wb") as f:
@@ -426,19 +441,20 @@ class Vision:
                         del self.pinned[k]
                 self._evict()
 
-    def encode_media(self, jobs: list) -> tuple[Path, list]:
+    def encode_media(self, jobs: list, *, report: dict | None = None) -> tuple[Path, list]:
         """Encode a request's images and videos, (kind, bytes, video options) in prompt order, into one embeddings
         file; return it and per item an image's token count or a video's VideoRows."""
         pins = []
         try:
-            images = self._encode_pinned([data for kind, data, _ in jobs if kind == "image"], pins)
+            telemetry = {"report": report} if report is not None else {}
+            images = self._encode_pinned([data for kind, data, _ in jobs if kind == "image"], pins, **telemetry)
             parts, k = [], 0
             for kind, data, opts in jobs:
                 if kind == "image":
                     parts.append(images[k])             # (verified bytes, token count)
                     k += 1
                 else:
-                    parts.append(self._encode_video(data, opts or {}, pins))   # (verified bytes, VideoRows)
+                    parts.append(self._encode_video(data, opts or {}, pins, **telemetry))   # (verified bytes, VideoRows)
             combined = self.dir / f"req-{uuid.uuid4().hex[:12]}.sve"
             try:
                 with open(combined, "wb") as f:
@@ -456,7 +472,7 @@ class Vision:
                         del self.pinned[k]
                 self._evict()
 
-    def _encode_video(self, data: bytes, opts: dict, pins: list[str]) -> tuple[bytes, VideoRows]:
+    def _encode_video(self, data: bytes, opts: dict, pins: list[str], report: dict | None = None) -> tuple[bytes, VideoRows]:
         """One video through ENCV, cached by its bytes and the sampling asked for."""
         words = " ".join(f"{k}={opts[k]!r}" if isinstance(opts[k], float) else f"{k}={opts[k]}" for k in sorted(opts))
         key = hashlib.sha256(data + b"\0" + words.encode()).hexdigest()[:32]
@@ -478,6 +494,8 @@ class Vision:
                                                                      "the vision encoder stopped"))
             os.replace(part, out)                                      # published whole
             rows = video_rows(line)
+            if report is not None:
+                note_encode(report, self.encoder_route, line)
             self.videos[key] = rows
             blob, _ = self._remember(key, out, rows.groups * rows.rows)
             return blob, rows
@@ -511,10 +529,10 @@ class Vision:
         if key in self.cache:
             self.cache[key] = self.cache.pop(key)
 
-    def _encode_pinned(self, images: list[bytes], pins: list[str]) -> list[tuple[bytes, int]]:
-        return [self._encode_one(data, pins) for data in images]
+    def _encode_pinned(self, images: list[bytes], pins: list[str], report: dict | None = None) -> list[tuple[bytes, int]]:
+        return [self._encode_one(data, pins, report) for data in images]
 
-    def _encode_one(self, data: bytes, pins: list[str]) -> tuple[bytes, int]:
+    def _encode_one(self, data: bytes, pins: list[str], report: dict | None = None) -> tuple[bytes, int]:
         rkey = hashlib.sha256(data).hexdigest()[:32]
         raw_keys = getattr(self, "raw_keys", {})
         with self.lock:
@@ -548,6 +566,8 @@ class Vision:
                 raise ValueError("the image could not be read: " + (line[4:] if line.startswith("ERR") else
                                                                      "the vision encoder stopped"))
             os.replace(part, out)                                      # published whole: a reader never sees half of it
+            if report is not None:
+                note_encode(report, self.encoder_route, line)
             return self._remember(key, out, int(line.split()[1]))
 
     def _enc(self, img: Path, out: Path) -> str:
@@ -651,6 +671,7 @@ class EngineVision(Vision):
     """The encoder inside the engine process (`--vision dynamic`): `ENC` lines go over the engine's own pipe, the engine
     borrows expert-cache slots for the encode and gives them back. Same cache, same files as the sidecar's."""
     in_engine = True
+    encoder_route = "gpu"
 
     def __init__(self, cfg: dict):
         self.dir = _vision_dir(cfg.get("engine_bin"))   # the engine process writes the .part: gate on its image label
@@ -688,7 +709,7 @@ class EngineVision(Vision):
         """Shutdown: the work folder goes with the embeddings cached in it."""
         shutil.rmtree(self.dir, ignore_errors=True)
 
-    def _encode_pinned(self, images: list[bytes], pins: list[str]) -> list[tuple[bytes, int]]:
+    def _encode_pinned(self, images: list[bytes], pins: list[str], report: dict | None = None) -> list[tuple[bytes, int]]:
         """Every image not cached yet goes to the engine in one ENC, so it borrows its slots once."""
         keys, datas = [], {}
         raw_keys = getattr(self, "raw_keys", {})
@@ -736,6 +757,7 @@ class EngineVision(Vision):
                         out = self.dir / f"{k}.sve"
                         os.replace(part, out)                 # published whole: a reader never sees half of it
                         results[k] = self._remember(k, out, n)
+                        note_encode(report, self.encoder_route, line)
             finally:
                 for img, part in jobs:
                     _unlink_quietly(img)
@@ -770,13 +792,20 @@ class AutoVision(EngineVision):
                 return False
         return True
 
-    def encode(self, images: list[bytes]) -> tuple[Path, list[int]]:
-        return self.cpu.encode(images) if self.on_cpu(images) else super().encode(images)
+    policy = "auto"
 
-    def encode_media(self, jobs: list) -> tuple[Path, list]:
+    def encode(self, images: list[bytes], *, report: dict | None = None) -> tuple[Path, list[int]]:
+        if report is not None:
+            report["vision_route"] = "cache"  # replaced only when the selected encoder does work
+        encode = self.cpu.encode if self.on_cpu(images) else super().encode
+        return encode(images, report=report)
+
+    def encode_media(self, jobs: list, *, report: dict | None = None) -> tuple[Path, list]:
+        if report is not None:
+            report["vision_route"] = "cache"
         if jobs and all(kind == "image" for kind, *_ in jobs) and self.on_cpu([data for _, data, *_ in jobs]):
-            return self.cpu.encode_media(jobs)
-        return super().encode_media(jobs)
+            return self.cpu.encode_media(jobs, report=report)
+        return super().encode_media(jobs, report=report)
 
     def unload(self):
         self.cpu.unload()

@@ -855,6 +855,7 @@ def make_handler(target: Service | Router):
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.finish()
                 self.svc.request_ctx.__dict__.pop("model", None)
+                self.svc.request_ctx.__dict__.pop("prepared", None)
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None

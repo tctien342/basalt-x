@@ -321,6 +321,11 @@ class ProcessEngine:
         self.can_stop = False            # READY <ctx> stop
         self.last = {}
         self.slot_drafts = {}
+        # the native command each request thread runs, the slot it numbered and when it was recorded (under slot_cv):
+        # a record belongs to one request's thread, and a restart drops them all, since no command outlives the engine
+        # that read it. The time is there for a reader that held a request's status across the record: a thread's ident
+        # comes back for a later request, and the time is what tells the two apart.
+        self.dispatch: dict[int, tuple[str, int | None, float]] = {}
         self.info = {}                   # INFO key=value facts
         self.video = None                # the in-engine encoder's VIDEO line: "on ..." or "off <reason>"
         self.conversation = {}           # the cache's figures from the engine's CONV lines; this process's only
@@ -1445,6 +1450,7 @@ class ProcessEngine:
                     self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
                 except EngineDied:
                     pass
+            self._forget_dispatch()     # done, failed or given up: this thread runs no native command
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, *, ucen=False):
@@ -1534,6 +1540,7 @@ class ProcessEngine:
                     else:
                         head = f"GENI {left}{gen_keys()} {embeddings}" if embeddings else f"GEN {left}{gen_keys()}"
                     self._send(f"{head} {ref()}")
+                    self._note_dispatch("SGEN" if solo_slot is not None else "GEN", solo_slot)
                     run0, run_size, yield_sent = len(out), size(), False
                     if solo_slot is not None:
                         self._hold(solo_slot, 0)                # the run overwrites what the slot held
@@ -1692,6 +1699,7 @@ class ProcessEngine:
                                     else f"BGEN {slot} {left}{gen_keys()}{more}{backfill}")
                             self.slot_thread[slot] = threading.get_ident()
                             self._send(f"{head} {ref()}")
+                            self._note_dispatch("BGEN", slot)
                         phase = "admit"
                         self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
                         self._ctl_erred = False
@@ -2034,14 +2042,50 @@ class ProcessEngine:
             return
         self.slot_owner[slot] = session
 
+    def _note_dispatch(self, mode: str, slot: int | None) -> None:
+        """This request thread now runs `mode`, the native command it sent, in `slot` (None: the command numbered no
+        slot). Called once the command's write and flush returned; the record is the thread's own, so no other
+        request's row can read it. slot_cv is a re-entrant lock: safe from inside its own block."""
+        with self.slot_cv:
+            self.dispatch[threading.get_ident()] = (mode, int(slot) if slot is not None else None, time.time())
+
+    def _forget_dispatch(self) -> None:
+        """This request thread's run ended: it owns no native command until its next one is sent."""
+        with self.slot_cv:
+            self.dispatch.pop(threading.get_ident(), None)
+
+    def dispatch_of(self, thread: int | None = None) -> dict | None:
+        """The native command the request running on `thread` (this thread by default) is in, and the slot it
+        numbered (None when the command ran over the whole engine), and `dispatch_at`, the `time.time()` the record was
+        written; None when that request runs none. It means the command whose write returned and whose run has not
+        ended: a numbered command answers only while its slot is still that same thread's, so a row another request
+        took never answers for the one that had it. `dispatch_at` belongs to this record alone: a request thread's
+        ident comes back for a later request, so a caller that held a status across the read compares the time."""
+        who = threading.get_ident() if thread is None else thread
+        with self.slot_cv:
+            mode, slot, at = self.dispatch.get(who, (None, None, None))
+            if mode is not None and slot is not None and (slot >= len(self.slot_busy) or not self.slot_busy[slot]
+                                                          or self.slot_thread[slot] != who):
+                mode, slot = None, None
+        return {"decode_mode": mode, "native_slot": slot, "dispatch_at": at} if mode else None
+
     def slot_view(self) -> list[dict]:
-        """Per batch slot: the thread whose request runs in it (None when idle) and the tokens it holds for the
-        next turn."""
+        """Per batch slot: the thread whose request runs in it (None when idle), the tokens it holds for the next
+        turn, and the native command that request is in, with the slot it numbered and when that was recorded
+        (`dispatch_at`; SGEN, BGEN - a GEN runs over the whole engine, so it owns no slot). All None for an idle slot:
+        what ran there before this request is not it."""
         if not self.batch:
             return []
         with self.slot_cv:
-            return [{"owner": self.slot_thread[b] if self.slot_busy[b] else None, "held": self.slot_held[b]}
-                    for b in range(self.batch)]
+            rows = []
+            for b in range(self.batch):
+                owner = self.slot_thread[b] if self.slot_busy[b] else None
+                mode, native, at = self.dispatch.get(owner, (None, None, None)) if owner is not None else (None, None, None)
+                if native is not None and native != b:  # a command in another slot is not this row's
+                    mode, native = None, None
+                rows.append({"owner": owner, "held": self.slot_held[b], "decode_mode": mode, "native_slot": native,
+                             "dispatch_at": at})
+            return rows
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                  pin_session=False, *, ucen=False):
@@ -2088,6 +2132,7 @@ class ProcessEngine:
         beat = heard
         soft_sent = False
         lp = None                                         # the P line of the next T line (logprobs)
+        self._note_dispatch("GEN", None)                  # GEN, GENI and GENT are all unnumbered
         try:
             while True:
                 if not soft_sent and stop_soon is not None and stop_soon.is_set():
@@ -2169,6 +2214,7 @@ class ProcessEngine:
                     err = line[4:].strip()
                     raise request_err(err, text.explain(err) if text is not None else None)
         finally:
+            self._forget_dispatch()
             if not done:                                  # consumer left early: STOP and drain to DONE
                 if self.can_stop:
                     try:
