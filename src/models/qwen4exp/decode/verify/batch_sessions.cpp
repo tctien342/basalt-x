@@ -146,6 +146,8 @@ bool Verifier::bind_session(SessionState* s, std::string& err) {
     SoloGraphs cur;
     std::copy(std::begin(exec_), std::end(exec_), std::begin(cur.exec));
     std::copy(std::begin(exec_nr_), std::end(exec_nr_), std::begin(cur.exec_nr));
+    std::copy(&exec_lw_[0][0], &exec_lw_[0][0] + 18, &cur.exec_lw[0][0]);
+    std::copy(&stale_lw_[0][0], &stale_lw_[0][0] + 18, &cur.stale_lw[0][0]);
     cur.commit = commit_exec_;
     std::copy(std::begin(stale_), std::end(stale_), std::begin(cur.stale));
     std::copy(std::begin(stale_nr_), std::end(stale_nr_), std::begin(cur.stale_nr));
@@ -163,10 +165,12 @@ bool Verifier::bind_session(SessionState* s, std::string& err) {
     }
     std::copy(std::begin(nx.exec), std::end(nx.exec), std::begin(exec_));
     std::copy(std::begin(nx.exec_nr), std::end(nx.exec_nr), std::begin(exec_nr_));
+    std::copy(&nx.exec_lw[0][0], &nx.exec_lw[0][0] + 18, &exec_lw_[0][0]);
     commit_exec_ = nx.commit;
     for (int t = 0; t < 9; ++t) {
         stale_[t] = (other || nx.stale[t]) && exec_[t] != nullptr;
         stale_nr_[t] = (other || nx.stale_nr[t]) && exec_nr_[t] != nullptr;
+        for (int a = 0; a < 2; ++a) stale_lw_[a][t] = (other || nx.stale_lw[a][t]) && exec_lw_[a][t] != nullptr;
     }
     stale_commit_ = (other || nx.stale_commit) && commit_exec_ != nullptr;
     ss_ = s;

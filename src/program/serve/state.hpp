@@ -275,7 +275,7 @@ public:
     size_t check_pool{};
     uint64_t check_bytes{};
     uint64_t check_clock{};
-    bool cvec_cached{};
+    uint32_t cvec_cached{};   // the profile (Conversation::cvec) of the solo session's cells
     std::optional<basalt::core::ConversationCache> conversations;
     basalt::core::RefusalEpisodes parking_refusals;
     // the disk tier under it (--conversation-cache-dir): what leaves the session or the RAM cache is written there,
@@ -285,7 +285,7 @@ public:
     static constexpr int64_t kDiskStaleTokens = 4096;   // a stored copy this close to the chain's end is kept
     static constexpr uint64_t kDiskQueueCap = 4ull << 30;   // images waiting for the writer, in RAM
     uint64_t disk_floor{};
-    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec);
+    bool disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint32_t cvec);
     int64_t pp_total{};
     int64_t pp_from{};
     int64_t pp_next_check{};
@@ -325,7 +325,7 @@ public:
         int64_t match = 0;   ///< the tokens of the prompt the slot's conversation continues (another conversation sharing a head: 0)
         int64_t held = 0;    ///< the tokens it holds
     };
-    std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media, int profile) const;
+    std::vector<SlotMeet> slot_meets(const std::vector<int32_t>& prompt, bool media, int64_t profile) const;
     /// Holds a prompt and returns its handle.
     uint64_t hold_prompt(HeldPrompt&& p);
     /// PROMPTI [img] <id,id,...>, from the input thread: held and answered.
@@ -365,7 +365,7 @@ public:
         bool cached = false;           ///< idle, and its sessions still hold `ids`
         double idle_busy = 0;          ///< the busy clock (busy_now) when it last became idle holding `ids`
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
-        bool cvec = true;              ///< the control vector setting `ids` were read with
+        uint32_t cvec = 1;             ///< the profile `ids` were read with (control vector / ucen, K/V adapters)
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's
@@ -473,7 +473,8 @@ public:
     struct SoloBook {
         std::vector<int32_t> live;
         std::vector<ImgKey> live_imgs;
-        bool live_ok = false, cvec = true;
+        bool live_ok = false;
+        uint32_t cvec = 1;
         std::vector<ConvCheckpoint> checks;
     };
     SoloBook* solo_out{};
@@ -493,7 +494,7 @@ public:
         }
     }
     std::vector<ConvCheckpoint>& solo_checks() { return solo_out != nullptr ? solo_out->checks : checks; }
-    bool solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
+    uint32_t solo_cvec() const { return solo_out != nullptr ? solo_out->cvec : cvec_cached; }
     bool solo_busy{};                    ///< a request reads or decodes in the solo session
     double solo_idle_busy{};             ///< the busy clock when the solo conversation last became idle
     double solo_park_noted = -1;         ///< as BSlot::park_noted

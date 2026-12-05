@@ -42,15 +42,18 @@ process and the same weights:
 
 - `kind: "lora"` is a PEFT adapter directory. Only `adapter_config.json` and `adapter_model.safetensors` are read, and
   only as data. `strength` multiplies the adapter's alpha/r. DoRA, `modules_to_save`, rank/alpha patterns, biases, and
-  targets other than lm_head, attention q/k/v/o, linear-attention in_proj_qkv/z/a/b and out_proj, and the shared
-  expert's gate/up/down are refused at start.
+  targets other than lm_head, attention q/k/v/o, linear-attention in_proj_qkv/z and out_proj, and the shared
+  expert's gate/up/down are refused at start. Linear-attention in_proj_a/in_proj_b (the GDN gate inputs) are refused
+  with an error that names them.
 - `kind: "ucen"` is the engine's `--ucen-artifact`: its `path`, or else the one given on the command line. There is at
   most one.
 - The entry's `alias` must be one of the aliases, with no adapters. `hidden` aliases are served but not listed.
 - A request for an alias whose adapters the engine does not run gets a 400 `model_not_available` that names the adapter.
-  This build runs head (lm_head) adapters only. Aliases using layer adapters are refused until the engine runs them.
 - Head-only adapters leave the K/V as base, so they share base's (or ucen's) cached conversations. Adapters that change
-  layers will get their own conversation profile.
+  layers get their own conversation profile (ucen plus the K/V-changing adapter set): their conversations, prefix
+  matches and disk entries are never reused by another set.
+- A window with a layer-adapter row runs a separate set of captured graphs (the adapter hooks, some fused paths off);
+  all-base windows keep the base graphs and speed. The MTP drafter stays base: adapters change acceptance, not output.
 
 ## Checks at start
 

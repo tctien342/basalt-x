@@ -28,8 +28,8 @@ void Verifier::refresh_ar() {
 }
 
 bool Verifier::capture(int T, std::string& err) {
-    cudaGraphExec_t& exec_t = ar_off_ ? exec_nr_[T] : exec_[T];
-    bool& stale_t = ar_off_ ? stale_nr_[T] : stale_[T];
+    cudaGraphExec_t& exec_t = solo_exec(T);
+    bool& stale_t = solo_stale(T);
     if (exec_t != nullptr && !stale_t) return true;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it

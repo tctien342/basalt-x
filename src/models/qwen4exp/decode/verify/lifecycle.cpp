@@ -59,12 +59,18 @@ Verifier::~Verifier() {
         if (e) cudaGraphExecDestroy(e);
     for (auto& e : exec_nr_)
         if (e) cudaGraphExecDestroy(e);
+    for (auto& row : exec_lw_)
+        for (auto& e : row)
+            if (e) cudaGraphExecDestroy(e);
     if (commit_exec_) cudaGraphExecDestroy(commit_exec_);
     for (auto& kv : solo_sets_) {
         for (auto& e : kv.second.exec)
             if (e) cudaGraphExecDestroy(e);
         for (auto& e : kv.second.exec_nr)
             if (e) cudaGraphExecDestroy(e);
+        for (auto& row : kv.second.exec_lw)
+            for (auto& e : row)
+                if (e) cudaGraphExecDestroy(e);
         if (kv.second.commit) cudaGraphExecDestroy(kv.second.commit);
     }
     for (auto& kv : exec_bm_)
@@ -207,9 +213,19 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
               mapped(64, (void**) &h_head_from_, (void**) &m_head_from_) &&
               mapped(T * K * N * 4, (void**) &h_ymiss_, (void**) &m_ymiss_);
     if (!ok) { err = "verify: mapped staging allocation failed"; return false; }
-    // the head adapters, where the head is: their tables on this device and the rows' masks
-    if (head_ != nullptr && le_ >= g.n_layers && basalt::kernels::lora_head_mask() != 0) {
-        if (!basalt::kernels::lora_head_replicate(g.n_embd, n_vocab_, err)) return false;
+    // the head adapters, where the head is, and the layer modules of [lb_, le_): their tables on this device and the
+    // rows' masks
+    lora_head_on_ = head_ != nullptr && le_ >= g.n_layers && basalt::kernels::lora_head_mask() != 0;
+    lora_layers_ = basalt::kernels::lora_layer_mask(lb_, le_);
+    lora_win_ = false;
+    if (lora_head_on_ && !basalt::kernels::lora_head_replicate(g.n_embd, n_vocab_, err)) return false;
+    if (lora_layers_ != 0) {
+        uint64_t bytes = 0;
+        if (!basalt::kernels::lora_layer_replicate(lb_, le_, err, &bytes)) return false;
+        basalt::log::info("basalt verify", "LoRA layer modules of layers [%lld, %lld): %.1f MiB on this card", (long long) lb_,
+                          (long long) le_, bytes / 1048576.0);
+    }
+    if (lora_head_on_ || lora_layers_ != 0) {
         if (!mapped(T * 4, (void**) &lora_rows_h_, (void**) &lora_rows_d_)) {
             err = "verify: mapped staging allocation failed";
             return false;
@@ -278,6 +294,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sh_up_ = b.take<float>(T * (uint64_t) g.ffn_width()); sh_g_ = b.take<float>(T + 4);
         head_logits_ = b.take<float>(T * (uint64_t) n_vocab_);
         if (lora_rows_d_ != nullptr) lora_scratch_ = b.take<float>((uint64_t) basalt::kernels::lora_head_scratch_floats((int) T));
+        if (lora_layers_ != 0) lora_sh_scratch_ = b.take<float>((uint64_t) basalt::kernels::lora_head_scratch_floats((int) T));
         if (head_ != nullptr && head_->vproxy() != nullptr) {
             vhead_scratch_ = b.take<uint8_t>(basalt::kernels::q6k_vhead_scratch_bytes());
             head_from_d_ = b.take<int32_t>(4);

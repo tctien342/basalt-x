@@ -220,7 +220,8 @@ std::string QfnEngine::info_words() {
                   (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
     const std::string lora = basalt::kernels::lora_info();
-    return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ");
+    return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") +
+           (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ");
 }
 
 // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made

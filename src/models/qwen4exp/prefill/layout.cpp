@@ -370,6 +370,8 @@ bool Prefill::carve(size_t T, void* alloc) {
     }
     m.ple_emb = o.take<float>(T * N, ok);
     m.ple_norm = o.take<float>((size_t) basalt::kernels::ple_hc_dim(), ok);
+    m.lora_scr = basalt::kernels::lora_kv_mask() != 0 ? o.take<float>((size_t) basalt::kernels::lora_scratch_floats((int) T), ok)
+                                                       : nullptr;
     if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, m.stage, ok);
     m.T = (int64_t) T;
     return ok;
@@ -446,6 +448,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     for (int i = 0; i < ring_slots(T); ++i) o.take<uint8_t>((size_t) MAXBLOB(), ok);
     f(T * N);
     f((size_t) basalt::kernels::ple_hc_dim());
+    if (basalt::kernels::lora_kv_mask() != 0) f((size_t) basalt::kernels::lora_scratch_floats((int) T));
     basalt::kernels::KvHostPools stage;
     if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, stage, ok);
     return o.used + kSizingSlack;

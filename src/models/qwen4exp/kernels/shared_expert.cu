@@ -102,7 +102,7 @@ constexpr bool fused_swiglu_q81_enabled() { return true; }
 
 void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& nw,
                          const uint16_t* gate_inp_bf16, float* gate, float* up, float* g, float* out, int64_t n_embd,
-                         int64_t n_ff, void* stream) {
+                         int64_t n_ff, void* stream, const SharedHook* hook) {
     if (n_tok < 1 || n_tok > 64 || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream)
         throw std::invalid_argument("shared_expert_multi: needs 1..64 tokens, native weights, scratch and a stream");
     cudaStream_t cs = (cudaStream_t) stream;
@@ -110,8 +110,10 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
     const void* x_q8_1 = nw.q8_1;
     native_mmvq(nw.gate_type, nw.gate_data, x_q8_1, gate, (int) n_embd, (int) n_ff, n_tok, stream);
     native_mmvq(nw.up_type, nw.up_data, x_q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
+    if (hook) (*hook)(0);
     native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
     native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
+    if (hook) (*hook)(1);
     if (n_tok > 1) {   // one gemv for all rows (outputs identical), fused sigmoid+scale
         bf16_gemv_fp32_mmvf_multi(x, n_embd, gate_inp_bf16, g, 1, n_embd, 1, n_tok, stream);
         launch_pdl(sigmoid_scale_rows_kernel, dim3((unsigned) ((n_embd + THREADS - 1) / THREADS), (unsigned) n_tok),
@@ -126,7 +128,8 @@ void shared_expert_multi(int n_tok, const float* x, const NativeSharedWeights& n
 }
 
 void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* gate, float* up, float* out,
-                              int64_t n_embd, int64_t n_ff, void* stream, void* stream2, void* join) {
+                              int64_t n_embd, int64_t n_ff, void* stream, void* stream2, void* join,
+                              const SharedHook* hook) {
     if (n_tok < 1 || n_tok > 64 || !nw.q8_1 || !nw.gate_data || !nw.up_data || !nw.down_data || !stream ||
         (stream2 != nullptr && join == nullptr))
         throw std::invalid_argument("shared_expert_multi_rows: needs 1..64 tokens, native weights, rows and a stream");
@@ -139,8 +142,10 @@ void shared_expert_multi_rows(int n_tok, const NativeSharedWeights& nw, float* g
     } else {
         native_mmvq(nw.up_type, nw.up_data, nw.q8_1, up, (int) n_embd, (int) n_ff, n_tok, stream);
     }
+    if (hook) (*hook)(0);
     native_swiglu_quantize_q8_1(gate, up, nw.q8_1, (int) n_ff, n_tok, stream);
     native_mmvq(nw.down_type, nw.down_data, nw.q8_1, out, (int) n_ff, (int) n_embd, n_tok, stream);
+    if (hook) (*hook)(1);
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) throw std::runtime_error(std::string("shared_expert_multi_rows: ") + cudaGetErrorString(e));
 }

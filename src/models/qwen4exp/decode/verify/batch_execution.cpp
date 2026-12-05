@@ -58,6 +58,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             return false;
         }
     refresh_ar();
+    lora_win_ = false;   // a row whose slot's adapters change this stage's layers: the adapter graphs
+    for (int s = 0; s < S; ++s) lora_win_ = lora_win_ || (slots_[(size_t) slots[s]]->lora & lora_layers_) != 0;
     // a row count's graphs are captured by its first window, with room made for them first (they are never warmed)
     if (graph_room && (exec_bm_[bkey(R)] == nullptr || commit_bm_[R] == nullptr) && !graph_room(kBatchGraphBytes, err)) {
         // the cache cannot give more: a row count that has not run lately gives up its graphs instead

@@ -40,6 +40,10 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     if (!native_proj(m.gemm, wk, m.mixed_h, m.Kc, T, v.name("attn_k.weight"), err)) return false;
     if (!native_proj(m.gemm, wv, m.mixed_h, m.Vc, T, v.name("attn_v.weight"), err)) return false;
     if (!native_proj(m.gemm, wq, m.mixed_h, m.Qf, T, v.name("attn_q.weight"), err)) return false;
+    if (!lora(lora::kK, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Kc) ||
+        !lora(lora::kV, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Vc) ||
+        !lora(lora::kQ, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Qf))
+        return false;
     if (!bf16_proj(m.gemm, wik, m.mixed_bf, m.idx_raw, T, v.name("indexer.k_proj.weight"), err)) return false;
     if (!bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err)) return false;
     norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0, basalt::kernels::rope_scaling(),
@@ -256,6 +260,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
         }
     }
     if (!native_proj(m.gemm, wo, m.attn_h, m.bo, T, v.name("attn_output.weight"), err)) return false;
+    if (!lora(lora::kO, m.attn_h, nullptr, basalt::kernels::kLoraInF16, m.bo)) return false;
     ++qsa_index;
     return true;
 }

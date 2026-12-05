@@ -10,7 +10,8 @@
 //               B  out x rank  BF16, row-major
 //
 // The delta of a module on an input row x is  y += scale * B (A x).  A kind the engine does not run yet makes the
-// adapter not runnable (it is listed, a request for it is refused); an unknown kind or a malformed file is a load error.
+// adapter not runnable (it is listed, a request for it is refused); an unknown kind, in_proj_a/b or a malformed file is
+// a load error.
 #pragma once
 
 #include <cmath>
@@ -39,10 +40,11 @@ inline const char* kind_name(uint32_t k) {
     return k < kKindCount ? names[k] : "?";
 }
 
-/// The kinds this build applies.  Phase B adds the layer kinds here and in the verifier.
-inline bool kind_runs(uint32_t k) { return k == kHead; }
+/// The kinds this build applies: the head, full attention q/k/v/o, linear attention qkv/z/out, the shared expert.
+/// in_proj_a/b (the GDN gates' inputs, computed inside the gate kernels) are refused when the file is read.
+inline bool kind_runs(uint32_t k) { return k < kKindCount && k != kGdnA && k != kGdnB; }
 
-constexpr int kMaxAdapters = 32;   // one bit each in a request's `lora=` mask
+constexpr int kMaxAdapters = 31;   // one bit each in a request's `lora=` mask (and in a conversation's profile, << 1)
 constexpr uint32_t kMaxRank = 64;
 
 struct Module {
@@ -98,6 +100,8 @@ inline std::string parse(const std::string& name, const std::vector<char>& bytes
         const std::string where = "module " + std::to_string(i) + " (" + kind_name(m.kind) + ", layer " +
                                   std::to_string(m.layer) + "): ";
         if (m.kind >= kKindCount) return where + "unknown kind " + std::to_string(m.kind);
+        if (m.kind == kGdnA || m.kind == kGdnB)
+            return where + "in_proj_a/in_proj_b adapters are not supported (the GDN gate inputs)";
         if (m.rank < 1 || m.rank > kMaxRank) return where + "rank must be 1.." + std::to_string(kMaxRank);
         if (!std::isfinite(m.scale)) return where + "non-finite scale";
         if (m.kind == kHead) {

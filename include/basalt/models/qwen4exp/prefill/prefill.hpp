@@ -93,6 +93,8 @@ public:
     /// next runs; the buffers and the layer range stay.
     void set_session(core::SessionState& ss);
     void set_ucen(bool enabled) { ucen_ = enabled; }
+    /// The slot's LoRA adapters (kernels/lora.hpp): each chunk's projections take their layer modules.
+    void set_lora(uint32_t mask) { lora_ = mask; }
 
     /// The share of the streamed experts' bytes DMA-able straight from pinned RAM (1 = all); sizes the prompt path's
     /// lend cap.
@@ -229,6 +231,7 @@ private:
     kernels::cpu::ExpertPool* cpu_pool_ = nullptr;
     int64_t stage_lb_ = 0, stage_le_ = -1;
     bool ucen_ = false;
+    uint32_t lora_ = 0;
     int64_t head_chunk_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     int64_t df_ld_ = 0, df_rows_ = 0;

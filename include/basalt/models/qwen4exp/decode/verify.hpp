@@ -516,7 +516,9 @@ private:
     int last_nseg_ = 0, last_seg_slot_[basalt::kernels::kVerifyMaxT] = {}, last_seg_len_[basalt::kernels::kVerifyMaxT] = {};   ///< its segments
     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
-    uint64_t bkey(int S) const { return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull); }
+    uint64_t bkey(int S) const {
+        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (lora_win_ ? (1ull << 62) : 0ull);
+    }
     /// Instantiates a finished batch capture as the executable of a new key.
     bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
     std::vector<basalt::kernels::SamplerParams> slot_sp_;
@@ -625,16 +627,22 @@ private:
     bool ple_side_ = false;          // the window's graph computes them there (the host raises h_flag_[8] with the rows)
     cudaGraphExec_t exec_[9] = {};
     cudaGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
+    cudaGraphExec_t exec_lw_[2][9] = {};   // adapter windows (lora_win_), [ar_off_][T]
     cudaGraphExec_t commit_exec_ = nullptr;
     struct SoloGraphs {
-        cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, commit = nullptr;
-        bool stale[9] = {}, stale_nr[9] = {}, stale_commit = false;   // still pointed at an earlier session
+        cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, exec_lw[2][9] = {}, commit = nullptr;
+        bool stale[9] = {}, stale_nr[9] = {}, stale_lw[2][9] = {}, stale_commit = false;   // still pointed at an earlier session
     };
     std::map<SessionState*, SoloGraphs> solo_sets_;   // the solo graphs of the sessions not bound now
     // One set of solo graphs serves the other sessions (the slots) besides init's: a session bound without its own takes
     // that set, and each graph is pointed at it on its next capture (cudaGraphExecUpdate of the same work, no new memory).
     SessionState* home_ss_ = nullptr;
-    bool stale_[9] = {}, stale_nr_[9] = {}, stale_commit_ = false;
+    bool stale_[9] = {}, stale_nr_[9] = {}, stale_lw_[2][9] = {}, stale_commit_ = false;
+    /// The solo graph of a T-row window as the next window runs it (adapter / doorbell / zero-doorbell).
+    cudaGraphExec_t& solo_exec(int T) { return lora_win_ ? exec_lw_[ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
+    bool& solo_stale(int T) { return lora_win_ ? stale_lw_[ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
+    cudaGraphExec_t solo_exec(int T) const { return lora_win_ ? exec_lw_[ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
+    bool solo_stale(int T) const { return lora_win_ ? stale_lw_[ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
     /// `graph` into `ex`: an update of a graph that points at another session's state, else a new instance.
     bool place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags);
 
@@ -645,9 +653,20 @@ private:
     int wide_k_ = 0;
     int64_t wide_from_ = 1ll << 40;
     uint8_t* ucen_rows_d_ = nullptr;
-    uint32_t* lora_rows_h_ = nullptr;   // per row: its slot's LoRA mask (the head's stage only), mapped
+    // LoRA adapters (kernels/lora.hpp).  A window with a row whose slot names an adapter with layer modules in
+    // [lb_, le_) is an "adapter window": its own graphs (exec_lw_, the batch key's bit 62) with the masked hooks after
+    // each adapted projection and the paths that never materialize a projection's output off (the GDN mid chain, the
+    // key-head split, the forked z, the QSA wide prelude).  Other windows keep their graphs, untouched.
+    uint32_t* lora_rows_h_ = nullptr;   // per row: its slot's LoRA mask (stages with head or layer modules), mapped
     uint32_t* lora_rows_d_ = nullptr;
-    float* lora_scratch_ = nullptr;
+    float* lora_scratch_ = nullptr;      // the head's and the mixers' hooks
+    float* lora_sh_scratch_ = nullptr;   // the shared expert's hooks (its side stream)
+    bool lora_head_on_ = false;          // the head's stage, with head adapters
+    uint32_t lora_layers_ = 0;           // the adapters with layer modules in [lb_, le_)
+    bool lora_win_ = false;              // the next window is an adapter window
+    /// y (T rows) += layer l's module `kind` of each row's adapters (an adapter window's hook; throws on a launch error).
+    void lora_layer(int kind, int64_t l, const void* x, const float* x2, int input, float* y, int T, cudaStream_t s,
+                    bool side = false) const;
     /// The head adapters' delta on the window's logits, for rows [0, T) (none without head adapters).
     void lora_head(int T, cudaStream_t s) const;
     int32_t* h_tok_ = nullptr;   int32_t* m_tok_ = nullptr;     // T

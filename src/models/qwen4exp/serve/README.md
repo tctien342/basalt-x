@@ -4,4 +4,4 @@
 
 The packed verifier can hold up to 64 rows across slots, but one sequence uses at most 8 rows, including its anchor. `verify.cpp` clamps the serving window (MTP, suffix, and deferred prompt reads) to that per-sequence limit without changing the configured packed allocation. A nominal wider `--spec` is not wider per-slot MTP.
 
-`QfnSession::set_lora` sets a slot's LoRA mask on every stage, just as `set_ucen` sets the ucen flag. `lora_runnable()` is the set of mask bits the loaded adapters allow. The INFO line reports `lora=NAME:r|-,...` in `--lora` order.
+`QfnSession::set_lora` sets a slot's LoRA mask on every stage, just as `set_ucen` sets the ucen flag. `lora_runnable()` is the set of mask bits the loaded adapters allow. The INFO line reports `lora=NAME:r|-,...` in `--lora` order and `lora_kv=<decimal mask>`, the adapters with layer modules (they change the K/V). The slot reads set the stages' prefill `set_lora` beside `set_ucen`.

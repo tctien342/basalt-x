@@ -563,6 +563,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     sp.set_ucen(slot.ucen);
+    sp.set_lora(slot.lora);
     // A layer split's later stages read into the slot's own state on their cards too, not their solo session. The
     // binding ends with this part (on every exit, cancellation included): the stages' Prefill holds its solo session
     // between parts, as the verifier resumes the slot.
@@ -574,6 +575,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
                 auto& st = *chain[--bound];
                 st.sp.set_session(st.ss);
                 st.sp.set_ucen(st.ss.ucen);
+                st.sp.set_lora(st.ss.lora);
             }
         }
     } restore{stages};
@@ -582,6 +584,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         ++restore.bound;
         stages[k]->sp.set_session(sviews[k][(size_t) b]);
         stages[k]->sp.set_ucen(sviews[k][(size_t) b].ucen);
+        stages[k]->sp.set_lora(sviews[k][(size_t) b].lora);
     }
     read_ids_.resize((size_t) last + 1);
     for (size_t i = 0; i < read_ids_.size(); ++i) read_ids_[i] = ids32[i];

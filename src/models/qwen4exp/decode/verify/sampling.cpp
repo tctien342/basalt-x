@@ -43,13 +43,19 @@ bool Verifier::set_logit_bias(const std::vector<float>& bias, std::string& err) 
 }
 
 void Verifier::lora_head(int T, cudaStream_t s) const {
-    if (lora_rows_d_ != nullptr) basalt::kernels::lora_head_apply(head_logits_, head_mixed_, T, lora_rows_d_, lora_scratch_, s);
+    if (lora_head_on_) basalt::kernels::lora_head_apply(head_logits_, head_mixed_, T, lora_rows_d_, lora_scratch_, s);
+}
+
+void Verifier::lora_layer(int kind, int64_t l, const void* x, const float* x2, int input, float* y, int T, cudaStream_t s,
+                          bool side) const {
+    if (lora_win_)
+        basalt::kernels::lora_apply(kind, l, x, x2, input, y, T, lora_rows_d_, 0, side ? lora_sh_scratch_ : lora_scratch_, s);
 }
 
 int Verifier::head_keep() const {
     using namespace basalt::kernels;
     // a head adapter moves logits the screen did not bound: its rows take the exact head
-    if (lora_rows_d_ != nullptr && ss_ != nullptr && (ss_->lora & lora_head_mask()) != 0) return 0;
+    if (lora_head_on_ && ss_ != nullptr && (ss_->lora & lora_head_mask()) != 0) return 0;
     if (!head_sampling_) return 1;   // the recorded greedy pick only
     if (sampling_.logit_bias != nullptr) return 0;
     if (hist_d_ != nullptr && sampling_.penalty_last_n > 0 &&
@@ -91,7 +97,7 @@ bool Verifier::exact_head_rows(int T, std::string& err) {
         return false;
     }
     if (head_ == nullptr || !head_->loaded() || head_->type() != 14 || vhead_scratch_ == nullptr || hs_rows_ > 0 ||
-        lora_rows_d_ != nullptr ||   // the window recorded the exact head (record_head)
+        lora_head_on_ ||   // the window recorded the exact head (record_head)
         g_ == nullptr || !q6k_vhead_supported((int) g_->n_embd, (int) n_vocab_, T))
         return true;                         // this window's head was exact
     const OnDevice on_device(device_);

@@ -14,6 +14,8 @@
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/lora_file.hpp"
 #include <algorithm>
 #include <atomic>
 #include <string>
@@ -23,6 +25,7 @@
 
 namespace basalt::prefill {
 using namespace detail;
+namespace lora = basalt::models::qwen4exp::lora;
 
 /// The two-pass QSA scorer's device counters (--exp qsa_two_pass_check=1), logged and zeroed at a prompt's end.
 void log_two_pass_counts(cudaStream_t cs);
@@ -81,6 +84,9 @@ struct Prefill::Run::Chunk {
     bool start_stream();
     bool publish_route(int64_t layer);
     bool layer(int64_t l);
+    // y (T rows) += the slot's LoRA modules (kind, the current layer) on input x (kernels/lora.hpp)
+    bool lora(int kind, const void* x, const float* x2, int input, float* y);
+    int64_t cur_layer = -1;
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
     bool moe(int64_t l, const core::LayerView& v);

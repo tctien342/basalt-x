@@ -376,6 +376,8 @@ public:
     virtual KvPoolCells physical_kv_pool() const { return {}; }
     virtual bool has_ucen() const { return false; }
     virtual void set_ucen(bool) {}
+    /// The LoRA adapters (mask bits) that change the K/V: a conversation's profile carries them.
+    virtual uint32_t lora_kv_mask() const { return 0; }
     /// The LoRA adapters (one bit per --lora) a request may name; 0 without any.
     virtual uint32_t lora_runnable() const { return 0; }
     /// The adapters this session's rows apply from now on (a subset of lora_runnable()).

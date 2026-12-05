@@ -158,7 +158,7 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     """Each alias as this engine can serve it. `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
     per lora adapter, whether it has a module other than the head (its conversion); `ucen_given`: the engine was
     launched with --ucen-artifact (its start fails without INFO ucen=1). Before the engine reports its adapters, an
-    adapter is taken as run when it changes only the head, the one kind every engine with --lora applies."""
+    adapter is taken as run (the engine refuses to start on one it cannot apply)."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     out = {}
@@ -176,10 +176,10 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
             layers = kv_affecting.get(name, True)
             if layers:
                 kv.append(name)
-            runs = engine.get(name, False) if engine is not None else not layers
+            runs = engine.get(name, False) if engine is not None else True
             if not runs and why is None:
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
-                       f"adapter {name!r} changes the model's layers, which this engine does not run adapters on yet")
+                       f"adapter {name!r} is not run by this engine")
         out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why)
     return out
 
@@ -327,6 +327,8 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         full = layer >= 0 and layer % g.attn_every == g.attn_every - 1
         if (mod in ATTN_KINDS and not full) or (mod in GDN_KINDS and full):
             raise AdapterError(f"{where}: layer {layer} has no {mod}")
+        if mod in ("in_proj_a", "in_proj_b"):
+            raise AdapterError(f"{where}: in_proj_a/in_proj_b adapters are not supported (the GDN gate inputs)")
         if mod == "lm_head" and (a.shape[1] != g.n_embd or b.shape[0] != g.n_vocab):
             raise AdapterError(f"{where}: {b.shape[0]} x {a.shape[1]}, the head is {g.n_vocab} x {g.n_embd}")
         qk = 2 * g.k_heads * g.head                   # GDN qkv: q and k rows, then the value heads
@@ -338,10 +340,6 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
             if b.shape[0] != g.v_heads * g.head:
                 raise AdapterError(f"{where}: {b.shape[0]} rows")
             b = b[gdn_index(b.shape[0], 0, g)]
-        elif mod in ("in_proj_a", "in_proj_b"):
-            if b.shape[0] != g.v_heads:
-                raise AdapterError(f"{where}: {b.shape[0]} rows")
-            b = b[gdn_block_source(g.v_heads, g.k_heads)]
         elif mod == "out_proj":
             if a.shape[1] != g.v_heads * g.head:
                 raise AdapterError(f"{where}: {a.shape[1]} columns")

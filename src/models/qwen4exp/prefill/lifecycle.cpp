@@ -122,6 +122,7 @@ bool Prefill::init(const core::WeightTable& wt, const core::ModelGeometry& g, co
         err = "prefill: the stage's layer range is wrong";
         return false;
     }
+    if (!basalt::kernels::lora_layer_replicate(stage_lb_, stage_le_, err)) return false;   // (once per device)
     for (int b = 0; next_ != nullptr && b < 2; ++b)
         if (!m.hand[b] && core::host_alloc((void**) &m.hand[b], (size_t) chunk * D * 4, cudaHostAllocPortable) != cudaSuccess) {
             err = "prefill: the layer split's hand-off buffers";

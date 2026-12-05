@@ -1461,11 +1461,13 @@ class ProcessEngine:
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, *, ucen=False, lora=0):
-        # lora: head adapters only (Phase A), which leave the K/V as base: the conversation profile stays ucen's
         adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
         keys = self.sampling_keys(sampling or {}) + adapter
-        if self.ucen_artifact and session is not None:
-            session = (ucen, session)  # do not let a client session own the other profile's conversation
+        # the conversation profile: ucen and the adapters that change the K/V (INFO lora_kv; head adapters leave it
+        # base). A client session does not own another profile's conversation.
+        kv = lora & int(self.info.get("lora_kv") or 0)
+        if session is not None and (self.ucen_artifact or kv):
+            session = (ucen, kv, session)
         out: list[int] = []
         pending: list[int] = []
         left = int(max_new)
@@ -1481,7 +1483,7 @@ class ProcessEngine:
                 meet, epoch = [], []
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
-                meet = self._meet(handle, self.gen, ucen=True) if ucen else self._meet(handle, self.gen)
+                meet = self._meet(handle, self.gen, adapter) if adapter else self._meet(handle, self.gen)
                 epoch = snap
 
         def gen_keys() -> str:      # a run that continues after tokens were generated tells the grammar where the prompt ends
@@ -1956,10 +1958,10 @@ class ProcessEngine:
         except (IndexError, ValueError):
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
 
-    def _meet(self, handle: int, born: int, *, ucen=False) -> list[int]:
-        """Per slot, the tokens of the held prompt its idle conversation covers (the engine's matching); the caller
-        holds the control lines. The engine's counts of what each idle slot holds also correct ours."""
-        adapter = " ucen=1" if ucen else ""
+    def _meet(self, handle: int, born: int, adapter: str = "") -> list[int]:
+        """Per slot, the tokens of the held prompt its idle conversation covers (the engine's matching, within the
+        profile `adapter`'s ` ucen=1` / ` lora=<hex>` keys select); the caller holds the control lines. The engine's
+        counts of what each idle slot holds also correct ours."""
         self._send(f"PMATCH {handle}{adapter}")
         line = self._drain_control("PMATCH", born=born)
         if line is None:

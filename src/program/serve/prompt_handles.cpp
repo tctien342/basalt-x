@@ -11,15 +11,15 @@ const std::vector<int32_t>* Runtime::idle_ids(int b) const {
     return bs[(size_t) b].cached && !bs[(size_t) b].ids.empty() ? &bs[(size_t) b].ids : nullptr;
 }
 
-std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, int profile) const {
+std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, int64_t profile) const {
     std::vector<SlotMeet> out(bs.size());
     const auto bytes = [this](int32_t id) { return token_bytes(id); };
     for (size_t b = 0; b < bs.size(); ++b) {
         const std::vector<int32_t>* h = idle_ids((int) b);
         if (h == nullptr) continue;
         out[b].held = (int64_t) h->size();
-        const bool slot_profile = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
-        if (profile >= 0 && slot_profile != (profile != 0)) continue;
+        const uint32_t slot_profile = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
+        if (profile >= 0 && slot_profile != (uint32_t) profile) continue;
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
         int64_t match = slot_cover(prompt.data(), n, h->data(), (int64_t) h->size(), shared,
@@ -89,7 +89,16 @@ void Runtime::prompt_command(const std::string& cmd) {
         p = it->second;
     }
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
-    const int profile = slot_session(0).has_ucen() ? (std::strcmp(end, " ucen=1") == 0 ? 1 : 0) : -1;
+    // the profile the request would read with (session_engine's cvec_wanted): ` ucen=1` and ` lora=<hex>` keys
+    bool ucen = false;
+    uint32_t lora = 0;
+    for (const char* k = end; (k = std::strchr(k, ' ')) != nullptr;) {
+        ++k;
+        if (std::strncmp(k, "ucen=1", 6) == 0) ucen = true;
+        else if (std::strncmp(k, "lora=", 5) == 0) lora = (uint32_t) std::strtoul(k + 5, nullptr, 16);
+    }
+    const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
+    const int64_t profile = slot_session(0).has_ucen() ? (int64_t) ((ucen ? 1u : 0u) | kv) : kv != 0 ? (int64_t) (1u | kv) : -1;
     for (const SlotMeet& m : slot_meets(p.ids, p.media, profile))
         reply += " " + std::to_string((long long) m.match) + ":" + std::to_string((long long) m.held);
     std::printf("%s\n", reply.c_str());

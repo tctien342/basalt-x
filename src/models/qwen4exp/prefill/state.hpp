@@ -1,4 +1,5 @@
 #pragma once
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 
 #include "common.hpp"
 #include "staging.hpp"
@@ -126,6 +127,7 @@ struct Prefill::Impl {
     cudaEvent_t ple_copied[2] = {};          // one runs; the event marks that buffer's upload done
     std::vector<uint32_t> ple_rows[2];
     float* ple_norm = nullptr;
+    float* lora_scr = nullptr;   // the LoRA hooks' scratch (kernels/lora.hpp), when an adapter has layer modules
     uint8_t* region = nullptr;               // the attention/MoE scratch region (idle while the PLE block runs)
     uint64_t region_bytes = 0;
     PrefillStats* stats = nullptr;

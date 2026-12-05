@@ -245,7 +245,7 @@ public:
                 if (!disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec) && disk.put(std::move(s), kDiskQueueCap)) ++written;
             }
         const uint64_t floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, disk_floor);
-        const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, bool cvec) {
+        const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint32_t cvec) {
             if (at_exit) disk.flush();   // one image in RAM at a time
             const int64_t positions = (int64_t) ids.size();
             if (!disk.fits(session().running_bytes() + session().cells_bytes(positions))) return;   // no copy the writer drops
@@ -314,7 +314,7 @@ public:
         std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : solo_out != nullptr ? solo_out->live : live;
         std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : solo_out != nullptr ? solo_out->live_imgs : live_imgs;
         std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : solo_out != nullptr ? solo_out->checks : checks;
-        const bool cvec = b >= 0 ? bs[(size_t) b].cvec : solo_out != nullptr ? solo_out->cvec : cvec_cached;
+        const uint32_t cvec = b >= 0 ? bs[(size_t) b].cvec : solo_out != nullptr ? solo_out->cvec : cvec_cached;
         const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
         const auto t0 = Clock::now();
 
@@ -462,7 +462,7 @@ public:
     }
     /// The session's conversation as an image: its running state and its positional state by layer.
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                 const std::vector<ConvCheckpoint>& cks, bool cvec, std::string& e) {
+                 const std::vector<ConvCheckpoint>& cks, uint32_t cvec, std::string& e) {
         const int64_t positions = (int64_t) ids.size();
         image.live.ids = ids;
         image.live.imgs = imgs;
@@ -542,7 +542,7 @@ public:
             r = save_running_now(idle, pos);
         }
         if (r.ok()) r = restore_running_from(at ? at->state_a : idle, pos);
-        if (r.ok()) r = session().fork_prefix_from(slot_session(b), pos, committed, donor.cvec);
+        if (r.ok()) r = session().fork_prefix_from(slot_session(b), pos, committed, (donor.cvec & 1u) != 0);
         if (!r.ok()) { e = r.message; return false; }
         return true;
     }
@@ -715,7 +715,7 @@ public:
         std::vector<int32_t>& ids = b >= 0 ? bs[(size_t) b].ids : live;
         std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : live_imgs;
         std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : checks;
-        const bool cvec = b >= 0 ? bs[(size_t) b].cvec : cvec_cached;
+        const uint32_t cvec = b >= 0 ? bs[(size_t) b].cvec : cvec_cached;
         const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
         const int active = active_;
         set_active(b >= 0 ? b : 0);
@@ -1092,8 +1092,11 @@ public:
 
 private:
     Flow prepare_image() override;
-    // Shared text sessions have one optional projection. Reuse the existing binary profile key for L1.
-    bool cvec_wanted() const override { return !rt_.session().has_ucen() || req_ucen; }
+    // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
+    // adapters that change the K/V (their cells are another model's: reused only by the same set).
+    uint32_t cvec_wanted() const override {
+        return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1;
+    }
     void set_cvec() override {
         rt_.session().set_ucen(req_ucen);
         rt_.session().set_lora(req_lora);

@@ -262,6 +262,7 @@ Result QfnSession::set_logit_bias(const float* bias) {
 // ---- the cells and the running state
 
 bool QfnSession::has_ucen() const { return !e_.o.ucen_artifact.empty(); }
+uint32_t QfnSession::lora_kv_mask() const { return basalt::kernels::lora_kv_mask(); }
 
 void QfnSession::set_ucen(bool enabled) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).ucen = enabled;

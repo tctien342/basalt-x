@@ -51,8 +51,8 @@ int main() {
         File f;
         f.header(2).module(lora::kHead, -1, 2, N, V, 1.0f).module(lora::kQ, 3, 2, N, 16, 1.0f);
         check(lora::parse("x", f.b, N, V, L, a).empty(), "a layer module is read");
-        check(!a.runnable() && a.kv_affecting(), "a layer module: listed, not runnable in this build, K/V-affecting");
-        check(a.modules[1].a.empty() && a.modules[1].b.empty(), "a kind that does not run keeps no weights");
+        check(a.runnable() && a.kv_affecting(), "a layer module runs and changes the K/V");
+        check(a.modules[1].a.size() == 2 * N && a.modules[1].b.size() == 16 * 2, "a layer module keeps its weights");
     }
     auto refused = [&](File f, const char* what) {
         const std::string why = lora::parse("bad", f.b, N, V, L, a);
@@ -70,6 +70,8 @@ int main() {
     { File f; f.header(1).module(lora::kQ, (int32_t) L, 2, N, 16, 1.0f); refused(f, "refused: a layer past the model"); }
     { File f; f.header(1).module(lora::kHead, -1, 2, N, V, std::nanf("")); refused(f, "refused: a NaN scale"); }
     { File f; f.header(1).module(lora::kHead, -1, 2, N, V, 1.0f, 0x7FC0); refused(f, "refused: a NaN weight"); }
+    { File f; f.header(1).module(lora::kGdnA, 0, 2, N, 32, 1.0f); refused(f, "refused: in_proj_a"); }
+    { File f; f.header(1).module(lora::kGdnB, 0, 2, N, 32, 1.0f); refused(f, "refused: in_proj_b"); }
     { File f; f.header(1).module(lora::kHead, -1, 2, N, V, 1.0f, 0x7F80); refused(f, "refused: an infinite weight"); }
     {
         File f;

@@ -132,12 +132,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
-    const bool gs_split = gs_ring && !v_.batch_rec_;
+    const bool gs_split = gs_ring && !v_.batch_rec_ && !v_.lora_win_;   // (an adapter window: the mixer whole on CUDA0)
     // a GDN layer's middle as one persistent kernel (mid_chain.hpp) between the layer's two hc reads: the qkv + z pair,
     // the recurrence and the output projection, bitwise the kernels it replaces
     bool mid_ok = false;
     MidChainArgs ma;
-    if (dec_hc && read_q8 && !is_qsa_layer(g, l) && !v_.prof_on_ && !v_.batch_rec_ && !gs_split &&
+    if (dec_hc && read_q8 && !is_qsa_layer(g, l) && !v_.prof_on_ && !v_.batch_rec_ && !gs_split && !v_.lora_win_ &&
         n <= v_.mid_max_t_ && dec_gdnf_mode() != 0 && (dense_tc_mask() & 4)) {
         const WeightRef *wqkv = v.get("attn_qkv.weight"), *wg = v.get("attn_gate.weight"),
                         *wout = v.get("ssm_out.weight"), *wa = v.get("ssm_alpha.weight"),
@@ -180,7 +180,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                            !is_qsa_layer(g, l) && dec_gdn_rec_supported((int) N) && n <= kVerifySegMaxT &&
                            dec_gdnf_mode() != 0);
             // a QSA layer's query projection follows (qsaf_wide path): its blocks start with the read
-            if (read_q8 && is_qsa_layer(g, l) && N == 2560 && n <= kVerifySegMaxT) {
+            if (read_q8 && is_qsa_layer(g, l) && N == 2560 && n <= kVerifySegMaxT && !v_.lora_win_) {
                 const QsaState& st0 = ss.qsa_states[qsa_idx[(size_t) l]];
                 h.next_early = st0.kv_int8 && !st0.kv_rot && !st0.kv_hybrid && !st0.kv_q4 &&
                                qsa_dec_fused_supported(s) &&
@@ -429,12 +429,23 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         {
         try {
             PdlScope psh(false);   // the side chain's kernels follow each other
+            // an adapter window: gate and up before the swiglu, down on the recomputed swiglu before the gate scales it
+            namespace lk = basalt::models::qwen4exp::lora;
+            const SharedHook hook = [&](int stage) {
+                if (stage == 0) {
+                    v_.lora_layer(lk::kShGate, l, xm, nullptr, kLoraInF32, v_.sh_gate_, n, sh_stream, true);
+                    v_.lora_layer(lk::kShUp, l, xm, nullptr, kLoraInF32, v_.sh_up_, n, sh_stream, true);
+                } else {
+                    v_.lora_layer(lk::kShDown, l, v_.sh_gate_, v_.sh_up_, kLoraInSwiglu, v_.shared_, n, sh_stream, true);
+                }
+            };
+            const SharedHook* hk = v_.lora_win_ ? &hook : nullptr;
             if (sh_read)
                 shared_expert_multi_rows(n, nsw, v_.sh_gate_, v_.sh_up_, v_.shared_, N, g.n_ff, sh_stream, v_.sh_hi2_,
-                                         v_.ev_sh2_);
+                                         v_.ev_sh2_, hk);
             else
                 shared_expert_multi(n, xm, nsw, (const uint16_t*) wgi->data, v_.sh_gate_,
-                                    v_.sh_up_, v_.sh_g_, v_.shared_, N, g.n_ff, sh_stream);
+                                    v_.sh_up_, v_.sh_g_, v_.shared_, N, g.n_ff, sh_stream, hk);
         } catch (const std::exception& e) {
             err = std::string("verify shared expert: ") + e.what();
             return false;

@@ -106,7 +106,7 @@ class Convert(unittest.TestCase):
     def test_modules_match_the_dense_delta_in_the_packs_order(self):
         qk, v = 2 * G.k_heads * G.head, G.v_heads * G.head
         shapes = {(0, "linear_attn.in_proj_qkv"): (8, qk + v), (0, "linear_attn.in_proj_z"): (8, v),
-                  (0, "linear_attn.in_proj_a"): (8, G.v_heads), (1, "linear_attn.in_proj_b"): (8, G.v_heads),
+                  (1, "linear_attn.in_proj_z"): (8, v),
                   (2, "linear_attn.out_proj"): (v, 8), (3, "self_attn.q_proj"): (8, 16),
                   (3, "self_attn.o_proj"): (16, 8), (1, "mlp.shared_expert.down_proj"): (6, 8)}
         tensors, dense = {}, {}
@@ -133,8 +133,6 @@ class Convert(unittest.TestCase):
                     want = want[np.r_[np.arange(qk), qk + (src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]]
                 elif mod == "in_proj_z":
                     want = want[(src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]
-                elif mod in ("in_proj_a", "in_proj_b"):
-                    want = want[src_v]
                 elif mod == "out_proj":                        # its input columns are the value heads
                     want = want[:, (src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]
                 np.testing.assert_allclose(fb.astype(np.float64) @ fa, want, rtol=0, atol=1e-12)
@@ -174,7 +172,11 @@ class Convert(unittest.TestCase):
                  ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
                    f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b * np.inf}, {}, "non-finite"),
                  ({"base_model.model.lm_head.lora_A.weight": a, "base_model.model.lm_head.lora_B.weight": b}, {},
-                  "the head is 12 x 8")]
+                  "the head is 12 x 8"),
+                 ({f"{PFX}.0.linear_attn.in_proj_a.lora_A.weight": a,
+                   f"{PFX}.0.linear_attn.in_proj_a.lora_B.weight": b}, {}, "in_proj_a/in_proj_b adapters are not supported"),
+                 ({f"{PFX}.1.linear_attn.in_proj_b.lora_A.weight": a,
+                   f"{PFX}.1.linear_attn.in_proj_b.lora_B.weight": b}, {}, "in_proj_a/in_proj_b adapters are not supported")]
         for i, (tensors, cfg, why) in enumerate(cases):
             with self.subTest(why=why), self.assertRaisesRegex(lora.AdapterError, why):
                 lora.peft_modules(write_peft(self.tmp / f"bad{i}", tensors, **cfg), 1.0, G)
@@ -207,7 +209,7 @@ class Variants(unittest.TestCase):
         self.assertEqual((v["f-uncen-multi"].ucen, v["f-uncen-multi"].lora), (True, 0b001))
         self.assertEqual(v["f-agent"].lora, 0b011)
         self.assertEqual(v["f-uncen-writer"].lora, 0b101)
-        self.assertIn("layers", v["f-agent"].refused)
+        self.assertIn("not run", v["f-agent"].refused)
         # the conversation profile: a head adapter shares base's (and ucen's) K/V, a layer adapter does not
         self.assertEqual(v["f-multi"].kv, v["f-base"].kv)
         self.assertEqual(v["f-uncen-multi"].kv, v["f-uncen"].kv)
@@ -215,9 +217,9 @@ class Variants(unittest.TestCase):
         self.assertEqual(v["f-uncen-writer"].kv, ("antislop", "ucen"))
 
     def test_before_the_engine_reports_and_without_adapters(self):
-        v = lora.variants(self.plan, {}, self.kv, True)          # not loaded yet: the head-only ones
-        self.assertIsNone(v["f-uncen-multi"].refused)
-        self.assertIsNotNone(v["f-agent"].refused)
+        v = lora.variants(self.plan, {}, self.kv, True)          # not loaded yet: every one (the engine refuses to start
+        self.assertIsNone(v["f-uncen-multi"].refused)           # on an adapter it cannot run)
+        self.assertIsNone(v["f-agent"].refused)
         v = lora.variants(self.plan, {"ucen": 1, "lora": "pi-agent:r"}, self.kv, True)
         self.assertIn("not loaded", v["f-multi"].refused)
         v = lora.variants(self.plan, {"lora": "multilingual:r"}, self.kv, False)

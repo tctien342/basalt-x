@@ -134,8 +134,9 @@ struct ReadFd {
     ReadFd& operator=(const ReadFd&) = delete;
 };
 
-uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, bool cvec) {
-    uint64_t h = conversation_store_hash(ids, n * sizeof(int32_t), cvec ? 1 : 2);
+uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, uint32_t cvec) {
+    // (profiles 1 and 0 keep the seeds of the files written before the K/V adapters)
+    uint64_t h = conversation_store_hash(ids, n * sizeof(int32_t), cvec == 1 ? 1 : cvec == 0 ? 2 : 2 + (uint64_t) cvec);
     for (const auto& k : imgs) {
         if (k.start >= (int64_t) n) continue;
         h = conversation_store_hash(&k.start, sizeof k.start, h);
@@ -144,7 +145,7 @@ uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImag
     return h;
 }
 
-uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, bool cvec) {
+uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, uint32_t cvec) {
     return key_of(ids.data(), ids.size(), imgs, cvec);
 }
 
@@ -356,7 +357,7 @@ struct ConversationStore::Entry {
     std::string name;                         ///< file name in the directory
     uint64_t key = 0, bytes = 0, used = 0;
     bool mine = true;                         ///< written under this identity (others count for the budget only)
-    bool cvec = true;
+    uint32_t cvec = 1;
     std::vector<int32_t> ids;                 ///< live tokens
     std::vector<ConversationImageKey> imgs;   ///< live pictures
     std::vector<int64_t> checks;              ///< checkpoint lengths, in stored order
@@ -617,7 +618,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                     size_t bad = 0;
                     ok = read_parts({Source{rf.fd, &hashes}}, parts, read, why, bad, read_bufs_);
                 }
-                ok = ok && key_of(e->ids, e->imgs, e->head.cvec != 0) == e->head.key;
+                ok = ok && key_of(e->ids, e->imgs, e->head.cvec) == e->head.key;
                 for (int64_t c : e->checks) ok = ok && c > 0 && c <= e->head.n_ids;
             }
             if (!ok) {   // fail closed: a file of this identity that does not check out is removed
@@ -629,7 +630,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                 continue;
             }
             e->key = e->head.key;
-            e->cvec = e->head.cvec != 0;
+            e->cvec = e->head.cvec;
             for (uint64_t k : e->blocks) e->refs.push_back(part_name(identity_, 'b', k));
             for (uint64_t k : e->check_keys) e->refs.push_back(part_name(identity_, 's', k));
         }
@@ -664,7 +665,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
 // ------------------------------------------------------------------------------------------------ matching
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
-                                                 const std::vector<ConversationImageKey>& images, bool cvec) const {
+                                                 const std::vector<ConversationImageKey>& images, uint32_t cvec) const {
     Match best;
     if (!open_ || n < 2) return best;
     std::lock_guard<std::mutex> lk(mu_);
@@ -701,7 +702,7 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
 }
 
 bool ConversationStore::holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
-                              bool cvec) const {
+                              uint32_t cvec) const {
     if (!open_) return false;
     const uint64_t key = key_of(ids, images, cvec);
     std::lock_guard<std::mutex> lk(mu_);
@@ -933,8 +934,8 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     std::copy(std::begin(h.geometry), std::end(h.geometry), img.geometry.begin());
     img.layer_lo = h.layer_lo;
     img.layer_hi = h.layer_hi;
-    img.cvec = h.cvec != 0;
-    const bool cvec = h.cvec != 0;
+    img.cvec = h.cvec;
+    const uint32_t cvec = h.cvec;
     // a block or state file checks out against the token prefix it belongs to as well as its bytes
     auto open_part = [&](char kind, uint64_t key, int64_t prefix_tokens, int64_t position) -> bool {
         if (!open_file(part_name(identity_, kind, key), kind == 'b' ? kBlockFile : kStateFile, key)) return false;
@@ -1425,7 +1426,7 @@ bool ConversationStore::write_job(Job& job, uint64_t& wrote, uint64_t& whole, st
         }
         h.identity = identity_;
         h.key = key;
-        h.cvec = img.cvec ? 1 : 0;
+        h.cvec = img.cvec;
         std::copy(img.geometry.begin(), img.geometry.end(), h.geometry);
         h.layer_lo = img.layer_lo;
         h.layer_hi = img.layer_hi;
@@ -1530,7 +1531,7 @@ bool ConversationStore::write_job(Job& job, uint64_t& wrote, uint64_t& whole, st
     std::copy(img.geometry.begin(), img.geometry.end(), h.geometry);
     h.layer_lo = img.layer_lo;
     h.layer_hi = img.layer_hi;
-    h.cvec = img.cvec ? 1 : 0;
+    h.cvec = img.cvec;
     h.n_ids = n_ids;
     h.n_imgs = (int64_t) img.live.imgs.size();
     h.n_checks = (int64_t) img.checkpoints.size();
