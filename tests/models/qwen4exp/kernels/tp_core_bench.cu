@@ -39,6 +39,7 @@
 #include <map>
 #include <random>
 #include <sstream>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -47,7 +48,10 @@ namespace xt = basalt::kernels::xt;
 using K::PdlScope;
 
 static void ck(cudaError_t e, const char* w) {
-    if (e != cudaSuccess) { std::fprintf(stderr, "CUDA error in %s: %s\n", w, cudaGetErrorString(e)); std::exit(2); }
+    if (e != cudaSuccess) {
+        std::fprintf(stderr, "CUDA error in %s: %s\n", w, cudaGetErrorString(e));
+        throw std::runtime_error(std::string("CUDA error in ") + w + ": " + cudaGetErrorString(e));   // a part catches it; the process exits != 0 at the end
+    }
 }
 template<class T> static T* dalloc(size_t n) {
     T* p = nullptr;
@@ -241,10 +245,23 @@ struct Dev {
     std::map<int, float*> gstate;                     // half -> state base
     int64_t ctx = 8192, max_blocks = 0;
 };
-constexpr int CAP = 2048;
+static int64_t CAP = 0;   // qsa_selection_width(kTopkMaxCells, s): verify/lifecycle.cpp:187, what qsa_block_topk and qsa_dec_attn require (2051 here, not idx_top_k)
+static bool g_no_qsa_core = false;   // --no-qsa-core: QSA layers skip block scores / top-k / attention (a fallback if that core fails)
+// the guards inside the QSA launchers (qsa_select.cu:1145,1305,1409; qsa_dec_attn_body.inc:1175-1186), checked here so a bad geometry is a message, not an exit(1)
+static void check_qsa(const char* name, const K::QsaShapes& s, int64_t cap) {
+    const int64_t width = K::qsa_selection_width(K::kTopkMaxCells, s);
+    auto bad = [&](const char* what) { throw std::runtime_error(std::string("QSA geometry ") + name + ": " + what); };
+    if (s.idx_dim != 128 || s.idx_n_head != 4 || s.idx_block != 4) bad("block scores need idx_dim 128, idx_n_head 4, idx_block 4");
+    if (cap < width) bad("cap below qsa_selection_width(kTopkMaxCells)");
+    if (s.head_dim != 256 || s.n_head != 8 * s.n_head_kv) bad("qsa_dec_attn needs head_dim 256 and 8 query heads per KV head");
+}
 
 static void dev_init(Dev& d, int id, int64_t ctx) {
     d.id = id; d.ctx = ctx;
+    CAP = K::qsa_selection_width(K::kTopkMaxCells, kFull.qs(ctx));
+    if (CAP != K::qsa_selection_width(K::kTopkMaxCells, kHalf.qs(ctx))) throw std::runtime_error("FULL and HALF selection widths differ");
+    check_qsa("FULL", kFull.qs(ctx), CAP);
+    check_qsa("HALF", kHalf.qs(ctx), CAP);
     ck(cudaSetDevice(id), "dev");
     int lo = 0, hi = 0;
     ck(cudaDeviceGetStreamPriorityRange(&lo, &hi), "prio");
@@ -520,8 +537,10 @@ static void rec_layer(Dev& d, const Unit& u, const LW& w, int gi, int idx) {
         cudaEventRecord(d.qev[1], d.qs[1]);
         { PdlScope pz(true, true); K::bf16_gemv_fp32_mmvf_multi(d.mixed, N, w.cm->ik, d.idxraw, 128, N, 128, T, d.qs[2]); }
         cudaStreamWaitEvent(d.qs[2], d.qev[4], 0);
-        { PdlScope pb(true); K::qsa_block_scores(w.kv.pooled, w.kv.dead, d.qidx, d.step, T, d.max_blocks, s, d.scores, d.qs[2], -1, true); }
-        { PdlScope pt(true); K::qsa_block_topk(d.scores, d.step, T, d.max_blocks, CAP, s, d.sel, d.qs[2]); }
+        if (!g_no_qsa_core) {
+            { PdlScope pb(true); K::qsa_block_scores(w.kv.pooled, w.kv.dead, d.qidx, d.step, T, d.max_blocks, s, d.scores, d.qs[2], -1, true); }
+            { PdlScope pt(true); K::qsa_block_topk(d.scores, d.step, T, d.max_blocks, CAP, s, d.sel, d.qs[2]); }
+        }
         cudaEventRecord(d.qev[2], d.qs[2]);
         { PdlScope pz(true, true); dense_proj(32, w.k, d.xq, d.y, N, c.nkv * 256, T, d.qs[0]); }
         cudaStreamWaitEvent(d.qs[0], d.qev[1], 0);
@@ -531,7 +550,14 @@ static void rec_layer(Dev& d, const Unit& u, const LW& w, int gi, int idx) {
         cudaStreamWaitEvent(cs, d.qev[2], 0);
         K::QsaAttnPools pools;
         pools.k_q = w.kv.kq; pools.v_q = w.kv.vq; pools.k_scale = w.kv.ks; pools.v_scale = w.kv.vs; pools.page_table = w.kv.pt;
-        { PdlScope pa(true); K::qsa_dec_attn(d.qcur, pools, d.sel, d.step, CAP, s, d.attn_scratch, d.attn, T, cs, d.qfull, d.attn32, d.xq); }
+        if (!g_no_qsa_core) {
+            if (!K::qsa_dec_attn_supported(pools, s)) throw std::runtime_error("qsa_dec_attn_supported refuses the bench's int8 pools / shapes");
+            PdlScope pa(true);
+            K::qsa_dec_attn(d.qcur, pools, d.sel, d.step, CAP, s, d.attn_scratch, d.attn, T, cs, d.qfull, d.attn32, d.xq);
+        } else {   // the merge would have written the gated rows' q8_1: one quantize of the (static) attn32 rows keeps the out projection's input valid
+            PdlScope pa(true);
+            K::native_quantize_q8_1(d.attn32, d.xq, c.nh * 256, T, cs);
+        }
         PdlScope po(true);
         dense_proj(16, w.o, d.xq, d.bo, c.nh * 256, N, T, cs);
     }
@@ -669,7 +695,14 @@ template<class F> static cudaGraphExec_t capture(Dev& d, F&& fn, bool warm = tru
     if (warm) { fn(); ck(cudaDeviceSynchronize(), "warm"); }
     cudaGraph_t g;
     ck(cudaStreamBeginCapture(d.cs, cudaStreamCaptureModeGlobal), "capture");
-    fn();
+    try { fn(); }
+    catch (...) {   // leave the stream out of capture mode so the next graph / part can run
+        cudaGraph_t junk = nullptr;
+        cudaStreamEndCapture(d.cs, &junk);
+        if (junk) cudaGraphDestroy(junk);
+        cudaGetLastError();
+        throw;
+    }
     ck(cudaStreamEndCapture(d.cs, &g), "end capture");
     cudaGraphExec_t ex;
     ck(cudaGraphInstantiate(&ex, g, 0), "instantiate");
@@ -718,7 +751,9 @@ static void run_pair(Dev* dv, cudaGraphExec_t* ex, int reps, std::vector<float>*
     }
 }
 static void result(const char* part, const char* variant, int T, const char* dev, const std::vector<float>& ms, const char* extra = "") {
-    std::printf("RESULT part=%s variant=%s T=%d dev=%s ms_med=%.4f ms_p90=%.4f %s\n", part, variant, T, dev, med(ms), p90(ms), extra);
+    const bool qsa = std::strcmp(part, "reduce") != 0;
+    std::printf("RESULT part=%s variant=%s%s T=%d dev=%s ms_med=%.4f ms_p90=%.4f %s\n", part, variant, qsa && g_no_qsa_core ? "_noqsa" : "", T, dev, med(ms), p90(ms), extra);
+    std::fflush(stdout);
 }
 static bool finite_dev(const float* d, size_t n) {
     std::vector<float> h(n);
@@ -815,7 +850,10 @@ static void part_reduce(Dev& a, Dev& b, const std::vector<int>& Ts, const std::v
 }
 
 // ============================================================================ main
-int main(int argc, char** argv) {
+static const char* kUsage =
+    "usage: tp_core_bench --pack P [--part layers|reduce|tp|all, or a list: layers,tp] [--t 1,2,4,8] [--reps 50] [--ctx 8192] [--corr .7]\n"
+    "                     [--synth] [--full16] [--no-qsa-core] [--b 4,8,16]\n";
+static int run(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     std::string pack, part = "all";
     std::vector<int> Ts = {1, 2, 4, 8}, Bs = {4, 8, 16};
@@ -836,21 +874,42 @@ int main(int argc, char** argv) {
         else if (a == "--seed") seed = std::atoi(nxt());
         else if (a == "--synth") synth = true;
         else if (a == "--full16") full16 = true;
+        else if (a == "--no-qsa-core") g_no_qsa_core = true;
+        else if (a == "--help" || a == "-h") { std::fputs(kUsage, stdout); return 0; }   // before any CUDA call
+        else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
     }
     for (int t : Ts) if (t < 1 || t > TMAX) { std::fprintf(stderr, "--t values must be 1..%d (a verify window; wider windows add w8a8 launches this bench omits)\n", TMAX); return 1; }
-    if (pack.empty() && part != "reduce") { std::fprintf(stderr, "usage: tp_core_bench --pack P [--part layers|reduce|tp|all] [--t 1,2,4,8] [--reps 50] [--ctx 8192] [--corr .7] [--synth] [--full16] [--b 4,8,16]\n"); return 1; }
+    if (pack.empty() && part != "reduce" && part.find("reduce") == std::string::npos) { std::fputs(kUsage, stderr); return 1; }
+    bool do_reduce = false, do_layers = false, do_tp = false;
+    for (const char* q = part.c_str(); *q;) {   // --part: one name or a comma list
+        const char* e = std::strchr(q, ',');
+        const std::string nm = e ? std::string(q, e) : std::string(q);
+        if (nm == "all") do_reduce = do_layers = do_tp = true;
+        else if (nm == "reduce") do_reduce = true;
+        else if (nm == "layers") do_layers = true;
+        else if (nm == "tp") do_tp = true;
+        else { std::fprintf(stderr, "unknown --part %s\n", nm.c_str()); return 1; }
+        q = e ? e + 1 : q + std::strlen(q);
+    }
+    if (pack.empty() && (do_layers || do_tp)) { std::fprintf(stderr, "--part layers/tp/all needs --pack\n"); return 1; }
     int nd = 0;
     cudaGetDeviceCount(&nd);
     if (nd < 2) { std::fprintf(stderr, "needs 2 CUDA devices\n"); return 1; }
     basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;   // the engine's load does this from the pack
     if (!K::hc_fused_supported()) { std::fprintf(stderr, "no fused hc read on this device\n"); return 1; }
+    int rc = 0;   // != 0 once any part or graph failed; the other parts still run, and every RESULT line is printed (flushed) as its graph finishes
+    auto fail = [&](const char* what, int T, const std::exception& e) {
+        std::printf("ERROR part=%s T=%d %s\n", what, T, e.what());
+        std::fflush(stdout);
+        rc = 1;
+    };
     Dev dv[2];
     dev_init(dv[0], 0, ctx);
     dev_init(dv[1], 1, ctx);
     ar_init(dv[0], dv[1]);
-    const bool do_layers = part == "layers" || part == "all", do_tp = part == "tp" || part == "all", do_reduce = part == "reduce" || part == "all";
-    if (do_reduce) part_reduce(dv[0], dv[1], Ts, Bs, reps);
-    if (!do_layers && !do_tp) return 0;
+    std::printf("qsa selection cap %lld (qsa_selection_width(kTopkMaxCells)), ctx %d, qsa core %s\n", (long long) CAP, ctx, g_no_qsa_core ? "OFF (--no-qsa-core)" : "on");
+    if (do_reduce) { try { part_reduce(dv[0], dv[1], Ts, Bs, reps); } catch (const std::exception& e) { fail("reduce", 0, e); } }
+    if (!do_layers && !do_tp) return rc;
 
     // ---- weights.  Layers 12..27 once each from the pack: routed experts real (or --synth), both cards get what they run
     Pack p;
@@ -887,7 +946,7 @@ int main(int argc, char** argv) {
     struct Row { double full[2] = {0, 0}, half[2] = {0, 0}, full16 = 0, tp = 0; };
     std::map<int, Row> rows;
     if (do_layers) {
-        for (int T : Ts) {
+        for (int T : Ts) try {
             for (Dev& d : dv) {
                 const int lo = d.id == 0 ? 12 : 20;
                 const Unit u8 = unit_of(d, false, lo, lo + 8, T, nullptr), uh = unit_of(d, true, L0, L1, T, nullptr);
@@ -920,11 +979,11 @@ int main(int argc, char** argv) {
                     cudaGraphExecDestroy(ex);
                 }
             }
-        }
+        } catch (const std::exception& e) { fail("layers", T, e); }
     }
     if (do_tp) {
         g_ar = ArCfg{Bs.size() > 1 ? Bs[Bs.size() / 2] : Bs[0], false};
-        for (int T : Ts) {
+        for (int T : Ts) try {
             cudaGraphExec_t ex[2];
             for (Dev& d : dv) {   // each card: its own copy of the half weights; eager warm-up WITHOUT the reductions, capture with them
                 Unit uw = unit_of(d, true, L0, L1, T, nullptr), ur = unit_of(d, true, L0, L1, T, tp_hook);
@@ -950,7 +1009,7 @@ int main(int argc, char** argv) {
             result("tp", "HALF16_TP", T, "01", ms, exs);
             rows[T].tp = med(ms);
             for (int i = 0; i < 2; ++i) { ck(cudaSetDevice(i), "dev"); cudaGraphExecDestroy(ex[i]); }
-        }
+        } catch (const std::exception& e) { fail("tp", T, e); }
     }
     // ---- model table
     std::printf("\n  T | today = FULL8(dev0)+FULL8(dev1) | HALF16 one card (dev0/dev1) | TP measured pass | speedup vs today\n");
@@ -962,5 +1021,10 @@ int main(int argc, char** argv) {
         else
             std::printf(" %2d | today %.3f ms | HALF16 %.3f / %.3f ms | TP %.3f ms | n/a (run --part all for the comparison)\n", T, today, r.half[0], r.half[1], r.tp);
     }
-    return 0;
+    return rc;
+}
+
+int main(int argc, char** argv) {
+    try { return run(argc, argv); }
+    catch (const std::exception& e) { std::printf("ERROR setup %s\n", e.what()); return 2; }
 }
