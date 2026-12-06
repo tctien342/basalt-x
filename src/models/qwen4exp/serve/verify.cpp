@@ -238,6 +238,11 @@ int QfnEngine::init_verify() {
     turns = o.batch > 0 && !cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
     // Looped-Qwen4: the loop file on every stage's device and the loop sessions after the real slots (load/sessions.cpp)
     int n_loop = 0;
+    // (checked at the start, not with the flags: the bridge plans the model with its engine words before adding the loop's)
+    if (o.max_loop && o.loop_depth < 2) {
+        basalt::log::error("basalt serve", "--max-loop needs --loop-depth 2 or 3 (the split's second pass is the loop file's pass 1)");
+        return 1;
+    }
     if (o.loop_depth > 1) {
         n_loop = bslot_ss.empty() ? 0 : (int) bslot_ss[0].size() - o.batch;
         if (turns || split_same || n_loop < 1) {
