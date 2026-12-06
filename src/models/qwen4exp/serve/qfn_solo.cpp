@@ -12,10 +12,13 @@ namespace basalt::models::qwen4exp::serve {
 using basalt::model::Result;
 using basalt::model::Status;
 
+// Under a layer split each stage's verifier binds that stage's view of the slot (`sviews`), warmed and bound together: the
+// chain's windows and commits walk every stage, so one stage left on its own session would run another slot's state. A
+// pipelined start (the second chain, `ver_b`) has no solo windows.
 bool QfnEngine::solo_enter(int b, int64_t pos) {
     (void) pos;
     if (slot_looped(b)) return false;   // a looped slot's window runs its passes: only the batch path has them
-    if (solo_off_ || bslot_ss.empty() || !stages.empty() || ((slots_running_ > 1 || read_others_) && !turns)) return false;
+    if (solo_off_ || bslot_ss.empty() || (!stages.empty() && pipe_on) || ((slots_running_ > 1 || read_others_) && !turns)) return false;
     std::string e;
     if (solo_bound_ != nullptr && solo_b_ == b) return true;
     if (!commit_settle(e) || !ver.wait_commit(e)) return false;
@@ -24,26 +27,66 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
     if (solo_bound_ != nullptr) solo_leave(e);
     make_view(rviews[(size_t) b], b);
     basalt::core::SessionState* view = &rviews[(size_t) b];
+    // index 0 is the main card's verifier, index k + 1 is stages[k]'s
+    const size_t n_ver = stages.size() + 1;
+    auto verifier = [&](size_t i) -> basalt::core::Verifier& { return i == 0 ? ver : stages[i - 1]->ver; };
+    auto own = [&](size_t i) -> basalt::core::SessionState* { return i == 0 ? &ss : &stages[i - 1]->ss; };
+    auto dev_of = [&](size_t i) { return i == 0 ? 0 : stages[i - 1]->dev; };
+    std::vector<basalt::core::SessionState*> views(n_ver, view);
+    for (size_t i = 1; i < n_ver; ++i) {
+        make_view(sviews[i - 1][(size_t) b], b, i);
+        views[i] = &sviews[i - 1][(size_t) b];
+    }
     // each slot that runs alone keeps its own set of solo graphs, up to kSoloSets of them (a slot past that takes the least
     // recently used slot's set, pointed at it); a set takes device memory: with the elastic KV it comes out of the expert
-    // cache, as a batch window's does
-    if (!ver.has_solo_set(view)) {
-        constexpr int kSoloSets = 4;
-        constexpr uint64_t kSoloGraphBytes = 48ull << 20;
-        const int sets = ver.solo_set_count();
+    // cache, as a batch window's does; a later stage's card has no elastic cache to take it from, so it needs the free bytes
+    constexpr int kSoloSets = 4;
+    constexpr uint64_t kSoloGraphBytes = 48ull << 20;
+    static bool warned_room = false;   // the short-room line goes out once
+    for (size_t i = 0; i < n_ver; ++i) {
+        basalt::core::Verifier& v = verifier(i);
+        if (v.has_solo_set(views[i])) continue;
+        const basalt::core::OnDevice on(dev_of(i));
+        const int sets = v.solo_set_count();
         bool fresh = sets < kSoloSets;
-        if (fresh) {
-            size_t fb = 0, tb = 0;
-            basalt::core::gpu_mem_info(&fb, &tb);
-            fresh = (kv_floor > 0 || (int64_t) fb >= ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20)) &&
-                    graph_room(kSoloGraphBytes, e);
+        size_t fb = 0, tb = 0;
+        basalt::core::gpu_mem_info(&fb, &tb);
+        const int64_t need = ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20);
+        if (fresh) fresh = ((i == 0 && kv_floor > 0) || (int64_t) fb >= need) && (i > 0 || graph_room(kSoloGraphBytes, e));
+        if ((!fresh && sets == 0) || !v.warm_session(views[i], e, fresh)) {
+            if (!e.empty()) basalt::log::warn("basalt serve", "slot %d's solo windows on CUDA%d: %s", b, dev_of(i), e.c_str());
+            else if (!warned_room) {
+                warned_room = true;
+                basalt::log::warn("basalt serve", "slot %d's solo windows: no room for a set of graphs on CUDA%d (%.0f MiB free, %.0f MiB needed)", b,
+                                  dev_of(i), (double) fb / 1048576.0, (double) need / 1048576.0);
+            }
+            return false;
         }
-        if ((!fresh && sets == 0) || !ver.warm_session(view, e, fresh)) {
-            if (!e.empty()) basalt::log::warn("basalt serve", "slot %d's solo windows: %s", b, e.c_str());
+        if (fresh) {
+            size_t fa = 0;
+            basalt::core::gpu_mem_info(&fa, &tb);
+            basalt::log::info("basalt serve", "slot %d's solo graphs on CUDA%d: %.0f MiB", b, dev_of(i), ((double) fb - (double) fa) / 1048576.0);
+        }
+    }
+    // bind every stage, or none: a stage left on its own session would run the chain with another slot's state
+    auto unbind = [&] {
+        std::string ue;
+        for (size_t i = 0; i < n_ver; ++i) {
+            const basalt::core::OnDevice on(dev_of(i));
+            (void) verifier(i).bind_session(own(i), ue);
+        }
+    };
+    for (size_t i = 0; i < n_ver; ++i) {
+        const basalt::core::OnDevice on(dev_of(i));
+        if (!verifier(i).bind_session(views[i], e)) {
+            unbind();
             return false;
         }
     }
-    if (!ver.bind_session(view, e) || (mtp_on && batch_spec && !mtp.use_store(b, e))) return false;
+    if (mtp_on && batch_spec && !mtp.use_store(b, e)) {
+        unbind();
+        return false;
+    }
     if (mtp_on) mtp.set_ple_session(view);
     solo_bound_ = view;
     solo_b_ = b;
@@ -58,7 +101,7 @@ void QfnEngine::warm_solo_graphs() {
     solo_leave(e);
 }
 
-// the batch windows run again: the verifier on the stage's own session, the PLE window the solo commits advanced back in the slot
+// the batch windows run again: every stage's verifier on its own session, the PLE window the solo commits advanced back in the slot
 void QfnEngine::solo_leave(std::string& e) {
     if (solo_bound_ == nullptr) return;
     (void) ver.wait_commit(e);
@@ -69,6 +112,10 @@ void QfnEngine::solo_leave(std::string& e) {
         t.ple_token = solo_bound_->ple_token;
     }
     (void) ver.bind_session(&ss, e);
+    for (auto& st : stages) {
+        const basalt::core::OnDevice on(st->dev);
+        (void) st->ver.bind_session(&st->ss, e);
+    }
     if (mtp_on) mtp.set_ple_session(&ss);
     solo_bound_ = nullptr;
     solo_b_ = -1;
@@ -79,12 +126,23 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
     std::string e;
     if (r.n_tokens < 1 || r.n_tokens > MR) return {Status::Error, "a window of " + std::to_string(r.n_tokens) + " rows"};
     if (r.pos == 0 && (!commit_settle(e) || !ver.wait_commit(e) || !zero_slot(b, e))) return {Status::Error, e};
-    if (r.pos == 0 && solo_bound_ != nullptr && solo_bound_ != &ss) make_view(*solo_bound_, b);   // (zeroed: the view's PLE window too)
+    if (r.pos == 0 && solo_bound_ != nullptr && solo_bound_ != &ss) {   // (zeroed: the view's PLE window too)
+        make_view(*solo_bound_, b);
+        for (size_t k = 0; k < stages.size(); ++k) make_view(sviews[k][(size_t) b], b, k + 1);
+    }
     if (bslot_ss.empty()) {   // a start without slots has no round to run these
         if (mtp_on && !mtp.use_main(e)) return {Status::Error, e};
         if (!round_begin(1, e)) return {Status::Error, e};
     } else if (solo_bound_ != &ss && solo_bound_ != &rviews[(size_t) b]) {
         return {Status::Error, "qwen4exp: a solo window of a slot that is not bound"};
+    }
+    if (solo_bound_ != nullptr && solo_bound_ != &ss && solo_b_ == b) {   // a new alias or thinking mode on the slot reaches the later stages
+        for (size_t k = 0; k < stages.size(); ++k) {
+            basalt::core::SessionState& sv = sviews[k][(size_t) b];
+            sv.ucen = solo_bound_->ucen;
+            sv.lora = solo_bound_->lora;
+            sv.wide = solo_bound_->wide;
+        }
     }
     basalt::kernels::SamplerParams sp;
     sp.greedy = true;
