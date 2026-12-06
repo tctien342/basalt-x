@@ -359,8 +359,8 @@ public:
     /// Keep the first n_keep[s] (1..lens[s]) rows of segment s: its slot's state advances by those tokens only and
     /// is exactly what a solo commit of that many leaves.
     bool commit_slots(const int* n_keep, std::string& err);
-    /// The same in two halves: `begin` stages the counts and launches the commit graph, `end` waits for it.  What
-    /// does not read the committed state (the draft layer from the window's rows) can run between them.
+    /// The same in two halves: `begin` stages the counts and launches the commit graph of every stage (each on its own card),
+    /// `end` waits for them.  What does not read the committed state (the draft layer from the window's rows) can run between them.
     bool commit_slots_begin(const int* n_keep, std::string& err);
     bool commit_slots_end(std::string& err);
     /// A slot's sampling (temperature / top_p / top_k / min_p / seed / penalties, the histories by set_batch_history):
