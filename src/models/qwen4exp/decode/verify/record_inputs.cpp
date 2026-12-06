@@ -97,9 +97,11 @@ bool Verifier::WindowRecorder::inputs() {
     } else if (in_mode == Verifier::kLpHandIn || in_mode == Verifier::kLpBack) {
         if (in_mode == Verifier::kLpHandIn && !v_.batch_rec_) wait_flag_ge(v_.m_flag_ + 12, 1, cs);   // the previous stage's graph raised it after its hand-off
         const float* hin = in_mode == Verifier::kLpBack ? v_.loop_back_ : v_.hand_in_;   // the window's rows: [R][bo][inj] contiguous
+        // (the loop-back rows keep their bo / inj blocks at kVerifyMaxT rows, whatever T the writer's piece had: see loop_out)
+        const size_t rows = in_mode == Verifier::kLpBack ? (size_t) kVerifyMaxT : (size_t) T;
         copy_from_mapped(v_.R_, hin, (int64_t) T * HC * N, cs);
-        copy_from_mapped(v_.bo_, hin + (size_t) T * HC * N, (int64_t) T * N, cs);
-        copy_from_mapped(v_.inj2_, hin + (size_t) T * (HC + 1) * N, (int64_t) T * HC, cs);
+        copy_from_mapped(v_.bo_, hin + rows * HC * N, (int64_t) T * N, cs);
+        copy_from_mapped(v_.inj2_, hin + rows * (HC + 1) * N, (int64_t) T * HC, cs);
     } else if (const NativeEmbed* ne = native_embed()) {   // the GGUF-form table
         ne->gather_dev(v_.tok_, T, v_.emb_, cs);
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);

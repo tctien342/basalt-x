@@ -76,7 +76,6 @@ public:
     void set_loop(bool on) override { (void) e_.loop_bind(b_, on); }
     std::vector<int> loop_seats() const override { return e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
-    int batch_class() const override { return e_.slot_looped(b_) ? 1 : 0; }
     std::string loop_identity() const override { return e_.loop_identity_; }
 
     // the engine's facts

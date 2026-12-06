@@ -219,10 +219,14 @@ bool Verifier::WindowRecorder::loop_after() {
 bool Verifier::WindowRecorder::loop_out() {
     using namespace basalt::kernels;
     if (pc_->out == Verifier::kLpKeepOut) return true;
-    float* hout = pc_->out == Verifier::kLpBackOut ? v_.loop_back_ : v_.hand_out_;
+    const bool back = pc_->out == Verifier::kLpBackOut;
+    float* hout = back ? v_.loop_back_ : v_.hand_out_;
+    // the loop-back rows' bo / inj blocks sit at the buffer's full row count (kVerifyMaxT, as allocated), not T: the window's
+    // pass 0 (R rows) writes what a pass >= 1 piece (the looped prefix) reads
+    const size_t rows = back ? (size_t) kVerifyMaxT : (size_t) T;
     copy_from_mapped(hout, v_.R_, (int64_t) T * HC * N, cs);
-    copy_from_mapped(hout + (size_t) T * HC * N, v_.bo_, (int64_t) T * N, cs);
-    copy_from_mapped(hout + (size_t) T * (HC + 1) * N, v_.inj2_, (int64_t) T * HC, cs);
+    copy_from_mapped(hout + rows * HC * N, v_.bo_, (int64_t) T * N, cs);
+    copy_from_mapped(hout + rows * (HC + 1) * N, v_.inj2_, (int64_t) T * HC, cs);
     return true;
 }
 
@@ -289,12 +293,19 @@ bool Verifier::loop_plan(std::string& err) {
 // ================================ THE WINDOW ================================
 
 bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
-                             const int* loop_slots, PoolMultiFn pool, void* user, int32_t* out, std::string& err) {
+                             const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out,
+                             std::string& err) {
     if (loop_dev_ == nullptr || loop_n_sess_ <= 0 || slots_.empty()) { err = "verify: a looped window needs set_loop and loop sessions"; return false; }
+    if (S_loop < 1 || S_loop > S) { err = "verify: a looped window needs 1..S looped segments"; return false; }
+    for (int s = 0; keep_of != nullptr && s < S; ++s) {
+        bool dup = keep_of[s] < 0 || keep_of[s] >= S;
+        for (int j = 0; !dup && j < s; ++j) dup = keep_of[j] == keep_of[s];
+        if (dup) { err = "verify: a looped window's commit order is not a permutation of its segments"; return false; }
+    }
     if (!loop_plan(err)) return false;
     const int P = loop_dev_->passes;
     const int first_loop = (int) slots_.size() - loop_n_sess_;
-    for (int i = 0; i < (P - 1) * S; ++i) {
+    for (int i = 0; i < (P - 1) * S_loop; ++i) {
         bool dup = false;
         for (int j = 0; j < i; ++j) dup = dup || loop_slots[j] == loop_slots[i];
         if (loop_slots[i] < first_loop || loop_slots[i] >= (int) slots_.size() || dup) {
@@ -302,8 +313,11 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
             return false;
         }
     }
-    int R = 0;
-    for (int s = 0; s < S; ++s) R += lens != nullptr ? lens[s] : 1;
+    int R = 0, R_l = 0;
+    for (int s = 0; s < S; ++s) {
+        R += lens != nullptr ? lens[s] : 1;
+        if (s < S_loop) R_l = R;
+    }
     std::vector<int> ones;
     if (lens == nullptr) ones.assign((size_t) S, 1);
     const int* ln = lens != nullptr ? lens : ones.data();
@@ -314,16 +328,20 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     loop_commit_done_ = false;
     loop_runs_.clear();
     for (const LoopPiece& pc : loop_plan_) {
-        const int* ids = pc.pass == 0 ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S;
+        // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots)
+        const int* ids = pc.pass == 0 ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
+        const int Sp = pc.pass == 0 ? S : S_loop, Rp = pc.pass == 0 ? R : R_l;
         size_t si = 0;
         while (st[si] != pc.v) ++si;
-        if (!pc.v->loop_run_piece(pc, ids, slots, ln, S, tokens, pos, pool, users[si], out, err)) return false;
+        if (!pc.v->loop_run_piece(pc, ids, slots, ln, Sp, tokens, pos, pool, users[si], out, err)) return false;
         LoopRun r;
-        r.piece = pc.idx; r.R = R; r.S = S;
-        r.slots.assign(ids, ids + S);
-        r.lens.assign(ln, ln + S);
-        r.pos0.assign(pos, pos + S);
-        r.tokens.assign(tokens, tokens + R);
+        r.piece = pc.idx; r.R = Rp; r.S = Sp;
+        r.slots.assign(ids, ids + Sp);
+        r.lens.assign(ln, ln + Sp);
+        r.pos0.assign(pos, pos + Sp);
+        r.tokens.assign(tokens, tokens + Rp);
+        r.keep_of.resize((size_t) Sp);
+        for (int s = 0; s < Sp; ++s) r.keep_of[(size_t) s] = keep_of != nullptr ? keep_of[s] : s;
         loop_runs_.push_back(std::move(r));
     }
     ++loop_windows_;
@@ -377,12 +395,13 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
     const int64_t CB = 2 + max_t_;
     const uint64_t gdn_floats = (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size +
                                 (uint64_t) g.ssm_conv_channels * (g.ssm_d_conv - 1);
+    const auto kept = [&](int sg) { return n_keep[run.keep_of[(size_t) sg]]; };   // (the window's segment sg, in the caller's n_keep)
     if (n_keep != nullptr)
         for (int sg = 0; sg < run.S; ++sg)
-            if (n_keep[sg] < 1 || n_keep[sg] > run.lens[(size_t) sg]) { err = "verify: commit count out of range"; return false; }
+            if (kept(sg) < 1 || kept(sg) > run.lens[(size_t) sg]) { err = "verify: commit count out of range"; return false; }
     for (int t = 0; t < kQsaSegMaxRows + kVerifyMaxT; ++t) h_qseg_[t] = QsaSeg{-1, 0, 0, 0};
     for (int sg = 0, r0 = 0; sg < run.S; r0 += run.lens[(size_t) sg], ++sg) {
-        const int n = run.lens[(size_t) sg], k = n_keep != nullptr ? n_keep[sg] : n, slot = run.slots[(size_t) sg];
+        const int n = run.lens[(size_t) sg], k = n_keep != nullptr ? kept(sg) : n, slot = run.slots[(size_t) sg];
         const SessionState& sx = *slots_[(size_t) slot];
         h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slot, r0, n, 0};
         int32_t* c = h_commitb_ + (size_t) slot * CB;
@@ -409,7 +428,7 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
     if (ple_stage() && pc.a <= 1 && 1 < pc.b)   // (the PLE history the commit leaves is known from the tokens: it advances now)
         for (int sg = 0, r0 = 0; sg < run.S; r0 += run.lens[(size_t) sg], ++sg) {
             SessionState& sx = *slots_[(size_t) run.slots[(size_t) sg]];
-            const int k = n_keep != nullptr ? n_keep[sg] : run.lens[(size_t) sg];
+            const int k = n_keep != nullptr ? kept(sg) : run.lens[(size_t) sg];
             for (int j = 0; j < k; ++j) {
                 sx.ple_prev[0] = sx.ple_prev[1];
                 sx.ple_prev[1] = run.tokens[(size_t) (r0 + j)];

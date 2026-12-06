@@ -113,19 +113,25 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     int32_t tok[MR] = {};
     int R = 0, pen_h = 0;
     if (n < 1 || n > MR) { e = "a batch window of " + std::to_string(n) + " segments"; return false; }
-    for (int i = 0; i < n; ++i) {
+    // Looped-Qwen4: a window may hold looped and plain slots; its segments are laid out looped first (stable within each kind),
+    // so the passes >= 1 run the looped prefix: ord[k] = the caller's index of window segment k
+    int ord[MR] = {}, S_l = 0;
+    for (int i = 0; i < n; ++i) S_l += slot_looped(ss[i]->b_) ? 1 : 0;
+    for (int i = 0, kl = 0, kp = S_l; i < n; ++i) ord[S_l == 0 ? i : slot_looped(ss[i]->b_) ? kl++ : kp++] = i;
+    for (int k = 0; k < n; ++k) {
+        const int i = ord[k];
         const basalt::model::DecodeRequest& r = reqs[i];
         if (r.n_tokens < 1 || R + r.n_tokens > MR) { e = "a batch window of more than " + std::to_string(MR) + " rows"; return false; }
         QfnSession& s = *ss[i];
-        slots[i] = s.b_;
+        slots[k] = s.b_;
         {   // the slot's draws: the request's sampling and its draw counter (greedy without one)
             basalt::kernels::SamplerParams sp;
             sp.greedy = true;
             if (r.sampling != nullptr) sp = *r.sampling;
             ver.set_slot_sampling(s.b_, sp);
         }
-        lens[i] = r.n_tokens;
-        pos[i] = r.pos;
+        lens[k] = r.n_tokens;
+        pos[k] = r.pos;
         s.r0_ = R;
         s.rows_ = r.n_tokens;
         s.pos0_ = r.pos;
@@ -156,16 +162,13 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     drive.d.layers = 0;
     drive.d.experts = 0;
     drive.d.failed = false;
-    // Looped-Qwen4: a window holds only looped slots (each runs its passes on its loop sessions) or only plain ones
-    const bool looped = slot_looped(slots[0]);
-    int loop_slots[2 * MR] = {};   // [(pass - 1) * n + segment]: the engine slot index of the segment's pass-`pass` loop session
-    for (int i = 0; i < n; ++i) {
-        if (slot_looped(slots[i]) != looped) { e = "a batch window mixes looped and plain slots"; return false; }
-        for (int p = 1; looped && p < loop_depth; ++p) loop_slots[(p - 1) * n + i] = loop_index(slots[i], p);
-    }
+    // (each looped slot runs its passes on its loop sessions; the plain slots ride the pass-0 pieces and the tail)
+    int loop_slots[2 * MR] = {};   // [(pass - 1) * S_l + segment]: the engine slot index of looped segment k's pass-`pass` loop session
+    for (int k = 0; k < S_l; ++k)
+        for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);
     const Clock::time_point w0 = Clock::now();
-    if (!(looped ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, win_pool_fn, win_pool_user, win_out, e)
-                 : ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e)) || drive.d.failed) {
+    if (!(S_l > 0 ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, win_pool_fn, win_pool_user, win_out, e)
+                  : ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e)) || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return false;
     }

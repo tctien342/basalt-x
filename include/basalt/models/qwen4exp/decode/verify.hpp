@@ -345,12 +345,14 @@ public:
     /// Call after init (and set_stage/set_next) and before init_slots, on every stage, with the same back buffer.
     bool set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, int64_t core_le, float* back, std::string& err);
     /// A looped window (call on stage 0; it drives every stage through next_, piece by piece - see loop_window.cpp): rows / lens / S /
-    /// tokens / pos / pool / user / out as run_slot_segs (every segment looped); loop_slots[(p - 1) * S + s] = the slot index
-    /// of segment s's pass-p loop session (the same index on every stage).  The slots' sampling, ucen, LoRA mask and max
-    /// thinking apply to every pass.  The window's commit is commit_slots / commit_slots_begin / commit_slots_end as for a
-    /// plain window: every piece is committed with the same n_keep.
+    /// tokens / pos / pool / user / out as run_slot_segs.  The first S_loop (1..S) segments are the looped ones, the rest plain: every
+    /// segment runs the pass-0 pieces and the tail on its real slot, only the looped prefix runs the passes >= 1;
+    /// loop_slots[(p - 1) * S_loop + s] = the slot index of looped segment s's pass-p loop session (the same index on every stage).
+    /// The slots' sampling, ucen, LoRA mask and max thinking apply to every pass.  The window's commit is commit_slots /
+    /// commit_slots_begin / commit_slots_end as for a plain window, every piece committed with the caller's n_keep, where
+    /// keep_of[s] = the index in n_keep of window segment s (nullptr: s itself).
     bool run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
-                       const int* loop_slots, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+                       const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
     /// --profile: host-measured ms per window of each piece of the looped windows since the last call (launch to sync, the
     /// CPU experts' service included), one line per piece; empty before any looped window.  Stage 0 reports the chain.
     std::string loop_report();
@@ -633,7 +635,8 @@ private:
     std::map<uint64_t, cudaGraphExec_t> commit_lp_; ///< its commit graph, by lkey_of(R, idx)
     // stage 0 only: the plan and the window just run, for its commit
     std::vector<LoopPiece> loop_plan_;
-    struct LoopRun { int piece = 0; int R = 0, S = 0; std::vector<int> slots, lens; std::vector<int64_t> pos0; std::vector<int32_t> tokens; };
+    /// One piece's run: its own rows (all S segments for pass 0 and the tail, the looped prefix for a pass >= 1) and each segment's index in the commit's n_keep.
+    struct LoopRun { int piece = 0; int R = 0, S = 0; std::vector<int> slots, lens, keep_of; std::vector<int64_t> pos0; std::vector<int32_t> tokens; };
     std::vector<LoopRun> loop_runs_;
     bool loop_commit_pending_ = false;    ///< a looped window ran and is not committed
     bool loop_commit_done_ = false;       ///< commit_slots_begin committed every piece: commit_slots_end has nothing left
