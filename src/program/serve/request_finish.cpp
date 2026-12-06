@@ -19,7 +19,15 @@ void Runtime::log_expert_counts(int64_t hits, int64_t lookups, int64_t offloaded
 
 void Request::report_expert_counts(const DoneCounts& dc) const { Runtime::log_expert_counts(dc.hits, dc.lookups, dc.offloaded); }
 
+// split max: the seat goes back (a request that goes on in a batch slot leaves it to the slot's end)
+void Request::split_end() {
+    if (!split_bound || split_batch) return;
+    split_bound = false;
+    runtime_.slot_session(split_slot).split_release();
+}
+
 bool Request::leave_in_slot() {
+    split_end();
     if (!slot_swapped && !slot_bound) return true;
     bool ok = true;
     if (slot_bound) {
@@ -194,6 +202,7 @@ Flow Request::complete() {
             sl.sum_lookups = dc.lookups;
             sl.sum_offloaded = dc.offloaded;
             in_batch = true;
+            split_batch = true;   // the slot holds the split seat now: end_slot gives it back
             sl.ids = runtime_.live;
             sl.cvec = runtime_.cvec_cached;
             sl.imgs = runtime_.live_imgs;
@@ -244,6 +253,7 @@ Flow Request::complete() {
     } else {
         runtime_.solo_idle_busy = runtime_.busy_now();
     }
+    split_end();
     if (!in_batch) {   // a request that goes on in a batch slot: the slot's end prints its summary
         basalt::log::info("basalt serve", "%s, %lld generated in %.0f ms (%.1f tok/s), drafts accepted %lld of %lld, %zu checkpoints%s",
                           prompt_txt, (long long) produced_n, decode_ms, decode_ms > 0 ? 1000.0 * produced_n / decode_ms : 0.0,

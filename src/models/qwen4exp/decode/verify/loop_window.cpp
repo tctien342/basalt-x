@@ -12,6 +12,8 @@
 //   CD  [28, 40) real   keep    the layers past the core and the head
 //
 // (P - 1 loop passes, p = 1..P - 1; the list is built from the chain's stage ranges, so one card and other splits follow.)
+// A SPLIT window (B2+ split max) is the same list with P = 2 whose pass-1 pieces end in the pullback R = (1 + c) * h2 - c * s0 instead
+// of LoopCD (split_plan_, its piece numbers continue after loop_plan_'s so the graph keys never meet).
 // The pending state between graphs is (R_, bo_, inj2_) as between layers; "keep" continues from the stage's own buffers, "loop back"
 // is the rows the stage of layer 27 writes and the stage of layer 12 reads (in that reader's VRAM, written peer to peer; see link_rows).
 #include "common.hpp"
@@ -28,6 +30,8 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include <algorithm>
 #include <atomic>
+#include <cmath>
+#include <cstring>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -142,6 +146,16 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     return true;
 }
 
+bool Verifier::set_split(const float c[4], std::string& err) {
+    if (loop_dev_ == nullptr) { err = "verify: set_split before set_loop"; return false; }
+    for (int s = 0; s < 4; ++s)
+        if (!std::isfinite(c[s])) { err = "verify: set_split: a pullback coefficient is not finite"; return false; }
+    for (int s = 0; s < 4; ++s) split_c_[s] = c[s];
+    split_on_ = true;
+    basalt::log::info("basalt verify", "split windows: pullback c = [%g, %g, %g, %g] at the core exit", c[0], c[1], c[2], c[3]);
+    return true;
+}
+
 void Verifier::loop_release() {
     for (auto& kv : exec_lp_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
@@ -202,6 +216,8 @@ bool Verifier::WindowRecorder::loop_after() {
                 err = "verify loop: the s_prev copy failed";
                 return false;
             }
+        } else if (pc_->split) {   // split max: the core's exit is the B2+ pullback of pass 1's state toward s0
+            loop_pullback(v_.R_, v_.bo_, v_.inj2_, v_.loop_s0_, v_.split_c_, T, D, cs);
         } else if (pass_ < D.passes - 1) {
             loop_flush(v_.R_, v_.bo_, v_.inj2_, v_.loop_sp_, T, D, cs);
         } else {
@@ -248,12 +264,50 @@ bool Verifier::loop_plan(std::string& err) {
         if (i + 1 < st.size() && v->le_ != st[i + 1]->lb_) { err = "verify: the stages' layer ranges are not contiguous"; return false; }
     }
     if (st.back()->le_ != g.n_layers) { err = "verify: the last stage does not end at the last layer"; return false; }
-    const int P = loop_dev_->passes;
-    const int64_t cl = loop_cl_, ch = loop_ch_;
     std::vector<LoopPiece> pl;
+    if (!build_plan(loop_dev_->passes, false, pl, err)) return false;
+    loop_plan_ = std::move(pl);
+    log_plan("looped", loop_plan_);
+    return true;
+}
+
+// The split windows' list (B2+ split max): the looped list with 2 passes, whose pass-1 pieces end in the pullback.  Every stage needs
+// the same coefficients (set_split).
+bool Verifier::split_plan(std::string& err) {
+    if (!split_plan_.empty()) return true;
+    if (!loop_plan(err)) return false;
+    for (Verifier* v = this; v != nullptr; v = v->next_)
+        if (!v->split_on_ || std::memcmp(v->split_c_, split_c_, sizeof split_c_) != 0) {
+            err = "verify: every stage needs set_split with the same coefficients before a split window";
+            return false;
+        }
+    std::vector<LoopPiece> pl;
+    if (!build_plan(2, true, pl, err)) return false;
+    split_plan_ = std::move(pl);
+    log_plan("split", split_plan_);
+    return true;
+}
+
+void Verifier::log_plan(const char* what, const std::vector<LoopPiece>& pl) const {
+    std::string s;
+    for (const LoopPiece& p : pl) {
+        char b[96];
+        std::snprintf(b, sizeof b, " [%lld,%lld)%s", (long long) p.a, (long long) p.b, p.tail ? "t" : (p.pass ? ("p" + std::to_string(p.pass)).c_str() : ""));
+        s += b;
+    }
+    basalt::log::info("basalt verify", "%s window: %zu pieces:%s", what, pl.size(), s.c_str());
+}
+
+// The pieces of a P-pass window over the chain (the first piece number follows the pieces already planned: a split list's graph keys
+// continue after the looped list's).
+bool Verifier::build_plan(int P, bool split, std::vector<LoopPiece>& pl, std::string& err) {
+    std::vector<Verifier*> st;
+    for (Verifier* v = this; v != nullptr; v = v->next_) st.push_back(v);
+    const int64_t cl = loop_cl_, ch = loop_ch_;
+    const int idx0 = split ? (int) loop_plan_.size() : 0;
     auto add = [&](Verifier* v, int64_t a, int64_t b, int pass, bool tail) {
         LoopPiece p;
-        p.v = v; p.idx = (int) pl.size(); p.a = a; p.b = b; p.pass = pass; p.tail = tail;
+        p.v = v; p.idx = idx0 + (int) pl.size(); p.a = a; p.b = b; p.pass = pass; p.tail = tail; p.split = split;
         pl.push_back(p);
     };
     for (Verifier* v : st)
@@ -263,7 +317,7 @@ bool Verifier::loop_plan(std::string& err) {
             if (std::max(v->lb_, cl) < std::min(v->le_, ch)) add(v, std::max(v->lb_, cl), std::min(v->le_, ch), p, false);
     for (Verifier* v : st)
         if (std::max(v->lb_, ch) < v->le_) add(v, std::max(v->lb_, ch), v->le_, 0, true);
-    if (pl.size() > 31) { err = "verify: too many looped pieces"; return false; }
+    if (idx0 + pl.size() > 31) { err = "verify: too many looped pieces"; return false; }
     pl.front().in = kLpEmbed;
     pl.back().out = kLpHead;
     for (size_t k = 0; k + 1 < pl.size(); ++k) {
@@ -279,22 +333,14 @@ bool Verifier::loop_plan(std::string& err) {
             return false;
         }
     }
-    loop_plan_ = std::move(pl);
-    std::string s;
-    for (const LoopPiece& p : loop_plan_) {
-        char b[96];
-        std::snprintf(b, sizeof b, " [%lld,%lld)%s", (long long) p.a, (long long) p.b, p.tail ? "t" : (p.pass ? ("p" + std::to_string(p.pass)).c_str() : ""));
-        s += b;
-    }
-    basalt::log::info("basalt verify", "looped window: %zu pieces:%s", loop_plan_.size(), s.c_str());
     return true;
 }
 
 // ================================ THE WINDOW ================================
 
 bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
-                             const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out,
-                             std::string& err) {
+                             const int* loop_slots, int S_loop, const int* keep_of, bool split, PoolMultiFn pool, void* user,
+                             int32_t* out, std::string& err) {
     if (loop_dev_ == nullptr || loop_n_sess_ <= 0 || slots_.empty()) { err = "verify: a looped window needs set_loop and loop sessions"; return false; }
     if (S_loop < 1 || S_loop > S) { err = "verify: a looped window needs 1..S looped segments"; return false; }
     for (int s = 0; keep_of != nullptr && s < S; ++s) {
@@ -302,8 +348,9 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
         for (int j = 0; !dup && j < s; ++j) dup = keep_of[j] == keep_of[s];
         if (dup) { err = "verify: a looped window's commit order is not a permutation of its segments"; return false; }
     }
-    if (!loop_plan(err)) return false;
-    const int P = loop_dev_->passes;
+    if (!(split ? split_plan(err) : loop_plan(err))) return false;
+    const std::vector<LoopPiece>& plan = split ? split_plan_ : loop_plan_;
+    const int P = split ? 2 : loop_dev_->passes;
     const int first_loop = (int) slots_.size() - loop_n_sess_;
     for (int i = 0; i < (P - 1) * S_loop; ++i) {
         bool dup = false;
@@ -327,7 +374,7 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     loop_commit_pending_ = false;
     loop_commit_done_ = false;
     loop_runs_.clear();
-    for (const LoopPiece& pc : loop_plan_) {
+    for (const LoopPiece& pc : plan) {
         // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots)
         const int* ids = pc.pass == 0 ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
         const int Sp = pc.pass == 0 ? S : S_loop, Rp = pc.pass == 0 ? R : R_l;
@@ -344,7 +391,7 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
         for (int s = 0; s < Sp; ++s) r.keep_of[(size_t) s] = keep_of != nullptr ? keep_of[s] : s;
         loop_runs_.push_back(std::move(r));
     }
-    ++loop_windows_;
+    ++(split ? split_windows_ : loop_windows_);
     loop_commit_pending_ = true;
     return true;
 }
@@ -379,7 +426,7 @@ bool Verifier::loop_run_piece(const LoopPiece& pc, const int* slot_ids, const in
 bool Verifier::loop_commit(const int* n_keep, std::string& err) {
     loop_commit_pending_ = false;
     for (const LoopRun& r : loop_runs_) {
-        const LoopPiece& pc = loop_plan_[(size_t) r.piece];
+        const LoopPiece& pc = piece_of(r.piece);
         if (!pc.v->loop_commit_piece(r, pc, n_keep, err)) return false;
     }
     loop_commit_done_ = true;
@@ -443,22 +490,26 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
 // ================================ PROFILE ================================
 
 std::string Verifier::loop_report() {
-    if (loop_plan_.empty() || loop_windows_ <= 0) return {};
     std::string out;
-    double total = 0;
-    for (const LoopPiece& p : loop_plan_) {
-        const double ms = (size_t) p.idx < p.v->loop_ms_.size() ? p.v->loop_ms_[(size_t) p.idx] / (double) loop_windows_ : 0.0;
-        total += ms;
-        char b[160];
-        std::snprintf(b, sizeof b, "loop piece %d: layers [%lld, %lld) %s %.3f ms/window\n", p.idx, (long long) p.a, (long long) p.b,
-                      p.tail ? "tail" : p.pass == 0 ? "pass 0" : ("pass " + std::to_string(p.pass)).c_str(), ms);
+    for (const bool split : {false, true}) {
+        const std::vector<LoopPiece>& plan = split ? split_plan_ : loop_plan_;
+        int64_t& windows = split ? split_windows_ : loop_windows_;
+        if (plan.empty() || windows <= 0) continue;
+        double total = 0;
+        for (const LoopPiece& p : plan) {
+            const double ms = (size_t) p.idx < p.v->loop_ms_.size() ? p.v->loop_ms_[(size_t) p.idx] / (double) windows : 0.0;
+            total += ms;
+            char b[160];
+            std::snprintf(b, sizeof b, "%s piece %d: layers [%lld, %lld) %s %.3f ms/window\n", split ? "split" : "loop", p.idx, (long long) p.a,
+                          (long long) p.b, p.tail ? "tail" : p.pass == 0 ? "pass 0" : ("pass " + std::to_string(p.pass)).c_str(), ms);
+            out += b;
+            if ((size_t) p.idx < p.v->loop_ms_.size()) p.v->loop_ms_[(size_t) p.idx] = 0.0;
+        }
+        char b[96];
+        std::snprintf(b, sizeof b, "%s windows %lld: %.3f ms/window in all pieces\n", split ? "split" : "loop", (long long) windows, total);
         out += b;
-        if ((size_t) p.idx < p.v->loop_ms_.size()) p.v->loop_ms_[(size_t) p.idx] = 0.0;
+        windows = 0;
     }
-    char b[96];
-    std::snprintf(b, sizeof b, "loop windows %lld: %.3f ms/window in all pieces\n", (long long) loop_windows_, total);
-    out += b;
-    loop_windows_ = 0;
     return out;
 }
 

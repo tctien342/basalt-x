@@ -426,6 +426,20 @@ int run_batch_plan_test() {
         check(sim(settled, 0.28, 0.35, 8, 2560) < 2560 / 32 / 2, "SpecPolicy: retries of an arm clearly behind back off");
     }
 
+    {   // the session classes: 0 plain, 1 looped, 2 split max
+        using basalt::program::serve::cut_by_class;
+        using Groups = std::vector<std::vector<size_t>>;
+        check(cut_by_class({{0, 1, 2, 3}}, {0, 0, 0, 0}) == Groups{{0, 1, 2, 3}}, "classes: plain slots only stay one group");
+        check(cut_by_class({{0, 1, 2, 3}}, {0, 1, 0, 1}) == Groups{{0, 1, 2, 3}}, "classes: plain + looped stay one group, slot order kept");
+        check(cut_by_class({{0, 1, 2, 3}}, {2, 0, 2, 0}) == Groups{{0, 1, 2, 3}}, "classes: plain + split stay one group, slot order kept");
+        check(cut_by_class({{3, 1, 0}}, {1, 1, 0, 0}) == Groups{{3, 1, 0}}, "classes: a group's own (not ascending) order is kept");
+        check(cut_by_class({{0, 1, 2, 3}}, {1, 0, 2, 0}) == Groups{{0, 1, 3}, {2}}, "classes: looped + split + plain: [looped + plain, split]");
+        check(cut_by_class({{0, 1, 2, 3}}, {2, 0, 1, 0}) == Groups{{0, 1, 3}, {2}}, "classes: split first: [split + plain, looped]");
+        check(cut_by_class({{0, 1, 2}}, {0, 1, 2}) == Groups{{0, 1}, {2}}, "classes: a plain slot before both joins the first class's part");
+        check(cut_by_class({{0, 1}, {2, 3}}, {1, 2, 0, 0}) == Groups{{0}, {1}, {2, 3}}, "classes: each group is cut on its own");
+        check(cut_by_class({{0, 1, 2, 3}}, {1, 2, 2, 1}) == Groups{{0, 3}, {1, 2}}, "classes: no plain slot: the parts by class");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

@@ -259,6 +259,10 @@ int QfnEngine::init_verify() {
                 basalt::log::error("basalt serve", "loop, stage %zu: %s", k + 1, err.c_str());
                 return 1;
             }
+            if (o.max_loop && !vk.set_split(o.max_loop_c, err)) {
+                basalt::log::error("basalt serve", "--max-loop, stage %zu: %s", k + 1, err.c_str());
+                return 1;
+            }
             if (!vk.init_slots(ptrs, err, n_loop)) {
                 basalt::log::error("basalt serve", "slots, stage %zu: %s", k + 1, err.c_str());
                 return 1;
@@ -285,6 +289,10 @@ bool QfnEngine::loop_setup(std::string& e) {
         file.resize((size_t) f.tellg());
         f.seekg(0);
         if (!f.read((char*) file.data(), (std::streamsize) file.size())) { e = "cannot read the loop file " + o.loop_file; return false; }
+    }
+    if (o.max_loop && !ss.host_lease) {
+        e = "--max-loop needs the shared host KV pool (the pass-1 sessions alias the slot's pages)";
+        return false;
     }
     const size_t n_dev = bslot_ss.size();
     loop_devs_.assign(n_dev, basalt::kernels::LoopDev{});   // (no reallocation after: loop_dev points into it)
@@ -318,13 +326,15 @@ bool QfnEngine::loop_setup(std::string& e) {
     const int n_sessions = (int) bslot_ss[0].size() - o.batch;   // per stage: seats * (depth - 1)
     seat_holder_.assign((size_t) n_sessions / (size_t) (o.loop_depth - 1), -1);
     seat_of_.assign((size_t) o.batch, -1);
+    split_of_.assign((size_t) o.batch, 0);
     char id[128];
     std::snprintf(id, sizeof id, "loop depth=%d size=%zu hash=%016llx", o.loop_depth, file.size(),
                   (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
     loop_identity_ = id;
     loop_depth = o.loop_depth;
-    basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s", loop_depth, seat_holder_.size(),
-                      seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
+    basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s%s", loop_depth, seat_holder_.size(),
+                      seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory",
+                      o.max_loop ? "; split max on (--max-loop)" : "");
     return true;
 }
 

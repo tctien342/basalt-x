@@ -28,12 +28,20 @@ int QfnEngine::stage_device(size_t k) const { return k == 0 ? 0 : stages[k - 1]-
 // o.batch + seat * (depth - 1) + (pass - 1).  A slot holds at most one seat; every per-slot operation below that moves the slot's
 // state or cells (zero, K/V backing and trim, copy-on-write, prefix fork, running state, saved cells) covers its loop sessions too, at
 // the same positions.  What stays the real slot's alone: the draft layer's K/V, the pictures, the PLE history, the slot's cap.
+// Split max (--max-loop) holds a seat for one request only, in split mode: until split_sync the slot is a plain one (no loop session is
+// in play: reads, cells, forks and saved state ignore the seat); synced, only pass 1's session counts, for the cells (backing, trim,
+// copy-on-write) and nothing that is saved or forked - the slot's conversation is the base profile's.
 int QfnEngine::loop_index(int b, int p) const {
     if (b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0 || p < 1 || p >= loop_depth) return -1;
+    if (split_of_[(size_t) b] != 0 && (split_of_[(size_t) b] != 2 || p != 1)) return -1;
     return o.batch + seat_of_[(size_t) b] * (loop_depth - 1) + (p - 1);
 }
 
-bool QfnEngine::slot_looped(int b) const { return b >= 0 && b < (int) seat_of_.size() && seat_of_[(size_t) b] >= 0; }
+bool QfnEngine::slot_looped(int b) const {
+    return b >= 0 && b < (int) seat_of_.size() && seat_of_[(size_t) b] >= 0 && split_of_[(size_t) b] == 0;
+}
+
+bool QfnEngine::slot_split(int b) const { return b >= 0 && b < (int) split_of_.size() && split_of_[(size_t) b] == 2; }
 
 QfnEngine::LoopSet QfnEngine::loop_of(int b) const {
     LoopSet s;
@@ -42,10 +50,12 @@ QfnEngine::LoopSet QfnEngine::loop_of(int b) const {
     return s;
 }
 
+QfnEngine::LoopSet QfnEngine::looped_of(int b) const { return slot_looped(b) ? loop_of(b) : LoopSet{}; }
+
 // the slot's sessions on every stage: its own, then each loop session's (the order its saved state is in)
 std::vector<QfnEngine::Shard> QfnEngine::slot_shards(int b) {
     std::vector<Shard> v;
-    const LoopSet ls = loop_of(b);
+    const LoopSet ls = looped_of(b);
     for (int i = -1; i < ls.n; ++i)
         for (size_t k = 0; k < snapshot_stages(); ++k)
             v.push_back({k, &stage_slot_state(k, i < 0 ? b : ls.v[i]), i < 0});
@@ -65,13 +75,15 @@ void QfnEngine::loop_flags(int b) {
         }
 }
 
-// on: slot b holds a seat (its own, else a free one: the program layer freed one beforehand); off: it gives its seat back
-bool QfnEngine::loop_bind(int b, bool on) {
+// on: slot b holds a seat (its own, else a free one: the program layer freed one beforehand), looped or `split` (split max); off: it
+// gives its seat back.  A seat held in the other mode goes back first: its state is not this mode's.
+bool QfnEngine::loop_bind(int b, bool on, bool split) {
     if (!on) {
         loop_unbind(b);
         return true;
     }
-    if (loop_depth < 2 || b < 0 || b >= (int) seat_of_.size()) return false;
+    if (loop_depth < 2 || b < 0 || b >= (int) seat_of_.size() || (split && !o.max_loop)) return false;
+    if (seat_of_[(size_t) b] >= 0 && (split_of_[(size_t) b] != 0) != split) loop_unbind(b);
     if (seat_of_[(size_t) b] < 0) {
         const auto free_seat = std::find(seat_holder_.begin(), seat_holder_.end(), -1);
         if (free_seat == seat_holder_.end()) {
@@ -81,17 +93,19 @@ bool QfnEngine::loop_bind(int b, bool on) {
         seat_of_[(size_t) b] = (int) (free_seat - seat_holder_.begin());
         *free_seat = b;
     }
+    split_of_[(size_t) b] = split ? 1 : 0;
     loop_flags(b);
     return true;
 }
 
 // the seat goes back; the cells of its loop sessions go back to the pool with it (their state is garbage for the next holder)
 void QfnEngine::loop_unbind(int b) {
-    if (!slot_looped(b)) return;
+    if (b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0) return;
     const LoopSet ls = loop_of(b);
     for (int i = 0; i < ls.n; ++i) slot_kv_trim_one(ls.v[i], 0);
     seat_holder_[(size_t) seat_of_[(size_t) b]] = -1;
     seat_of_[(size_t) b] = -1;
+    split_of_[(size_t) b] = 0;
 }
 
 // a view of the stage's solo session (its scratch) carrying slot b's sequence state on that stage: what the prompt path
@@ -277,7 +291,7 @@ bool QfnEngine::shared_write_one(int b, int64_t first, int64_t end, std::string&
 Result QfnEngine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen) {
     if (slot_looped(b) != slot_looped(donor)) return {Status::Refused, "shared host KV: donor and recipient differ in the loop"};
     Result r = fork_shared_core(b, donor, cells, committed, ucen, true);
-    const LoopSet to = loop_of(b), from = loop_of(donor);
+    const LoopSet to = looped_of(b), from = looped_of(donor);
     for (int i = 0; r.ok() && i < to.n; ++i) r = fork_shared_core(to.v[i], from.v[i], cells, committed, ucen, false);
     return r;
 }
@@ -293,6 +307,21 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
         cells < ps || cells > committed || committed > source.max_cells ||
         from->pages().size() < SharedKvPages::pages_for((uint32_t) committed))
         return {Status::Refused, "shared host KV: donor does not hold a compatible committed prefix"};
+    size_t pages = 0;
+    if (const Result r = alias_shared_prefix(b, donor, cells, committed, real, pages); !r.ok()) return r;
+    auto& pool = to->pool;
+    basalt::log::info("basalt serve", "SHARE slot=%d donor=%d pages=%zu logical=%zu physical=%zu", b, donor, pages,
+                     pool.capacity() - pool.available(), pool.capacity() - pool.physical_available());
+    return {};
+}
+
+// the guard is the callers': the donor holds the committed prefix, in the same pool; `b` may hold other layers than the donor
+// (a loop session: its core), its ordinals are the ones copied
+Result QfnEngine::alias_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool real, size_t& pages_out) {
+    using basalt::core::SharedKvPages;
+    constexpr auto ps = SharedKvPages::cells_per_page;
+    auto* from = slot_state(donor).host_lease;
+    auto* to = slot_state(b).host_lease;
     const auto backed = slot_kv_back(b, cells);
     if (!backed.ok()) return backed;
     std::string e;
@@ -301,6 +330,7 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
         return {Status::Refused, e.empty() ? "shared host KV: private draft store unavailable" : e};
     // Restore only the retained edge and pooled indexer. GDN/PLE/tail were restored privately by the caller.
     const size_t pages = (size_t) cells / ps;
+    pages_out = pages;
     if (cells % ps && (!shared_write(b, cells, cells + 1, e) ||
         !copy_shared_edge(b, from->pages()[pages], to->pages()[pages], (int) (cells % ps), e)))
         return {Status::Error, e};
@@ -311,9 +341,9 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
         if (!shared_device_current(dev)) return {Status::Error, "shared host KV: wrong indexer device"};
         const auto& src = stage_slot_state(k, donor);
         const auto& dst = stage_slot_state(k, b);
-        bool ok = src.qsa_alloc == dst.qsa_alloc;
-        for (int64_t j = 0; ok && j < src.qsa_alloc; ++j) {
-            const auto& v = src.qsa_states[src.qsa_ord0 + j];
+        bool ok = dst.qsa_ord0 >= src.qsa_ord0 && dst.qsa_ord0 + dst.qsa_alloc <= src.qsa_ord0 + src.qsa_alloc;
+        for (int64_t j = 0; ok && j < dst.qsa_alloc; ++j) {
+            const auto& v = src.qsa_states[dst.qsa_ord0 + j];   // (by ordinal)
             const auto& u = dst.qsa_states[dst.qsa_ord0 + j];
             ok = cudaMemcpy(u.idx_pooled, v.idx_pooled, pooled_bytes, cudaMemcpyDeviceToDevice) == cudaSuccess;
         }
@@ -323,10 +353,59 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
     auto& pool = to->pool;
     const auto prefix = from->pages().first(pages);
     for (const auto id : prefix) if (!pool.pin_page(id)) std::abort();
-    const auto result = remap_shared_slot(b, 0, prefix);
-    if (!result.ok()) return result;
-    basalt::log::info("basalt serve", "SHARE slot=%d donor=%d pages=%zu logical=%zu physical=%zu", b, donor, pages,
-                     pool.capacity() - pool.available(), pool.capacity() - pool.physical_available());
+    return remap_shared_slot(b, 0, prefix);
+}
+
+// Split max: the request's decode start.  Pass 1's session takes slot b's core-layer state at position n, so pass 1 of the reply's
+// tokens attends to the prompt's pass-0 K/V (the slot's full committed pages, aliased; the partial edge page, copied) and goes on
+// from the slot's pass-0 recurrences: the GDN rows with their conv history, and each QSA layer's indexer (pooled keys, the open
+// block's raw tail, the spare key, the block count).  Nothing else is per layer: the PLE history, the draft store, the pictures
+// and the cap stay the real slot's.
+Result QfnEngine::split_sync(int b, int64_t n) {
+    if (b < 0 || b >= (int) split_of_.size() || split_of_[(size_t) b] != 1) return {};
+    using basalt::core::SharedKvPages;
+    const auto t0 = Clock::now();
+    const int ls = o.batch + seat_of_[(size_t) b] * (loop_depth - 1);   // the seat's pass-1 session
+    std::string e;
+    solo_leave(e);
+    const auto* from = slot_state(b).host_lease;
+    if (from == nullptr || slot_state(ls).host_lease == nullptr || &from->pool != &slot_state(ls).host_lease->pool || n < 0 ||
+        n > slot_state(b).max_cells || from->pages().size() < SharedKvPages::pages_for((uint32_t) n))
+        return {Status::Error, "split max: the slot does not hold " + std::to_string(n) + " positions of the shared host KV"};
+    slot_kv_trim_one(ls, 0);   // (it holds nothing: the last request's release emptied it)
+    size_t pages = 0;
+    if (const Result r = alias_shared_prefix(ls, b, n, n, false, pages); !r.ok()) return r;
+    const size_t row = (size_t) n / (size_t) g.idx_block;   // the open block's pooled row
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        const basalt::core::OnDevice on(stage_device(k));
+        if (!shared_device_current(stage_device(k))) return {Status::Error, "split max: wrong stage device"};
+        const basalt::core::SessionState& src = stage_slot_state(k, b);
+        const basalt::core::SessionState& dst = stage_slot_state(k, ls);
+        basalt::core::ConversationStateSizes z;
+        if (!basalt::core::conversation_session_sizes(g, dst, z, e)) return {Status::Error, e};
+        const int64_t g0 = dst.gdn_ord0 - src.gdn_ord0;   // the loop session's GDN rows are some of the stage's
+        bool ok = g0 >= 0 && dst.gdn_alloc <= src.gdn_alloc - g0 && dst.qsa_ord0 >= src.qsa_ord0 &&
+                  dst.qsa_ord0 + dst.qsa_alloc <= src.qsa_ord0 + src.qsa_alloc;
+        if (ok && dst.gdn_alloc > 0)
+            ok = cudaMemcpy(dst.gdn_state, src.gdn_state + (size_t) g0 * (z.gdn / (size_t) dst.gdn_alloc / sizeof(float)), z.gdn,
+                            cudaMemcpyDeviceToDevice) == cudaSuccess;
+        for (int64_t j = 0; ok && j < dst.qsa_alloc; ++j) {
+            const auto& v = src.qsa_states[dst.qsa_ord0 + j];
+            const auto& u = dst.qsa_states[dst.qsa_ord0 + j];
+            ok = cudaMemcpy(u.idx_tail, v.idx_tail, z.tail, cudaMemcpyDeviceToDevice) == cudaSuccess &&
+                 cudaMemcpy(u.idx_dead, v.idx_dead, z.dead, cudaMemcpyDeviceToDevice) == cudaSuccess &&
+                 cudaMemcpy(u.idx_block_pos, v.idx_block_pos, z.block_pos, cudaMemcpyDeviceToDevice) == cudaSuccess &&
+                 cudaMemcpy(u.idx_pooled + row * (size_t) g.idx_key_dim, v.idx_pooled + row * (size_t) g.idx_key_dim, z.dead,
+                            cudaMemcpyDeviceToDevice) == cudaSuccess;
+        }
+        if (!ok || cudaStreamSynchronize(nullptr) != cudaSuccess)
+            return {Status::Error, "split max: copying the slot's core-layer state to the pass-1 session failed on stage " + std::to_string(k)};
+    }
+    split_of_[(size_t) b] = 2;
+    loop_flags(b);
+    basalt::log::info("basalt serve", "split max: slot %d synced at %lld positions on seat %d: %zu pages aliased, %lld edge cells, %.1f ms", b,
+                      (long long) n, seat_of_[(size_t) b], pages, (long long) (n % SharedKvPages::cells_per_page),
+                      std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
     return {};
 }
 
@@ -376,6 +455,7 @@ void QfnEngine::slot_kv_trim(int b, int64_t positions) {
     slot_kv_trim_one(b, positions);
     const LoopSet ls = loop_of(b);
     for (int i = 0; i < ls.n; ++i) slot_kv_trim_one(ls.v[i], positions);
+    if (positions <= 0 && slot_split(b)) split_of_[(size_t) b] = 1;   // pass 1's cells went back: the slot syncs again before its next row
 }
 
 void QfnEngine::slot_kv_trim_one(int b, int64_t positions) {

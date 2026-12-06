@@ -16,6 +16,37 @@
 
 namespace basalt::program::serve {
 
+/// A round's groups (slot positions) cut by session class (`cls[position]`, ModelSession::batch_class), the slot order kept inside each
+/// part, the parts in order of the class's first appearance.  A window never mixes two classes above 0, but the plain slots (class 0)
+/// ride beside one: they join the group's first other class.  A group with at most one class above 0 stays whole, as it was.
+inline std::vector<std::vector<size_t>> cut_by_class(const std::vector<std::vector<size_t>>& groups, const std::vector<int>& cls) {
+    std::vector<std::vector<size_t>> out;
+    for (const std::vector<size_t>& group : groups) {
+        std::vector<std::pair<int, std::vector<size_t>>> parts;   // (class, members), plain slots apart
+        std::vector<size_t> plain;
+        for (const size_t i : group) {
+            if (cls[i] == 0) {
+                plain.push_back(i);
+                continue;
+            }
+            auto it = std::find_if(parts.begin(), parts.end(), [&](const auto& p) { return p.first == cls[i]; });
+            if (it == parts.end()) it = parts.insert(parts.end(), {cls[i], {}});
+            it->second.push_back(i);
+        }
+        if (parts.empty()) {
+            out.push_back(group);
+            continue;
+        }
+        std::vector<size_t>& first = parts[0].second;
+        first.insert(first.end(), plain.begin(), plain.end());
+        std::vector<size_t> at(cls.size(), 0);   // the slot's place in the group
+        for (size_t k = 0; k < group.size(); ++k) at[group[k]] = k;
+        std::sort(first.begin(), first.end(), [&](size_t a, size_t b) { return at[a] < at[b]; });
+        for (auto& p : parts) out.push_back(std::move(p.second));
+    }
+    return out;
+}
+
 /// The drafts to ask for the next window: up to one more than the window just verified used (at least 2), so a chained
 /// drafter's long window grows a row at a time where its drafts pay.  A block drafter makes its whole block in one pass and
 /// offers every draft of it; the drafts read back are as many as the session made.

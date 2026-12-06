@@ -410,8 +410,19 @@ public:
     /// seat back from a slot that is not running: that slot's looped state is gone, its conversation must be dropped.
     virtual std::vector<int> loop_seats() const { return {}; }
     virtual void loop_release() {}
-    /// Sessions of different classes never share a batch window (a looped slot's window runs its own passes).
+    /// Sessions of different classes never share a batch window (a looped slot's window runs its own passes).  Plain sessions
+    /// (class 0) join the first other class of their group, so a window holds plain rows beside one other class.
     virtual int batch_class() const { return 0; }
+    /// Split max (B2+): the engine was started with `--max-loop` (its INFO `max_loop=1`), so a request that carries `think_wide` and not
+    /// `loop=1` runs its generated tokens' core layers twice.  `split_bind` takes a loop seat for the slot in split mode (the program
+    /// layer freed one first, as for a looped request): until `split_sync` the slot behaves as a plain one, prompt reads included, and its
+    /// conversation keeps the base profile.  `split_sync(pos)` (the request's decode start: the prompt read, or the swap-in, is
+    /// done at `pos`) gives the seat's pass-1 sessions the slot's core-layer state at `pos`; a no-op when the slot is not split or
+    /// synced already.  `split_release` gives the seat back at the request's end (a no-op on a looped or plain slot).
+    virtual bool has_max_loop() const { return false; }
+    virtual bool split_bind() { return false; }
+    virtual Result split_sync(int64_t) { return {}; }
+    virtual void split_release() {}
     /// What a looped engine's conversations are tied to besides the profile bit (depth, the loop file's size and hash), empty without
     /// the loop: the disk store's identity text takes it, so another loop file or depth never reads these conversations.
     virtual std::string loop_identity() const { return {}; }

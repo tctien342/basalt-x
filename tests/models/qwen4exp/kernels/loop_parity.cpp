@@ -2,7 +2,8 @@
 // synthetic `.bsltloop` (random weights of realistic scale) uploaded through loop_upload, then the entry (every pass),
 // every mixer (every pass) and LoopCD on random states of T = 1, 2, 3, 8, 64 and 300 rows, in the pending form (bo != null)
 // and the flushed one (bo null), R in place, bo zeroed afterwards (GPU, synthetic, no model); T = 600 (two slabs) against
-// the same rows in two calls, bitwise.  The reference rounds the low-rank input, intermediate and result to bf16 as MLX
+// the same rows in two calls, bitwise; the B2+ pullback (split max) on random pending states at T = 1, 3, 8 with HanaLLM's
+// coefficients and with zeros against the FP64 reference (<= 1e-6), c = 0 equal to the flush bitwise.  The reference rounds the low-rank input, intermediate and result to bf16 as MLX
 // does; entry and mixer are checked stage by stage (run_lr_case) because a bf16 rounding that differs between the FP32
 // kernel and the FP64 reference flips a whole element.
 //   loop_parity                       synthetic cases
@@ -452,6 +453,74 @@ int slab_check(const LoopDev& dev, std::mt19937& rng) {
     return failures;
 }
 
+// the B2+ pullback R <- (1 + c) * res - c * s0 per stream: FP32 elementwise against FP64 (tolerance 1e-6), bo zeroed; c = 0 is
+// exactly the flush (pending and flushed forms)
+int pullback_check(const LoopDev& dev, std::mt19937& rng) {
+    constexpr double kPullTol = 1e-6;
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    auto rnd = [&](size_t n, float s) {
+        std::vector<float> v(n);
+        for (auto& x : v) x = s * nd(rng);
+        return v;
+    };
+    const float hana[4] = {-0.380894f, -0.435584f, -0.400372f, -0.216942f}, zero[4] = {0, 0, 0, 0};
+    int failures = 0;
+    for (const int T : {1, 3, 8}) {
+        const std::vector<float> R = rnd((size_t) T * H, 0.5f), bo = rnd((size_t) T * N, 0.5f), inj = rnd((size_t) T * HC, 1.0f);
+        const std::vector<float> s0 = rnd((size_t) T * H, 1.0f);
+        const Vec res = flush_ref(R.data(), bo.data(), inj.data(), T);
+        float* d_s0 = upload(s0);
+        float* dinj = upload(inj);
+        float* d_flush = nullptr;
+        cudaMalloc(&d_flush, (size_t) T * H * 4);
+        for (const bool pend : {true, false}) {
+            const std::vector<float> in = pend ? R : to_f32(res);   // (flushed form: the state itself)
+            for (const float* c : {hana, zero}) {
+                Vec ref((size_t) T * H);
+                for (int t = 0; t < T; ++t)
+                    for (int s = 0; s < HC; ++s)
+                        for (int i = 0; i < N; ++i) {
+                            const size_t e = (size_t) t * H + s * N + i;
+                            ref[e] = (1.0 + c[s]) * res[e] - (double) c[s] * s0[e];
+                        }
+                float* dR = upload(in);
+                float* dbo = pend ? upload(bo) : nullptr;
+                loop_pullback(dR, dbo, dinj, d_s0, c, T, dev, nullptr);
+                const cudaError_t st = cudaDeviceSynchronize();
+                if (st != cudaSuccess) {
+                    std::printf("FAIL   T=%d pullback: %s\n", T, cudaGetErrorString(st));
+                    return failures + 1;
+                }
+                const std::vector<float> got = download(dR, (size_t) T * H);
+                bool bo_zero = true;
+                if (pend) {
+                    for (float v : download(dbo, (size_t) T * N)) bo_zero = bo_zero && v == 0.0f;
+                    cudaFree(dbo);
+                }
+                const double err = worst_err(got.data(), ref.data(), T);
+                bool ok = err <= kPullTol && bo_zero && std::isfinite(err);
+                std::printf("%s   T=%-3d %-8s pullback c=%-7s worst relative L2 error %.3g%s\n", ok ? "ok  " : "FAIL", T,
+                            pend ? "pending" : "flushed", c == hana ? "hana" : "0", err, bo_zero ? "" : "  (bo not zeroed)");
+                failures += ok ? 0 : 1;
+                if (c == zero) {   // c = 0: exactly flush(R, bo, inj)
+                    float* dF = upload(in);
+                    float* dFb = pend ? upload(bo) : nullptr;
+                    loop_flush(dF, dFb, dinj, d_flush, T, dev, nullptr);
+                    cudaDeviceSynchronize();
+                    const bool same = got == download(d_flush, (size_t) T * H);
+                    std::printf("%s   T=%-3d %-8s pullback c=0 == flush (bitwise)\n", same ? "ok  " : "FAIL", T, pend ? "pending" : "flushed");
+                    failures += same ? 0 : 1;
+                    cudaFree(dF);
+                    if (dFb) cudaFree(dFb);
+                }
+                cudaFree(dR);
+            }
+        }
+        cudaFree(d_s0); cudaFree(dinj); cudaFree(d_flush);
+    }
+    return failures;
+}
+
 int synthetic() {
     std::mt19937 rng(20261205);
     std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -547,6 +616,7 @@ int synthetic() {
             cudaFree(d_anchor); cudaFree(d_sprev); cudaFree(d_s0); cudaFree(d_out); cudaFree(scratch);
         }
         if (passes == 3) rep.failures += slab_check(dev, rng);
+        if (passes == 3) rep.failures += pullback_check(dev, rng);
         loop_free(dev);
     }
     std::printf("flip diagnostic: %d cases with a z/delta rounding that differs from FP64: worst end to end %.2g, worst with the\n"

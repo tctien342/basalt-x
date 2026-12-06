@@ -147,6 +147,11 @@ struct Options : CommonOptions {
     /// is off, 2 or 3 runs a request with `loop=1` through the core layers that many times and needs FILE's passes to equal N.
     std::string loop_file;
     int loop_depth = 1;
+    /// --max-loop c0,c1,c2,c3: split max (B2+).  With it a request that carries `think_wide` and not `loop=1` reads its prompt
+    /// as a plain request and runs every generated token's core layers twice, the second pass pulled back by c (Verifier::set_split).
+    /// Needs --loop-depth >= 2 and the shared host KV pool.
+    bool max_loop = false;
+    float max_loop_c[4] = {0, 0, 0, 0};
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere

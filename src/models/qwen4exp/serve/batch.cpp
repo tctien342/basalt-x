@@ -114,10 +114,14 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     int R = 0, pen_h = 0;
     if (n < 1 || n > MR) { e = "a batch window of " + std::to_string(n) + " segments"; return false; }
     // Looped-Qwen4: a window may hold looped and plain slots; its segments are laid out looped first (stable within each kind),
-    // so the passes >= 1 run the looped prefix: ord[k] = the caller's index of window segment k
-    int ord[MR] = {}, S_l = 0;
-    for (int i = 0; i < n; ++i) S_l += slot_looped(ss[i]->b_) ? 1 : 0;
-    for (int i = 0, kl = 0, kp = S_l; i < n; ++i) ord[S_l == 0 ? i : slot_looped(ss[i]->b_) ? kl++ : kp++] = i;
+    // so the passes >= 1 run the looped prefix: ord[k] = the caller's index of window segment k.  B2+ split-max slots (live seat)
+    // take the same prefix as split rows; the scheduler never mixes them with `:looped` rows in one window.
+    int ord[MR] = {}, S_l = 0, n_split = 0;
+    const auto split_row = [&](int i) { return slot_split(ss[i]->b_); };
+    const auto loop_row = [&](int i) { return split_row(i) || slot_looped(ss[i]->b_); };
+    for (int i = 0; i < n; ++i) { S_l += loop_row(i) ? 1 : 0; n_split += split_row(i) ? 1 : 0; }
+    if (n_split > 0 && n_split != S_l) { e = "batch: a window holds both split-max and looped rows"; return false; }
+    for (int i = 0, kl = 0, kp = S_l; i < n; ++i) ord[S_l == 0 ? i : loop_row(i) ? kl++ : kp++] = i;
     for (int k = 0; k < n; ++k) {
         const int i = ord[k];
         const basalt::model::DecodeRequest& r = reqs[i];
@@ -165,9 +169,9 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     // (each looped slot runs its passes on its loop sessions; the plain slots ride the pass-0 pieces and the tail)
     int loop_slots[2 * MR] = {};   // [(pass - 1) * S_l + segment]: the engine slot index of looped segment k's pass-`pass` loop session
     for (int k = 0; k < S_l; ++k)
-        for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);
+        for (int p = 1; p < (n_split > 0 ? 2 : loop_depth); ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);   // (split: pass 1 only)
     const Clock::time_point w0 = Clock::now();
-    if (!(S_l > 0 ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, win_pool_fn, win_pool_user, win_out, e)
+    if (!(S_l > 0 ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, n_split > 0, win_pool_fn, win_pool_user, win_out, e)
                   : ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e)) || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return false;

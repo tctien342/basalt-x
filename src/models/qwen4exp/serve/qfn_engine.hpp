@@ -180,6 +180,9 @@ public:
     int loop_index(int b, int p) const;
     /// Slot b's current profile is looped: it holds a seat.
     bool slot_looped(int b) const;
+    /// Split max (--max-loop): slot b's request holds a seat in split mode and has synced it (split_sync): its rows run two passes over the
+    /// core, pass 1 on `loop_index(b, 1)`.  Before the sync (and after the release) the slot is a plain one in every respect.
+    bool slot_split(int b) const;
 
 private:
     friend class QfnSession;
@@ -547,12 +550,15 @@ private:
     std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
     std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
     std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none)
+    std::vector<uint8_t> split_of_{};                    ///< per real slot: 0 the seat (if any) is a looped one, 1 bound for split max, 2 synced
     struct LoopSet {                                     ///< the engine slot indices of one slot's loop sessions
         int n = 0;
         int v[2] = {-1, -1};
     };
-    LoopSet loop_of(int b) const;                        ///< empty for a slot without a seat and for a loop session itself
-    bool loop_bind(int b, bool on);                      ///< on: the slot holds a seat (its own, else a free one); off: it gives its seat back
+    LoopSet loop_of(int b) const;                        ///< empty for a slot without a seat and for a loop session itself; a synced split slot's pass 1
+    LoopSet looped_of(int b) const;                      ///< loop_of for a looped slot, else empty: what saved state and prefix forks cover
+    bool loop_bind(int b, bool on, bool split = false);  ///< on: the slot holds a seat (its own, else a free one), looped or (split) for split max; off: it gives its seat back
+    basalt::model::Result split_sync(int b, int64_t n);  ///< split max: pass 1's session takes slot b's core-layer state at position n (once per request)
     void loop_unbind(int b);                             ///< the slot gives its seat back, its loop sessions' cells go back to the pool
     void loop_flags(int b);                              ///< the slot's ucen / LoRA / max-thinking flags onto its loop sessions
     void loop_free();                                    ///< the loop file's device copies and the loop-back rows
@@ -577,6 +583,9 @@ private:
     bool copy_shared_edge(int b, int32_t from, int32_t to, int cells, std::string& e);
     basalt::model::Result fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen);
     basalt::model::Result fork_shared_core(int b, int donor, int64_t cells, int64_t committed, bool ucen, bool real);
+    /// Session b's cells [0, cells) as donor's: b backed, the donor's full committed pages aliased (shared pages), the partial edge page and
+    /// the pooled indexer keys copied over b's QSA ordinals, `pages` the pages aliased.  `real`: the draft store forks too.
+    basalt::model::Result alias_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool real, size_t& pages);
     bool zero_slot(int b, std::string& e);
     basalt::model::Result slot_kv_back(int b, int64_t positions);   ///< the slot's and its loop sessions'
     basalt::model::Result slot_kv_back_one(int b, int64_t positions);

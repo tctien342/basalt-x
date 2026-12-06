@@ -10,6 +10,7 @@
 
 #include <algorithm>
 #include <charconv>
+#include <cmath>
 #include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
 #include <cctype>
 #include <cstdio>
@@ -168,6 +169,19 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     }
     else if (a == "--loop") o.loop_file = args.next("--loop");
     else if (a == "--loop-depth") o.loop_depth = std::atoi(args.next("--loop-depth"));
+    else if (a == "--max-loop") {
+        const std::string v = args.next("--max-loop");   // c0,c1,c2,c3: the pullback of each hyper-connection stream
+        const char* at = v.c_str();
+        bool ok = true;
+        for (int i = 0; i < 4 && ok; ++i) {
+            char* end = nullptr;
+            o.max_loop_c[i] = std::strtof(at, &end);
+            ok = end != at && std::isfinite(o.max_loop_c[i]) && *end == (i < 3 ? ',' : '\0');
+            at = end + 1;
+        }
+        if (!ok) { basalt::log::error("basalt generate", "--max-loop needs four finite numbers: c0,c1,c2,c3"); { code = 2; return true; } }
+        o.max_loop = true;
+    }
     else if (a == "--decode-timing") basalt::core::diagnostics().decode_timing = true;
     else if (a == "--draft-log") basalt::core::diagnostics().draft_log = args.next("--draft-log");
     else if (a == "--exp") {
@@ -197,6 +211,10 @@ std::optional<int> finish_flags(Options& o) {
     }
     if (o.loop_depth > 1 && (o.loop_file.empty() || !o.serve)) {
         basalt::log::error("basalt", "--loop-depth %d needs --loop FILE and --serve (the loop runs in the batch slots)", o.loop_depth);
+        return 2;
+    }
+    if (o.max_loop && o.loop_depth < 2) {
+        basalt::log::error("basalt", "--max-loop needs --loop-depth 2 or 3 (the split's second pass is the loop file's pass 1)");
         return 2;
     }
     if (o.loop_depth == 1) o.loop_file.clear();   // off: a file given alone is not read

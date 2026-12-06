@@ -77,6 +77,12 @@ public:
     std::vector<int> loop_seats() const override { return e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
     std::string loop_identity() const override { return e_.loop_identity_; }
+    // Split max (--max-loop): a request's seat in split mode, synced at its decode start, given back at its end
+    bool has_max_loop() const override { return e_.o.max_loop && e_.loop_depth > 1; }
+    bool split_bind() override { return e_.loop_bind(b_, true, true); }
+    basalt::model::Result split_sync(int64_t pos) override { return e_.split_sync(b_, pos); }
+    void split_release() override { if ((size_t) b_ < e_.split_of_.size() && e_.split_of_[(size_t) b_] != 0) e_.loop_unbind(b_); }
+    int batch_class() const override { return e_.slot_looped(b_) ? 1 : e_.slot_split(b_) ? 2 : 0; }
 
     // the engine's facts
     basalt::model::Result probe_env(basalt::program::ProbeEnv& env) override;

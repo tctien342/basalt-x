@@ -6,7 +6,7 @@
 
 `test_lora.py` covers config parsing, PEFT-to-file conversion against a NumPy dense-delta reference (names, GDN order, scales, refusals, cache keys), which aliases an engine serves, and HTTP routing with the `lora=` wire key through the mock worker. It uses no CUDA.
 
-`test_looped_alias.py` covers the config's `loop`/`loop-depth`, the engine words `loop_words` builds (with `serve.engine.loop` mocked), the `:looped` variants an engine reporting INFO `loop=N` serves or refuses, the ` loop=1` wire key on GEN-family commands and PMATCH (plain wire unchanged), and the plain/looped partition, through the mock worker. It uses no CUDA.
+`test_qwen4_max_thinking.py` also covers the `think_wide` key per pass (thinking passes only; every pass of a plain-alias max request when INFO says `max_loop=1`; never the other efforts). `test_config.py` also covers the `max-loop` engine key. `test_looped_alias.py` covers the config's `loop`/`loop-depth`, the engine words `loop_words` builds (with `serve.engine.loop` mocked), the `:looped` variants an engine reporting INFO `loop=N` serves or refuses, the ` loop=1` wire key on GEN-family commands and PMATCH (plain wire unchanged), and the plain/looped partition, through the mock worker. It uses no CUDA.
 
 `test_loop.py` covers the loop converter (round trip with folding, alignment, cache reuse, every refusal, damaged files) and the NumPy reference `tools/looped/loop_ref.py` (identity cases, bf16 rounding, fixture layout) on synthetic sidecars. It uses no CUDA.
 

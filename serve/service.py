@@ -1762,6 +1762,10 @@ class Service:
             close_ids = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
             if len(close_ids) == 1:
                 think_wide = close_ids[0]
+        # split max (the engine's INFO max_loop=1): a max request that is not looped runs every generated token, the answer's too, through
+        # the core twice, so the wire key goes on every pass of it (the engine reads it as the mode there, not as a thinking close)
+        split_max = think_wide is not None and bool((getattr(self.engine, "info", {}) or {}).get("max_loop")) \
+            and not self.request_adapter().get("loop")
         guard_terminated = False
         sampling = self.with_defaults(sampling)   # the request's own fields win
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
@@ -1958,7 +1962,7 @@ class Service:
                         if guard_markers is not None and not (sampling or {}).get(GRAMMAR_KEY) and not force:
                             pass_sampling = {**(sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
-                        if think_wide is not None and thinking and may_think:
+                        if think_wide is not None and thinking and (may_think or split_max):
                             pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
                         if pin_session:
                             more = {**more, "pin_session": True}

@@ -51,6 +51,8 @@ Flow Request::parse() {
     req_ucen = false;
     req_lora = 0;
     req_loop = false;
+    req_split = split_bound = split_batch = false;
+    split_slot = -1;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
     req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
@@ -120,6 +122,8 @@ Flow Request::parse() {
         }
     }
 
+    req_split = req_think_wide >= 0 && !req_loop && req_ppl < 0 && req_score < 0 && runtime_.o.batch > 0 &&
+                runtime_.slot_session(0).has_max_loop();
     // a sampling value out of range is refused, never changed (the server refuses it first: config.checked_sampling)
     const char* bad = nullptr;
     if (!std::isfinite(req_temperature) || req_temperature < 0.0f) bad = "temperature: a number >= 0";

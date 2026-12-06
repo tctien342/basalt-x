@@ -499,6 +499,7 @@ void Runtime::end_slot(int b, const char* fin) {
     sl.swap.clear();
     sl.swap_state.clear();
     sl.active = false;
+    slot_session(b).split_release();   // split max: the request's seat goes back (a looped or plain slot keeps its own)
     sl.gap_armed = false;   // the slot's next request starts its gaps afresh (its first window is never judged)
     sl.cached = !was_swapped && o.prompt_cache > 0;
     if (!sl.cached) {
@@ -1074,23 +1075,15 @@ bool Runtime::batch_round() {
         }
     }
 
-    // a window never mixes session classes (a looped slot's window runs its passes beside nothing else): the groups the policy
-    // formed are cut by class, keeping the slot order inside each
+    // a window never mixes the session classes above 0 (a looped slot's window and a split slot's run their own passes, the plain
+    // slots ride beside one class): the groups the policy formed are cut by class, keeping the slot order inside each; the plain
+    // slots (class 0) join the first other class of their group, a group of one class or none stays as it is
     std::vector<std::vector<size_t>> groups =
         measured ? gpolicy.groups(rows, batch_cap, basalt::kernels::kWindowSegsMax) : batch_groups(rows, batch_cap);
     {
-        std::vector<std::vector<size_t>> by_class;
-        for (const std::vector<size_t>& group : groups) {
-            std::vector<std::pair<int, std::vector<size_t>>> parts;   // (class, members), in order of first appearance
-            for (const size_t i : group) {
-                const int cls = slot_session(act[i]).batch_class();
-                auto it = std::find_if(parts.begin(), parts.end(), [&](const auto& p) { return p.first == cls; });
-                if (it == parts.end()) it = parts.insert(parts.end(), {cls, {}});
-                it->second.push_back(i);
-            }
-            for (auto& p : parts) by_class.push_back(std::move(p.second));
-        }
-        groups = std::move(by_class);
+        std::vector<int> cls(act.size());
+        for (size_t i = 0; i < act.size(); ++i) cls[i] = slot_session(act[i]).batch_class();
+        groups = cut_by_class(groups, cls);
     }
     // each group's rows down to a count whose graphs the model captured ahead: the longest decoding windows give up their
     // last draft rows first (a slot keeps its row; a slot reading its prompt is not trimmed)

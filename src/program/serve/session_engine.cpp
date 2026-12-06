@@ -886,7 +886,15 @@ public:
         void finish() {}
         bool ok() const { return true; }
     };
-    Flow decode_begin() { return Flow::proceed; }
+    Flow decode_begin() {
+        if (!split_bound) return Flow::proceed;
+        // split max: pass 1's session takes the slot's core-layer state at the position the reply starts from
+        if (const basalt::model::Result r = rt_.session().split_sync(fold_p0); !r.ok()) {
+            std::printf("ERR split max: %s\n", r.message.c_str());
+            return Flow::next;
+        }
+        return Flow::proceed;
+    }
     void seed_tiers() {}
     void decode_state_begin() {
         draws_ = (uint64_t) reply_drawn();
@@ -1144,7 +1152,7 @@ private:
     void set_cvec() override {
         rt_.session().set_ucen(req_ucen);
         rt_.session().set_lora(req_lora);
-        rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
+        if (!req_split) rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
     }
     // ---- Looped-Qwen4: a looped slot holds a loop seat (the extra passes' state) for as long as its conversation does.  A
     // request takes its own seat, a free one, or the one of an idle slot, whose conversation then leaves the card with it.
@@ -1164,7 +1172,7 @@ private:
         return victim;
     }
     Flow loop_admit() override {
-        if (!req_loop) return Flow::proceed;
+        if (!req_loop && !req_split) return Flow::proceed;
         const int b = loop_slot();
         if (!runtime_.slot_session(b).has_loop()) {
             std::printf("ERR loop: this engine was started without --loop-depth >= 2\n");
@@ -1183,7 +1191,7 @@ private:
     bool profile_bind() override {
         basalt::model::ModelSession& s = rt_.session();
         const int b = rt_.active_slot();
-        const bool on = req_loop && s.has_loop();
+        const bool on = (req_loop || req_split) && s.has_loop();   // (a split request: the same seats, bound in split mode)
         if (on) {
             const int v = loop_victim(b);
             if (v == -2) {
@@ -1205,6 +1213,16 @@ private:
                 runtime_.slot_session(v).loop_release();
                 basalt::log::info("basalt serve", "loop seat: slot %d takes the seat of idle slot %d, whose conversation leaves the card", b, v);
             }
+        }
+        if (req_split) {
+            // plain until its decode starts (decode_begin syncs the seat): the conversation stays the base profile's
+            if (on && !s.split_bind()) {
+                runtime_.err = "split max: the loop seat could not be bound";
+                return false;
+            }
+            split_bound = on;
+            split_slot = b;
+            return true;
         }
         s.set_loop(on);
         if (on) {
@@ -1432,6 +1450,7 @@ bool SessionRuntime::swap_in(int b) {
     if (std::string e; r.ok() && !basalt::core::running_copy_in(rs, sl.swap_state.data(), e)) r = {basalt::model::Status::Error, e};
     if (r.ok()) r = s.running_restored(sl.p, sl.swap_state.data());
     if (r.ok() && (int64_t) sl.ids.size() >= sl.p) r = s.set_history(sl.ids.data(), sl.p);
+    if (r.ok()) r = s.split_sync(sl.p);   // split max: the preempted slot's pass-1 cells went with the trim; a plain slot: nothing
     if (!r.ok()) {
         basalt::log::warn("basalt serve", "KV pool: slot %d could not resume (%s)", b, r.message.c_str());
         s.kv_trim(0);

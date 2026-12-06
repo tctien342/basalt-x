@@ -301,6 +301,14 @@ class Precedence(unittest.TestCase):
         self.assertEqual(file_words, ["--spec", "7", "--max-context", "32768", "--kv", "int8"])
         self.assertEqual(cli_words, ["--spec", "5", "--kv", "fp16", "--resident-experts"])
 
+    def test_max_loop_is_an_engine_flag_of_the_config(self):
+        # split max: "max-loop": "c0,c1,c2,c3" reaches the engine as --max-loop, shared or in a model entry (the generic engine words)
+        c = "-0.380894,-0.435584,-0.400372,-0.216942"
+        cfg = load_config_file(conf({"engine": {"max-loop": c}, "models": [{"model": "m.basalt"}, {"model": "n.basalt", "max-loop": "0,0,0,0"}]}),
+                               build_parser())
+        self.assertEqual(cfg.models[0].shared_words, ["--max-loop", c])
+        self.assertEqual((cfg.models[1].shared_words, cfg.models[1].own_words), ([], ["--max-loop", "0,0,0,0"]))
+
     def test_route_tail_skip_config_words(self):
         # the optional-value flag: a number is its value, true is the bare flag, false leaves it off
         for value, words in ((7, ["--route-tail-skip", "7"]), (True, ["--route-tail-skip"]), (False, [])):

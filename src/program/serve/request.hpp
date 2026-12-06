@@ -163,6 +163,7 @@ protected:
     Flow read_prompt();
     virtual Flow decode() = 0;
     bool leave_in_slot();
+    void split_end();
     Flow complete();
     template <class B> Flow decode_loop(B& b);
     virtual bool parse_begin() { return true; }
@@ -216,6 +217,12 @@ protected:
     virtual void prompt_parts_reset() {}
     int req_loop_mode = 0, req_loop_phase = 0, req_loop_close = -1, req_loop_tool = -1;
     int req_think_wide = -1;   ///< max thinking: the thinking close token; the reply thinks with the wide expert count until it
+    /// Split max: `think_wide` on a request that is not looped, on an engine with --max-loop (has_max_loop): the reply's rows run two passes
+    /// over the core instead of the wide expert count (req_think_wide is dropped, nothing here routes wide).  The request holds a loop seat in
+    /// split mode (`split_bound`: the conversation stays the base profile), synced when the decode starts, given back by `split_end` unless
+    /// the request goes on in a batch slot (`split_batch`: the slot's end gives it back).
+    bool req_split = false, split_bound = false, split_batch = false;
+    int split_slot = -1;
 };
 
 }  // namespace basalt::program::serve

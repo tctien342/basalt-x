@@ -23,6 +23,7 @@ constexpr int kUpPerStream = kN / kColsUp;
 constexpr int kMaxChunks = 2 * kH / kKch;   // the entry's down blocks per row tile
 constexpr int kSlab = 512;               // rows per launch set: bounds the scratch (a prefill chunk loops over slabs)
 constexpr int kRowThreads = 1024;        // combine kernels: one block per row, 256 threads x 8 elements per stream
+struct PullC { float c[kHc]; };       // the pullback's per-stream coefficients (a kernel argument)
 
 __device__ __forceinline__ float rbf(float x) { return __bfloat162float(__float2bfloat16_rn(x)); }
 __device__ __forceinline__ float gate_of(float inj) { return 2.0f / (1.0f + expf(-0.25f * inj)); }
@@ -375,6 +376,29 @@ __global__ void __launch_bounds__(kRowThreads) loop_cd_k(float* R, float* bo, co
     if (bo != nullptr && c == 0) zero8(bo + t * kN + i);
 }
 
+// R <- (1 + c_s) * res - c_s * s0 per stream s (the B2+ pullback), res = flush(R, bo, inj); FP32, no reduction
+__global__ void __launch_bounds__(kRowThreads) loop_pullback_k(float* R, float* bo, const float* __restrict__ inj,
+                                                               const float* __restrict__ s0, PullC pc) {
+    const size_t t = blockIdx.x;
+    const int c = threadIdx.x >> 8, i = (threadIdx.x & 255) * 8;
+    const size_t e = (t * kHc + c) * kN + i;
+    float x[8], z[8];
+    ld8(R + e, x);
+    if (bo != nullptr) {
+        float b[8];
+        ld8(bo + t * kN + i, b);
+        const float g = gate_of(inj[t * kHc + c]);
+#pragma unroll
+        for (int k = 0; k < 8; ++k) x[k] += b[k] * g;
+    }
+    ld8(s0 + e, z);
+    const float cs = pc.c[c], a = 1.0f + cs;
+#pragma unroll
+    for (int k = 0; k < 8; ++k) x[k] = a * x[k] - cs * z[k];
+    st8(R + e, x);
+    if (bo != nullptr && c == 0) zero8(bo + t * kN + i);
+}
+
 // ---- host ----
 struct Slab {   // the scratch of one slab of rows
     float* zp;      // [rows][kMaxChunks][128] down partials
@@ -549,6 +573,14 @@ void loop_cd(float* R, float* bo, const float* inj, const float* s0, int T, cons
     if (T < 1) return;
     loop_cd_k<<<(unsigned) T, kRowThreads, 0, st>>>(R, bo, inj, s0, L.omega);
     check_launch("cd");
+}
+
+void loop_pullback(float* R, float* bo, const float* inj, const float* s0, const float c[4], int T, const LoopDev&, cudaStream_t st) {
+    if (T < 1) return;
+    PullC pc;
+    for (int s = 0; s < kHc; ++s) pc.c[s] = c[s];
+    loop_pullback_k<<<(unsigned) T, kRowThreads, 0, st>>>(R, bo, inj, s0, pc);
+    check_launch("pullback");
 }
 
 }  // namespace basalt::kernels

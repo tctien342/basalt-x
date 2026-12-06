@@ -351,8 +351,14 @@ public:
     /// The slots' sampling, ucen, LoRA mask and max thinking apply to every pass.  The window's commit is commit_slots /
     /// commit_slots_begin / commit_slots_end as for a plain window, every piece committed with the caller's n_keep, where
     /// keep_of[s] = the index in n_keep of window segment s (nullptr: s itself).
+    /// `split` (B2+ split max, set_split first, on every stage): the looped prefix is SPLIT rows: 2 passes over the core, pass 1 on the
+    /// pass-1 sessions (loop_slots[s] only: S_loop entries), and the core exit is the pullback instead of LoopCD.
     bool run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
-                       const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
+                       const int* loop_slots, int S_loop, const int* keep_of, bool split, PoolMultiFn pool, void* user, int32_t* out,
+                       std::string& err);
+    /// Split windows (B2+): the pullback coefficients c[0..3] (one per hc stream) at the core exit, R = (1 + c) * h2 - c * h1.  Call
+    /// on every stage after set_loop (it needs the loop weights; split uses their pass-1 gates only).  c = 0 is plain 2 passes.
+    bool set_split(const float c[4], std::string& err);
     /// --profile: host-measured ms per window of each piece of the looped windows since the last call (launch to sync, the
     /// CPU experts' service included), one line per piece; empty before any looped window.  Stage 0 reports the chain.
     std::string loop_report();
@@ -611,6 +617,7 @@ private:
         int64_t a = 0, b = 0;      ///< its layers [a, b) (physical ids; ring and plan indices stay l - lb_)
         int pass = 0;              ///< 0: the real slots' rows (the model's own layers, the tail); p >= 1: pass p's loop sessions
         bool tail = false;         ///< layers past the core, after the last pass
+        bool split = false;        ///< a split window's piece (2 passes, the pullback at the core exit)
         LoopIn in = kLpEmbed;
         LoopOut out = kLpHead;
     };
@@ -635,14 +642,21 @@ private:
     std::map<uint64_t, cudaGraphExec_t> commit_lp_; ///< its commit graph, by lkey_of(R, idx)
     // stage 0 only: the plan and the window just run, for its commit
     std::vector<LoopPiece> loop_plan_;
+    std::vector<LoopPiece> split_plan_;   ///< the split windows' pieces (2 passes); their idx continue after loop_plan_'s
     /// One piece's run: its own rows (all S segments for pass 0 and the tail, the looped prefix for a pass >= 1) and each segment's index in the commit's n_keep.
     struct LoopRun { int piece = 0; int R = 0, S = 0; std::vector<int> slots, lens, keep_of; std::vector<int64_t> pos0; std::vector<int32_t> tokens; };
     std::vector<LoopRun> loop_runs_;
     bool loop_commit_pending_ = false;    ///< a looped window ran and is not committed
     bool loop_commit_done_ = false;       ///< commit_slots_begin committed every piece: commit_slots_end has nothing left
     std::vector<double> loop_ms_;         ///< per piece: host ms summed since loop_report
-    int64_t loop_windows_ = 0;
+    int64_t loop_windows_ = 0, split_windows_ = 0;
+    float split_c_[4] = {};               ///< set_split: the pullback coefficients
+    bool split_on_ = false;
     bool loop_plan(std::string& err);     ///< builds loop_plan_ from the chain (once)
+    bool split_plan(std::string& err);    ///< builds split_plan_ (once; loop_plan first)
+    void log_plan(const char* what, const std::vector<LoopPiece>& pl) const;
+    bool build_plan(int P, bool split, std::vector<LoopPiece>& pl, std::string& err);
+    const LoopPiece& piece_of(int idx) const { return (size_t) idx < loop_plan_.size() ? loop_plan_[(size_t) idx] : split_plan_[(size_t) idx - loop_plan_.size()]; }
     bool loop_run_piece(const LoopPiece& pc, const int* slot_ids, const int* flag_slots, const int* lens, int S,
                         const int32_t* tokens, const int64_t* pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
     bool loop_commit(const int* n_keep, std::string& err);

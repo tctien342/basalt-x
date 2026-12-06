@@ -25,9 +25,10 @@ class BudgetEngine(MockEngine):
         self.room = room
         self.thought = self.THOUGHT if thought is None else thought
         self.passes = []
+        self.wide = []   # each pass's `think_wide` wire key
         self.soft_stops = 0
 
-    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None, loop=False):
         if isinstance(ids, PromptText):
             assert ids.n is None  # GENT, not pre-tokenized by the bridge
             prompt = self.tok.encode(ids.text, parse_special=True)
@@ -38,6 +39,7 @@ class BudgetEngine(MockEngine):
             prompt = list(ids)
         assert len(prompt) + CTX_SLACK + max_new <= self.max_context
         self.passes.append((prompt, max_new, sampling.get(REPLY_KEY)))
+        self.wide.append(sampling.get("_think_wide"))
         out = self.ANSWER + IM_END
         if not self.tok.decode(prompt).endswith("</think>"):
             out = self.thought + "</think>" + out
@@ -51,11 +53,14 @@ class BudgetEngine(MockEngine):
 
 
 class Qwen4MaxThinking(unittest.TestCase):
-    def generate(self, fields, cap, *, room=None, thought=None, server_effort=None):
+    def generate(self, fields, cap, *, room=None, thought=None, server_effort=None, info=None, looped=False):
         request = {"messages": [{"role": "user", "content": "2+2?"}], **fields}
         tok, dialect = Tok(), Qwen4()
         engine = BudgetEngine(tok, takes_text=room is not None, room=room, thought=thought)
+        engine.info = dict(info or {})
         svc = Service(engine, tok, dialect.template(""), dialect=dialect, fit_max_tokens=room is not None)
+        if looped:
+            svc.request_adapter = lambda: {"loop": True}
         svc.reasoning_effort = server_effort
         messages, tools, kwargs = openai_to_messages(request)
         ids, thinking, total = svc.prepare(messages, tools, kwargs, cap)
@@ -122,6 +127,26 @@ class Qwen4MaxThinking(unittest.TestCase):
         self.assertEqual(choice["message"]["content"], engine.ANSWER)
         self.assertEqual(choice["finish_reason"], "stop")
         self.assertEqual(body["usage"]["completion_tokens"], 18)
+
+    def test_think_wide_goes_on_the_thinking_pass_only_without_max_loop(self):
+        close = Tok().encode("</think>", parse_special=True)[0]
+        for info in ({}, {"loop": 2}):
+            with self.subTest(info=info):
+                _, engine = self.generate({"reasoning_effort": "max"}, 20, info=info)
+                self.assertEqual(engine.wide, [close, None])
+
+    def test_split_max_sends_think_wide_on_every_pass(self):
+        close = Tok().encode("</think>", parse_special=True)[0]
+        body, engine = self.generate({"reasoning_effort": "max"}, 20, info={"loop": 2, "max_loop": 1})
+        self.assertEqual(engine.wide, [close, close])   # the answer part runs split too
+        self.assertEqual(body["choices"][0]["message"]["content"], engine.ANSWER)
+
+    def test_split_max_leaves_other_efforts_and_looped_requests_alone(self):
+        close = Tok().encode("</think>", parse_special=True)[0]
+        _, engine = self.generate({"reasoning_effort": "high"}, 20, thought="Adding 2+2.", info={"loop": 2, "max_loop": 1})
+        self.assertEqual(engine.wide, [None])           # not max: no key at all
+        _, engine = self.generate({"reasoning_effort": "max"}, 20, info={"loop": 2, "max_loop": 1}, looped=True)
+        self.assertEqual(engine.wide, [close, None])    # `:looped` keeps wide K while it thinks
 
     def test_max_with_explicit_opt_out_still_uses_the_whole_cap(self):
         body, engine = self.generate({"reasoning_effort": "max", "reasoning_budget_tokens": 0}, 20)

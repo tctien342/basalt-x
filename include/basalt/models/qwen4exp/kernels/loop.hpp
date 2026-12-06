@@ -63,5 +63,8 @@ void loop_mixer(float* R, float* bo, const float* inj, const float* s_prev, int 
 /// R <- rms_match(res + omega * (res - s0), res) per stream with res = flush(R, bo, inj); bo zeroed.
 void loop_cd(float* R, float* bo, const float* inj, const float* s0, int T, const LoopDev&, void* scratch,
              cudaStream_t);
+/// B2+ pullback (split max): R <- (1 + c[s]) * res - c[s] * s0 per stream s (0..3), res = flush(R, bo, inj); s0 = the pass-0 flushed
+/// state; bo zeroed.  c = 0 leaves res exactly.  FP32, no reduction; `c` is read on the host at the call (a kernel argument).
+void loop_pullback(float* R, float* bo, const float* inj, const float* s0, const float c[4], int T, const LoopDev&, cudaStream_t);
 
 }  // namespace basalt::kernels
