@@ -217,14 +217,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
-    } else if (n == 1 && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) &&
+    } else if (n == 1 && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) && v_.tp_ == nullptr &&
                !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N))) {
         // a one-token step: the next layer's first read forms it (flush_comb when that read does not apply it); a
         // wide window keeps the kernel, whose work the read would repeat per token.  So does a max-thinking wide layer
         // (its picks a row are K = wide_k_, padded ones weighted 0): the read and flush_comb combine the model's K picks.
         // A looped piece defers within its layers only (b_), and a loop op or a ucen projection reads the formed rows
         comb_def = true;
-    } else if (n > 1) {   // one launch for the window's rows
+    } else if (n > 1 || v_.tp_ != nullptr) {   // one launch for the window's rows (a TP stage forms the combine in bo_ at any n: the sum reads it)
         try {
             native_moe_combine_multi(v_.parts_, v_.w_, v_.shared_, v_.bo_, N, K, n, cs);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
@@ -234,8 +234,39 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         mb.weights = v_.w_ + t * K; mb.shared = v_.shared_ + t * N;
         if (!moe_combine_parts(g, l, K, mb, v_.parts_ + (size_t) t * K * N, v_.bo_ + t * N, cs, err)) return false;
     }
+    if (v_.tp_ != nullptr && !tp_sum(l, 1)) return false;
     stamp(l, 24);
     return layer_tail(l);
+}
+
+static constexpr int kTpBlocks = 8;   // blocks of a TP sum (tp_sum.hpp: <= kTpSumMaxBlocks)
+
+// A TP stage's cross-card sums.  Sum `idx` of `per` in this graph: 2 per recorded layer, the mixer's then the combine's.
+bool Verifier::WindowRecorder::tp_sum(int64_t l, int half) {
+    try {
+        basalt::kernels::PdlScope plain(false);   // the sum and the read after it are plain launches
+        basalt::kernels::tp_sum_rows(*v_.tp_, v_.bo_, v_.bo_, T, (int) N, (int) (2 * (l - a_) + half), (int) (2 * (b_ - a_)), kTpBlocks, cs);
+    } catch (const std::exception& e) {
+        err = "verify layer " + std::to_string(l) + " TP sum: " + e.what();
+        return false;
+    }
+    if (half == 1) after_loop_op_ = true;   // the next layer's first read follows the sum, not a combine kernel
+    return true;
+}
+
+// What a TP stage cannot record: the sums need every layer's mixer and combine whole in bo_ on the stream, both cards in lockstep.
+bool Verifier::WindowRecorder::tp_check() {
+    const char* why = nullptr;
+    if (g.dense()) why = "a dense model";
+    else if (dm) why = "the doorbell tail (dm)";
+    else if (!v_.ar_on()) why = "a host-planned tail (not every expert resident)";
+    else if (v_.wide_rows_d_ != nullptr && v_.wide_from_ < b_) why = "max thinking (wide K)";
+    else if (v_.lora_win_ != 0) why = "an adapter window (LoRA deltas on the partials)";
+    else if (ple_on) why = "layer 1's PLE block";
+    else if (b_ >= g.n_layers) why = "the head";
+    if (why == nullptr) return true;
+    err = std::string("verify: a TP stage cannot record ") + why;
+    return false;
 }
 
 void Verifier::WindowRecorder::flush_comb() {

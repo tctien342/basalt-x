@@ -11,6 +11,7 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
 #include "basalt/models/qwen4exp/kernels/fused_gr.hpp"
+#include "basalt/models/qwen4exp/kernels/tp_sum.hpp"
 #include <string>
 #include <vector>
 
@@ -31,6 +32,8 @@ struct Verifier::WindowRecorder {
     bool dense_ffn(int64_t l, const LayerView& v);   // a dense model's feed-forward in place of the router, the experts and the combine
     bool layer_tail(int64_t l);                       // after the layer's output: the last layer's write, a control vector
     bool head();
+    bool tp_check();                                  // a TP stage refuses the paths that cannot sum across cards
+    bool tp_sum(int64_t l, int half);                 // TP: bo_ += the peer card's partial (half 0: after the mixer, 1: after the combine)
     // Looped-Qwen4 hooks (loop_window.cpp): before pre(l) (anchor tap, entry, mixer) and after the piece's last core layer
     bool loop_before(int64_t l);
     bool loop_after();

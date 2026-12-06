@@ -43,7 +43,7 @@
 #include <vector>
 
 namespace basalt::kernels::cpu { class ExpertPool; }
-namespace basalt::kernels { struct DmMixLayer; struct LoopDev; }
+namespace basalt::kernels { struct DmMixLayer; struct LoopDev; struct TpSumSide; }
 
 namespace basalt::core {
 class LoadPlan;
@@ -249,6 +249,9 @@ public:
     /// Max thinking (before init): the rows of a slot whose SessionState::wide is set route `k` experts in the layers
     /// from `first_layer` on, every other row the model's own count. 0 = off.
     void set_wide(int k, int64_t first_layer) { wide_k_ = k; wide_from_ = first_layer; }
+    /// Tensor parallelism (before any window is recorded): this stage holds half of every core layer, and the recorder adds the
+    /// cross-card sums of tp_sum.hpp (2 per layer).  Null: none.  The pointee outlives the graphs.
+    void set_tp(const kernels::TpSumSide* side) { tp_ = side; }
     /// floats per token in a hand-off buffer
     static int64_t handoff_floats(const ModelGeometry& g) { return (int64_t) g.hc * g.n_embd + g.n_embd + g.hc; }
     /// The 8-bit copies of every layer's hyper-connection matrices (and the head's) on the current device, from the
@@ -767,6 +770,7 @@ private:
     uint8_t* wide_rows_d_ = nullptr;
     int wide_k_ = 0;
     int64_t wide_from_ = 1ll << 40;
+    const kernels::TpSumSide* tp_ = nullptr;   // set_tp
     uint8_t* ucen_rows_d_ = nullptr;
     // LoRA adapters (kernels/lora.hpp).  A window with a row whose slot names an adapter with layer modules in
     // [lb_, le_) is an "adapter window".  Its classes (the module groups its adapters have on this stage: GDN, QSA,

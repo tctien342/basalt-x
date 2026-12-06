@@ -290,6 +290,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
         else if (gs_ring)
             dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
+        if (v_.tp_ != nullptr && !tp_sum(l, 0)) return false;   // the out-projection's partial, summed before anything reads bo_
         if (project) ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
     } catch (const std::exception& e) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
@@ -317,7 +318,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const WeightRef* w_gi = v.get("ffn_gate_inp_shexp.weight");
     sh_read = glue_on && w_gi != nullptr && w_gi->bytes == (uint64_t) N * 2 && ((uintptr_t) w_gi->data & 15u) == 0;
     {
-        PdlScope ps(pdl, project);   // a plain HC read if the ucen projection follows the mixer
+        PdlScope ps(pdl, project || v_.tp_ != nullptr);   // a plain HC read if the ucen projection or the TP sum follows the mixer
         if (dec_hc) {
             HcFusedArgs h = hc_args(1, true, v_.inj_, v_.inj2_);
             // the router's launch follows (PDL, its blocks wait for the read): its blocks start with the read

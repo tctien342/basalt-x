@@ -48,6 +48,7 @@ static bool ple_side_ar() {
 
 bool Verifier::WindowRecorder::inputs() {
     using namespace basalt::kernels;
+    if (v_.tp_ != nullptr) tp_sum_epoch(*v_.tp_, cs);   // the graph's first kernel: sequence numbers of its cross-card sums
     if (v_.prof_on_ && !v_.batch_rec_) gpu_stamp(v_.prof_, (int) (g.n_layers * kProfPer + 2), cs);
     // layer 1's PLE projections read only the host-gated rows: they run on a side branch, forked once no mid chain is
     // left before layer 1's join (ple_fork), so its spin kernel never holds an SM the mid chain needs

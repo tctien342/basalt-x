@@ -157,6 +157,9 @@ public:
     /// scales [ne1] at `scales` (WeightRef::fp8_scales), both on the table's device; both null: a row this device does
     /// not hold (resident false).  False when the row exists.
     bool add_fp8(const std::string& name, int64_t ne0, int64_t ne1, const void* codes, const void* scales);
+    /// Gives a row the shape and byte count of the part of the tensor that this table holds (a tensor-parallel stage's half
+    /// of a cut tensor); the other fields stay.  False when there is no such row.
+    bool reshape(const std::string& name, int64_t ne0, int64_t ne1, uint64_t bytes);
     /// Attach a row's int8 form (WeightRef::i8).  False when there is no such row.
     bool set_i8(const std::string& name, const void* codes, const void* scales);
     /// Serve a row from a native matrix (WeightRef::native_data) of another form. False when there is no such row or it

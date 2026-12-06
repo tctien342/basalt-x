@@ -481,6 +481,16 @@ bool WeightTable::rebind(const std::string& name, const void* data) {
     return true;
 }
 
+bool WeightTable::reshape(const std::string& name, int64_t ne0, int64_t ne1, uint64_t bytes) {
+    const auto it = table_.find(name);
+    if (it == table_.end()) return false;
+    it->second.ne0 = ne0;
+    it->second.ne1 = ne1;
+    it->second.elements = ne0 * (ne1 > 0 ? ne1 : 1);
+    it->second.bytes = bytes;
+    return true;
+}
+
 bool WeightTable::add_fp8(const std::string& name, int64_t ne0, int64_t ne1, const void* codes, const void* scales) {
     if (table_.count(name) != 0 || (codes == nullptr) != (scales == nullptr)) return false;
     WeightRef& r = table_[name];
