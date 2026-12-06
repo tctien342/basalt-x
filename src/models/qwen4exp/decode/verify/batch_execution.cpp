@@ -338,8 +338,9 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
                 sx.ple_prev[1] = last_tokens_[r0 + j];
             }
         }
-    commit_next_keep_.assign(n_keep != nullptr ? n_keep : nullptr, n_keep != nullptr ? n_keep + last_nseg_ : nullptr);
-    return true;
+    // the next stage's commit goes out now as well: it runs on its own card beside what follows on this one (the drafts),
+    // and commit_slots_end waits for both
+    return next_ == nullptr || next_->commit_slots_begin(n_keep, err);
 }
 
 bool Verifier::commit_slots_end(std::string& err) {
@@ -348,7 +349,7 @@ bool Verifier::commit_slots_end(std::string& err) {
     const cudaError_t se = cudaStreamSynchronize(cs_);
     if (se != cudaSuccess) { err = std::string("verify: batch commit: ") + cudaGetErrorString(se); return false; }
     ms_commit += ms_since(commit_t0_);
-    return next_ == nullptr || next_->commit_slots(commit_next_keep_.empty() ? nullptr : commit_next_keep_.data(), err);
+    return next_ == nullptr || next_->commit_slots_end(err);
 }
 
 bool Verifier::sample_rows(int S, std::string& err, bool sync) {

@@ -359,8 +359,8 @@ public:
     /// Keep the first n_keep[s] (1..lens[s]) rows of segment s: its slot's state advances by those tokens only and
     /// is exactly what a solo commit of that many leaves.
     bool commit_slots(const int* n_keep, std::string& err);
-    /// The same in two halves: `begin` stages the counts and launches the commit graph, `end` waits for it.  What
-    /// does not read the committed state (the draft layer from the window's rows) can run between them.
+    /// The same in two halves: `begin` stages the counts and launches the commit graph of every stage (each on its own card),
+    /// `end` waits for them.  What does not read the committed state (the draft layer from the window's rows) can run between them.
     bool commit_slots_begin(const int* n_keep, std::string& err);
     bool commit_slots_end(std::string& err);
     /// A slot's sampling (temperature / top_p / top_k / min_p / seed / penalties, the histories by set_batch_history):
@@ -554,7 +554,6 @@ private:
     int bh_len_ = 0;
     int last_nseg_ = 0, last_seg_slot_[basalt::kernels::kVerifyMaxT] = {}, last_seg_len_[basalt::kernels::kVerifyMaxT] = {};   ///< its segments
     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
-    std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | ((uint64_t) lora_win_ << 59);   // (classes: bits 59-61)
     }
