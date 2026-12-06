@@ -390,7 +390,7 @@ class BatchSemanticsTests(unittest.TestCase):
         text = mini_batch.notice(rows)
         self.assertIn("Tool batch", text)
         self.assertIn("3/4 succeeded", text)
-        self.assertIn("`a · 1/3` → `1/3`", text)
+        self.assertIn("`a · 1/3` → `1/3 ≈ 0.33333333333333333333`", text)
         self.assertIn("2 matches", text)
         self.assertNotIn("<", mini_batch.notice([{"id": "x", "error": "<b>`x`</b>\n"}]).split("succeeded", 1)[1])
 

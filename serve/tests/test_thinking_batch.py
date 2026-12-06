@@ -137,6 +137,19 @@ class Parser(unittest.TestCase):
             self.assertEqual(joined(on, "content").strip(), "answer")
 
 
+class Notice(unittest.TestCase):
+    def test_the_notice_shows_what_the_model_got(self):
+        text = mini_batch.notice(mini_batch.execute(json.dumps({"calls": [
+            calc("a", "1000/7"), {"id": "h", "tool": "calculate", "expr": "0xDEADBEEF*3", "base": 16},
+            {"id": "r", "tool": "regex", "operation": "count", "pattern": "r", "text": "strawberry"},
+            calc("bad", "1/0")]}), "", 1))
+        self.assertIn("3/4 succeeded", text)
+        self.assertIn("`a · 1000/7` → `1000/7 ≈ 142.857", text)
+        self.assertIn("`h · 0xDEADBEEF*3` → `11207785677 (digits 29c093ccd)`", text)
+        self.assertIn("`r` → `3`", text)
+        self.assertIn("division by zero", text)
+
+
 class Continuation(unittest.TestCase):
     def test_results_extend_the_exact_ids_and_the_reply_thinks_again(self):
         first = "Checking.\n" + frame(calc("a", "2+3"), calc("b", "a*2"))

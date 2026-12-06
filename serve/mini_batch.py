@@ -395,6 +395,10 @@ def notice(results) -> str:
         if isinstance(value, dict):
             count = len(value["matches"])
             value = f"{count} " + ("match" if count == 1 else "matches") + (" (truncated)" if value["truncated"] else "")
+        if "approx" in row:
+            value = f"{value} ≈ {row['approx']}"
+        if "digits" in row:
+            value = f"{value} (digits {row['digits']})"
         clean = lambda x: str(x).replace("`", "′").replace("<", "‹").replace(">", "›").replace("\n", " ").replace("\r", " ")[:160]
         lines.append(f"- `{clean(label)}` → `{clean(value)}`\n")
     return "".join(lines) + "\n"
