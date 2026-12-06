@@ -2047,6 +2047,10 @@ class ProcessEngine:
             head = max(pool, key=lambda b: (shared_head(b), -self.slot_used[b]))
             if shared_head(head) > 0:
                 return head
+            # the solo session in slot 0 never takes a fork of another slot's conversation: a prompt that continues a
+            # checkpoint held elsewhere (a repeated question, the next turn of a chat) is read in a slot that can
+            if (getattr(self, "info", None) or {}).get("slot0_solo") and meet[0] == 0 and any(meet[1:]) and len(pool) > 1:
+                pool = [b for b in pool if b != 0]
             return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
 
         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]

@@ -347,6 +347,17 @@ class PickSlot(unittest.TestCase):
         self.assertEqual(e.pick_slot([1000, 0, 0], 1050), 1)        # below the minimum: the empty slot keeps slot 0's chat
         self.assertEqual(e.pick_slot([7000, 0, 6700], 7050), 0)     # a continuation still outranks a shared head
 
+    def test_a_checkpoint_in_another_slot_is_not_read_into_the_solo_slot(self):
+        e = self.engine(4)
+        e.info = {"slot0_solo": 1}                  # slot 0 is the solo session: it never takes a fork of another slot
+        e.slot_held = [900, 900, 900, 834]          # every slot holds a chat; slot 3 the one this prompt repeats
+        e.slot_used = [1.0, 2.0, 3.0, 9.0]
+        self.assertEqual(e.pick_slot([0, 0, 0, 692], 696), 1)       # the oldest slot that can fork slot 3's checkpoint
+        self.assertEqual(e.pick_slot([692, 0, 0, 0], 696), 0)       # slot 0's own checkpoint: the plain oldest-first pick
+        self.assertEqual(e.pick_slot([0, 0, 0, 0], 696), 0)         # nothing to continue: the oldest, slot 0 included
+        e.info = {}
+        self.assertEqual(e.pick_slot([0, 0, 0, 692], 696), 0)       # no solo session in slot 0: oldest first
+
 
 class ParallelService(unittest.TestCase):
     """The real ProcessEngine and Service over HTTP, the fake engine behind them."""
