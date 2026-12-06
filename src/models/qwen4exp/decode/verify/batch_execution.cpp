@@ -185,6 +185,37 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
     gs_split_ = false;
     if (!stage_batch(rows, lens, S, tokens, pos, err)) return false;
     const int R = last_t_;   // the window's rows
+    if (le_ < g.n_layers && batch_chain_ok()) {
+        // the next stage's window goes out while this stage's graph runs: staged, ordered behind this graph by hand_ev_ and
+        // launched, so the next card starts when this one ends instead of after the host's wait, staging and launch
+        Verifier& nx = *next_;
+        if (!batch_launch_go(exec_bm_[bkey(R)], lb_, le_, pool, user, err)) return false;
+        std::string nerr;
+        bool launched = false, ok = cudaEventRecord(hand_ev_, cs_) == cudaSuccess;
+        {
+            const OnDevice on_next(nx.device_);
+            nx.loop_commit_pending_ = false;
+            nx.gs_split_ = false;
+            ok = ok && nx.stage_batch(rows, lens, S, tokens, pos, nerr) && cudaStreamWaitEvent(nx.cs_, hand_ev_, 0) == cudaSuccess;
+            launched = ok;
+            ok = ok && nx.batch_launch_go(nx.exec_bm_[nx.bkey(nx.last_t_)], nx.lb_, nx.le_, pool, next_user_, nerr);
+        }
+        const bool mine = batch_launch_wait(err);
+        if (launched) {   // (a next stage that failed after its launch is waited for before the window is discarded)
+            const OnDevice on_next(nx.device_);
+            if (!ok) (void) cudaStreamSynchronize(nx.cs_);
+            else ok = nx.batch_launch_wait(nerr);
+        }
+        if (!mine) return false;
+        if (!ok) {
+            err = nerr.empty() ? std::string("verify: the next stage's chained window failed") : nerr;
+            return false;
+        }
+        for (int t = 0; t < nx.last_t_; ++t) out[t] = ((volatile int32_t*) nx.h_out_)[t];
+        progress_at("decode");
+        progress_beat();
+        return true;
+    }
     if (!batch_launch(exec_bm_[bkey(R)], lb_, le_, pool, user, err)) return false;
     if (le_ < g.n_layers) return next_ == nullptr || next_->run_slot_segs(rows, lens, S, tokens, pos, pool, next_user_, out, err);
     // (the rows were sampled behind the window's graph, in batch_launch)
@@ -197,9 +228,29 @@ bool Verifier::run_slot_segs(const int* rows, const int* lens, int S, const int3
 // The launch of a staged window's graph and the host's service of the rings of layers [l0, l1) of this stage (a plain window: all of
 // them), with the device-planned tail's begin / end around it, then the wait and the window's checks.  The window graph is `ex`.
 bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMultiFn pool, void* user, std::string& err) {
+    return batch_launch_go(ex, l0, l1, pool, user, err) && batch_launch_wait(err);
+}
+
+bool Verifier::batch_chain_ok() {
+    const Verifier* nx = next_;
+    const auto no_peer = [](const Verifier& v) {
+        return !v.gs_live_ && (v.dm_ == nullptr || (v.dm_->pdev < 0 && v.dm_->xp.empty()));
+    };
+    if (nx == nullptr || nx->next_ != nullptr || nx->le_ < g_->n_layers || nx->device_ == device_ || !ar_on() || !nx->ar_on() ||
+        !no_peer(*this) || !no_peer(*nx))
+        return false;
+    if (hand_ev_ == nullptr && cudaEventCreateWithFlags(&hand_ev_, cudaEventDisableTiming) != cudaSuccess) {
+        (void) cudaGetLastError();
+        hand_ev_ = nullptr;
+    }
+    return hand_ev_ != nullptr;
+}
+
+bool Verifier::batch_launch_go(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMultiFn pool, void* user, std::string& err) {
     using namespace basalt::kernels;
     const int R = last_t_;   // the window's rows
     const bool dm = dm_ != nullptr && batch_dm_ && R <= dm_rows_;
+    bl_dm_ = dm;
     if (dm && !dm_begin(err, nullptr)) return false;
     if (dm && !dm_stage_places(err)) {
         release_gpu_waits(5000);
@@ -289,7 +340,13 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     // tail instead of following its wait (the stream orders them; a window that fails is discarded whole, its picks with it)
     const bool tail_sample = l1 >= g_->n_layers;   // (a looped piece that ends before the head leaves its rows to the pieces after it)
     if (tail_sample && !sample_rows(R, err, false)) return false;
-    progress_at("verify batch: waiting for the GPU to finish the window", R);
+    return true;
+}
+
+bool Verifier::batch_launch_wait(std::string& err) {
+    const bool dm = bl_dm_;
+    bl_dm_ = false;
+    progress_at("verify batch: waiting for the GPU to finish the window", last_t_);
     const cudaError_t se = cudaStreamSynchronize(cs_);
     const bool dm_ok = !dm || dm_end(err);
     if (!window_intact(err) || !dm_ok) return false;
@@ -338,8 +395,9 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
                 sx.ple_prev[1] = last_tokens_[r0 + j];
             }
         }
-    commit_next_keep_.assign(n_keep != nullptr ? n_keep : nullptr, n_keep != nullptr ? n_keep + last_nseg_ : nullptr);
-    return true;
+    // the next stage's commit goes out now as well: it runs on its own card beside what follows on this one (the drafts),
+    // and commit_slots_end waits for both
+    return next_ == nullptr || next_->commit_slots_begin(n_keep, err);
 }
 
 bool Verifier::commit_slots_end(std::string& err) {
@@ -348,7 +406,7 @@ bool Verifier::commit_slots_end(std::string& err) {
     const cudaError_t se = cudaStreamSynchronize(cs_);
     if (se != cudaSuccess) { err = std::string("verify: batch commit: ") + cudaGetErrorString(se); return false; }
     ms_commit += ms_since(commit_t0_);
-    return next_ == nullptr || next_->commit_slots(commit_next_keep_.empty() ? nullptr : commit_next_keep_.data(), err);
+    return next_ == nullptr || next_->commit_slots_end(err);
 }
 
 bool Verifier::sample_rows(int S, std::string& err, bool sync) {

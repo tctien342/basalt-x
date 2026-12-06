@@ -554,7 +554,6 @@ private:
     int bh_len_ = 0;
     int last_nseg_ = 0, last_seg_slot_[basalt::kernels::kVerifyMaxT] = {}, last_seg_len_[basalt::kernels::kVerifyMaxT] = {};   ///< its segments
     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
-    std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
         return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | ((uint64_t) lora_win_ << 59);   // (classes: bits 59-61)
     }
@@ -600,6 +599,14 @@ private:
     /// The launch of a staged batch window's graph `ex` over layers [a, b) of this stage and the wait for it (the host serves the
     /// rings of those layers, with the device-planned tail's begin / end around it), the window checks and the counters.
     bool batch_launch(cudaGraphExec_t ex, int64_t a, int64_t b, PoolMultiFn pool, void* user, std::string& err);
+    /// batch_launch's two halves: the launch, the rings' service and the queued sampling; then the wait, the checks and the counters.
+    bool batch_launch_go(cudaGraphExec_t ex, int64_t a, int64_t b, PoolMultiFn pool, void* user, std::string& err);
+    bool batch_launch_wait(std::string& err);
+    /// A plain batch window whose next stage is the last, on another card, both zero-doorbell (no rings) with no peer work: the
+    /// next stage is staged and launched while this stage's graph runs, its graph after this one's by hand_ev_ (run_slot_segs).
+    bool batch_chain_ok();
+    bool bl_dm_ = false;                  ///< batch_launch_go ran the device-planned tail's begin: the wait ends it
+    cudaEvent_t hand_ev_ = nullptr;       ///< recorded behind this stage's batch window, waited on by the next stage's
 
     // ---- Looped-Qwen4 windows (loop_window.cpp): a window is a sequence of PIECES, each one captured batch graph on one stage
     // over a layer sub-range, whose rows are bound to the real slots or to the pass-p loop sessions.

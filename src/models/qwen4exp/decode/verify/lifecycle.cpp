@@ -115,6 +115,7 @@ Verifier::~Verifier() {
     if (ev_join_) cudaEventDestroy(ev_join_);
     if (ev_opt_) cudaEventDestroy(ev_opt_);
     if (fence_ev_) cudaEventDestroy(fence_ev_);
+    if (hand_ev_) cudaEventDestroy(hand_ev_);
     if (prof_) cudaFree(prof_);
     if (link_st_) cudaFree(link_st_);
     if (skip_) cudaFree(skip_);
