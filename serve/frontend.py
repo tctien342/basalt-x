@@ -21,6 +21,7 @@ from jinja2 import nodes
 from jinja2.ext import Extension
 from jinja2.sandbox import ImmutableSandboxedEnvironment
 
+from serve import mini_batch
 from serve.api.documents import expand_documents, has_document
 
 
@@ -855,6 +856,7 @@ PARAM_END = "</parameter>"
 FUNC_END = "</function>"
 PARAM_START = "<parameter="
 FUNC_START = "<function="
+MINI_HEAD = FUNC_START + mini_batch.TOOL_NAME + ">"     # the server's private call (OutputParser.mini)
 _QUOTED_OPEN = re.compile(r"<function=[^<>\s]+>\s*(?:<parameter=|</function>)")
 _DQUOTE = re.compile(r'(?<!\\)(?:\\\\)*"')        # a double quote behind an even run of backslashes
 _QUOTE_OPENERS = (" ", "\t", "(", "[", "{", ":")      # a quote right after one of these opens a quotation
@@ -1465,6 +1467,14 @@ class OutputParser(CodeTracker):
 
     trim_newlines = True        # newlines after </think> and before a call are not the answer's text (those after a call never are)
     call_in_reasoning = True    # a call written inside the thinking ends it (Qwen's own parsers take one)
+    # The server's private engine_mini_batch call (serve/mini_batch.py), on for a request that offers it: the call is
+    # read silently, in the thinking or before the reply's first client call, and ends in a "mini_batch" event (text:
+    # its arguments as JSON, None for a call too long to read). mini_ok: no client call yet; mini_from: the state the
+    # call was written in.
+    mini = False
+    mini_ok = True
+    mini_from = ""
+    mini_over = False
 
     _call_parts: list[str] | None = None
     _call_has_end: bool = False
@@ -1690,6 +1700,14 @@ class OutputParser(CodeTracker):
         self.ss = "done"
         return out
 
+    def reopen_thinking(self) -> None:
+        """The server answered a private call and opened a new thinking turn: the reply thinks again, and may make
+        another private call."""
+        self.buf, self.state, self.lead = "", "reasoning", False
+        self._reset_track()
+        self.rtail = "\n"
+        self.mini_ok = True
+
     def _reasoning(self, text: str) -> Event:
         """A reasoning event for text going out; remembers its last characters for the mention check, and tracks its
         fences and inline spans: the thinking's own code decides whether a call opener in it is a quotation."""
@@ -1776,9 +1794,34 @@ class OutputParser(CodeTracker):
             self._buf += delta
         out: list[Event] = []
         while True:
+            if self.state == "mini":
+                i = call_end(self.buf, final=final)
+                if i < 0:
+                    if len(self.buf) > mini_batch.MAX_BODY:   # too long to read: wait for its end, keep nothing
+                        self.mini_over = True
+                        keep = self._hold(self.buf, (CALL_END,))
+                        self.buf = self.buf[len(self.buf) - keep:] if keep else ""
+                    if final:
+                        self.buf = ""
+                    return out
+                body, self.buf = self.buf[:i], self.buf[i + len(CALL_END):]
+                self.state, self.lead = self.mini_from, False
+                self._reset_track()
+                if not self.mini_ok:            # after a client call: dropped, neither run nor shown
+                    self.lead = self.state == "content"
+                    continue
+                args = None
+                if not self.mini_over:
+                    try:
+                        args = json.dumps(parse_tool_call(body, mini_batch.TOOL).arguments)
+                    except ValueError:          # the batch's own check names what is wrong with the text
+                        args = json.dumps({"calls": body})
+                self.buf = ""
+                out.append(Event("mini_batch", args))
+                return out
             if self.state == "reasoning":
                 i = self.buf.find(THINK_END)
-                c = self.buf.find(CALL_START) if self.call_in_reasoning else -1
+                c = self.buf.find(CALL_START) if self.call_in_reasoning or self.mini else -1
                 if 0 <= c and (i < 0 or c < i):
                     # A call the model wrote inside its thinking ends the thinking, as Qwen's own parsers take one:
                     # at the start of a line, outside code, with the `\n<function=` behind it. A tag the thinking
@@ -1790,7 +1833,16 @@ class OutputParser(CodeTracker):
                     rest = self.buf[c + len(CALL_START):].lstrip() if opens else ""
                     if opens and len(rest) < len(FUNC_START) and FUNC_START.startswith(rest):
                         return out                  # the name has not arrived: hold until it does
-                    if not (opens and rest.startswith(FUNC_START)):
+                    if opens and self.mini and rest.startswith(FUNC_START):
+                        if len(rest) < len(MINI_HEAD) and MINI_HEAD.startswith(rest):
+                            return out              # hold until the name tells the private call from another
+                        if rest.startswith(MINI_HEAD):
+                            if c:
+                                out.append(self._reasoning(self.buf[:c]))
+                            self.buf = self.buf[c + len(CALL_START):]
+                            self.state, self.mini_from, self.mini_over = "mini", "reasoning", False
+                            continue
+                    if not (opens and rest.startswith(FUNC_START) and self.call_in_reasoning):
                         out.append(self._reasoning(self.buf[:c + len(CALL_START)]))
                         self.buf = self.buf[c + len(CALL_START):]
                         continue
@@ -1801,7 +1853,8 @@ class OutputParser(CodeTracker):
                     self._reset_track()
                     continue
                 if i < 0:
-                    keep = self._hold(self.buf, (THINK_END, CALL_START) if self.call_in_reasoning else (THINK_END,))
+                    keep = self._hold(self.buf, (THINK_END, CALL_START) if self.call_in_reasoning or self.mini
+                                      else (THINK_END,))
                     if len(self.buf) > keep:
                         out.append(self._reasoning(self.buf[:len(self.buf) - keep]))
                         self.buf = self.buf[len(self.buf) - keep:]
@@ -1863,9 +1916,15 @@ class OutputParser(CodeTracker):
                     out.append(Event("content", self._track(self.buf[:i + len(CALL_START)])))
                     self.buf = self.buf[i + len(CALL_START):]
                     continue
+                mini = self.mini and rest.startswith(MINI_HEAD)
+                if self.mini and len(rest) < len(MINI_HEAD) and MINI_HEAD.startswith(rest):
+                    return out                      # hold until the name tells the private call from a client's
                 if i and (self.buf[:i].strip() or not self.trim_newlines):
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n") if self.trim_newlines else self.buf[:i])))
                 self.buf = self.buf[i + len(CALL_START):]
+                if mini:
+                    self.state, self.mini_from, self.mini_over = "mini", "content", False
+                    continue
                 self.state = "call"
                 self._call_has_end = CALL_END in self._buf
                 self._call_check = self._call_has_end
@@ -1906,6 +1965,7 @@ class OutputParser(CodeTracker):
                 out.append(Event("tool_call", call=call))
                 self._reset_scan()
                 self.state, self.lead = "content", True
+                self.mini_ok = False            # a private call after a client call is dropped
 
     def finish(self) -> list[Event]:
         """End of generation: flush what is held (an unterminated call becomes content; an announced one is left

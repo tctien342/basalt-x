@@ -770,6 +770,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="for models that think in blocks: when tools are offered and the model opens a second thinking "
                          "block before saying anything or calling a tool, close it and force a call, as tool_choice "
                          "required would (default: the model decides)")
+    ap.add_argument("--mini-tools-helper", action="store_true", default=False,
+                    help="Qwen4: a thinking reply with tool choice auto may call the private engine_mini_batch helper "
+                         "(exact calculator, dates, regex; serve/mini_batch.py); the server runs it and the reply goes "
+                         "on thinking, and the client never sees the call (default off)")
     ap.add_argument("--video-max-tokens", type=video_tokens, default=None, metavar="N",
                     help=f"the most image tokens one video may take over all its frames (default: the model's own "
                          f"budget, else {VIDEO_MAX_TOKENS}): "

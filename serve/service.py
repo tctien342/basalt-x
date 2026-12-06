@@ -16,8 +16,9 @@ from serve.engine.console import engine_facts, hardware_view
 from serve.engine.mock import Engine
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
+from serve import mini_batch
 from serve.frontend import (ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call, images_of,
-                            mark_think_literals, media_of, unmark_think_literals)
+                            mark_think_literals, media_of, tool_choice_of, unmark_think_literals)
 from serve.util import vram
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
@@ -277,6 +278,7 @@ class Service:
         self.loop_guard_mode = "full"
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
+        self.mini_tools_helper = False                   # --mini-tools-helper: thinking Qwen4 replies get engine_mini_batch
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None
 
@@ -711,11 +713,29 @@ class Service:
             raise ValueError("response_format json_schema and json_object (structured output) need grammar enabled "
                              "on this server; start it without --no-grammar, or send strict: true")
 
-    def grammar_for(self, tools, tool_choice, raw_tools, response_format) -> dict | None:
-        """The engine request's `grammar` value (api.grammar.grammar_spec); None when the engine cannot take it."""
+    def grammar_for(self, tools, tool_choice, raw_tools, response_format, mini: bool = False) -> dict | None:
+        """The engine request's `grammar` value (api.grammar.grammar_spec); None when the engine cannot take it.
+        `mini` (mini_tools_on): a grammar over the client's calls lets the private call through as well; a request
+        without one keeps none."""
         if not self.grammar_engine:
             return None
-        return grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
+        spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
+        if mini and isinstance(spec, dict) and spec.get("tools"):
+            spec = grammar_spec(self.grammar, [*tools, mini_batch.TOOL], tool_choice, raw_tools, response_format)
+        return spec
+
+    def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False) -> bool:
+        """Whether the request gets the private engine_mini_batch helper (serve/mini_batch.py): the server runs with
+        --mini-tools-helper and the reply thinks, with tool choice auto, no structured output and no grammar of the
+        request's own. Such a request may not name a tool of its own engine_mini_batch (a 400)."""
+        if not self.mini_tools_helper or own_grammar or tool_choice_of(tool_choice)[0] != "auto":
+            return False
+        kind = response_format.get("type") if isinstance(response_format, dict) else None
+        if kind in ("json_schema", "json_object") or not self.thinking_on(self.minimal_off(self.thinking_kwargs(kwargs))):
+            return False
+        if any(isinstance(t, dict) and t.get("name") == mini_batch.TOOL_NAME for t in tools or ()):
+            raise ValueError(f"tools: the name {mini_batch.TOOL_NAME!r} is reserved by this server")
+        return True
 
     def load(self):
         """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy."""
@@ -1436,17 +1456,23 @@ class Service:
         if not state.startswith("on"):
             _refuse_images("this server cannot read video: " + state[4:].strip())
 
-    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None):
+    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
-        connection may name as an image; without one, the remote policy."""
+        connection may name as an image; without one, the remote policy. `mini` (mini_tools_on): the prompt leads
+        with the private helper's instructions and offers its tool after the client's."""
         self.embeddings.path = None
         self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
         prepared = {"reasoning_effort": effort}
+        if mini and self.thinking_on(effective):
+            prepared["mini"] = mini_batch.user_text(messages)
+            # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
+            messages = [{"role": "system", "content": mini_batch.INSTRUCTIONS}, *messages]
+            tools = [*(tools or ()), mini_batch.TOOL]
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.name == "qwen4" and kwargs.get("reasoning_effort") == "max" and self.thinking_on(kwargs)
@@ -1741,6 +1767,9 @@ class Service:
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
+        mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
+        parser.mini = mini_input is not None
+        batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         detok, n, finish = Detokenizer(self.tok), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
         thinking_n = 0                                 # tokens written while thinking
@@ -1947,6 +1976,7 @@ class Service:
                         resumed = False                 # stopped for answer now, but not at a point to close: go on
                         ended_thinking = False          # the turn ended inside the thinking
                         opens = False                   # the thinking is over: write the forced call's opening
+                        mini_call = None                # the private call that ended this pass (its arguments' JSON)
                         try:
                             # a held-back tool argument can leave the stream silent for long: ping after a quiet spell
                             last_out = time.monotonic()
@@ -1991,6 +2021,16 @@ class Service:
                                     continue
                                 n += 1
                                 if t in self.stop_ids:
+                                    if parser.state == "mini":
+                                        # the turn ends on a private call: nothing follows it, so its close is final
+                                        flushed = parser.feed("", final=True)
+                                        mini_call = next((e for e in flushed if e.kind == "mini_batch"), None)
+                                        for ev in flushed:
+                                            if ev.kind != "mini_batch":
+                                                yield "event", ev
+                                        if mini_call is not None:
+                                            n -= 1          # the end token is not part of the reply: the results follow
+                                            break
                                     if (parser.state == "reasoning" and not closed_early and not parser.buf
                                             and not detok.pending()):
                                         n -= 1              # the end token is not part of the reply
@@ -2025,6 +2065,8 @@ class Service:
                                 tail = (tail + piece)[-2:]
                                 state0 = parser.state
                                 evs = cut(parser.feed(piece))
+                                if evs and evs[-1].kind == "mini_batch":
+                                    mini_call = evs.pop()   # private: run below, never sent
                                 if not answered and any(ev.kind in ("content", "tool_start", "tool_call") for ev in evs):
                                     answered = True
                                 if lp_channels is not None:
@@ -2046,6 +2088,8 @@ class Service:
                                 elif time.monotonic() - last_out >= KEEPALIVE_S:
                                     last_out = time.monotonic()
                                     yield "ping", None
+                                if mini_call is not None:
+                                    break                   # gen.close() below STOPs the engine at the call's end
                                 if stops is not None and stops.hit is not None:
                                     finish = "stop"         # gen.close() below STOPs the engine
                                     break
@@ -2158,6 +2202,40 @@ class Service:
                             if prompt_ms0 is not None:
                                 with self.status_lock:
                                     st["prompt_ms"] = prompt_ms0
+                        if parser.mini and isinstance(run_last, dict) and run_last is not engine_last0 \
+                                and run_last.get("reused") is not None and run_last is not (mini_cache or [(0, 0, None)])[-1][2]:
+                            mini_cache.append((int(run_last["reused"]), len(prompt), run_last))
+                        if mini_call is not None and not cancel.is_set():
+                            # The private call ends the model's turn: the results follow as a tool turn and a new
+                            # assistant turn that thinks, appended to exactly what the engine holds.
+                            batches += 1
+                            if batches > mini_batch.MAX_BATCHES + 1:
+                                finish = "stop"
+                                break
+                            results = mini_batch.execute(mini_call.text, mini_input, batches)
+                            reasoning = parser.mini_from == "reasoning"
+                            extra = mini_batch.result_ids(self.tok, results, reasoning)
+                            if len(extra) >= max_new - n:
+                                results = [{"error": "the results exceed the reply's remaining token budget"}]
+                                extra = mini_batch.result_ids(self.tok, results, reasoning)
+                            if len(extra) >= max_new - n:
+                                break                   # no room to go on: "length"
+                            max_new -= len(extra)       # the results take the reply's room, not its tokens
+                            base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
+                            prompt = prompt + seg + extra
+                            reply_at = base_len if reply_at is None else reply_at
+                            sampling = {**(sampling or {}), REPLY_KEY: reply_at}
+                            if sampling and GPROMPT_KEY in sampling:   # the grammar reads the new turn from its start
+                                sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
+                            parser.reopen_thinking()
+                            closed_early = False
+                            ok = sum("value" in row for row in results)
+                            print(f"[server] mini batch {batches}: {ok}/{len(results)} items, {len(extra)} result "
+                                  f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
+                            if live is not None:
+                                live.state = "thinking"
+                            yield "event", Event("reasoning", mini_batch.notice(results))
+                            continue
                         if drained and isinstance(run_last, dict) and run_last is not engine_last0 and not cancel.is_set():
                             cause = run_last.get("loop_guard")
                             if cause == "loop_stop":
@@ -2376,6 +2454,9 @@ class Service:
                             rate = n / max(1e-6, now - ft) if ft else 0.0
                             print(done_line(self._slot_of(st), seen, n, finish, cancel.is_set(), timings, ttft, rate,
                                             dl, hit_rate, pcie_share, ssd_share), flush=True)
+                            if batches and mini_cache:
+                                print("[server] mini batch cache (reused/prompt per pass): " + "; ".join(
+                                    f"{reused}/{total}" for reused, total, _ in mini_cache), flush=True)
                             if finish == "length" and parser.state == "reasoning":
                                 print("[server] warning: max tokens reached while thinking, no answer "
                                       "(set reasoning_budget_tokens, or start with --reasoning-budget-tokens)",
@@ -2396,7 +2477,7 @@ class Service:
         finally:
             if emb:
                 Path(emb).unlink(missing_ok=True)
-        last_evs = cut(parser.finish())
+        last_evs = [ev for ev in cut(parser.finish()) if ev.kind != "mini_batch"]   # a private call cut short
         if stops is not None and stops.hit is not None and finish == "length":
             finish = "stop"
         if lp_channels is not None:

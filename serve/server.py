@@ -515,6 +515,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
     svc.thinking_loop_tokens = a.thinking_loop_tokens
     svc.loop_guard_mode = a.loop_guard_mode
     svc.force_call_on_reopen = a.force_call_on_reopen
+    svc.mini_tools_helper = bool(a.mini_tools_helper) and dialect.name == "qwen4"
     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
     svc.gpu_index = svc.gpu_indices[0]
     if multi:

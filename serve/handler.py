@@ -1033,8 +1033,10 @@ def make_handler(target: Service | Router):
             self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
             checked_return_progress(req)                      # and a return_progress that is not a boolean
             max_new = _checked_max_tokens(req, "max_completion_tokens", "max_tokens")   # 0/-1: the rest of the context
+            mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, req.get("response_format"),
+                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")))
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-                tools, req.get("tool_choice"), req.get("tools"), req.get("response_format")))
+                tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini))
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
             stop_strings(req)                                 # likewise a bad stop
             self._open_live("chatcmpl-" + uuid.uuid4().hex[:24], req)
@@ -1043,7 +1045,7 @@ def make_handler(target: Service | Router):
             self.svc.load()
             req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                                 image_access=self._image_access())
+                                                 image_access=self._image_access(), mini=mini)
             _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
             chunks = primed(self.svc.monitor.capture(
@@ -1192,8 +1194,13 @@ def make_handler(target: Service | Router):
             except ValueError as e:
                 raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
             try:
+                mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, responses_api.text_format(req),
+                                              any(req.get(k) is not None for k in ("grammar", "grammar_schema")))
+            except ValueError as e:
+                raise ResponsesError(str(e), "tools") from None
+            try:
                 req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-                    tools, req.get("tool_choice"), req.get("tools"), responses_api.text_format(req)))
+                    tools, req.get("tool_choice"), req.get("tools"), responses_api.text_format(req), mini))
             except ValueError as e:
                 raise ResponsesError(str(e), "grammar") from None
             noted = self.svc.__dict__.setdefault("hosted_tools_noted", set())   # once per tool (bounded)
@@ -1228,7 +1235,7 @@ def make_handler(target: Service | Router):
             self.svc.load()
             try:
                 ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
-                                                     image_access=self._image_access())
+                                                     image_access=self._image_access(), mini=mini)
             except ResponsesError:
                 raise
             except ValueError as e:                          # too long for the context, or an image without vision
@@ -1531,8 +1538,10 @@ def make_handler(target: Service | Router):
                 self.svc.require_grammar(response_format)
             except ValueError as e:
                 raise ValueError(str(e).replace("response_format json_schema and json_object", "output_config.format json_schema")) from None
+            mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, response_format,
+                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")))
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
-                tools, req.get("tool_choice"), req.get("tools"), response_format))
+                tools, req.get("tool_choice"), req.get("tools"), response_format, mini))
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
             checked_sampling(req)                             # likewise a sampling value out of range
             self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
@@ -1542,7 +1551,7 @@ def make_handler(target: Service | Router):
             self._take_turn(bool(req.get("stream")), messages=messages)
             self.svc.load()
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                                 image_access=self._image_access())
+                                                 image_access=self._image_access(), mini=mini)
             _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
             cancel = self._client_cancel()
             events = primed(self.svc.monitor.capture(
