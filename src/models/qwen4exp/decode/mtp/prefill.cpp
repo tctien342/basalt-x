@@ -80,6 +80,47 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
             err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
+        // ---- DIAGNOSTIC GATE (throwaway, not shipped): --exp mtp_prefill_check=1.  Once per process, at the first main-sequence
+        // prompt of >= 300 rows: the K/V the normal prefill wrote vs the same 300 rows through 8-row batches, and through the
+        // 64-row rule from portable pinned host memory.  Compares the device K/V arrays only (not the host mirror).
+        static bool checked = false;
+        if (!checked && n >= 300 && cur_ == n_stores_ && cell0 + 300 > first_needed &&
+            basalt::core::exp_flag("mtp_prefill_check", 0) != 0) {
+            checked = true;
+            KvArr lay[4];
+            const int na = kv_layout(lay);
+            const int64_t ps = shapes_of(*g_).page_size;
+            const int64_t pg = std::min<int64_t>(st_.kv_mode == 2 ? st_.n_slots : st_.n_pages, (cell0 + 300 + ps - 1) / ps);
+            std::vector<uint8_t> s0, s1, s2;
+            auto snap = [&](std::vector<uint8_t>& out) {   // the pages [0, pg) of every array
+                size_t off = 0;
+                for (int i = 0; i < na; ++i) off += (size_t) pg * lay[i].page_bytes;
+                out.resize(off);
+                off = 0;
+                for (int i = 0; i < na; ++i) {
+                    if (cudaMemcpyAsync(out.data() + off, lay[i].p, (size_t) pg * lay[i].page_bytes, cudaMemcpyDeviceToHost, cs_) != cudaSuccess) return false;
+                    off += (size_t) pg * lay[i].page_bytes;
+                }
+                return cudaStreamSynchronize(cs_) == cudaSuccess;
+            };
+            auto diff = [&](const std::vector<uint8_t>& x) {
+                for (size_t i = 0; i < x.size(); ++i) if (x[i] != s0[i]) return std::string("DIFFER (first byte ") + std::to_string(i) + ")";
+                return std::string("identical");
+            };
+            std::string e2, r8 = "not run", rh = "not run";
+            float* host = nullptr;
+            const bool ok0 = na > 0 && (st_.kv_mode == 0 || st_.kv_mode == 2) && snap(s0);
+            if (ok0 && prefill_batches(R_rows, 300, cell0, first_needed, basalt::kernels::kVerifySegMaxT, d_tk, d_stp, d_ps, e2) &&
+                cudaStreamSynchronize(cs_) == cudaSuccess && snap(s1)) r8 = diff(s1);
+            if (ok0 && cudaHostAlloc((void**) &host, (size_t) 300 * HCN * sizeof(float), cudaHostAllocPortable) == cudaSuccess) {
+                if (cudaMemcpy(host, R_rows, (size_t) 300 * HCN * sizeof(float), cudaMemcpyDefault) == cudaSuccess &&
+                    prefill_batches(host, 300, cell0, first_needed, kMtpCatchRows, d_tk, d_stp, d_ps, e2) &&
+                    cudaStreamSynchronize(cs_) == cudaSuccess && snap(s2)) rh = diff(s2);
+                cudaFreeHost(host);
+            }
+            basalt::log::info("basalt mtp", "prefill check: 300 rows, 8-row batches %s, pinned host rows %s (%zu bytes compared)",
+                              r8.c_str(), rh.c_str(), s0.size());
+        }
         ms_prefill += ms_since(t0);
         return true;
     }
