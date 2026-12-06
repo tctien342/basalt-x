@@ -244,6 +244,14 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const 
     const float* Rw = rt.mtp.keep_rows(rt.ver.final_R_all(), rt.win_rows, err);
     if (Rw == nullptr) return {Status::Error, err};
     const int64_t HCN = (int64_t) rt.g.hc * rt.g.n_embd;
+    // More than two slots: one draft per slot.  At three or four slots a second draft step costs more than it returns
+    // (measured 2026-12-06 with mtp-max-t 3: 4 slots -8%, 2+2 looped/plain -3%; 1-2 slots +2..+8%)
+    struct DraftCap {
+        basalt::core::MtpDrafter& m;
+        const int saved;
+        DraftCap(basalt::core::MtpDrafter& d, bool one) : m(d), saved(d.max_drafts()) { if (one) m.set_max_drafts(1); }
+        ~DraftCap() { m.set_max_drafts(saved); }
+    } cap(rt.mtp, count > 2);
     for (int ci = 0; ci < count; ++ci) {
         QfnSession& s = *ss[ord[ci]];
         const float* rows = Rw + (size_t) s.r0_ * HCN;
