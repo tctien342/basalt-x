@@ -2,6 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
@@ -98,7 +99,19 @@ __global__ void lora_down(ModParams p, const void* x, const float* x2, const uin
     }
 }
 
+// y[at] += acc; Y16: y holds BF16 rows (the prompt path's projection outputs), rounded to nearest even
+template <bool Y16>
+__device__ __forceinline__ void store_y(float* y, size_t at, float acc) {
+    if (Y16) {
+        __nv_bfloat16* yb = reinterpret_cast<__nv_bfloat16*>(y) + at;
+        *yb = __float2bfloat16_rn(__bfloat162float(*yb) + acc);
+    } else {
+        y[at] += acc;
+    }
+}
+
 // one thread per output v, UP_ROWS rows per block: y[t, v] += B_i[v] . u[t, off_i ..] over the row's adapters
+template <bool Y16>
 __global__ void lora_up(ModParams p, float* y, const float* scratch, int T) {
     const int v = blockIdx.x * blockDim.x + threadIdx.x;
     if (v >= p.V) return;
@@ -115,7 +128,7 @@ __global__ void lora_up(ModParams p, float* y, const float* scratch, int T) {
             const float* ut = u + (size_t) t * p.R + p.off[i];
             for (int j = 0; j < p.rank[i]; ++j) acc += bf16f(b[j]) * ut[j];
         }
-        y[(size_t) t * p.V + v] += acc;
+        store_y<Y16>(y, (size_t) t * p.V + v, acc);
     }
 }
 
@@ -207,6 +220,7 @@ __global__ void __launch_bounds__(DW * 32) lora_down_win(const __grid_constant__
 
 // one thread per output of the concatenation over a tile of UP_ROWS rows: y[t, v] += B_i[v] . u[t, ..] over the
 // row's adapters; a row without one of the module's adapters is not written
+template <bool Y16>
 __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* scratch, int T) {
     const int vv = blockIdx.x * blockDim.x + threadIdx.x;
     if (vv >= p.voff[p.nm]) return;
@@ -254,7 +268,7 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
     float* y = p.y[mi];
 #pragma unroll
     for (int r = 0; r < UP_ROWS; ++r)
-        if (mr[r] != 0) y[(size_t) (t0 + r) * P.V + v] += acc[r];
+        if (mr[r] != 0) store_y<Y16>(y, (size_t) (t0 + r) * P.V + v, acc[r]);
 }
 
 bool add_module(LoraModuleHost m, std::string& err) {
@@ -317,7 +331,7 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
 }
 
 void launch(const ModParams& p, const void* x, const float* x2, int input, float* y, int T, const uint32_t* row_masks,
-            uint32_t uniform, float* scratch, cudaStream_t s) {
+            uint32_t uniform, float* scratch, cudaStream_t s, bool y16) {
     const size_t smem = (size_t) p.N * sizeof(float);
     if (input == kLoraInF16)
         lora_down<kLoraInF16><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
@@ -325,19 +339,20 @@ void launch(const ModParams& p, const void* x, const float* x2, int input, float
         lora_down<kLoraInSwiglu><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
     else
         lora_down<kLoraInF32><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
-    lora_up<<<dim3((unsigned) ((p.V + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS)), THREADS, 0, s>>>(
-        p, y, scratch, T);
+    const dim3 up_grid((unsigned) ((p.V + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS));
+    if (y16) lora_up<true><<<up_grid, THREADS, 0, s>>>(p, y, scratch, T);
+    else lora_up<false><<<up_grid, THREADS, 0, s>>>(p, y, scratch, T);
     const cudaError_t st = cudaPeekAtLastError();
     if (st != cudaSuccess) throw std::runtime_error(std::string("lora: launch: ") + cudaGetErrorString(st));
 }
 
 // modules of one input: the window kernels (one launch pair), else each module's row kernels
 void launch_group(const ModParams* const* ms, float* const* ys, int nm, const void* x, const float* x2, int input, int T,
-                  const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t s) {
+                  const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t s, bool y16 = false) {
     bool win = T <= kWinMaxT && ((uintptr_t) x & 15) == 0 && ((uintptr_t) x2 & 15) == 0;
     for (int i = 0; i < nm; ++i) win = win && ms[i]->N % 8 == 0 && ms[i]->N == ms[0]->N;
     if (!win) {
-        for (int i = 0; i < nm; ++i) launch(*ms[i], x, x2, input, ys[i], T, row_masks, uniform, scratch, s);
+        for (int i = 0; i < nm; ++i) launch(*ms[i], x, x2, input, ys[i], T, row_masks, uniform, scratch, s, y16);
         return;
     }
     GroupParams g;
@@ -355,8 +370,9 @@ void launch_group(const ModParams* const* ms, float* const* ys, int nm, const vo
         lora_down_win<kLoraInSwiglu><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
     else
         lora_down_win<kLoraInF32><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
-    lora_up_win<<<dim3((unsigned) ((g.voff[nm] + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS)),
-                  THREADS, 0, s>>>(g, scratch, T);
+    const dim3 up_grid((unsigned) ((g.voff[nm] + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS));
+    if (y16) lora_up_win<true><<<up_grid, THREADS, 0, s>>>(g, scratch, T);
+    else lora_up_win<false><<<up_grid, THREADS, 0, s>>>(g, scratch, T);
     const cudaError_t st = cudaPeekAtLastError();
     if (st != cudaSuccess) throw std::runtime_error(std::string("lora: launch: ") + cudaGetErrorString(st));
 }
@@ -494,6 +510,14 @@ void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int inp
     if (T < 1) return;
     const ModParams* m = module_of(kind, layer, row_masks, uniform);
     if (m != nullptr) launch_group(&m, &y, 1, x, x2, input, T, row_masks, uniform, scratch, stream);
+}
+
+void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream) {
+    if (T < 1) return;
+    const ModParams* m = module_of(kind, layer, row_masks, uniform);
+    float* yf = reinterpret_cast<float*>(y);
+    if (m != nullptr) launch_group(&m, &yf, 1, x, x2, input, T, row_masks, uniform, scratch, stream, true);
 }
 
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,

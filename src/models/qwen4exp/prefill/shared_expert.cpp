@@ -8,16 +8,26 @@ namespace basalt::prefill {
 using namespace detail;
 
 bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
-                                              const core::WeightRef* wsu, const core::WeightRef* wsd) {
+                                              const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done) {
     // the shared expert and its scalar gate
-    if (!native_proj(m.gemm, wsg, m.mixed_h, m.sgate, T, v.name("ffn_gate_shexp.weight"), err)) return false;
-    if (!native_proj(m.gemm, wsu, m.mixed_h, m.sup, T, v.name("ffn_up_shexp.weight"), err)) return false;
-    if (!lora(lora::kShGate, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sgate) ||
-        !lora(lora::kShUp, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sup))
+    if (!i8_proj(m.gemm, v, m.mixed_h, T, {{"ffn_gate_shexp.weight", wsg, m.sgate}, {"ffn_up_shexp.weight", wsu, m.sup}},
+                 err, i8::Epilogue::StoreBF16))
         return false;
-    swiglu_pair(m.sgate, m.sup, m.sh_h, T, m.cs);
-    if (!native_proj(m.gemm, wsd, m.sh_h, m.shared, T, v.name("ffn_down_shexp.weight"), err)) return false;
-    if (!lora(lora::kShDown, m.sgate, m.sup, basalt::kernels::kLoraInSwiglu, m.shared)) return false;
+    if (!lora16(lora::kShGate, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sgate) ||
+        !lora16(lora::kShUp, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sup))
+        return false;
+    if (wsd->i8 != nullptr && !lora_on(lora::kShDown)) {
+        // the SwiGLU straight into the down product's int8 activations
+        swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs);
+        if (!i8_proj(m.gemm, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err,
+                     i8::Epilogue::StoreBF16)) return false;
+    } else {   // native GGUF blocks, or an adapter on the down projection (it reads the rows): the SwiGLU's FP16 rows (over the gate's)
+        swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
+        if (!i8_proj(m.gemm, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+            return false;
+        if (!lora16(lora::kShDown, m.sgate, nullptr, basalt::kernels::kLoraInF16, m.shared)) return false;
+    }
+    if (gate_done) return true;   // the router's launch computed the scalar gate
     if (wgi->kind != core::WeightKind::Bf16InF32) { err = "prefill: shared gate is not BF16"; return false; }
     m.gemm.bf16(m.mixed_bf, (const uint16_t*) wgi->data, m.sg, T, 1, N);
     return true;

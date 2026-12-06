@@ -6,6 +6,7 @@
 // fused with the next half's norm (loop_changes), and `normed` is false there.
 #include "run.hpp"
 #include "basalt/models/qwen4exp/kernels/loop.hpp"
+#include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include <exception>
 #include <string>
 
@@ -70,7 +71,19 @@ inline float* rows_at(float* base, int64_t c0, int64_t D_) { return base != null
 
 }  // namespace
 
-// This chunk's rows of R to the run-wide host buffer `host`.
+void Prefill::Run::Chunk::r_f32() {
+    if (r_wide) return;
+    r_widen(m.Rb, T * D, m.cs);
+    r_wide = true;
+}
+
+void Prefill::Run::Chunk::r_bf16() {
+    if (!r_wide) return;
+    r_narrow(m.Rb, T * D, m.cs);
+    r_wide = false;
+}
+
+// This chunk's rows of R to the run-wide host buffer `host` (R as FP32: r_f32 first).
 bool Prefill::Run::Chunk::rows_out(float* host) {
     if (cudaMemcpyAsync(rows_at(host, c0, D), m.R, (size_t) T * D * 4, cudaMemcpyDeviceToHost, m.cs) != cudaSuccess) {
         err = std::string("prefill: loop piece: the host rows' copy failed: ") + cudaGetErrorString(cudaGetLastError());
@@ -82,14 +95,24 @@ bool Prefill::Run::Chunk::rows_out(float* host) {
 bool Prefill::Run::Chunk::loop_before(int64_t l) {
     const LoopPiece& lp = run.lp;
     try {
-        if (l > LB && l == lp.core_le && !loop_core_end()) return false;
-        if (lp.pass == 0 && lp.anchor != nullptr && l == lp.core_lb && !rows_out(lp.anchor)) return false;
-        if (lp.pass >= 1 && l == lp.core_lb && l == LB)
+        if (l > LB && l == lp.core_le) {
+            r_f32();
+            if (!loop_core_end()) return false;
+        }
+        if (lp.pass == 0 && lp.anchor != nullptr && l == lp.core_lb) {
+            r_f32();
+            if (!rows_out(lp.anchor)) return false;
+        }
+        if (lp.pass >= 1 && l == lp.core_lb && l == LB) {
+            r_f32();
             kernels::loop_entry(m.R, nullptr, m.inj, rows_at(lp.anchor, c0, D), rows_at(lp.s_prev, c0, D), lp.pass, (int) T,
                                 *lp.dev, m.loop_scr, cs);
+        }
         if (lp.pass >= 1 && lp.dev != nullptr && l >= lp.core_lb && l < lp.core_le) {
-            if (const int mi = mixer_index(*lp.dev, l); mi >= 0)
+            if (const int mi = mixer_index(*lp.dev, l); mi >= 0) {
+                r_f32();
                 kernels::loop_mixer(m.R, nullptr, m.inj, rows_at(lp.s_prev, c0, D), mi, lp.pass, (int) T, *lp.dev, m.loop_scr, cs);
+            }
         }
     } catch (const std::exception& e) {
         err = std::string("prefill: loop piece: ") + e.what();
@@ -109,7 +132,11 @@ bool Prefill::Run::Chunk::loop_core_end() {
 bool Prefill::Run::Chunk::loop_end() {
     const LoopPiece& lp = run.lp;
     try {
-        if (LE == lp.core_le && !loop_core_end()) return false;
+        if (LE == lp.core_le) {
+            r_f32();
+            if (!loop_core_end()) return false;
+        }
+        if (lp.out != nullptr) r_f32();
     } catch (const std::exception& e) {
         err = std::string("prefill: loop piece: ") + e.what();
         return false;

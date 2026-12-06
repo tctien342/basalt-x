@@ -3,6 +3,7 @@
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/core/peer_experts.hpp"
+#include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include <string>
 #include <future>
 
@@ -18,6 +19,8 @@ int Prefill::Run::Chunk::finish() {
         owner.stats_.experts_dma += iss_dma;
     }
     owner.stats_.tokens += T;
+    // the rows leave the chunk in FP32: to the next stage, to the chunk callback, or kept for the next run
+    if (owner.next_ != nullptr || owner.on_chunk) r_f32();
     core::progress_at("reading the prompt (batched): finishing the chunk from token", p0);
     if (run.looped && !run.lp.last) return 0;   // a piece of a looped read: the serve layer runs the next one
     if (owner.next_ != nullptr && owner.keep_last_ && c0 + T >= n) return 0;   // kept: its later layers run on this card next

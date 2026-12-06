@@ -2,6 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 
+#include <cuda_bf16.h>
 #include <cuda_runtime.h>
 
 #include <cmath>
@@ -115,16 +116,29 @@ __device__ __forceinline__ float2 ucen_warp_sum(float2 d) {
 }
 
 // One block per writer row. Both dots use the original row; no loads or stores to base rows.
-__global__ void ucen_kernel(float* bo, const float2* basis, const uint8_t* row_flags) {
+template <typename E>
+__device__ __forceinline__ float ucen_load(const E* h, int i);
+template <>
+__device__ __forceinline__ float ucen_load<float>(const float* h, int i) { return h[i]; }
+template <>
+__device__ __forceinline__ float ucen_load<uint16_t>(const uint16_t* h, int i) { return __uint_as_float((uint32_t) h[i] << 16); }
+__device__ __forceinline__ void ucen_store(float* h, int i, float v) { h[i] = v; }
+__device__ __forceinline__ void ucen_store(uint16_t* h, int i, float v) {
+    h[i] = __bfloat16_as_ushort(__float2bfloat16_rn(v));
+}
+
+// E: float (the decode window's FP32 rows) or uint16_t (the prompt path's BF16 rows)
+template <typename E>
+__global__ void ucen_kernel(E* bo, const float2* basis, const uint8_t* row_flags) {
     const unsigned row = blockIdx.x;
     if (row_flags != nullptr && row_flags[row] == 0) return;
-    float* h = bo + (size_t) row * kUcenWidth;
+    E* h = bo + (size_t) row * kUcenWidth;
     __shared__ float2 part[THREADS / 32];
     float2 d = make_float2(0.0f, 0.0f);
 #pragma unroll
     for (int i = threadIdx.x; i < kUcenWidth; i += THREADS) {
         const float2 b = basis[i];
-        const float x = h[i];
+        const float x = ucen_load<E>(h, i);
         d.x = fmaf(x, b.x, d.x);
         d.y = fmaf(x, b.y, d.y);
     }
@@ -141,7 +155,7 @@ __global__ void ucen_kernel(float* bo, const float2* basis, const uint8_t* row_f
 #pragma unroll
     for (int i = threadIdx.x; i < kUcenWidth; i += THREADS) {
         const float2 b = basis[i];
-        h[i] = fmaf(d.y, b.y, fmaf(d.x, b.x, h[i]));
+        ucen_store(h, i, fmaf(d.y, b.y, fmaf(d.x, b.x, ucen_load<E>(h, i))));
     }
 }
 
@@ -263,16 +277,27 @@ bool ucen_replicate(std::string& err) {
     return true;
 }
 
-void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
+namespace {
+template <typename E>
+void ucen_project_rows(E* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
     if (rows < 1 || !ucen_covers(layer, kUcenWidth)) return;
     const int d = ucen_device();
     if (d < 0 || g_ucen_dev[d] == nullptr)
         throw std::runtime_error("ucen: basis not on this device (ucen_replicate)");
     const float2* basis = g_ucen_dev[d] + (layer - kUcenFirst) * kUcenWidth;
     // A plain launch: wait for the mixer/combined experts, even if the producer used PDL.
-    ucen_kernel<<<(unsigned) rows, THREADS, 0, stream>>>(bo, basis, row_flags);
+    ucen_kernel<E><<<(unsigned) rows, THREADS, 0, stream>>>(bo, basis, row_flags);
     const auto st = cudaGetLastError();
     if (st != cudaSuccess) throw std::runtime_error(std::string("ucen: projection launch: ") + cudaGetErrorString(st));
+}
+}  // namespace
+
+void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
+    ucen_project_rows<float>(bo, layer, rows, row_flags, stream);
+}
+
+void ucen_project_bf16(uint16_t* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
+    ucen_project_rows<uint16_t>(bo, layer, rows, row_flags, stream);
 }
 
 }  // namespace basalt::kernels

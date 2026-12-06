@@ -221,8 +221,9 @@ class Geometry:
         kv = meta.get("gguf_kv") or {}
         arch = kv.get("general.architecture")
         try:
-            out = next(t for n, t in (meta.get("tensors") or {}).items() if n == "output.weight")
-            vocab = int(max(out["shape"]))
+            # the head's rows: the GGUF output.weight, or a pack whose only head is its head_i8 section
+            out = (meta.get("tensors") or {}).get("output.weight")
+            vocab = int(max(out["shape"])) if out is not None else int(meta["head_i8"]["out"])
             return cls(int(kv[f"{arch}.embedding_length"]), vocab, int(kv[f"{arch}.block_count"]),
                        int(kv.get(f"{arch}.full_attention_interval", 4)), int(kv[f"{arch}.ssm.time_step_rank"]),
                        int(kv[f"{arch}.ssm.group_count"]), int(kv[f"{arch}.ssm.state_size"]))

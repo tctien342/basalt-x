@@ -173,6 +173,7 @@ bool Verifier::WindowRecorder::loop_before(int64_t l) {
     const bool entry = pass_ >= 1 && l == cl;
     if (!(tap || entry || (mixer && pass_ >= 1))) return true;
     if (cvec().covers(l - 1)) { err = "verify: looped windows do not run with a control vector on layer " + std::to_string(l - 1); return false; }
+    if (comb_def) flush_comb();   // the loop op reads the formed FFN output (record_moe.cpp defers a one-row window's combine to the next read)
     try {
         if (tap) {
             loop_flush(v_.R_, v_.bo_, v_.inj2_, v_.loop_anchor_, T, D, cs);
@@ -341,7 +342,7 @@ bool Verifier::loop_run_piece(const LoopPiece& pc, const int* slot_ids, const in
     const int R = last_t_;
     if (!batch_launch(exec_lp_[lkey_of(bkey(R), pc.idx)], pc.a, pc.b, pool, user, err)) return false;
     if (pc.out == kLpHead) {
-        if (!sample_rows(R, err)) return false;
+        // (the rows were sampled behind the piece's graph, in batch_launch)
         for (int t = 0; t < R; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
         progress_at("decode");
         progress_beat();
@@ -396,7 +397,9 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
             e.row0 = r0; e.j = j; e.n = n; e.n_keep = k; e.slot = slot; e.pos = (int32_t) (run.pos0[(size_t) sg] + j);
             e.tree_parent = nullptr;
         }
+        h_segf_[sg] = h_segb_[r0];   // the segment's first row, as stage_batch leaves it (the commit graph's GDN launch reads these)
     }
+    for (int sg = run.S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     std::atomic_thread_fence(std::memory_order_seq_cst);
     order_after_commit();
     cudaGraphExec_t cex = commit_lp_[lkey_of((uint64_t) run.R, pc.idx)];

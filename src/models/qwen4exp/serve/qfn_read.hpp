@@ -23,6 +23,8 @@ public:
 
     struct SplitPlan { int64_t chunk = 0, head = 0; int stages = 0; std::vector<int> cuts; };
 
+    friend class QfnEngine;
+
 private:
     bool draft_prefill(const float* rows, const int32_t* next, int64_t n, int64_t pos, std::string& e);
     bool refill_issue(PfPart& p, std::string& e, bool assign = true);

@@ -83,6 +83,9 @@ enum LoraInput : int {
 /// row (a prefill chunk is one slot).  No-op for a module no adapter has; throws when its tables are not on the device.
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
                 const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
+/// lora_apply onto BF16 rows y (the prompt path's projection outputs): each element is read, added to and rounded back to BF16.
+void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
 /// lora_apply of two modules that read the same FP32 rows x (k + v, GDN qkv + z, shared gate + up) in one launch pair
 /// (scratch: lora_head_scratch_floats).  A window of at most 64 rows takes one warp per A row over tiles of rows;
 /// a longer chunk, each module's row kernels.
