@@ -75,35 +75,7 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
         const int32_t* d_tk = pf_dev_;
         const int32_t* d_stp = d_tk + n;
         const int32_t* d_ps = d_stp + 4 * n;
-        int64_t blk0 = -1;   // the first row of the block in `relay_` (rows on another GPU come over in blocks)
-        const int64_t batch = std::min<int64_t>(max_t_, basalt::kernels::kVerifySegMaxT);
-        for (int64_t c = 0; c < n; c += batch) {
-            const int T = (int) std::min<int64_t>(batch, n - c);
-            if (cell0 + c + T <= first_needed) continue;
-            const float* rows = R_rows + (size_t) c * HCN;
-            if (relay_ != nullptr && R_rows != own_R_ && R_rows != relay_) {
-                if (blk0 < 0 || c + T > blk0 + kRelayRows) {
-                    blk0 = c;
-                    const int64_t nb = std::min<int64_t>(kRelayRows, n - c);
-                    if (cudaMemcpyAsync(relay_, R_rows + (size_t) c * HCN, (size_t) nb * HCN * sizeof(float),
-                                        cudaMemcpyDeviceToDevice, cs_) != cudaSuccess) {
-                        err = "mtp prefill: relaying the rows failed";
-                        return false;
-                    }
-                }
-                rows = relay_ + (size_t) (c - blk0) * HCN;
-            }
-            if (!capture_prefill_dev(T, err)) return false;
-            if (cudaMemcpyAsync(tok_, d_tk + c, (size_t) T * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-                cudaMemcpyAsync(step_, d_stp + c * 4, (size_t) T * 16, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-                cudaMemcpyAsync(pos_, d_ps + c * NHp, (size_t) (T * NHp) * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
-                cudaMemcpyAsync(Rin_, rows, (size_t) T * HCN * sizeof(float), cudaMemcpyDefault,   // (or pinned host rows)
-                                cs_) != cudaSuccess ||
-                cudaGraphLaunch(prefill_dev_exec_[T], cs_) != cudaSuccess) {
-                err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
-                return false;
-            }
-        }
+        if (!prefill_batches(R_rows, n, cell0, first_needed, kMtpCatchRows, d_tk, d_stp, d_ps, err)) return false;
         if (cudaStreamSynchronize(cs_) != cudaSuccess) {
             err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
             return false;
@@ -112,6 +84,44 @@ bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, in
         return true;
     }
     ms_prefill += ms_since(t0);
+    return true;
+}
+
+// The batches of rows [0, n) of `R_rows` (cells from cell0): full batches of `big` rows while that many remain, the rest in
+// batches of at most kVerifySegMaxT, so only the graph shapes T in 1..8 and `big` are ever captured.  A batch starts on a
+// multiple of 8 and (every full one) of `big`, so it never straddles the end of a kRelayRows block.  `d_*`: the rows'
+// token / step / position records on the device.  Enqueues on cs_; the caller synchronizes.
+bool MtpDrafter::prefill_batches(const float* R_rows, int64_t n, int64_t cell0, int64_t first_needed, int64_t big,
+                                 const int32_t* d_tk, const int32_t* d_stp, const int32_t* d_ps, std::string& err) {
+    const int64_t HCN = g_->hc * g_->n_embd, NHp = g_->n_head;
+    int64_t blk0 = -1;   // the first row of the block in `relay_` (rows on another GPU come over in blocks)
+    for (int64_t c = 0, T64; c < n; c += T64) {
+        T64 = n - c >= big ? big : std::min<int64_t>(basalt::kernels::kVerifySegMaxT, n - c);
+        const int T = (int) T64;
+        if (cell0 + c + T <= first_needed) continue;
+        const float* rows = R_rows + (size_t) c * HCN;
+        if (relay_ != nullptr && R_rows != own_R_ && R_rows != relay_) {
+            if (blk0 < 0 || c + T > blk0 + kRelayRows) {
+                blk0 = c;
+                const int64_t nb = std::min<int64_t>(kRelayRows, n - c);
+                if (cudaMemcpyAsync(relay_, R_rows + (size_t) c * HCN, (size_t) nb * HCN * sizeof(float),
+                                    cudaMemcpyDefault, cs_) != cudaSuccess) {   // (another GPU's, or pinned host rows)
+                    err = "mtp prefill: relaying the rows failed";
+                    return false;
+                }
+            }
+            rows = relay_ + (size_t) (c - blk0) * HCN;
+        }
+        if (!capture_prefill_dev(T, err)) return false;
+        if (cudaMemcpyAsync(tok_, d_tk + c, (size_t) T * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+            cudaMemcpyAsync(step_, d_stp + c * 4, (size_t) T * 16, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+            cudaMemcpyAsync(pos_, d_ps + c * NHp, (size_t) (T * NHp) * 4, cudaMemcpyDeviceToDevice, cs_) != cudaSuccess ||
+            cudaMemcpyAsync(Rin_, rows, (size_t) T * HCN * sizeof(float), cudaMemcpyDefault, cs_) != cudaSuccess ||
+            cudaGraphLaunch(prefill_dev_exec_[T], cs_) != cudaSuccess) {
+            err = std::string("mtp prefill: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+    }
     return true;
 }
 
