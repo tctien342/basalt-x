@@ -1402,7 +1402,9 @@ int main(int argc, char** argv) {
                     IDXD2);
         // A baked-in position would have written row 0 a second time and left row 1 at zero, so these two
         // assertions together are the negative control for the refactor.
-        if (rows_differ != (int) IDXD2) ++g_bad;
+        // (the keys are stored as f16: two different keys may round to the same value in a few dims, so the control asks for
+        // a different row, at least 9 dims in 10, not a different value in every dim)
+        if (rows_differ * 10 < (int) IDXD2 * 9) ++g_bad;
 
         check(cudaGraphExecDestroy(ex2), "exd");
         check(cudaGraphDestroy(g2), "gd");
