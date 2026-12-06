@@ -1,6 +1,10 @@
 // src/models/qwen4exp/serve/qfn_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
 // memory of its own, and gives them back.
 #include <algorithm>
+#include <cmath>
+#include <condition_variable>
+#include <future>
+#include <mutex>
 
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/host_plan.hpp"
@@ -18,11 +22,13 @@ constexpr int kFullRing = 1 << 20;
 // and the most rows a looped read's chunk may have (the four host buffers below hold that many).
 constexpr int64_t kCoreLb = 12, kCoreLe = 28;
 constexpr int64_t kLoopRows = 4096;
+// The chunks of a looped read whose pieces are in flight at once on a layer split (one host set each).
+constexpr int kLoopInFlight = 2;
 
-// The host rows a looped read's pieces pass on, each [kLoopRows][hc * n_embd] floats of mapped portable pinned memory (the
+// The host rows one chunk's pieces pass on, each [kLoopRows][hc * n_embd] floats of mapped portable pinned memory (the
 // loop ops and the pieces' copies address them directly from every card): X carries a piece's output to the next piece,
-// A the anchor (the state before the core), SP the previous pass's output, S0 pass 0's.  Allocated by the first looped read,
-// freed at exit.
+// A the anchor (the state before the core), SP the previous pass's output, S0 pass 0's.  Chunk c of a read uses set
+// c % kLoopInFlight (set 0 alone on one card); a set is allocated by the first looped read that uses it, freed at exit.
 struct LoopHost {
     float* x = nullptr;
     float* a = nullptr;
@@ -48,9 +54,9 @@ struct LoopHost {
     }
 };
 
-LoopHost& loop_host() {
-    static LoopHost h;
-    return h;
+LoopHost& loop_host(int set) {
+    static LoopHost h[kLoopInFlight];
+    return h[set];
 }
 }  // namespace
 
@@ -402,14 +408,17 @@ bool QfnRead::read_part(int64_t a0, int64_t b0, std::string& e) {
 
 // ---- the looped read (Looped-Qwen4)
 //
-// The looped sequence runs per chunk, serially over the cards (no overlap across stages: every piece needs the rows the
-// piece before it wrote), as Prefill pieces (prefill.hpp LoopPiece) whose host rows travel in LoopHost:
+// The looped sequence runs per chunk as Prefill pieces (prefill.hpp LoopPiece) whose host rows travel in LoopHost:
 //   pass 0   the slot's session, layers [0, 28) split by stage: the anchor (before layer 12) goes to A, the state after layer 27
 //            to SP and S0 (the pass's last piece);
 //   pass p   the slot's loop session p, layers [12, 28) split by stage: the first piece starts from SP and runs the entry on A,
 //            the mixers read SP; the last writes SP (p < P-1) or runs LoopCD against S0;
 //   tail     the slot's session, layers [28, n_layers): the plain end of a chunk (K/V, logits, draft rows).
 // Each piece's output rows are the next piece's input (X), unless the next piece starts from SP.
+// A chunk's pieces run strictly in order, but the cards work on different chunks at once, up to kLoopInFlight (one worker per
+// card, each taking the oldest chunk whose next piece is its own).  Piece i of chunk c starts after piece i of chunk c - 1,
+// so every session and layer sees its runs in chunk order; a chunk starts when the chunk kLoopInFlight before it is done,
+// which frees its host set.  On one card this is the serial order.
 int64_t QfnRead::loop_chunk() const {
     int64_t c = std::min<int64_t>({kLoopRows, rt_.o.prefill_chunk, rt_.read_cap()});
     if (c >= 256) c = c / 256 * 256;
@@ -461,8 +470,10 @@ bool QfnRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e)
         return false;
     }
     for (const Stg& s : stg) chunk = std::min(chunk, s.sp->chunk());
-    LoopHost& h = loop_host();
-    if (chunk < 1 || !h.ensure(row_floats, e)) return false;
+    const size_t F = stg.size() > 1 ? kLoopInFlight : 1;   // the chunks in flight, one host set each
+    if (chunk < 1) return false;
+    for (size_t f = 0; f < F; ++f)
+        if (!loop_host((int) f).ensure(row_floats, e)) return false;
 
     // the pieces of one chunk, in order
     struct Piece {
@@ -517,54 +528,129 @@ bool QfnRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e)
         ~PoolBack() { if (on) rt.sp.set_cpu_pool(nullptr); }
     } pool_back{rt_, lend_pool};
 
-    int64_t chunks = 0;
-    for (int64_t c0 = a0; c0 < b0; c0 += chunk, ++chunks) {
-        if (rt_.sp.should_stop && rt_.sp.should_stop()) { e = "cancelled"; return false; }
-        const int64_t n = std::min(chunk, b0 - c0);
-        for (size_t i = 0; i < plan.size(); ++i) {
-            const Piece& pc = plan[i];
-            Stg& s = stg[pc.k];
-            LoopPiece lp;
-            lp.lb = pc.lb;
-            lp.le = pc.le;
-            lp.pass = pc.tail ? 0 : pc.pass;
-            lp.core_lb = kCoreLb;
-            lp.core_le = kCoreLe;
-            lp.dev = pc.pass >= 1 ? rt_.loop_dev[pc.k] : nullptr;
-            lp.in = pc.in == Piece::Embed ? nullptr : pc.in == Piece::FromSP ? h.sp : h.x;
-            // the rows go on in X unless the next piece starts from SP (or none follows)
-            lp.out = i + 1 < plan.size() && plan[i + 1].in == Piece::FromX ? h.x : nullptr;
-            const bool core_end = !pc.tail && pc.le == kCoreLe;
-            if (pc.pass == 0 && !pc.tail && pc.lb <= kCoreLb && kCoreLb < pc.le) lp.anchor = h.a;
-            if (pc.pass >= 1 && pc.lb == kCoreLb) lp.anchor = h.a;
-            if (pc.pass >= 1 || (pc.pass == 0 && core_end)) lp.s_prev = h.sp;
-            if (core_end) {
-                lp.write_sprev = pc.pass < P - 1;     // the last pass has no later reader of the state before LoopCD
-                lp.loop_cd = pc.pass == P - 1;
-                lp.s0 = h.s0;
-            }
-            lp.last = pc.le == n_layers;
-            const basalt::core::SessionState& v = pc.pass == 0 ? *s.slot_view : loop_views[(size_t) (pc.pass - 1) * stg.size() + pc.k];
-            const basalt::core::OnDevice on(s.dev);
-            if (bound[pc.k] != &v) {
-                s.sp->set_session(const_cast<basalt::core::SessionState&>(v));
-                s.sp->set_ucen(s.slot_view->ucen);
-                s.sp->set_lora(s.slot_view->lora);
-                bound[pc.k] = &v;
-            }
-            // (a run advances its session's PLE token window: the slot's own window is advanced by its first piece only)
-            const int32_t keep0 = s.slot_view->ple_prev[0], keep1 = s.slot_view->ple_prev[1];
-            s.sp->set_loop_piece(lp);
-            const bool ok = s.sp->run(ids + c0, n, c0, e);
-            if (&v == s.slot_view && !(pc.pass == 0 && !pc.tail && pc.lb == 0)) {
-                s.slot_view->ple_prev[0] = keep0;
-                s.slot_view->ple_prev[1] = keep1;
-            }
-            if (!ok) return false;
+    // one piece of chunk c: piece i of the plan on its card
+    const auto run_piece = [&](size_t c, size_t i, std::string& pe) {
+        const int64_t c0 = a0 + (int64_t) c * chunk, n = std::min(chunk, b0 - c0);
+        LoopHost& h = loop_host((int) (c % F));
+        const Piece& pc = plan[i];
+        Stg& s = stg[pc.k];
+        LoopPiece lp;
+        lp.lb = pc.lb;
+        lp.le = pc.le;
+        lp.pass = pc.tail ? 0 : pc.pass;
+        lp.core_lb = kCoreLb;
+        lp.core_le = kCoreLe;
+        lp.dev = pc.pass >= 1 ? rt_.loop_dev[pc.k] : nullptr;
+        lp.in = pc.in == Piece::Embed ? nullptr : pc.in == Piece::FromSP ? h.sp : h.x;
+        // the rows go on in X unless the next piece starts from SP (or none follows)
+        lp.out = i + 1 < plan.size() && plan[i + 1].in == Piece::FromX ? h.x : nullptr;
+        const bool core_end = !pc.tail && pc.le == kCoreLe;
+        if (pc.pass == 0 && !pc.tail && pc.lb <= kCoreLb && kCoreLb < pc.le) lp.anchor = h.a;
+        if (pc.pass >= 1 && pc.lb == kCoreLb) lp.anchor = h.a;
+        if (pc.pass >= 1 || (pc.pass == 0 && core_end)) lp.s_prev = h.sp;
+        if (core_end) {
+            lp.write_sprev = pc.pass < P - 1;     // the last pass has no later reader of the state before LoopCD
+            lp.loop_cd = pc.pass == P - 1;
+            lp.s0 = h.s0;
         }
+        lp.last = pc.le == n_layers;
+        const basalt::core::SessionState& v = pc.pass == 0 ? *s.slot_view : loop_views[(size_t) (pc.pass - 1) * stg.size() + pc.k];
+        const basalt::core::OnDevice on(s.dev);
+        if (bound[pc.k] != &v) {
+            s.sp->set_session(const_cast<basalt::core::SessionState&>(v));
+            s.sp->set_ucen(s.slot_view->ucen);
+            s.sp->set_lora(s.slot_view->lora);
+            bound[pc.k] = &v;
+        }
+        // (a run advances its session's PLE token window: the slot's own window is advanced by its first piece only)
+        const int32_t keep0 = s.slot_view->ple_prev[0], keep1 = s.slot_view->ple_prev[1];
+        s.sp->set_loop_piece(lp);
+        const bool ok = s.sp->run(ids + c0, n, c0, pe);
+        if (&v == s.slot_view && !(pc.pass == 0 && !pc.tail && pc.lb == 0)) {
+            s.slot_view->ple_prev[0] = keep0;
+            s.slot_view->ple_prev[1] = keep1;
+        }
+        return ok;
+    };
+
+    // the schedule: `done[c]` pieces of chunk c are finished, `busy[c]` its next piece is running, `lo` is the oldest chunk not
+    // done (the chunks lo .. lo + F - 1 are in flight, so a chunk's host set is free when it starts)
+    const size_t nc = b0 > a0 ? (size_t) ((b0 - a0 + chunk - 1) / chunk) : 0;
+    std::mutex mu;
+    std::condition_variable cv;
+    std::vector<size_t> done(nc, 0);
+    std::vector<char> busy(nc, 0);
+    std::vector<double> card_ms(stg.size(), 0.0);
+    std::string first_err;
+    size_t lo = 0;
+    bool failed = false;
+    // the oldest in-flight chunk whose next piece is card k's and may start (the piece before it is done, and so is the same piece
+    // of the chunk before it); nc when there is none
+    const auto pick = [&](size_t k) {
+        for (size_t c = lo; c < std::min(nc, lo + F); ++c) {
+            const size_t i = done[c];
+            if (i < plan.size() && !busy[c] && plan[i].k == k && (c == 0 || done[c - 1] > i)) return c;
+        }
+        return nc;
+    };
+    // card k's worker: runs the pieces it can take until the read is done or has failed
+    const auto work = [&](size_t k) {
+        std::unique_lock<std::mutex> lk(mu);
+        for (;;) {
+            size_t c = nc;
+            cv.wait(lk, [&] { return failed || lo >= nc || (c = pick(k)) < nc; });
+            if (failed || lo >= nc) return;
+            const size_t i = done[c];
+            if (i == 0 && rt_.sp.should_stop && rt_.sp.should_stop()) {
+                failed = true;
+                first_err = "cancelled";
+                cv.notify_all();
+                return;
+            }
+            busy[c] = 1;
+            lk.unlock();
+            std::string pe;
+            bool ok = false;
+            const auto p0 = std::chrono::steady_clock::now();
+            try {
+                ok = run_piece(c, i, pe);
+            } catch (const std::exception& x) {
+                pe = x.what();
+            }
+            const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - p0).count();
+            lk.lock();
+            busy[c] = 0;
+            ++done[c];
+            card_ms[k] += ms;
+            while (lo < nc && done[lo] == plan.size()) ++lo;
+            if (!ok && !failed) {
+                failed = true;
+                first_err = pe;
+            }
+            cv.notify_all();
+        }
+    };
+    // (declared after Rebind and PoolBack: every worker is joined before they run)
+    std::vector<std::future<void>> others;
+    for (size_t k = 1; k < stg.size(); ++k) others.push_back(std::async(std::launch::async, work, k));
+    try {
+        work(0);
+    } catch (...) {
+        { std::lock_guard<std::mutex> lk(mu); failed = true; }
+        cv.notify_all();
+        for (auto& f : others) f.wait();
+        throw;
     }
-    basalt::log::info("basalt serve", "looped read: %lld tokens, %d passes, %lld chunks of at most %lld, %zu pieces each, "
-                         "%.0f ms", (long long) (b0 - a0), P, (long long) chunks, (long long) chunk, plan.size(),
+    for (auto& f : others) f.get();
+    if (failed) {
+        e = first_err;
+        return false;
+    }
+    std::string busy_ms;
+    for (size_t k = 0; k < card_ms.size(); ++k) busy_ms += (k ? ", " : "") + std::to_string((long long) std::lround(card_ms[k]));
+    basalt::log::info("basalt serve", "looped read: %lld tokens, %d passes, %zu chunks of at most %lld, %zu pieces each, "
+                         "%zu in flight, cards busy %s ms, %.0f ms", (long long) (b0 - a0), P, nc, (long long) chunk, plan.size(),
+                      F, busy_ms.c_str(),
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;
 }
