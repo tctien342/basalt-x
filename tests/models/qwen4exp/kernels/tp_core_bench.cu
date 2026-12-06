@@ -1,18 +1,21 @@
 // tp_core_bench.cu - does a 2-card tensor split of Qwen4-35B-A3B's core layers 12..27 beat today's 2 x 8 layer pipeline?
 // STANDALONE microbenchmark, never part of the engine (see NOTES.md).  Engine kernels through their public launch APIs.
 //
-//   tp_core_bench --pack P [--part layers|reduce|tp|all] [--t 1,2,4,8] [--reps 50] [--ctx 8192] [--corr 0.7]
-//                 [--synth] [--full16] [--b 4,8,16] [--seed 7]
+//   tp_core_bench --pack P [--part layers|reduce|prefill|tp|all] [--t 1,2,4,8] [--reps 50] [--ctx 8192] [--corr 0.7]
+//                 [--synth] [--full16] [--b 4,8,16] [--seed 7] [--rows 1024,2048,4096] [--sub 1,2,4,8]
 //
 // part=layers  one card: FULL 8 layers (dev0: 12..19, dev1: 20..27; the engine's pieces) [+16 with --full16], HALF 16 layers.
 // part=reduce  tp_allreduce of a [T][2048] partial: B blocks, fp32/bf16 wire, with and without a ~50 us kernel between.
 // part=tp      HALF 16 layers on BOTH cards at once, tp_allreduce after every mixer out-proj and every MoE combine.
-// Each timed unit is one CUDA graph replayed `reps` times.  RESULT lines are machine readable.
+// part=prefill the cross-card sum of a prefill chunk's [C][2048] fp32 partial (C = --rows, in S = --sub sub-chunks): fp32/bf16 wire, copy engine / SM stores;
+//              under 128 MiB host copies; beside the engine's int8 prefill GEMM.  Eager streams and events, synthetic data, no --pack; not part of `all`.
+// Each timed unit of the other parts is one CUDA graph replayed `reps` times.  RESULT lines are machine readable.
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
+#include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fp8_mix.hpp"
 #include "basalt/models/qwen4exp/kernels/hc_fused.hpp"
@@ -751,7 +754,7 @@ static void run_pair(Dev* dv, cudaGraphExec_t* ex, int reps, std::vector<float>*
     }
 }
 static void result(const char* part, const char* variant, int T, const char* dev, const std::vector<float>& ms, const char* extra = "") {
-    const bool qsa = std::strcmp(part, "reduce") != 0;
+    const bool qsa = std::strcmp(part, "reduce") != 0 && std::strcmp(part, "prefill") != 0;
     std::printf("RESULT part=%s variant=%s%s T=%d dev=%s ms_med=%.4f ms_p90=%.4f %s\n", part, variant, qsa && g_no_qsa_core ? "_noqsa" : "", T, dev, med(ms), p90(ms), extra);
     std::fflush(stdout);
 }
@@ -849,14 +852,310 @@ static void part_reduce(Dev& a, Dev& b, const std::vector<int>& Ts, const std::v
             }
 }
 
+// ---- part=prefill: the cross-card sum of one prefill chunk's [C][2048] fp32 partial.  Eager streams and events (prefill is not graph-captured), synthetic data.
+// Both cards run every measurement at once; a gate kernel on each card spins on a host flag so both start together, whatever the launch skew.
+constexpr int PF_MAXS = 8, PF_SM = 64, PF_HOST_MIB = 128;   // sub-chunks, blocks of the SM-store kernels, size of one host<->device copy
+constexpr size_t PF_SPLIT_BYTES = 64u << 20;                // split-K scratch of the GEMM (the engine hands it its dequantization scratch)
+namespace i8g = basalt::prefill::i8;
+
+__global__ void pf_gate(const volatile unsigned* g) {   // holds a card's streams until the host has queued both cards' work (5 s cap)
+    unsigned long long t0, t;
+    asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t0));
+    do { asm volatile("mov.u64 %0, %%globaltimer;" : "=l"(t)); } while (*g == 0 && t - t0 < 5000000000ull);
+}
+__device__ __forceinline__ uint2 pf_pack4(float4 v) {
+    auto h = [](float x) { return (unsigned) __bfloat16_as_ushort(__float2bfloat16_rn(x)); };
+    return make_uint2(h(v.x) | (h(v.y) << 16), h(v.z) | (h(v.w) << 16));
+}
+__device__ __forceinline__ float4 pf_unpack4(uint2 u) {
+    return make_float4(__uint_as_float(u.x << 16), __uint_as_float(u.x & 0xffff0000u), __uint_as_float(u.y << 16), __uint_as_float(u.y & 0xffff0000u));
+}
+__global__ void pf_copy32(const float4* in, float4* out, size_t n4) {   // the wire stores of the `sm` mechanism (out: the peer's buffer)
+    for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t) gridDim.x * blockDim.x) out[i] = in[i];
+}
+__global__ void pf_pack16(const float4* in, uint2* out, size_t n4) {   // fp32 -> bf16 wire: the `ce` pack (out: local) and the `sm` bf16 stores (out: the peer's)
+    for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t) gridDim.x * blockDim.x) out[i] = pf_pack4(in[i]);
+}
+__global__ void pf_add32(const float4* own, const float4* rx, float4* out, size_t n4) {
+    for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t) gridDim.x * blockDim.x) {
+        const float4 a = own[i], b = rx[i];
+        out[i] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+    }
+}
+__global__ void pf_add16(const float4* own, const uint2* rx, float4* out, size_t n4) {   // bf16(own) + bf16(peer): both cards get the same bits
+    for (size_t i = (size_t) blockIdx.x * blockDim.x + threadIdx.x; i < n4; i += (size_t) gridDim.x * blockDim.x) {
+        const float4 a = pf_unpack4(pf_pack4(own[i])), b = pf_unpack4(rx[i]);
+        out[i] = make_float4(a.x + b.x, a.y + b.y, a.z + b.z, a.w + b.w);
+    }
+}
+static unsigned pf_grid(size_t n4) { return (unsigned) std::min<size_t>((n4 + 255) / 256, 1024); }
+
+struct Pf {   // one card
+    int id = 0;
+    cudaStream_t gs, xs, as, cs, hs, ds;   // gate, exchange sends, exchange adds, compute, host->device, device->host
+    cudaEvent_t t0, sent[PF_MAXS], dx, dc, dh, dd;
+    float *own, *out;               // the partial, the sum
+    void *rx, *wire;                // where the peer puts its wire data, this card's bf16 pack (`ce`)
+    void *hin, *hout, *din, *dout;  // pinned host buffers and device buffers of the host copies
+    int8_t* w;                      // int8 weights [kFull.C + kFull.ZV rows][2048] (the GDN qkv + z rows of one full layer) and their row scales
+    float* ws;
+    void *act, *y, *split;          // activation plane, bf16 outputs, split-K scratch
+};
+struct PfJob {   // what one repetition runs on both cards, all started together
+    int C = 0, S = 0, R = 0;   // rows; sub-chunks (0: no exchange); GEMM runs (0: none)
+    bool bf = true, sm = false, host = false;   // bf16 wire; SM stores (else copy engine); 128 MiB H2D + 128 MiB D2H
+    int g0 = 0, g1 = 0;        // the GEMM's two segments' rows
+};
+struct PfT { float x = -1, c = -1, h = -1, d = -1; };   // ms from the start gate to the exchange's last add / the GEMMs' end / the H2D's end / the D2H's end
+struct PfV { std::vector<float> x, c, h, d; };
+
+static void pf_init(Pf& p, int id, int cmax, const std::vector<int8_t>& codes, const std::vector<float>& wscale, const std::vector<float>* hin) {
+    ck(cudaSetDevice(id), "dev");
+    p.id = id;
+    for (cudaStream_t* s : {&p.gs, &p.xs, &p.as, &p.cs, &p.hs, &p.ds}) ck(cudaStreamCreateWithFlags(s, cudaStreamNonBlocking), "stream");
+    for (cudaEvent_t* e : {&p.t0, &p.dx, &p.dc, &p.dh, &p.dd}) ck(cudaEventCreate(e), "event");
+    for (cudaEvent_t& e : p.sent) ck(cudaEventCreate(&e), "event");
+    p.own = dalloc<float>((size_t) cmax * N); p.out = dalloc<float>((size_t) cmax * N);
+    p.rx = dalloc<float>((size_t) cmax * N); p.wire = dalloc<uint16_t>((size_t) cmax * N);
+    if (hin) ck(cudaMemcpy(p.own, hin->data(), hin->size() * 4, cudaMemcpyHostToDevice), "own");
+    const size_t hb = (size_t) PF_HOST_MIB << 20, rows = (size_t) kFull.C + kFull.ZV;
+    ck(cudaMallocHost(&p.hin, hb), "pinned"); ck(cudaMallocHost(&p.hout, hb), "pinned");
+    std::memset(p.hin, 0x5a, hb);
+    p.din = dalloc<uint8_t>(hb); p.dout = dalloc<uint8_t>(hb);
+    p.w = dalloc<int8_t>(rows * N); p.ws = dalloc<float>(rows);
+    p.act = dalloc<uint8_t>(i8g::plane_bytes(cmax, N)); p.y = dalloc<uint16_t>((size_t) cmax * rows); p.split = dalloc<uint8_t>(PF_SPLIT_BYTES);
+    ck(cudaMemcpy(p.w, codes.data(), rows * N, cudaMemcpyHostToDevice), "w");
+    ck(cudaMemcpy(p.ws, wscale.data(), rows * 4, cudaMemcpyHostToDevice), "w scales");
+    ck(cudaMemcpy(p.act, codes.data() + rows * N, (size_t) cmax * N, cudaMemcpyHostToDevice), "act");
+}
+static void pf_set_act(Pf* p, int C) {   // the activation plane's row scales sit right behind its C rows of codes
+    std::vector<float> sc(C);
+    for (int i = 0; i < C; ++i) sc[i] = 0.004f * (float) (1 + i % 5);
+    for (int i = 0; i < 2; ++i) { ck(cudaSetDevice(p[i].id), "dev"); ck(cudaMemcpy(i8g::plane_scales(p[i].act, C, N), sc.data(), (size_t) C * 4, cudaMemcpyHostToDevice), "act scales"); }
+}
+
+static void pf_gemm(Pf& me, int C, int g0, int g1) {   // the engine's gemm_kernel (what Gemm::i8_multi launches after its quantize): two segments in one launch, bf16 outputs
+    const i8g::Segment sg[2] = {{me.w, g0, me.y, g0, me.ws}, {me.w + (size_t) kFull.C * N, g1, (char*) me.y + (size_t) C * g0 * 2, g1, me.ws + kFull.C}};
+    i8g::gemm_segmented(sg, 2, N, me.act, C, i8g::Epilogue::StoreBF16, me.cs, me.split, PF_SPLIT_BYTES);
+}
+// phase 1 on a card: the gate, then the sends of every sub-chunk (each recorded as an event the peer's add waits for)
+static void pf_send(Pf& me, Pf& peer, const PfJob& j, unsigned* flag) {
+    ck(cudaSetDevice(me.id), "dev");
+    pf_gate<<<1, 1, 0, me.gs>>>(flag);
+    ck(cudaEventRecord(me.t0, me.gs), "t0");
+    for (cudaStream_t s : {me.xs, me.as, me.cs, me.hs, me.ds}) ck(cudaStreamWaitEvent(s, me.t0, 0), "gate");
+    if (j.S <= 0) return;
+    const size_t n = (size_t) (j.C / j.S) * N, n4 = n / 4, esz = j.bf ? 2 : 4;
+    for (int s = 0; s < j.S; ++s) {
+        const float* src = me.own + s * n;
+        char* dst = (char*) peer.rx + s * n * esz;   // the peer's receive buffer, through the peer pointer
+        if (j.sm && j.bf) pf_pack16<<<PF_SM, 256, 0, me.xs>>>((const float4*) src, (uint2*) dst, n4);
+        else if (j.sm) pf_copy32<<<PF_SM, 256, 0, me.xs>>>((const float4*) src, (float4*) dst, n4);
+        else if (j.bf) {
+            char* wire = (char*) me.wire + s * n * 2;
+            pf_pack16<<<pf_grid(n4), 256, 0, me.xs>>>((const float4*) src, (uint2*) wire, n4);
+            ck(cudaMemcpyPeerAsync(dst, peer.id, wire, me.id, n * 2, me.xs), "peer copy");
+        } else ck(cudaMemcpyPeerAsync(dst, peer.id, src, me.id, n * 4, me.xs), "peer copy");
+        ck(cudaEventRecord(me.sent[s], me.xs), "sent");
+    }
+}
+// phase 2: the adds (each after the peer's send of its sub-chunk), the GEMMs, the host copies
+static void pf_rest(Pf& me, Pf& peer, const PfJob& j) {
+    ck(cudaSetDevice(me.id), "dev");
+    if (j.S > 0) {
+        const size_t n = (size_t) (j.C / j.S) * N, n4 = n / 4;
+        for (int s = 0; s < j.S; ++s) {
+            ck(cudaStreamWaitEvent(me.as, peer.sent[s], 0), "peer sent");
+            if (j.bf) pf_add16<<<pf_grid(n4), 256, 0, me.as>>>((const float4*) (me.own + s * n), (const uint2*) me.rx + s * n4, (float4*) (me.out + s * n), n4);
+            else pf_add32<<<pf_grid(n4), 256, 0, me.as>>>((const float4*) (me.own + s * n), (const float4*) me.rx + s * n4, (float4*) (me.out + s * n), n4);
+        }
+        ck(cudaEventRecord(me.dx, me.as), "dx");
+    }
+    if (j.R > 0) {
+        for (int r = 0; r < j.R; ++r) pf_gemm(me, j.C, j.g0, j.g1);
+        ck(cudaGetLastError(), "gemm");
+        ck(cudaEventRecord(me.dc, me.cs), "dc");
+    }
+    if (j.host) {
+        const size_t hb = (size_t) PF_HOST_MIB << 20;
+        ck(cudaMemcpyAsync(me.din, me.hin, hb, cudaMemcpyHostToDevice, me.hs), "h2d");
+        ck(cudaEventRecord(me.dh, me.hs), "dh");
+        ck(cudaMemcpyAsync(me.hout, me.dout, hb, cudaMemcpyDeviceToHost, me.ds), "d2h");
+        ck(cudaEventRecord(me.dd, me.ds), "dd");
+    }
+}
+static void pf_rep(Pf* p, const PfJob& j, unsigned* flag, PfT* t) {
+    __atomic_store_n(flag, 0u, __ATOMIC_SEQ_CST);
+    pf_send(p[0], p[1], j, flag); pf_send(p[1], p[0], j, flag);   // both cards' sends are queued before either card's adds wait on them
+    pf_rest(p[0], p[1], j); pf_rest(p[1], p[0], j);
+    __atomic_store_n(flag, 1u, __ATOMIC_SEQ_CST);                 // go
+    for (int i = 0; i < 2; ++i) {
+        ck(cudaSetDevice(p[i].id), "dev");
+        auto ms = [&](cudaEvent_t e) { float m = 0; ck(cudaEventSynchronize(e), "time"); cudaEventElapsedTime(&m, p[i].t0, e); return m; };
+        PfT r;
+        if (j.S > 0) r.x = ms(p[i].dx);
+        if (j.R > 0) r.c = ms(p[i].dc);
+        if (j.host) { r.h = ms(p[i].dh); r.d = ms(p[i].dd); }
+        ck(cudaDeviceSynchronize(), "sync");
+        if (t) t[i] = r;
+    }
+}
+static void pf_run(Pf* p, const PfJob& j, unsigned* flag, int reps, PfV* v) {
+    for (int r = 0; r < reps + 3; ++r) {
+        PfT t[2];
+        pf_rep(p, j, flag, t);
+        if (r < 3) continue;
+        for (int i = 0; i < 2; ++i) { v[i].x.push_back(t[i].x); v[i].c.push_back(t[i].c); v[i].h.push_back(t[i].h); v[i].d.push_back(t[i].d); }
+    }
+}
+// one sum on both cards against the host's sum of the two partials (fp32: exact; bf16: both partials rounded to bf16)
+static bool pf_verify(Pf* p, const std::vector<float>* hin, int C, int S, bool bf, bool sm, unsigned* flag) {
+    const size_t n = (size_t) C * N;
+    for (int i = 0; i < 2; ++i) { ck(cudaSetDevice(p[i].id), "dev"); ck(cudaMemset(p[i].out, 0xff, n * 4), "poison"); }   // NaN: an add that never ran fails
+    PfJob j;
+    j.C = C; j.S = S; j.bf = bf; j.sm = sm;
+    pf_rep(p, j, flag, nullptr);
+    std::vector<float> o(n);
+    for (int i = 0; i < 2; ++i) {
+        ck(cudaSetDevice(p[i].id), "dev");
+        ck(cudaMemcpy(o.data(), p[i].out, n * 4, cudaMemcpyDeviceToHost), "out");
+        for (size_t k = 0; k < n; ++k) {
+            const float x = hin[0][k], y = hin[1][k];
+            if (!(std::fabs(o[k] - (x + y)) <= (bf ? 0.004f * (std::fabs(x) + std::fabs(y)) : 0.f))) return false;
+        }
+    }
+    return true;
+}
+static float pf_med_max(const std::vector<float>& a, const std::vector<float>& b, std::vector<float>* m = nullptr) {   // median of max(a, b) per rep
+    std::vector<float> v(a.size());
+    for (size_t k = 0; k < a.size(); ++k) v[k] = std::max(a[k], b[k]);
+    if (m) *m = v;
+    return med(v);
+}
+
+static void part_prefill(Dev& a, Dev& b, const std::vector<int>& rows, const std::vector<int>& subs, int reps) {
+    if (rows.empty() || subs.empty()) throw std::runtime_error("--rows and --sub need at least one value");
+    int cmax = 4096, smax = 1;
+    for (int c : rows) cmax = std::max(cmax, c);
+    for (int s : subs) smax = std::max(smax, s);
+    for (int s : subs) if (s < 1 || s > PF_MAXS) throw std::runtime_error("--sub values must be 1.." + std::to_string(PF_MAXS));
+    for (int c : rows) for (int s : subs) if (c < 128 || c % s != 0) throw std::runtime_error("--rows must be >= 128 and divisible by every --sub");
+    const size_t wrows = (size_t) kFull.C + kFull.ZV;
+    std::vector<int8_t> codes((wrows + cmax) * N);   // random int8 codes (weights, then the activation plane's): all-zero data would run the GEMM at a lower power
+    uint64_t s64 = 0x9e3779b97f4a7c15ull;
+    for (auto& c : codes) { s64 ^= s64 << 13; s64 ^= s64 >> 7; s64 ^= s64 << 17; c = (int8_t) ((int) (s64 % 255) - 127); }
+    std::vector<float> wscale(wrows);
+    for (size_t i = 0; i < wrows; ++i) wscale[i] = 0.002f * (float) (1 + i % 7);
+    std::vector<float> hin[2];
+    for (int i = 0; i < 2; ++i) {
+        hin[i].resize((size_t) cmax * N);
+        for (size_t k = 0; k < hin[i].size(); ++k) hin[i][k] = (float) ((k * 7 + i * 13) % 97) * 0.37f - 11.f + 1e-3f * (float) i;
+    }
+    Pf p[2];
+    pf_init(p[0], a.id, cmax, codes, wscale, &hin[0]);
+    pf_init(p[1], b.id, cmax, codes, wscale, &hin[1]);
+    unsigned* flag = nullptr;
+    ck(cudaHostAlloc((void**) &flag, 4, cudaHostAllocPortable | cudaHostAllocMapped), "flag");   // UVA: the same pointer on both cards
+    const int g0f = kFull.C, g1f = kFull.ZV, g0 = kHalf.C, g1 = kHalf.ZV;
+    std::printf("prefill: N=%d fp32 partial, rows %d max, sub-chunks up to %d, %d SM-store blocks, host copies %d MiB, GEMM half = %d + %d rows of K=%d (full %d + %d)\n",
+                N, cmax, smax, PF_SM, PF_HOST_MIB, g0, g1, N, g0f, g1f);
+    const char* dn[2] = {"0", "1"};
+    pf_set_act(p, rows[0]);   // one GEMM per card first: its first launch loads the kernel (a gate must not spin through that)
+    for (int i = 0; i < 2; ++i) { ck(cudaSetDevice(p[i].id), "dev"); pf_gemm(p[i], rows[0], g0, g1); ck(cudaStreamSynchronize(p[i].cs), "gemm warm"); }
+    char var[96], extra[400];
+
+    // ---- A: the sum alone (wire x mechanism x sub-chunks), verified once per (C, wire, mechanism) at the largest sub-chunk count
+    for (int C : rows)
+        for (int bf = 1; bf >= 0; --bf)
+            for (int sm = 0; sm < 2; ++sm) {
+                const bool ok = pf_verify(p, hin, C, smax, bf != 0, sm != 0, flag);
+                for (int S : subs) {
+                    PfJob j;
+                    j.C = C; j.S = S; j.bf = bf != 0; j.sm = sm != 0;
+                    PfV v[2];
+                    pf_run(p, j, flag, reps, v);
+                    for (int i = 0; i < 2; ++i) {
+                        std::snprintf(var, sizeof var, "sum_%s_%s_S%d", bf ? "bf16" : "fp32", sm ? "sm" : "ce", S);
+                        std::snprintf(extra, sizeof extra, "S=%d GBps_per_dir=%.2f verify=%s", S, (double) C * N * (bf ? 2 : 4) / 1e9 / (med(v[i].x) / 1e3), ok ? "ok" : "FAIL");
+                        result("prefill", var, C, dn[i], v[i].x, extra);
+                    }
+                }
+            }
+
+    // ---- B: contention with 128 MiB H2D + 128 MiB D2H on both cards (bf16, C=4096, S=1)
+    for (int sm = 0; sm < 2; ++sm) {
+        PfJob jx, jh, jxh;
+        jx.C = 4096; jx.S = 1; jx.sm = sm != 0;
+        jh.host = true;
+        jxh = jx; jxh.host = true;
+        PfV vx[2], vh[2], vxh[2];
+        pf_run(p, jx, flag, reps, vx); pf_run(p, jh, flag, reps, vh); pf_run(p, jxh, flag, reps, vxh);
+        const double gb = (double) (PF_HOST_MIB << 20) / 1e9;
+        for (int i = 0; i < 2; ++i) {
+            std::snprintf(var, sizeof var, "cont_sum_bf16_%s_S1", sm ? "sm" : "ce");
+            std::snprintf(extra, sizeof extra, "sum_alone_ms=%.4f sum_cont_ms=%.4f h2d_alone_ms=%.4f h2d_cont_ms=%.4f d2h_alone_ms=%.4f d2h_cont_ms=%.4f h2d_cont_GBps=%.2f d2h_cont_GBps=%.2f",
+                          med(vx[i].x), med(vxh[i].x), med(vh[i].h), med(vxh[i].h), med(vh[i].d), med(vxh[i].d), gb / (med(vxh[i].h) / 1e3), gb / (med(vxh[i].d) / 1e3));
+            result("prefill", var, 4096, dn[i], vxh[i].x, extra);
+        }
+    }
+
+    // ---- C: the sum (bf16) beside the GEMM load, ~10 ms of GEMM runs per C: Tc alone, Tx alone, both together on separate streams
+    for (int C : rows) {
+        pf_set_act(p, C);
+        PfJob jc;
+        jc.C = C; jc.R = 1; jc.g0 = g0; jc.g1 = g1;
+        PfV v1[2];
+        pf_run(p, jc, flag, 10, v1);
+        jc.R = std::max(1, std::min(64, (int) std::lround(10.0 / std::max(med(v1[0].c), med(v1[1].c)))));
+        PfV vc[2];
+        pf_run(p, jc, flag, reps, vc);
+        for (int sm = 0; sm < 2; ++sm)
+            for (int S : subs) {
+                PfJob jx = jc, jb = jc;
+                jx.R = 0; jx.S = S; jx.sm = sm != 0;
+                jb.S = S; jb.sm = sm != 0;
+                PfV vx[2], vb[2];
+                pf_run(p, jx, flag, reps, vx);
+                pf_run(p, jb, flag, reps, vb);
+                for (int i = 0; i < 2; ++i) {
+                    std::vector<float> all;
+                    const double tboth = pf_med_max(vb[i].x, vb[i].c, &all), tc = med(vc[i].c), tx = med(vx[i].x);
+                    std::snprintf(var, sizeof var, "ovl_bf16_%s_S%d", sm ? "sm" : "ce", S);
+                    std::snprintf(extra, sizeof extra, "S=%d R=%d Tc=%.4f Tx=%.4f Tboth=%.4f Tc_both=%.4f Tx_both=%.4f slowdown=%.3f hidden=%.3f", S, jc.R, tc, tx, tboth,
+                                  med(vb[i].c), med(vb[i].x), med(vb[i].c) / tc, (tc + tx - tboth) / tx);
+                    result("prefill", var, C, dn[i], all, extra);
+                }
+            }
+    }
+
+    // ---- D: the same GEMM at N full vs N half (C=4096)
+    {
+        pf_set_act(p, 4096);
+        PfJob jf;
+        jf.C = 4096; jf.R = 4; jf.g0 = g0f; jf.g1 = g1f;
+        PfJob jh = jf;
+        jh.g0 = g0; jh.g1 = g1;
+        PfV vf[2], vh[2];
+        pf_run(p, jf, flag, reps, vf);
+        pf_run(p, jh, flag, reps, vh);
+        for (int i = 0; i < 2; ++i) {
+            std::snprintf(extra, sizeof extra, "N=%d ms_per_run=%.4f", g0f + g1f, med(vf[i].c) / jf.R);
+            result("prefill", "gemm_full", 4096, dn[i], vf[i].c, extra);
+            std::snprintf(extra, sizeof extra, "N=%d ms_per_run=%.4f half_over_full=%.3f", g0 + g1, med(vh[i].c) / jh.R, med(vh[i].c) / med(vf[i].c));
+            result("prefill", "gemm_half", 4096, dn[i], vh[i].c, extra);
+        }
+    }
+}
+
 // ============================================================================ main
 static const char* kUsage =
-    "usage: tp_core_bench --pack P [--part layers|reduce|tp|all, or a list: layers,tp] [--t 1,2,4,8] [--reps 50] [--ctx 8192] [--corr .7]\n"
-    "                     [--synth] [--full16] [--no-qsa-core] [--b 4,8,16]\n";
+    "usage: tp_core_bench --pack P [--part layers|reduce|prefill|tp|all, or a list: layers,tp] [--t 1,2,4,8] [--reps 50] [--ctx 8192] [--corr .7]\n"
+    "                     [--synth] [--full16] [--no-qsa-core] [--b 4,8,16] [--rows 1024,2048,4096] [--sub 1,2,4,8]\n"
+    "  --part reduce and --part prefill need no --pack; prefill (not in `all`) takes --rows (chunk rows C), --sub (sub-chunks S), --reps\n";
 static int run(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     std::string pack, part = "all";
-    std::vector<int> Ts = {1, 2, 4, 8}, Bs = {4, 8, 16};
+    std::vector<int> Ts = {1, 2, 4, 8}, Bs = {4, 8, 16}, Rows = {1024, 2048, 4096}, Subs = {1, 2, 4, 8};
     int reps = 50, ctx = 8192, seed = 7;
     float corr = 0.7f;
     bool synth = false, full16 = false;
@@ -868,6 +1167,8 @@ static int run(int argc, char** argv) {
         else if (a == "--part") part = nxt();
         else if (a == "--t") Ts = list(nxt());
         else if (a == "--b") Bs = list(nxt());
+        else if (a == "--rows") Rows = list(nxt());
+        else if (a == "--sub") Subs = list(nxt());
         else if (a == "--reps") reps = std::atoi(nxt());
         else if (a == "--ctx") ctx = std::atoi(nxt());
         else if (a == "--corr") corr = (float) std::atof(nxt());
@@ -879,13 +1180,14 @@ static int run(int argc, char** argv) {
         else { std::fprintf(stderr, "unknown option %s\n", a.c_str()); return 1; }
     }
     for (int t : Ts) if (t < 1 || t > TMAX) { std::fprintf(stderr, "--t values must be 1..%d (a verify window; wider windows add w8a8 launches this bench omits)\n", TMAX); return 1; }
-    if (pack.empty() && part != "reduce" && part.find("reduce") == std::string::npos) { std::fputs(kUsage, stderr); return 1; }
-    bool do_reduce = false, do_layers = false, do_tp = false;
+    if (pack.empty() && part.find("reduce") == std::string::npos && part.find("prefill") == std::string::npos) { std::fputs(kUsage, stderr); return 1; }
+    bool do_reduce = false, do_layers = false, do_tp = false, do_prefill = false;
     for (const char* q = part.c_str(); *q;) {   // --part: one name or a comma list
         const char* e = std::strchr(q, ',');
         const std::string nm = e ? std::string(q, e) : std::string(q);
         if (nm == "all") do_reduce = do_layers = do_tp = true;
         else if (nm == "reduce") do_reduce = true;
+        else if (nm == "prefill") do_prefill = true;
         else if (nm == "layers") do_layers = true;
         else if (nm == "tp") do_tp = true;
         else { std::fprintf(stderr, "unknown --part %s\n", nm.c_str()); return 1; }
@@ -909,6 +1211,7 @@ static int run(int argc, char** argv) {
     ar_init(dv[0], dv[1]);
     std::printf("qsa selection cap %lld (qsa_selection_width(kTopkMaxCells)), ctx %d, qsa core %s\n", (long long) CAP, ctx, g_no_qsa_core ? "OFF (--no-qsa-core)" : "on");
     if (do_reduce) { try { part_reduce(dv[0], dv[1], Ts, Bs, reps); } catch (const std::exception& e) { fail("reduce", 0, e); } }
+    if (do_prefill) { try { part_prefill(dv[0], dv[1], Rows, Subs, reps); } catch (const std::exception& e) { fail("prefill", 0, e); } }
     if (!do_layers && !do_tp) return rc;
 
     // ---- weights.  Layers 12..27 once each from the pack: routed experts real (or --synth), both cards get what they run
