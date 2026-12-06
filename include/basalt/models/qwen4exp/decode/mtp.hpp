@@ -44,6 +44,11 @@ struct ConversationKv;
 /// past it so a window launched ahead has drafts.
 constexpr int kMtpChainMax = 16;
 
+/// The rows of a full prompt batch: `prefill` / `catch_up` write the draft layer's K/V for this many cells in one graph
+/// launch; a shorter tail goes in batches of at most 8.  The K/V-only layer is row-independent, so a row's cache cell
+/// is the same whatever its batch.
+constexpr int kMtpCatchRows = 64;
+
 /// The drafter's files: the `mtp/...` sections of a .basalt.
 struct MtpFiles {
     FileRange dense, index, experts, draft_vocab;   ///< dense, dense.index, experts, draft_vocab (optional)
@@ -114,8 +119,10 @@ public:
     /// The main model's embedding and head, and the verify window's final residuals (T rows, hc*n_embd each).
     bool bind(const WeightTable& wt, const NativeHead* head, const float* window_R, std::string& err);
 
-    /// Prompt cells [cell0, cell0 + n): residual rows `R_rows` (device, hc*n_embd each) and `next_tokens` (host,
-    /// the token at position cell+1).  Runs in batches of up to max_t rows.
+    /// Prompt cells [cell0, cell0 + n): residual rows `R_rows` (hc*n_embd floats each) and `next_tokens` (host,
+    /// the token at position cell+1).  Runs in batches of `kMtpCatchRows` rows while that many remain, the rest in
+    /// batches of at most 8 (graph shapes T = 1..8 and 64 only), one graph each.  The rows may be on the drafter's GPU,
+    /// on another GPU, or in portable pinned host memory (`cudaHostAllocPortable`); pageable host memory is not supported.
     bool prefill(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err);
 
     /// One round: catch-up over T cells from `p` (rows = the window's final residuals, `tokens` = the window's
@@ -178,7 +185,8 @@ public:
     const float* keep_rows(const float* R_rows, int rows, std::string& err);
     bool draft_seq(int id, const float* R_rows, int T, const int32_t* tokens, int64_t p, int a, int32_t* drafts,
                    std::string& err, float* probs, int* n_drafts);
-    /// The K/V cells [cell0, cell0 + n) of sequence `id` from window rows, no draft (`prefill` on that sequence).
+    /// The K/V cells [cell0, cell0 + n) of sequence `id` from window rows, no draft (`prefill` on that sequence; the rows
+    /// may be in the same memory as there: device, another GPU's, or portable pinned host).
     bool catch_up(int id, const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err);
     /// The same, later: the rows are kept and their cells are computed by the next `draft_seq` (or `flush`) of the
     /// sequence, in one pass.  The copy runs on the drafter's stream: `idle` before the rows' buffer is reused.
@@ -285,7 +293,7 @@ private:
     bool kv_defer_ = false, kv_open_ = false;
     uint8_t* xqr_ = nullptr;
     cudaGraphExec_t prefill_exec_[9] = {};
-    cudaGraphExec_t prefill_dev_exec_[9] = {};
+    cudaGraphExec_t prefill_dev_exec_[kMtpCatchRows + 1] = {};   ///< by row count, 1..kMtpCatchRows
     int32_t* pf_dev_ = nullptr;   ///< a prompt's rows' token / step / position records, uploaded at once
     int64_t pf_cap_ = 0;          ///< its capacity in ints
     cudaGraphExec_t round_exec_[2][9] = {};   ///< [tier_]
@@ -349,6 +357,9 @@ private:
     std::vector<int64_t> pend_cell0_;              ///< the first one's cell
     void note_cells(int64_t lo, int64_t hi);
     bool prefill_cur(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err);
+    /// prefill_cur's graph launches for rows [0, n): batches of `big` rows while that many remain, then of at most 8
+    bool prefill_batches(const float* R_rows, int64_t n, int64_t cell0, int64_t first_needed, int64_t big,
+                         const int32_t* d_tk, const int32_t* d_stp, const int32_t* d_ps, std::string& err);
 
     // mapped staging: tokens, step records (2*max_t rows), positions per head (2*max_t rows), the selected row,
     // the drafts out

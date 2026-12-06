@@ -245,20 +245,26 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
               mapped(T * 4 + 64, (void**) &h_out_, (void**) &m_out_) &&
               mapped(T * 4 + 64, (void**) &h_prob_, (void**) &m_prob_);
     if (!ok) { err = "mtp: mapped staging failed"; return false; }
-    auto carve = [&](Bump& b) {
-        tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(R2 * 4); pos_ = b.take<int32_t>(R2 * NH); row_ = b.take<int32_t>(4 + kDraftRuleWords);
+    // The buffers the K/V-only layer touches (a prompt batch of up to kMtpCatchRows rows) hold P rows; the rest of the layer
+    // runs at most max_t rows.
+    auto carve = [&](Bump& b, uint64_t P) {
+        tok_ = b.take<int32_t>(P); step_ = b.take<int32_t>(std::max(R2, P) * 4); pos_ = b.take<int32_t>(std::max(R2, P) * NH);
+        row_ = b.take<int32_t>(4 + kDraftRuleWords);
         ident_ = b.take<int32_t>(T * (uint64_t) cap_);
-        Rin_ = b.take<float>(T * HC * N); R_ = b.take<float>(T * HC * N);
-        emb_ = b.take<float>(T * N); en_ = b.take<float>(T * N); e2_ = b.take<float>(T * N);
-        hn_ = b.take<float>(T * HC * N); h2_ = b.take<float>(T * HC * N);
-        mixed_ = b.take<float>(T * N); inj_ = b.take<float>(T * HC); inj2_ = b.take<float>(T * HC);
-        lo_ = b.take<float>(T * (uint64_t) g.hc_lr); rs_ = b.take<float>(T * HC); bo_ = b.take<float>(T * N);
-        xn_ = b.take<float>(T * HC * N);
-        xq_ = b.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) (NH * HD), 8));
+        Rin_ = b.take<float>(P * HC * N); R_ = b.take<float>(P * HC * N);
+        emb_ = b.take<float>(P * N); en_ = b.take<float>(P * N); e2_ = b.take<float>(P * N);
+        hn_ = b.take<float>(P * HC * N); h2_ = b.take<float>(P * HC * N);
+        mixed_ = b.take<float>(P * N); inj_ = b.take<float>(P * HC); inj2_ = b.take<float>(T * HC);
+        lo_ = b.take<float>(P * (uint64_t) g.hc_lr); rs_ = b.take<float>(P * HC); bo_ = b.take<float>(T * N);
+        xn_ = b.take<float>(P * HC * N);
+        // q8_1 rows: the attention output (n_head * head_dim wide, up to 8 rows) and the embedding branch's and the
+        // hyper-connection's n_embd-wide ones (P rows)
+        xq_ = b.take<uint8_t>(std::max(basalt::kernels::native_q8_1_bytes((int) (NH * HD), 8),
+                                       basalt::kernels::native_q8_1_bytes((int) N, (int) P)));
         xq2_ = b.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) (NH * HD), 8));
         xqr_ = b.take<uint8_t>(basalt::kernels::native_q8_1_bytes((int) N, 1));
         qfull_ = b.take<float>(T * NH * 2 * HD); qcur_ = b.take<float>(T * NH * HD);
-        kcur_ = b.take<float>(T * NKV * HD); vcur_ = b.take<float>(T * NKV * HD);
+        kcur_ = b.take<float>(P * NKV * HD); vcur_ = b.take<float>(P * NKV * HD);
         attn_ = b.take<float>(T * NH * HD); attn32_ = b.take<float>(T * NH * HD);
         attn_scratch_ = b.take<float>((uint64_t) attn_scratch_floats_);   // the full layer runs one row at a time
         logits_ = b.take<float>(T * (uint64_t) g.n_expert); w_ = b.take<float>(T * K); ids_ = b.take<int32_t>(T * K);
@@ -274,14 +280,17 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         probs_ = b.take<float>(T + 4);
         dummy_inj_ = b.take<float>(HC);
     };
-    Bump count;
-    carve(count);
+    Bump count, plain;
+    carve(count, std::max<uint64_t>(T, kMtpCatchRows));
+    carve(plain, T);   // what the buffers took before the prompt batches (the log below)
     if (cudaMalloc(&arena_, count.used) != cudaSuccess) { err = "mtp: buffers do not fit"; return false; }
     cudaMemset(arena_, 0, count.used);
     Bump real;
     real.base = (uint8_t*) arena_;
-    carve(real);
+    carve(real, std::max<uint64_t>(T, kMtpCatchRows));
     vram_ += count.used;
+    basalt::log::info("basalt mtp", "prompt batches of %d rows: +%.1f MiB of buffers",
+                      kMtpCatchRows, (double) (count.used - plain.used) / 1048576.0);
     if (n_stores_ > 0) {
         if (cudaMalloc((void**) &rstage_, T * HC * N * sizeof(float)) != cudaSuccess) { err = "mtp: row staging"; return false; }
         vram_ += T * HC * N * sizeof(float);
