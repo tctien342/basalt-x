@@ -1409,7 +1409,6 @@ class ProcessEngine:
 
     BDONE_WAIT_S = 2.0   # a leaving consumer waits this long for its slot's BDONE (the request's draft counts)
 
-    decision_slots = 0     # the highest-numbered slots only decisions use (`decisions.extra_slots`): chat is never placed there
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None):
@@ -2070,21 +2069,16 @@ class ProcessEngine:
         A prompt continues a slot's conversation only when it covers everything that slot holds: one that shares a
         head with a longer idle conversation saves a few tokens and would cost that conversation its K/V.
         A decision (`affinity` = its (adapter mask, system text)) takes the free slot whose last decision had the same key
-        (that slot kept the system prompt's state), else a decision-only slot nobody has a key for, else any decision-only
-        slot, else a slot with no key, else any free one: it never waits for a particular slot, and chat is never placed in
-        the `decision_slots` highest slots.
+        (that slot kept the system prompt's state), else a slot with no key, else any free one: it never waits for a
+        particular slot.
         Read-only: `claim_slot` records the choice."""
         if pin_session and session is not None:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
         free = [b for b in self.slot_order if not self.slot_busy[b]]
-        chat = max(1, len(self.slot_order) - self.decision_slots)
-        if affinity is None:
-            free = [b for b in free if b < chat]
-        else:
+        if affinity is not None:
             keyed = self.slot_affinity
-            for tier in (lambda b: keyed.get(b) == affinity, lambda b: b >= chat and b not in keyed, lambda b: b >= chat,
-                         lambda b: b not in keyed):
+            for tier in (lambda b: keyed.get(b) == affinity, lambda b: b not in keyed):
                 if any(tier(b) for b in free):
                     free = [b for b in free if tier(b)]
                     break

@@ -405,8 +405,6 @@ class Config(unittest.TestCase):
         broken(lambda b: b.update(extra=1), r"m\.decisions\.extra: not a decisions key")
         broken(lambda b: b.update(default="nope"), r"m\.decisions\.default: 'nope'")
         broken(lambda b: b.update(max_slots=0), r"max_slots: a whole number of 1 or more")
-        broken(lambda b: b.update(extra_slots=-1), r"extra_slots: a whole number of 0 or more")
-        broken(lambda b: b.update(extra_slots=True), r"extra_slots: a whole number of 0 or more")
         broken(lambda b: b.update(arms={}), r"arms: an object of at least one arm")
         broken(lambda b: b["arms"]["base"].update(alias="ghost"), r"arms\.base\.alias: 'ghost' is not an alias")
         broken(lambda b: b["arms"]["base"].update(extra=1), r"arms\.base\.extra: not an arm key")
@@ -414,10 +412,6 @@ class Config(unittest.TestCase):
         broken(lambda b: b["arms"]["base"]["calibration"].update(noul_yes_bias="a"), r"noul_yes_bias: a number")
         broken(lambda b: b["arms"]["base"]["calibration"].update(choice_prior_biases={"a": 1}), r"choice_prior_biases\.a")
         broken(lambda b: b["arms"]["base"]["calibration"].update(knob=1), r"calibration\.knob: not a calibration key")
-
-    def test_extra_slots(self):
-        self.assertEqual(s1.parse_decisions("m.decisions", self.block, self.aliases).extra_slots, 0)
-        self.assertEqual(s1.parse_decisions("m.decisions", dict(self.block, extra_slots=4), self.aliases).extra_slots, 4)
 
     def test_config_file(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -781,13 +775,12 @@ class SlotAffinity(unittest.TestCase):
     """ProcessEngine.pick_slot / claim_slot for decisions: the slot that kept the same system prompt state first, never a wait."""
     A, B = (1, "system A"), (2, "system B")
 
-    def engine(self, slots=8, decision_slots=0, busy=()):
+    def engine(self, slots=8, busy=()):
         from serve.engine.process import ProcessEngine
         e = ProcessEngine.__new__(ProcessEngine)
         e.slot_order, e.slot_busy = list(range(slots)), [b in busy for b in range(slots)]
         e.slot_held, e.slot_used, e.slot_owner, e.slot_affinity = [0] * slots, [0.0] * slots, {}, {}
         e.slot_thread, e.slot_cancelled, e.info = [None] * slots, [False] * slots, {}
-        e.decision_slots = decision_slots
         return e
 
     def pick(self, e, affinity):
@@ -820,24 +813,7 @@ class SlotAffinity(unittest.TestCase):
         e.claim_slot(1, None)
         self.assertNotIn(1, e.slot_affinity)
 
-    def test_decision_only_slots_are_kept_from_chat_and_preferred_by_decisions(self):
-        e = self.engine(slots=8, decision_slots=4)
-        for b in range(4):
-            e.slot_busy[b] = True
-        self.assertIsNone(self.pick(e, None))                           # chat: slots 0-3 busy, 4-7 are not its to take
-        self.assertEqual(self.pick(e, self.A), 4)                       # a decision takes a decision-only slot
-        e.claim_slot(4, None, self.B)
-        self.assertEqual(self.pick(e, self.A), 5)                       # one with no key before one that kept B
-        for b in range(4):
-            e.slot_busy[b] = False
-        self.assertEqual(self.pick(e, None), 0)                         # chat sees its 4 slots exactly as before
-        for b in (4, 5, 6, 7):
-            e.claim_slot(b, None, self.B)
-        self.assertIn(self.pick(e, self.A), (4, 5, 6, 7))               # decision-only slots first, even holding other keys
-        e.slot_busy[4:] = [True] * 4
-        self.assertIn(self.pick(e, self.A), range(4))                   # the chat slots are the last resort
-
-    def test_no_decision_slots_changes_nothing_for_chat(self):
+    def test_chat_picks_as_before(self):
         e = self.engine(slots=4)
         self.assertEqual(self.pick(e, None), 0)
         e.slot_busy[0] = True

@@ -20,7 +20,7 @@ WREAD_KEY = "_wread"
 TURN_KEY = "_turn"
 KEEP_KEY = "_keep"
 # `sampling[AFFINITY_KEY] = (adapter mask, system text)`: a decision's slot affinity (bridge only, never on the wire): ProcessEngine.pick_slot
-# prefers the free slot whose last decision had the same key (the system prompt state its slot kept), and keeps chat off decision-only slots
+# prefers the free slot whose last decision had the same key (the system prompt state its slot kept)
 AFFINITY_KEY = "_affinity"
 MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
 
