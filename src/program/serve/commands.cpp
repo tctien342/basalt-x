@@ -313,6 +313,16 @@ Flow Runtime::dispatch() {
         const long b = std::strtol(line.c_str() + (bimg ? 6 : 5), &e1, 10);
         char* e2 = nullptr;
         const long long mn = std::strtoll(e1, &e2, 10);
+        // a slotless decision (past the engine's slots, a decision the model has a root for): only the model's pass can answer it
+        if (!bs.empty() && !bimg && b >= (long) bs.size() && b < kVirtualSlots && mn == 1 && e2 != e1 && slot_session(0).decision_batch() >= 1) {
+            const BusyScope busy_scope("decision pass");
+            const BusyClock busy(busy_s, busy_on, busy_from);
+            if (decision_pass(line, (int) b, true)) return Flow::next;
+            drop_gent_ref(*this, e2);
+            std::printf("ERR BGEN: no slotless answer for slot %ld (a decision with a mark and a root of its own, in the pass's pockets)\n", b);
+            std::fflush(stdout);
+            return Flow::next;
+        }
         if (bs.empty() || b < 0 || b >= (long) bs.size() || bs[(size_t) b].active || mn < 1 || e2 == e1) {
             drop_gent_ref(*this, e2);
             std::printf("ERR BGEN: no such free slot (%d slots) or a bad max_new\n", o.batch);

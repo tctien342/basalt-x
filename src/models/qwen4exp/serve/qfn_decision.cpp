@@ -92,7 +92,6 @@ const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, 
 bool QfnEngine::decision_init(std::string& e) {
     if (o.decision_batch <= 0) return true;
     if (bslot_ss.empty()) { e = "decisions are read from roots saved from batch slots: this start has no slots"; return false; }
-    if (loop_depth > 1) { e = "not with --loop-depth"; return false; }
     if (cvec_summary != "0") { e = "a control vector is loaded"; return false; }
     if (ss.qsa_states == nullptr || ss.qsa_states[ss.qsa_primary()].kv_arena != nullptr) { e = "not with the elastic KV"; return false; }
     auto kit = std::make_unique<DecisionKit>();

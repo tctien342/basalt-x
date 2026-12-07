@@ -44,14 +44,19 @@ static void drop_gent(Runtime& rt, uint64_t seq) {
     if (it != rt.gent_ids.end()) rt.gent_ids.erase(rt.gent_ids.begin(), std::next(it));
 }
 
-// `line`: a BGEN line the engine took, `slot` its slot (a free one).  True: the request is answered (its lines are out, or its answer
-// was kept from a pass an earlier request led); false: the ordinary path takes it, nothing has changed.
-bool Runtime::decision_pass(const std::string& line, int slot) {
+// `line`: a BGEN line the engine took, `slot` its slot (a free one; or, with `virt`, a number past the engine's slots: a slotless
+// decision, which only the pass can answer, alone too).  True: the request is answered (its lines are out, or its answer was kept
+// from a pass an earlier request led); false: the ordinary path takes it (never for `virt`: its caller says there is no answer),
+// nothing has changed.
+bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
     DecisionLine d;
     if (!decision_shape(line, d) || !d.plain || d.mark < 2) return false;
     basalt::model::ModelSession& ses = slot_session(0);
     const int cap = std::min(ses.decision_batch(), kPassMax);
-    if (cap < 2) return false;   // a pass of one is the serial path's
+    if (cap < (virt ? 1 : 2)) return false;   // a pass of one is the serial path's (a slotless decision has no other)
+    const auto slot_free = [&](int s) {   // a slot of the engine: idle; past them: a slotless decision's number
+        return s >= 0 && ((size_t) s < bs.size() ? !bs[(size_t) s].active && !bs[(size_t) s].partial : s < kVirtualSlots);
+    };
     // an answer an earlier pass kept for this line
     if (const auto it = decision_done.find(d.seq); it != decision_done.end()) {
         const DecisionDone r = std::move(it->second);
@@ -60,7 +65,7 @@ bool Runtime::decision_pass(const std::string& line, int slot) {
         decision_emit(slot, r);
         return true;
     }
-    if (slot < 0 || (size_t) slot >= bs.size() || bs[(size_t) slot].partial) return false;
+    if (!slot_free(slot)) return false;
     // the prompts of this request and of the waiting ones, by handle
     std::map<uint64_t, std::vector<int32_t>> prompts;
     const auto ready = [&](const DecisionLine& l, int sl) -> int64_t {   // the rows of a line, <= 0: not for the pass
@@ -73,7 +78,7 @@ bool Runtime::decision_pass(const std::string& line, int slot) {
             ids = it->second;
         }
         const int64_t n = (int64_t) ids.size();
-        if (l.mark >= n || n + 9 > slot_context(sl) || !ses.decision_ready(ids.data(), n, l.mark)) return -1;
+        if (l.mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, l.mark)) return -1;
         prompts[l.seq] = std::move(ids);
         return n - l.mark;
     };
@@ -90,9 +95,9 @@ bool Runtime::decision_pass(const std::string& line, int slot) {
     if (lead_rows > lim.max_rows) return false;
     const std::vector<size_t> take = gather_decisions(
         waiting, d, lead_rows, lim,
-        [&](int s) { return s >= 0 && (size_t) s < bs.size() && !bs[(size_t) s].active && !bs[(size_t) s].partial; },
-        [&](const DecisionLine& l) { return ready(l, l.slot); }, [&](int s) { return s >= 0 && (size_t) s < bs.size() && bs[(size_t) s].active; });
-    if (take.empty()) return false;
+        slot_free, [&](const DecisionLine& l) { return ready(l, l.slot); },
+        [&](int s) { return s >= 0 && (size_t) s < bs.size() && bs[(size_t) s].active; });
+    if (take.empty() && !virt) return false;
     // the pass: this request first, then the waiting ones in queue order
     std::vector<DecisionLine> lines{d};
     for (const size_t i : take) {

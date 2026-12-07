@@ -199,6 +199,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/prompt.cpp
   src/models/qwen4exp/serve/prompt_split.cpp
   src/models/qwen4exp/serve/qfn_session.cpp
+  src/models/qwen4exp/serve/qfn_probe_state.cpp
   src/models/qwen4exp/serve/qfn_slots.cpp
   src/models/qwen4exp/serve/qfn_read.cpp
   src/models/qwen4exp/serve/qfn_decision.cpp

@@ -610,6 +610,8 @@ private:
     bool slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e);
     bool slot_running_restored(int b, int64_t pos, const uint8_t* head, std::string& e);
     size_t slot_cells_bytes(int b, int64_t positions);
+    /// PROBE state <slot> <positions>: FNV-1a 64 fingerprints of the slot's cells and running state (qfn_probe_state.cpp), one line.
+    bool probe_state(int b, int64_t positions, std::string& line, std::string& e);
     bool slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e);
     bool slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e);
     void slot_set_history(int b, const int32_t* tokens, int64_t n);
