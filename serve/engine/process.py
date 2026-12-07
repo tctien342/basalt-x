@@ -11,7 +11,8 @@ Protocol (one line each):
     `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
     `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `lpids=<id>,<id>,...` (1..512
     distinct ids; `sampling["_lpids"]`) gives every sent pick a `P` line (a slot's `BP`) without `logprobs=K`, whose alternatives are exactly those
-    ids in that order: `P <pick> <lp> <id>:<lp> ...` with `lp = logit - logsumexp(row)`. `mark=<pos>` (`sampling["_mark"]`) stops the prompt read
+    ids in that order: `P <pick> <lp> <id>:<lp> ...` with `lp = logit - logsumexp(row)`. `wread=0` (`sampling["_wread"] = 0`) reads the whole prompt
+    through the prompt path, never its tail as decode windows (default 1). `mark=<pos>` (`sampling["_mark"]`) stops the prompt read
     at `pos` with a checkpoint the slot keeps, so a later prompt with the same first `pos` tokens reads only the rest: a token index on a
     GEN, a BYTE offset (one of the `cut` offsets) on a GENT or PROMPT, which the engine turns into a token index. `ERR ...` is a failure; a prompt that does not fit the
     context is `ERR <context_overflow|context_no_room> prompt=N [max_new=N] context=N [slot=N]: <message>`.
@@ -64,7 +65,7 @@ from pathlib import Path
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
-from serve.api.logprobs import LPIDS_KEY, MARK_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
+from serve.api.logprobs import LPIDS_KEY, MARK_KEY, WREAD_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
     parse_line as logprob_line, token as logprob_token
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
@@ -1091,7 +1092,8 @@ class ProcessEngine:
         if isinstance(wide, int) and not isinstance(wide, bool) and wide >= 0:
             keys += f" think_wide={wide}"   # max thinking: the engine thinks with its wide expert count until this token
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
-            + gram + gp + rk + logprobs_key(sampling.get(LOGPROBS_KEY)) + lpids_key(sampling.get(LPIDS_KEY))
+            + gram + gp + rk + logprobs_key(sampling.get(LOGPROBS_KEY)) + lpids_key(sampling.get(LPIDS_KEY)) \
+            + (" wread=0" if sampling.get(WREAD_KEY) == 0 and sampling.get(WREAD_KEY) is not False else "")
 
     @staticmethod
     def mark_value(sampling) -> int | None:

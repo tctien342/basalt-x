@@ -13,6 +13,8 @@ MAX_LPIDS = 512
 # `sampling[MARK_KEY] = <int>`: the engine's `mark=` (a prompt read stops there with a conversation checkpoint its slot keeps);
 # a BYTE offset (one of the prompt's cut offsets) for a PromptText prompt, a token index for an id list
 MARK_KEY = "_mark"
+# `sampling[WREAD_KEY] = 0`: the engine's `wread=0` (the whole prompt is read through the prompt path, never as decode windows)
+WREAD_KEY = "_wread"
 MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
 
 

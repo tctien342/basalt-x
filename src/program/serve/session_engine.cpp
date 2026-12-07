@@ -1665,7 +1665,9 @@ Flow SessionRequest::read_to(int64_t to) {
     if (at == read_from)
         for (next_block_ = 0; next_block_ < blocks_.size() && blocks_[next_block_].at < at;) ++next_block_;
     const int fw = rt_.session().prompt_fold_window();
-    if (fw > 1 && to == n - 1 && to > at && to - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr) {
+    // (wread=0: not at all: the prompt path reads the whole prompt, only its last token is the first window's)
+    if (fw > 1 && to == n - 1 && to > at && to - at <= kWindowReadMax && next_block_ >= blocks_.size() && ppl == nullptr &&
+        req_wread != 0) {
         // the slot reads it in the batch windows, its turn checkpoint after them; slot 0 too, being the solo session
         if (batch_first || (runtime_.slot0_solo() && runtime_.admit_slot == 0)) {
             batch_first = true;

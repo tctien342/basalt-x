@@ -5,7 +5,7 @@ import threading
 import time
 from typing import Iterator, Protocol
 
-from serve.api.logprobs import LPIDS_KEY, MARK_KEY, token as logprob_token
+from serve.api.logprobs import LPIDS_KEY, MARK_KEY, WREAD_KEY, token as logprob_token
 from serve.engine.slots import AdmissionQueue
 from serve.prompt import PromptText
 from serve.util.text import IM_END
@@ -38,6 +38,7 @@ class MockEngine:
         # and per request how many prompt tokens a kept prefix covered (what the engine would not read again)
         self.checkpoints: list[tuple[int, ...]] = []
         self.reused: list[int] = []
+        self.wread: list = []     # per request, its `_wread` (None when absent)
 
     def queue_depth(self) -> int:
         with self.cv:
@@ -79,6 +80,7 @@ class MockEngine:
         if isinstance(mark, int) and not isinstance(mark, bool) and 0 < mark < len(prompt) and prompt[:mark] not in self.checkpoints:
             self.checkpoints.append(prompt[:mark])
         lpids = (sampling or {}).get(LPIDS_KEY)
+        self.wread.append((sampling or {}).get(WREAD_KEY))   # accepted, and recorded for tests: the mock reads nothing
         self.last_prompt = list(ids)
         self.last_embeddings = embeddings
         script = self.script

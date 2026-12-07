@@ -2586,7 +2586,7 @@ class Service:
             ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
             emb = getattr(self.embeddings, "path", None)
             mark = self._decision_mark(ids, prompt.rest, messages, kwargs)
-            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), **({"_mark": mark} if mark else {})}
+            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, **({"_mark": mark} if mark else {})}
             st = {}
             with contextlib.ExitStack() as turn:
                 if not par:

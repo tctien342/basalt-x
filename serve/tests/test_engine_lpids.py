@@ -52,6 +52,12 @@ class Keys(unittest.TestCase):
         self.assertEqual(parsed, (5, -0.1, [(9, -3.5), (5, -0.1), (2, -7.25)]))
         self.assertEqual(logprobs.token(5, parsed).lp, (-0.1, [(9, -3.5), (5, -0.1), (2, -7.25)]))
 
+    def test_wread_key(self):
+        self.assertEqual(ProcessEngine.sampling_keys({logprobs.WREAD_KEY: 0}), " wread=0")
+        for none in ({}, {logprobs.WREAD_KEY: 1}, {logprobs.WREAD_KEY: False}, {logprobs.WREAD_KEY: None}):
+            self.assertEqual(ProcessEngine.sampling_keys(none), "")
+        self.assertEqual(ProcessEngine.sampling_keys({logprobs.LPIDS_KEY: [3], logprobs.WREAD_KEY: 0}), " lpids=3 wread=0")
+
     def test_mark_value(self):
         self.assertEqual(ProcessEngine.mark_value({logprobs.MARK_KEY: 5}), 5)
         for none in (None, {}, {logprobs.MARK_KEY: 0}, {logprobs.MARK_KEY: -2}, {logprobs.MARK_KEY: True},
@@ -88,6 +94,14 @@ class SoloLines(unittest.TestCase):
             list(engine.generate(prompt, 1, {logprobs.LPIDS_KEY: [4, 2], logprobs.MARK_KEY: 6}, threading.Event()))
             raw = seen.read_bytes()
         self.assertEqual(raw, b"GENT 1 lpids=4,2 mark=6 11 cut=6\nhello world|")
+
+    def test_gent_and_gen_carry_wread(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine, seen = self.engine(d, True)
+            list(engine.generate(PromptText(ByteTokenizer(), "hello"), 1, {logprobs.WREAD_KEY: 0}, threading.Event()))
+            list(engine.generate([5, 6], 1, {logprobs.WREAD_KEY: 0}, threading.Event()))
+            raw = seen.read_bytes()
+        self.assertEqual(raw, b"GENT 1 wread=0 5\nhello|GEN 1 wread=0 5,6\n|")
 
     def test_gen_by_ids_carries_the_token_index(self):
         with tempfile.TemporaryDirectory() as d:
@@ -145,6 +159,18 @@ class BatchLines(unittest.TestCase):
         self.assertIn(" lpids=4 ", gen[0])
         self.assertNotIn("mark=", gen[0])
 
+    def test_the_gen_lines_of_the_batch_path_carry_wread(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d)
+            list(engine.generate([5, 6, 7], 1, {logprobs.WREAD_KEY: 0}, threading.Event()))     # max_new 1: BGEN
+            list(engine.generate([5, 6, 7], 3, {logprobs.WREAD_KEY: 0}, threading.Event()))     # alone: GEN
+            engine.unload()
+            lines = self.lines()
+        gen = [l for l in lines if l.startswith(("GEN ", "BGEN ", "SGEN "))]
+        self.assertEqual(len(gen), 2)
+        for l in gen:
+            self.assertIn(" wread=0 ", l)
+
     def test_no_mark_no_word(self):
         with tempfile.TemporaryDirectory() as d:
             engine = self.engine(d)
@@ -162,6 +188,12 @@ class Mock(unittest.TestCase):
         self.assertEqual(got[0].lp, (-0.1, [(9, -0.5), (4, -1.0), (7, -1.5)]))
         plain = list(eng.generate([1, 2, 3], 1, {}, threading.Event()))
         self.assertIsNone(getattr(plain[0], "lp", None))
+
+    def test_wread_is_accepted(self):
+        eng = MockEngine(ByteTokenizer(), "a")
+        list(eng.generate([1, 2], 1, {logprobs.WREAD_KEY: 0}, threading.Event()))
+        list(eng.generate([1, 2], 1, {}, threading.Event()))
+        self.assertEqual(eng.wread, [0, None])
 
     def test_a_marked_prefix_is_kept_and_a_later_prompt_reuses_it(self):
         eng = MockEngine(ByteTokenizer(), "a")

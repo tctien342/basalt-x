@@ -62,6 +62,7 @@ Flow Request::parse() {
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
     req_lpids.clear();   // lpids=id,id,...: the log probabilities of these tokens instead (logprobs=0's P lines)
+    req_wread = 1;       // wread=0|1: 0 reads the whole prompt through the prompt path (see SessionRequest::read_to)
     req_mark = -1;       // mark=N: a checkpoint at prompt token N that the slot keeps
     std::string lpids_text;
     bool lpids_given = false;
@@ -111,6 +112,7 @@ Flow Request::parse() {
             else if (key == "relax") req_relax = fv;
             else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
             else if (key == "lpids") { lpids_text = tok.substr(eq + 1); lpids_given = true; }
+            else if (key == "wread") req_wread = tok.substr(eq + 1) == "0" ? 0 : tok.substr(eq + 1) == "1" ? 1 : -1;
             else if (key == "mark") req_mark = std::strtoll(tok.c_str() + eq + 1, nullptr, 10);
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
@@ -170,6 +172,10 @@ Flow Request::parse() {
     else if (req_logprobs < -1 || req_logprobs > kMaxTopLogprobs) bad = "logprobs: 0 to 20 alternatives";
     if (bad != nullptr) {
         std::printf("ERR sampling %s\n", bad);
+        return Flow::next;
+    }
+    if (req_wread < 0) {
+        std::printf("ERR sampling wread: 0 or 1\n");
         return Flow::next;
     }
     if (lpids_given) {
