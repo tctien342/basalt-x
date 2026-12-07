@@ -31,7 +31,7 @@ from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND,
 from serve.engine.vision import AutoVision, IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
 from serve.api.grammar import grammar_spec, unenforced
 from serve.config import more_samplers_on
-from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
+from serve.api.logprobs import DONE_KEY, REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
 from serve.config import GRAMMAR_DEFAULT
 from serve.monitor import Monitor
 
@@ -2640,9 +2640,9 @@ class Service:
                         finish = "error"
                         raise EngineError("the engine sent no log probabilities for the decision (it does not take lpids)")
                 finally:
-                    self._decision_done(st, before, len(ids), finish, path, par)
+                    self._decision_done(st, before, len(ids), finish, path, par, sampling.get(DONE_KEY))
             answered = time.monotonic()
-            last = getattr(self.engine, "last", None)
+            last = sampling.get(DONE_KEY) or getattr(self.engine, "last", None)   # its own block's, when the engine read it in a pipeline
             fresh = isinstance(last, dict) and last is not before
             reused = min(int(last.get("reused") or 0), len(ids)) if fresh else 0
             # the engine's own figures (its DONE line: the prompt read, the one-token window); the rest of the round trip
@@ -2711,10 +2711,11 @@ class Service:
         n = len(ids) - len(rest_ids)
         return n if n > 0 and list(ids[n:]) == list(rest_ids) else None
 
-    def _decision_done(self, st, before, n_prompt, finish, path, par) -> None:
-        """The books of one finished decision prompt, as run_raw closes a request."""
+    def _decision_done(self, st, before, n_prompt, finish, path, par, own=None) -> None:
+        """The books of one finished decision prompt, as run_raw closes a request. `own`: the DONE figures of its own block."""
         with self.status_lock:
-            last = dict(getattr(self.engine, "last", {}) or {}) if getattr(self.engine, "last", None) is not before else {}
+            figures = own or getattr(self.engine, "last", None)
+            last = dict(figures or {}) if figures is not before else {}
             started = st.get("started", time.time())
             seen = prompt_tokens_seen(n_prompt, last)
             account = self.accounting

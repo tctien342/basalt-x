@@ -22,6 +22,9 @@ KEEP_KEY = "_keep"
 # `sampling[AFFINITY_KEY] = (adapter mask, system text)`: a decision's slot affinity (bridge only, never on the wire): ProcessEngine.pick_slot
 # prefers the free slot whose last decision had the same key (the system prompt state its slot kept)
 AFFINITY_KEY = "_affinity"
+# `sampling[DONE_KEY]`: set by the engine (never sent) to the DONE figures of that request's own block when it was read in a pipeline
+# (ProcessEngine._generate_pipelined): the engine's `last` belongs to whichever block was read last, the next decision's already
+DONE_KEY = "_done"
 MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
 
 

@@ -7,6 +7,9 @@ Protocol (one line each):
     `--lora NAME=FILE` reports `INFO lora=NAME:r|-,...`. A GEN-family `lora=<hex>` key selects those adapters by
     position (`r`: runnable). An engine started with `--loop FILE --loop-depth N` reports `INFO loop=N`; `loop=1` on a
     GEN-family command or `PMATCH <handle> loop=1` (after any `lora=`) selects the looped run and its own conversations.
+    `INFO decision_batch=N`: the engine answers `BGEN` lines of decisions (`lpids`, one token) that are in its input together in one
+    slotless pass (up to N; numbers from `--max-running` to 63 name no slot, only the pass answers them, else `ERR BGEN: no
+    slotless answer ...`): the bridge then writes those lines without waiting for the block before them (`_generate_pipelined`).
   * solo: `GEN <max_new> [k=v ...] <ids>` (GENI with embeddings) -> `T <id>`, `PP <read> <total> ...`,
     `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
     `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `lpids=<id>,<id>,...` (1..512
@@ -66,7 +69,7 @@ from pathlib import Path
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
-from serve.api.logprobs import AFFINITY_KEY, LPIDS_KEY, MARK_KEY, WREAD_KEY, TURN_KEY, KEEP_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
+from serve.api.logprobs import AFFINITY_KEY, DONE_KEY, LPIDS_KEY, MARK_KEY, WREAD_KEY, TURN_KEY, KEEP_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
     parse_line as logprob_line, token as logprob_token
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
@@ -516,9 +519,11 @@ class ProcessEngine:
         if "ctl" not in self.__dict__:
             self.waiting = 0                            # requests waiting for ctl
             self.admitting = 0
-            self.wait_lens: list[list[int]] = []        # their prompt lengths
+            self.wait_lens: list[list] = []             # their [prompt length, whether it is a decision of the pipeline]
             self.ctl_epoch = 0                          # times ctl was taken
             self.ctl = threading.Lock()                 # one admission or solo request at a time
+            self.pipe: list[dict] = []                  # decisions whose BGEN line is written and block unread, in the order written
+            self.pipe_n, self.pipe_gen = 0, 0           # decisions in the pipeline (they share the control lines), and its engine process
             self.admission = AdmissionQueue()           # requests waiting for a free slot
             self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
             self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
@@ -1136,12 +1141,13 @@ class ProcessEngine:
         self._kill_silent(proc)
         return EngineSilent(f"{what}; the server ended the engine")
 
-    def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None, prompt_len=0):
+    def _control(self, cancel, on_token, stop_when=None, idle=None, stop_soon=None, prompt_len=0, pipe=False):
         """Read the control lines of a GEN/BGEN, yielding None as heartbeat and False per token (on_token gets the id).
         Ends at DONE (solo) or BADM; `stop_when()` true sends STOP once, and so does `stop_soon` once set (checked
         as well whenever the consumer comes back). `idle()` runs whenever no line came for 0.5 s: a prompt read
-        beside the slots' windows sends no progress line."""
-        stopped = False
+        beside the slots' windows sends no progress line. `pipe`: the block of a decision in the pipeline (nobody is STOPped: the
+        engine is at another request's line); `ERR BGEN: no slotless answer` then ends it as `("slotless",)`."""
+        stopped = pipe
         proc, lines = getattr(self, "proc", None), self.lines
         silence = float(self.silence_s or 0)
         allow = silence + min(prompt_len, PP_CHUNK_MAX) / PP_FLOOR_TOK_S if silence else 0.0
@@ -1227,6 +1233,9 @@ class ProcessEngine:
                     self._yielded = (int(f[1]), int(f[2]))
             elif line.startswith("ERR"):
                 self._ctl_erred = True                   # the engine refused it and is idle: no DONE follows
+                if pipe and line.startswith("ERR BGEN: no slotless answer"):
+                    self._ctl_result = ("slotless",)
+                    return
                 raise request_err(line[4:].strip())
             if line.startswith("DONE") and self._ctl_mode == "solo":
                 self._ctl_result = ("done", None)
@@ -1411,10 +1420,12 @@ class ProcessEngine:
 
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
-    def _take_control(self, cancel, plen: int, after_epoch: int | None = None):
+    def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: let requests
-        already waiting go first."""
-        entry = [plen]
+        already waiting go first. `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
+        lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline."""
+        entry = [plen, pipe]
+        joined = False
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -1427,7 +1438,11 @@ class ProcessEngine:
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
                     turn = after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1
-                if turn and self.ctl.acquire(timeout=0.5):
+                    if pipe and self.pipe_open() and all(e[1] for e in self.wait_lens):    # none else waits: a chat request is not held behind decisions
+                        joined, acquired = True, True
+                        self.pipe_n += 1
+                        break
+                if turn and (self.ctl.acquire(blocking=False) if pipe else self.ctl.acquire(timeout=0.5)):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
                         shorter = any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
@@ -1436,7 +1451,7 @@ class ProcessEngine:
                         break
                     self.ctl.release()                  # died or restarting while acquiring, or a shorter one goes first
                     turn = False
-                if not turn:
+                if not turn or pipe:             # a pipeline waits on the condition: its opening and the lines' release wake it
                     with self.slot_cv:
                         self.slot_cv.wait(timeout=0.5)
                 if cancel.is_set():
@@ -1452,14 +1467,25 @@ class ProcessEngine:
                 if acquired:
                     self.admitting = getattr(self, "admitting", 0) + 1
                     self.ctl_epoch += 1
+                    if pipe and not joined:
+                        self.pipe_n, self.pipe_gen = 1, self.gen
                     self.slot_cv.notify_all()
-        return True
+        return "join" if joined else True
 
-    def _release_control(self):
+    def pipe_open(self) -> bool:
+        """Whether a decision may join the pipeline under way (caller holds slot_cv): the engine's `decision_batch` bounds the
+        decisions it holds at once."""
+        return 0 < self.pipe_n < int(self.info.get("decision_batch") or 0) and self.pipe_gen == self.gen
+
+    def _release_control(self, pipe: bool = False):
+        """Give the control lines back; a member of the pipeline gives them back with the last member."""
         with self.slot_cv:
             self.admitting = max(0, getattr(self, "admitting", 0) - 1)
+            if pipe:
+                self.pipe_n -= 1
+            if not pipe or self.pipe_n == 0:
+                self.ctl.release()
             self.slot_cv.notify_all()
-        self.ctl.release()
 
     SOLO_AGAIN_MAX = 2      # times a request alone in a slot returns to the solo path
     SOLO_AGAIN_MIN_LEFT = 32  # ... and only with this many tokens still allowed
@@ -1517,6 +1543,9 @@ class ProcessEngine:
                 yield None
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
                      **({"loop": True} if loop else {})}
+            if self._pipelined(sampling, max_new, embeddings, session, loop):
+                if (yield from self._generate_pipelined(held, n, sampling, cancel, ucen=ucen, lora=lora)):
+                    return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, **extra)
         finally:
@@ -1526,6 +1555,89 @@ class ProcessEngine:
                 except EngineDied:
                     pass
             self._forget_dispatch()     # done, failed or given up: this thread runs no native command
+
+    def _pipelined(self, sampling, max_new, embeddings, session, loop) -> bool:
+        """Whether a request goes through the pipeline: a decision (one token, `lpids`, no picture, no session, no loop) on an
+        engine that answers decisions in one slotless pass (INFO `decision_batch`)."""
+        return bool(self.info.get("decision_batch")) and LPIDS_KEY in (sampling or {}) and int(max_new) == 1 \
+            and not embeddings and session is None and not loop
+
+    def _generate_pipelined(self, held, n, sampling, cancel, *, ucen=False, lora=0):
+        """A decision on an engine with the slotless pass (INFO `decision_batch`): the engine forms the pass from BGEN lines that
+        are in its input together, so this one is written without waiting for the block of the decision before it, and its block
+        is read when theirs were (the engine answers in the order it was asked). The first decision of a pipeline takes the
+        control lines and the last gives them back; a decision that comes while the pipeline has room joins it. A real slot
+        when one is free (the system prompt's state: `pick_slot`), else a number past the engine's slots (`--max-running` ..
+        63): the pass alone answers those, and nobody waits for a slot. The first request of a (arm, system prompt) cannot be
+        answered that way and the engine says `ERR BGEN: no slotless answer` (or BWAIT): False then, and the caller sends the
+        request the ordinary way. True when the request is over: answered, or cancelled before its line was sent. Its block
+        is always read to the end, whatever the consumer does, so the next decision's block starts at its own line."""
+        slot_ctx = int(self.info.get("slot_context") or 0) or self.max_context
+        if slot_ctx - n - SLOT_MARGIN < 1:
+            return False                                     # the ordinary path says why
+        keys = self.sampling_keys(sampling) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
+        affinity = sampling.get(AFFINITY_KEY)
+        ok = yield from self._take_control(cancel, n, pipe=True)
+        if not ok:
+            return True
+        born, ticket, slot, real, reading = self.gen, {}, None, False, False
+        try:
+            with self.slot_cv:
+                if cancel.is_set():
+                    return True
+                if held["gen"] != self.gen:                  # the engine restarted while this waited: the ordinary path holds it again
+                    return False
+                slot = self.pick_slot([0] * self.batch, n, None, False, affinity)
+                real = slot is not None
+                if real:
+                    self.slot_busy[slot] = True
+                    self.claim_slot(slot, None, affinity)
+                else:
+                    taken = {t["slot"] for t in self.pipe}
+                    slot = next(b for b in range(self.batch, 64) if b not in taken)
+                ticket["slot"] = slot
+                more = " more=1" if self.waiting > 0 else ""
+                self._send(f"BGEN {slot} 1{keys}{more} #{held['handle']}")
+                self.pipe.append(ticket)
+                self._note_dispatch("BGEN", slot)
+            if real:
+                with self.slot_cv:
+                    self._hold(slot, 0)
+            with self.slot_cv:                               # the turn: every block written before this one was read
+                while self.pipe[0] is not ticket:
+                    if self.gen != born or not self.alive():
+                        raise self._died()
+                    self.slot_cv.wait(timeout=1.0)
+            self._ctl_mode, self._ctl_result, self._yielded = "batch", None, None
+            self._ctl_erred = False
+            self.read_ms = 0.0
+            last0, pending, reading = self.last, [], True
+            for x in self._control(cancel, pending.append, prompt_len=n, pipe=True):
+                while pending:
+                    yield pending.pop(0)
+                if x is None:
+                    yield None
+            reading = False
+            result = self._ctl_result
+            if result and result[0] in ("slotless", "wait"):
+                return False
+            if isinstance(self.last, dict) and self.last is not last0:
+                sampling[DONE_KEY] = self.last
+            return True
+        finally:
+            try:
+                if reading and not self._ctl_erred and self.gen == born and self.alive():
+                    self._drain_control(("BADM", "BWAIT"), born=born)     # the consumer left mid-block
+            except EngineDied:
+                pass
+            with self.slot_cv:
+                if ticket in self.pipe:
+                    self.pipe.remove(ticket)
+                if real and self.gen == born:
+                    self.slot_used[slot] = time.time()
+                    self.slot_busy[slot] = False
+                self.slot_cv.notify_all()
+            self._release_control(pipe=True)
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, *, ucen=False, lora=0, loop=False):
