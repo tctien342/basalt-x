@@ -8,7 +8,7 @@
 // table never comes here: Chunk::gdn, Chunk::qsa, Chunk::ple_rows and Run::ple_gather are the statements a chat read runs.
 //
 // Supported layout: the default BF16 attention rows (qsa_bf16: int8/FP16 KV, no rotation), KV in the session (no streaming), the
-// batched PLE block, one chunk, no pictures, no drafter rows (the caller leaves `on_chunk` unset: a decision draws no draft).
+// batched PLE block, one chunk, no pictures, no drafter rows (a decision draws no draft: the last stage's `on_chunk`, if set, is the caller's head over the chunk's final rows).
 #include "run.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
@@ -46,7 +46,8 @@ bool Prefill::segments_ok(std::string& why) const {
     const bool ple_batch = ple_on && (m.ss->ple.w.key_bf16 != nullptr || m.ss->ple.w.key_native_data != nullptr) &&
                            m.region_bytes / ((uint64_t) (3 * basalt::kernels::ple_hc_dim() + N + 4) * 4 + (uint64_t) N * 2 + 4096) >= 64;
     if (ple_on && !ple_batch) { why = "the PLE block runs token by token here"; return false; }
-    if (on_chunk || embd_rows != nullptr || df_taps_ != nullptr) { why = "a drafter, block-drafter taps or picture rows are on this stage"; return false; }
+    // (`on_chunk` of the last stage is the caller's: it reads the final rows of the sequences, never a drafter's)
+    if (embd_rows != nullptr || df_taps_ != nullptr) { why = "block-drafter taps or picture rows are on this stage"; return false; }
     return true;
 }
 

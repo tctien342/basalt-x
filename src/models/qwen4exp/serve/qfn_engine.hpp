@@ -630,9 +630,10 @@ private:
     void decision_free();                                    ///< the pockets and the roots, before the devices go
     bool decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e);
     void decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev);
-    /// The rows of the prompts' parts after their roots in one pass over the pockets; `on_rows`: the last stage's chunk hook.
-    bool decision_read(const std::vector<DecisionRead>& reads, const decltype(basalt::prefill::Prefill::on_chunk)& on_rows,
-                       const std::function<bool()>& stop, std::string& e);
+    /// The rows of the prompts' parts after their roots in one pass over the pockets, the head over each prompt's last row (`out`).
+    bool decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
+                       std::string& e);
+    bool decision_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err);
     bool read_windows_ok(int64_t a, int64_t b) const;
     /// ModelSession::warm_prompt: the PLE rows of ids[2..n) into the table's row cache (any thread; nothing is kept but the cache)
     void warm_prompt(const int32_t* ids, int64_t n);

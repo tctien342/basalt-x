@@ -7,6 +7,8 @@
 
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/kernels/logprobs.hpp"
+#include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/log.hpp"
 
 #include <cuda_runtime.h>
@@ -107,7 +109,10 @@ bool QfnEngine::decision_init(std::string& e) {
         sk.pocket_bytes = basalt::core::slot_state_bytes(g, kit->cap, lo, hi, false);
         size_t free_b = 0, total_b = 0;
         (void) basalt::core::gpu_mem_info(&free_b, &total_b);
-        const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4;
+        const bool last = k + 1 == n_stages;
+        const uint64_t head_bytes = !last ? 0 : (uint64_t) kit->n * ((uint64_t) n_vocab * 4 + (uint64_t) basalt::kernels::kLogprobStride * 4 + 4) +
+                                                basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4;
+        const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4 + head_bytes;
         // the pockets are tens of MiB: a card that cannot spare them with room left says so, and decisions keep the serial path
         if (want + (64ull << 20) > free_b) {
             e = "CUDA" + std::to_string(sk.dev) + " has " + std::to_string(free_b >> 20) + " MiB free, the pockets want " +
@@ -135,7 +140,23 @@ bool QfnEngine::decision_init(std::string& e) {
                 return false;
             }
         }
-        kit->bytes += (uint64_t) kit->n * (sk.pocket_bytes + floats * 4);
+        if (last) {
+            DecisionKit::Head& h = kit->head;
+            h.dev = sk.dev;
+            if (cudaMalloc((void**) &h.logits, (size_t) kit->n * (size_t) n_vocab * 4) != cudaSuccess ||
+                cudaMalloc((void**) &h.lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4) != cudaSuccess ||
+                cudaMalloc((void**) &h.scratch, basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4) != cudaSuccess ||
+                cudaMalloc((void**) &h.picks, (size_t) kit->n * 4) != cudaSuccess ||
+                cudaMemset(h.picks, 0, (size_t) kit->n * 4) != cudaSuccess ||
+                cudaHostAlloc((void**) &h.h_logits, (size_t) kit->n * (size_t) n_vocab * 4, cudaHostAllocPortable) != cudaSuccess ||
+                cudaHostAlloc((void**) &h.h_lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4, cudaHostAllocPortable) != cudaSuccess) {
+                e = std::string("the head's buffers: ") + cudaGetErrorString(cudaGetLastError());
+                (void) cudaGetLastError();
+                decision_release(*kit);
+                return false;
+            }
+        }
+        kit->bytes += (uint64_t) kit->n * (sk.pocket_bytes + floats * 4) + head_bytes;
     }
     basalt::log::info("basalt serve", "decision pockets: %d x %lld cells on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch each)",
                       kit->n, (long long) kit->cap, n_stages, (double) kit->bytes / 1048576.0);
@@ -173,6 +194,18 @@ void QfnEngine::decision_release(DecisionKit& kit) {
         if (sk.gdn_work != nullptr) (void) cudaFree(sk.gdn_work);
         sk.mem = nullptr;
         sk.gdn_work = nullptr;
+    }
+    DecisionKit::Head& h = kit.head;
+    if (h.logits != nullptr || h.h_logits != nullptr) {
+        const basalt::core::OnDevice on(h.dev);
+        (void) cudaDeviceSynchronize();
+        if (h.logits != nullptr) (void) cudaFree(h.logits);
+        if (h.lp != nullptr) (void) cudaFree(h.lp);
+        if (h.scratch != nullptr) (void) cudaFree(h.scratch);
+        if (h.picks != nullptr) (void) cudaFree(h.picks);
+        if (h.h_logits != nullptr) (void) cudaFreeHost(h.h_logits);
+        if (h.h_lp != nullptr) (void) cudaFreeHost(h.h_lp);
+        h = DecisionKit::Head{};
     }
 }
 
@@ -248,11 +281,12 @@ void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core:
 }
 
 // The rows of `reads` (each: its root and its prompt, of which the rows after the root's prefix are read) in one pass of the prompt path
-// over the pockets: no slot is touched and nothing is kept.  `on_rows` (the last stage's chunk hook) sees the final rows (the head, S3c).
+// over the pockets: no slot is touched and nothing is kept.  The last stage's chunk hook runs the head over each sequence's last row
+// (decision_head); `out` has each sequence's pick, its log probability, the row's logsumexp and logits.
 // The prompt paths' bindings are the stages' own again on every exit, the error and cancellation ones included; the pockets keep nothing
 // to give back.
-bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const decltype(basalt::prefill::Prefill::on_chunk)& on_rows,
-                              const std::function<bool()>& stop, std::string& e) {
+bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
+                              std::string& e) {
     if (dec_ == nullptr) { e = "the decision pockets are not made"; return false; }
     const size_t n = reads.size();
     if (n == 0 || (int) n > dec_->n) { e = "decision pass: the number of sequences does not fit the pockets"; return false; }
@@ -322,11 +356,55 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const decl
     }
     sp.should_stop = stop;
     QfnRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
+    const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return decision_head(R, T, rows, err); };
     const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, e, on_rows);
     std::string fe;
     const bool fin = QfnRead(*this, nullptr, nullptr, 0).finish(fe);   // the read's loans go back before any window runs
     if (ok && !fin) e = fe;
-    return ok && fin;
+    if (!ok || !fin) return false;
+    const DecisionKit::Head& h = dec_->head;
+    out.assign(n, DecisionOut{});
+    for (size_t i = 0; i < n; ++i) {
+        const float* row = h.h_lp + i * (size_t) basalt::kernels::kLogprobStride;
+        std::memcpy(&out[i].pick, row + 2, sizeof(int32_t));   // the likeliest id; its log probability follows
+        out[i].lp = row[3];
+        out[i].lse = row[1];
+        out[i].logits = h.h_logits + i * (size_t) n_vocab;
+    }
+    return true;
+}
+
+// The head over the pass's final rows (the last stage's chunk hook, on that stage's worker thread, its stream synchronized): the logits of
+// each sequence's last row from the card's own head (the single-row path of the token loop: the output mix, then the native head, or
+// the canonical one), then the likeliest id of each row, its log probability and the row's logsumexp (kernels::row_logprobs), and the
+// logits and those values to pinned host memory.
+bool QfnEngine::decision_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err) {
+    DecisionKit::Head& h = dec_->head;
+    const basalt::core::OnDevice on(h.dev);
+    basalt::core::SessionState& hs = multi_gpu ? stages.back()->ss : ss;
+    const basalt::core::WeightTable& hwt = multi_gpu ? stages.back()->wt : wt;
+    const basalt::core::NativeHead& head = multi_gpu ? stages.back()->head : native_head;
+    void* const stream = multi_gpu ? (void*) stages.back()->stream : (void*) main_stream;
+    const int64_t row_floats = g.hc * g.n_embd;
+    for (size_t i = 0; i < rows.size(); ++i) {
+        const int64_t r = rows[i].row0 + rows[i].n - 1;
+        if (r < 0 || r >= T) { err = "decision head: a sequence's last row is outside the chunk"; return false; }
+        basalt::core::BlockBuffers bb = hs.block;
+        bb.R = const_cast<float*>(R) + r * row_floats;
+        float* logits = h.logits + i * (size_t) n_vocab;
+        if (head.loaded() ? !(basalt::core::lm_head_mix(hwt, g, bb, stream, err) && head.run(bb.mixed, logits, stream, err))
+                          : !basalt::core::lm_head(hwt, g, bb, logits, stream, err))
+            return false;
+    }
+    const int n = (int) rows.size();
+    basalt::kernels::row_logprobs(h.logits, n, (int) n_vocab, h.picks, 1, h.lp, h.scratch, stream);
+    if (cudaMemcpyAsync(h.h_logits, h.logits, (size_t) n * (size_t) n_vocab * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream) != cudaSuccess ||
+        cudaMemcpyAsync(h.h_lp, h.lp, (size_t) n * basalt::kernels::kLogprobStride * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream) != cudaSuccess ||
+        cudaStreamSynchronize((cudaStream_t) stream) != cudaSuccess) {
+        err = std::string("decision head: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    return true;
 }
 
 }  // namespace basalt::models::qwen4exp::serve

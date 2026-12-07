@@ -43,6 +43,18 @@ struct DecisionKit {
     int n = 0;
     int64_t cap = 0;
     std::vector<Stage> stage;
+    /// The head of the pass, on the last stage's card: the logits of each sequence's last row (device, `n` x n_vocab), the pick's and
+    /// the row's logsumexp from kernels::row_logprobs (`lp`, kLogprobStride floats a row; `picks` are zeros: the pass's pick is the
+    /// likeliest id it finds), and their pinned host copies.
+    struct Head {
+        int dev = 0;
+        float* logits = nullptr;
+        float* lp = nullptr;
+        float* scratch = nullptr;
+        int32_t* picks = nullptr;
+        float* h_logits = nullptr;   ///< pinned, n x n_vocab
+        float* h_lp = nullptr;       ///< pinned, n x kLogprobStride
+    } head;
     uint64_t bytes = 0;                                  ///< device memory taken, all stages
 };
 
@@ -51,6 +63,14 @@ struct DecisionRead {
     const DecisionRoot* root = nullptr;
     const int32_t* ids = nullptr;
     int64_t n = 0;
+};
+
+/// What a pass found for a decision: its greedy pick (the likeliest id of the prompt's last row, ties to the lower id), the pick's log
+/// probability and the row's logsumexp, and the row's raw head logits (n_vocab floats, host memory valid until the next pass).
+struct DecisionOut {
+    int32_t pick = 0;
+    float lp = 0, lse = 0;
+    const float* logits = nullptr;
 };
 
 }  // namespace basalt::models::qwen4exp::serve
