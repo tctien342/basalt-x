@@ -28,6 +28,7 @@ from serve.config import (  # noqa: E402
     check_engine_flags,
     engine_flags_of,
     load_config_file,
+    mini_python,
     model_settings,
     running_count,
     parse_settings,
@@ -578,7 +579,9 @@ class EveryOption(unittest.TestCase):
             if name in ("api-key", "api-key-file", "engine-bin", "grammar", "kv-pool", "no-kv-pool"):
                 continue
             v = "localhost" if name == "host" else self.sample(act)
-            if isinstance(act, argparse._AppendAction):
+            if act.type is mini_python:                    # a JSON object on the command line, an object in the file
+                cli, cfgv = ["--" + name, '{"venv": "/v"}'], {"venv": "/v"}
+            elif isinstance(act, argparse._AppendAction):
                 cli, cfgv = ["--" + name, str(v)], [v]
             elif v is True:
                 cli, cfgv = ["--" + name], True

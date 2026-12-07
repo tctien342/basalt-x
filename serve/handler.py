@@ -1034,7 +1034,8 @@ def make_handler(target: Service | Router):
             checked_return_progress(req)                      # and a return_progress that is not a boolean
             max_new = _checked_max_tokens(req, "max_completion_tokens", "max_tokens")   # 0/-1: the rest of the context
             mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, req.get("response_format"),
-                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")))
+                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")),
+                                          raw_tools=req.get("tools"))
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
                 tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini))
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming
@@ -1195,7 +1196,8 @@ def make_handler(target: Service | Router):
                 raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
             try:
                 mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, responses_api.text_format(req),
-                                              any(req.get(k) is not None for k in ("grammar", "grammar_schema")))
+                                              any(req.get(k) is not None for k in ("grammar", "grammar_schema")),
+                                              raw_tools=req.get("tools"))
             except ValueError as e:
                 raise ResponsesError(str(e), "tools") from None
             try:
@@ -1539,7 +1541,8 @@ def make_handler(target: Service | Router):
             except ValueError as e:
                 raise ValueError(str(e).replace("response_format json_schema and json_object", "output_config.format json_schema")) from None
             mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, response_format,
-                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")))
+                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")),
+                                          raw_tools=req.get("tools"))
             req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
                 tools, req.get("tool_choice"), req.get("tools"), response_format, mini))
             self.svc.reasoning_budget(req)                         # a bad value is a 400 before streaming

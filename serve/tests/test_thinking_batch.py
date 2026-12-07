@@ -6,14 +6,19 @@ never reach the client, which sees a reasoning notice instead; client calls pass
 """
 from __future__ import annotations
 
+import contextlib
 import http.client
+import io
 import json
+import sys
 import tempfile
 import threading
+import types
 import unittest
 from pathlib import Path
+from unittest import mock
 
-from serve import mini_batch
+from serve import mini_batch, server
 from serve.api.openai import openai_chunks, openai_collect
 from serve.config import build_parser, model_settings
 from serve.engine.mock import MockEngine
@@ -162,11 +167,11 @@ class Notice(unittest.TestCase):
             calc("a", "1000/7"), {"id": "h", "tool": "calculate", "expr": "0xDEADBEEF*3", "base": 16},
             {"id": "r", "tool": "regex", "operation": "count", "pattern": "r", "text": "strawberry"},
             calc("bad", "1/0")]}), "", 1))
-        self.assertIn("3/4 succeeded", text)
-        self.assertIn("`a · 1000/7` → `1000/7 ≈ 142.857", text)
-        self.assertIn("`h · 0xDEADBEEF*3` → `11207785677 (digits 29c093ccd)`", text)
-        self.assertIn("`r` → `3`", text)
-        self.assertIn("division by zero", text)
+        self.assertIn("**🧮 Tools** · 3/4 ok", text)
+        self.assertIn("1000/7       → 1000/7 ≈ 142.857", text)
+        self.assertIn("0xDEADBEEF*3 → 11207785677 (digits 29c093ccd)", text)
+        self.assertIn("count /r/    → 3", text)
+        self.assertIn("1/0          → ✗ division by zero", text)
 
 
 class Continuation(unittest.TestCase):
@@ -178,7 +183,7 @@ class Continuation(unittest.TestCase):
                 ids, evs, done = run(svc, [{"role": "user", "content": "compute"}], {"reasoning_effort": effort})
                 self.assertEqual(joined(evs, "content"), "10")
                 reasoning = joined(evs, "reasoning")
-                self.assertIn("🧮 Tool batch** · 2/2 succeeded", reasoning)
+                self.assertIn("🧮 Tools** · 2/2 ok", reasoning)
                 self.assertTrue(reasoning.endswith("Verified."))
                 self.assertNotIn(mini_batch.TOOL_NAME, reasoning)
                 self.assertEqual(len(engine.requests), 2)
@@ -211,7 +216,7 @@ class Continuation(unittest.TestCase):
                                "Both verified.</think>84"])
         _, evs, _ = run(svc, [{"role": "user", "content": "Compute."}], {"reasoning_effort": "max"})
         reasoning = joined(evs, "reasoning")
-        self.assertEqual(reasoning.count("1/1 succeeded"), 2)
+        self.assertEqual(reasoning.count("1/1 ok"), 2)
         self.assertIn("Now double it.", reasoning)
         self.assertEqual(joined(evs, "content").strip(), "84")
         self.assertEqual(len(engine.requests), 3)
@@ -231,7 +236,7 @@ class Continuation(unittest.TestCase):
         ids, evs, _ = run(svc, [{"role": "user", "content": "compute"}], {"reasoning_effort": "xhigh"})
         self.assertNotIn(mini_batch.TOOL_NAME, svc.tok.decode(ids))
         self.assertEqual(len(engine.requests), 1)
-        self.assertNotIn("Tool batch", joined(evs, "reasoning"))
+        self.assertNotIn("Tools**", joined(evs, "reasoning"))
 
 
 class Policy(unittest.TestCase):
@@ -333,7 +338,7 @@ class Http(unittest.TestCase):
         self.assertEqual(names[-1], mini_batch.TOOL_NAME)
         reasoning = "".join(c["text"] for part in done["output"] if part["type"] == "reasoning"
                             for c in part["content"])
-        self.assertIn("🧮 Tool batch** · 1/1 succeeded", reasoning)
+        self.assertIn("🧮 Tools** · 1/1 ok", reasoning)
         self.assertIn("9234", reasoning)
         self.assertIn("The calculator confirmed the value.", reasoning)
         answer = "".join(c["text"] for part in done["output"] if part["type"] == "message"
@@ -352,7 +357,7 @@ class Http(unittest.TestCase):
         content = "".join(d.get("content") or "" for d in deltas)
         reasoning = "".join(d.get("reasoning_content") or d.get("reasoning") or "" for d in deltas)
         self.assertEqual(content, "7006652")
-        self.assertIn("`p · 1234*5678` → `7006652`", reasoning)
+        self.assertIn("1234*5678 → 7006652", reasoning)
         self.assertNotIn(mini_batch.TOOL_NAME, payload)
         self.assertFalse(any(d.get("tool_calls") for d in deltas))
 
@@ -365,8 +370,210 @@ class Http(unittest.TestCase):
         body = openai_collect(openai_chunks(svc, request, ids, thinking, tools, total, threading.Event()))
         message = body["choices"][0]["message"]
         self.assertEqual(message["content"], "391")
-        self.assertIn("1/1 succeeded", message["reasoning_content"])
+        self.assertIn("1/1 ok", message["reasoning_content"])
         self.assertNotIn("tool_calls", message)
+
+
+class FakeSandbox:
+    """serve.sandbox.Sandbox's run(): one scripted result, the runs recorded."""
+
+    def __init__(self, **result):
+        self.result = {"ok": True, "exit": 0, "stdout": "", "stderr": "", "error": None, "ms": 420, "timed_out": False,
+                       "killed": False, "truncated": False, **result}
+        self.calls = []
+
+    def run(self, code, timeout):
+        self.calls.append((code, timeout))
+        return self.result
+
+
+def python_service(scripts, box=None, **kw):
+    svc, engine = service(scripts, **kw)
+    svc.mini_sandbox = box if box is not None else FakeSandbox(stdout="391\n")
+    return svc, engine
+
+
+def python_call(code="print(17*23)"):
+    return frame({"id": "p", "tool": "python", "code": code})
+
+
+class PythonItems(unittest.TestCase):
+    def test_the_variant_follows_the_server_the_client_tools_and_the_helper_flag(self):
+        svc, _ = python_service(["OK"])
+        weather = [{"name": "get_weather", "parameters": {"type": "object", "properties": {}}}]
+        self.assertEqual(svc.mini_tools_on(None, weather, {}), "python")
+        self.assertEqual(svc.mini_tools_on(None, None, {}), "python")
+        for code_tool in ("Bash", "shell", "exec_command", "terminal", "code_interpreter"):
+            with self.subTest(tool=code_tool):
+                tools = [*weather, {"name": code_tool, "parameters": {"type": "object", "properties": {}}}]
+                self.assertIs(svc.mini_tools_on(None, tools, {}), True)
+        # the raw list wins over the normalized one: a hosted tool has no normalized form
+        self.assertIs(svc.mini_tools_on(None, weather, {}, raw_tools=[{"type": "local_shell"}]), True)
+        self.assertEqual(svc.mini_tools_on(None, weather, {}, raw_tools=[{"type": "web_search"}]), "python")
+        self.assertFalse(svc.mini_tools_on("none", weather, {}))
+        self.assertFalse(svc.mini_tools_on(None, weather, {}, None, True))
+        svc.mini_sandbox = None
+        self.assertIs(svc.mini_tools_on(None, weather, {}), True)
+        off, _ = python_service(["OK"], enabled=False)
+        self.assertFalse(off.mini_tools_on(None, weather, {}))
+
+    def test_each_variant_is_a_fixed_prefix_and_thinking_off_is_unchanged(self):
+        svc, _ = python_service(["OK"])
+        render = lambda msgs, kw, raw=None: svc.tok.decode(svc.prepare(
+            msgs, None, kw, 512, mini=svc.mini_tools_on(None, None, kw, raw_tools=raw))[0])
+        one = [{"role": "system", "content": "Fixed prefix."}, {"role": "user", "content": "First."}]
+        two = one + [{"role": "assistant", "content": "One."}, {"role": "user", "content": "Second."}]
+        high = {"reasoning_effort": "high"}
+        a, b = render(one, high), render(two, high)
+        self.assertEqual(a.split("First.")[0], b.split("First.")[0])
+        self.assertEqual(a.count(mini_batch.INSTRUCTIONS_PYTHON), 1)
+        self.assertIn('"python"', a)
+        self.assertLess(a.index(mini_batch.INSTRUCTIONS_PYTHON), a.index("Fixed prefix."))
+        shell = render(one, high, [{"type": "function", "function": {"name": "bash"}}])
+        self.assertEqual(shell.count(mini_batch.INSTRUCTIONS), 1)
+        self.assertNotIn(mini_batch.INSTRUCTIONS_PYTHON, shell)
+        self.assertNotIn('"python"', shell)
+        self.assertNotIn(mini_batch.TOOL_NAME, render(one, {"enable_thinking": False}))
+        self.assertEqual(render(one, {"enable_thinking": False}), render(one, {"enable_thinking": False}, [{"type": "local_shell"}]))
+
+    def test_the_grammar_lists_the_variants_own_tool(self):
+        svc, _ = python_service(["OK"], grammar=True, grammar_engine=True)
+        tools = [{"name": "get_weather", "parameters": {"type": "object", "properties": {}}}]
+        text = json.dumps(svc.grammar_for(tools, None, tools, None, "python"))
+        self.assertIn('"python"', text)
+        self.assertNotIn('"python"', json.dumps(svc.grammar_for(tools, None, tools, None, True)))
+
+    def test_a_python_item_runs_in_the_sandbox_and_the_model_reads_its_output(self):
+        box = FakeSandbox(stdout="391\n")
+        first = "Checking.\n" + python_call()
+        svc, engine = python_service([first, "Matches.</think>391"], box)
+        _, evs, _ = run(svc, [{"role": "user", "content": "17*23?"}], {"reasoning_effort": "high"})
+        self.assertEqual(joined(evs, "content"), "391")
+        self.assertEqual([code for code, _ in box.calls], ["print(17*23)"])
+        self.assertLessEqual(box.calls[0][1], mini_batch.PYTHON_BUDGET_S)
+        (a, _), (b, _) = engine.requests
+        suffix = svc.tok.decode(b[len(a) + len(svc.tok.encode(first, parse_special=True)):])
+        self.assertIn('[{"id":"p","stdout":"391\\n","exit":0,"ms":420}]', suffix)
+        self.assertNotIn("print(17*23)", suffix)                      # the model's own code is not echoed back
+        reasoning = joined(evs, "reasoning")
+        self.assertIn("**🐍 Python** · ok · 0.42 s\n```python\nprint(17*23)\n```\n```text\n391\n```", reasoning)
+        self.assertNotIn(mini_batch.TOOL_NAME, reasoning)
+        self.assertTrue(reasoning.endswith("Matches."))
+
+    def test_a_python_error_reaches_the_model_and_the_notice(self):
+        box = FakeSandbox(ok=False, exit=1, stderr='Traceback (most recent call last):\n  File "/tmp/main.py", line 1, in <module>\n'
+                                                   "NameError: name 'x' is not defined\n")
+        svc, engine = python_service([python_call("print(x)"), "Fixed.</think>done"], box)
+        _, evs, _ = run(svc, [{"role": "user", "content": "go"}], {"reasoning_effort": "high"})
+        (a, _), (b, _) = engine.requests
+        self.assertIn("NameError: name 'x' is not defined (line 1)", svc.tok.decode(b[len(a):]))
+        self.assertIn("**🐍 Python** · error · NameError (line 1)", joined(evs, "reasoning"))
+
+    def test_a_client_with_its_own_shell_gets_no_python_item(self):
+        box = FakeSandbox(stdout="never\n")
+        svc, engine = python_service([python_call(), "OK.</think>fine"], box)
+        tools = [{"name": "bash", "parameters": {"type": "object", "properties": {"cmd": {"type": "string"}}}}]
+        _, evs, _ = run(svc, [{"role": "user", "content": "go"}], {"reasoning_effort": "high"}, tools=tools)
+        self.assertEqual(box.calls, [])
+        (a, _), (b, _) = engine.requests
+        self.assertIn("tool must be calculate, datetime or regex", svc.tok.decode(b[len(a):]))
+        self.assertNotIn("Python", joined(evs, "reasoning"))
+
+    def test_six_batches_are_allowed_and_a_seventh_is_answered_then_stopped(self):
+        svc, engine = python_service([python_call()] * 9)
+        _, evs, done = run(svc, [{"role": "user", "content": "loop"}], {"reasoning_effort": "high"})
+        self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
+        self.assertEqual(joined(evs, "reasoning").count("**🐍 Python** · ok"), mini_batch.MAX_BATCHES)
+        self.assertIn("batch limit", joined(evs, "reasoning"))
+        self.assertEqual(len(svc.mini_sandbox.calls), mini_batch.MAX_BATCHES)
+
+
+class PythonHttp(unittest.TestCase):
+    """The client's raw tool list reaches the choice of variant through each API's handler."""
+    post = Http.post
+
+    def variant(self, path, req):
+        svc, engine = python_service(["OK.</think>fine"])
+        status, payload = self.post(svc, path, {"model": svc.model, "reasoning_effort": "high", "stream": False, **req})
+        self.assertEqual(status, 200, payload)
+        prompt = svc.tok.decode(engine.requests[0][0])
+        self.assertEqual(prompt.count(mini_batch.INSTRUCTIONS_PYTHON) + prompt.count(mini_batch.INSTRUCTIONS), 1, prompt[:300])
+        return mini_batch.INSTRUCTIONS_PYTHON in prompt
+
+    def test_chat_responses_and_anthropic_tool_lists(self):
+        weather = {"type": "function", "function": {"name": "get_weather", "parameters": {"type": "object", "properties": {}}}}
+        bash = {"type": "function", "function": {"name": "Bash", "parameters": {"type": "object", "properties": {}}}}
+        chat = lambda tools: self.variant("/v1/chat/completions", {"messages": [{"role": "user", "content": "hi"}], "tools": tools})
+        self.assertTrue(chat([weather]))
+        self.assertFalse(chat([weather, bash]))
+        flat = lambda name: {"type": "function", "name": name, "parameters": {"type": "object", "properties": {}}}
+        respond = lambda tools: self.variant("/v1/responses", {"input": "hi", "tools": tools})
+        self.assertTrue(respond([flat("get_weather")]))
+        self.assertFalse(respond([flat("exec_command")]))
+        self.assertFalse(respond([flat("get_weather"), {"type": "local_shell"}]))
+        self.assertFalse(respond([{"type": "code_interpreter", "container": {"type": "auto"}}]))
+        message = lambda tools: self.variant("/v1/messages", {"max_tokens": 256, "messages": [{"role": "user", "content": "hi"}], "tools": tools})
+        schema = {"type": "object", "properties": {}}
+        self.assertTrue(message([{"name": "get_weather", "input_schema": schema}]))
+        self.assertFalse(message([{"name": "bash", "type": "bash_20250124"}]))
+        self.assertFalse(message([{"name": "run_command", "input_schema": schema}]))
+
+
+class PythonConfig(unittest.TestCase):
+    def parse(self, *argv):
+        return build_parser().parse_args(list(argv)).mini_tools_python
+
+    def test_off_by_default_and_defaults_filled_in(self):
+        self.assertIsNone(self.parse())
+        self.assertEqual(self.parse("--mini-tools-python", '{"venv": "/opt/v"}'),
+                         {"venv": "/opt/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 2})
+        self.assertEqual(self.parse("--mini-tools-python", '{"venv": "/v", "cpu-s": 5, "wall_s": 9, "mem-mib": 512, "concurrency": 1}'),
+                         {"venv": "/v", "cpu_s": 5, "wall_s": 9, "mem_mib": 512, "concurrency": 1})
+
+    def test_bad_values_are_refused_with_the_key_named(self):
+        for text, hint in (("{}", "venv"), ('{"venv": ""}', "venv"), ('{"venv": 5}', "venv"), ("[]", "object"), ("nope", "JSON"),
+                           ('{"venv": "/v", "cpu-s": 0}', "cpu-s"), ('{"venv": "/v", "mem-mib": 1.5}', "mem-mib"),
+                           ('{"venv": "/v", "concurrency": true}', "concurrency"), ('{"venv": "/v", "network": true}', "network")):
+            with self.subTest(text=text), self.assertRaises(SystemExit):
+                with contextlib.redirect_stderr(io.StringIO()) as err:
+                    self.parse("--mini-tools-python", text)
+            self.assertIn(hint, err.getvalue())
+
+    def test_the_config_file_takes_the_block_under_server(self):
+        with tempfile.TemporaryDirectory() as directory:
+            cfg = Path(directory) / "basalt.json"
+            for server, expected in (({"mini-tools-helper": True, "mini-tools-python": {"venv": "/opt/v", "cpu-s": 7}},
+                                      {"venv": "/opt/v", "cpu_s": 7, "wall_s": 15, "mem_mib": 1024, "concurrency": 2}),
+                                     ({"mini-tools-helper": True}, None)):
+                cfg.write_text(json.dumps({"version": 2, "models": [{"model": "mock.basalt"}], "server": server}))
+                opts = model_settings(build_parser(), ["--config", str(cfg)])[0][0]
+                self.assertEqual(opts.mini_tools_python, expected)
+            cfg.write_text(json.dumps({"version": 2, "models": [{"model": "mock.basalt"}], "server": {"mini-tools-python": "/opt/v"}}))
+            with self.assertRaisesRegex(ValueError, "mini-tools-python: an object"):
+                model_settings(build_parser(), ["--config", str(cfg)])
+
+    def test_the_server_builds_one_sandbox_and_logs_an_unusable_one_once(self):
+        built = []
+
+        class Fake:
+            def __init__(self, **kw):
+                built.append(kw)
+
+            def problem(self):
+                return "bwrap not found" if fail else None
+
+        module = types.ModuleType("serve.sandbox")
+        module.Sandbox = Fake
+        opts = build_parser().parse_args(["--mini-tools-helper", "--mini-tools-python", '{"venv": "/v"}'])
+        for fail, expect_sandbox in ((False, True), (True, False)):
+            built.clear()
+            with mock.patch.dict(sys.modules, {"serve.sandbox": module}), contextlib.redirect_stdout(io.StringIO()) as out:
+                sandbox = server.mini_sandbox_of(opts)
+            self.assertEqual(sandbox is not None, expect_sandbox)
+            self.assertEqual(built, [{"venv": "/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 2}])
+            self.assertEqual(("python items are off: bwrap not found" in out.getvalue()), not expect_sandbox)
+        for argv in ([], ["--mini-tools-helper"], ["--mini-tools-python", '{"venv": "/v"}']):
+            self.assertIsNone(server.mini_sandbox_of(build_parser().parse_args(argv)))
 
 
 if __name__ == "__main__":

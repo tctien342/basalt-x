@@ -2,12 +2,15 @@
 
 The model calls `engine_mini_batch` in its ordinary tool-call format; the server runs the batch, appends a `tool` turn
 with the results and a new assistant turn that opens thinking, and the reply goes on. The call and its results never
-reach the client: the stream gets a short reasoning notice made from the results. Pure Python, no file, network or
-code execution; every tool is bounded in input, time and output.
+reach the client: the stream gets a short reasoning notice made from the results. The calculator, datetime and regex
+tools are pure Python with no file or network access; `python` items run in the sandbox (serve/sandbox.py) the server
+hands to `execute`, only when it has one and the client offers no code tool of its own. Every tool is bounded in
+input, time and output.
 """
 from __future__ import annotations
 
 import ast
+import calendar
 import datetime as dt
 import itertools
 import json
@@ -15,6 +18,7 @@ import keyword
 import math
 import operator
 import re
+import time
 from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -22,49 +26,106 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import regex
 
 MAX_BODY = 16384            # characters of one call's body; a longer call is answered with an error
-MAX_BATCHES = 4             # batches per reply; later ones are answered with an error
+MAX_BATCHES = 6             # batches per reply (python debug loops); later ones are answered with an error
 MAX_ITEMS = 8
+MAX_CODE = 8192             # bytes of one python item's code
+PYTHON_BUDGET_S = 30.0      # wall time all python items of one batch share
 TOOL_NAME = "engine_mini_batch"
-TOOL = {
-    "name": TOOL_NAME,
-    "description": "Server-internal helpers. Batch up to eight ordered calls; earlier successful calculator IDs are variables.",
-    "parameters": {
-        "type": "object",
-        "properties": {"calls": {
-            "type": "array", "minItems": 1, "maxItems": MAX_ITEMS,
-            "items": {
-                "type": "object",
-                "properties": {
-                    "id": {"type": "string"},
-                    "tool": {"type": "string", "enum": ["calculate", "datetime", "regex"]},
-                    "expr": {"type": "string", "description": "Exact arithmetic: + - * / // % **, 0x/0b/0o "
-                             "literals, abs, min, max, floor, ceil, round(x,n), isqrt, gcd, lcm, comb, perm."},
-                    "operation": {"type": "string", "enum": ["now", "convert", "add_days", "difference", "find", "count"]},
-                    **{key: {"type": "string"} for key in
-                       ("timezone", "value", "start", "end", "pattern", "text", "flags")},
-                    **{key: {"type": "integer"} for key in ("days", "base")},
-                },
-                "required": ["id", "tool"], "additionalProperties": False,
-            },
-        }},
-        "required": ["calls"], "additionalProperties": False,
-    },
+_CALL_FIELDS = {
+    "id": {"type": "string"},
+    "expr": {"type": "string", "description": "Exact arithmetic: + - * / // % **, abs, min, max, floor, ceil, round(x,n), isqrt, gcd, lcm, comb, perm."},
+    "operation": {"type": "string", "enum": ["now", "convert", "add", "difference", "find", "count"]},
+    **{key: {"type": "string"} for key in ("timezone", "value", "start", "end", "pattern", "text", "flags", "unit")},
+    **{key: {"type": "integer"} for key in ("amount", "base")},
 }
-INSTRUCTIONS = (
+
+
+def _tool(python: bool) -> dict:
+    fields = dict(_CALL_FIELDS)
+    if python:
+        fields["code"] = {"type": "string", "description": "Python 3; print() results. Calculator ids are not variables here."}
+    return {
+        "name": TOOL_NAME,
+        "description": "Server-internal helpers. Batch up to eight ordered calls; earlier successful calculator IDs are variables.",
+        "parameters": {
+            "type": "object",
+            "properties": {"calls": {
+                "type": "array", "minItems": 1, "maxItems": MAX_ITEMS,
+                "items": {
+                    "type": "object",
+                    "properties": {**fields, "tool": {"type": "string", "enum": ["calculate", "datetime", "regex"]
+                                                      + (["python"] if python else [])}},
+                    "required": ["id", "tool"], "additionalProperties": False,
+                },
+            }},
+            "required": ["calls"], "additionalProperties": False,
+        },
+    }
+
+
+TOOL = _tool(False)
+TOOL_PYTHON = _tool(True)
+_BASE_INSTRUCTIONS = (
     'During thinking, use engine_mini_batch in the normal tool-call format to verify every quantity you calculate '
-    'and report to the user, including incidental totals, estimates and unit conversions. '
-    'Treat mental arithmetic as unverified until a successful calculator result. '
-    'Do not use bash or Python as a substitute. Emit the call on its own line and wait for its result. '
-    'For example, pass calls=[{"id":"a","tool":"calculate","expr":"3**2"},'
-    '{"id":"b","tool":"calculate","expr":"a*12312/12"}]. '
-    'calculate base (2-36) also shows an integer result in that base. '
-    'Datetime: now (optional IANA timezone, default UTC); convert (value: ISO timestamp with offset; timezone); '
-    'add_days (value: ISO date; integer days); difference (start, end: two ISO dates give days, two ISO timestamps '
-    'give elapsed seconds; timestamps without an offset use timezone, default UTC). '
-    'For regex use pattern, optional text and optional ims flags; count also counts letters or words. '
-    'If a batch reports an error, correct the expression and retry, or state the uncertainty in the final answer. '
+    'and report, including incidental totals, estimates and unit conversions; mental arithmetic is unverified until a '
+    'successful result. Call as soon as a check is useful, on its own line with no answer text before it, then wait. '
+    'Example: calls=[{"id":"a","tool":"calculate","expr":"3**2*12312/12"}]. '
+    'calculate: base (2-36) also gives an integer\'s digits. '
+    'datetime (timezone: IANA name, default UTC): now; convert (value: ISO timestamp with offset); add (value: ISO date '
+    'or timestamp; integer amount; unit minutes, hours, days, weeks, months or years; months and years clamp to the '
+    'month end); difference (start, end: two dates give days, two timestamps give seconds, offset-less ones in timezone). '
+    'regex: pattern, optional text and ims flags; count also counts letters or words. '
+)
+_PYTHON_INSTRUCTIONS = (
+    'python (code): Python 3 with numpy, sympy and mpmath, no network or files, for what calculate cannot do: '
+    'multi-step numbers, statistics, simulation, brute-force checks of a count or algorithm, algebra, counting in text '
+    'the user gave, testing a formula on cases. print() final values; prefer exact results (integers, fractions, '
+    'sympy), fixed seeds and runs of a few seconds. If the output differs from your reasoning, find out why before '
+    'answering. '
+)
+_END_INSTRUCTIONS = (
+    'On an error, fix the call or code and retry (a few times), or state the uncertainty. '
     'After a successful result, continue the answer or make the requested client tool call.'
 )
+INSTRUCTIONS = _BASE_INSTRUCTIONS + "Do not use bash or Python as a substitute. " + _END_INSTRUCTIONS
+INSTRUCTIONS_PYTHON = _BASE_INSTRUCTIONS + _PYTHON_INSTRUCTIONS + _END_INSTRUCTIONS
+
+
+def helper(python: bool) -> tuple[str, dict]:
+    """The leading system text and the private tool of one request: two fixed variants, each prefix-cacheable."""
+    return (INSTRUCTIONS_PYTHON, TOOL_PYTHON) if python else (INSTRUCTIONS, TOOL)
+
+
+# Client tools that run code of their own: a request with one gets no python item (its model uses that tool).
+_CODE_WORDS = frozenset("bash sh zsh shell powershell cmd python python3 ipython jupyter terminal exec execute "
+                        "interpreter repl".split())
+_CODE_NAMES = frozenset("run_command run_code run_shell_command code_interpreter code_execution local_shell "
+                        "execute_code exec_command container.exec".split())
+_CODE_TYPES = ("local_shell", "code_interpreter", "shell")
+_CODE_TYPE_PREFIXES = ("bash_", "code_execution_")
+
+
+def client_runs_code(tools) -> bool:
+    """Whether the client's own tool list (any API's raw shape) offers a code-execution tool: a function whose name has
+    a word like bash, shell, python, exec or terminal, or a hosted type like local_shell, code_interpreter, bash_*."""
+    for tool in tools if isinstance(tools, list) else ():
+        if not isinstance(tool, dict):
+            continue
+        kind = tool.get("type")
+        function = tool.get("function") if isinstance(tool.get("function"), dict) else {}
+        name = tool.get("name") if isinstance(tool.get("name"), str) else function.get("name")
+        if isinstance(kind, str) and (kind in _CODE_TYPES or kind.startswith(_CODE_TYPE_PREFIXES)):
+            return True
+        if isinstance(name, str):
+            low = name.lower()
+            words = re.split(r"[^a-z0-9]+", re.sub(r"(?<=[a-z0-9])(?=[A-Z])", " ", name).lower())
+            if low in _CODE_NAMES or _CODE_WORDS.intersection(words):
+                return True
+        if client_runs_code(tool.get("tools")):          # a Responses namespace
+            return True
+    return False
+
+
 _IDENTIFIER = re.compile(r"[A-Za-z_][A-Za-z_0-9]{0,31}")
 _NUMBER = re.compile(r"(?:[0-9]+(?:\.[0-9]*)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?|0[xX][0-9a-fA-F]+|0[bB][01]+|0[oO][0-7]+")
 _BINARY = {ast.Add: operator.add, ast.Sub: operator.sub, ast.Mult: operator.mul,
@@ -182,7 +243,10 @@ def _digits(number: int, base: int) -> str:
     return "-" * (number < 0) + ("".join(reversed(out)) or "0")
 
 
-_DATE_FIELDS = {"now": (), "convert": ("value",), "add_days": ("value", "days"), "difference": ("start", "end")}
+_DATE_FIELDS = {"now": (), "convert": ("value",), "add": ("value", "amount", "unit"), "add_days": ("value", "days"),
+                "difference": ("start", "end")}
+_WEEKDAYS = ("Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday")
+_UNIT_LIMITS = {"minutes": 10 ** 8, "hours": 10 ** 7, "days": 366000, "weeks": 52000, "months": 12000, "years": 1000}
 
 
 def _zone(name):
@@ -220,26 +284,50 @@ def _aware(value, zone):
     return local
 
 
-def date_result(operation="now", timezone="UTC", **args):
+def _added(value, amount, unit):
+    """`value` (a date or timestamp) plus a whole number of `unit`s, and whether a month or year step had to clamp the
+    day to the end of the month."""
+    if unit not in _UNIT_LIMITS:
+        raise ValueError("unit must be minutes, hours, days, weeks, months or years")
+    if type(amount) is not int or abs(amount) > _UNIT_LIMITS[unit]:
+        raise ValueError(f"amount must be an integer within -{_UNIT_LIMITS[unit]}..{_UNIT_LIMITS[unit]} for {unit}")
+    day = _parse(_iso_date_or_timestamp, value, "value", "date or timestamp like 2026-11-12 or 2026-11-12T09:30:00Z")
+    if unit in ("minutes", "hours") and not isinstance(day, dt.datetime):
+        raise ValueError(f"{unit} need a timestamp value like 2026-11-12T09:30:00Z, not a date")
+    try:
+        if unit in ("months", "years"):
+            months = day.year * 12 + day.month - 1 + amount * (12 if unit == "years" else 1)
+            year, month = divmod(months, 12)
+            last = calendar.monthrange(year, month + 1)[1]
+            return day.replace(year=year, month=month + 1, day=min(day.day, last)).isoformat(), day.day > last
+        return (day + dt.timedelta(**{unit: amount})).isoformat(), False
+    except (OverflowError, ValueError):
+        raise ValueError("the result is outside the supported date range") from None
+
+
+def _date(operation="now", timezone="UTC", **args):
+    """One datetime item: (value, clamped)."""
     zone = _zone(timezone)
     if not isinstance(operation, str) or operation not in _DATE_FIELDS:
-        raise ValueError("datetime operation must be now, convert, add_days or difference")
+        raise ValueError("datetime operation must be now, convert, add or difference")
     fields = _DATE_FIELDS[operation]
     if set(args) != set(fields):
         raise ValueError(f"{operation} takes " + (" and ".join(fields) + " (timezone optional)" if fields else "only timezone"))
     if operation == "now":
-        return dt.datetime.now(zone).isoformat()
+        return dt.datetime.now(zone).isoformat(), False
     if operation == "convert":
         value = _parse(dt.datetime.fromisoformat, args["value"], "value", "timestamp with an offset, like 2026-11-12T09:30:00Z")
         if value.tzinfo is None:
             raise ValueError("convert requires an ISO timestamp with an offset or Z, like 2026-11-12T09:30:00Z")
-        return value.astimezone(zone).isoformat()
+        return value.astimezone(zone).isoformat(), False
+    if operation == "add":
+        return _added(args["value"], args["amount"], args["unit"])
     if operation == "add_days":
         if type(args["days"]) is not int or abs(args["days"]) > 366000:
             raise ValueError("days must be an integer within -366000..366000")
         day = _parse(dt.date.fromisoformat, args["value"], "value", "date like 2026-11-12")
         try:
-            return (day + dt.timedelta(days=args["days"])).isoformat()
+            return (day + dt.timedelta(days=args["days"])).isoformat(), False
         except OverflowError:
             raise ValueError("the result is outside the supported date range") from None
     start, end = (_parse(_iso_date_or_timestamp, args[key], key, "date or timestamp like 2026-11-12 or 2026-11-12T09:30:00Z")
@@ -248,8 +336,23 @@ def date_result(operation="now", timezone="UTC", **args):
         raise ValueError("difference requires two dates or two timestamps")
     if isinstance(start, dt.datetime):
         seconds = (_aware(end, zone).astimezone(dt.timezone.utc) - _aware(start, zone).astimezone(dt.timezone.utc)).total_seconds()
-        return int(seconds) if seconds == int(seconds) else seconds
-    return (end - start).days
+        return (int(seconds) if seconds == int(seconds) else seconds), False
+    return (end - start).days, False
+
+
+def date_result(operation="now", timezone="UTC", **args):
+    return _date(operation, timezone, **args)[0]
+
+
+def date_row(**args) -> dict:
+    """A datetime item's result: the value, the weekday of a date or timestamp, and whether the day was clamped."""
+    value, clamped = _date(**args)
+    row = {"value": value}
+    if isinstance(value, str):
+        row["weekday"] = _WEEKDAYS[dt.datetime.fromisoformat(value).weekday()]
+    if clamped:
+        row["clamped"] = True
+    return row
 
 
 def regex_result(default_text, pattern, text=None, flags="", operation="find"):
@@ -280,13 +383,83 @@ def regex_result(default_text, pattern, text=None, flags="", operation="find"):
 
 
 _FIELDS = {"calculate": ("expr", "base"),
-           "datetime": ("operation", "timezone", "value", "start", "end", "days"),
-           "regex": ("pattern", "text", "flags", "operation")}
+           "datetime": ("operation", "timezone", "value", "start", "end", "days", "amount", "unit"),
+           "regex": ("pattern", "text", "flags", "operation"),
+           "python": ("code",)}
+_LIBRARY_FRAME = re.compile(r"site-packages|dist-packages|/lib/python|<frozen")
+_TRACE_FRAME = re.compile(r'File "([^"]*)", line (\d+)')
 
 
-def execute(body, source, batch_number):
+def _label(tool, args) -> str:
+    """What the notice shows for an item: the expression, the datetime request, the regex."""
+    if tool == "calculate":
+        return str(args.get("expr"))
+    if tool == "datetime":
+        keys = ("operation", "value", "start", "end", "amount", "unit", "days", "timezone")
+        return " ".join(str(args[k]) for k in keys if args.get(k) is not None) or "now"
+    if tool == "regex":
+        return f"{args.get('operation', 'find')} /{args.get('pattern')}/"
+    return tool
+
+
+def _python_error(res) -> str:
+    """One actionable line for a failed run: the exception and the script's line, or what the sandbox did."""
+    stderr = (res.get("stderr") or "").strip()
+    if res.get("timed_out"):
+        return "timed out; use less work or a simpler method"
+    if res.get("error"):
+        return str(res["error"])[:200]
+    lines = [x for x in stderr.splitlines() if x.strip()]
+    last = lines[-1] if lines else ""
+    if res.get("killed") and not last:
+        return "killed by the sandbox (memory, process or CPU limit); use less memory or work"
+    if not last or last[0].isspace() or last.startswith(("File ", "Traceback")):
+        return (f"exit code {res.get('exit')}" + (f"; stderr: {stderr[-200:]}" if stderr else ""))[:300]
+    frames = [int(n) for name, n in _TRACE_FRAME.findall(stderr) if not _LIBRARY_FRAME.search(name)]
+    return last[:160] + (f" (line {frames[-1]})" if frames else "")
+
+
+def _python_row(sandbox, code, started) -> dict:
+    """Run one python item in the sandbox with what is left of the batch's time; the row the model reads is stdout,
+    exit, ms, truncated and, on a failure, the error line."""
+    if not isinstance(code, str) or not code.strip():
+        raise ValueError("code must be a non-empty string")
+    if len(code.encode("utf-8")) > MAX_CODE:
+        raise ValueError(f"code must be at most {MAX_CODE} bytes; split it")
+    left = PYTHON_BUDGET_S - (time.monotonic() - started)
+    if left < 1:
+        raise ValueError(f"this batch's {PYTHON_BUDGET_S:.0f} s python budget is used up; run it in a later batch")
+    try:
+        res = sandbox.run(code, timeout=left)
+    except Exception:       # a sandbox fault answers the item, never the reply
+        raise ValueError("the python sandbox failed; compute it another way") from None
+    secs = f"{(res.get('ms') or 0) / 1000:.2f} s"
+    row = {"stdout": res.get("stdout") or "", "exit": res.get("exit"), "ms": res.get("ms") or 0, "code": code}
+    if res.get("truncated"):
+        row["truncated"] = True
+    if res.get("ok"):
+        row["head"] = f"ok · {secs}"
+        if not row["stdout"].strip():
+            row["note"] = "no output; print() the values you need"
+        return row
+    row["error"] = error = _python_error(res)
+    if res.get("timed_out"):
+        row["timed_out"] = True
+        row["head"] = f"timed out · {secs}"
+    else:
+        kind = error.split(":", 1)[0] if re.match(r"[A-Za-z_][\w.]*:", error) else error[:40]
+        line = re.search(r"\(line \d+\)$", error)
+        row["head"] = f"error · {kind}" + (f" {line.group()}" if line else "")
+    if row["stdout"] == "":
+        del row["stdout"]
+    return row
+
+
+def execute(body, source, batch_number, sandbox=None):
     """Run one batch. `body`: the call's arguments as JSON text, or None for a call too long to read; `source`: the
-    request's user text, the regex tool's default input. Returns one row per item: id plus value or error."""
+    request's user text, the regex tool's default input; `sandbox`: the python runner, None when python items are not
+    offered. Returns one row per item: id plus value or error."""
+    started = time.monotonic()
     try:
         if batch_number > MAX_BATCHES:
             raise ValueError("batch limit reached; continue with the available results")
@@ -311,6 +484,7 @@ def execute(body, source, batch_number):
     except (ValueError, RecursionError) as exc:
         return [{"error": str(exc)[:160]}]
 
+    tools = ("calculate", "datetime", "regex") + (("python",) if sandbox is not None else ())
     results, values, seen = [], {}, set()
     for call in calls:
         row = {}
@@ -325,11 +499,12 @@ def execute(body, source, batch_number):
             if name in seen:
                 raise ValueError("duplicate item ID")
             seen.add(name)
-            if tool not in _FIELDS:
-                raise ValueError("tool must be calculate, datetime or regex")
+            if tool not in tools:
+                raise ValueError("tool must be " + ", ".join(tools[:-1]) + " or " + tools[-1])
             if set(args) - set(_FIELDS[tool]):
                 raise ValueError(f"{tool} has no field {', '.join(sorted(set(args) - set(_FIELDS[tool])))}; "
                                  f"its fields are {', '.join(_FIELDS[tool])}")
+            row["expr"] = _label(tool, args)
             if tool == "calculate":
                 number = calculate(args.get("expr"), values)
                 base = args.get("base")
@@ -341,11 +516,12 @@ def execute(body, source, batch_number):
                     row["digits"] = _digits(int(number), base)
                 values[name] = number
                 row["value"] = str(number)
-                row["expr"] = args["expr"]
                 if number.denominator != 1:
                     row["approx"] = _approx(number)
             elif tool == "datetime":
-                row["value"] = date_result(**args)
+                row.update(date_row(**args))
+            elif tool == "python":
+                row.update(_python_row(sandbox, args.get("code"), started))
             else:
                 row["value"] = regex_result(source, **{"pattern": None, **args})
         except (TypeError, ValueError, ArithmeticError, DecimalException, TimeoutError, RecursionError) as exc:
@@ -354,10 +530,17 @@ def execute(body, source, batch_number):
     return results
 
 
+def ok_count(results) -> int:
+    return sum("error" not in row for row in results)
+
+
+_HIDDEN = frozenset(("expr", "code", "head", "timed_out"))     # what only the notice reads
+
+
 def packed(results) -> str:
     """The results as the tool turn's text: compact JSON, angle brackets escaped."""
-    rows = [{k: v for k, v in row.items() if k != "expr"} for row in results]
-    return json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("<", r"\u003c").replace(">", r"\u003e")
+    rows = [{k: v for k, v in row.items() if k not in _HIDDEN} for row in results]
+    return json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 # Qwen4's encoder (serve/models/qwen4_encoding.py): an assistant turn ends `<|im_end|>\n`, a tool turn is
@@ -383,22 +566,89 @@ def user_text(messages) -> str:
         if isinstance(value, str))
 
 
+_UNSAFE = re.compile(r"<(?=[/|!?]|[A-Za-z][A-Za-z0-9_\-]*(?:[\s/=][^\n>]*)?>)")
+_BIDI = dict.fromkeys(list(range(0x202A, 0x202F)) + list(range(0x2066, 0x206A)))
+CODE_LINES, OUT_LINES, OUT_CHARS, LINE_CHARS = 30, 20, 1500, 200
+
+
+def _clean(text) -> str:
+    """Display text: no control characters or carriage returns, no run of blank lines, and no `<` that opens something
+    a renderer or client could take for a tag (`</think>`, `<|im_end|>`, `<tool_call>`, html): it becomes `‹`; a
+    comparison like `a < b` stays."""
+    text = "".join(c if c in "\n\t" or (c >= " " and c != "\x7f" and not 0x80 <= ord(c) < 0xA0) else " "
+                   for c in str(text).replace("\r\n", "\n").replace("\r", "\n")).translate(_BIDI)
+    text = _UNSAFE.sub("‹", text).expandtabs(4)
+    return re.sub(r"\n\s*\n(?:\s*\n)+", "\n\n", "\n".join(line.rstrip() for line in text.split("\n"))).strip("\n")
+
+
+def _trimmed(text, lines, chars) -> str:
+    """At most `lines` lines and about `chars` characters of `text`, long lines cut, and how many lines were left out."""
+    rows = [x if len(x) <= LINE_CHARS else x[:LINE_CHARS - 1] + "…" for x in text.split("\n")]
+    kept, size = [], 0
+    for row in rows[:lines]:
+        if kept and size + len(row) + 1 > chars:
+            break
+        kept.append(row)
+        size += len(row) + 1
+    more = len(rows) - len(kept)
+    return "\n".join(kept) + (f"\n… {more} more line{'s' * (more != 1)}" if more else "")
+
+
+def _fence(text, language="text") -> str:
+    """A fenced block whose fence is longer than any backtick run inside, so the content cannot close it."""
+    runs = max((len(m) for m in re.findall(r"`+", text)), default=0)
+    ticks = "`" * max(3, runs + 1)
+    return f"{ticks}{language}\n{text}\n{ticks}"
+
+
+def _line(row) -> str:
+    value = row.get("value", row.get("error"))
+    if isinstance(value, dict):
+        count = len(value["matches"])
+        value = f"{count} " + ("match" if count == 1 else "matches") + (" (truncated)" if value["truncated"] else "")
+    value = str(value)
+    if "error" in row:
+        return "✗ " + value
+    if "approx" in row:
+        value += f" ≈ {row['approx']}"
+    if "digits" in row:
+        value += f" (digits {row['digits']})"
+    extra = [row["weekday"]] if "weekday" in row else []
+    extra += ["clamped to the month end"] if row.get("clamped") else []
+    return value + (f" ({', '.join(extra)})" if extra else "")
+
+
+def _python_block(row) -> str:
+    out = row.get("stdout", "")
+    out = _trimmed(_clean(out), OUT_LINES, OUT_CHARS) if out.strip() else ""
+    if row.get("error"):
+        out = (out + "\n" if out else "") + _clean(row["error"])
+    elif not out:
+        out = "(no output)"
+    code = _trimmed(_clean(row["code"]), CODE_LINES, 10 ** 6)
+    return f"**🐍 Python** · {_clean(row['head'])}\n{_fence(code, 'python')}\n{_fence(out)}"
+
+
 def notice(results) -> str:
-    """The reasoning text the client sees for a batch."""
-    ok = sum("value" in row for row in results)
-    lines = [f"\n\n**🧮 Tool batch** · {ok}/{len(results)} succeeded\n"]
+    """The reasoning text the client sees for a batch, Markdown that also reads as plain text: a header, then a
+    fenced list of the calculator, datetime and regex results (label → value, aligned) and, for each python item, its
+    code and its output (or error)."""
+    parts, plain = [], []
+
+    def flush():
+        if plain:
+            width = min(max(len(label) for label, _ in plain), 32)
+            parts.append(_fence("\n".join(f"{label:<{width}} → {value}" for label, value in plain)))
+            plain.clear()
+
     for row in results:
-        label = row.get("id", "batch")
-        if "expr" in row:
-            label = f"{label} · {row['expr']}"
-        value = row.get("value", row.get("error"))
-        if isinstance(value, dict):
-            count = len(value["matches"])
-            value = f"{count} " + ("match" if count == 1 else "matches") + (" (truncated)" if value["truncated"] else "")
-        if "approx" in row:
-            value = f"{value} ≈ {row['approx']}"
-        if "digits" in row:
-            value = f"{value} (digits {row['digits']})"
-        clean = lambda x: str(x).replace("`", "′").replace("<", "‹").replace(">", "›").replace("\n", " ").replace("\r", " ")[:160]
-        lines.append(f"- `{clean(label)}` → `{clean(value)}`\n")
-    return "".join(lines) + "\n"
+        if "head" in row:
+            flush()
+            parts.append(_python_block(row))
+        else:
+            label = _clean(str(row.get("expr", row.get("id", "batch"))).replace("\n", " "))[:40]
+            plain.append((label, _clean(_line(row).replace("\n", " "))[:160]))
+    flush()
+    if len(results) == 1 and "head" in results[0]:
+        return "\n\n" + parts[0] + "\n\n"
+    return f"\n\n**🧮 Tools** · {ok_count(results)}/{len(results)} ok\n" + "\n".join(parts) + "\n\n"

@@ -415,7 +415,22 @@ def debug_trace_words(debug: bool, known, margs: list[str]) -> list[str]:
     return [] if any(w == "--trace-ring" or w.startswith("--trace-ring=") for w in margs) else ["--trace-ring"]
 
 
-def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
+def mini_sandbox_of(a):
+    """The one python sandbox of this bridge (--mini-tools-python with --mini-tools-helper), None for none; an unusable
+    one is logged once and python items stay off."""
+    if not a.mini_tools_helper or not a.mini_tools_python:
+        return None
+    from serve.sandbox import Sandbox
+    sandbox = Sandbox(**a.mini_tools_python)
+    problem = sandbox.problem()
+    if problem:
+        print(tagged("warning", f"mini tools: python items are off: {problem}"), flush=True)
+        return None
+    print(tagged("engine", f"mini tools: python items on (sandbox {a.mini_tools_python['venv']})"), flush=True)
+    return sandbox
+
+
+def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
     from serve.engine import modelfile
@@ -516,6 +531,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known) -> Service:
     svc.loop_guard_mode = a.loop_guard_mode
     svc.force_call_on_reopen = a.force_call_on_reopen
     svc.mini_tools_helper = bool(a.mini_tools_helper) and dialect.name == "qwen4"
+    svc.mini_sandbox = mini_sandbox if svc.mini_tools_helper else None
     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
     svc.gpu_index = svc.gpu_indices[0]
     if multi:
@@ -749,6 +765,7 @@ def main() -> int:
         from serve.totals import totals_path_of, totals_path_for_model, totals_reset_file
         pricing_cli = getattr(a, "pricing_cli", set())
         totals_owner: dict[str, str] = {}
+        mini_sandbox = mini_sandbox_of(checked[ok[0]][0])
         for i in ok:
             if stopped.is_set():
                 return
@@ -756,7 +773,7 @@ def main() -> int:
             cfgs[i]["shared_items"], cfgs[i]["name_width"] = shared_items, width
             try:
                 configs = replica_configs(cfgs[i])
-                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known) for cfg in configs]
+                replicas = [build_model(m, cfg, logs, multi or len(configs) > 1, known, mini_sandbox) for cfg in configs]
                 s = replicas[0]
                 pool = replicas if len(replicas) > 1 else []
                 check_models([*router.services, s], {**router.pools, s: replicas})

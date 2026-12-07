@@ -299,6 +299,7 @@ class Service:
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking Qwen4 replies get engine_mini_batch
+        self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None
 
@@ -735,19 +736,21 @@ class Service:
 
     def grammar_for(self, tools, tool_choice, raw_tools, response_format, mini: bool = False) -> dict | None:
         """The engine request's `grammar` value (api.grammar.grammar_spec); None when the engine cannot take it.
-        `mini` (mini_tools_on): a grammar over the client's calls lets the private call through as well; a request
-        without one keeps none."""
+        `mini` (mini_tools_on, True or "python"): a grammar over the client's calls lets the private call through as
+        well; a request without one keeps none."""
         if not self.grammar_engine:
             return None
         spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
         if mini and isinstance(spec, dict) and spec.get("tools"):
-            spec = grammar_spec(self.grammar, [*tools, mini_batch.TOOL], tool_choice, raw_tools, response_format)
+            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python")[1]], tool_choice, raw_tools, response_format)
         return spec
 
-    def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False) -> bool:
+    def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False, raw_tools=None):
         """Whether the request gets the private engine_mini_batch helper (serve/mini_batch.py): the server runs with
         --mini-tools-helper and the reply thinks, with tool choice auto, no structured output and no grammar of the
-        request's own. Such a request may not name a tool of its own engine_mini_batch (a 400)."""
+        request's own. Such a request may not name a tool of its own engine_mini_batch (a 400). The answer is False,
+        True (calculate, datetime, regex) or "python" (also python items: the server has a usable sandbox and the
+        client's own tools, `raw_tools` as it sent them, include none that runs code)."""
         if not self.mini_tools_helper or own_grammar or tool_choice_of(tool_choice)[0] != "auto":
             return False
         kind = response_format.get("type") if isinstance(response_format, dict) else None
@@ -755,6 +758,8 @@ class Service:
             return False
         if any(isinstance(t, dict) and t.get("name") == mini_batch.TOOL_NAME for t in tools or ()):
             raise ValueError(f"tools: the name {mini_batch.TOOL_NAME!r} is reserved by this server")
+        if self.mini_sandbox is not None and not mini_batch.client_runs_code(tools if raw_tools is None else raw_tools):
+            return "python"
         return True
 
     def load(self):
@@ -1493,7 +1498,7 @@ class Service:
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy. `mini` (mini_tools_on): the prompt leads
-        with the private helper's instructions and offers its tool after the client's."""
+        with the private helper's instructions and offers its tool after the client's; "python" adds python items."""
         self.embeddings.path = None
         self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
@@ -1502,9 +1507,11 @@ class Service:
         prepared = {"reasoning_effort": effort}
         if mini and self.thinking_on(effective):
             prepared["mini"] = mini_batch.user_text(messages)
+            prepared["mini_python"] = mini == "python"
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
-            messages = [{"role": "system", "content": mini_batch.INSTRUCTIONS}, *messages]
-            tools = [*(tools or ()), mini_batch.TOOL]
+            instructions, tool = mini_batch.helper(mini == "python")
+            messages = [{"role": "system", "content": instructions}, *messages]
+            tools = [*(tools or ()), tool]
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.name == "qwen4" and kwargs.get("reasoning_effort") == "max" and self.thinking_on(kwargs)
@@ -1800,6 +1807,7 @@ class Service:
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
+        mini_python = bool(prepared.get("mini_python"))
         parser.mini = mini_input is not None
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
@@ -2244,7 +2252,8 @@ class Service:
                             if batches > mini_batch.MAX_BATCHES + 1:
                                 finish = "stop"
                                 break
-                            results = mini_batch.execute(mini_call.text, mini_input, batches)
+                            results = mini_batch.execute(mini_call.text, mini_input, batches,
+                                                         self.mini_sandbox if mini_python else None)
                             reasoning = parser.mini_from == "reasoning"
                             extra = mini_batch.result_ids(self.tok, results, reasoning)
                             if len(extra) >= max_new - n:
@@ -2261,7 +2270,7 @@ class Service:
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                             parser.reopen_thinking()
                             closed_early = False
-                            ok = sum("value" in row for row in results)
+                            ok = mini_batch.ok_count(results)
                             print(f"[server] mini batch {batches}: {ok}/{len(results)} items, {len(extra)} result "
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:

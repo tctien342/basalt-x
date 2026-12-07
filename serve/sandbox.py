@@ -1,0 +1,237 @@
+"""Hardened runner for short model-written Python scripts (stdlib only; see tools/sandbox/README.md).
+
+Each run is a fresh process chain: [systemd-run --scope | taskset] -> setpriv (uid basalt-sbx, no_new_privs) -> bwrap
+(all namespaces unshared, read-only /usr + venv, size-capped tmpfs /tmp, no network, no host files) -> python -s -P (not -I: -E would drop PYTHONHASHSEED).
+The caller is expected to run as root. `Sandbox.problem()` says why the sandbox is unusable (None when usable)."""
+import os
+import pwd
+import re
+import resource
+import shutil
+import signal
+import stat
+import subprocess
+import threading
+import time
+
+USER = "basalt-sbx"
+SCRIPT = "/tmp/main.py"
+TASKS_MAX = 32      # per scope: bwrap x2 + python + a few threads; a fork bomb stops here
+NPROC = 1024        # backstop only: RLIMIT_NPROC counts every task of kuid 999 on the *host* (measured: ~130 already),
+#                     so a small value breaks exec; the real fork-bomb guard is the scope's TasksMax (see README)
+_LINE = re.compile(r'File "/tmp/main\.py", line (\d+)')
+
+
+class _Keep:
+    """Bounded view of a stream: the first `cap` bytes, the last bytes (trimmed to <= 2*cap), the total size."""
+
+    def __init__(self, cap):
+        self.cap, self.head, self.tail, self.total = cap, bytearray(), bytearray(), 0
+
+    def feed(self, b):
+        self.total += len(b)
+        if len(self.head) < self.cap:
+            self.head += b[:self.cap - len(self.head)]
+        self.tail += b
+        if len(self.tail) > 2 * self.cap:
+            del self.tail[:-self.cap]
+
+
+def _drain(fd, keep):
+    try:
+        while True:
+            b = os.read(fd, 65536)
+            if not b:
+                return
+            keep.feed(b)
+    except OSError:
+        pass
+
+
+def _text(b):
+    return bytes(b).decode("utf-8", errors="replace")
+
+
+class Sandbox:
+    def __init__(self, venv="/opt/basalt-sandbox/venv", *, cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64,
+                 concurrency=2, wait_s=10, stdout_cap=4096, stderr_cap=1536, max_code=8192, cpus=2):
+        self.venv, self.cpu_s, self.wall_s, self.mem_mib, self.tmp_mib = venv, cpu_s, wall_s, mem_mib, tmp_mib
+        self.wait_s, self.stdout_cap, self.stderr_cap, self.max_code, self.cpus = wait_s, stdout_cap, stderr_cap, max_code, cpus
+        self._sem = threading.Semaphore(concurrency)
+        self._lock = threading.Lock()
+        self._checked = False
+        self._problem = None
+        self.confinement = None          # "systemd-run" | "taskset" | "none", set by problem()
+        self.stand_in_null = False       # host /dev/null is not a character device (seen on CT100): see _argv
+        self._prefix = []
+
+    # ---- startup check ----
+    def problem(self):
+        with self._lock:
+            if not self._checked:
+                self._problem = self._check()
+                self._checked = True
+            return self._problem
+
+    def _check(self):
+        if os.geteuid() != 0:
+            return "sandbox needs root (setpriv to the sandbox user)"
+        for tool in ("bwrap", "setpriv"):
+            if not shutil.which(tool):
+                return f"{tool} not found (run tools/sandbox/install.sh)"
+        try:
+            pwd.getpwnam(USER)
+        except KeyError:
+            return f"system user {USER} missing (run tools/sandbox/install.sh)"
+        if not os.access(os.path.join(self.venv, "bin", "python"), os.X_OK):
+            return f"venv {self.venv} missing (run tools/sandbox/install.sh)"
+        self.stand_in_null = not stat.S_ISCHR(os.stat("/dev/null").st_mode)
+        scope = ["systemd-run", "--scope", "--quiet", "--collect", "-p", f"MemoryMax={self.mem_mib + self.tmp_mib}M",
+                 "-p", "MemorySwapMax=0", "-p", f"CPUQuota={100 * self.cpus}%", "-p", f"TasksMax={TASKS_MAX}", "--"]
+        self.confinement, self._prefix = "none", []
+        if shutil.which("systemd-run"):
+            try:
+                if subprocess.run(scope + ["true"], capture_output=True, timeout=10, env=self._host_env()).returncode == 0:
+                    self.confinement, self._prefix = "systemd-run", scope
+            except (OSError, subprocess.TimeoutExpired):
+                pass
+        if self.confinement == "none" and shutil.which("taskset"):
+            cpus = sorted(os.sched_getaffinity(0))[-self.cpus:]
+            self.confinement, self._prefix = "taskset", ["taskset", "-c", ",".join(map(str, cpus))]
+        r = self._exec("import sys; print(1 + 1)", 10.0)
+        if not r["ok"] or r["stdout"].strip() != "2":
+            return "trial run failed: " + (r["error"] or r["stderr"] or "no output").strip()[:150]
+        return None
+
+    @staticmethod
+    def _host_env():
+        return {"PATH": "/usr/sbin:/usr/bin:/sbin:/bin", "LANG": "C.UTF-8"}
+
+    # ---- public run ----
+    def run(self, code, timeout=None):
+        t0 = time.monotonic()
+        if not code or not code.strip():
+            return self._fail("empty code")
+        if len(code.encode("utf-8", errors="replace")) > self.max_code:
+            return self._fail(f"code exceeds {self.max_code} bytes")
+        wait = self.wait_s if timeout is None else min(self.wait_s, max(timeout, 0))
+        if not self._sem.acquire(timeout=wait):
+            return self._fail("sandbox busy, retry or compute directly")
+        try:
+            wall = self.wall_s if timeout is None else min(self.wall_s, timeout - (time.monotonic() - t0))
+            if wall < 0.5:
+                return self._fail("no time budget left for python; compute directly")
+            return self._exec(code, wall)
+        finally:
+            self._sem.release()
+
+    @staticmethod
+    def _fail(error):
+        return {"ok": False, "exit": None, "stdout": "", "stderr": "", "error": error, "ms": 0,
+                "timed_out": False, "killed": False, "truncated": False}
+
+    # ---- one process chain ----
+    def _argv(self, rfd, nfd):
+        env = ["PATH", "/usr/bin", "HOME", "/tmp", "LANG", "C.UTF-8", "PYTHONHASHSEED", "0", "OMP_NUM_THREADS", "1",
+               "OPENBLAS_NUM_THREADS", "1", "MKL_NUM_THREADS", "1", "PYTHONDONTWRITEBYTECODE", "1"]
+        setenv = [a for i in range(0, len(env), 2) for a in ("--setenv", env[i], env[i + 1])]
+        return self._prefix + [
+            "setpriv", f"--reuid={USER}", f"--regid={USER}", "--clear-groups", "--no-new-privs", "--",
+            "bwrap", "--unshare-all", "--die-with-parent", "--new-session", "--cap-drop", "ALL", "--clearenv", *setenv,
+            "--ro-bind", "/usr", "/usr", "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib64", "/lib64",
+            "--symlink", "usr/bin", "/bin", "--ro-bind", "/etc/ld.so.cache", "/etc/ld.so.cache",
+            "--ro-bind", "/etc/localtime", "/etc/localtime", "--ro-bind", self.venv, self.venv,
+            "--proc", "/proc", "--dev", "/dev", "--size", str(self.tmp_mib << 20), "--tmpfs", "/tmp", "--chdir", "/tmp",
+            "--ro-bind-data", str(rfd), SCRIPT, *(["--ro-bind-data", str(nfd), "/dev/null"] if nfd else []),
+            "--remount-ro", "/",     # the root tmpfs too: only /tmp is writable
+            os.path.join(self.venv, "bin", "python"), "-s", "-P", "-X", "utf8", SCRIPT]
+
+    def _limits(self):
+        for res, soft, hard in ((resource.RLIMIT_CPU, self.cpu_s, self.cpu_s + 1),
+                                (resource.RLIMIT_AS, self.mem_mib << 20, self.mem_mib << 20),
+                                (resource.RLIMIT_NPROC, NPROC, NPROC), (resource.RLIMIT_FSIZE, 16 << 20, 16 << 20),
+                                (resource.RLIMIT_NOFILE, 64, 64), (resource.RLIMIT_CORE, 0, 0)):
+            resource.setrlimit(res, (soft, hard))
+
+    def _exec(self, code, wall):
+        out, err = _Keep(self.stdout_cap), _Keep(4 * self.stderr_cap)
+        rfd, wfd = os.pipe()
+        nfd = None
+        try:
+            os.write(wfd, code.encode("utf-8", errors="replace"))     # <= max_code bytes: fits the pipe buffer
+            os.close(wfd)
+            if self.stand_in_null:       # a regular /dev/null would be bound in as is (readable host junk): empty stand-in
+                nfd, w = os.pipe()
+                os.close(w)
+            start = time.monotonic()
+            try:    # stdin is a pipe whose write end is closed at once (EOF), not the host's /dev/null
+                proc = subprocess.Popen(self._argv(rfd, nfd), stdin=subprocess.PIPE, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, start_new_session=True,
+                                        pass_fds=(rfd,) + ((nfd,) if nfd else ()), preexec_fn=self._limits,
+                                        env=self._host_env())
+            except OSError as e:
+                return self._fail(f"sandbox launch failed: {e}"[:200])
+            proc.stdin.close()
+        finally:
+            os.close(rfd)
+            if nfd:
+                os.close(nfd)
+        readers = [threading.Thread(target=_drain, args=(proc.stdout.fileno(), out), daemon=True),
+                   threading.Thread(target=_drain, args=(proc.stderr.fileno(), err), daemon=True)]
+        for t in readers:
+            t.start()
+        wall_hit, deadline = False, start + wall
+        for t in readers:                      # EOF on both pipes = the whole pid namespace is gone (no polling delay)
+            t.join(max(0.0, deadline - time.monotonic()))
+        try:
+            proc.wait(timeout=max(0.01, deadline - time.monotonic()))
+        except subprocess.TimeoutExpired:
+            wall_hit = True
+            try:        # bwrap --die-with-parent, its pid namespace and the scope end whatever is left
+                os.killpg(proc.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            proc.wait()
+            for t in readers:
+                t.join(2)
+        elapsed = time.monotonic() - start
+        proc.stdout.close()
+        proc.stderr.close()
+        return self._result(proc.returncode, out, err, wall_hit, elapsed)
+
+    def _result(self, rc, out, err, wall_hit, elapsed):
+        stdout, truncated = _text(out.head), out.total > self.stdout_cap
+        if truncated:
+            half = self.stdout_cap // 2
+            cut = out.total - 2 * half
+            stdout = _text(out.head[:half]) + f"\n… {cut} bytes cut …\n" + _text(out.tail[-half:])
+        stderr = _text(err.tail)
+        if len(stderr) > self.stderr_cap:
+            stderr = "…" + stderr[-self.stderr_cap:]
+        sig = rc - 128 if rc > 128 else -rc if rc < 0 else 0
+        cpu_hit = sig == signal.SIGXCPU or (sig == signal.SIGKILL and not wall_hit and elapsed >= self.cpu_s)
+        timed_out = wall_hit or cpu_hit
+        killed = bool(sig) and not timed_out and sig in (signal.SIGKILL, signal.SIGTERM, signal.SIGSEGV, signal.SIGBUS,
+                                                         signal.SIGABRT)
+        ok = rc == 0 and not timed_out and not killed
+        error = None
+        if timed_out:
+            error = f"timed out after {elapsed:.1f} s (CPU or wall limit); make it faster or smaller"
+        elif killed:
+            error = (f"killed: memory limit {self.mem_mib} MiB" if sig in (signal.SIGKILL, signal.SIGTERM)    # OOM of the scope
+                     else f"killed: signal {sig}")
+        elif not ok:
+            lines = stderr.strip().splitlines()
+            # the error line: last unindented line that is not a traceback header (forked children can interleave)
+            last = next((x.strip() for x in reversed(lines) if x[:1] not in " \t" and not x.startswith("Traceback")),
+                        lines[-1].strip() if lines else "")
+            line_no = _LINE.findall(stderr)
+            if line_no and last:
+                error = f"{last} (line {line_no[-1]})"
+                if "MemoryError" in last:
+                    error += f"; memory limit {self.mem_mib} MiB"
+            else:
+                error = f"exit {rc}" + (f": {last}" if last else "")
+            error = error if len(error) <= 200 else error[:199] + "…"
+        return {"ok": ok, "exit": rc, "stdout": stdout, "stderr": stderr, "error": error, "ms": int(elapsed * 1000),
+                "timed_out": timed_out, "killed": killed, "truncated": truncated}

@@ -123,6 +123,30 @@ def loop_depth_of(where: str, key, value) -> int:
     return value
 
 
+MINI_PYTHON_KEYS = {"venv": str, "cpu-s": int, "wall-s": int, "mem-mib": int, "concurrency": int}
+MINI_PYTHON_DEFAULTS = {"cpu-s": 10, "wall-s": 15, "mem-mib": 1024, "concurrency": 2}
+
+
+def mini_python(text: str) -> dict:
+    """--mini-tools-python: the sandbox settings as a JSON object, defaults filled in, keys with underscores."""
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not JSON: {e}") from None
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError("an object like {\"venv\": \"/opt/basalt-sandbox/venv\"}")
+    value = {config_name(k): v for k, v in value.items()}
+    if set(value) - set(MINI_PYTHON_KEYS):
+        raise argparse.ArgumentTypeError(f"unknown key {', '.join(sorted(set(value) - set(MINI_PYTHON_KEYS)))}; "
+                                         f"known: {', '.join(MINI_PYTHON_KEYS)}")
+    if not isinstance(value.get("venv"), str) or not value["venv"].strip():
+        raise argparse.ArgumentTypeError('"venv": the sandbox virtualenv\'s folder is required')
+    for key, kind in MINI_PYTHON_KEYS.items():
+        if key != "venv" and key in value and (type(value[key]) is not kind or value[key] < 1):
+            raise argparse.ArgumentTypeError(f'"{key}": a positive whole number')
+    return {k.replace("-", "_"): v for k, v in {**MINI_PYTHON_DEFAULTS, **value}.items()}
+
+
 def option_words(where: str, key, value, act, here: Path) -> list[str]:
     """The command-line words of one server option from a config file, so every command-line check applies."""
     name = config_name(key)
@@ -143,6 +167,10 @@ def option_words(where: str, key, value, act, here: Path) -> list[str]:
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value):
             raise ValueError(f"{where}.{key}: a number, a list of numbers or a string")
         return [flag, ",".join(str(x) for x in value)]
+    if name == "mini-tools-python":                    # an object, read by mini_python
+        if not isinstance(value, dict):
+            raise ValueError(f'{where}.{key}: an object like {{"venv": "/opt/basalt-sandbox/venv"}}')
+        return [flag, json.dumps(value)]
     if act.nargs == 0:                                 # a switch
         if not isinstance(value, bool):
             raise ValueError(f"{where}.{key}: true or false")
@@ -775,6 +803,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="Qwen4: a thinking reply with tool choice auto may call the private engine_mini_batch helper "
                          "(exact calculator, dates, regex; serve/mini_batch.py); the server runs it and the reply goes "
                          "on thinking, and the client never sees the call (default off)")
+    ap.add_argument("--mini-tools-python", type=mini_python, default=None, metavar="JSON",
+                    help='Qwen4 with --mini-tools-helper: also offer python items, run in a bubblewrap sandbox '
+                         '(serve/sandbox.py): {"venv": "/opt/basalt-sandbox/venv", "cpu-s": 10, "wall-s": 15, '
+                         '"mem-mib": 1024, "concurrency": 2}, venv required (default off)')
     ap.add_argument("--video-max-tokens", type=video_tokens, default=None, metavar="N",
                     help=f"the most image tokens one video may take over all its frames (default: the model's own "
                          f"budget, else {VIDEO_MAX_TOKENS}): "
