@@ -7,6 +7,7 @@
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/core/diag.hpp"
 #include <algorithm>
 #include <exception>
 #include <string>
@@ -186,6 +187,8 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
             basalt::kernels::cvec_apply(m.R, l, T, D, nullptr, 0, nullptr, 0, false, m.cs);
             r_narrow(m.Rb, T * D, m.cs);
         }
+        static const bool seg_check_on = basalt::core::exp_flag("seg_check", 0) != 0;
+        if (seg_check_on && run.multi()) seg_check(l, half);
     }
     return true;
 }

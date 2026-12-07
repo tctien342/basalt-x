@@ -21,7 +21,11 @@
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
+#include "basalt/log.hpp"
 #include <algorithm>
+#include <atomic>
+#include <cmath>
+#include <cstring>
 #include <future>
 #include <string>
 #include <vector>
@@ -377,6 +381,62 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
     if (!lora16(lora::kO, m.attn_h, nullptr, basalt::kernels::kLoraInF16, m.bo)) return false;
     ++qsa_index;
     return true;
+}
+
+// --exp seg_check=1: after each half of each layer, the rows of sequences that read the same thing from the same root (segment_twins)
+// are compared bit for bit.  Every row-wise product and each sequence's own state is the same for twins, so rows that differ are a
+// leak between the sequences of the pass (or a position-dependent kernel): the first layer and half with a difference says where.
+// A diagnostic: the stream is synchronized and the chunk's rows copied to the host each half, so a pass is much slower.
+void Prefill::Run::Chunk::seg_check(int64_t l, int half) {
+    static std::atomic<int> budget{600};
+    if (budget.load(std::memory_order_relaxed) <= 0) return;
+    std::vector<const void*> root(run.segs.size(), nullptr);
+    for (size_t i = 0; i < root.size() && i < run.seg_gdn.size(); ++i) root[i] = run.seg_gdn[i].from;
+    const std::vector<int> twin = model::segment_twins(run.segs, tokens, root);
+    size_t pairs = 0;
+    for (const int t : twin) pairs += t >= 0;
+    if (pairs == 0 || cudaStreamSynchronize(m.cs) != cudaSuccess) return;
+    const size_t eb = r_wide ? 4 : 2;
+    std::vector<uint8_t> h((size_t) T * (size_t) D * eb);
+    if (cudaMemcpy(h.data(), r_wide ? (const void*) m.R : (const void*) m.Rb, h.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return;
+    const auto at = [&](int64_t row, int64_t k) -> float {
+        const size_t idx = (size_t) (row * D + k);
+        float f;
+        if (r_wide) { std::memcpy(&f, h.data() + idx * 4, 4); return f; }
+        uint16_t b;
+        std::memcpy(&b, h.data() + idx * 2, 2);
+        const uint32_t u = (uint32_t) b << 16;
+        std::memcpy(&f, &u, 4);
+        return f;
+    };
+    size_t differ = 0, worst = 0;
+    int64_t worst_rows = 0;
+    double worst_d = 0, worst_x = 0;
+    for (size_t i = 0; i < twin.size(); ++i) {
+        if (twin[i] < 0) continue;
+        const model::RowSegment &a = run.segs[i], &b = run.segs[(size_t) twin[i]];
+        int64_t rows = 0;
+        double dmax = 0, xmax = 0;
+        for (int64_t t = 0; t < a.n; ++t) {
+            bool row_differs = false;
+            for (int64_t k = 0; k < D; ++k) {
+                const float x = at(b.row0 + t, k), y = at(a.row0 + t, k);
+                xmax = std::max(xmax, (double) std::fabs(x));
+                if (!(x == y) && !(std::isnan(x) && std::isnan(y))) { row_differs = true; dmax = std::max(dmax, (double) std::fabs(x - y)); }
+            }
+            rows += row_differs;
+        }
+        if (rows > 0) { ++differ; if (dmax >= worst_d) { worst = i; worst_rows = rows; worst_d = dmax; worst_x = xmax; } }
+    }
+    budget.fetch_sub(1, std::memory_order_relaxed);
+    if (differ == 0)
+        basalt::log::info("basalt prefill", "seg-check layer %lld %s (rows %s): %zu twin pairs identical", (long long) l,
+                          half == 0 ? "attention" : "ffn", r_wide ? "fp32" : "bf16", pairs);
+    else
+        basalt::log::info("basalt prefill",
+                          "seg-check layer %lld %s (rows %s): %zu of %zu twin pairs DIFFER; worst: segment %zu (rows %lld..) vs %d: %lld of %lld rows, max |d| %.4g (max |x| %.4g)",
+                          (long long) l, half == 0 ? "attention" : "ffn", r_wide ? "fp32" : "bf16", differ, pairs, worst,
+                          (long long) run.segs[worst].row0, twin[worst], (long long) worst_rows, (long long) run.segs[worst].n, worst_d, worst_x);
 }
 
 }  // namespace basalt::prefill
