@@ -303,6 +303,7 @@ class PickSlot(unittest.TestCase):
         e.slot_used = [0.0] * n
         e.slot_epoch = [0] * n
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None] * n
         return e
 
@@ -1431,6 +1432,7 @@ class RestartRaces(unittest.TestCase):
         e.slot_used = [0.0, 0.0]
         e.slot_order = [0, 1]
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.slot_q = [queue.Queue(), queue.Queue()]
         e.slot_live = [None, None]
@@ -1469,7 +1471,7 @@ class RestartRaces(unittest.TestCase):
         # force first pick_slot to wait once (releasing ctl -> holding=False), then pick slot 0 on gen 1
         picks = [None, 0, 1]
 
-        def fake_pick(meet, size, session=None, pin_session=False):
+        def fake_pick(meet, size, session=None, pin_session=False, affinity=None):
             if picks:
                 val = picks.pop(0)
                 if val is None:
@@ -1507,6 +1509,7 @@ class RestartRaces(unittest.TestCase):
         e.slot_used = [1.0, 2.0]   # slot 0 looks older; without refreshed PMATCH slot 0 would be chosen
         e.slot_order = [0, 1]
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.slot_q = [queue.Queue(), queue.Queue()]
         e.slot_live = [None, None]
@@ -1913,6 +1916,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e.slot_used = [0.0, 0.0]
         e.slot_order = [0, 1]
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.slot_q = [queue.Queue(), queue.Queue()]
         e.waiting = 0
@@ -2054,6 +2058,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
             e.slot_used = [0.0, 0.0]
             e.slot_order = [0, 1]
             e.slot_owner = {}
+            e.slot_affinity = {}
             e.slot_thread = [None, None]
             e.waiting = 0
             e.admitting = 0
@@ -2135,6 +2140,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e.slot_used = [0.0, 0.0]
         e.slot_order = [0, 1]
         e.slot_owner = {}
+        e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.waiting = 0
         e.admitting = 0

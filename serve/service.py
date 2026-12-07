@@ -26,7 +26,7 @@ from serve.security import LOOPBACK_NAMES
 from serve.util.lazy import Lazy
 from serve.models import Dialect, dialect_for
 from serve.prompt import CTX_SLACK, REPLY_KEY, PromptText, overflow_error, room_error
-from serve.util.text import Detokenizer, StopMatcher, control_literals, stop_strings
+from serve.util.text import IM_END, Detokenizer, StopMatcher, control_literals, stop_strings
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused, ImageSources
 from serve.engine.vision import AutoVision, IMAGE_WAITING_BYTES, VIDEO_MAX_TOKENS, VIDEO_REQUEST_BYTES, Vision
 from serve.api.grammar import grammar_spec, unenforced
@@ -2588,11 +2588,14 @@ class Service:
             gated = time.monotonic() - gate_began
             ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
             emb = getattr(self.embeddings, "path", None)
-            mark = self._decision_mark(ids, prompt.rest, messages, kwargs) if prompt.mark else None
             # whole prompt through the prompt path, no turn checkpoint, nothing of the conversation kept (a decision's
-            # last turn is a question nobody continues); the mark, when the call has more prompts, is what stays
+            # last turn is a question nobody continues); what stays is the mark: the end of the shared state when the call
+            # has more prompts, else the end of the system turn (the slot keeps that state for the next decision of the
+            # same arm and system text, which `_affinity` sends to the same slot)
+            mark = self._decision_mark(ids, prompt.rest, messages, kwargs) if prompt.mark \
+                else self._decision_system_mark(ids, prompt.system, messages, kwargs)
             sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
-                        **({"_mark": mark} if mark else {})}
+                        "_affinity": (adapter.get("lora", 0), prompt.system), **({"_mark": mark} if mark else {})}
             st = {}
             prepared = time.monotonic()
             with contextlib.ExitStack() as turn:
@@ -2668,6 +2671,32 @@ class Service:
                 prompt.cuts.append(i)
             return len(prompt.body[:i].encode("utf-8"))
         return self._decision_token_mark(prompt, rest, messages, kwargs)
+
+    def _decision_system_mark(self, prompt, system: str, messages, kwargs) -> int | None:
+        """Where the system turn ends in a prompt: the start of the user turn, as `_decision_mark` gives it (a byte offset
+        made a cut for a text prompt, the token index of an id prompt); the same for every decision of one system text.
+        None when it cannot be told."""
+        end = IM_END + "\n"
+        if isinstance(prompt, PromptText):
+            i = prompt.body.find(system)
+            if i < 0 or not prompt.body.startswith(end, i + len(system)):
+                return None
+            i += len(system) + len(end)
+            if i not in prompt.cuts:
+                prompt.cuts.append(i)
+            return len(prompt.body[:i].encode("utf-8"))
+        text, plain, cuts = self.render_text(messages, None, self.thinking_kwargs(kwargs))
+        i = text.find(system)
+        if i < 0 or not text.startswith(end, i + len(system)):
+            return None
+        i += len(system) + len(end)
+        if i not in cuts:
+            return None
+        head = [(a, b) for a, b in plain if b <= i]
+        head_ids = self.tok.encode(text[:i], parse_special=True, plain=head, cuts=[c for c in cuts if c < i]) if head or any(c < i for c in cuts) \
+            else self.tok.encode(text[:i], parse_special=True)
+        n = len(head_ids)
+        return n if 0 < n < len(prompt) and list(prompt[:n]) == list(head_ids) else None
 
     def _decision_token_mark(self, ids, rest: str, messages, kwargs) -> int | None:
         """The index in `ids` of the first token of the question `rest`, checked against its tokens read alone."""

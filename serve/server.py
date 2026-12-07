@@ -522,6 +522,8 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
     svc.loop_depth = cfg.get("loop_depth") or 0
     svc.decisions = a.decisions
+    if a.decisions is not None and a.decisions.extra_slots:
+        svc.engine.decision_slots = a.decisions.extra_slots     # the engine's highest slots: decisions only, chat stays below them
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0

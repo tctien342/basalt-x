@@ -144,8 +144,8 @@ class Gate:
 class Decisions:
     """The model entry's `decisions` block: its arms, the default and the engine-request cap."""
 
-    def __init__(self, default: str, arms: dict[str, Arm], max_slots: int):
-        self.default, self.arms, self.max_slots = default, arms, max_slots
+    def __init__(self, default: str, arms: dict[str, Arm], max_slots: int, extra_slots: int = 0):
+        self.default, self.arms, self.max_slots, self.extra_slots = default, arms, max_slots, extra_slots
         self.gate = Gate(max_slots)
         self._tokens = None
         self._lock = threading.Lock()
@@ -175,14 +175,17 @@ def parse_decisions(where: str, value, aliases) -> Decisions:
     if not isinstance(value, dict):
         raise ValueError(f'{where}: {{"default": ARM, "max_slots": N, "arms": {{ARM: {{"alias": ALIAS, "calibration": {{...}}}}}}}}')
     for key in value:
-        if key not in ("default", "max_slots", "arms"):
-            raise ValueError(f"{where}.{key}: not a decisions key (default, max_slots, arms)")
+        if key not in ("default", "max_slots", "extra_slots", "arms"):
+            raise ValueError(f"{where}.{key}: not a decisions key (default, max_slots, extra_slots, arms)")
     arms_in = value.get("arms")
     if not isinstance(arms_in, dict) or not arms_in:
         raise ValueError(f"{where}.arms: an object of at least one arm")
     slots = value.get("max_slots", 2)
     if isinstance(slots, bool) or not isinstance(slots, int) or slots < 1:
         raise ValueError(f"{where}.max_slots: a whole number of 1 or more, not {slots!r}")
+    extra = value.get("extra_slots", 0)
+    if isinstance(extra, bool) or not isinstance(extra, int) or extra < 0:
+        raise ValueError(f"{where}.extra_slots: a whole number of 0 or more, not {extra!r}")
     arms = {}
     for name, arm in arms_in.items():
         here = f"{where}.arms.{name}"
@@ -201,7 +204,7 @@ def parse_decisions(where: str, value, aliases) -> Decisions:
     default = value.get("default", next(iter(arms)))
     if default not in arms:
         raise ValueError(f"{where}.default: {default!r} is not one of the arms ({', '.join(arms)})")
-    return Decisions(default, arms, slots)
+    return Decisions(default, arms, slots, extra)
 
 
 # ---- the request ----

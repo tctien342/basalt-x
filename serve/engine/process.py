@@ -66,7 +66,7 @@ from pathlib import Path
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
-from serve.api.logprobs import LPIDS_KEY, MARK_KEY, WREAD_KEY, TURN_KEY, KEEP_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
+from serve.api.logprobs import AFFINITY_KEY, LPIDS_KEY, MARK_KEY, WREAD_KEY, TURN_KEY, KEEP_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
     parse_line as logprob_line, token as logprob_token
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
@@ -508,6 +508,8 @@ class ProcessEngine:
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent
         # sends its parent's header), a retry while the first request runs.
         self.slot_owner: dict[int, str | tuple[bool, int, bool, str]] = {}
+        # slot -> the (adapter mask, system text) of the last decision it ran: which system prompt state it kept (see pick_slot)
+        self.slot_affinity: dict[int, tuple] = {}
         # the request thread that last took each slot: the slot table shows a running request on its own slot
         self.slot_thread: list[int | None] = [None] * self.batch
         # admission state outlives engine processes: restart() re-runs this while requests wait on it
@@ -1407,6 +1409,7 @@ class ProcessEngine:
 
     BDONE_WAIT_S = 2.0   # a leaving consumer waits this long for its slot's BDONE (the request's draft counts)
 
+    decision_slots = 0     # the highest-numbered slots only decisions use (`decisions.extra_slots`): chat is never placed there
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None):
@@ -1579,6 +1582,7 @@ class ProcessEngine:
         stop_sent = False
         place = self.admission.arrive()   # this request's place in the line for KV room
         yields, solo_again = 0, 0
+        affinity = (sampling or {}).get(AFFINITY_KEY)   # a decision's (adapter mask, system text), else None
         carry = [0, 0, 0]         # draft counts (accepted, offered) and windows of the runs before the current one
         first, last0 = [], self.last   # reused prefix of the first run; `last` before this request's first DONE
         self.read_ms = 0.0             # the prompt-read time of every run this request makes
@@ -1602,12 +1606,12 @@ class ProcessEngine:
                     alone = not any(self.slot_busy) and self.waiting == 0 and (any_slot or not self.info.get("slot0_solo")) \
                         and not self.info.get("continuous")
                     if alone and left > 1 and any_slot:
-                        solo_slot = self.pick_slot(meets(), size(), session, pin_session)   # the slot holding the longest start, else a free one
+                        solo_slot = self.pick_slot(meets(), size(), session, pin_session, affinity)   # the slot holding the longest start, else a free one
                         if solo_slot is None:
                             alone = False
                         else:
                             self.slot_busy[solo_slot] = True
-                            self.claim_slot(solo_slot, session)
+                            self.claim_slot(solo_slot, session, affinity)
                             reserved, reserved_gen = solo_slot, self.gen
                 if alone and left > 1:
                     if solo_slot is not None:
@@ -1637,10 +1641,10 @@ class ProcessEngine:
                                     self._shorter_waiting(size(), 2 if solo_slot is None else 1)):
                                 if solo_slot is None:
                                     with self.slot_cv:      # slot the partial read will wait in
-                                        reserved = self.pick_slot(meets(), size(), session, pin_session)
+                                        reserved = self.pick_slot(meets(), size(), session, pin_session, affinity)
                                         if reserved is not None:
                                             self.slot_busy[reserved] = True
-                                            self.claim_slot(reserved, session)
+                                            self.claim_slot(reserved, session, affinity)
                                             reserved_gen = self.gen
                                 if reserved is not None:    # (a solo run in a slot parks its read in that slot)
                                     self._send(f"BYIELD {reserved}")
@@ -1695,7 +1699,7 @@ class ProcessEngine:
                                         self.admission.leave(ticket)
                                         ticket = None
                                     cur_meets = meets()
-                                    slot = self.pick_slot(cur_meets, size(), session, pin_session)
+                                    slot = self.pick_slot(cur_meets, size(), session, pin_session, affinity)
                                     if (ticket is not None and slot is not None
                                             and (self.admission.room or self.admission.may_go(ticket))):
                                         self.slot_busy[slot] = True
@@ -1824,7 +1828,7 @@ class ProcessEngine:
                                 held["handle"] = handle
                             continue
                         with self.slot_cv:
-                            self.claim_slot(slot, session)
+                            self.claim_slot(slot, session, affinity)
                             self._hold(slot, 0)                 # accepted: the slot no longer holds the old conversation
                         self._note_first_reused(first, last0)
                         cont = bool(self._ctl_result and self._ctl_result[1])
@@ -2055,7 +2059,7 @@ class ProcessEngine:
             return self.waiting + len(self.admission)
 
     def pick_slot(self, meet: list[int], size: int, session: str | tuple[bool, int, bool, str] | None = None,
-                  pin_session: bool = False) -> int | None:
+                  pin_session: bool = False, affinity: tuple | None = None) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
@@ -2065,11 +2069,25 @@ class ProcessEngine:
         that slot is busy and reuses it on a new conversation rather than taking an unowned slot.
         A prompt continues a slot's conversation only when it covers everything that slot holds: one that shares a
         head with a longer idle conversation saves a few tokens and would cost that conversation its K/V.
+        A decision (`affinity` = its (adapter mask, system text)) takes the free slot whose last decision had the same key
+        (that slot kept the system prompt's state), else a decision-only slot nobody has a key for, else any decision-only
+        slot, else a slot with no key, else any free one: it never waits for a particular slot, and chat is never placed in
+        the `decision_slots` highest slots.
         Read-only: `claim_slot` records the choice."""
         if pin_session and session is not None:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
                 return None
         free = [b for b in self.slot_order if not self.slot_busy[b]]
+        chat = max(1, len(self.slot_order) - self.decision_slots)
+        if affinity is None:
+            free = [b for b in free if b < chat]
+        else:
+            keyed = self.slot_affinity
+            for tier in (lambda b: keyed.get(b) == affinity, lambda b: b >= chat and b not in keyed, lambda b: b >= chat,
+                         lambda b: b not in keyed):
+                if any(tier(b) for b in free):
+                    free = [b for b in free if tier(b)]
+                    break
         if not free:
             return None
 
@@ -2120,10 +2138,14 @@ class ProcessEngine:
             return best(unowned)
         return best(mine or free)
 
-    def claim_slot(self, slot: int, session: str | tuple[bool, int, bool, str] | None) -> None:
+    def claim_slot(self, slot: int, session: str | tuple[bool, int, bool, str] | None, affinity: tuple | None = None) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
+        if affinity is None:
+            self.slot_affinity.pop(slot, None)           # a chat run replaces what the slot kept
+        else:
+            self.slot_affinity[slot] = affinity
         if session is None:
             if self.ucen_artifact or self.loop_depth:
                 self.slot_owner.pop(slot, None)  # an anonymous run may overwrite the other profile's slot
