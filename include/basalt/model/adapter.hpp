@@ -168,6 +168,8 @@ struct PrefillRequest {
                                          ///< leave them part of the card
     bool between = false;                ///< other sessions' decode windows run between this read's chunks (on the same thread)
     bool others = false;                 ///< other sessions are decoding: their windows go on after this read
+    bool whole = false;                  ///< the request's own wread=0 (a decision): this part goes through the batched prompt path, never a model's
+                                         ///< short-read decode windows (they cost ~2 ms a token against ~0.5, a short part of a decision was 2x slower)
     const int32_t* next_tokens = nullptr;///< optional: tokens of the next grid chunk right after tokens[0..n_tokens) for prefetch
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
     /// Further sequences read in this pass (empty: the request's own alone, the path every chat read takes).  A model that
