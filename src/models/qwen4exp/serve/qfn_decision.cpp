@@ -33,12 +33,13 @@ static constexpr size_t kMaxRoots = 8;
 bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e) {
     if (o.decision_batch <= 0 || n < 2 || bslot_ss.empty()) return true;
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == slot_state(b).ucen && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
+        if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
-    if (u.lora != 0 || u.wide || slot_looped(b) || vis_rope_offset(b) != 0) return true;
+    if ( u.wide || slot_looped(b) || vis_rope_offset(b) != 0) return true;
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
     root->ucen = u.ucen;
+    root->lora = u.lora;
     // the running state: as a checkpoint saves it
     basalt::core::RunningState rs;
     if (!slot_running_state(b, n, true, rs, e)) return false;
@@ -74,10 +75,10 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
     return true;
 }
 
-// The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen setting, or null.
-const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const {
+// The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings, or null.
+const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == ucen && root_fits(r->ids, ids, n, mark)) return r.get();
+        if (r->ucen == ucen && r->lora == lora && root_fits(r->ids, ids, n, mark)) return r.get();
     return nullptr;
 }
 
@@ -261,10 +262,10 @@ bool QfnEngine::decision_restore(const DecisionRoot& r, size_t k, int i, int cop
 
 // the stage's solo session carrying pocket `p`: what the prompt path binds for a sequence (as make_view does for a slot's), with no
 // GDN rows of its own (the pass's scratch takes their place) and no pages of the shared host pool
-void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen) {
+void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
-    v.lora = 0;
+    v.lora = lora;
     v.wide = false;
     v.gdn_state = nullptr;
     v.gdn_alloc = 0;
@@ -302,8 +303,9 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
     for (const DecisionRead& d : reads) total += d.n - (d.root == nullptr ? 0 : (int64_t) d.root->ids.size());
     if (total > decision_rows()) { e = "decision pass: the rows do not fit one chunk"; return false; }
     const bool pass_ucen = reads[0].root != nullptr && reads[0].root->ucen;
+    const uint32_t pass_lora = reads[0].root != nullptr ? reads[0].root->lora : 0;
     for (const DecisionRead& d : reads) {
-        if (d.root != nullptr && d.root->ucen != pass_ucen) { e = "decision pass: the prompts differ in their ucen setting"; return false; }
+        if (d.root != nullptr && (d.root->ucen != pass_ucen || d.root->lora != pass_lora)) { e = "decision pass: the prompts differ in their ucen or LoRA setting"; return false; }
         const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
         if (d.root == nullptr || !pocket_fits(root_len, d.n, dec_->cap) || !root_fits(d.root->ids, d.ids, d.n, root_len)) {
             e = "decision pass: a prompt does not fit its pocket or its root";
@@ -348,14 +350,14 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
         std::vector<basalt::core::SessionState*> views;
         std::vector<basalt::prefill::Prefill::SegGdn> gdn;
         for (size_t i = 0; i < n; ++i) {
-            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen);
+            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora);
             views.push_back(&sk.view[i]);
             gdn.push_back({reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)), sk.gdn_work + i * floats});
         }
         basalt::prefill::Prefill& pf = k == 0 ? sp : stages[k - 1]->sp;
         pf.set_session(sk.view[0]);
         pf.set_ucen(pass_ucen);
-        pf.set_lora(0);
+        pf.set_lora(pass_lora);
         std::string why;
         if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
         pf.set_segments(rows, std::move(views), std::move(gdn));
@@ -413,9 +415,9 @@ bool QfnEngine::decision_head(const float* R, int64_t T, const std::vector<basal
     return true;
 }
 
-bool QfnEngine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const {
+bool QfnEngine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     if (dec_ == nullptr) return false;
-    const DecisionRoot* r = decision_root_for(ids, n, mark, ucen);
+    const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora);
     return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
 }
 

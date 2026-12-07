@@ -20,7 +20,8 @@ struct DecisionRoot {
     std::vector<basalt::core::ConversationKv> kv;      ///< per stage's QSA layers, stage by stage
     std::vector<RootStageSizes> sizes;                 ///< per stage
     RootLayout layout;
-    bool ucen = false;                                 ///< read with the ucen projection (the slot's setting at capture): passes take one setting
+    bool ucen = false;                                 ///< read with the ucen projection and
+    uint32_t lora = 0;                                 ///< this LoRA mask (the slot's settings at capture): a pass takes one setting
     bool pinned = false;                               ///< `blob` is page-locked: the passes read its GDN rows from the device
     uint64_t used = 0;                                 ///< passes that resumed from it
     DecisionRoot() = default;

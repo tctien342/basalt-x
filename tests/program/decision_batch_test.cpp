@@ -35,10 +35,10 @@ void test_shape() {
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 keep=0 @7", d), "turn not 0: a turn checkpoint stop");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 @7", d), "keep not 0: the slot would keep the conversation");
     check(decision_shape(dec(3, 7, " mark=40"), d) && d.mark == 40 && d.lpids == "1,2,3", "a mark is the root's length; the label ids are kept");
-    check(decision_shape(dec(3, 7), d) && d.mark == -1 && d.plain && !d.ucen, "no mark: -1; no adapter: plain, no ucen");
-    check(decision_shape(dec(3, 7, " lora=0"), d) && d.plain && decision_shape(dec(3, 7, " ucen=1"), d) && d.plain && d.ucen &&
-              !(decision_shape(dec(3, 7, " lora=1f"), d) && d.plain),
-          "an adapter is not plain; ucen is read by the pass");
+    check(decision_shape(dec(3, 7), d) && d.mark == -1 && d.plain && !d.ucen && d.lora == 0, "no mark: -1; no control vector: plain");
+    check(decision_shape(dec(3, 7, " ucen=1"), d) && d.plain && d.ucen && decision_shape(dec(3, 7, " lora=1f"), d) && d.plain && d.lora == 0x1f &&
+              !(decision_shape(dec(3, 7, " cvec=2"), d) && d.plain),
+          "ucen and a LoRA mask are read by the pass; a control vector is not");
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d) && d.handle == 5 && d.seq == 0 && d.mark == -1 &&

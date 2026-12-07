@@ -457,12 +457,14 @@ void QfnSession::capture_root(const int32_t* ids, int64_t n) {
 
 int QfnSession::decision_batch() const { return e_.dec_ ? e_.dec_->n : 0; }
 int64_t QfnSession::decision_rows() const { return e_.decision_rows(); }
-bool QfnSession::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const { return e_.decision_ready(ids, n, mark, ucen); }
+bool QfnSession::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
+    return e_.decision_ready(ids, n, mark, ucen, lora);
+}
 
 Result QfnSession::decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
     std::vector<DecisionRead> reads;
     for (const DecisionPrompt& p : prompts) {
-        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen);
+        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora);
         if (root == nullptr) return {Status::Error, "decide: no root for a prompt"};
         reads.push_back({root, p.ids, p.n});
     }

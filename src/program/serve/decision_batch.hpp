@@ -28,8 +28,9 @@ struct DecisionLine {
     std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec; equal for one pass
     int64_t mark = -1;      ///< `mark=N`: the first N tokens are the system prompt every decision of its arm shares (-1: none)
     std::string lpids;      ///< the `lpids=` value: the label token ids
-    bool plain = false;     ///< no adapter (a stored root is read with ucen or without, never with a LoRA)
-    bool ucen = false;      ///< `ucen=1`: the system arms' projection
+    bool plain = false;     ///< no control vector (`cvec=1`): the settings a stored root is read with are the ucen flag and the LoRA mask
+    bool ucen = false;      ///< `ucen=1`
+    uint32_t lora = 0;      ///< the `lora=` mask (hex)
 };
 
 /// Whether `line` is a decision: `BGEN <slot> 1` with a tokenized prompt, `lpids=`, `wread=0`, `turn=0` and `keep=0`, greedy, and no
@@ -88,7 +89,8 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     out.handle = handle;
     out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec;
     out.ucen = ucen == "1";
-    out.plain = std::strtoul(lora.c_str(), nullptr, 16) == 0;
+    out.lora = (uint32_t) std::strtoul(lora.c_str(), nullptr, 16);
+    out.plain = cvec == "1";
     return true;
 }
 
