@@ -563,7 +563,7 @@ class Timing:
     """Milliseconds of a decision, in the order of the `Server-Timing` metrics (headers()). One engine request fills
     parse (render + tokenize), queue (the bridge's gate and turn, the service's FIFO), prefill and pick (the engine's own
     "prompt ... read in X ms, ... generated in Y ms", from its DONE line) and wire (the rest of the engine round trip:
-    pipe, restore and release bookkeeping around the read, the line parsing); the call adds its validation to parse,
+    pipe, the engine line's parsing, what the engine does after DONE); the call adds its validation to parse,
     its wait for the turn to queue, and post (calibration, softmax, JSON)."""
     parse: float = 0.0
     queue: float = 0.0
