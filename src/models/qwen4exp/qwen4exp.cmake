@@ -78,6 +78,7 @@ add_library(model_qwen4exp_engine STATIC src/models/qwen4exp/decode/layer.cpp sr
   src/models/qwen4exp/decode/native_dense.cpp
   src/models/qwen4exp/load/tp_slice.cpp
   src/models/qwen4exp/load/tp_weights.cpp
+  src/models/qwen4exp/load/tp_experts.cpp
   src/models/qwen4exp/decode/verify/batch_capture.cpp
   src/models/qwen4exp/decode/verify/batch_execution.cpp
   src/models/qwen4exp/decode/verify/loop_window.cpp
