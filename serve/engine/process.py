@@ -1566,43 +1566,34 @@ class ProcessEngine:
         """A decision on an engine with the slotless pass (INFO `decision_batch`): the engine forms the pass from BGEN lines that
         are in its input together, so this one is written without waiting for the block of the decision before it, and its block
         is read when theirs were (the engine answers in the order it was asked). The first decision of a pipeline takes the
-        control lines and the last gives them back; a decision that comes while the pipeline has room joins it. A real slot
-        when one is free (the system prompt's state: `pick_slot`), else a number past the engine's slots (`--max-running` ..
-        63): the pass alone answers those, and nobody waits for a slot. The first request of a (arm, system prompt) cannot be
-        answered that way and the engine says `ERR BGEN: no slotless answer` (or BWAIT): False then, and the caller sends the
-        request the ordinary way. True when the request is over: answered, or cancelled before its line was sent. Its block
-        is always read to the end, whatever the consumer does, so the next decision's block starts at its own line."""
+        control lines and the last gives them back; a decision that comes while the pipeline has room joins it. Every line goes to a
+        number past the engine's slots (the lowest of `--max-running` .. 63 not in the pipeline): only the pass answers those, and
+        nobody waits for a slot. A real slot is never asked here: slot 0 is the engine's solo session and answers on its own, ahead of
+        the pass (DB3b: of 8 lines one made a read of ~100 ms, then a pass of 7), and a real slot's line with `more=1` is never
+        passed. A decision with no root yet (the first of an arm and system prompt) gets `ERR BGEN: no slotless answer` (or BWAIT):
+        False then, and the caller sends the request the ordinary way, on a real slot by its affinity. True when the request is
+        over: answered, or cancelled before its line was sent. Its block is always read to the end, whatever the consumer does,
+        so the next decision's block starts at its own line."""
         slot_ctx = int(self.info.get("slot_context") or 0) or self.max_context
         if slot_ctx - n - SLOT_MARGIN < 1:
             return False                                     # the ordinary path says why
         keys = self.sampling_keys(sampling) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
-        affinity = sampling.get(AFFINITY_KEY)
         ok = yield from self._take_control(cancel, n, pipe=True)
         if not ok:
             return True
-        born, ticket, slot, real, reading, cont, own = self.gen, {}, None, False, False, False, None
+        born, ticket, reading = self.gen, {}, False
         try:
             with self.slot_cv:
                 if cancel.is_set():
                     return True
                 if held["gen"] != self.gen:                  # the engine restarted while this waited: the ordinary path holds it again
                     return False
-                slot = self.pick_slot([0] * self.batch, n, None, False, affinity)
-                real = slot is not None
-                if real:
-                    self.slot_busy[slot] = True
-                    self.claim_slot(slot, None, affinity)
-                else:
-                    taken = {t["slot"] for t in self.pipe}
-                    slot = next(b for b in range(self.batch, 64) if b not in taken)
+                taken = {t["slot"] for t in self.pipe}
+                slot = next(b for b in range(self.batch, 64) if b not in taken)
                 ticket["slot"] = slot
-                more = " more=1" if self.waiting > 0 else ""
-                self._send(f"BGEN {slot} 1{keys}{more} #{held['handle']}")
+                self._send(f"BGEN {slot} 1{keys} #{held['handle']}")
                 self.pipe.append(ticket)
                 self._note_dispatch("BGEN", slot)
-            if real:
-                with self.slot_cv:
-                    self._hold(slot, 0)
             with self.slot_cv:                               # the turn: every block written before this one was read
                 while self.pipe[0] is not ticket:
                     if self.gen != born or not self.alive():
@@ -1622,14 +1613,8 @@ class ProcessEngine:
             if result and result[0] in ("slotless", "wait"):
                 return False
             if isinstance(self.last, dict) and self.last is not last0:
-                own = self.last
-            # BADM <slot> 1|2 on a real slot: the admission is over but the slot goes on (the token, with its log probabilities, comes
-            # from its first window as BP/BT/BDONE lines of the slot): nothing is answered yet and the slot is not free
-            cont = real and bool(result and result[0] == "badm" and result[1])
-            if not cont:
-                if own is not None:
-                    sampling[DONE_KEY] = own
-                return True
+                sampling[DONE_KEY] = self.last
+            return True
         finally:
             try:
                 if reading and not self._ctl_erred and self.gen == born and self.alive():
@@ -1639,69 +1624,8 @@ class ProcessEngine:
             with self.slot_cv:
                 if ticket in self.pipe:
                     self.pipe.remove(ticket)
-                if real and self.gen == born and not cont:
-                    self.slot_used[slot] = time.time()
-                    self.slot_busy[slot] = False
                 self.slot_cv.notify_all()
             self._release_control(pipe=True)
-        # the control lines are given back: the slot's own lines are read on its queue, as the ordinary path does
-        yield from self._pipelined_slot(slot, born, cancel, own)
-        if own is not None:
-            sampling[DONE_KEY] = own
-        return True
-
-    def _pipelined_slot(self, slot: int, born: int, cancel, own):
-        """The rest of a decision that went on in a real slot (`BADM <slot> 2`): yields its token (with the log probabilities of the
-        BP line before it) and ends at the slot's BDONE, which completes `own` (the request's DONE figures, a list of one so the
-        caller sees the change). The slot is freed here; a consumer that leaves early BSTOPs it and waits for its BDONE."""
-        q, silence, heard, beat = self.slot_q[slot], float(self.silence_s or 0), time.monotonic(), time.monotonic()
-        lp, stop_sent, ended = None, False, False
-        try:
-            while True:
-                try:
-                    last = max(heard, getattr(self, "batch_progress", 0.0))
-                    line = q.get(timeout=0.5 if not silence else max(0.0, min(0.5, last + silence - time.monotonic())))
-                except queue.Empty:
-                    if silence and time.monotonic() >= max(heard, getattr(self, "batch_progress", 0.0)) + silence:
-                        raise self._batch_timeout(self.proc, f"the engine stopped answering batch slot {slot}")
-                    if cancel.is_set() and not stop_sent:
-                        self._send(f"BSTOP {slot}")
-                        stop_sent = True
-                    if time.monotonic() - beat >= 10.0:
-                        beat = time.monotonic()
-                        yield None
-                    continue
-                heard = beat = time.monotonic()
-                if line is None:
-                    raise self._died()
-                if line.startswith("BP "):
-                    lp = logprob_line(line.split()[2:])
-                elif line.startswith("BT "):
-                    self._count_window(len(line.split()) - 2)
-                    for t in line.split()[2:]:
-                        tok, lp = logprob_token(int(t), lp), None
-                        if not cancel.is_set():
-                            yield tok
-                elif line.startswith("BDONE "):
-                    f = line.split()
-                    ended = True
-                    self._note_bdone(slot, f)
-                    if own is not None:
-                        with self.slot_cv:
-                            self.last = own
-                            self._bdone_last(f)
-                            own.update(self.last)
-                    return
-        finally:
-            with self.slot_cv:
-                mine = self.gen == born
-            if mine and not ended:
-                self._release_slot_when_done(slot, None, wait_s=self.BDONE_WAIT_S, cancel=cancel, born=born)
-            elif mine:
-                with self.slot_cv:
-                    self.slot_used[slot] = time.time()
-                    self.slot_busy[slot] = False
-                    self.slot_cv.notify_all()
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, *, ucen=False, lora=0, loop=False):
