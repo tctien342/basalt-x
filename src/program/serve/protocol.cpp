@@ -379,6 +379,8 @@ int Runtime::init_protocol() {
                 mark_tok = (int64_t) before.size();
             }
             if (tk[0] == "PROMPT") {
+                // a held prompt with a mark is a decision's (the bridge sends those, then BGEN #handle): its rows are read ahead as well
+                if (mark_tok >= 0) warm_prompt(tids.data(), (int64_t) tids.size());
                 const size_t n = tids.size();
                 const uint64_t handle = hold_prompt({std::move(tids), false, mark_tok});
                 std::printf("PROMPT %llu %zu\n", (unsigned long long) handle, n);
@@ -387,7 +389,7 @@ int Runtime::init_protocol() {
                 return true;
             }
             // a decision (lpids, whole prompt through the prompt path) reads its table rows ahead, here on the input thread:
-            // the request that is running keeps the engine, and this one then finds the rows in memory
+            // the request that is running keeps the engine, and this one then finds the rows in memory (a held decision prompt, above, too)
             if (head.find(" lpids=") != std::string::npos && head.find(" wread=0") != std::string::npos)
                 warm_prompt(tids.data(), (int64_t) tids.size());
             std::lock_guard<std::mutex> lk(gent_mu);
