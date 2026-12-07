@@ -22,6 +22,7 @@ RUNNING_MAX = 64                            # the most slots; each engine refuse
 CONFIG_PATHS = ("model", "tokenizer", "image-dir")       # relative to the config file
 # a model entry's own, and what it may also inherit from the top-level "engine"; other server options are the server's
 ENTRY_OPTIONS = frozenset({"model", "alias"})
+DECISION_BATCH_MAX = 16                     # the most decisions the engine reads in one pass (`--decision-batch` is clamped to it)
 MODEL_OPTIONS = frozenset({
     "gpu", "gpu-mode", "gpu-share", "vision", "max-running", "kv-pool", "idle-sleep", "idle-unload", "min-free-vram-mib", "fit-max-tokens",
     "grammar", "reasoning-effort", "reasoning-budget-tokens", "thinking-loop-tokens", "loop-guard-mode", "answer-room", "temperature", "top-p", "top-k", "min-p",
@@ -308,6 +309,8 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         argv += [w for words in entry_model.values() for w in words]
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
         own_words = [w for words in entry_engine.values() for w in words]
+        if decisions is not None:      # the engine reads the decisions that are in flight together in one pass: as many as the gate lets through
+            own_words = ["--decision-batch", str(min(decisions.max_slots, DECISION_BATCH_MAX)), *own_words]
         models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan, loop, depth, decisions))
     return ConfigFile(server_argv, models)
 

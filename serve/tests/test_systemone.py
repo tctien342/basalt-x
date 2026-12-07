@@ -423,6 +423,18 @@ class Config(unittest.TestCase):
             got = load_config_file(str(cfg), build_parser()).models[0]
             self.assertEqual(got.decisions.default, "system-1.5")
             self.assertNotIn("--decisions", got.own_words + got.shared_words)
+            self.assertEqual(got.own_words, ["--decision-batch", "2"])             # max_slots 2: the engine's pass takes up to 2
+            for slots, want in ((16, "16"), (40, "16"), (1, "1")):               # at most the engine's 16
+                entry["decisions"] = dict(self.block, max_slots=slots)
+                cfg.write_text(json.dumps({"version": 2, "engine": {"spec": 8}, "models": [entry]}))
+                got = load_config_file(str(cfg), build_parser()).models[0]
+                self.assertEqual(got.own_words, ["--decision-batch", want])
+                self.assertEqual(got.shared_words, ["--spec", "8"])
+            entry.pop("decisions")                                                # no decisions block: no flag
+            cfg.write_text(json.dumps({"version": 2, "models": [entry]}))
+            got = load_config_file(str(cfg), build_parser()).models[0]
+            self.assertEqual(got.own_words + got.shared_words, [])
+            entry["decisions"] = self.block
             entry["decisions"] = dict(self.block, default="gone")
             cfg.write_text(json.dumps({"version": 2, "models": [entry]}))
             with self.assertRaisesRegex(ValueError, r"models\[0\]\.decisions\.default: 'gone'"):
