@@ -1,6 +1,7 @@
 """Pure tests of the private `engine_mini_batch` helper tools (serve/mini_batch.py): no engine, no service."""
 import json
 import re
+import threading
 import time
 import unittest
 from fractions import Fraction
@@ -11,8 +12,8 @@ from serve import mini_batch
 # Characters of INSTRUCTIONS + json.dumps(TOOL), which every thinking prompt carries (2209 before the audit); the python
 # variant may add ~150 tokens (about 600 characters). Measured with the real tokenizer the prompt grew by 663 tokens
 # before python items; the variants are 660 (no python) and 782 (python).
-PROMPT_BUDGET = 2209
-PYTHON_PROMPT_BUDGET = PROMPT_BUDGET + 600
+PROMPT_BUDGET = 2220          # +59 for the sentence that each result ends with the calls left
+PYTHON_PROMPT_BUDGET = PROMPT_BUDGET + 720   # +~100 for the parallel-items clause
 
 
 def batch(*calls):
@@ -446,7 +447,7 @@ class PromptSizeTests(unittest.TestCase):
         self.assertTrue(instructions.startswith(mini_batch._BASE_INSTRUCTIONS))     # one prefix for both variants
         for text in (instructions, mini_batch.INSTRUCTIONS):
             self.assertIn("minutes, hours, days, weeks, months or years", text)
-        self.assertEqual(mini_batch.MAX_BATCHES, 6)
+        self.assertEqual(mini_batch.MAX_BATCHES, 8)
 
 
 def trace(*frames, exc="ZeroDivisionError: division by zero"):
@@ -457,16 +458,27 @@ def trace(*frames, exc="ZeroDivisionError: division by zero"):
 
 
 class FakeSandbox:
-    """serve.sandbox.Sandbox's run(): scripted results, each run recorded with the time it was given."""
+    """serve.sandbox.Sandbox's syntax() and run(): scripted results (in call order, or by the code run when the items run
+    in parallel), each run recorded with the time it was given. `check(code)`: the syntax() answer (default: compiles
+    as is); `gate`: a Barrier every run waits at, so the runs must overlap."""
 
-    def __init__(self, *results, clock=None, seconds=0.0):
-        self.results, self.calls, self.clock, self.seconds = list(results), [], clock, seconds
+    def __init__(self, *results, by_code=None, check=None, gate=None):
+        self.results, self.by_code, self.check, self.gate = list(results), by_code, check, gate
+        self.calls, self.checks, self.lock = [], [], threading.Lock()
+
+    def syntax(self, code):
+        self.checks.append(code)
+        return self.check(code) if self.check else {"code": code, "repaired": []}
 
     def run(self, code, timeout):
-        self.calls.append((code, timeout))
-        if self.clock is not None:
-            self.clock[0] += self.seconds
-        result = self.results.pop(0)
+        with self.lock:
+            self.calls.append((code, timeout))
+            result = self.by_code[code] if self.by_code else self.results.pop(0)
+        if self.gate is not None:
+            self.gate.wait(5)
+        if isinstance(result, tuple):       # (seconds to take, result)
+            time.sleep(result[0])
+            result = result[1]
         if isinstance(result, Exception):
             raise result
         return {"ok": True, "exit": 0, "stdout": "", "stderr": "", "error": None, "ms": 420, "timed_out": False,
@@ -495,7 +507,8 @@ class PythonItemTests(unittest.TestCase):
         self.assertLessEqual(box.calls[0][1], mini_batch.PYTHON_BUDGET_S)
 
     def test_truncated_and_silent_runs_say_so(self):
-        rows = run_py(FakeSandbox({"stdout": "x" * 10, "truncated": True}, {"stdout": ""}), py("a", "print(1)"), py("b", "1+1"))
+        rows = run_py(FakeSandbox(by_code={"print(1)": {"stdout": "x" * 10, "truncated": True}, "1+1": {"stdout": ""}}),
+                      py("a", "print(1)"), py("b", "1+1"))
         self.assertTrue(rows[0]["truncated"])
         self.assertIn("print()", rows[1]["note"])
         self.assertNotIn("error", rows[1])
@@ -530,7 +543,7 @@ class PythonItemTests(unittest.TestCase):
         self.assertIn("timed out", row["error"])
         self.assertEqual(row["head"], "timed out · 15.00 s")
         self.assertTrue(row["timed_out"])
-        busy = "sandbox busy, retry or compute directly"
+        busy = "sandbox busy: no free sandbox in time; run fewer python items at once or retry"
         row = run_py(FakeSandbox({"ok": False, "exit": None, "error": busy, "ms": 0}), py("p", "1"))[0]
         self.assertEqual(row["error"], busy)
         row = run_py(FakeSandbox(RuntimeError("secret path /root/x")), py("p", "1"))[0]
@@ -546,17 +559,46 @@ class PythonItemTests(unittest.TestCase):
         self.assertIn("python has no field expr", row["error"])
         self.assertEqual(box.calls, [])
 
-    def test_the_batch_shares_one_time_budget_in_order(self):
-        clock = [1000.0]
-        box = FakeSandbox({"stdout": "1\n"}, {"stdout": "2\n"}, {"stdout": "3\n"}, clock=clock, seconds=16.0)
-        with mock.patch.object(mini_batch.time, "monotonic", lambda: clock[0]):
-            rows = run_py(box, py("a", "print(1)"), calc("c", "1+1"), py("b", "print(2)"), py("d", "print(3)"))
-        self.assertEqual([r.get("stdout") for r in rows], ["1\n", None, "2\n", None])
-        self.assertEqual([round(t) for _, t in box.calls], [30, 14])
+    def test_python_items_run_in_parallel_and_the_rows_keep_item_order(self):
+        # the gate only opens when all three runs are in the sandbox at once; the first item is the slowest
+        box = FakeSandbox(by_code={"print(1)": (0.3, {"stdout": "1\n"}), "print(2)": (0.1, {"stdout": "2\n"}),
+                                   "print(3)": {"stdout": "3\n"}}, gate=threading.Barrier(3))
+        rows = run_py(box, py("a", "print(1)"), calc("c", "1+1"), py("b", "print(2)"), py("d", "print(3)"))
+        self.assertEqual([r.get("stdout") for r in rows], ["1\n", None, "2\n", "3\n"])
+        self.assertEqual([r["id"] for r in rows], ["a", "c", "b", "d"])
         self.assertEqual(rows[1]["value"], "2")
-        self.assertIn("budget", rows[3]["error"])
-        self.assertIn("later batch", rows[3]["error"])
-        self.assertEqual(len(box.calls), 2)
+        self.assertEqual(len(box.calls), 3)
+
+    def test_the_batch_deadline_is_shared_not_summed(self):
+        box = FakeSandbox(by_code={"print(1)": {"stdout": "1\n"}, "print(2)": {"stdout": "2\n"}})
+        t0 = time.monotonic()
+        run_py(box, py("a", "print(1)"), py("b", "print(2)"))
+        for _, timeout in box.calls:
+            self.assertLessEqual(timeout, mini_batch.PYTHON_BUDGET_S)
+            self.assertGreater(timeout, mini_batch.PYTHON_BUDGET_S - 2)     # each had (about) the whole 30 s
+        self.assertLess(time.monotonic() - t0, 2)
+
+    def test_a_run_past_the_deadline_is_an_error_and_the_other_rows_stay(self):
+        box = FakeSandbox(by_code={"print(1)": {"stdout": "1\n"}, "while 1: pass": (1.8, {"stdout": "late\n"})})
+        with mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 1.2), mock.patch.object(mini_batch, "JOIN_MARGIN_S", 0.0):
+            rows = run_py(box, py("a", "print(1)"), py("b", "while 1: pass"))
+        self.assertEqual(rows[0]["stdout"], "1\n")
+        self.assertIn("did not finish", rows[1]["error"])
+        self.assertNotIn("stdout", rows[1])
+
+    def test_an_exception_in_one_item_answers_only_that_item(self):
+        box = FakeSandbox(by_code={"print(1)": {"stdout": "1\n"}, "boom": RuntimeError("secret /root/x")})
+        rows = run_py(box, py("a", "print(1)"), py("b", "boom"))
+        self.assertEqual(rows[0]["stdout"], "1\n")
+        self.assertIn("sandbox failed", rows[1]["error"])
+        self.assertNotIn("/root", rows[1]["error"])
+
+    def test_a_batch_with_no_time_left_answers_each_python_item_with_the_budget_error(self):
+        box = FakeSandbox()
+        with mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 0.5):
+            rows = run_py(box, py("a", "print(1)"), py("b", "print(2)"))
+        self.assertTrue(all("budget" in r["error"] and "later batch" in r["error"] for r in rows), rows)
+        self.assertEqual(box.calls, [])
 
     def test_without_a_sandbox_python_is_not_a_tool(self):
         row = one(py("p", "print(1)"))
@@ -757,13 +799,13 @@ class NoticeTests(unittest.TestCase):
         self.assertIn("```text\n(no output)\n```", mini_batch.notice(self.python("1+1", "")))
 
     def test_a_mixed_batch_has_one_header_and_python_blocks_in_order(self):
-        box = FakeSandbox({"stdout": "A\n"}, {"ok": False, "exit": 1, "stderr": trace(("/tmp/main.py", 1), exc="ValueError: bad")})
+        box = FakeSandbox(by_code={"print('A')": {"stdout": "A\n"}, "int('x')": {"ok": False, "exit": 1, "stderr": trace(("/tmp/main.py", 1), exc="ValueError: bad")}})
         rows = mini_batch.execute(batch(calc("a", "6*7"), py("p", "print('A')"), {"id": "n", "tool": "datetime", "operation": "add",
                                   "value": "2026-12-07", "amount": 1, "unit": "days"}, py("q", "int('x')"), calc("b", "1/0")),
                                   "", 1, box)
         text = mini_batch.notice(rows)
         self.assertEqual(text.count("**🧮 Tools**"), 1)
-        self.assertTrue(text.startswith("\n\n**🧮 Tools** · 3/5 ok\n```text\n6*7 → 42\n```\n**🐍 Python** · ok"), text)
+        self.assertTrue(text.startswith("\n\n**🧮 Tools** · 3/5 ok · 2 python in parallel\n```text\n6*7 → 42\n```\n**🐍 Python** · ok"), text)
         self.assertLess(text.index("print('A')"), text.index("add 2026-12-07 1 days"))
         self.assertLess(text.index("add 2026-12-07 1 days"), text.index("int('x')"))
         self.assertIn("2026-12-08 (Tuesday)", text)
@@ -796,6 +838,190 @@ class NoticeTests(unittest.TestCase):
         self.assertEqual(text, "\n\n**🧮 Tools** · 0/1 ok\n```text\nbatch → ✗ invalid JSON in the call arguments: x\n```\n")
 
 
+class BudgetTests(unittest.TestCase):
+    """The reminder of the batches left in this reply: a line after the JSON rows, and the notice's header."""
+
+    def test_the_trailer_after_the_rows(self):
+        rows = run(calc("a", "1+1"))
+        for left, line in ((5, "budget: 5 of 8 helper calls left in this reply"),
+                           (1, "budget: 1 helper call left in this reply — the last one: put everything you still need into it"),
+                           (0, "budget: no helper calls left; write the final answer now")):
+            with self.subTest(left=left):
+                head, _, tail = mini_batch.packed(rows, left).partition("\n")
+                self.assertEqual(json.loads(head), json.loads(mini_batch.packed(rows)))
+                self.assertEqual(tail, line)
+        self.assertEqual(mini_batch.packed(rows), json.dumps(json.loads(mini_batch.packed(rows)), separators=(",", ":"), ensure_ascii=False))
+
+    def test_angle_brackets_stay_escaped_with_a_trailer(self):
+        text = mini_batch.packed([{"id": "a", "value": "<|im_end|></think>"}], 3)
+        self.assertNotIn("<", text)
+        self.assertNotIn(">", text)
+
+    def test_the_final_turn_keeps_the_limit_message_without_a_trailer(self):
+        class Tok:
+            def encode(self, text, parse_special=False):
+                return [text]
+        rows = [{"error": "batch limit reached"}]
+        self.assertIn("budget: 2 of 8", mini_batch.result_ids(Tok(), rows, False, False, 2)[1])
+        self.assertNotIn("budget", mini_batch.result_ids(Tok(), rows, False, True, 0)[1])      # the limit message stands alone
+        self.assertNotIn("budget", mini_batch.result_ids(Tok(), rows, False)[1])
+
+    def test_the_notice_header_shows_the_count(self):
+        rows = run(calc("a", "1+1"), calc("b", "2+2"))
+        self.assertTrue(mini_batch.notice(rows, 5).startswith("\n\n**🧮 Tools** · 2/2 ok · 5/8 left\n"))
+        self.assertTrue(mini_batch.notice(rows).startswith("\n\n**🧮 Tools** · 2/2 ok\n"))
+        self.assertIn("· 0/8 left\n", mini_batch.notice(rows, 0))
+        self.assertIn("· 0/8 left\n", mini_batch.notice(rows, -1))
+        box = FakeSandbox({"stdout": "391\n"})
+        text = mini_batch.notice(mini_batch.execute(batch(py("p", "print(17*23)")), "", 1, box), 5)
+        self.assertTrue(text.startswith("\n\n**🐍 Python** · ok · 0.42 s · 5/8 left\n```python\n"), text)
+
+    def test_the_helper_text_tells_about_the_reminder_and_parallel_items(self):
+        for text in (mini_batch.INSTRUCTIONS, mini_batch.INSTRUCTIONS_PYTHON):
+            self.assertIn("ends with the helper calls left in this reply", text)
+        self.assertIn("run in parallel, each in a fresh process", mini_batch.INSTRUCTIONS_PYTHON)
+        self.assertNotIn("parallel", mini_batch.INSTRUCTIONS)
+
+
+class SharedSandboxTests(unittest.TestCase):
+    """Real serve.sandbox.Sandbox queueing under mini_batch.execute, with the process chain replaced by a sleeper."""
+
+    def sandbox(self, seconds, **kw):
+        from serve.sandbox import Sandbox
+        sb = Sandbox(**kw)
+        lock = threading.Lock()
+        sb.live = sb.most = sb.runs = 0
+
+        def fake_exec(code, wall):
+            with lock:
+                sb.live, sb.runs = sb.live + 1, sb.runs + 1
+                sb.most = max(sb.most, sb.live)
+            time.sleep(seconds)
+            with lock:
+                sb.live -= 1
+            return {"ok": True, "exit": 0, "stdout": code[-1] + "\n", "stderr": "", "error": None, "ms": 10,
+                    "timed_out": False, "killed": False, "truncated": False}
+        sb._exec = fake_exec
+        sb.syntax = lambda code: {"code": code, "repaired": []}
+        return sb
+
+    def test_two_requests_never_exceed_the_bridge_wide_cap(self):
+        sb = self.sandbox(0.3, concurrency=2)
+        out = {}
+        ts = [threading.Thread(target=lambda n=n: out.__setitem__(n, mini_batch.execute(
+            batch(py("a", f"#{n}a"), py("b", f"#{n}b")), "", 1, sb))) for n in (1, 2)]
+        t0 = time.monotonic()
+        for th in ts:
+            th.start()
+        for th in ts:
+            th.join()
+        self.assertEqual((sb.most, sb.runs), (2, 4))
+        self.assertGreaterEqual(time.monotonic() - t0, 0.55)             # 4 runs, 2 at a time
+        for rows in out.values():
+            self.assertEqual([r["stdout"] for r in rows], ["a\n", "b\n"])      # item order kept
+
+    def test_an_item_that_finds_no_sandbox_before_the_batch_deadline_is_a_busy_error_and_never_runs(self):
+        sb = self.sandbox(3.0, concurrency=1)
+        holder = threading.Thread(target=lambda: sb.run("hold"))
+        holder.start()
+        time.sleep(0.2)
+        t0 = time.monotonic()
+        with mock.patch.object(mini_batch, "PYTHON_BUDGET_S", 2.0):
+            rows = mini_batch.execute(batch(py("p", "print(1)"), calc("c", "1+1")), "", 1, sb)
+        self.assertLess(time.monotonic() - t0, 2.5)
+        self.assertIn("sandbox busy: no free sandbox", rows[0]["error"])
+        self.assertIn("run fewer python items at once or retry", rows[0]["error"])
+        self.assertEqual(rows[0]["head"], "error · not run")
+        self.assertEqual(rows[1]["value"], "2")
+        holder.join()
+        self.assertEqual(sb.runs, 1)                                      # only the holder ran
+
+    def test_more_items_than_sandboxes_queue_within_the_deadline(self):
+        sb = self.sandbox(0.3, concurrency=2)
+        rows = mini_batch.execute(batch(*[py(f"p{i}", f"#{i}") for i in range(5)]), "", 1, sb)
+        self.assertEqual([r["stdout"] for r in rows], [f"{i}\n" for i in range(5)])
+        self.assertEqual((sb.most, sb.runs), (2, 5))
+
+
+class ParallelNoticeTests(unittest.TestCase):
+    def test_two_python_items_say_so_in_the_header(self):
+        box = FakeSandbox(by_code={"print(1)": {"stdout": "1\n"}, "print(2)": {"stdout": "2\n"}})
+        rows = mini_batch.execute(batch(py("a", "print(1)"), py("b", "print(2)")), "", 1, box)
+        text = mini_batch.notice(rows, 5)
+        self.assertTrue(text.startswith("\n\n**🧮 Tools** · 2/2 ok · 2 python in parallel · 5/8 left  \n**🐍 Python** · ok"), text)   # hard break: one Markdown paragraph
+        self.assertLess(text.index("print(1)"), text.index("print(2)"))
+        one = mini_batch.notice(mini_batch.execute(batch(py("a", "print(1)"), calc("c", "1")), "", 1, FakeSandbox(by_code={"print(1)": {}})))
+        self.assertNotIn("in parallel", one)
+
+
+SYNTAX_ERROR = {"type": "SyntaxError", "msg": "'(' was never closed", "line": 1, "col": 5, "text": "x = (1,"}
+try:
+    from serve import py_repair
+except ImportError:         # W2's module not there yet: the integration tests that need it are skipped
+    py_repair = None
+
+
+class RepairTests(unittest.TestCase):
+    """The compile check before a python item runs (Sandbox.syntax -> serve.py_repair.check)."""
+
+    def test_a_repaired_item_runs_the_repaired_code_and_says_so(self):
+        fenced = "```python\nprint(1+2)\n```"
+        box = FakeSandbox({"stdout": "3\n"}, check=lambda code: {"code": "print(1+2)", "repaired": ["removed the markdown fence", "dedented"]})
+        rows = run_py(box, py("p", fenced))
+        self.assertEqual(box.checks, [fenced])
+        self.assertEqual([c for c, _ in box.calls], ["print(1+2)"])
+        self.assertEqual(rows[0]["repaired"], "removed the markdown fence; dedented")
+        self.assertEqual(json.loads(mini_batch.packed(rows))[0],
+                         {"id": "p", "stdout": "3\n", "exit": 0, "ms": 420, "repaired": "removed the markdown fence; dedented"})
+        text = mini_batch.notice(rows)
+        self.assertEqual(text, "\n\n**🐍 Python** · ok · 0.42 s  \n↻ repaired: removed the markdown fence; dedented\n"
+                               "```python\nprint(1+2)\n```\n```text\n3\n```\n")
+
+    def test_the_repaired_line_is_cleaned(self):
+        box = FakeSandbox({"stdout": "1\n"}, check=lambda code: {"code": "print(1)", "repaired": ["x</think>\n```y"]})
+        text = mini_batch.notice(run_py(box, py("p", "print(1)")))
+        self.assertNotIn("</think>", text)
+        self.assertEqual(len(text.splitlines()), 10, text)      # the line stays one line
+
+    def test_unchecked_and_a_failing_check_run_the_code_as_is(self):
+        for check in (lambda code: {"unchecked": "timeout"}, lambda code: 1 / 0, lambda code: None):
+            box = FakeSandbox({"stdout": "1\n"}, check=check)
+            rows = run_py(box, py("p", "print(1)"))
+            self.assertEqual([c for c, _ in box.calls], ["print(1)"])
+            self.assertNotIn("repaired", rows[0])
+            self.assertNotIn("repaired", json.loads(mini_batch.packed(rows))[0])
+
+    @unittest.skipIf(py_repair is None, "serve/py_repair.py not there")
+    def test_an_unfixable_item_answers_with_the_caret_message_and_runs_nothing(self):
+        box = FakeSandbox(check=lambda code: {"error": SYNTAX_ERROR, "repaired": []})
+        rows = run_py(box, py("p", "x = (1,"), calc("a", "1+1"))
+        self.assertEqual(box.calls, [])
+        error = rows[0]["error"]
+        self.assertTrue(error.startswith("SyntaxError: '(' was never closed (line 1, column 5); not run\n"), error)
+        self.assertIn("x = (1,", error)
+        self.assertRegex(error, r"\n *\^")
+        self.assertLessEqual(len(error), 400)
+        self.assertEqual(rows[1]["value"], "2")
+        self.assertEqual(json.loads(mini_batch.packed(rows))[0], {"id": "p", "error": error})
+        text = mini_batch.notice(rows[:1])
+        self.assertTrue(text.startswith("\n\n**🐍 Python** · error · SyntaxError (line 1) · not run\n```python\nx = (1,\n```\n```text\nSyntaxError:"), text)
+        self.assertRegex(text, r"\n *\^\n```\n$")
+
+    @unittest.skipIf(py_repair is None, "serve/py_repair.py not there")
+    def test_a_syntax_error_after_a_repair_says_which_code_its_line_numbers_count(self):
+        box = FakeSandbox(check=lambda code: {"error": SYNTAX_ERROR, "repaired": ["removed the markdown fence"]})
+        error = run_py(box, py("p", "```python\nx = (1,\n```"))[0]["error"]
+        self.assertEqual(box.calls, [])
+        self.assertTrue(error.endswith("\n(line numbers after: removed the markdown fence)"), error)
+        self.assertLessEqual(len(error), 400)
+
+    @unittest.skipIf(py_repair is None, "serve/py_repair.py not there")
+    def test_a_long_syntax_message_is_bounded(self):
+        err = {**SYNTAX_ERROR, "msg": "m" * 900, "text": "t" * 900}
+        rows = run_py(FakeSandbox(check=lambda code: {"error": err, "repaired": []}), py("p", "x = ("))
+        self.assertLessEqual(len(rows[0]["error"]), 400)
+
+
 class RealSandboxTests(unittest.TestCase):
     """The real runner (serve/sandbox.py, the bubblewrap sandbox of tools/sandbox/install.sh): skipped when the module or
     the sandbox's host setup is absent."""
@@ -818,6 +1044,25 @@ class RealSandboxTests(unittest.TestCase):
         self.assertIn("NameError", rows[2]["error"])
         self.assertIn("(line 1)", rows[2]["error"])
         self.assertIn("**🐍 Python** · ok", mini_batch.notice(rows))
+
+    def test_two_sleeping_items_run_in_parallel(self):
+        sleep = "import time\ntime.sleep(3)\nprint({})"
+        t0 = time.monotonic()
+        rows = mini_batch.execute(batch(py("a", sleep.format(1)), calc("c", "1+1"), py("b", sleep.format(2))), "", 1, self.box)
+        took = time.monotonic() - t0
+        self.assertLess(took, 5, took)
+        self.assertGreaterEqual(took, 3)
+        self.assertEqual([r.get("stdout", "").strip() for r in rows], ["1", "", "2"])
+        self.assertEqual(rows[1]["value"], "2")
+
+    @unittest.skipIf(py_repair is None, "serve/py_repair.py not there")
+    def test_a_fenced_snippet_is_repaired_and_run(self):
+        rows = mini_batch.execute(batch(py("p", "```python\nprint(6*7)\n```")), "", 1, self.box)
+        self.assertEqual(rows[0]["stdout"].strip(), "42")
+        self.assertIn("fence", rows[0]["repaired"])
+        rows = mini_batch.execute(batch(py("q", "x = (1,\nprint(x")), "", 1, self.box)
+        self.assertIn("not run", rows[0]["error"])
+        self.assertEqual(rows[0]["head"].split(" · ")[-1], "not run")
 
 
 if __name__ == "__main__":

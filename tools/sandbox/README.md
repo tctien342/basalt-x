@@ -15,13 +15,15 @@ Pinned, hash-checked (`pip --require-hashes --no-deps --only-binary :all:`): `nu
 sb = Sandbox()                      # one instance per bridge (it owns the concurrency semaphore)
 sb.problem()                        # None if usable, else a one-line reason; cached; also sets sb.confinement
 sb.run(code, timeout=None)          # -> {"ok","exit","stdout","stderr","error","ms","timed_out","killed","truncated"}
+sb.syntax(code)                     # -> serve.py_repair.check(code, <venv>/bin/python): compile check, never runs the code
 ```
-`timeout` is the caller's remaining budget in seconds; the wall limit is `min(wall_s, timeout − time spent waiting)`.
-Defaults: `cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64, concurrency=2, wait_s=10, stdout_cap=4096, stderr_cap=1536,
+`timeout` is the caller's remaining budget in seconds (the mini batch's deadline, shared by its parallel python items);
+the wall limit is `min(wall_s, timeout − time spent waiting)`. `run` is thread-safe: several threads run at once up to `concurrency`.
+Defaults: `cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64, concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536,
 max_code=8192, cpus=2`. `error` is `None` when ok, otherwise one line ≤ 200 chars, for example
 `ZeroDivisionError: division by zero (line 7)` (the line is in the user's script, run as `/tmp/main.py`),
 `timed out after 10.0 s (CPU or wall limit); make it faster or smaller`, `killed: memory limit 1024 MiB`, `exit 3`,
-`code exceeds 8192 bytes`, `sandbox busy, retry or compute directly`. stdout is decoded as UTF-8 with replacement; over
+`code exceeds 8192 bytes`, `sandbox busy: no free sandbox in time; run fewer python items at once or retry`. stdout is decoded as UTF-8 with replacement; over
 `stdout_cap` it keeps head + tail around a `… N bytes cut …` line (`truncated: true`). stderr keeps the last
 `stderr_cap` chars. Both pipes are drained by threads that keep only a bounded head/tail (a few × cap), so a script
 printing gigabytes costs time, not memory. Callers must treat all fields as untrusted text.
@@ -54,7 +56,7 @@ Fresh process chain, nothing reused between runs:
   `taskset -c <the last 2 allowed CPUs>` (`sb.confinement == "taskset"`): CPU pinning only.
 - **Wall timeout**: waiting on the pipes' EOF (no polling), at the limit `os.killpg(SIGKILL)`; `--die-with-parent` + the pid
   namespace + the scope remove anything left. Never `pkill -f`.
-- **Concurrency**: one semaphore per instance (2); an extra run waits ≤ `min(wait_s, timeout)` then returns the busy error.
+- **Concurrency**: one semaphore per instance (4 by default: 4 × 2 CPUs of CT100's 32 threads; the cap is bridge-wide, so the python items of one batch and of other requests share it); an extra run queues for ≤ `min(wait_s, timeout − 1 s)` then returns the busy error without running.
 
 ## Threat model
 Isolated: network, host filesystem, host processes and environment, the bridge's secrets, persistence between runs,
@@ -68,7 +70,7 @@ privilege escalation inside the chain (no caps, no_new_privs, non-root), disk (t
   (the container is privileged, uid 999 is shared with whatever uses 999 on the Proxmox host; ~130 tasks measured), so any
   limit ≲ 140 made `exec` fail with EAGAIN. It is set to 1024 as a backstop and the scope's `TasksMax=32` is the real guard.
   Without the scope (taskset fallback) a fork bomb is only limited by that backstop plus the 15 s wall kill.
-- Side channels (timing, CPU load while running up to 2 × 2 cores) are not hidden; the CPU is shared with the vision sidecar.
+- Side channels (timing, CPU load while running up to 4 × 2 cores) are not hidden; the CPU is shared with the vision sidecar.
 - A killed run's classification is a heuristic: SIGKILL/SIGTERM that we did not send is reported as a memory kill (the scope's
   OOM), SIGKILL after ≥ `cpu_s` as a CPU timeout.
 

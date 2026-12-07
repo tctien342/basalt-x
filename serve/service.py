@@ -2256,10 +2256,11 @@ class Service:
                                                          self.mini_sandbox if mini_python else None)
                             reasoning = parser.mini_from == "reasoning"
                             final = batches == mini_batch.MAX_BATCHES + 1   # past the limit: the reply answers now
-                            extra = mini_batch.result_ids(self.tok, results, reasoning, final)
+                            left = max(mini_batch.MAX_BATCHES - batches, 0)
+                            extra = mini_batch.result_ids(self.tok, results, reasoning, final, left)
                             if len(extra) >= max_new - n:
                                 results = [{"error": "the results exceed the reply's remaining token budget"}]
-                                extra = mini_batch.result_ids(self.tok, results, reasoning, final)
+                                extra = mini_batch.result_ids(self.tok, results, reasoning, final, left)
                             if len(extra) >= max_new - n:
                                 break                   # no room to go on: "length"
                             max_new -= len(extra)       # the results take the reply's room, not its tokens
@@ -2276,7 +2277,7 @@ class Service:
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:
                                 live.state = "answering" if final else "thinking"
-                            yield "event", Event("reasoning", mini_batch.notice(results))
+                            yield "event", Event("reasoning", mini_batch.notice(results, left))
                             continue
                         if drained and isinstance(run_last, dict) and run_last is not engine_last0 and not cancel.is_set():
                             cause = run_last.get("loop_guard")

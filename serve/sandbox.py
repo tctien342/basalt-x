@@ -54,7 +54,7 @@ def _text(b):
 
 class Sandbox:
     def __init__(self, venv="/opt/basalt-sandbox/venv", *, cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64,
-                 concurrency=2, wait_s=10, stdout_cap=4096, stderr_cap=1536, max_code=8192, cpus=2):
+                 concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536, max_code=8192, cpus=2):
         self.venv, self.cpu_s, self.wall_s, self.mem_mib, self.tmp_mib = venv, cpu_s, wall_s, mem_mib, tmp_mib
         self.wait_s, self.stdout_cap, self.stderr_cap, self.max_code, self.cpus = wait_s, stdout_cap, stderr_cap, max_code, cpus
         self._sem = threading.Semaphore(concurrency)
@@ -114,9 +114,10 @@ class Sandbox:
             return self._fail("empty code")
         if len(code.encode("utf-8", errors="replace")) > self.max_code:
             return self._fail(f"code exceeds {self.max_code} bytes")
-        wait = self.wait_s if timeout is None else min(self.wait_s, max(timeout, 0))
+        # a queued run waits for a free sandbox, but never past its caller's time (less ~1 s left to run in)
+        wait = self.wait_s if timeout is None else max(0.0, min(self.wait_s, timeout - 1.0))
         if not self._sem.acquire(timeout=wait):
-            return self._fail("sandbox busy, retry or compute directly")
+            return self._fail("sandbox busy: no free sandbox in time; run fewer python items at once or retry")
         try:
             wall = self.wall_s if timeout is None else min(self.wall_s, timeout - (time.monotonic() - t0))
             if wall < 0.5:
@@ -124,6 +125,12 @@ class Sandbox:
             return self._exec(code, wall)
         finally:
             self._sem.release()
+
+    def syntax(self, code):
+        """serve.py_repair.check of `code` with the sandbox's own interpreter: compile-checked (never run) and, when a
+        deterministic repair makes it compile, the repaired code. {"code", "repaired"} | {"error", "repaired"} | {"unchecked"}."""
+        from serve import py_repair
+        return py_repair.check(code, os.path.join(self.venv, "bin", "python"))
 
     @staticmethod
     def _fail(error):

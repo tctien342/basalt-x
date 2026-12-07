@@ -124,7 +124,7 @@ def loop_depth_of(where: str, key, value) -> int:
 
 
 MINI_PYTHON_KEYS = {"venv": str, "cpu-s": int, "wall-s": int, "mem-mib": int, "concurrency": int}
-MINI_PYTHON_DEFAULTS = {"cpu-s": 10, "wall-s": 15, "mem-mib": 1024, "concurrency": 2}
+MINI_PYTHON_DEFAULTS = {"cpu-s": 10, "wall-s": 15, "mem-mib": 1024, "concurrency": 4}
 
 
 def mini_python(text: str) -> dict:
@@ -806,7 +806,7 @@ def build_parser() -> argparse.ArgumentParser:
     ap.add_argument("--mini-tools-python", type=mini_python, default=None, metavar="JSON",
                     help='Qwen4 with --mini-tools-helper: also offer python items, run in a bubblewrap sandbox '
                          '(serve/sandbox.py): {"venv": "/opt/basalt-sandbox/venv", "cpu-s": 10, "wall-s": 15, '
-                         '"mem-mib": 1024, "concurrency": 2}, venv required (default off)')
+                         '"mem-mib": 1024, "concurrency": 4}, venv required (default off)')
     ap.add_argument("--video-max-tokens", type=video_tokens, default=None, metavar="N",
                     help=f"the most image tokens one video may take over all its frames (default: the model's own "
                          f"budget, else {VIDEO_MAX_TOKENS}): "

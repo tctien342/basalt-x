@@ -18,6 +18,7 @@ import keyword
 import math
 import operator
 import re
+import threading
 import time
 from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
@@ -26,10 +27,12 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 import regex
 
 MAX_BODY = 16384            # characters of one call's body; a longer call is answered with an error
-MAX_BATCHES = 6             # batches per reply (python debug loops); later ones are answered with an error
+MAX_BATCHES = 8             # batches per reply (python debug loops); later ones are answered with an error
 MAX_ITEMS = 8
 MAX_CODE = 8192             # bytes of one python item's code
-PYTHON_BUDGET_S = 30.0      # wall time all python items of one batch share
+PYTHON_BUDGET_S = 30.0      # a batch's wall deadline for its python items, which run in parallel
+JOIN_MARGIN_S = 5.0         # how long past that deadline a python thread is waited for (the sandbox ends its own run)
+SYNTAX_ERROR_CHARS = 400    # a syntax error row also carries the offending line and a caret
 TOOL_NAME = "engine_mini_batch"
 _CALL_FIELDS = {
     "id": {"type": "string"},
@@ -81,10 +84,12 @@ _PYTHON_INSTRUCTIONS = (
     'sympy and mpmath, no network or files, for what calculate cannot do: '
     'multi-step numbers, statistics, simulation, brute-force checks of a count or algorithm, algebra, counting in text '
     'the user gave, testing a formula on cases. print() final values; prefer exact results (integers, fractions, '
-    'sympy), fixed seeds and runs of a few seconds. If the output differs from your reasoning, find out why before '
+    'sympy), fixed seeds and runs of a few seconds. Python items of a call run in parallel, each in a fresh process: '
+    'put independent scripts in one call. If the output differs from your reasoning, find out why before '
     'answering. '
 )
 _END_INSTRUCTIONS = (
+    'Each result ends with the helper calls left in this reply. '
     'On an error, fix the call or code and retry (a few times), or state the uncertainty. '
     'After a successful result, continue the answer or make the requested client tool call.'
 )
@@ -420,14 +425,36 @@ def _python_error(res) -> str:
     return last[:160] + (f" (line {frames[-1]})" if frames else "")
 
 
-def _python_row(sandbox, code, started) -> dict:
-    """Run one python item in the sandbox with what is left of the batch's time; the row the model reads is stdout,
-    exit, ms, truncated and, on a failure, the error line."""
+def _python_code(code) -> str:
     if not isinstance(code, str) or not code.strip():
         raise ValueError("code must be a non-empty string")
     if len(code.encode("utf-8")) > MAX_CODE:
         raise ValueError(f"code must be at most {MAX_CODE} bytes; split it")
-    left = PYTHON_BUDGET_S - (time.monotonic() - started)
+    return code
+
+
+def _python_row(sandbox, code, deadline) -> dict:
+    """Run one python item (its own thread) in the sandbox with what is left until the batch's `deadline`. The code is
+    compile-checked first: a deterministic repair runs instead (the row says `repaired`), one that cannot be repaired
+    answers with the syntax error and no run. The row the model reads is stdout, exit, ms, truncated and, on a failure,
+    the error line."""
+    try:
+        check = sandbox.syntax(code)
+    except Exception:       # the check is a help, never a reason not to run
+        check = {}
+    check = check if isinstance(check, dict) else {}
+    if isinstance(check.get("error"), dict):
+        from serve import py_repair
+        err = check["error"]
+        line = f" (line {err['line']})" if isinstance(err.get("line"), int) else ""
+        applied = check.get("repaired") if isinstance(check.get("repaired"), list) else []
+        after = f"\n(line numbers after: {'; '.join(map(str, applied))})"[:120] if applied else ""   # e.g. a fence removed
+        return {"error": py_repair.message(err)[:SYNTAX_ERROR_CHARS - len(after)] + after, "code": code,
+                "head": f"error · {err.get('type') or 'SyntaxError'}{line} · not run"}
+    repaired = check.get("repaired") if isinstance(check.get("repaired"), list) and isinstance(check.get("code"), str) else None
+    if repaired:
+        code = check["code"]
+    left = deadline - time.monotonic()
     if left < 1:
         raise ValueError(f"this batch's {PYTHON_BUDGET_S:.0f} s python budget is used up; run it in a later batch")
     try:
@@ -436,6 +463,8 @@ def _python_row(sandbox, code, started) -> dict:
         raise ValueError("the python sandbox failed; compute it another way") from None
     secs = f"{(res.get('ms') or 0) / 1000:.2f} s"
     row = {"stdout": res.get("stdout") or "", "exit": res.get("exit"), "ms": res.get("ms") or 0, "code": code}
+    if repaired:
+        row["repaired"] = "; ".join(str(x) for x in repaired)
     if res.get("truncated"):
         row["truncated"] = True
     if res.get("ok"):
@@ -447,6 +476,8 @@ def _python_row(sandbox, code, started) -> dict:
     if res.get("timed_out"):
         row["timed_out"] = True
         row["head"] = f"timed out · {secs}"
+    elif res.get("exit") is None:       # never started: busy, no time left, launch failure
+        row["head"] = "error · not run"
     else:
         kind = error.split(":", 1)[0] if re.match(r"[A-Za-z_][\w.]*:", error) else error[:40]
         line = re.search(r"\(line \d+\)$", error)
@@ -456,11 +487,27 @@ def _python_row(sandbox, code, started) -> dict:
     return row
 
 
+class _PythonItem(threading.Thread):
+    """One python item running while the batch goes on: `row` is its answer (set by the thread), or `error`."""
+
+    def __init__(self, sandbox, code, deadline):
+        super().__init__(daemon=True, name="mini-python")
+        self.sandbox, self.code, self.deadline, self.row, self.error = sandbox, code, deadline, None, None
+
+    def run(self):
+        try:
+            self.row = _python_row(self.sandbox, self.code, self.deadline)
+        except (TypeError, ValueError, ArithmeticError, RecursionError) as exc:
+            self.error = str(exc)[:160]
+        except Exception:
+            self.error = "the python item failed; compute it another way"
+
+
 def execute(body, source, batch_number, sandbox=None):
     """Run one batch. `body`: the call's arguments as JSON text, or None for a call too long to read; `source`: the
     request's user text, the regex tool's default input; `sandbox`: the python runner, None when python items are not
     offered. Returns one row per item: id plus value or error."""
-    started = time.monotonic()
+    deadline = time.monotonic() + PYTHON_BUDGET_S
     try:
         if batch_number > MAX_BATCHES:
             raise ValueError("batch limit reached: no more helper calls; write the final answer now "
@@ -487,7 +534,7 @@ def execute(body, source, batch_number, sandbox=None):
         return [{"error": str(exc)[:160]}]
 
     tools = ("calculate", "datetime", "regex") + (("python",) if sandbox is not None else ())
-    results, values, seen = [], {}, set()
+    results, values, seen, jobs = [], {}, set(), []
     for call in calls:
         row = {}
         try:
@@ -523,12 +570,22 @@ def execute(body, source, batch_number, sandbox=None):
             elif tool == "datetime":
                 row.update(date_row(**args))
             elif tool == "python":
-                row.update(_python_row(sandbox, args.get("code"), started))
+                job = _PythonItem(sandbox, _python_code(args.get("code")), deadline)
+                job.start()
+                jobs.append((row, job))     # runs on; the row is filled in below, in item order
             else:
                 row["value"] = regex_result(source, **{"pattern": None, **args})
         except (TypeError, ValueError, ArithmeticError, DecimalException, TimeoutError, RecursionError) as exc:
             row["error"] = str(exc)[:160]
         results.append(row)
+    for row, job in jobs:
+        job.join(max(0.0, deadline + JOIN_MARGIN_S - time.monotonic()))
+        if job.is_alive():
+            row["error"] = "the python run did not finish in time; run less work"
+        elif job.error:
+            row["error"] = job.error
+        else:
+            row.update(job.row)
     return results
 
 
@@ -539,10 +596,20 @@ def ok_count(results) -> int:
 _HIDDEN = frozenset(("expr", "code", "head", "timed_out"))     # what only the notice reads
 
 
-def packed(results) -> str:
-    """The results as the tool turn's text: compact JSON, angle brackets escaped."""
+def budget_line(left: int) -> str:
+    """The model's reminder of the helper calls it has left in this reply (it starts again at every reply)."""
+    if left <= 0:
+        return "budget: no helper calls left; write the final answer now"
+    if left == 1:
+        return "budget: 1 helper call left in this reply — the last one: put everything you still need into it"
+    return f"budget: {left} of {MAX_BATCHES} helper calls left in this reply"
+
+
+def packed(results, left=None) -> str:
+    """The results as the tool turn's text: compact JSON, angle brackets escaped, then (`left` given) the budget line."""
     rows = [{k: v for k, v in row.items() if k not in _HIDDEN} for row in results]
-    return json.dumps(rows, ensure_ascii=False, separators=(",", ":")).replace("<", "\\u003c").replace(">", "\\u003e")
+    text = json.dumps(rows, ensure_ascii=False, separators=(",", ":")) + ("" if left is None else "\n" + budget_line(left))
+    return text.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
 # Qwen4's encoder (serve/models/qwen4_encoding.py): an assistant turn ends `<|im_end|>\n`, a tool turn is
@@ -552,12 +619,14 @@ RESULT_CLOSE = "\n<|im_end|>\n<|im_start|>assistant\n<think>"
 RESULT_ANSWER = RESULT_CLOSE + "\n\n</think>\n\n"     # after the batch limit: the new turn answers (thinking closed)
 
 
-def result_ids(tok, results, reasoning: bool, final: bool = False) -> list[int]:
+def result_ids(tok, results, reasoning: bool, final: bool = False, left=None) -> list[int]:
     """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first when the
     call was written inside it), the results as a tool turn, and a new assistant turn that thinks; `final` (the call
-    past the batch limit): that turn's thinking is closed, so the reply writes its answer instead of calling again."""
+    past the batch limit): that turn's thinking is closed, so the reply writes its answer instead of calling again.
+    `left`: the batches the reply has left, told to the model after the results (not on that final turn, whose
+    result is the limit message)."""
     before = ("</think>" if reasoning else "") + RESULT_OPEN
-    return (tok.encode(before, parse_special=True) + tok.encode(packed(results), parse_special=False)
+    return (tok.encode(before, parse_special=True) + tok.encode(packed(results, None if final else left), parse_special=False)
             + tok.encode(RESULT_ANSWER if final else RESULT_CLOSE, parse_special=True))
 
 
@@ -622,7 +691,7 @@ def _line(row) -> str:
     return value + (f" ({', '.join(extra)})" if extra else "")
 
 
-def _python_block(row) -> str:
+def _python_block(row, count="") -> str:
     out = row.get("stdout", "")
     out = _trimmed(_clean(out), OUT_LINES, OUT_CHARS) if out.strip() else ""
     if row.get("error"):
@@ -630,14 +699,16 @@ def _python_block(row) -> str:
     elif not out:
         out = "(no output)"
     code = _trimmed(_clean(row["code"]), CODE_LINES, 10 ** 6)
-    return f"**🐍 Python** · {_clean(row['head'])}\n{_fence(code, 'python')}\n{_fence(out)}"
+    fixed = f"  \n↻ repaired: {_clean(row['repaired']).replace(chr(10), ' ')[:120]}" if row.get("repaired") else ""
+    return f"**🐍 Python** · {_clean(row['head'])}{count}{fixed}\n{_fence(code, 'python')}\n{_fence(out)}"
 
 
-def notice(results) -> str:
+def notice(results, left=None) -> str:
     """The reasoning text the client sees for a batch, Markdown that also reads as plain text: a header, then a
     fenced list of the calculator, datetime and regex results (label → value, aligned) and, for each python item, its
-    code and its output (or error)."""
+    code and its output (or error). `left`: the batches the reply has left, shown in the header."""
     parts, plain = [], []
+    count = "" if left is None else f" · {max(left, 0)}/{MAX_BATCHES} left"
 
     def flush():
         if plain:
@@ -648,11 +719,14 @@ def notice(results) -> str:
     for row in results:
         if "head" in row:
             flush()
-            parts.append(_python_block(row))
+            parts.append(_python_block(row, count if len(results) == 1 else ""))
         else:
             label = _clean(str(row.get("expr", row.get("id", "batch"))).replace("\n", " "))[:40]
             plain.append((label, _clean(_line(row).replace("\n", " "))[:160]))
     flush()
     if len(results) == 1 and "head" in results[0]:
         return "\n\n" + parts[0] + "\n"
-    return f"\n\n**🧮 Tools** · {ok_count(results)}/{len(results)} ok\n" + "\n".join(parts) + "\n"
+    python = sum("head" in row for row in results)
+    parallel = f" · {python} python in parallel" if python > 1 else ""
+    brk = "  \n" if parts[0].startswith("**") else "\n"     # a hard break: a python header line would join it in Markdown
+    return f"\n\n**🧮 Tools** · {ok_count(results)}/{len(results)} ok{parallel}{count}{brk}" + "\n".join(parts) + "\n"

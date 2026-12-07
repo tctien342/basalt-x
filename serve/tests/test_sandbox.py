@@ -7,7 +7,9 @@ import subprocess
 import sys
 import threading
 import time
+import types
 import unittest
+from unittest import mock
 
 from serve.sandbox import Sandbox, _Keep
 
@@ -16,6 +18,7 @@ _REASON = None if os.geteuid() == 0 and shutil.which("bwrap") and os.path.exists
 if _REASON is None:
     _REASON = _SB.problem()           # None when usable
 need = unittest.skipIf(_REASON is not None, f"sandbox unavailable: {_REASON}")
+BUSY = "sandbox busy: no free sandbox in time; run fewer python items at once or retry"
 REPO = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
@@ -261,6 +264,60 @@ class Limits(unittest.TestCase):
         self.assertEqual(r["ms"], 0)
 
 
+class Queueing(unittest.TestCase):
+    """The semaphore and the queue wait with the process chain replaced by a sleeper: no sandbox host needed."""
+
+    def sandbox(self, seconds, **kw):
+        sb = Sandbox(**kw)
+        sb.live = sb.most = sb.runs = 0
+        lock = threading.Lock()
+
+        def fake_exec(code, wall):
+            with lock:
+                sb.live, sb.runs = sb.live + 1, sb.runs + 1
+                sb.most = max(sb.most, sb.live)
+            time.sleep(seconds)
+            with lock:
+                sb.live -= 1
+            return {"ok": True, "exit": 0, "stdout": "", "stderr": "", "error": None, "ms": 0, "timed_out": False,
+                    "killed": False, "truncated": False}
+        sb._exec = fake_exec
+        return sb
+
+    def test_defaults_allow_four_at_once_and_wait_thirty_seconds(self):
+        sb = Sandbox()
+        self.assertEqual((sb.wait_s, sb._sem._value), (30, 4))
+
+    def test_the_cap_holds_and_extra_runs_queue_instead_of_failing(self):
+        sb = self.sandbox(0.3, concurrency=2)
+        res = []
+        ts = [threading.Thread(target=lambda: res.append(sb.run("1", timeout=10))) for _ in range(5)]
+        for th in ts:
+            th.start()
+        for th in ts:
+            th.join()
+        self.assertEqual((sb.most, sb.runs, sum(r["ok"] for r in res)), (2, 5, 5), res)
+
+    def test_the_queue_wait_stops_a_second_before_the_callers_time(self):
+        sb = self.sandbox(2.5, concurrency=1)
+        holder = threading.Thread(target=lambda: sb.run("1"))
+        holder.start()
+        time.sleep(0.2)
+        t = time.monotonic()
+        r = sb.run("2", timeout=1.7)             # may wait 0.7 s, then no sandbox
+        self.assertEqual(r["error"], BUSY)
+        self.assertTrue(0.5 < time.monotonic() - t < 1.2, time.monotonic() - t)
+        self.assertEqual(sb.run("3", timeout=0.9)["error"], BUSY)       # under a second left: no waiting at all
+        holder.join()
+        self.assertEqual(sb.runs, 1)
+
+    def test_syntax_is_the_repair_modules_check_with_the_sandbox_interpreter(self):
+        sb = Sandbox("/v")
+        fake = types.SimpleNamespace(check=lambda code, python: {"code": code, "python": python})
+        with mock.patch("serve.py_repair", fake, create=True):
+            self.assertEqual(sb.syntax("x = 1"), {"code": "x = 1", "python": "/v/bin/python"})
+
+
 @need
 class Concurrency(unittest.TestCase):
     def test_third_run_gets_busy(self):
@@ -272,7 +329,7 @@ class Concurrency(unittest.TestCase):
             th.start()
         for th in ts:
             th.join()
-        busy = [r for r in res if r["error"] == "sandbox busy, retry or compute directly"]
+        busy = [r for r in res if r["error"] == BUSY]
         self.assertEqual(len(busy), 1, res)
         self.assertEqual(sum(r["ok"] for r in res), 2)
         self.assertLess(time.time() - t, 6)
@@ -284,7 +341,7 @@ class Concurrency(unittest.TestCase):
         time.sleep(0.3)
         t = time.time()
         r = sb.run("print(1)", timeout=0.4)
-        self.assertEqual(r["error"], "sandbox busy, retry or compute directly")
+        self.assertEqual(r["error"], BUSY)
         self.assertLess(time.time() - t, 1.0)
         th.join()
         self.assertTrue(sb.run("print(1)")["ok"])           # the semaphore is released

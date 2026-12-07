@@ -224,8 +224,8 @@ class Continuation(unittest.TestCase):
 
     def test_batches_past_the_limit_are_answered_then_stopped(self):
         call = "More.\n" + frame(calc("a", "1"))
-        svc, engine = service([call] * 8)
-        _, evs, done = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"})
+        svc, engine = service([call] * (mini_batch.MAX_BATCHES + 2))
+        _, evs, done = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"}, cap=8192)
         self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
         self.assertIn("batch limit", joined(evs, "reasoning"))
         self.assertEqual(done["finish"], "stop")
@@ -233,7 +233,7 @@ class Continuation(unittest.TestCase):
     def test_the_call_past_the_limit_is_answered_and_the_reply_writes_its_answer(self):
         call = "More.\n" + frame(calc("a", "1"))
         svc, engine = service([call] * (mini_batch.MAX_BATCHES + 1) + ["The answer is 1."])
-        _, evs, done = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"})
+        _, evs, done = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"}, cap=8192)
         self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
         (a, _), (b, _) = engine.requests[-2], engine.requests[-1]
         self.assertTrue(svc.tok.decode(b[len(a):]).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
@@ -244,7 +244,7 @@ class Continuation(unittest.TestCase):
     def test_a_call_after_the_limit_answer_opening_is_dropped_unrun(self):
         call = "More.\n" + frame(calc("a", "1"))
         svc, engine = service([call] * (mini_batch.MAX_BATCHES + 1) + ["Answer: 1\n" + frame(calc("b", "2"))])
-        _, evs, _ = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"})
+        _, evs, _ = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"}, cap=8192)
         self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
         self.assertEqual(joined(evs, "content").strip(), "Answer: 1")
         self.assertNotIn("<function=", joined(evs, "content") + joined(evs, "reasoning"))
@@ -402,6 +402,9 @@ class FakeSandbox:
                        "killed": False, "truncated": False, **result}
         self.calls = []
 
+    def syntax(self, code):
+        return {"code": code, "repaired": []}
+
     def run(self, code, timeout):
         self.calls.append((code, timeout))
         return self.result
@@ -476,7 +479,7 @@ class PythonItems(unittest.TestCase):
         self.assertIn('[{"id":"p","stdout":"391\\n","exit":0,"ms":420}]', suffix)
         self.assertNotIn("print(17*23)", suffix)                      # the model's own code is not echoed back
         reasoning = joined(evs, "reasoning")
-        self.assertIn("**🐍 Python** · ok · 0.42 s\n```python\nprint(17*23)\n```\n```text\n391\n```", reasoning)
+        self.assertIn("**🐍 Python** · ok · 0.42 s · 7/8 left\n```python\nprint(17*23)\n```\n```text\n391\n```", reasoning)
         self.assertNotIn(mini_batch.TOOL_NAME, reasoning)
         self.assertTrue(reasoning.endswith("Matches."))
 
@@ -499,13 +502,34 @@ class PythonItems(unittest.TestCase):
         self.assertIn("tool must be calculate, datetime or regex", svc.tok.decode(b[len(a):]))
         self.assertNotIn("Python", joined(evs, "reasoning"))
 
-    def test_six_batches_are_allowed_and_a_seventh_is_answered_then_stopped(self):
-        svc, engine = python_service([python_call()] * 9)
-        _, evs, done = run(svc, [{"role": "user", "content": "loop"}], {"reasoning_effort": "high"})
+    def test_eight_batches_are_allowed_and_a_ninth_is_answered_then_stopped(self):
+        svc, engine = python_service([python_call()] * (mini_batch.MAX_BATCHES + 2))
+        _, evs, done = run(svc, [{"role": "user", "content": "loop"}], {"reasoning_effort": "high"}, cap=8192)
         self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
         self.assertEqual(joined(evs, "reasoning").count("**🐍 Python** · ok"), mini_batch.MAX_BATCHES)
         self.assertIn("batch limit", joined(evs, "reasoning"))
         self.assertEqual(len(svc.mini_sandbox.calls), mini_batch.MAX_BATCHES)
+
+    def test_each_result_tells_the_calls_left_in_this_reply_and_the_notice_shows_the_count(self):
+        call = "More.\n" + frame(calc("a", "1"))
+        svc, engine = service([call] * (mini_batch.MAX_BATCHES + 1) + ["Done."])
+        _, evs, _ = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"}, cap=8192)
+        text = svc.tok.decode(engine.requests[-1][0])
+        lines = [x for x in text.splitlines() if x.startswith("budget:")]
+        self.assertEqual(lines, [f"budget: {n} of 8 helper calls left in this reply" for n in range(7, 1, -1)]
+                         + ["budget: 1 helper call left in this reply — the last one: put everything you still need into it",
+                            "budget: no helper calls left; write the final answer now"])
+        self.assertEqual(text.count("batch limit reached"), 1)           # the 9th result is the limit message alone
+        reasoning = joined(evs, "reasoning")
+        self.assertEqual([x.rsplit(" · ", 1)[1] for x in reasoning.splitlines() if x.startswith("**🧮 Tools**")],
+                         [f"{n}/8 left" for n in range(7, -1, -1)] + ["0/8 left"])
+
+    def test_the_count_restarts_with_every_reply(self):
+        svc, engine = service(["Once.\n" + frame(calc("a", "1")), "Done.</think>1", "Again.\n" + frame(calc("a", "2")), "Done.</think>2"])
+        for _ in range(2):
+            run(svc, [{"role": "user", "content": "Go."}], {"reasoning_effort": "high"})
+        tails = [svc.tok.decode(p).split("budget:")[-1] for p, _ in engine.requests if "budget:" in svc.tok.decode(p)]
+        self.assertEqual(tails, [" 7 of 8 helper calls left in this reply\n<|im_end|>\n<|im_start|>assistant\n<think>"] * 2)
 
 
 class PythonHttp(unittest.TestCase):
@@ -546,7 +570,7 @@ class PythonConfig(unittest.TestCase):
     def test_off_by_default_and_defaults_filled_in(self):
         self.assertIsNone(self.parse())
         self.assertEqual(self.parse("--mini-tools-python", '{"venv": "/opt/v"}'),
-                         {"venv": "/opt/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 2})
+                         {"venv": "/opt/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 4})
         self.assertEqual(self.parse("--mini-tools-python", '{"venv": "/v", "cpu-s": 5, "wall_s": 9, "mem-mib": 512, "concurrency": 1}'),
                          {"venv": "/v", "cpu_s": 5, "wall_s": 9, "mem_mib": 512, "concurrency": 1})
 
@@ -563,7 +587,7 @@ class PythonConfig(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             cfg = Path(directory) / "basalt.json"
             for server, expected in (({"mini-tools-helper": True, "mini-tools-python": {"venv": "/opt/v", "cpu-s": 7}},
-                                      {"venv": "/opt/v", "cpu_s": 7, "wall_s": 15, "mem_mib": 1024, "concurrency": 2}),
+                                      {"venv": "/opt/v", "cpu_s": 7, "wall_s": 15, "mem_mib": 1024, "concurrency": 4}),
                                      ({"mini-tools-helper": True}, None)):
                 cfg.write_text(json.dumps({"version": 2, "models": [{"model": "mock.basalt"}], "server": server}))
                 opts = model_settings(build_parser(), ["--config", str(cfg)])[0][0]
@@ -590,7 +614,7 @@ class PythonConfig(unittest.TestCase):
             with mock.patch.dict(sys.modules, {"serve.sandbox": module}), contextlib.redirect_stdout(io.StringIO()) as out:
                 sandbox = server.mini_sandbox_of(opts)
             self.assertEqual(sandbox is not None, expect_sandbox)
-            self.assertEqual(built, [{"venv": "/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 2}])
+            self.assertEqual(built, [{"venv": "/v", "cpu_s": 10, "wall_s": 15, "mem_mib": 1024, "concurrency": 4}])
             self.assertEqual(("python items are off: bwrap not found" in out.getvalue()), not expect_sandbox)
         for argv in ([], ["--mini-tools-helper"], ["--mini-tools-python", '{"venv": "/v"}']):
             self.assertIsNone(server.mini_sandbox_of(build_parser().parse_args(argv)))
