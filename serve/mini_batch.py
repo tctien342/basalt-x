@@ -463,7 +463,7 @@ def execute(body, source, batch_number, sandbox=None):
     started = time.monotonic()
     try:
         if batch_number > MAX_BATCHES:
-            raise ValueError("batch limit reached: no more engine_mini_batch calls; write the final answer now "
+            raise ValueError("batch limit reached: no more helper calls; write the final answer now "
                              "from the results above")
         if body is None:
             raise ValueError(f"the call exceeds {MAX_BODY} characters; split it")
