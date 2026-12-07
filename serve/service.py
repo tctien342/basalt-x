@@ -16,9 +16,10 @@ from serve.engine.console import engine_facts, hardware_view
 from serve.engine.mock import Engine
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
+from serve.api import systemone
 from serve import mini_batch
 from serve.frontend import (LITERAL_TAGS, ChatTemplate, Event, effort_kwargs, ends_in_a_quote, forced_call,
-                            images_of, mark_think_literals, media_of, tool_choice_of, unmark_think_literals)
+                            images_of, mark_think_literals, media_of, openai_to_messages, tool_choice_of, unmark_think_literals)
 from serve.util import vram
 from serve.util.logbuf import LogBuffer
 from serve.security import LOOPBACK_NAMES
@@ -100,6 +101,7 @@ class Service:
     external_sleep = False                              # only an explicit wake may take the GPU back
     boot_error = None                                   # the start-up load's failure, for the requests queued behind it
     start_tries = None                                  # tries of a load other than the start-up's (None: the engine's)
+    decisions = None                                    # the model entry's "decisions" (serve.api.systemone.Decisions), None without
 
     def model_entry(self) -> dict:
         """This model's row in /v1/models."""
@@ -2558,6 +2560,141 @@ class Service:
             done["stop_sequence"] = stops.hit
         yield "done", done
 
+
+    def decide(self, prompt, parts, cancel, image_access, adapter, model: str, path: str) -> systemone.Reply:
+        """One decision prompt (serve/api/systemone.py): a system turn, the shared state `parts` (chat content parts), the
+        question, with thinking off. The engine reads it, sends back the log probability of each of `prompt.ids` at the
+        next position (`_lpids`) and decodes nothing; greedy, no grammar, no tools. The prompt is cut where the shared
+        state ends (`_mark`), so the engine keeps the state read for the questions that follow. `adapter`:
+        request_adapter() of the request's thread (this runs in a worker thread), `model` its alias for the books. Raises
+        systemone.Cancelled."""
+        req = {"messages": [{"role": "system", "content": prompt.system},
+                            {"role": "user", "content": [*parts, {"type": "text", "text": systemone.LEAD},
+                                                         {"type": "text", "text": prompt.rest}]}],
+               "chat_template_kwargs": {"reasoning_effort": "off"}}
+        messages, _, kwargs = openai_to_messages(req)
+        par = bool(getattr(self.engine, "batch", 0))
+        self.embeddings.path = None
+        try:
+            gate = self._vram_gate(cancel)                         # a queued VRAM resize holds new requests back
+            try:
+                while True:
+                    next(gate)
+            except StopIteration as e:
+                if not e.value:
+                    raise systemone.Cancelled from None
+            ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
+            emb = getattr(self.embeddings, "path", None)
+            mark = self._decision_mark(ids, prompt.rest, messages, kwargs)
+            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), **({"_mark": mark} if mark else {})}
+            st = {}
+            with contextlib.ExitStack() as turn:
+                if not par:
+                    while not self.fifo.acquire(timeout=QUEUE_BEAT_S):
+                        if cancel.is_set():
+                            raise systemone.Cancelled
+                    turn.callback(self.fifo.release)
+                with (self.fifo if par else contextlib.nullcontext()):
+                    self.ensure_loaded()
+                if cancel.is_set():
+                    raise systemone.Cancelled
+                with self.status_lock:
+                    st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0, started=time.time(),
+                              first_token=None, tool=None, tail="", max_tokens=1, slot=None, reused=None,
+                              thread=threading.get_ident(), api="systemone", model=model,
+                              reasoning_effort=None, vision_route=None, vision_encode_ms=None)
+                    if par:
+                        self.live_reqs[id(st)] = (st, collections.deque(maxlen=RATE_SAMPLES))
+                        self.status.update(st)
+                    self.last_request_at = time.time()
+                before, pick, finish = getattr(self.engine, "last", None), None, "stop"
+                try:
+                    gen = self.engine.generate(ids, 1, sampling, cancel, embeddings=emb, **adapter) if emb \
+                        else self.engine.generate(ids, 1, sampling, cancel, **adapter)
+                    try:
+                        for t in gen:
+                            if t is not None and pick is None:
+                                pick = t
+                    except EngineDied as e:
+                        finish = "error"
+                        self._say_died(e)
+                        raise
+                    finally:
+                        gen.close()
+                    if cancel.is_set():
+                        finish = "cancel"
+                        raise systemone.Cancelled
+                    lp = getattr(pick, "lp", None)
+                    if lp is None:
+                        finish = "error"
+                        raise EngineError("the engine sent no log probabilities for the decision (it does not take lpids)")
+                finally:
+                    self._decision_done(st, before, len(ids), finish, path, par)
+            last = getattr(self.engine, "last", None)
+            reused = min(int(last.get("reused") or 0), len(ids)) if isinstance(last, dict) and last is not before else 0
+            return systemone.Reply(dict(lp[1]), len(ids), reused)
+        finally:
+            if self.embeddings.path:
+                Path(self.embeddings.path).unlink(missing_ok=True)
+                self.embeddings.path = None
+
+    def _decision_mark(self, prompt, rest: str, messages, kwargs) -> int | None:
+        """Where the shared state ends in a prompt: the start of the question `rest`, as a byte offset of the text
+        prompt (made a cut of it, so a token boundary; the engine layer turns it into a token index for an engine that takes
+        ids), or the token index of an id prompt (media); None when it cannot be told (the prompt is then read whole,
+        which is only slower)."""
+        if isinstance(prompt, PromptText):
+            i = prompt.body.rfind(rest)
+            if i <= 0:
+                return None
+            if i not in prompt.cuts:
+                prompt.cuts.append(i)
+            return len(prompt.body[:i].encode("utf-8"))
+        return self._decision_token_mark(prompt, rest, messages, kwargs)
+
+    def _decision_token_mark(self, ids, rest: str, messages, kwargs) -> int | None:
+        """The index in `ids` of the first token of the question `rest`, checked against its tokens read alone."""
+        text, plain, cuts = self.render_text(messages, None, self.thinking_kwargs(kwargs))
+        i = text.rfind(rest)
+        if i <= 0 or i not in cuts:
+            return None                        # not a place where tokenizing starts afresh: no sure boundary
+        tail = text[i:]
+        spans, cut = [(a - i, b - i) for a, b in plain if a >= i], [c - i for c in cuts if c > i]
+        rest_ids = self.tok.encode(tail, parse_special=True, plain=spans, cuts=cut) if spans or cut \
+            else self.tok.encode(tail, parse_special=True)
+        n = len(ids) - len(rest_ids)
+        return n if n > 0 and list(ids[n:]) == list(rest_ids) else None
+
+    def _decision_done(self, st, before, n_prompt, finish, path, par) -> None:
+        """The books of one finished decision prompt, as run_raw closes a request."""
+        with self.status_lock:
+            last = dict(getattr(self.engine, "last", {}) or {}) if getattr(self.engine, "last", None) is not before else {}
+            started = st.get("started", time.time())
+            seen = prompt_tokens_seen(n_prompt, last)
+            account = self.accounting
+            account.requests_done += 1
+            for key, add in (("prompt", seen), ("reused", last.get("reused") or 0), ("prompt_ms", last.get("prompt_ms") or 0.0)):
+                account.totals[key] += add
+            account._save_totals()
+            self.history.append({
+                "id": f"r_{account.requests_done:04d}", "path": path, "slot": self._slot_of(st), "time": started,
+                "duration_s": round(time.time() - started, 1), "finish": finish, "model": st.get("model"),
+                "n_ctx": self.engine.max_context, "prompt_tokens": seen, "reused": last.get("reused"), "output_tokens": 0,
+                "prompt_ms": last.get("prompt_ms"), "decode_tok_s": None, "hit_rate": None, "pcie_share": None,
+                "ssd_share": None, "drafts_offered": None, "drafts_accepted": None, "ttft_s": None, "draft_len": None})
+            self._note_best(self.history[-1])
+            timings = request_timings(seen, 0, last) if last else None
+            self.last_request_at = time.time()
+            print(done_line(self._slot_of(st), seen, 0, finish, finish == "cancel", timings, None, 0.0), flush=True)
+            st["busy"] = False
+            st.pop("tail", None)
+            if par:
+                self.live_reqs.pop(id(st), None)
+                if self.live_reqs:
+                    self.status.update(list(self.live_reqs.values())[-1][0])
+                else:
+                    self.status.update(busy=False)
+                    self.status.pop("tail", None)
 
     def run_raw(self, text, max_new, sampling, cancel, session=None, live=None) -> Iterator[tuple[str, object]]:
         """The raw-completion path (/v1/completions, /api/v1/generate): `text` is the model's prompt as sent -

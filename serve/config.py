@@ -108,6 +108,7 @@ class ModelEntry:
     lora: object = None         # its "adapters" and "aliases" (serve.engine.lora.Plan), None without
     loop: str | None = None     # its "loop": the folder of the loop adapters (default_t2/, default_t3/), None without
     loop_depth: int | None = None   # "loop-depth" (its own, else the top-level engine's): 1 (off), 2 or 3; None: unset
+    decisions: object = None    # its "decisions" (serve.api.systemone.Decisions), None without
 
 
 @dataclass
@@ -273,7 +274,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
             raise ValueError(f'{where}: "model" names the model file')
         entry_model: dict[str, list[str]] = {}
         entry_engine: dict[str, list[str]] = {}
-        plan = loop = None
+        plan = loop = decisions = None
         depth = shared_depth
         if "adapters" in entry or "aliases" in entry:
             from serve.engine.lora import AdapterError, parse_plan
@@ -293,6 +294,10 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
             if name == "loop-depth":
                 depth = loop_depth_of(where, key, value)
                 continue
+            if name == "decisions":
+                from serve.api.systemone import parse_decisions
+                decisions = parse_decisions(f"{where}.{key}", value, plan.aliases if plan is not None else ())
+                continue
             if name in ENTRY_OPTIONS or name in MODEL_OPTIONS:
                 entry_model[name] = option_words(where, key, value, known[name], here)
             elif name in known:
@@ -303,7 +308,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
         argv += [w for words in entry_model.values() for w in words]
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]
         own_words = [w for words in entry_engine.values() for w in words]
-        models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan, loop, depth))
+        models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan, loop, depth, decisions))
     return ConfigFile(server_argv, models)
 
 
@@ -334,6 +339,7 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) ->
         settings[0].skipped = skipped
         settings[0].lora_plan = entry.lora
         settings[0].loop_dir, settings[0].loop_depth = entry.loop, entry.loop_depth
+        settings[0].decisions = entry.decisions
         out.append(settings)
     return out
 
@@ -349,6 +355,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     a.skipped = []
     a.lora_plan = None                                     # a config entry's adapters and aliases (model_settings)
     a.loop_dir = a.loop_depth = None                       # a config entry's loop folder and depth (model_settings)
+    a.decisions = None                                     # a config entry's decisions block (model_settings)
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}
     a.sampling_cli = {k for k in a.sampling_launch if getattr(a_cli, k) is not None}
     a.pricing_cli = set()

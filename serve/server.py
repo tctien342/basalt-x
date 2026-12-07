@@ -521,6 +521,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
     svc.logs = logs
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
     svc.loop_depth = cfg.get("loop_depth") or 0
+    svc.decisions = a.decisions
     svc.idle_unload_s = a.idle_unload or 0
     svc.idle_sleep_s = a.idle_sleep or 0
     svc.min_free_vram_mib = a.min_free_vram_mib or 0

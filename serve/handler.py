@@ -25,6 +25,7 @@ from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, ServerStarting)
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
+from serve.api import systemone
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, checked as checked_bias
 from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, checked as checked_logprobs
 from serve.config import PENALTY_WINDOW_MAX, _num, checked_sampling
@@ -618,7 +619,7 @@ def make_handler(target: Service | Router):
             if not self._authorized():
                 return
             path = request_path(self.path)   # clients post /v1/messages?beta=true
-            if (path.startswith("/v1/") or path in ("/tokenize", "/detokenize")) and self._foreign_page():
+            if (path.startswith(("/v1/", "/v1beta/")) or path in ("/tokenize", "/detokenize")) and self._foreign_page():
                 return
             # own page and JSON only before reading any body: a form POST from any site must not control the server
             own_what = OWN_PAGE_ROUTES.get(path)
@@ -766,6 +767,10 @@ def make_handler(target: Service | Router):
                     except ValueError as e:
                         self._json(409, {"error": {"type": "server_error", "message": str(e)}})
                     return
+                if path in systemone.PATHS:                  # without a "decisions" block these are unknown URLs, as before
+                    served = [svc for svc in router.services if getattr(svc, "decisions", None) is not None]
+                    if served:
+                        return self._decisions(path, req, served)
                 requested = req.get("model")
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
                 raw_model_optional = requested is None and path in (
@@ -1320,6 +1325,45 @@ def make_handler(target: Service | Router):
             checked_sampling({"mirostat": g("mirostat"), "samplers_order": order,
                               "rep_pen_slope": g("rep_pen_slope")})
             return s
+
+        def _decisions(self, path, req, served):
+            """POST /v1/systemone and /v1beta/decisions (serve/api/systemone.py): each question is one engine request that
+            reads the label tokens' log probabilities, nothing is generated. `model` names a decision arm (or its alias);
+            `served`: the services that have a `decisions` block. A client that leaves cancels the engine requests."""
+            parsed = (systemone.parse_decisions_request if path == "/v1beta/decisions" else systemone.parse_systemone)(req)
+            if parsed.model is None and len(served) > 1:
+                raise ValueError("model: required, several models serve decisions")
+            svc = arm = None
+            for candidate in served:
+                try:
+                    arm, svc = candidate.decisions.arm(parsed.model), candidate
+                    break
+                except ValueError as e:
+                    error = e
+            if svc is None:
+                raise error
+            self.svc = svc
+            variant = svc.variants().get(arm.alias)
+            if variant is None or variant.refused is not None:
+                why = "this server does not serve it" if variant is None else variant.refused
+                return self._model_not_available(path, f"The decision model '{arm.name}' (alias '{arm.alias}') is not "
+                                                       f"available on this server: {why}")
+            svc.request_ctx.path = path
+            svc.request_ctx.model = arm.alias
+            svc.request_ctx.arrived = time.time()
+            adapter, access, decisions = svc.request_adapter(), self._image_access(), svc.decisions
+            self._open_live("sys1-" + uuid.uuid4().hex[:24], req)
+            self._take_turn(prompt="decide\n" + "".join(p.get("text", "") for p in parsed.parts)[:POOL_PREFIX_CHARS])
+            self.svc.load()
+            cancel = self._client_cancel()
+            try:
+                result = systemone.run(parsed, arm, decisions.tokens(self.svc.tok), decisions,
+                                       lambda prompt: self.svc.decide(prompt, parsed.parts, cancel, access, adapter,
+                                                                      arm.alias, path), cancel)
+            except systemone.Cancelled:
+                raise ClientGone from None
+            body = systemone.decisions_body(result, arm) if parsed.beta else systemone.systemone_body(result)
+            self._json(200, body, systemone.headers(arm))
 
         def _completions(self, req):
             """OpenAI's POST /v1/completions: the raw prompt continues as the model writes it - no chat
