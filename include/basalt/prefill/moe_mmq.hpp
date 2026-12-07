@@ -63,7 +63,23 @@ struct Product {
     int64_t opt_rows = 0;
     /// Optional device array of `n` weight matrix pointers (one per expert); when set, overrides `w` + `expert_bytes`.
     const void* const* w_ptrs = nullptr;
+    /// Every tile is one block over the whole K (no stream-k split, so no fixup): a row's bits no longer depend on how many
+    /// tiles and rows the launch has.  The decision reads (`wread=0`: the serial read and the slotless pass) set it.
+    bool tiling = false;
 };
+
+/// The blocks of an MMQ launch of `ntiles` tiles on a card of `nsm` multiprocessors.  Stream-k (llama.cpp's rule: one block
+/// a tile when the tiles fill >= 90% of the waves, else `nsm` blocks that split K across tiles and sum the parts in a fixup
+/// kernel) sums a tile's K in an order that follows the launch's size; `tiling` always gives one block a tile.
+inline int stream_k_blocks(int ntiles, int nsm, bool tiling) {
+    const int waves = (ntiles + nsm - 1) / nsm;
+    const int efficiency_percent = 100 * ntiles / (nsm * waves);
+    return tiling || efficiency_percent >= 90 ? ntiles : nsm;
+}
+
+/// A chunk of fewer rows than this runs every expert through MMQ (the qwen4exp prompt path moves to NVFP4 tensor cores at
+/// 1024 rows: another kernel family, other bits).  A decision pass keeps to it so that it computes what the serial read does.
+inline constexpr int64_t kMmqOnlyRows = 1023;
 
 /// Optional per-expert NVFP4 FP32 scale tails {s_gate, s_up, s_down, 0} for `swiglu_clamped_quantize`.
 struct ClampedTails {

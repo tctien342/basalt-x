@@ -1,5 +1,6 @@
 // tests/program/decision_batch_test.cpp - which waiting requests share one prompt pass, and the rows' layout (header-only, CPU).
 #include "program/serve/decision_batch.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
 
 #include <cstdio>
 #include <map>
@@ -193,6 +194,27 @@ void test_segments() {
         check(basalt::model::segment_twins(sg, tk.data(), other)[2] == -1, "another root is not a twin");
     }
 }
+
+// The decision reads' MoE launch: one block a tile whatever the launch's size (a stream-k split sums a tile's K in an order that
+// follows the number of tiles, i.e. the other rows of the run); every other read keeps llama.cpp's rule.
+void test_moe_plan() {
+    using basalt::prefill::mmq::stream_k_blocks;
+    int diff = 0, split = 0;
+    bool same_old = true, one_a_tile = true;
+    for (int nsm = 1; nsm <= 128; nsm += 3)
+        for (int tiles = 1; tiles <= 600; ++tiles) {
+            const int waves = (tiles + nsm - 1) / nsm;
+            const int old_blocks = 100 * tiles / (nsm * waves) >= 90 ? tiles : nsm;   // the rule before the flag
+            same_old = same_old && stream_k_blocks(tiles, nsm, false) == old_blocks;
+            one_a_tile = one_a_tile && stream_k_blocks(tiles, nsm, true) == tiles;
+            diff += old_blocks != tiles;
+            split += old_blocks == nsm && tiles > nsm;
+        }
+    check(same_old, "without the flag the grid is the stream-k rule as before");
+    check(one_a_tile, "with the flag every tile is one block, for a pass of 60 rows and of 1960 alike");
+    check(diff > 0 && split > 0, "the flag changes launches that would have split a tile's K");
+    check(basalt::prefill::mmq::kMmqOnlyRows == 1023, "a decision pass stays below the NVFP4 switch (1024 rows)");
+}
 #pragma GCC diagnostic pop
 }  // namespace
 
@@ -201,6 +223,7 @@ int run_decision_batch_test() {
     test_shape();
     test_gather();
     test_segments();
+    test_moe_plan();
     std::printf("%s\n", failures == 0 ? "decision_batch: all ok" : "decision_batch: FAILED");
     return failures == 0 ? 0 : 1;
 }

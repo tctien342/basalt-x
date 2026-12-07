@@ -22,6 +22,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/prefill/i8_gemm.hpp"
 #include "basalt/log.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
 #include <algorithm>
 #include <atomic>
 #include <cmath>
@@ -66,6 +67,10 @@ bool Prefill::Run::multi_check() {
     }
     for (const core::SessionState* s : seg_ss)
         if (s == nullptr) { err = "prefill: several sequences in one run: a sequence has no session"; return false; }
+    if (owner.decision_moe_ && n > mmq::kMmqOnlyRows) {
+        err = "prefill: several sequences in one run: the rows would run the NVFP4 experts, not the serial read's";
+        return false;
+    }
     if (n > m.T || head != 0) { err = "prefill: several sequences in one run: the rows do not fit one chunk"; return false; }
     return true;
 }

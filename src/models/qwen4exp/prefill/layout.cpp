@@ -34,6 +34,7 @@
 #include <utility>
 
 namespace basalt::prefill {
+static_assert(FP4_MIN_TOKENS - 1 == mmq::kMmqOnlyRows, "a decision pass keeps below the NVFP4 switch (moe_mmq.hpp)");
 using namespace detail;
 
 namespace detail {

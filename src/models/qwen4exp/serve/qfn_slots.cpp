@@ -682,27 +682,32 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     sp.set_ucen(slot.ucen);
     sp.set_lora(slot.lora);
+    sp.set_decision_moe(r.whole);   // a decision's read: MoE bits that do not follow the run's size (cleared with the stage bindings below)
     // A layer split's later stages read into the slot's own state on their cards too, not their solo session. The
     // binding ends with this part (on every exit, cancellation included): the stages' Prefill holds its solo session
     // between parts, as the verifier resumes the slot.
     struct RestoreStageSessions {
         decltype(stages)& chain;
+        QfnEngine& rt;
         size_t bound = 0;
         ~RestoreStageSessions() {
+            rt.sp.set_decision_moe(false);
             while (bound > 0) {
                 auto& st = *chain[--bound];
+                st.sp.set_decision_moe(false);
                 st.sp.set_session(st.ss);
                 st.sp.set_ucen(st.ss.ucen);
                 st.sp.set_lora(st.ss.lora);
             }
         }
-    } restore{stages};
+    } restore{stages, *this};
     for (size_t k = 0; k < stages.size() && !bslot_ss.empty(); ++k) {
         make_view(sviews[k][(size_t) b], b, k + 1);
         ++restore.bound;
         stages[k]->sp.set_session(sviews[k][(size_t) b]);
         stages[k]->sp.set_ucen(sviews[k][(size_t) b].ucen);
         stages[k]->sp.set_lora(sviews[k][(size_t) b].lora);
+        stages[k]->sp.set_decision_moe(r.whole);
     }
     // further sequences in this pass (a decision batch): one token array, and the prompt paths' tables; cleared on every exit
     std::vector<int64_t> multi_tok;

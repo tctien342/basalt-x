@@ -8,6 +8,7 @@
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/kernels/logprobs.hpp"
+#include "basalt/prefill/moe_mmq.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/log.hpp"
 
@@ -343,11 +344,13 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
     struct Rebind {
         QfnEngine& rt;
         ~Rebind() {
+            rt.sp.set_decision_moe(false);
             rt.sp.set_segments({}, {});
             rt.sp.set_session(rt.ss);
             rt.sp.set_ucen(rt.ss.ucen);
             rt.sp.set_lora(rt.ss.lora);
             for (auto& st : rt.stages) {
+                st->sp.set_decision_moe(false);
                 st->sp.set_segments({}, {});
                 st->sp.set_session(st->ss);
                 st->sp.set_ucen(st->ss.ucen);
@@ -378,6 +381,7 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
         pf.set_session(sk.view[0]);
         pf.set_ucen(pass_ucen);
         pf.set_lora(pass_lora);
+        pf.set_decision_moe(true);
         std::string why;
         if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
         pf.set_segments(rows, std::move(views), std::move(gdn));
@@ -442,6 +446,8 @@ bool QfnEngine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool
 }
 
 // the rows one pass takes in all: one chunk of the prompt path
-int64_t QfnEngine::decision_rows() const { return dec_ == nullptr ? 0 : std::min<int64_t>(o.prefill_chunk, read_cap()); }
+int64_t QfnEngine::decision_rows() const {
+    return dec_ == nullptr ? 0 : std::min<int64_t>({o.prefill_chunk, read_cap(), basalt::prefill::mmq::kMmqOnlyRows});
+}
 
 }  // namespace basalt::models::qwen4exp::serve

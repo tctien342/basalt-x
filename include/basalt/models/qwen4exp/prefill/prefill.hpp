@@ -118,6 +118,10 @@ public:
     void set_ucen(bool enabled) { ucen_ = enabled; }
     /// The slot's LoRA adapters (kernels/lora.hpp): each chunk's projections take their layer modules.
     void set_lora(uint32_t mask) { lora_ = mask; }
+    /// The next runs are a decision's (`wread=0`: the serial read, the slotless pass): the MoE products take no stream-k split
+    /// (`mmq::Product::tiling`) and the CPU and peer shares are off, so a row's experts compute the same bits whatever else is in
+    /// the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
+    void set_decision_moe(bool on) { decision_moe_ = on; }
 
     /// The next `run()` (once; cleared by it, also when it fails) reads as this piece instead of the stage's whole layer
     /// range: layers [p.lb, p.le), with `p.in` as its input rows when set.  It never hands a chunk to the next stage, never
@@ -291,6 +295,7 @@ private:
     int64_t stage_lb_ = 0, stage_le_ = -1;
     bool ucen_ = false;
     uint32_t lora_ = 0;
+    bool decision_moe_ = false;
     int64_t head_chunk_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     int64_t df_ld_ = 0, df_rows_ = 0;
