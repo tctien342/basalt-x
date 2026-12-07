@@ -128,7 +128,6 @@ struct Prefill::Run::Chunk {
     bool qsa_multi(const core::LayerView& v);
     bool ple_rows_multi();
     void steps_multi();
-    void seg_check(int64_t l, int half);   ///< --exp seg_check=1: identical sequences of the pass must hold identical rows
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);

@@ -172,28 +172,6 @@ void test_segments() {
     check(o[0] == -1 && o[1] == 30, "a one-row sequence keeps the newer of its history");
     basalt::model::ple_prev_after(segs[1], tok.data(), o);
     check(o[0] == 21 && o[1] == 22, "three rows: the last two");
-
-    // twins: the same root, history, length and tokens (the pass's self-check compares their rows)
-    {
-        std::vector<basalt::model::RowSegment> sg(4);
-        const std::vector<int64_t> tk = {1, 2, 3, 7, 8, 1, 2, 3, 1, 2, 4};
-        const int64_t n[4] = {3, 2, 3, 3};   // rows 0-2 | 3-4 | 5-7 (the tokens of 0) | 8-10 (its last token differs)
-        int64_t at = 0;
-        for (int i = 0; i < 4; ++i) { sg[i].row0 = at; sg[i].n = n[i]; sg[i].pos = 40; sg[i].prev[0] = 5; sg[i].prev[1] = 6; at += n[i]; }
-        const int a = 1, b = 2;
-        const std::vector<const void*> same = {&a, &b, &a, &a};
-        const std::vector<int> tw = basalt::model::segment_twins(sg, tk.data(), same);
-        check(tw[0] == -1 && tw[1] == -1 && tw[2] == 0 && tw[3] == -1,
-              "a sequence with the same root and tokens as an earlier one is its twin; another length or token is not");
-        sg[2].pos = 41;
-        check(basalt::model::segment_twins(sg, tk.data(), same)[2] == -1, "another position is not a twin");
-        sg[2].pos = 40;
-        sg[2].prev[1] = 9;
-        check(basalt::model::segment_twins(sg, tk.data(), same)[2] == -1, "another history is not a twin");
-        sg[2].prev[1] = 6;
-        const std::vector<const void*> other = {&a, &b, &b, &a};
-        check(basalt::model::segment_twins(sg, tk.data(), other)[2] == -1, "another root is not a twin");
-    }
 }
 
 // The decision reads' MoE launch: one block a tile whatever the launch's size (a stream-k split sums a tile's K in an order that

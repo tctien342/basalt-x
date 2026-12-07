@@ -71,23 +71,4 @@ inline void ple_prev_after(const RowSegment& g, const Tok* tokens, int32_t out[2
     out[1] = (int32_t) tokens[e - 1];
 }
 
-/// For each segment, the first earlier segment that must compute the same rows bit for bit - the same root (`root[i]`: any
-/// identity of the state it starts from), position, history, length and tokens - or -1.  The reference of the pass's self-check
-/// (`--exp seg_check=1`, Prefill::Run::Chunk::seg_check): twins that end up with different rows are a leak between sequences.
-template <class Tok>
-inline std::vector<int> segment_twins(const std::vector<RowSegment>& s, const Tok* tokens, const std::vector<const void*>& root) {
-    std::vector<int> twin(s.size(), -1);
-    for (size_t i = 1; i < s.size(); ++i)
-        for (size_t j = 0; j < i && twin[i] < 0; ++j) {
-            const RowSegment &a = s[i], &b = s[j];
-            if (a.n != b.n || a.pos != b.pos || a.prev[0] != b.prev[0] || a.prev[1] != b.prev[1] ||
-                (i < root.size() ? root[i] : nullptr) != (j < root.size() ? root[j] : nullptr))
-                continue;
-            bool same = true;
-            for (int64_t t = 0; same && t < a.n; ++t) same = tokens[a.row0 + t] == tokens[b.row0 + t];
-            if (same) twin[i] = (int) j;
-        }
-    return twin;
-}
-
 }  // namespace basalt::model
