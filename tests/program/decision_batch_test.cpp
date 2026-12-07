@@ -1,0 +1,170 @@
+// tests/program/decision_batch_test.cpp - which waiting requests share one prompt pass, and the rows' layout (header-only, CPU).
+#include "program/serve/decision_batch.hpp"
+
+#include <cstdio>
+#include <map>
+#include <string>
+#include <vector>
+
+using namespace basalt::program::serve;
+using basalt::model::RowSegment;
+
+namespace {
+int failures = 0;
+void check(bool ok, const char* what) {
+    std::printf("%s %s\n", ok ? "ok  " : "FAIL", what);
+    if (!ok) ++failures;
+}
+
+std::string dec(int slot, int seq, const std::string& extra = "") {
+    return "BGEN " + std::to_string(slot) + " 1 lpids=1,2,3 wread=0 turn=0 keep=0" + extra + " @" + std::to_string(seq);
+}
+
+void test_shape() {
+    DecisionLine d;
+    check(decision_shape(dec(3, 7), d) && d.slot == 3 && d.seq == 7, "a decision line parses: slot and handle");
+    check(decision_shape(dec(3, 7, " more=1"), d), "more=1 is the server's hold flag, not a key of the read");
+    check(decision_shape(dec(3, 7, " temperature=0.5 seed=4"), d), "sampling keys do not change the read");
+    check(!decision_shape("BGEN 3 2 lpids=1 wread=0 turn=0 keep=0 @7", d), "max_new 2 is not a decision");
+    check(!decision_shape("BGEN 3 1 wread=0 turn=0 keep=0 @7", d), "no lpids: not a decision");
+    check(!decision_shape("BGEN 3 1 lpids=1 turn=0 keep=0 @7", d), "wread not 0: the tail goes through windows");
+    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 keep=0 @7", d), "turn not 0: a turn checkpoint stop");
+    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 @7", d), "keep not 0: the slot would keep the conversation");
+    check(!decision_shape(dec(3, 7, " mark=40"), d), "a mark adds a stop: no");
+    check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
+    check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
+    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d), "a held prompt (handle): no");
+    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 1,2,3", d), "ids on the line, not a tokenized text: no");
+    check(!decision_shape("BGENI 3 1 lpids=1 wread=0 turn=0 keep=0 @7", d), "a picture request: no");
+    check(!decision_shape("GEN 1 lpids=1 wread=0 turn=0 keep=0 @7", d), "a solo GEN: no");
+    DecisionLine a, b, c;
+    decision_shape(dec(1, 1), a);
+    decision_shape(dec(2, 2, " ucen=1"), b);
+    decision_shape(dec(3, 3, " lora=1f"), c);
+    check(a.profile != b.profile && a.profile != c.profile && b.profile != c.profile, "ucen and lora change the profile");
+}
+
+struct Env {
+    std::map<uint64_t, int64_t> rows;
+    std::map<int, bool> busy;   // slot -> not idle
+    std::map<int, bool> run;    // slot -> running (BSTOP matters)
+    std::vector<size_t> gather(const std::deque<std::string>& q, const DecisionLine& lead, int64_t lead_rows, GatherLimits lim = {}) {
+        return gather_decisions(
+            q, lead, lead_rows, lim, [&](int s) { return !busy[s]; },
+            [&](uint64_t seq) { return rows.count(seq) ? rows[seq] : (int64_t) -1; }, [&](int s) { return run[s]; });
+    }
+};
+
+void test_gather() {
+    DecisionLine lead;
+    decision_shape(dec(0, 1), lead);
+    Env env;
+    for (uint64_t s = 1; s < 20; ++s) env.rows[s] = 100;
+
+    std::deque<std::string> q = {dec(1, 2), dec(2, 3), dec(3, 4)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 1, 2}), "three waiting decisions join in queue order");
+
+    GatherLimits lim;
+    lim.max_seqs = 3;
+    check(env.gather(q, lead, 100, lim) == std::vector<size_t>({0, 1}), "the sequence cap counts the request itself");
+
+    lim = {};
+    lim.max_rows = 250;
+    check(env.gather(q, lead, 100, lim) == std::vector<size_t>({0}), "the row cap counts the request's own rows and stops at the first that does not fit");
+
+    q = {dec(1, 2), "STATS", dec(2, 3)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "another command ends the search: the order is kept");
+
+    q = {dec(1, 2), "TRACE", "PFREE 9", dec(2, 3)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 3}), "TRACE and PFREE are passed over, not popped");
+
+    q = {dec(1, 2), "BSTOP 5", dec(2, 3)};
+    env.run[5] = false;
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 2}), "a BSTOP of a slot that is not running is passed over");
+    env.run[5] = true;
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "a BSTOP of a running slot ends the search");
+
+    q = {dec(1, 2), dec(1, 3)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "two lines for one slot: the second waits for its own pass");
+
+    q = {dec(0, 2)};
+    check(env.gather(q, lead, 100).empty(), "a line for the request's own slot does not join");
+
+    env.busy[2] = true;
+    q = {dec(1, 2), dec(2, 3), dec(3, 4)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "a slot that is not idle ends the search");
+    env.busy[2] = false;
+
+    q = {dec(1, 2), dec(2, 3, " ucen=1")};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "another profile (ucen) does not share the pass");
+
+    env.rows[3] = -1;
+    q = {dec(1, 2), dec(2, 3)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "a prompt that is gone (rows unknown) ends the search");
+    env.rows[3] = 100;
+
+    q = {dec(1, 2, " mark=30"), dec(2, 3)};
+    check(env.gather(q, lead, 100).empty(), "a request with a mark ends the search");
+
+    q.clear();
+    check(env.gather(q, lead, 100).empty(), "an empty queue: a pass of one");
+}
+
+// (ple_prev_at reads tokens below the run's first row only when the row is past its sequence's second: gcc's inlining of the
+// constant calls below cannot tell, and warns about the branch it keeps for the generic case)
+#pragma GCC diagnostic push
+#pragma GCC diagnostic ignored "-Warray-bounds"
+void test_segments() {
+    std::vector<DecisionRead> reads(3);
+    reads[0] = {0, 0, 4, {-1, -1}};
+    reads[1] = {1, 43, 3, {8, 9}};   // resumes after its own 43-token system prompt
+    reads[2] = {2, 0, 1, {-1, -1}};
+    const auto segs = decision_segments(reads);
+    check(segs.size() == 3 && segs[0].row0 == 0 && segs[1].row0 == 4 && segs[2].row0 == 7, "rows follow each other");
+    check(basalt::model::segments_valid(segs, 8), "the layout tiles the rows");
+    check(!basalt::model::segments_valid(segs, 9), "a layout that stops short is not valid");
+    check(basalt::model::segment_at(segs, 0) == 0 && basalt::model::segment_at(segs, 3) == 0 &&
+              basalt::model::segment_at(segs, 4) == 1 && basalt::model::segment_at(segs, 7) == 2 &&
+              basalt::model::segment_at(segs, 8) == segs.size() && basalt::model::segment_at(segs, -1) == segs.size(),
+          "segment_at finds each row's sequence, none past the end");
+
+    int64_t pos[8];
+    basalt::model::row_positions(segs, pos);
+    check(pos[0] == 0 && pos[3] == 3 && pos[4] == 43 && pos[6] == 45 && pos[7] == 0, "positions restart at each sequence's own");
+
+    // the tokens of the run: seq 0 = 10 11 12 13, seq 1 = 20 21 22 (after history 8 9), seq 2 = 30
+    const std::vector<int64_t> tok = {10, 11, 12, 13, 20, 21, 22, 30};
+    int32_t o[2];
+    basalt::model::ple_prev_at(segs[0], tok.data(), 0, o);
+    check(o[0] == -1 && o[1] == -1, "the first row of the first sequence has no history");
+    basalt::model::ple_prev_at(segs[0], tok.data(), 1, o);
+    check(o[0] == -1 && o[1] == 10, "its second row sees one token");
+    basalt::model::ple_prev_at(segs[0], tok.data(), 3, o);
+    check(o[0] == 11 && o[1] == 12, "later rows see the two before");
+    basalt::model::ple_prev_at(segs[1], tok.data(), 4, o);
+    check(o[0] == 8 && o[1] == 9, "a resumed sequence's first row reads its own history, not the previous sequence's tokens");
+    basalt::model::ple_prev_at(segs[1], tok.data(), 5, o);
+    check(o[0] == 9 && o[1] == 20, "its second row: history then its own first token");
+    basalt::model::ple_prev_at(segs[1], tok.data(), 6, o);
+    check(o[0] == 20 && o[1] == 21, "then its own two");
+    basalt::model::ple_prev_at(segs[2], tok.data(), 7, o);
+    check(o[0] == -1 && o[1] == -1, "a one-row sequence starts from nothing, whatever ran before it");
+
+    basalt::model::ple_prev_after(segs[0], tok.data(), o);
+    check(o[0] == 12 && o[1] == 13, "a sequence's history after its rows: its last two tokens");
+    basalt::model::ple_prev_after(segs[2], tok.data(), o);
+    check(o[0] == -1 && o[1] == 30, "a one-row sequence keeps the newer of its history");
+    basalt::model::ple_prev_after(segs[1], tok.data(), o);
+    check(o[0] == 21 && o[1] == 22, "three rows: the last two");
+}
+#pragma GCC diagnostic pop
+}  // namespace
+
+int run_decision_batch_test() {
+    failures = 0;
+    test_shape();
+    test_gather();
+    test_segments();
+    std::printf("%s\n", failures == 0 ? "decision_batch: all ok" : "decision_batch: FAILED");
+    return failures == 0 ? 0 : 1;
+}

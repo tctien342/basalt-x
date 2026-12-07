@@ -1,0 +1,134 @@
+// src/program/serve/decision_batch.hpp - which waiting requests read their prompts in one pass (header-only, CPU).
+//
+// The server sends every decision (a one-token answer picked among a few label ids) as `BGEN <slot> 1 lpids=... wread=0
+// turn=0 keep=0 [more=1] @<seq>`: its prompt is read whole through the prompt path and the slot is released after the
+// pick.  Such requests may share one prompt pass, each slot reading its own rows (the model's multi-sequence read).  This
+// file is the pure part: whether a line has that shape, which of the lines waiting in the input queue join the request the
+// engine just took, and the rows' layout.  It touches no queue and no session.
+#pragma once
+
+#include "basalt/model/segments.hpp"
+
+#include <cstdint>
+#include <cstdlib>
+#include <deque>
+#include <string>
+#include <vector>
+
+namespace basalt::program::serve {
+
+/// A decision request line, parsed.
+struct DecisionLine {
+    int slot = -1;
+    uint64_t seq = 0;       ///< the tokenized prompt's handle (`@<seq>`)
+    std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec; equal for one pass
+};
+
+/// Whether `line` is a decision: `BGEN <slot> 1` with a tokenized prompt, `lpids=`, `wread=0`, `turn=0` and `keep=0`, and no key
+/// that changes what the read does (a mark, a reply, a score, a looped read, a backfill that may wait).
+inline bool decision_shape(const std::string& line, DecisionLine& out) {
+    if (line.rfind("BGEN ", 0) != 0) return false;
+    const char* p = line.c_str() + 5;
+    char* e = nullptr;
+    const long slot = std::strtol(p, &e, 10);
+    if (e == p || slot < 0) return false;
+    p = e;
+    const long long max_new = std::strtoll(p, &e, 10);
+    if (e == p || max_new != 1) return false;
+    bool lpids = false, wread0 = false, turn0 = false, keep0 = false;
+    std::string ucen = "0", lora = "0", cvec = "1";
+    uint64_t seq = 0;
+    for (p = e; *p != '\0';) {
+        while (*p == ' ') ++p;
+        const char* t = p;
+        while (*p != '\0' && *p != ' ') ++p;
+        if (p == t) break;
+        const std::string tok(t, (size_t) (p - t));
+        if (tok[0] == '@') { seq = std::strtoull(tok.c_str() + 1, nullptr, 10); continue; }
+        if (tok[0] == '#') return false;   // a held prompt: its ids and mark come from the handle
+        if (tok == "more=1") continue;
+        const size_t eq = tok.find('=');
+        if (eq == std::string::npos) return false;
+        const std::string key = tok.substr(0, eq), val = tok.substr(eq + 1);
+        if (key == "lpids") lpids = !val.empty();
+        else if (key == "wread") wread0 = val == "0";
+        else if (key == "turn") turn0 = val == "0";
+        else if (key == "keep") keep0 = val == "0";
+        else if (key == "ucen") ucen = val;
+        else if (key == "lora") lora = val;
+        else if (key == "cvec") cvec = val;
+        else if (key == "mark" || key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" ||
+                 key == "score_top" || key == "backfill" || key == "loop" || key == "loop_mode" || key == "loop_phase")
+            return false;
+        // the sampling keys, the grammar and the like only matter to the request's own window
+    }
+    if (!lpids || !wread0 || !turn0 || !keep0 || seq == 0) return false;
+    out.slot = (int) slot;
+    out.seq = seq;
+    out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec;
+    return true;
+}
+
+struct GatherLimits {
+    int max_seqs = 8;           ///< sequences in one pass, the first included
+    int64_t max_rows = 2048;    ///< rows in one pass: what one chunk of the prompt path holds
+};
+
+/// The lines after the request the engine took, in queue order, that read in the same pass: indexes into `lines`, ascending.
+/// A line joins when it is a decision of the same profile for a slot that is not the request's, not taken already, and
+/// `free_slot` (the slot is idle), `rows_of(seq)` (the rows it reads: its prompt's tokens less the last one; <= 0: unknown)
+/// and the limits allow.  The queue keeps its order: the first line that does not join (any other command, a decision that
+/// does not fit) ends the search, except the lines that change nothing a read runs (`TRACE`, `PFREE`, and a `BSTOP` of a slot
+/// that is not running), which are passed over as prompt_window_queue does.  The request's own rows (`lead_rows`) count.
+template <class FreeSlot, class RowsOf, class Running>
+inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines, const DecisionLine& lead, int64_t lead_rows,
+                                            const GatherLimits& lim, FreeSlot free_slot, RowsOf rows_of, Running running) {
+    std::vector<size_t> take;
+    std::vector<int> slots{lead.slot};
+    int64_t rows = lead_rows;
+    for (size_t i = 0; i < lines.size() && (int) slots.size() < lim.max_seqs; ++i) {
+        const std::string& l = lines[i];
+        if (l == "TRACE" || l.rfind("PFREE ", 0) == 0) continue;
+        if (l.rfind("BSTOP ", 0) == 0) {
+            if (running(std::atoi(l.c_str() + 6))) break;
+            continue;
+        }
+        DecisionLine d;
+        if (!decision_shape(l, d) || d.profile != lead.profile) break;
+        bool again = false;
+        for (const int s : slots) again = again || s == d.slot;
+        const int64_t n = rows_of(d.seq);
+        if (again || n <= 0 || !free_slot(d.slot) || rows + n > lim.max_rows) break;
+        slots.push_back(d.slot);
+        rows += n;
+        take.push_back(i);
+    }
+    return take;
+}
+
+/// One sequence of a pass: its slot, the position it resumes at, the rows it reads, and the two tokens before its first row.
+struct DecisionRead {
+    int slot = -1;
+    int64_t pos = 0;
+    int64_t rows = 0;
+    int32_t prev[2] = {-1, -1};
+};
+
+/// The rows' layout of a pass: the sequences' rows one after the other, in the order given (the request the engine took first).
+inline std::vector<basalt::model::RowSegment> decision_segments(const std::vector<DecisionRead>& reads) {
+    std::vector<basalt::model::RowSegment> out;
+    int64_t row = 0;
+    for (const DecisionRead& r : reads) {
+        basalt::model::RowSegment g;
+        g.row0 = row;
+        g.n = r.rows;
+        g.pos = r.pos;
+        g.prev[0] = r.prev[0];
+        g.prev[1] = r.prev[1];
+        out.push_back(g);
+        row += r.rows;
+    }
+    return out;
+}
+
+}  // namespace basalt::program::serve
