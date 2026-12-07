@@ -322,6 +322,7 @@ public:
         int64_t n = 0, mark = 0;  ///< the prompt's tokens, the root's
         double ms = 0;            ///< the pass's time
         bool stop = false;        ///< the pick ends the reply
+        bool pt = false;          ///< the request's prompt was text (`@<seq>`): a PT line precedes the rest
     };
     std::map<uint64_t, DecisionDone> decision_done{};
     static constexpr int kVirtualSlots = 64;   ///< slotless decisions' numbers: past the engine's slots, below this

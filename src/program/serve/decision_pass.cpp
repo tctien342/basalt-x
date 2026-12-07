@@ -26,7 +26,7 @@ constexpr int kPassMax = 16;         // decisions in one pass
 
 // the lines of a decision the pass answered, as the serial path prints them
 void Runtime::decision_emit(int slot, const DecisionDone& r) {
-    std::printf("PT %lld 1\n", (long long) r.n);
+    if (r.pt) std::printf("PT %lld 1\n", (long long) r.n);
     std::printf("RESUME %lld\n", (long long) r.mark);
     std::printf("REUSED %lld\n", (long long) r.mark);
     std::printf("P%s\n", r.fields.c_str());
@@ -50,7 +50,7 @@ static void drop_gent(Runtime& rt, uint64_t seq) {
 // nothing has changed.
 bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
     DecisionLine d;
-    if (!decision_shape(line, d) || !d.plain || d.mark < 2) return false;
+    if (!decision_shape(line, d) || !d.plain) return false;
     basalt::model::ModelSession& ses = slot_session(0);
     const int cap = std::min(ses.decision_batch(), kPassMax);
     if (cap < (virt ? 1 : 2)) return false;   // a pass of one is the serial path's (a slotless decision has no other)
@@ -58,29 +58,39 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
         return s >= 0 && ((size_t) s < bs.size() ? !bs[(size_t) s].active && !bs[(size_t) s].partial : s < kVirtualSlots);
     };
     // an answer an earlier pass kept for this line
-    if (const auto it = decision_done.find(d.seq); it != decision_done.end()) {
+    if (const auto it = decision_done.find(d.key()); it != decision_done.end()) {
         const DecisionDone r = std::move(it->second);
         decision_done.erase(it);
-        drop_gent(*this, d.seq);
+        if (d.seq != 0) drop_gent(*this, d.seq);
         decision_emit(slot, r);
         return true;
     }
     if (!slot_free(slot)) return false;
-    // the prompts of this request and of the waiting ones, by handle
-    std::map<uint64_t, std::vector<int32_t>> prompts;
+    // the prompts and marks of this request and of the waiting ones, by the line's key
+    std::map<uint64_t, std::vector<int32_t>> ids_of;
+    std::map<uint64_t, int64_t> mark_of;
     const auto ready = [&](const DecisionLine& l, int sl) -> int64_t {   // the rows of a line, <= 0: not for the pass
-        if (!l.plain || l.mark < 2) return -1;
+        if (!l.plain) return -1;
         std::vector<int32_t> ids;
+        int64_t mark = l.mark;
         {
             std::lock_guard<std::mutex> lk(gent_mu);
-            const auto it = gent_ids.find(l.seq);
-            if (it == gent_ids.end()) return -1;
-            ids = it->second;
+            if (l.seq != 0) {
+                const auto it = gent_ids.find(l.seq);
+                if (it == gent_ids.end()) return -1;
+                ids = it->second;
+            } else {
+                const auto it = prompts.find(l.handle);
+                if (it == prompts.end() || it->second.media) return -1;
+                ids = it->second.ids;
+                if (mark < 0) mark = it->second.mark;
+            }
         }
         const int64_t n = (int64_t) ids.size();
-        if (l.mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, l.mark, l.ucen)) return -1;
-        prompts[l.seq] = std::move(ids);
-        return n - l.mark;
+        if (mark < 2 || mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, mark, l.ucen)) return -1;
+        ids_of[l.key()] = std::move(ids);
+        mark_of[l.key()] = mark;
+        return n - mark;
     };
     const int64_t lead_rows = ready(d, slot);
     if (lead_rows <= 0) return false;
@@ -110,8 +120,8 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
     for (size_t i = 0; i < lines.size(); ++i) {
         std::string err;
         if (!parse_lpids(lines[i].lpids, n_vocab, lpids[i], err)) return false;   // (the ordinary path says why)
-        const std::vector<int32_t>& ids = prompts[lines[i].seq];
-        asks.push_back({ids.data(), (int64_t) ids.size(), lines[i].mark, lines[i].ucen});
+        const std::vector<int32_t>& ids = ids_of[lines[i].key()];
+        asks.push_back({ids.data(), (int64_t) ids.size(), mark_of[lines[i].key()], lines[i].ucen});
     }
     std::vector<basalt::model::ModelSession::DecisionPick> picks;
     const auto t0 = std::chrono::steady_clock::now();
@@ -131,13 +141,14 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
         r.n = asks[i].n;
         r.mark = asks[i].mark;
         r.ms = ms;
+        r.pt = lines[i].seq != 0;
         r.stop = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) picks[i].pick) != o.eos_ids.end();
         rows += r.n - r.mark;
         if (i == 0) {
-            drop_gent(*this, lines[0].seq);
+            if (lines[0].seq != 0) drop_gent(*this, lines[0].seq);
             decision_emit(slot, r);
         } else {
-            decision_done[lines[i].seq] = std::move(r);
+            decision_done[lines[i].key()] = std::move(r);
         }
     }
     while (decision_done.size() > kDoneMax) decision_done.erase(decision_done.begin());

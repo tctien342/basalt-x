@@ -21,7 +21,10 @@ namespace basalt::program::serve {
 /// A decision request line, parsed.
 struct DecisionLine {
     int slot = -1;
-    uint64_t seq = 0;       ///< the tokenized prompt's handle (`@<seq>`)
+    uint64_t seq = 0;       ///< the tokenized prompt's handle (`@<seq>`, a GENT request's text)
+    uint64_t handle = 0;    ///< or the held prompt's (`#<handle>`, no ids after it: what the bridge sends); the mark is then the prompt's
+    /// what the answer of the line is kept under
+    uint64_t key() const { return seq != 0 ? seq : (handle | (1ull << 63)); }
     std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec; equal for one pass
     int64_t mark = -1;      ///< `mark=N`: the first N tokens are the system prompt every decision of its arm shares (-1: none)
     std::string lpids;      ///< the `lpids=` value: the label token ids
@@ -44,7 +47,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     out = DecisionLine{};
     bool lpids = false, wread0 = false, turn0 = false, keep0 = false;
     std::string ucen = "0", lora = "0", cvec = "1";
-    uint64_t seq = 0;
+    uint64_t seq = 0, handle = 0;
     for (p = e; *p != '\0';) {
         while (*p == ' ') ++p;
         const char* t = p;
@@ -52,7 +55,11 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
         if (p == t) break;
         const std::string tok(t, (size_t) (p - t));
         if (tok[0] == '@') { seq = std::strtoull(tok.c_str() + 1, nullptr, 10); continue; }
-        if (tok[0] == '#') return false;   // a held prompt: its ids and mark come from the handle
+        if (tok[0] == '#') {   // a held prompt (its ids and mark are the engine's to look up), with no ids of the request's own after it
+            if (tok.find('+') != std::string::npos) return false;
+            handle = std::strtoull(tok.c_str() + 1, nullptr, 10);
+            continue;
+        }
         if (tok == "more=1") continue;
         const size_t eq = tok.find('=');
         if (eq == std::string::npos) return false;
@@ -75,9 +82,10 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
             return false;
         // (top_p, top_k, min_p, seed, relax, clip, logprobs: nothing of a greedy pick of one token)
     }
-    if (!lpids || !wread0 || !turn0 || !keep0 || seq == 0) return false;
+    if (!lpids || !wread0 || !turn0 || !keep0 || (seq == 0 && handle == 0) || (seq != 0 && handle != 0)) return false;
     out.slot = (int) slot;
     out.seq = seq;
+    out.handle = handle;
     out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec;
     out.ucen = ucen == "1";
     out.plain = std::strtoul(lora.c_str(), nullptr, 16) == 0;

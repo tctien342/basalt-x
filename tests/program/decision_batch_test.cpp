@@ -41,7 +41,11 @@ void test_shape() {
           "an adapter is not plain; ucen is read by the pass");
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
-    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d), "a held prompt (handle): no");
+    check(decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d) && d.handle == 5 && d.seq == 0 && d.mark == -1 &&
+              d.key() == (5ull | (1ull << 63)),
+          "a held prompt (what the bridge sends): its handle is the key, the mark is the prompt's");
+    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5+9,10", d), "a held prompt with ids of the request's own: no");
+    check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5 @7", d), "a handle and a text handle: no");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 1,2,3", d), "ids on the line, not a tokenized text: no");
     check(!decision_shape("BGENI 3 1 lpids=1 wread=0 turn=0 keep=0 @7", d), "a picture request: no");
     check(!decision_shape("GEN 1 lpids=1 wread=0 turn=0 keep=0 @7", d), "a solo GEN: no");
