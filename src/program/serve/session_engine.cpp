@@ -186,6 +186,12 @@ public:
             if (e.empty()) std::printf("PROBE end workers=%d\n", env.pool->active_workers());
         } else if (line == "PROBE rates") {
             basalt::program::probe_rates(env, stdout, e);
+        } else if (line == "PROBE state") {   // a fingerprint line of every slot that holds a prompt (a byte-compare aid of the GPU window)
+            for (size_t b = 0; b < bs.size() && e.empty(); ++b)
+                if (bs[b].cached && !bs[b].ids.empty() && !bs[b].active)
+                    if (const basalt::model::Result r = session().probe_command("PROBE state " + std::to_string(b) + " " +
+                                                                                std::to_string(bs[b].ids.size())); !r.ok()) e = r.message;
+            std::printf("PROBE end state\n");
         } else if (const basalt::model::Result r = session().probe_command(line); !r.ok()) {
             e = r.message;
         } else if (line == "PROBE adapt" || line.rfind("PROBE adapt ", 0) == 0) {

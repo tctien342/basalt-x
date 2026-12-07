@@ -229,6 +229,8 @@ std::string QfnEngine::info_words() {
     const std::string lora = basalt::kernels::lora_info();
     return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") +
            "loop=" + std::to_string(loop_depth) + " " +
+           // the slotless decision pass is on: decisions may come as BGEN <slot> with a number from --max-running up to 63
+           (dec_ ? "decision_batch=" + std::to_string(dec_->n) + " " : "") +
            (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ");
 }
 
