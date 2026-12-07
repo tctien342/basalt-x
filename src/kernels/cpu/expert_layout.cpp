@@ -160,6 +160,14 @@ void act_quant_any(const float* x, int n, ActQ& a) {
 
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
                              int64_t n_embd, int64_t n_ff, float swiglu_limit) {
+    ExpertLayout L;
+    if (!expert_layout_parse(text, n_layers, n_expert, err, n_embd, n_ff, L, swiglu_limit)) return false;
+    g_layout = L;
+    return true;
+}
+
+bool expert_layout_parse(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err, int64_t n_embd,
+                         int64_t n_ff, ExpertLayout& out, float swiglu_limit) {
     if (n_layers <= 0 || n_expert <= 0) {
         err = "expert layout: invalid layer or expert count";
         return false;
@@ -253,7 +261,7 @@ bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t 
         at += layer_bytes;
     }
     L.total = at;
-    g_layout = L;
+    out = L;
     return true;
 }
 

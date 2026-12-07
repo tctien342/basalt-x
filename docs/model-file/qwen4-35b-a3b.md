@@ -49,6 +49,7 @@ other section is copied byte for byte. `--ple-q q8_0` the same way builds the pa
   only copy.
 - `dense`, `dense.index`: the small tensors the decode path reads from one pool (routers, convolutions and norms), their only copy.
 - `mtp/dense`, `mtp/experts`, `mtp/draft_vocab`: the model's MTP layer (Q8_0 and BF16 dense, Q2_0 experts) and its draft vocabulary.
+- `mtp/experts.layout` (optional): present only when `mtp/experts` holds NVFP4 experts. The `experts.layout` text format (`# experts v6` header, optionally `(n_expert N)`), with exactly one row `0 40 40 0 1769488` (ggml type 40 for gate/up and down, offset 0, the NVFP4 blob size); `mtp/experts` is then N such blobs back to back. Without the section the experts are Q2_0 blobs (the legacy pack). Any other type, a second row, or a size that is not whole blobs is refused at load.
 - `dflash2`: RadixArk's drafter, its fc, attention and MLP projections Q8_0, the convolutions' kernel projections and the
   candidate selector BF16.
 - `vision/mmproj`, `vision/text_vocab`, `tokenizer/*`, `meta`: the vision tower, the tokenizer and chat protocol, the checkpoint's

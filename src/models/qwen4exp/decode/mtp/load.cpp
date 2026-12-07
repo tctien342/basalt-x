@@ -100,9 +100,15 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         vram_ += dense_size;
         dense_bytes_ = dense_size;
     }
-    // ---- the routed experts, one Q2_0 blob each
+    // ---- the routed experts, one blob each: Q2_0, or NVFP4 when the pack's mtp/experts.layout says so
     {
-        const uint64_t bytes = (uint64_t) g.n_expert * basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff);
+        if (!expert_format(files, g, xf_, err)) return false;
+        const uint64_t bytes = (uint64_t) g.n_expert * xf_.blob;
+        if (xf_.nvfp4 && xf_.n_expert != g.n_expert) {
+            err = "mtp: the draft geometry has " + std::to_string(g.n_expert) + " experts, " + files.experts.path + " holds " +
+                  std::to_string(xf_.n_expert);
+            return false;
+        }
         if (files.experts.empty() || !files.experts.exists() || files.experts.size() < bytes) {
             err = "mtp: " + files.experts.path + " is missing or shorter than the draft layer's experts";
             return false;
@@ -267,8 +273,13 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
         hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         grp_ptr_ = b.take<unsigned long long>(T * K); grp_start_ = b.take<int32_t>(T * K + 1);
         grp_counts_ = b.take<int32_t>(4);
-        hit_xq_ = b.take<uint8_t>(T * (N / 32) * 34); hit_xs_ = b.take<float>(T * (N / 32));
-        hit_scratch_ = b.take<uint8_t>(basalt::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff));
+        // Q2_0: block_q8_0 rows and their fp32 scales; NVFP4: block_q8_1 rows (native_expert_act_rows), the grouped
+        // kernels' own scratch
+        hit_xq_ = b.take<uint8_t>(T * std::max<uint64_t>((N / 32) * 34, xf_.nvfp4 ? basalt::kernels::native_expert_act_bytes(xf_.fmt) : 0));
+        hit_xs_ = b.take<float>(T * (N / 32));
+        hit_scratch_ = b.take<uint8_t>(xf_.nvfp4
+            ? basalt::kernels::native_expert_scratch_bytes(xf_.lay, (int64_t) (T * K))
+            : basalt::kernels::moe_hit_grouped_scratch_bytes((int64_t) (T * K), g.n_embd, g.n_ff));
         sh_scratch_ = (float*) b.take<uint8_t>(basalt::kernels::shared_expert_scratch_bytes(g.n_ff));
         out_ids_ = b.take<int32_t>(T + 4);
         probs_ = b.take<float>(T + 4);
@@ -354,11 +365,11 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
     if (basalt::core::diagnostics().profile && cudaMalloc((void**) &gstamp_, 16) == cudaSuccess)
         cudaMemset(gstamp_, 0, 16);
     const double files_s = std::chrono::duration<double>(std::chrono::steady_clock::now() - t_files).count();
-    basalt::log::info("basalt mtp", "draft layer loaded, %.0f MiB of VRAM (experts %.0f, dense %.0f), files read in %.2f s (%.0f MiB/s)",
-                 (double) vram_ / 1048576.0, (double) g.n_expert * basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff) / 1048576.0,
+    const double expert_bytes = (double) g.n_expert * (double) xf_.blob;
+    basalt::log::info("basalt mtp", "draft layer loaded, %.0f MiB of VRAM (%s experts %.0f, dense %.0f), files read in %.2f s (%.0f MiB/s)",
+                 (double) vram_ / 1048576.0, xf_.nvfp4 ? "NVFP4" : "Q2_0", expert_bytes / 1048576.0,
                  (double) tensors_.back().off / 1048576.0, files_s,
-                 files_s > 0 ? ((double) g.n_expert * basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff) + (double) tensors_.back().off) /
-                                   1048576.0 / files_s : 0.0);
+                 files_s > 0 ? (expert_bytes + (double) tensors_.back().off) / 1048576.0 / files_s : 0.0);
     return true;
 }
 

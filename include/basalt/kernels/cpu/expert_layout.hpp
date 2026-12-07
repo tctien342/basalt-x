@@ -67,6 +67,10 @@ const ExpertLayout& expert_layout();
 /// `n_embd` / `n_ff` / `swiglu_limit`: the model's expert geometry.
 bool expert_layout_load_text(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err,
                              int64_t n_embd, int64_t n_ff, float swiglu_limit = 0.f);
+/// The parse `expert_layout_load_text` does, into `out` and not into the process-wide layout: for a section that has
+/// a layout of its own (the MTP drafter's `mtp/experts.layout`, one layer).  Same text, same checks.
+bool expert_layout_parse(const std::string& text, int64_t n_layers, int64_t n_expert, std::string& err, int64_t n_embd,
+                         int64_t n_ff, ExpertLayout& out, float swiglu_limit = 0.f);
 /// The layout of a model with no routed experts (a dense model): `n_layers` layers, no expert, every blob 0 bytes, nothing native.
 void expert_layout_none(int64_t n_layers);
 /// The newest layout version this engine reads.

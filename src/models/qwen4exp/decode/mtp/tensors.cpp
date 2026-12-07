@@ -44,6 +44,54 @@ bool MtpDrafter::is_hc8_matrix(const Tensor& t) {
            t.name.find("input_mix_weight_") != std::string::npos && (uint64_t) t.rows * (uint64_t) t.cols * 2 == t.bytes;
 }
 
+bool MtpDrafter::expert_format(const MtpFiles& files, const ModelGeometry& g, ExpertFormat& out, std::string& err) {
+    out = ExpertFormat{};
+    const uint64_t have = files.experts.size();
+    if (files.experts_layout.empty()) {   // the legacy pack: Q2_0 blobs, as many as the section holds
+        out.blob = basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff);
+        out.n_expert = out.blob > 0 && have >= out.blob ? (int64_t) (have / out.blob) : g.n_expert;
+        return true;
+    }
+    std::vector<uint8_t> raw;
+    if (!read_file(files.experts_layout, raw)) { err = "mtp: cannot read " + files.experts_layout.path; return false; }
+    // one layer; the expert count is the section's (a header may also state it), so any is accepted here and checked below
+    basalt::kernels::cpu::ExpertLayout L;
+    if (!basalt::kernels::cpu::expert_layout_parse(std::string(raw.begin(), raw.end()), 1, 1, err, g.n_embd, g.n_ff, L)) {
+        err = "mtp/experts.layout: " + err;
+        return false;
+    }
+    const basalt::kernels::cpu::NativeFmt& f = L.fmt[0];
+    constexpr int kNvfp4 = 40;   // ggml type
+    if (f.gu_type != kNvfp4 || f.d_type != kNvfp4 || (f.up_type != -1 && f.up_type != kNvfp4)) {
+        err = "mtp/experts.layout: the drafter's experts must be NVFP4 (ggml type 40) for gate, up and down, the layout has " +
+              std::to_string(f.gu_type) + "/" + std::to_string(f.d_type) + "/" + std::to_string(f.up_type);
+        return false;
+    }
+    if (!basalt::kernels::native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type)) {
+        err = "mtp/experts.layout: this engine has no GPU expert kernels for NVFP4 experts of " + std::to_string(f.n_embd) + " x " +
+              std::to_string(f.n_ff);
+        return false;
+    }
+    const uint64_t blob = L.bytes[0];
+    if (blob == 0 || have == 0 || have % blob != 0) {
+        err = "mtp: " + files.experts.path + " holds " + std::to_string(have) + " bytes, not a whole number of the layout's " +
+              std::to_string(blob) + "-byte blobs";
+        return false;
+    }
+    out.nvfp4 = true;
+    out.blob = blob;
+    out.n_expert = (int64_t) (have / blob);
+    if (L.n_expert != 1 && L.n_expert != out.n_expert) {   // a header that states a count states it for this section
+        err = "mtp/experts.layout: its header says " + std::to_string(L.n_expert) + " experts, the section holds " +
+              std::to_string(out.n_expert);
+        return false;
+    }
+    out.fmt = f;
+    out.lay = basalt::kernels::native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+    if (out.lay.bytes != blob) { err = "mtp/experts.layout: the blob size does not match the formats' layout"; return false; }
+    return true;
+}
+
 bool MtpDrafter::plan_bytes(const MtpFiles& files, const ModelGeometry& g, uint64_t& out, std::string& err) {
     uint64_t dense = files.dense.size();
     if (hc_fp8_loaded()) {   // the 2048-wide shape: the blob holds no down or up matrix; their FP8 rows beside it
@@ -60,14 +108,18 @@ bool MtpDrafter::plan_bytes(const MtpFiles& files, const ModelGeometry& g, uint6
         }
         dense = kept;
     }
-    out = dense + (uint64_t) g.n_expert * basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff);
+    ExpertFormat xf;
+    if (!expert_format(files, g, xf, err)) return false;
+    out = dense + (uint64_t) g.n_expert * xf.blob;
     return true;
 }
 
 ModelGeometry MtpDrafter::draft_geometry(const MtpFiles& files, const ModelGeometry& g) {
     ModelGeometry d = g;
-    const uint64_t blob = basalt::kernels::cpu::q2_blob_bytes(g.n_embd, g.n_ff);
-    if (blob > 0 && files.experts.size() >= blob) d.n_expert = (int64_t) (files.experts.size() / blob);
+    ExpertFormat xf;
+    std::string err;
+    // a layout that does not read leaves the count: plan_bytes() and load() refuse it with the reason
+    if (expert_format(files, g, xf, err) && xf.blob > 0 && files.experts.size() >= xf.blob) d.n_expert = xf.n_expert;
     return d;
 }
 

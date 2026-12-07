@@ -15,7 +15,9 @@
 //   * the attention is DENSE over every cell the layer has seen - identical to the model's sparse selection
 //     below 2,051 cells - so speculative cells (draft steps, rejected window rows) never touch indexer state and
 //     are simply overwritten when their positions are processed again;
-//   * all 512 routed experts live in VRAM (708 MB) and run through the grouped hit kernels.
+//   * all the routed experts live in VRAM and run through the grouped expert kernels: Q2_0 blobs (the legacy pack, no
+//     `mtp/experts.layout`) on the Q2_0 hit kernels, NVFP4 blobs (the pack's `mtp/experts.layout` says so) on the
+//     main model's NVFP4 grouped kernels (native_expert_grouped).
 #pragma once
 
 #include "basalt/models/qwen4exp/decode/layer.hpp"
@@ -25,6 +27,8 @@
 #include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/kernels/sampler.hpp"
+#include "basalt/kernels/iq_kernels.hpp"
+#include "basalt/kernels/cpu/native_expert.hpp"
 
 #include <cuda_runtime.h>
 
@@ -47,11 +51,13 @@ constexpr int kMtpChainMax = 16;
 /// The drafter's files: the `mtp/...` sections of a .basalt.
 struct MtpFiles {
     FileRange dense, index, experts, draft_vocab;   ///< dense, dense.index, experts, draft_vocab (optional)
+    FileRange experts_layout;   ///< `mtp/experts.layout` (optional): present for an NVFP4 drafter, absent for the Q2_0 one
     static MtpFiles from(const ModelSources& s) {
         MtpFiles f;
         f.dense = s.mtp_dense;
         f.index = s.mtp_dense_index;
         f.experts = s.mtp_experts;
+        f.experts_layout = s.mtp_experts_layout;
         f.draft_vocab = s.mtp_draft_vocab;
         return f;
     }
@@ -71,6 +77,18 @@ public:
     /// The bytes `load` places on the device (the dense weights and the experts; the K/V and buffers are working
     /// memory), from the section sizes and the dense index.
     static bool plan_bytes(const MtpFiles& files, const ModelGeometry& g, uint64_t& out, std::string& err);
+    /// How the routed experts are stored: Q2_0 blobs without an `mtp/experts.layout` section (the legacy pack; as many
+    /// blobs as the section holds), else what that section's single row says, which must be NVFP4 (ggml type 40) for
+    /// gate/up and down, at offset 0, with the blob size the formats make and a section of whole blobs.  Nothing is
+    /// guessed from the section's size.
+    struct ExpertFormat {
+        bool nvfp4 = false;
+        uint64_t blob = 0;       ///< bytes of one expert's blob
+        int64_t n_expert = 0;    ///< blobs in the section
+        basalt::kernels::cpu::NativeFmt fmt;       ///< NVFP4: the blob's formats (the activation's q8_1 rows)
+        basalt::kernels::NativeExpertLayout lay;   ///< NVFP4: what native_expert_grouped reads
+    };
+    static bool expert_format(const MtpFiles& files, const ModelGeometry& g, ExpertFormat& out, std::string& err);
     /// The draft layer's geometry: the model's widths with the drafter's own expert count (the experts section's blobs; a pruned
     /// target keeps the canonical drafter).
     static ModelGeometry draft_geometry(const MtpFiles& files, const ModelGeometry& g);
@@ -303,6 +321,7 @@ private:
     uint8_t* dense_ = nullptr;
     uint64_t dense_bytes_ = 0;
     uint8_t* experts_ = nullptr;
+    ExpertFormat xf_;   ///< set by load(): how experts_ is stored
     void* state_arena_ = nullptr;
     QsaState st_;
     void* arena_ = nullptr;
