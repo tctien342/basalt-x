@@ -1817,10 +1817,25 @@ class Service:
         stop_list = stop_strings(sampling)
         stops = StopMatcher(stop_list) if stop_list else None
 
+        said, gap = "", False                           # the answer's last characters out; a batch ran after them
+
+        def apart(evs):
+            """Answer text that resumes after a private batch is set apart from the answer text before it (a paragraph,
+            mini_batch.resume_gap) in the client's stream only: the model's ids stay as it wrote them."""
+            nonlocal said, gap
+            out = []
+            for ev in evs:
+                if ev.kind == "content" and ev.text:
+                    if gap:
+                        ev, gap = Event("content", mini_batch.resume_gap(said, ev.text) + ev.text), False
+                    said = (said + ev.text)[-2:]
+                out.append(ev)
+            return out
+
         def cut(evs):
-            """The events with the answer text cut at a stop string."""
+            """The events with the answer text cut at a stop string (which never matches a batch's gap), set apart."""
             if stops is None:
-                return evs
+                return apart(evs)
             out = []
             for ev in evs:
                 if stops.hit is not None:
@@ -1834,7 +1849,7 @@ class Service:
                 if held:
                     out.append(Event("content", held))
                 out.append(ev)
-            return out
+            return apart(out)
         has_grammar = isinstance((sampling or {}).get(GRAMMAR_KEY), dict)
         one_call = self.dialect.forced_call_ends_reply and bool(force) and force.rstrip().endswith(">")     # a named choice: the reply is that one call
         opening = []                                    # without thinking the prompt ends with the forced opening:
@@ -2271,6 +2286,7 @@ class Service:
                             if sampling and GPROMPT_KEY in sampling:   # the grammar reads the new turn from its start
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                             parser.reopen_answer() if final else parser.reopen_thinking()
+                            gap = bool(said)            # answer text came before: what resumes is set apart
                             closed_early = False
                             ok = mini_batch.ok_count(results)
                             print(f"[server] mini batch {batches}: {ok}/{len(results)} items, {len(extra)} result "
@@ -2531,7 +2547,8 @@ class Service:
         for ev in last_evs:
             yield "event", ev
         if stops is not None and stops.hit is None and stops.held:
-            yield "event", Event("content", stops.flush())     # the held tail was not a stop string
+            for ev in apart([Event("content", stops.flush())]):   # the held tail was not a stop string
+                yield "event", ev
         # prompt_tokens: the engine's count, now known; a text prompt's length before the engine reads it is an estimate
         done = {"finish": finish, "completion_tokens": n, "reused": (timings or {}).get("cache_n", 0),
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}

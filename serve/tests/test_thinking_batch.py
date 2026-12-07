@@ -259,6 +259,112 @@ class Continuation(unittest.TestCase):
         self.assertNotIn("Tools**", joined(evs, "reasoning"))
 
 
+class ResumedAnswer(unittest.TestCase):
+    """A private batch after answer text: the answer that resumes after it is set apart (a Markdown paragraph) from the
+    text before it in the client's stream, never glued to it; the model's own ids are unchanged."""
+
+    def content(self, scripts, effort="high", sampling=None, cap=2048):
+        svc, engine = service(scripts)
+        _, evs, done = run(svc, [{"role": "user", "content": "Solve."}], {"reasoning_effort": effort},
+                           sampling=sampling, tools=[{"name": "read_file"}], cap=cap)
+        return joined(evs, "content"), evs, engine, svc
+
+    def test_the_gap_tops_up_the_newlines_already_there(self):
+        gap = mini_batch.resume_gap
+        self.assertEqual(gap("Here is the result:", "It is 4."), "\n\n")
+        self.assertEqual(gap("and the result is", "4."), "\n\n")
+        self.assertEqual(gap("Result:\n", "4"), "\n")
+        self.assertEqual(gap("Result:", "\n4"), "\n")
+        self.assertEqual(gap("Result:\n\n", "4"), "")
+        self.assertEqual(gap("Result:\n", "\n\n4"), "")
+
+    def test_text_ending_in_a_colon_or_mid_sentence_is_a_paragraph_apart(self):
+        for before, after in (("Để tôi thuật toán hóa việc bẻ khóa:", "Vigenère không ra kết quả."),
+                              ("Plan done, and the product is", "391.")):
+            with self.subTest(before=before):
+                first = "Plan.</think>" + before + frame(calc("a", "17*23"))
+                text, evs, engine, svc = self.content([first, "Checked.</think>" + after])
+                self.assertEqual(text, before + "\n\n" + after)
+                self.assertEqual(len(engine.requests), 2)
+                # the model's own ids are what it wrote: the gap is only in the client's stream
+                (a, _), (b, _) = engine.requests
+                self.assertEqual(b[:len(a)], a)
+                self.assertIn(before + "<tool_call>", svc.tok.decode(b[len(a):]))
+                self.assertTrue(svc.tok.decode(b[len(a):]).endswith("<|im_start|>assistant\n<think>"))
+                # reasoning -> content -> batch -> reasoning -> content, in that order
+                kinds = [e.kind for e in evs if e.text]
+                first_content = kinds.index("content")
+                self.assertIn("reasoning", kinds[first_content:])
+                self.assertEqual(kinds[-1], "content")
+
+    def test_every_batch_after_answer_text_sets_the_next_piece_apart(self):
+        text, evs, engine, _ = self.content([
+            "Plan.</think>First try:" + frame(calc("a", "1+1")),
+            "Next.</think>Not yet. Second try:\n" + frame(calc("b", "2+2")),
+            "Third, quietly.\n" + frame(calc("c", "3+3")),
+            "Done.</think>\n\nFound it."], effort="max")
+        # the model's own newlines count toward the gap: "\n" + "\n\n" needs nothing more
+        self.assertEqual(text, "First try:\n\nNot yet. Second try:\n\n\nFound it.")
+        self.assertEqual(len(engine.requests), 4)
+        self.assertEqual(joined(evs, "reasoning").count("1/1 ok"), 3)
+
+    def test_a_client_call_after_the_batch_still_passes_and_takes_no_gap(self):
+        text, evs, _, _ = self.content(["Plan.</think>Let me look:" + frame(calc("a", "1+1")),
+                                        "Need the file.</think>" + CLIENT])
+        self.assertEqual(text, "Let me look:")
+        calls = [e.call for e in evs if e.kind == "tool_call"]
+        self.assertEqual([c.name for c in calls], ["read_file"])
+        text, evs, _, _ = self.content(["Plan.</think>Let me look:" + frame(calc("a", "1+1")),
+                                        "Need the file.</think>Reading it now.\n" + CLIENT])
+        self.assertEqual(text, "Let me look:\n\nReading it now.\n")
+        self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["read_file"])
+
+    def test_no_gap_without_answer_text_before_the_batch(self):
+        for first in ("Checking.\n" + frame(calc("a", "6*7")), "Plan.</think>" + frame(calc("a", "6*7"))):
+            with self.subTest(first=first[:10]):
+                text, _, _, _ = self.content([first, "Now I know.</think>42"])
+                self.assertEqual(text, "42")
+
+    def test_the_answer_past_the_limit_is_set_apart_too(self):
+        call = "Plan.</think>Trying:" + frame(calc("a", "1"))
+        later = "More.\n" + frame(calc("a", "1"))
+        text, _, engine, _ = self.content([call] + [later] * mini_batch.MAX_BATCHES + ["The answer is 1."], cap=8192)
+        self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
+        self.assertEqual(text, "Trying:\n\nThe answer is 1.")
+
+    def test_a_stop_string_never_matches_the_gap(self):
+        first = "Plan.</think>Result:" + frame(calc("a", "17*23"))
+        text, _, _, _ = self.content([first, "Ok.</think>391 it is.\n\nIgnored tail"], sampling={"stop": ["\n\n"]})
+        self.assertEqual(text, "Result:\n\n391 it is.")
+
+    def test_thinking_off_is_unchanged(self):
+        svc, engine = service(["Result:" + frame(calc("a", "17*23")) + "391"])
+        _, evs, _ = run(svc, [{"role": "user", "content": "Solve."}], {"enable_thinking": False})
+        self.assertEqual(len(engine.requests), 1)       # no private helper: the call is the client's
+        self.assertEqual(joined(evs, "content"), "Result:391")
+
+    def test_every_api_stream_shows_the_gap(self):
+        scripts = ["Plan.</think>Để tôi thử:" + frame(calc("a", "17*23")), "Ok.</think>391."]
+        want = "Để tôi thử:\n\n391."
+        post = Http.post.__get__(self)
+        for path, req, text_of in (
+                ("/v1/chat/completions", {"messages": [{"role": "user", "content": "17*23?"}]},
+                 lambda d: d.get("choices", [{}])[0].get("delta", {}).get("content") if d.get("choices") else None),
+                ("/v1/responses", {"input": "17*23?"},
+                 lambda d: d.get("delta") if d.get("type") == "response.output_text.delta" else None),
+                ("/v1/messages", {"max_tokens": 1024, "messages": [{"role": "user", "content": "17*23?"}]},
+                 lambda d: d["delta"].get("text") if d.get("type") == "content_block_delta"
+                 and d["delta"].get("type") == "text_delta" else None)):
+            with self.subTest(path=path):
+                svc, engine = service(list(scripts))
+                status, payload = post(svc, path, {"model": svc.model, "stream": True, "reasoning_effort": "high", **req})
+                self.assertEqual(status, 200, payload)
+                rows = [json.loads(line[6:]) for line in payload.splitlines() if line.startswith("data: {")]
+                self.assertEqual("".join(t for t in map(text_of, rows) if t), want)
+                self.assertEqual(len(engine.requests), 2)
+                self.assertNotIn(mini_batch.TOOL_NAME, payload)
+
+
 class Policy(unittest.TestCase):
     def test_prompt_is_stable_and_unchanged_without_thinking(self):
         svc, _ = service(["OK"])

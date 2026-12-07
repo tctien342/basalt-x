@@ -97,6 +97,14 @@ INSTRUCTIONS = _BASE_INSTRUCTIONS + "Do not use bash or Python as a substitute. 
 INSTRUCTIONS_PYTHON = _BASE_INSTRUCTIONS + _PYTHON_INSTRUCTIONS + _END_INSTRUCTIONS
 
 
+def resume_gap(before: str, after: str) -> str:
+    """The newlines the client's stream puts between answer text written before a private batch and the answer text
+    that resumes after it: a Markdown paragraph break, counting the newlines either side already has. The model writes
+    `</think>` and its answer with nothing between, so without it the pieces run together ("result:It is 4.")."""
+    have = len(before) - len(before.rstrip("\n")) + len(after) - len(after.lstrip("\n"))
+    return "\n" * max(0, 2 - have)
+
+
 def helper(python: bool) -> tuple[str, dict]:
     """The leading system text and the private tool of one request: two fixed variants, each prefix-cacheable."""
     return (INSTRUCTIONS_PYTHON, TOOL_PYTHON) if python else (INSTRUCTIONS, TOOL)
