@@ -1732,6 +1732,13 @@ class OutputParser(CodeTracker):
         self.rtail = "\n"
         self.mini_ok = True
 
+    def reopen_answer(self) -> None:
+        """The server answered the call past the batch limit and opened a new turn with its thinking closed: the reply
+        writes its answer; a private call in it is dropped unrun."""
+        self.buf, self.state, self.lead, self.think_open = "", "content", self.trim_newlines, False
+        self._reset_track()
+        self.mini_ok = False
+
     def _reasoning(self, text: str) -> Event:
         """A reasoning event for text going out; remembers its last characters for the mention check, and tracks its
         fences and inline spans: the thinking's own code decides whether a call opener in it is a quotation."""

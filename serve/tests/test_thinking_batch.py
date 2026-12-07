@@ -230,6 +230,26 @@ class Continuation(unittest.TestCase):
         self.assertIn("batch limit", joined(evs, "reasoning"))
         self.assertEqual(done["finish"], "stop")
 
+    def test_the_call_past_the_limit_is_answered_and_the_reply_writes_its_answer(self):
+        call = "More.\n" + frame(calc("a", "1"))
+        svc, engine = service([call] * (mini_batch.MAX_BATCHES + 1) + ["The answer is 1."])
+        _, evs, done = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"})
+        self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
+        (a, _), (b, _) = engine.requests[-2], engine.requests[-1]
+        self.assertTrue(svc.tok.decode(b[len(a):]).endswith("<|im_start|>assistant\n<think>\n\n</think>\n\n"))
+        self.assertIn("write the final answer", joined(evs, "reasoning"))
+        self.assertEqual(joined(evs, "content"), "The answer is 1.")
+        self.assertEqual(done["finish"], "stop")
+
+    def test_a_call_after_the_limit_answer_opening_is_dropped_unrun(self):
+        call = "More.\n" + frame(calc("a", "1"))
+        svc, engine = service([call] * (mini_batch.MAX_BATCHES + 1) + ["Answer: 1\n" + frame(calc("b", "2"))])
+        _, evs, _ = run(svc, [{"role": "user", "content": "Loop."}], {"reasoning_effort": "high"})
+        self.assertEqual(len(engine.requests), mini_batch.MAX_BATCHES + 2)
+        self.assertEqual(joined(evs, "content").strip(), "Answer: 1")
+        self.assertNotIn("<function=", joined(evs, "content") + joined(evs, "reasoning"))
+        self.assertEqual(joined(evs, "reasoning").count("Tools**"), mini_batch.MAX_BATCHES + 1)   # the 8th call never ran
+
     def test_off_the_engine_sees_the_call_and_nothing_runs(self):
         text = "Checking.\n" + frame(calc("a", "6*7"))
         svc, engine = service([text + "</think>\n\nOK"], enabled=False)

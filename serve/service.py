@@ -2255,10 +2255,11 @@ class Service:
                             results = mini_batch.execute(mini_call.text, mini_input, batches,
                                                          self.mini_sandbox if mini_python else None)
                             reasoning = parser.mini_from == "reasoning"
-                            extra = mini_batch.result_ids(self.tok, results, reasoning)
+                            final = batches == mini_batch.MAX_BATCHES + 1   # past the limit: the reply answers now
+                            extra = mini_batch.result_ids(self.tok, results, reasoning, final)
                             if len(extra) >= max_new - n:
                                 results = [{"error": "the results exceed the reply's remaining token budget"}]
-                                extra = mini_batch.result_ids(self.tok, results, reasoning)
+                                extra = mini_batch.result_ids(self.tok, results, reasoning, final)
                             if len(extra) >= max_new - n:
                                 break                   # no room to go on: "length"
                             max_new -= len(extra)       # the results take the reply's room, not its tokens
@@ -2268,13 +2269,13 @@ class Service:
                             sampling = {**(sampling or {}), REPLY_KEY: reply_at}
                             if sampling and GPROMPT_KEY in sampling:   # the grammar reads the new turn from its start
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
-                            parser.reopen_thinking()
+                            parser.reopen_answer() if final else parser.reopen_thinking()
                             closed_early = False
                             ok = mini_batch.ok_count(results)
                             print(f"[server] mini batch {batches}: {ok}/{len(results)} items, {len(extra)} result "
                                   f"tokens, called in the {'thinking' if reasoning else 'answer'}", flush=True)
                             if live is not None:
-                                live.state = "thinking"
+                                live.state = "answering" if final else "thinking"
                             yield "event", Event("reasoning", mini_batch.notice(results))
                             continue
                         if drained and isinstance(run_last, dict) and run_last is not engine_last0 and not cancel.is_set():

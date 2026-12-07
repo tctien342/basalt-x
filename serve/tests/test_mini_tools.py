@@ -691,13 +691,13 @@ class NoticeTests(unittest.TestCase):
 
     def test_an_ok_run_is_a_header_the_code_and_the_output(self):
         text = mini_batch.notice(self.python("print(17*23)", "391\n"))
-        self.assertEqual(text, "\n\n**🐍 Python** · ok · 0.42 s\n```python\nprint(17*23)\n```\n```text\n391\n```\n\n")
+        self.assertEqual(text, "\n\n**🐍 Python** · ok · 0.42 s\n```python\nprint(17*23)\n```\n```text\n391\n```\n")
 
     def test_a_failed_run_names_the_exception_and_line_in_the_header(self):
         rows = self.python("x = 1\nprint(1/0)", "", ok=False, exit=1, stderr=trace(("/tmp/main.py", 2)))
         text = mini_batch.notice(rows)
         self.assertTrue(text.startswith("\n\n**🐍 Python** · error · ZeroDivisionError (line 2)\n"), text)
-        self.assertTrue(text.endswith("```text\nZeroDivisionError: division by zero (line 2)\n```\n\n"), text)
+        self.assertTrue(text.endswith("```text\nZeroDivisionError: division by zero (line 2)\n```\n"), text)
         text = mini_batch.notice(self.python("while 1: pass", "", ok=False, exit=None, timed_out=True, ms=15000))
         self.assertIn("**🐍 Python** · timed out · 15.00 s", text)
         self.assertIn("timed out; use less work", text)
@@ -793,7 +793,7 @@ class NoticeTests(unittest.TestCase):
 
     def test_a_batch_error_is_one_line(self):
         text = mini_batch.notice([{"error": "invalid JSON in the call arguments: x"}])
-        self.assertEqual(text, "\n\n**🧮 Tools** · 0/1 ok\n```text\nbatch → ✗ invalid JSON in the call arguments: x\n```\n\n")
+        self.assertEqual(text, "\n\n**🧮 Tools** · 0/1 ok\n```text\nbatch → ✗ invalid JSON in the call arguments: x\n```\n")
 
 
 class RealSandboxTests(unittest.TestCase):

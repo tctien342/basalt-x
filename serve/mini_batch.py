@@ -77,7 +77,8 @@ _BASE_INSTRUCTIONS = (
     'regex: pattern, optional text and ims flags; count also counts letters or words. '
 )
 _PYTHON_INSTRUCTIONS = (
-    'python (code): Python 3 with numpy, sympy and mpmath, no network or files, for what calculate cannot do: '
+    'python (code, e.g. {"id":"p","tool":"python","code":"import math\\nprint(math.sqrt(2))"}): Python 3 with numpy, '
+    'sympy and mpmath, no network or files, for what calculate cannot do: '
     'multi-step numbers, statistics, simulation, brute-force checks of a count or algorithm, algebra, counting in text '
     'the user gave, testing a formula on cases. print() final values; prefer exact results (integers, fractions, '
     'sympy), fixed seeds and runs of a few seconds. If the output differs from your reasoning, find out why before '
@@ -462,7 +463,8 @@ def execute(body, source, batch_number, sandbox=None):
     started = time.monotonic()
     try:
         if batch_number > MAX_BATCHES:
-            raise ValueError("batch limit reached; continue with the available results")
+            raise ValueError("batch limit reached: no more engine_mini_batch calls; write the final answer now "
+                             "from the results above")
         if body is None:
             raise ValueError(f"the call exceeds {MAX_BODY} characters; split it")
         try:
@@ -547,14 +549,16 @@ def packed(results) -> str:
 # `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, and the next reply opens `<|im_start|>assistant\n<think>`.
 RESULT_OPEN = "<|im_end|>\n<|im_start|>tool\n"
 RESULT_CLOSE = "\n<|im_end|>\n<|im_start|>assistant\n<think>"
+RESULT_ANSWER = RESULT_CLOSE + "\n\n</think>\n\n"     # after the batch limit: the new turn answers (thinking closed)
 
 
-def result_ids(tok, results, reasoning: bool) -> list[int]:
+def result_ids(tok, results, reasoning: bool, final: bool = False) -> list[int]:
     """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first when the
-    call was written inside it), the results as a tool turn, and a new assistant turn that thinks."""
+    call was written inside it), the results as a tool turn, and a new assistant turn that thinks; `final` (the call
+    past the batch limit): that turn's thinking is closed, so the reply writes its answer instead of calling again."""
     before = ("</think>" if reasoning else "") + RESULT_OPEN
     return (tok.encode(before, parse_special=True) + tok.encode(packed(results), parse_special=False)
-            + tok.encode(RESULT_CLOSE, parse_special=True))
+            + tok.encode(RESULT_ANSWER if final else RESULT_CLOSE, parse_special=True))
 
 
 def user_text(messages) -> str:
@@ -650,5 +654,5 @@ def notice(results) -> str:
             plain.append((label, _clean(_line(row).replace("\n", " "))[:160]))
     flush()
     if len(results) == 1 and "head" in results[0]:
-        return "\n\n" + parts[0] + "\n\n"
-    return f"\n\n**🧮 Tools** · {ok_count(results)}/{len(results)} ok\n" + "\n".join(parts) + "\n\n"
+        return "\n\n" + parts[0] + "\n"
+    return f"\n\n**🧮 Tools** · {ok_count(results)}/{len(results)} ok\n" + "\n".join(parts) + "\n"
