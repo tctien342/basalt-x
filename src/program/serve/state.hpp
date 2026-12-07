@@ -170,6 +170,8 @@ public:
     virtual LookupCounts lookup_counts() { return {}; }
     /// Whether a request in a slot may carry a logit bias (the model applies each slot's own to its windows).
     virtual bool slot_logit_bias() { return false; }
+    /// ModelSession::warm_prompt, for the input thread: a decision prompt's table rows read ahead
+    virtual void warm_prompt(const int32_t*, int64_t) {}
     /// The expert map's sample: the pairs of all, each one's home and its lookups since the last call. False for a model
     /// without routed experts. The first call starts the counting.
     virtual bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {

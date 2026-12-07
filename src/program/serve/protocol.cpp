@@ -386,6 +386,10 @@ int Runtime::init_protocol() {
                 line_out.clear();
                 return true;
             }
+            // a decision (lpids, whole prompt through the prompt path) reads its table rows ahead, here on the input thread:
+            // the request that is running keeps the engine, and this one then finds the rows in memory
+            if (head.find(" lpids=") != std::string::npos && head.find(" wread=0") != std::string::npos)
+                warm_prompt(tids.data(), (int64_t) tids.size());
             std::lock_guard<std::mutex> lk(gent_mu);
             const uint64_t seq = ++gent_seq;
             gent_ids[seq] = std::move(tids);

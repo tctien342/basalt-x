@@ -616,6 +616,8 @@ private:
     int64_t slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, QfnSession* self = nullptr);
     bool read_finish(int b, std::string& e);
     bool read_windows_ok(int64_t a, int64_t b) const;
+    /// ModelSession::warm_prompt: the PLE rows of ids[2..n) into the table's row cache (any thread; nothing is kept but the cache)
+    void warm_prompt(const int32_t* ids, int64_t n);
     bool read_windows(QfnSession& self, const int64_t* ids, int64_t a, int64_t b, const basalt::model::PrefillRequest& r, std::string& e);
     bool round_begin(int running, std::string& e);
     /// The running totals behind a window's time (core/window_parts.hpp), over both verifier chains.

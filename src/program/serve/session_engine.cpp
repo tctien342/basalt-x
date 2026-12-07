@@ -445,6 +445,7 @@ public:
         std::fflush(stdout);
     }
     bool slot_logit_bias() override { return sessions_[0]->slot_logit_bias(); }
+    void warm_prompt(const int32_t* ids, int64_t n) override { sessions_[0]->warm_prompt(ids, n); }
     LookupCounts lookup_counts() override {
         const basalt::model::ModelSession::ExpertCounts c = sessions_[0]->expert_counts();
         return {c.hits, c.lookups, c.offloaded, c.files};

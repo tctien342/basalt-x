@@ -40,6 +40,7 @@ public:
     basalt::model::Result set_logit_bias(const float* bias) override;
     bool window_parts(basalt::core::WindowParts& p) const override { return e_.window_parts(p); }
     bool slot_logit_bias() const override { return e_.turns; }
+    void warm_prompt(const int32_t* ids, int64_t n) override { e_.warm_prompt(ids, n); }
 
     // the cells and the running state
     basalt::model::Result kv_back(int64_t positions) override;

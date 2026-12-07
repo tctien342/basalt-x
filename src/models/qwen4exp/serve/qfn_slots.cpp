@@ -753,6 +753,27 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     return ok ? 0 : 1;
 }
 
+// the rows a read of this prompt gathers, fetched now: a decision prompt arrives while the engine runs another request, and its
+// own first chunk would otherwise wait for the SSD reads right after layer 0.  Tokens 0 and 1 hash with the session's start
+// context and are left to the read.
+void QfnEngine::warm_prompt(const int32_t* ids, int64_t n) {
+    if (!ss.ple.ready() || ss.ple.table == nullptr || n <= 2) return;
+    constexpr int64_t kSlice = 2048;   // tokens per request, as the later parts' warm-up does
+    const int64_t cap = (int64_t) (ss.ple.table->cache_rows() / (2 * basalt::kernels::PLE_N_HEADS));
+    const int64_t to = std::min(n, 2 + cap);
+    std::vector<uint32_t> rows;
+    std::string err;
+    for (int64_t a = 2; a < to; a += kSlice) {
+        const int64_t b = std::min(a + kSlice, to);
+        rows.resize((size_t) (b - a) * basalt::kernels::PLE_N_HEADS);
+        for (int64_t i = a; i < b; ++i) {
+            const int32_t prev[2] = {ids[i - 2], ids[i - 1]};
+            basalt::kernels::ngram_rows(ids + i, prev, 1, ss.ple.consts, rows.data() + (size_t) (i - a) * basalt::kernels::PLE_N_HEADS);
+        }
+        if (!ss.ple.table->warm_rows(rows.data(), (size_t) (b - a), err)) return;   // only a warm-up: the read fetches what is missing
+    }
+}
+
 bool QfnEngine::read_windows_ok(int64_t a, int64_t b) const {
     if (sp.embd_rows != nullptr)
         for (int64_t i = a; i < b; ++i)

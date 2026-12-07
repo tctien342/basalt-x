@@ -269,6 +269,10 @@ public:
     virtual Result set_logit_bias(const float* bias) { (void) bias; return {Status::NotImplemented, "this model takes no logit bias"}; }
     /// Whether a slot's request may carry a logit bias beside other slots' windows (each slot's own bias applies to its windows).
     virtual bool slot_logit_bias() const { return false; }
+    /// The per-token table rows of a prompt (ids[0..n)) read ahead into the model's row cache, so the read that follows finds
+    /// them in memory.  Called on the input thread when a decision prompt arrives, while another request may be running; a model
+    /// with no such table ignores it.
+    virtual void warm_prompt(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
     /// Draws the token of row `row` of the last decoded window again under `bias` (n_vocab floats): the grammar's mask.
     virtual Result resample_row(int row, const float* bias, int32_t& token) { (void) row; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows a decode window may hold; 1 when the session drafts nothing.
