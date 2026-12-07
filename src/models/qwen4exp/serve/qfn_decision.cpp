@@ -24,7 +24,7 @@ DecisionRoot::~DecisionRoot() {
     if (pinned && !blob.empty()) (void) cudaHostUnregister(blob.data());
 }
 
-// The roots kept at most: the system prompts of the arms a server runs are a handful; the oldest goes first.
+// The roots kept at most: the system prompts of the arms a server runs are a handful; the least recently used goes first.
 static constexpr size_t kMaxRoots = 8;
 
 // The running state `rs` as one blob: the head, then the regions of every card in the order slot_running_state lists them.  The blob is the
@@ -44,6 +44,7 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
         if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
     if ( u.wide || slot_looped(b) || vis_rope_offset(b) != 0) return true;
+    if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
     root->ucen = u.ucen;
@@ -73,7 +74,12 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
     if (!slot_save_cells(b, root->kv, n, e)) return false;
     root->pinned = cudaHostRegister(root->blob.data(), root->blob.size(), cudaHostRegisterPortable) == cudaSuccess;
     if (!root->pinned) (void) cudaGetLastError();
-    if (dec_roots_.size() >= kMaxRoots) dec_roots_.erase(dec_roots_.begin());
+    root->stamp = ++dec_clock_;
+    if (dec_roots_.size() >= kMaxRoots) {
+        std::vector<uint64_t> stamps;
+        for (const std::unique_ptr<DecisionRoot>& r : dec_roots_) stamps.push_back(r->stamp);
+        dec_roots_.erase(dec_roots_.begin() + (std::ptrdiff_t) lru_victim(stamps));
+    }
     basalt::log::info("basalt serve", "decision root: %lld tokens kept (%.1f MiB running state, %.2f MiB cells)", (long long) n,
                       (double) root->blob.size() / 1048576.0, (double) std::accumulate(root->kv.begin(), root->kv.end(), (size_t) 0,
                                                                                          [](size_t a, const basalt::core::ConversationKv& k) { return a + k.bytes(); }) / 1048576.0);
@@ -84,7 +90,10 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
 // The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings, or null.
 const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == ucen && r->lora == lora && root_fits(r->ids, ids, n, mark)) return r.get();
+        if (r->ucen == ucen && r->lora == lora && root_fits(r->ids, ids, n, mark)) {
+            r->stamp = ++dec_clock_;
+            return r.get();
+        }
     return nullptr;
 }
 

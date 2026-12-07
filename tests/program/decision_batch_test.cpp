@@ -111,8 +111,8 @@ void test_gather() {
     check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "another profile (ucen) does not share the pass");
 
     env.rows[3] = -1;
-    q = {dec(1, 2), dec(2, 3)};
-    check(env.gather(q, lead, 100) == std::vector<size_t>({0}), "a prompt that is gone (rows unknown) ends the search");
+    q = {dec(1, 2), dec(2, 3), dec(3, 4)};
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 2}), "a decision with no root or too long (rows unknown) is passed over: the ones behind it join");
     env.rows[3] = 100;
 
     q = {dec(1, 2, " mark=30"), dec(2, 3)};

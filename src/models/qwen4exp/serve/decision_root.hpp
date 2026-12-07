@@ -7,6 +7,7 @@
 // each piece sits in those bytes and when a prompt may take a root.
 #pragma once
 
+#include <algorithm>
 #include <cstddef>
 #include <cstdint>
 #include <vector>
@@ -64,6 +65,40 @@ inline bool root_fits(const std::vector<int32_t>& root, const int32_t* ids, int6
     for (int64_t i = 0; i < mark; ++i)
         if (root[(size_t) i] != ids[i]) return false;
     return true;
+}
+
+/// The key a root is told by: its tokens and the read settings (FNV-1a, 64 bits).
+inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora) {
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](uint64_t v) { for (int i = 0; i < 8; ++i) { h ^= (v >> (8 * i)) & 0xff; h *= 1099511628211ull; } };
+    mix((uint64_t) n);
+    mix(ucen ? 1 : 0);
+    mix(lora);
+    for (int64_t i = 0; i < n; ++i) mix((uint64_t) (uint32_t) ids[i]);
+    return h;
+}
+
+/// The prefixes seen lately (a ring of keys).  A root costs a copy of the running state and the cells to the host (~100 MiB for a long one)
+/// and a slot of the few the engine keeps, so a prefix is kept only the second time a decision shows it: a prefix that is different on every
+/// request (a prompt whose "system" part carries its own options) would otherwise be copied out each time and push the roots that serve
+/// passes out of the store.
+class RootSeen {
+public:
+    /// True when `key` was told before; else tells it (the oldest forgotten past `kMax`) and returns false.
+    bool again(uint64_t key) {
+        if (std::find(keys_.begin(), keys_.end(), key) != keys_.end()) return true;
+        if (keys_.size() >= kMax) keys_.erase(keys_.begin());
+        keys_.push_back(key);
+        return false;
+    }
+    static constexpr size_t kMax = 64;
+private:
+    std::vector<uint64_t> keys_;
+};
+
+/// The root to drop from a full store: the one with the oldest stamp (captured or resumed from longest ago).
+inline size_t lru_victim(const std::vector<uint64_t>& stamps) {
+    return (size_t) (std::min_element(stamps.begin(), stamps.end()) - stamps.begin());
 }
 
 /// Whether a decision of `n` tokens after a root of `root_len` fits a pocket of `cap` cells (it appends n - root_len rows).

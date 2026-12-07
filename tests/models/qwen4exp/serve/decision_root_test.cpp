@@ -41,6 +41,21 @@ int main() {
     CHECK(root_layout(8, {}).total == 8);
     CHECK(root_layout(8, {RootStageSizes{}}).stage_at[0] == 8);
 
+    // a prefix is kept the second time it shows; the store drops the least recently used
+    const int32_t pa[] = {1, 2, 3}, pb[] = {1, 2, 4};
+    CHECK(root_key(pa, 3, false, 0) != root_key(pb, 3, false, 0));
+    CHECK(root_key(pa, 3, false, 0) != root_key(pa, 3, true, 0));
+    CHECK(root_key(pa, 3, false, 0) != root_key(pa, 3, false, 4));
+    CHECK(root_key(pa, 3, false, 0) == root_key(pa, 3, false, 0));
+    RootSeen seen;
+    CHECK(!seen.again(root_key(pa, 3, false, 4)));
+    CHECK(seen.again(root_key(pa, 3, false, 4)));
+    CHECK(!seen.again(root_key(pb, 3, false, 4)));
+    for (uint64_t k = 0; k < 2 * RootSeen::kMax; ++k) CHECK(!seen.again(1000 + k));   // one-off prefixes only push each other out
+    CHECK(!seen.again(root_key(pa, 3, false, 4)));                                    // (and the oldest is forgotten)
+    CHECK(lru_victim({5, 2, 9}) == 1);
+    CHECK(lru_victim({7}) == 0);
+
     const std::vector<int32_t> root = {1, 2, 3, 4, 5};
     const int32_t ids[] = {1, 2, 3, 4, 5, 6, 7};
     CHECK(root_fits(root, ids, 7, 5));

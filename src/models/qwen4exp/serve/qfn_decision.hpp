@@ -23,7 +23,7 @@ struct DecisionRoot {
     bool ucen = false;                                 ///< read with the ucen projection and
     uint32_t lora = 0;                                 ///< this LoRA mask (the slot's settings at capture): a pass takes one setting
     bool pinned = false;                               ///< `blob` is page-locked: the passes read its GDN rows from the device
-    uint64_t used = 0;                                 ///< passes that resumed from it
+    mutable uint64_t stamp = 0;                        ///< when it was captured or last found for a prompt (the engine's decision clock): the oldest goes first
     DecisionRoot() = default;
     DecisionRoot(const DecisionRoot&) = delete;
     DecisionRoot& operator=(const DecisionRoot&) = delete;

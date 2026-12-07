@@ -103,7 +103,8 @@ struct GatherLimits {
 /// A line joins when it is a decision of the same profile for a slot that is not the request's, not taken already, and
 /// `free_slot` (the slot is idle), `rows_of(line)` (the rows it reads; <= 0: unknown, or no root for it)
 /// and the limits allow.  The queue keeps its order: the first line that does not join (any other command, a decision that
-/// does not fit) ends the search, except the lines that change nothing a read runs (`TRACE`, `PFREE`, and a `BSTOP` of a slot
+/// does not fit) ends the search, except a decision the pass cannot read at all (`rows_of` <= 0: no root, too long for a pocket, its prompt
+/// gone), which is passed over and left for the ordinary path, except the lines that change nothing a read runs (`TRACE`, `PFREE`, and a `BSTOP` of a slot
 /// that is not running), which are passed over as prompt_window_queue does.  The request's own rows (`lead_rows`) count.
 template <class FreeSlot, class RowsOf, class Running>
 inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines, const DecisionLine& lead, int64_t lead_rows,
@@ -123,7 +124,8 @@ inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines
         bool again = false;
         for (const int s : slots) again = again || s == d.slot;
         const int64_t n = rows_of(d);
-        if (again || n <= 0 || !free_slot(d.slot) || rows + n > lim.max_rows) break;
+        if (n <= 0) continue;   // no root for it, or too long for a pocket: the serial path answers it when its line comes; the ones behind it still join
+        if (again || !free_slot(d.slot) || rows + n > lim.max_rows) break;
         slots.push_back(d.slot);
         rows += n;
         take.push_back(i);

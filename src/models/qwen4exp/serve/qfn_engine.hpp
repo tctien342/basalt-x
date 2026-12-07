@@ -622,7 +622,9 @@ private:
     bool multi_read_setup(int b, const basalt::model::PrefillRequest& r, std::vector<int64_t>& tok, std::string& e);
     bool read_finish(int b, std::string& e);
     // ---- decisions read slotless (qfn_decision.cpp)
-    std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory), the oldest first
+    std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory); the least recently used goes first when full
+    RootSeen dec_seen_;                                      ///< the prefixes decisions showed lately: a root is captured the second time
+    mutable uint64_t dec_clock_ = 0;                         ///< stamps the roots' use
     bool running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e);   ///< head + regions, one buffer
     bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
     const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const;
