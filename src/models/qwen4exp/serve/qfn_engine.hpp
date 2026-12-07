@@ -614,6 +614,9 @@ private:
     void slot_set_history(int b, const int32_t* tokens, int64_t n);
     /// `self`: the slot's session (a short part is read through its windows: solo when the slot runs alone, else a one-segment batch window); null: the prompt path only
     int64_t slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, QfnSession* self = nullptr);
+    /// A read with `r.extra`: the sequences' sessions on every stage, the rows' layout and the one token array (`tok`), set on the
+    /// prompt paths (Prefill::set_segments).  False with `e` when this engine cannot read them together.
+    bool multi_read_setup(int b, const basalt::model::PrefillRequest& r, std::vector<int64_t>& tok, std::string& e);
     bool read_finish(int b, std::string& e);
     bool read_windows_ok(int64_t a, int64_t b) const;
     /// ModelSession::warm_prompt: the PLE rows of ids[2..n) into the table's row cache (any thread; nothing is kept but the cache)

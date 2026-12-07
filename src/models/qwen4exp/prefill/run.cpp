@@ -24,6 +24,7 @@ bool Prefill::Run::execute() {
     s.idx_dim = g.idx_key_dim;
     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
     if (looped && !loop_check()) return false;
+    if (multi() && !multi_check()) return false;
     owner.rows_in_place_ = false;
     // (a piece counts its tokens once per stage: at its pass-0 read of the stage's first layer)
     if (m.hist_on && !rows_in_place && (!looped || (lp.pass == 0 && lp.lb == owner.stage_lb_))) m.hist_tokens += n;   // a kept chunk's tokens counted in the run that kept it
@@ -58,8 +59,12 @@ bool Prefill::Run::execute() {
 bool Prefill::Run::finish() {
     // Do not drain the successor here. This is the overlap: an intermediate
     // stage can return while later GPUs are still processing the previous chunk.
-    ss.ple_prev[0] = prev[0];
-    ss.ple_prev[1] = prev[1];
+    if (multi()) {
+        finish_multi();   // each sequence's own history
+    } else {
+        ss.ple_prev[0] = prev[0];
+        ss.ple_prev[1] = prev[1];
+    }
     if (cudaStreamSynchronize(m.cs) != cudaSuccess) {
         err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
         return false;

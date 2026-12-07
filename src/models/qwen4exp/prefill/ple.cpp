@@ -19,6 +19,7 @@ namespace basalt::prefill {
 using namespace detail;
 
 bool Prefill::Run::ple_gather(int64_t c0, int buf, std::string& e) {
+    if (multi()) return ple_gather_multi(c0, buf, e);   // several sequences: each row hashes its own sequence's tokens
     const int64_t T = chunk_len(c0);
     auto at = [&](int64_t i) { return i < 2 ? prev0[i] : (int32_t) tokens[i - 2]; };   // prev0, then the tokens
     // tokens [a, b): their rows' ids, then the rows.  A long chunk's share runs on several threads: the first chunk's
@@ -121,7 +122,7 @@ bool Prefill::Run::Chunk::ple_layer(int64_t l) {
     if (l != 1 || !ple_on) return true;
     // the PLE block works on the FP32 rows
     r_widen(m.Rb, T * D, m.cs);
-    const bool ok = ple_rows();
+    const bool ok = run.multi() ? ple_rows_multi() : ple_rows();
     r_narrow(m.Rb, T * D, m.cs);
     return ok;
 }

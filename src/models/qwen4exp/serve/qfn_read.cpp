@@ -396,6 +396,17 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
     return ok;
 }
 
+bool QfnRead::read_many(const int64_t* tokens, int64_t total, int64_t pos0, std::string& e) {
+    basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
+    head.on_chunk = nullptr;   // a decision draws no draft: no drafter rows from this read
+    if (!lend(total, e, 0, 0)) return false;
+    const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
+    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+    const bool ok = rt_.sp.run(tokens, total, pos0, e);
+    if (lend_pool) rt_.sp.set_cpu_pool(nullptr);
+    return ok;
+}
+
 // the whole part on the main card, in the prompt path's own chunks
 bool QfnRead::read_part(int64_t a0, int64_t b0, std::string& e) {
     // no window runs meanwhile, so the CPU pool is free: it takes its share of the streamed experts

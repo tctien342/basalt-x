@@ -33,8 +33,11 @@ void log_two_pass_counts(cudaStream_t cs);
 struct Prefill::Run {
     struct Chunk;
     Run(Prefill& owner, const int64_t* tokens, int64_t n, int64_t pos0, std::string& err)
-        : owner(owner), tokens(tokens), n(n), pos0(pos0), err(err), lp(owner.lp_), looped(owner.lp_on_) {
+        : owner(owner), tokens(tokens), n(n), pos0(pos0), err(err), lp(owner.lp_), looped(owner.lp_on_),
+          segs(std::move(owner.seg_rows_)), seg_ss(std::move(owner.seg_ss_)) {
         owner.lp_on_ = false;   // a piece serves one run
+        owner.seg_rows_.clear();   // and so does a table of sequences (set_segments)
+        owner.seg_ss_.clear();
     }
     bool execute();
     bool finish();
@@ -42,6 +45,11 @@ struct Prefill::Run {
     const uint8_t* remote_blob(int64_t l, int32_t e);
     int64_t chunk_len(int64_t at) { return std::min(at == 0 && head > 0 ? head : m.T, n - at); }
     bool ple_gather(int64_t c0, int buf, std::string& e);
+    // several sequences in one run (multi.cpp): the run is one chunk of sequences' rows, each with its own session
+    bool multi() const { return !segs.empty(); }
+    bool multi_check();
+    bool ple_gather_multi(int64_t c0, int buf, std::string& e);
+    void finish_multi();
 
     Prefill& owner;
     const int64_t* tokens;
@@ -49,6 +57,8 @@ struct Prefill::Run {
     std::string& err;
     const LoopPiece lp;      ///< set_loop_piece (copied): meaningful when `looped`
     const bool looped;
+    const std::vector<model::RowSegment> segs;     ///< set_segments (empty: the one sequence of `ss`)
+    const std::vector<core::SessionState*> seg_ss;
     Impl& m = *owner.impl_;
     const core::OnDevice on_device{m.device};
     const core::ModelGeometry& g = *m.g;
@@ -111,6 +121,11 @@ struct Prefill::Run::Chunk {
     int64_t cur_layer = -1;
     bool gdn(const core::LayerView& v);
     bool qsa(const core::LayerView& v);
+    // the same halves over several sequences (multi.cpp): the row-wise work once, the sequence's own state per sequence
+    bool gdn_multi(const core::LayerView& v);
+    bool qsa_multi(const core::LayerView& v);
+    bool ple_rows_multi();
+    void steps_multi();
     bool moe(int64_t l, const core::LayerView& v);
     bool shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                        const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done);

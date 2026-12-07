@@ -140,6 +140,7 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/layer.cpp
   src/models/qwen4exp/prefill/gdn.cpp
   src/models/qwen4exp/prefill/qsa.cpp
+  src/models/qwen4exp/prefill/multi.cpp
   src/models/qwen4exp/prefill/shared_expert.cpp
   src/models/qwen4exp/prefill/routing.cpp
   src/models/qwen4exp/prefill/cpu_experts.cpp

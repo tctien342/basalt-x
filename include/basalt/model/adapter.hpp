@@ -141,6 +141,15 @@ struct DecodeRequest {
     int* tree_accepted = nullptr;
 };
 
+/// One more sequence read in the same prompt pass as the request that carries it (a decision batch: the same fields as the
+/// request's own, for another slot).  Its rows follow the request's own, in order.
+struct PrefillSegment {
+    int slot = -1;                      ///< the slot the sequence is read into
+    const int32_t* tokens = nullptr;    ///< the n_tokens tokens at positions pos ..: its prompt past what the slot holds
+    int n_tokens = 0;
+    int64_t pos = 0;                    ///< its first position (> 0: it resumes from its own state)
+};
+
 struct PrefillRequest {
     const int32_t* tokens = nullptr;
     int n_tokens = 0;
@@ -161,6 +170,9 @@ struct PrefillRequest {
     bool others = false;                 ///< other sessions are decoding: their windows go on after this read
     const int32_t* next_tokens = nullptr;///< optional: tokens of the next grid chunk right after tokens[0..n_tokens) for prefetch
     int next_n = 0;                      ///< count of tokens at next_tokens (0: none)
+    /// Further sequences read in this pass (empty: the request's own alone, the path every chat read takes).  A model that
+    /// cannot read them together refuses; the caller checks first.  The pass draws no draft rows and takes no checkpoint.
+    std::vector<PrefillSegment> extra;
 };
 
 /// The merged tokens of an encoded picture or video group: `nx` across, `ny` down (0: placed as a sequence).

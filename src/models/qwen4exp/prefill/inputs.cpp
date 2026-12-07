@@ -20,7 +20,8 @@ bool Prefill::Run::Chunk::inputs() {
     // so it reaches the copy engine only when the stream does, and the expert stream's copies (started right after the
     // inputs) would be ahead of it there - the layer would wait for a whole layer of experts before its first kernel
     // ---- the QSA step records of every position in the chunk
-    for (int64_t t = 0; t < T; ++t) basalt::kernels::qsa_step_fill(m.steps_host.data() + t * basalt::kernels::kStepCount, p0 + t, s);
+    if (run.multi()) steps_multi();   // (each row at its own sequence's position)
+    else for (int64_t t = 0; t < T; ++t) basalt::kernels::qsa_step_fill(m.steps_host.data() + t * basalt::kernels::kStepCount, p0 + t, s);
     cudaMemcpyAsync(m.steps_dev, m.steps_host.data(), (size_t) T * basalt::kernels::kStepCount * 4,
                     cudaMemcpyHostToDevice, m.cs);
     // a chunk whose PLE gather is done (read ahead during the previous chunk) lands its rows here too, ahead of the expert
@@ -91,7 +92,8 @@ bool Prefill::Run::Chunk::inputs() {
         ple_next = std::async(std::launch::async, [&run = run, c0 = c0, b = ple_buf] {
             return run.ple_gather(c0, b, run.ple_next_err);
         });
-    for (int64_t t = 0; t < T; ++t) { prev[0] = prev[1]; prev[1] = (int32_t) tokens[c0 + t]; }
+    if (!run.multi())   // (several sequences: each one's history is set at the run's end)
+        for (int64_t t = 0; t < T; ++t) { prev[0] = prev[1]; prev[1] = (int32_t) tokens[c0 + t]; }
     for (int64_t l = 0; l < LB; ++l) (core::is_qsa_layer(g, l) ? qsa_index : gdn_index) += 1;
     return true;
 }

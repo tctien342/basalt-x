@@ -134,9 +134,9 @@ bool Prefill::Run::Chunk::layer(int64_t l) {
         }
 
         if (half == 0 && !core::is_qsa_layer(g, l)) {
-            if (!gdn(v)) return false;
+            if (!(run.multi() ? gdn_multi(v) : gdn(v))) return false;
         } else if (half == 0) {
-            if (!qsa(v)) return false;
+            if (!(run.multi() ? qsa_multi(v) : qsa(v))) return false;
         } else {
             if (!moe(l, v)) return false;
         }

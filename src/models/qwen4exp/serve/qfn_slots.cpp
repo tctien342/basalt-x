@@ -704,6 +704,17 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         stages[k]->sp.set_ucen(sviews[k][(size_t) b].ucen);
         stages[k]->sp.set_lora(sviews[k][(size_t) b].lora);
     }
+    // further sequences in this pass (a decision batch): one token array, and the prompt paths' tables; cleared on every exit
+    std::vector<int64_t> multi_tok;
+    struct ClearSegments {
+        QfnEngine* e;
+        ~ClearSegments() {
+            if (e == nullptr) return;
+            e->sp.set_segments({}, {});
+            for (auto& st : e->stages) st->sp.set_segments({}, {});
+        }
+    } clear_segments{r.extra.empty() ? nullptr : this};
+    if (!r.extra.empty() && !multi_read_setup(b, r, multi_tok, e)) return 1;
     read_ids_.resize((size_t) last + 1);
     for (size_t i = 0; i < read_ids_.size(); ++i) read_ids_[i] = ids32[i];
     const int64_t* ids = read_ids_.data();
@@ -729,7 +740,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     // a short part (the new message of a chat that continues from a checkpoint, the assistant header) goes through the verify
     // windows, S tokens at a time: the batched path has a high fixed cost per run however few tokens it has, and lends slots it must
     // refill after. A part with picture rows needs the batched path, and so does one read while other slots decode in batch windows.
-    const bool window = self != nullptr && r.n_tokens <= o.short_read && read_windows_ok(r.pos, r.pos + r.n_tokens);
+    const bool window = r.extra.empty() && self != nullptr && r.n_tokens <= o.short_read && read_windows_ok(r.pos, r.pos + r.n_tokens);
     const auto read_window = [&] {
         // the windows read with the whole expert cache: an earlier part's loan (it stays out between the batched parts)
         // goes back first, as at the prompt's end - the solo windows' room is drained from a cache with no loan out
@@ -738,6 +749,21 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     };
     const auto read_prompt = [&] {
         QfnRead rd(*this, &view, ids, last, !stages.empty() && batch_spec ? b : -1, slot_looped(b) ? b : -1);
+        if (!multi_tok.empty()) {   // several sequences: one run, each slot's history is its own after it
+            const bool many = rd.read_many(multi_tok.data(), (int64_t) multi_tok.size(), r.pos, e);
+            if (many && r.progress) r.progress(r.n_tokens);
+            slot.ple_prev[0] = view.ple_prev[0];
+            slot.ple_prev[1] = view.ple_prev[1];
+            slot.ple_token = view.ple_token;
+            for (const basalt::model::PrefillSegment& x : r.extra) {
+                basalt::core::SessionState& xs = slot_state(x.slot);
+                const basalt::core::SessionState& xv = rviews[(size_t) x.slot];
+                xs.ple_prev[0] = xv.ple_prev[0];
+                xs.ple_prev[1] = xv.ple_prev[1];
+                xs.ple_token = xv.ple_token;
+            }
+            return many;
+        }
         const bool ok = rd.read(r.pos, r.pos + r.n_tokens, [&](int64_t done) { if (r.progress) r.progress((int) (done - r.pos)); }, e);
         // the read advanced the PLE hash's token window on the view: it is the slot's
         slot.ple_prev[0] = view.ple_prev[0];
@@ -772,6 +798,56 @@ void QfnEngine::warm_prompt(const int32_t* ids, int64_t n) {
         }
         if (!ss.ple.table->warm_rows(rows.data(), (size_t) (b - a), err)) return;   // only a warm-up: the read fetches what is missing
     }
+}
+
+// the rows of the request and of `r.extra`, one sequence after the other, each read into its own slot: every sequence's session on
+// every stage, the layout of the rows and their tokens, handed to the prompt paths.  What the caller has made ready for each
+// extra slot as for the first: its state at `pos` (zeroed here at 0; its KV cells' host pages are made writable here), a
+// free slot of the same profile.  Not for pictures, not on an engine without slot sessions.
+bool QfnEngine::multi_read_setup(int b, const basalt::model::PrefillRequest& r, std::vector<int64_t>& tok, std::string& e) {
+    if (bslot_ss.empty()) { e = "several sequences in one read: the engine has no slot sessions"; return false; }
+    std::string why;
+    if (!sp.segments_ok(why)) { e = "several sequences in one read: " + why; return false; }
+    for (auto& st : stages)
+        if (!st->sp.segments_ok(why)) { e = "several sequences in one read (a later stage): " + why; return false; }
+    std::vector<basalt::model::RowSegment> rows;
+    std::vector<int> slots{b};
+    const auto add = [&](int slot, const int32_t* t, int n, int64_t pos) {
+        basalt::model::RowSegment g;
+        g.row0 = (int64_t) tok.size();
+        g.n = n;
+        g.pos = pos;
+        g.prev[0] = slot_state(slot).ple_prev[0];
+        g.prev[1] = slot_state(slot).ple_prev[1];
+        rows.push_back(g);
+        for (int i = 0; i < n; ++i) tok.push_back((int64_t) t[i]);
+    };
+    add(b, r.tokens, r.n_tokens, r.pos);
+    for (const basalt::model::PrefillSegment& x : r.extra) {
+        if (x.slot < 0 || (size_t) x.slot >= rviews.size() || x.tokens == nullptr || x.n_tokens <= 0 || x.pos < 0 ||
+            std::find(slots.begin(), slots.end(), x.slot) != slots.end()) {
+            e = "several sequences in one read: a segment names a slot twice, no slot, or no tokens";
+            return false;
+        }
+        if (vis_rope_offset(x.slot) != 0 || slot_looped(x.slot)) { e = "several sequences in one read: a slot with pictures or a loop seat"; return false; }
+        if (x.pos == 0 && !zero_slot(x.slot, e)) return false;   // (a new sequence's state, as QfnSession::prefill_chunk does for the first)
+        if (!shared_write(x.slot, x.pos, x.pos + x.n_tokens, e)) return false;
+        make_view(rviews[(size_t) x.slot], x.slot);
+        slots.push_back(x.slot);
+        add(x.slot, x.tokens, x.n_tokens, x.pos);
+    }
+    std::vector<basalt::core::SessionState*> own;
+    for (const int s : slots) own.push_back(&rviews[(size_t) s]);
+    sp.set_segments(rows, own);
+    for (size_t k = 0; k < stages.size(); ++k) {
+        std::vector<basalt::core::SessionState*> on_stage;
+        for (const int s : slots) {
+            if (s != b) make_view(sviews[k][(size_t) s], s, k + 1);
+            on_stage.push_back(&sviews[k][(size_t) s]);
+        }
+        stages[k]->sp.set_segments(rows, on_stage);
+    }
+    return true;
 }
 
 bool QfnEngine::read_windows_ok(int64_t a, int64_t b) const {

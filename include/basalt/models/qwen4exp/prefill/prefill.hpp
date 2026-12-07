@@ -11,6 +11,7 @@
 #pragma once
 
 #include "basalt/core/expert_cache.hpp"
+#include "basalt/model/segments.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/session.hpp"
@@ -174,6 +175,17 @@ public:
     /// them find the rows in memory.  Needs `from >= 2`; `to` is cut to what the cache holds.  Cleared by that run.
     void set_ple_warm(const int64_t* tokens, int64_t run_pos0, int64_t from, int64_t to);
 
+    /// The next run reads several sequences (a decision batch): their rows follow each other in `tokens`, as `rows` lays
+    /// them out (basalt/model/segments.hpp), and `sessions[i]` is sequence i's session on this stage (sequence 0: the one
+    /// `set_session` bound).  Each sequence keeps its own position, KV, GDN and PLE state; the rows' dense and MoE work is
+    /// shared.  One chunk only (the rows fit it), no drafter rows (`on_chunk` unset), no pictures, no looped piece.  The
+    /// stage's next run takes the table and clears it; `set_segments({}, {})` clears it unread.  A run with no table is
+    /// the single-sequence path, unchanged.
+    void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions);
+    /// Whether this stage's buffers and the bound session can read several sequences (`why` says what not): the default
+    /// BF16 attention layout, and the batched PLE block when the PLE runs here.
+    bool segments_ok(std::string& why) const;
+
     const PrefillStats& stats() const { return stats_; }
 
     /// Starts counting, per (layer, expert), the routed entries of the prompt rows this stage and the stages after it
@@ -283,6 +295,8 @@ private:
     bool keep_last_ = false;            ///< set_keep_last
     LoopPiece lp_;                      ///< set_loop_piece: read by the next run
     bool lp_on_ = false;
+    std::vector<model::RowSegment> seg_rows_;      ///< set_segments: read by the next run
+    std::vector<core::SessionState*> seg_ss_;
 
     std::string next_err_;
     std::future<bool> next_run_;
