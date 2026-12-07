@@ -28,6 +28,15 @@ int main() {
     CHECK(l.pos_at(1, 1, z) + z[1].block_pos == l.total);
     // every piece of a stage lies inside it
     CHECK(l.pos_at(0, 2, z) + z[0].block_pos == l.stage_at[1]);
+    // the copy-out writes the regions after the head, from the start of a buffer of the state's whole size: nothing past the end
+    CHECK(copy_out_end(0, head, z) == l.total);
+    CHECK(copy_out_end(head, head, z) == l.total + head);   // the start of the regions as `host`: `head` bytes too far
+    // the production split (2 cards, 40 layers, a QSA layer every 4th: 5 on each; the PLE history on the first card only)
+    const std::vector<RootStageSizes> prod = {{2195456u * 15, 4096, 512, 64, 8, 5}, {2195456u * 15, 0, 512, 64, 8, 5}};
+    const RootLayout lp = root_layout(8192, prod);
+    CHECK(lp.stage_at[1] == 8192 + prod[0].bytes());
+    CHECK(lp.total == 8192 + prod[0].bytes() + prod[1].bytes());
+    CHECK(copy_out_end(0, 8192, prod) == lp.total);
     // a stage with nothing
     CHECK(root_layout(8, {}).total == 8);
     CHECK(root_layout(8, {RootStageSizes{}}).stage_at[0] == 8);

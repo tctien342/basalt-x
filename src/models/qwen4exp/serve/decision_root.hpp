@@ -48,6 +48,15 @@ inline RootLayout root_layout(size_t head_bytes, const std::vector<RootStageSize
     return l;
 }
 
+/// Where `running_copy_out(rs, host)` stops writing: it puts the head's size of bytes in front of the regions itself, so `host` is the START
+/// of the whole state's buffer.  A buffer of `layout.total` bytes holds the copy exactly when `host` is its start (offset 0); passing the
+/// regions' start (offset `head`) writes `head` bytes past its end (the first root capture did, and the copy-out failed with `invalid argument`).
+inline size_t copy_out_end(size_t host_offset, size_t head_bytes, const std::vector<RootStageSizes>& stages) {
+    size_t end = host_offset + head_bytes;
+    for (const RootStageSizes& s : stages) end += s.bytes();
+    return end;
+}
+
 /// The root of a prompt of `n` tokens whose shared prefix is `mark` tokens: the stored ids `root` must be that prefix exactly, and
 /// the prompt must have at least the last token left after it (a decision reads that token too).
 inline bool root_fits(const std::vector<int32_t>& root, const int32_t* ids, int64_t n, int64_t mark) {

@@ -784,6 +784,8 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
 // context and are left to the read.
 void QfnEngine::warm_prompt(const int32_t* ids, int64_t n) {
     if (!ss.ple.ready() || ss.ple.table == nullptr || n <= 2) return;
+    static const bool off = std::getenv("BASALT_NO_PROMPT_WARM") != nullptr;   // a switch to isolate this read-ahead (window checks), off by default
+    if (off) return;
     constexpr int64_t kSlice = 2048;   // tokens per request, as the later parts' warm-up does
     const int64_t cap = (int64_t) (ss.ple.table->cache_rows() / (2 * basalt::kernels::PLE_N_HEADS));
     const int64_t to = std::min(n, 2 + cap);

@@ -27,6 +27,14 @@ DecisionRoot::~DecisionRoot() {
 // The roots kept at most: the system prompts of the arms a server runs are a handful; the oldest goes first.
 static constexpr size_t kMaxRoots = 8;
 
+// The running state `rs` as one blob: the head, then the regions of every card in the order slot_running_state lists them.  The blob is the
+// whole state (rs.bytes()); running_copy_out takes its start and puts the regions after the head itself.
+bool QfnEngine::running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e) {
+    blob.resize(rs.bytes());
+    std::memcpy(blob.data(), rs.head.data(), rs.head.size());
+    return basalt::core::running_copy_out(rs, blob.data(), e);
+}
+
 // The state after the request's first `n` tokens (a decision's mark: the end of its system prompt, read in slot `b`) kept as a root, unless
 // the engine has one for these ids already.  Only for the plain profile (no pictures, no adapter, no control vector, no seat of the
 // loop): the passes read every sequence with the run's one profile.
@@ -48,9 +56,7 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
         std::memcpy(&pics, rs.head.data() + 2 * sizeof(int32_t), sizeof pics);
         if (pics != 0) return true;
     }
-    root->blob.resize(rs.bytes());
-    std::memcpy(root->blob.data(), rs.head.data(), rs.head.size());
-    if (!basalt::core::running_copy_out(rs, root->blob.data() + rs.head.size(), e)) return false;
+    if (!running_blob(rs, root->blob, e)) return false;
     // each stage's sizes and where they sit
     for (size_t k = 0; k < snapshot_stages(); ++k) {
         const basalt::core::SessionState& shard = stage_slot_state(k, b);
@@ -159,6 +165,11 @@ bool QfnEngine::decision_init(std::string& e) {
             }
         }
         kit->bytes += (uint64_t) kit->n * (sk.pocket_bytes + floats * 4) + head_bytes;
+        size_t free_after = 0;
+        (void) basalt::core::gpu_mem_info(&free_after, &total_b);
+        basalt::log::info("basalt serve", "decision pockets CUDA%d: %d x %.2f MiB (cells, indexer, PLE history) + %d x %.2f MiB GDN scratch + %.2f MiB head = %.1f MiB; free %zu -> %zu MiB",
+                          sk.dev, kit->n, (double) sk.pocket_bytes / 1048576.0, kit->n, (double) floats * 4 / 1048576.0, (double) head_bytes / 1048576.0,
+                          (double) (sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4 + head_bytes) / 1048576.0, free_b >> 20, free_after >> 20);
     }
     basalt::log::info("basalt serve", "decision pockets: %d x %lld cells on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch each)",
                       kit->n, (long long) kit->cap, n_stages, (double) kit->bytes / 1048576.0);

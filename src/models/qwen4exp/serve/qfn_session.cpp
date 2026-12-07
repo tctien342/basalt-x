@@ -452,7 +452,10 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
 
 void QfnSession::capture_root(const int32_t* ids, int64_t n) {
     std::string err;
-    if (!e_.decision_capture_root(b_, ids, n, err)) basalt::log::warn("basalt serve", "decision root: %s", err.c_str());
+    if (!e_.decision_capture_root(b_, ids, n, err)) {
+        basalt::log::warn("basalt serve", "decision root: %s", err.c_str());
+        (void) cudaGetLastError();   // (our own failed copy: not an error for the next request to trip over)
+    }
 }
 
 int QfnSession::decision_batch() const { return e_.dec_ ? e_.dec_->n : 0; }

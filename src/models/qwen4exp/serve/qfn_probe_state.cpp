@@ -43,9 +43,8 @@ bool QfnEngine::probe_state(int b, int64_t positions, std::string& line, std::st
     }
     basalt::core::RunningState rs;
     if (!slot_running_state(b, positions, true, rs, e)) return false;
-    std::vector<uint8_t> blob(rs.bytes());
-    std::memcpy(blob.data(), rs.head.data(), rs.head.size());
-    if (!basalt::core::running_copy_out(rs, blob.data() + rs.head.size(), e)) return false;
+    basalt::core::CheckpointBytes blob;
+    if (!running_blob(rs, blob, e)) return false;
     // the GDN rows of every stage, then everything else in the order the bytes lie
     uint64_t hg = kFnvBasis, hr = fnv(blob.data(), rs.head.size(), kFnvBasis);
     size_t at = rs.head.size();

@@ -623,6 +623,7 @@ private:
     bool read_finish(int b, std::string& e);
     // ---- decisions read slotless (qfn_decision.cpp)
     std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory), the oldest first
+    bool running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e);   ///< head + regions, one buffer
     bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
     const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const;
     bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
