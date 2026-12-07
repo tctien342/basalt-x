@@ -58,26 +58,32 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             err = "verify: slot " + std::to_string(slots[s]) + " runs past its context";
             return false;
         }
-    refresh_ar();
     uint32_t win_lora = 0;   // the rows' adapters that change this stage's layers: the graphs of their classes
     const int* const fs = flag_slots != nullptr ? flag_slots : slots;   // (a looped piece's rows carry the real slots' flags)
     for (int s = 0; s < S; ++s) win_lora |= slots_[(size_t) fs[s]]->lora & lora_layers_;
     lora_win_ = lora_classes(win_lora);
-    // a row count's graphs are captured by its first window, with room made for them first (they are never warmed)
-    if (pc == nullptr) {
-        if (graph_room && (exec_bm_[bkey(R)] == nullptr || commit_bm_[R] == nullptr) && !graph_room(kBatchGraphBytes, err)) {
-            // the cache cannot give more: a row count that has not run lately gives up its graphs instead
-            if (!evict_batch_graph(R)) return false;
-            err.clear();
+    // a row count's graphs are captured by its first window, with room made for them first (they are never warmed). The
+    // room can send experts out of the cache, which turns the window from the zero-doorbell graph to the doorbell one: the
+    // graph is chosen again after it, the doorbell graph's room made in turn, and the choice made last (#1566). A looped
+    // piece makes room for its share of a stage's window, and its commit.
+    const auto room_for = [&] {
+        refresh_ar();
+        if (!graph_room) return true;
+        if (pc == nullptr) {
+            if (exec_bm_[bkey(R)] != nullptr && commit_bm_[R] != nullptr) return true;
+            if (graph_room(kBatchGraphBytes, err)) return true;
+        } else {
+            if (exec_lp_[lkey_of(bkey(R), pc->idx)] != nullptr && commit_lp_[lkey_of((uint64_t) R, pc->idx)] != nullptr)
+                return true;
+            const uint64_t room = std::max<uint64_t>(
+                6ull << 20, kBatchGraphBytes * (uint64_t) (pc->b - pc->a) / (uint64_t) std::max<int64_t>(le_ - lb_, 1));
+            if (graph_room(room, err)) return true;
         }
-    } else {   // a looped piece: its share of a stage's window, and its commit
-        const uint64_t room = std::max<uint64_t>(6ull << 20, kBatchGraphBytes * (uint64_t) (pc->b - pc->a) / (uint64_t) std::max<int64_t>(le_ - lb_, 1));
-        const uint64_t lk = lkey_of(bkey(R), pc->idx);
-        if (graph_room && (exec_lp_[lk] == nullptr || commit_lp_[lkey_of((uint64_t) R, pc->idx)] == nullptr) && !graph_room(room, err)) {
-            if (!evict_batch_graph(R)) return false;
-            err.clear();
-        }
-    }
+        err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
+        return evict_batch_graph(R);
+    };
+    if (!room_for() || !room_for()) return false;
+    refresh_ar();
     if (!capture_batch(R, err, pc) || !capture_commit_batch(R, err, pc)) return false;
     bm_used_[R] = ++bm_tick_;
     const Clock::time_point t0 = Clock::now();

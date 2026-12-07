@@ -23,10 +23,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                     *wnm = need(v, "ssm_norm.weight", err), *wdt = need(v, "ssm_dt.bias", err),
                     *wsa = need(v, "ssm_a", err);
     if (!wqkv || !wg || !wout || !wa || !wb || !wc || !wnm || !wdt || !wsa) return false;
-    // a wide window's gated norm also writes its float rows, quantized once for the out projection
-    float* gy = n > 8 ? w8a8_rows(v_.xq_) : nullptr;
-    auto out_proj = [&](const float* src) {
-        if (n > 8) w8a8_quantize(src, v_.xq_, (int) ZV, n, cs);
+    auto out_proj = [&] {
         dense_proj(4, wout->native_type, wout->native_data, v_.xq_, v_.bo_, (int) ZV, (int) N, n, cs);
     };
     if (!native_of(wqkv, v.name("attn_qkv.weight"), err) || !native_of(wg, v.name("attn_gate.weight"), err) ||
@@ -56,7 +53,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.state = state; ra.qkv = v_.gs_qkv0_; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.gs_z0_;
-        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_; ra.y = gy;
+        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.k0 = 0; ra.nk = v_.gs_nk0_; ra.qkv_out = qkv;
         dec_gdn_rec(ra, n, cs);
@@ -72,11 +69,10 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
-        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_; ra.y = gy;
+        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.o = v_.y_; ra.single_in_place = true;
         if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
-    if (n > 8) w8a8_quantize(xm, v_.xq_, (int) N, n, cs);
         dec_gdn_gates(ra, n, v_.gab_, cs);
         if (pair_ok) {
             kernels::dense_tc_pair(wqkv->native_type, wqkv->native_data, qkv, (int) C, wg->native_type, wg->native_data,
@@ -88,7 +84,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         if (lw) { lora_in(); ra.y = v_.y_; }
         dec_gdn_rec_seg_split(ra, v_.segf_, (size_t) gi * gdn_floats, std::min(n, v_.segf_cap_), std::min(n, kVerifySegMaxT), n, cs, nullptr, 0, 0,
                               v_.gab_);
-        out_proj(lw ? v_.y_ : gy);
+        out_proj();
         lora_out();
         return true;
     }
@@ -115,7 +111,6 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         cudaEventRecord(v_.ev_join_, v_.sh_cs_);
     };
     if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
-    if (n > 8) w8a8_quantize(xm, v_.xq_, (int) N, n, cs);
     // qkv and z in one dense_tc_pair launch for every window width, then the
     // one-launch recurrence with the gated norm
     if (gdnf && !pair_ok)
@@ -133,7 +128,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
-        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_; ra.y = gy;
+        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
         if (lw) ra.y = v_.y_;
@@ -142,8 +137,8 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             rec(ra);
         }
         stamp(l, 6);
-        out_proj(lw ? v_.y_ : gy);   // (an adapter window's hook reads the float rows the recurrence wrote to y_)
-        lora_out();
+        out_proj();
+        lora_out();   // (an adapter window's hook reads the float rows the recurrence wrote to y_)
         goto gdn_done;
     }
     const bool pk_z = gdnf_fork && v_.sh_hi_ != nullptr && n <= 2;
@@ -161,7 +156,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
-        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_; ra.y = gy;
+        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         cudaStreamWaitEvent(cs, v_.ev_join_, 0);
         for (int i = 3; i <= 5; ++i) stamp(l, i);
@@ -170,7 +165,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             dec_gdn_rec(ra, n, cs);
         }
         stamp(l, 6);
-        out_proj(gy);
+        out_proj();
         goto gdn_done;
     }
     if (gdnf_fork && gdnf == 3) gdnf_z_side();
@@ -181,7 +176,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
-        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_; ra.y = gy;
+        ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
         if (gdnf_fork) {
@@ -193,14 +188,14 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             PdlScope pn(pdl, true);   // the norm follows the join
             dec_gdn_rec_norm(ra, n, cs);
             stamp(l, 6);
-            out_proj(gy);
+            out_proj();
         } else {
             dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
             if (lw) { lora_in(); ra.y = v_.y_; }
             dec_gdn_rec(ra, n, cs);
             stamp(l, 6);
-            out_proj(lw ? v_.y_ : gy);
+            out_proj();
             lora_out();
         }
         goto gdn_done;
@@ -229,7 +224,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
                         (int) HV, T, nullptr, cs, 0, g.gdn_gate_silu);
     stamp(l, 6);
     native_quantize_q8_1(v_.y_, v_.xq_, (int) ZV, n, cs);
-    out_proj(v_.y_);
+    out_proj();
     lora_out();
     gdn_done:;
     return true;

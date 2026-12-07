@@ -236,6 +236,7 @@ struct QsaIndexerBuffers {
     float* tail = nullptr;
     uint16_t* dead = nullptr;     ///< f16 bits
     uint16_t* pooled = nullptr;   ///< f16 bits
+    int64_t pooled_stride = 0;    ///< f16 elements from a pooled row to the next (idx_dim: contiguous)
     int32_t* block_pos = nullptr;
 };
 

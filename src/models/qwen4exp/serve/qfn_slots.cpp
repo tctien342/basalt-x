@@ -119,11 +119,11 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
 
 // a request that starts at position 0 finds the slot's state as a new sequence's: zeroed, on every stage
 bool QfnEngine::zero_slot(int b, std::string& e) {
-    if (solo_b_ == b && !ver.wait_commit(e)) return false;
+    // the windows' deferred commit lands before the slot is zeroed: a bound slot's, or the main session's without slot sessions
+    if ((solo_b_ == b || solo()) && !ver.wait_commit(e)) return false;
     if (!mrope_host.empty() && !vis_set(b, {}, false, e)) return false;
-    const size_t n_stage = bslot_ss.empty() ? stages.size() + 1 : bslot_ss.size();
-    for (size_t k = 0; k < n_stage; ++k) {
-        basalt::core::SessionState& u = bslot_ss.empty() ? (k == 0 ? ss : stages[k - 1]->ss) : *bslot_ss[k][(size_t) b];
+    for (size_t k = 0; k <= stages.size(); ++k) {
+        basalt::core::SessionState& u = stage_slot_state(k, b);
         const basalt::core::OnDevice on(k == 0 ? 0 : stages[k - 1]->dev);
         if (bslot_ss.empty() || (&u == &ss && stages.empty())) basalt::core::session_zero(u, g, nullptr, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
         else basalt::core::slot_state_zero(u, g, k == 0 ? main_cs : (void*) stages[k - 1]->stream);
@@ -304,7 +304,7 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
     if (cells % ps && (!shared_write(b, cells, cells + 1, e) ||
         !copy_shared_edge(b, from->pages()[pages], to->pages()[pages], (int) (cells % ps), e)))
         return {Status::Error, e};
-    const size_t pooled_bytes = (size_t) (cells / g.idx_block) * g.idx_key_dim * sizeof(uint16_t);   // f16 bits
+    const size_t pooled_rows = (size_t) (cells / g.idx_block), key_row = (size_t) g.idx_key_dim * sizeof(uint16_t);   // f16 bits
     for (size_t k = 0; k <= stages.size(); ++k) {
         const int dev = stage_device(k);
         const basalt::core::OnDevice on(dev);
@@ -315,7 +315,9 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
         for (int64_t j = 0; ok && j < src.qsa_alloc; ++j) {
             const auto& v = src.qsa_states[src.qsa_ord0 + j];
             const auto& u = dst.qsa_states[dst.qsa_ord0 + j];
-            ok = cudaMemcpy(u.idx_pooled, v.idx_pooled, pooled_bytes, cudaMemcpyDeviceToDevice) == cudaSuccess;
+            ok = pooled_rows == 0 ||   // (a row each idx_pooled_stride apart: a session's interleaved layers)
+                 cudaMemcpy2D(u.idx_pooled, (size_t) u.idx_pooled_stride * sizeof(uint16_t), v.idx_pooled,
+                              (size_t) v.idx_pooled_stride * sizeof(uint16_t), key_row, pooled_rows, cudaMemcpyDeviceToDevice) == cudaSuccess;
         }
         if (cudaStreamSynchronize(nullptr) != cudaSuccess || !ok)
             return {Status::Error, "shared host KV: copying the private indexer failed"};
@@ -331,6 +333,8 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
 }
 
 Result QfnEngine::slot_kv_back(int b, int64_t positions) {
+    // a slot's first request brings its drafter ring set at admission: short of room it waits or is refused like its KV
+    if (std::string re; !df_rings(b, re)) return {kv_short ? Status::Refused : Status::Error, re};
     Result r = slot_kv_back_one(b, positions);
     const LoopSet ls = loop_of(b);
     for (int i = 0; r.ok() && i < ls.n; ++i) r = slot_kv_back_one(ls.v[i], positions);
@@ -474,6 +478,10 @@ std::string QfnEngine::kv_line(int b) {
 }
 
 // ---- the running state and the cells
+//
+// A layer split's later stages hold their layers' part of a slot's conversation on their own cards: their GDN rows,
+// indexer tails and cells are saved and restored with the main card's, or a restore leaves them holding the conversation
+// the slot served last.
 
 size_t QfnEngine::running_bytes(int b) {
     size_t bytes = kHeadBytes;
@@ -551,7 +559,7 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
         if (!shared_device_current(stage_device(k)) || !basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
         for (int64_t j = 0; z.dead > 0 && j < shard.qsa_alloc; ++j) {
             const auto& st = shard.qsa_states[shard.qsa_ord0 + j];
-            if (cudaMemcpyAsync(st.idx_pooled + row * (size_t) g.idx_key_dim, st.idx_dead, z.dead,
+            if (cudaMemcpyAsync(st.idx_pooled + row * (size_t) st.idx_pooled_stride, st.idx_dead, z.dead,
                                 cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
                 e = "running state: copying the partial pooled row failed";
                 return false;
@@ -562,6 +570,7 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
     return true;
 }
 
+// the cells: each stage's layers in turn, the main card's first, then the draft layer's
 size_t QfnEngine::slot_cells_bytes(int b, int64_t positions) {
     size_t n = 0;
     for (const Shard& sh : slot_shards(b)) {
@@ -634,11 +643,7 @@ bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::Conver
             cudaDeviceSynchronize() != cudaSuccess || (batch_spec && !mtp.copy_store(mtp.main_store(), b, positions, e)))
             return false;
     }
-    if (cudaDeviceSynchronize() != cudaSuccess) {
-        e = std::string("restoring cells: ") + cudaGetErrorString(cudaGetLastError());
-        return false;
-    }
-    return true;
+    return fence_slot_devices(e);   // every card idle
 }
 
 void QfnEngine::slot_set_history(int b, const int32_t* tokens, int64_t n) {
@@ -711,6 +716,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
         }
     }
     if (df_on && !reading_.count(b)) dflash2.note_prompt(ids32, last + 1);   // its words the draft list lacks
+    if (!df_rings(b, e)) return 1;
     df_read_sess = b;
     reading_.insert(b);
     sp.should_stop = [&] { return r.stop && r.stop(); };

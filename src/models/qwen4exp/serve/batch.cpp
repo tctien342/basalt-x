@@ -113,6 +113,8 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     int32_t tok[MR] = {};
     int R = 0, pen_h = 0;
     if (n < 1 || n > MR) { e = "a batch window of " + std::to_string(n) + " segments"; return false; }
+    for (int i = 0; i < n; ++i)
+        if (!df_rings(ss[i]->b_, e)) return false;
     // Looped-Qwen4: a window may hold looped and plain slots; its segments are laid out looped first (stable within each kind),
     // so the passes >= 1 run the looped prefix: ord[k] = the caller's index of window segment k
     int ord[MR] = {}, S_l = 0;

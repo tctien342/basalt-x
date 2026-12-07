@@ -12,7 +12,7 @@ from serve.util.text import ByteTokenizer, IM_END
 
 
 class Tok(ByteTokenizer):
-    SPECIALS = ByteTokenizer.SPECIALS + ["<think>", "</think>"]
+    SPECIALS = ByteTokenizer.SPECIALS + ["<think>", "</think>", "<tool_call>", "</tool_call>"]
 
 
 class BudgetEngine(MockEngine):

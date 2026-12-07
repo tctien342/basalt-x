@@ -11,7 +11,7 @@ from serve.util.text import ByteTokenizer, IM_END
 
 
 class Tok(ByteTokenizer):
-    SPECIALS = ByteTokenizer.SPECIALS + ["<think>", "</think>", "<tool_call>"]
+    SPECIALS = ByteTokenizer.SPECIALS + ["<think>", "</think>", "<tool_call>", "</tool_call>"]
 
 
 class ScriptEngine(MockEngine):

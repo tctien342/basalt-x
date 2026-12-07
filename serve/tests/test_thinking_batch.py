@@ -19,7 +19,7 @@ from serve.config import build_parser, model_settings
 from serve.engine.mock import MockEngine
 from serve.frontend import openai_to_messages
 from serve.handler import serve
-from serve.models.qwen4 import Qwen4, Qwen4Parser
+from serve.models.qwen4 import MARK, Qwen4, Qwen4Parser
 from serve.prompt import REPLY_KEY
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -43,10 +43,17 @@ def frame(*calls):
 CLIENT = "<tool_call>\n<function=read_file>\n<parameter=path>\nfixture.txt\n</parameter>\n</function>\n</tool_call>"
 
 
+def marked(text):
+    """The reply as the Detokenizer hands it to Qwen4Parser: its think and call tags are the control tokens' marks."""
+    for tag in ("</think>", "<tool_call>", "</tool_call>"):
+        text = text.replace(tag, MARK[tag])
+    return text
+
+
 def parse(text, width, *, mini=True, thinking=True):
     p = Qwen4Parser(thinking=thinking, tools=[{"name": "read_file"}], stream_tools=True)
     p.mini = mini
-    evs = []
+    evs, text = [], marked(text)
     for i in range(0, len(text), width):
         evs += p.feed(text[i:i + width])
     return p, evs + p.finish()
@@ -88,23 +95,24 @@ class Parser(unittest.TestCase):
         for text, executes in (("Thinking.\n" + frame(calc("a", "6*7")), True),
                                ("Done.</think>\n\n" + frame(calc("a", "6*7")), True),
                                ("Done.</think>\nRedoing it properly:\n" + frame(calc("a", "6*7")), True),
-                               ("Done.</think>\n```text\n" + frame(calc("a", "6*7")) + "\n```", False),
                                ("Done.</think>\n" + frame(calc("a", "6*7")).removesuffix("</tool_call>"), False)):
-            for split in range(len(text) + 1):
+            wire = marked(text)
+            for split in range(len(wire) + 1):
                 p = Qwen4Parser(thinking=True, tools=[], stream_tools=True)
                 p.mini = True
-                evs = p.feed(text[:split]) + p.feed(text[split:]) + p.finish()
+                evs = p.feed(wire[:split]) + p.feed(wire[split:]) + p.finish()
                 self.assertEqual(sum(e.kind == "mini_batch" for e in evs), int(executes), (text, split))
                 self.assertFalse(any(e.kind.startswith("tool_") for e in evs), split)
                 visible = joined(evs, "reasoning") + joined(evs, "content")
-                self.assertEqual(mini_batch.TOOL_NAME in visible, "```text" in text, (text, split))
+                self.assertNotIn(mini_batch.TOOL_NAME, visible, (text, split))
 
     def test_a_private_call_after_a_client_call_is_dropped_unrun(self):
         text = "Plan.</think>\nVisible answer\n" + CLIENT + "\n" + frame(calc("x", "777")) + "\nOK"
-        for split in range(len(text) + 1):
+        wire = marked(text)
+        for split in range(len(wire) + 1):
             p = Qwen4Parser(thinking=True, tools=[{"name": "read_file"}], stream_tools=True)
             p.mini = True
-            evs = p.feed(text[:split]) + p.feed(text[split:]) + p.finish()
+            evs = p.feed(wire[:split]) + p.feed(wire[split:]) + p.finish()
             self.assertFalse(any(e.kind == "mini_batch" for e in evs), split)
             self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["read_file"])
             self.assertNotIn(mini_batch.TOOL_NAME, joined(evs, "content"))
@@ -118,23 +126,34 @@ class Parser(unittest.TestCase):
         self.assertEqual([e.text for e in evs if e.kind == "mini_batch"], [None])
         self.assertIn("split it", mini_batch.execute(None, "", 1)[0]["error"])
 
-    def test_a_mention_or_another_call_in_the_thinking_stays_thinking(self):
-        for text in ("a call opens with <tool_call> mid-line\n</think>\n\nanswer",
-                     "plan\n" + CLIENT + "\n</think>\n\nanswer",
-                     "plan\n<tool_call>\n<function=engine_mini_batchx>\n</function>\n</tool_call>\n</think>\n\nanswer"):
-            for width in WIDTHS:
-                with self.subTest(text=text[:30], width=width):
-                    _, evs = parse(text, width)
-                    self.assertEqual(joined(evs, "content").strip(), "answer")
-                    self.assertFalse(any(e.kind in ("mini_batch", "tool_call") for e in evs))
-                    self.assertEqual(joined(evs, "reasoning"), text.split("</think>")[0])
+    def test_a_mention_in_the_thinking_stays_thinking(self):
+        text = "a call opens with <tool_call> mid-line\n</think>\n\nanswer"
+        for width in WIDTHS:
+            with self.subTest(width=width):
+                _, evs = parse(text, width)
+                self.assertEqual(joined(evs, "content").strip(), "answer")
+                self.assertFalse(any(e.kind in ("mini_batch", "tool_call") for e in evs))
+                self.assertEqual(joined(evs, "reasoning"), text.split("</think>")[0])
 
-    def test_off_the_parser_is_unchanged(self):
+    def test_another_call_in_the_thinking_is_a_client_call_that_ends_it(self):
+        # upstream (#1391): a call Qwen4 opens inside its thinking ends the thinking; only the private head is ours
+        for text, name in (("plan\n" + CLIENT + "\n</think>\n\nanswer", "read_file"),
+                           ("plan\n<tool_call>\n<function=engine_mini_batchx>\n</function>\n</tool_call>\n</think>\n\nanswer",
+                            "engine_mini_batchx")):
+            for width in WIDTHS:
+                with self.subTest(name=name, width=width):
+                    _, evs = parse(text, width)
+                    self.assertFalse(any(e.kind == "mini_batch" for e in evs))
+                    self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], [name])
+                    self.assertTrue(joined(evs, "reasoning").startswith("plan\n"))
+
+    def test_off_the_call_in_the_thinking_is_the_upstream_one(self):
         text = "Thinking.\n" + frame(calc("a", "6*7")) + "\n</think>\n\nanswer"
         for width in WIDTHS:
             _, on = parse(text, width, mini=False)
-            self.assertEqual(joined(on, "reasoning"), text.split("</think>")[0])
-            self.assertEqual(joined(on, "content").strip(), "answer")
+            self.assertFalse(any(e.kind == "mini_batch" for e in on))
+            self.assertEqual([e.call.name for e in on if e.kind == "tool_call"], [mini_batch.TOOL_NAME])
+            self.assertEqual(joined(on, "reasoning"), "Thinking.\n")
 
 
 class Notice(unittest.TestCase):

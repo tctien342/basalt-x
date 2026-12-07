@@ -94,7 +94,7 @@ __device__ __forceinline__ void append_q8_row(float x, int d, long long pos, int
 // is taken before the norm's reduction.
 template <bool TAB>
 __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, const float* gamma, float epsilon,
-                                                   float* tail, uint16_t* dead, uint16_t* pooled, int32_t* block_pos,
+                                                   float* tail, uint16_t* dead, uint16_t* pooled, int ps, int32_t* block_pos,
                                                    int max_cells, const RopeArgs& ra, float* values, float* partials, int rope_off) {
     const int d = threadIdx.x;
     if (pos < 0 || pos >= max_cells) return;
@@ -152,9 +152,9 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
             y = d < ROT / 2 ? a * c - z * sn : a * sn + z * c;
         }
         const uint16_t yh = f16_from_f32(y);   // the pooled row is stored as f16 bits, rounded once, after the rotation
-        pooled[std::size_t(b) * ID + d] = yh;
+        pooled[std::size_t(b) * ps + d] = yh;
         if (pos == 0) dead[d] = yh;
-        else pooled[std::size_t(b + 1) * ID + d] = dd;
+        else pooled[std::size_t(b + 1) * ps + d] = dd;
         if (d == 0 && pos != 0) *block_pos = rope_pos;
     }
     __syncthreads();
@@ -312,7 +312,7 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
         // the slot's rows of the image position table: its rotary positions are staged as the table row, cell + offset
         const int rope_off = a.pos_k != nullptr ? __ldg(a.pos_k + (size_t) t * (a.pos_stride > 0 ? a.pos_stride : n_kv)) - pos : 0;
         indexer_append_row<TAB>(a.idx_raw + (size_t) t * ID, pos, a.idx_k_norm, a.eps, a.tail, a.dead, a.pooled,
-                                a.block_pos, a.max_cells, ra, row, sums, rope_off);
+                                a.pooled_stride, a.block_pos, a.max_cells, ra, row, sums, rope_off);
         __syncthreads();
     }
 }
@@ -356,7 +356,7 @@ __device__ __forceinline__ void take_slot(QsaDecKvPost& a, const QsaSegSlot& sl)
     a.k_q80 = sl.k_q80; a.v_q51 = sl.v_q51;
     a.k_pool = sl.k_pool; a.v_pool = sl.v_pool; a.page_table = sl.page_table;
     a.host = sl.host; a.tail = sl.tail; a.dead = sl.dead; a.pooled = sl.pooled; a.block_pos = sl.block_pos;
-    a.max_cells = sl.max_cells;
+    a.max_cells = sl.max_cells; a.pooled_stride = sl.pooled_stride;
 }
 
 // kv_post_kernel with each row's slot from the table: blocks [0, n * n_kv) the rows' K/V, then one block per segment
@@ -414,8 +414,9 @@ bool qsa_dec_fused_supported(const QsaShapes& s) {
 
 void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
     if (n <= 0) return;
-    if (!Q4_NS::qsa_dec_fused_supported(s) || rope_scaling_invalid(scaling) != nullptr) {
-        basalt::log::error("basalt", "qsa_dec_kv_post: unsupported geometry or scaling");
+    if (!Q4_NS::qsa_dec_fused_supported(s) || rope_scaling_invalid(scaling) != nullptr ||
+        (a.idx_raw != nullptr && a.part != 1 && a.pooled_stride < s.idx_dim)) {
+        basalt::log::error("basalt", "qsa_dec_kv_post: unsupported geometry, scaling or pooled row stride");
         std::exit(1);
     }
     const RopeArgs ra = rope_args(scaling);

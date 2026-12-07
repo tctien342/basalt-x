@@ -185,7 +185,7 @@ int main(int argc, char** argv) {
         int32_t* d_steps = upload(steps);
         float* d_scores = nullptr;
         ck(cudaMalloc(&d_scores, (size_t) nq * max_blocks * 4 + 256), "malloc scores");
-        k::qsa_block_scores(d_pooled, d_dead, d_q, d_steps, nq, max_blocks, S, d_scores, nullptr);
+        k::qsa_block_scores(d_pooled, D, d_dead, d_q, d_steps, nq, max_blocks, S, d_scores, nullptr);
         ck(cudaDeviceSynchronize(), "scores");
         std::vector<float> gpu((size_t) nq * max_blocks);
         ck(cudaMemcpy(gpu.data(), d_scores, gpu.size() * 4, cudaMemcpyDeviceToHost), "download");

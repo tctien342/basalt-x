@@ -10,20 +10,21 @@ using namespace detail;
 bool Prefill::Run::Chunk::shared_expert(const core::LayerView& v, const core::WeightRef* wgi, const core::WeightRef* wsg,
                                               const core::WeightRef* wsu, const core::WeightRef* wsd, bool gate_done) {
     // the shared expert and its scalar gate
-    if (!i8_proj(m.gemm, v, m.mixed_h, T, {{"ffn_gate_shexp.weight", wsg, m.sgate}, {"ffn_up_shexp.weight", wsu, m.sup}},
-                 err, i8::Epilogue::StoreBF16))
+    if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T,
+                    {{"ffn_gate_shexp.weight", wsg, m.sgate}, {"ffn_up_shexp.weight", wsu, m.sup}}, err, i8::Epilogue::StoreBF16))
         return false;
     if (!lora16(lora::kShGate, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sgate) ||
         !lora16(lora::kShUp, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.sup))
         return false;
-    if (wsd->i8 != nullptr && !lora_on(lora::kShDown)) {
+    if (!g.native_dense && !lora_on(lora::kShDown)) {
         // the SwiGLU straight into the down product's int8 activations
         swiglu_pair_i8(m.sgate, m.sup, m.gemm.i8_plane(), T, m.cs);
-        if (!i8_proj(m.gemm, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err,
-                     i8::Epilogue::StoreBF16)) return false;
+        if (!dense_proj(m.gemm, false, v, nullptr, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+            return false;
     } else {   // native GGUF blocks, or an adapter on the down projection (it reads the rows): the SwiGLU's FP16 rows (over the gate's)
         swiglu_pair_f16(m.sgate, m.sup, m.sgate, T, SFF, m.cs);
-        if (!i8_proj(m.gemm, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err, i8::Epilogue::StoreBF16))
+        if (!dense_proj(m.gemm, g.native_dense, v, m.sgate, T, {{"ffn_down_shexp.weight", wsd, m.shared}}, err,
+                        i8::Epilogue::StoreBF16))
             return false;
         if (!lora16(lora::kShDown, m.sgate, nullptr, basalt::kernels::kLoraInF16, m.shared)) return false;
     }

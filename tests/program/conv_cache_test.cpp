@@ -76,7 +76,7 @@ int run_conv_cache_test() {
         check(pool_checkpoints(4096 * mib, 128 * mib, 6, 2) == 18, "two slots: a chain of --prompt-cache per slot and the request's");
         check(pool_checkpoints(200 * mib, 128 * mib, 6, 8) == 0, "a pool of fewer than two checkpoints: 0");
         check(pool_checkpoints(0, 0, 6, 4) == 30, "checkpoints of no bytes: the chains' own limit");
-        check(pool_checkpoints(0, 0, 2, 4) == 12, "--prompt-cache below 4: two per slot, as before");
+        check(pool_checkpoints(0, 0, 2, 4) == 16, "--prompt-cache below 4: kSlotCheckpoints (three) per slot");
         check(pool_checkpoints(4096 * mib, 128 * mib, 0, 4) == 0, "--prompt-cache 0: none");
     }
     {
