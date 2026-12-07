@@ -305,6 +305,13 @@ body { background: radial-gradient(ellipse at 27% 0%, #11282c 0%, transparent 55
 .tuner p { margin: 6px 0 0; color: var(--accent); font: 11px/1.35 var(--font-mono); }
 .tuner[data-mode="prefill"] p { color: var(--warn); }
 .tuner-overlay { position: absolute; inset: auto 17px 15px; display: grid; gap: 8px; }
+#tuner-motion { flex: none; width: 40px; height: 40px; border: 1px solid #437071; border-radius: 3px; background: #0a1b21; color: var(--fg-2); font: 500 15px / 1 var(--font-mono); }
+#tuner-motion:hover, #tuner-motion:focus-visible { color: var(--accent); outline: 1px solid var(--accent); }
+.cube-waves { position: absolute; top: 0; right: 0; max-width: calc(100% - 250px); display: grid; justify-items: end; gap: 4px; font: 10px/1.2 var(--font-mono); }
+.cube-waves[hidden] { display: none; }
+.cube-waves span { display: flex; align-items: center; gap: 6px; max-width: 100%; padding: 3px 6px; color: var(--c); background: #0a1b20d9; border: 1px solid #375258; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.cube-waves i { flex: none; width: 14px; border-top: 2px solid var(--c); box-shadow: 0 0 6px var(--c); }
+.cube-waves .looped i { border-top-style: dashed; }
 .expert-hud {
   position: relative; width: min(215px, 100%); padding: 9px 10px 10px;
   background: linear-gradient(125deg, #0e282fef, #0a1a20e3); border: 1px solid #416b6f;
@@ -377,7 +384,7 @@ body { background: radial-gradient(ellipse at 27% 0%, #11282c 0%, transparent 55
 @media (max-width: 900px) {
   .lay { grid-template-columns: minmax(0, 1fr); grid-template-areas: "hero" "main" "logs" "side"; }
   .tuner { min-height: 276px; }
-  .tabs button { min-height: 44px; }
+  .tabs button, #tuner-motion { min-height: 44px; }
 }
 @media (max-width: 560px) {
   .a-hero { --telemetry-columns: repeat(2, minmax(0, 1fr)); }
@@ -385,6 +392,7 @@ body { background: radial-gradient(ellipse at 27% 0%, #11282c 0%, transparent 55
   .tuner { min-height: 298px; border-bottom: 1px solid var(--line); }
   .expert-hud { width: min(180px, 100%); }
   .tuner-overlay { inset-inline: 12px; }
+  .cube-waves { max-width: calc(100% - 214px); }
   .tuner-readout dt { font-size: 9px; letter-spacing: .02em; }
   .tuner-readout > div { padding-inline: 6px; }
   .flight-body .trio { grid-template-columns: var(--telemetry-columns); border-left: 0; }

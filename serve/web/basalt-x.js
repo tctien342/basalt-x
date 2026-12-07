@@ -167,10 +167,19 @@ function drawSide(hw, st, hist) {
 
 }
 
-const mapCanvas = $("#expert-map");
+/* ---- Expert cube: the residency sample as BASALT-X's rotating lattice. Each sampled expert is a cell coloured by its
+   home tier and lit by its recent lookups; while slots work, one wave per active model variant sweeps the cube. ---- */
+const mapCanvas = $("#expert-map"), cube = mapCanvas.getContext("2d");
 const tierNames = ["Local VRAM", "Other GPU VRAM", "Host RAM", "SSD"];
 const tierColors = ["#79f2d6", "#8fbeca", "#a4b1ad", "#ffb66c"];
-let mapKey = "";
+const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).join(",");
+const tierRgb = tierColors.map(rgbOf);
+// variant colours follow the /v1/models order of variant names (base, uncen, multi, ...); `:looped` keeps its variant's hue
+const WAVE = ["#a0ceff", "#ff94a2", "#abd481", "#e3cb76", "#d69ff3", "#ffb66c", "#82bfcc", "#f2f2a0"];
+const motion = $("#tuner-motion"), reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
+const lattice = Array.from({ length: 9 }, (_, i) => (i - 4) / 4);
+let angle = -.5, scan = 0, frame = 0, lastFrame = 0, paused = reducedMotion.matches, cubeVisible = false;
+let cells = [], cellR = .06, waves = [];
 function drawExperts(map) {
   const tiers = map?.tier || [], counts = [0, 0, 0, 0];
   for (const t of tiers) if (t in counts) counts[t]++;
@@ -178,23 +187,157 @@ function drawExperts(map) {
   text($("#exp-note"), label);
   html($("#experts"), `<div class="expert-tiers">${counts.map((n, i) => n ? `<div style="--c:${tierColors[i]}"><span>${tierNames[i]}</span><b>${fmt(n)}</b></div>` : "").join("")}</div>`);
   mapCanvas.setAttribute("aria-label", [label, ...counts.map((n, i) => n ? `${tierNames[i]} ${n}` : "").filter(Boolean)].join("; "));
-  if (document.hidden) return;
-  const dpr = Math.min(devicePixelRatio, 2), w = Math.round(mapCanvas.clientWidth * dpr), h = Math.round(mapCanvas.clientHeight * dpr);
-  const key = `${w}:${h}:${tiers}:${map?.recent}`;
-  if (key === mapKey) return;
-  mapKey = key;
-  const c = mapCanvas.getContext("2d");
-  mapCanvas.width = w; mapCanvas.height = h;
-  if (!c || !tiers.length) return;
-  const cols = Math.min(64, tiers.length), rows = Math.ceil(tiers.length / cols);
-  const dx = w * .90 / cols, dy = h * .38 / rows;
-  tiers.forEach((t, i) => {
-    c.fillStyle = tierColors[t] || "#536964";
-    c.globalAlpha = .22 + .78 * (1 - Math.exp(-(map.recent?.[i] || 0) / 8));
-    c.fillRect(w * .05 + (i % cols) * dx, h * .29 + Math.floor(i / cols) * dy, dx * .78, dy * .62);
+  // k x k cells a layer, stacked top to bottom in sample order
+  const n = tiers.length, k = Math.max(2, Math.ceil(Math.cbrt(n))), layers = Math.max(2, Math.ceil(n / (k * k)));
+  const at = (i, m) => (i - (m - 1) / 2) * 1.8 / m;
+  cellR = .3 * 1.8 / Math.max(k, layers);
+  cells = tiers.map((t, i) => ({ x: at(i % k, k), z: at(Math.floor(i / k) % k, k), y: at(Math.floor(i / (k * k)), layers),
+    rgb: tierRgb[t] || "83,105,100", glow: 1 - Math.exp(-(map.recent?.[i] || 0) / 8) }));
+}
+function variantColor(model) {
+  const v = variantParts(model), names = [...new Set(catalog.map(x => variantParts(x.id).name))];
+  let i = names.indexOf(v.name);
+  if (i < 0) i = [...v.name].reduce((h, ch) => h * 31 + ch.charCodeAt(0) >>> 0, 7);
+  return rgbOf(WAVE[i % WAVE.length]);
+}
+// one wave per model the working slots named; a variant with any slot in prefill sweeps as prefill
+function drawWaves(slots) {
+  const by = new Map();
+  for (const s of slots) {
+    if (!s.model || (s.state !== "decoding" && s.state !== "prefill")) continue;
+    const w = by.get(s.model) || { model: s.model, prefill: false, slots: 0 };
+    w.prefill ||= s.state === "prefill"; w.slots++;
+    by.set(s.model, w);
+  }
+  waves = [...by.values()].sort((a, b) => a.model < b.model ? -1 : 1).map(w => {
+    const looped = variantParts(w.model).tag === "looped";
+    return { ...w, looped, rgb: variantColor(w.model), label: variantLabel(w.model) || w.model };
+  });
+  const el = $("#cube-waves");
+  el.hidden = !waves.length;
+  html(el, waves.map(w => `<span style="--c:rgb(${w.rgb})"${w.looped ? ' class="looped"' : ""} title="${esc(w.model)} · ${w.slots} slot${w.slots > 1 ? "s" : ""} · ${w.prefill ? "prefill" : "decode"}"><i></i>${esc(w.label)}</span>`).join(""));
+  if (!frame) paintCube();
+}
+function paintCube() {
+  if (!cube) return;
+  const { clientWidth: w, clientHeight: h } = mapCanvas;
+  if (!w || !h || document.hidden) return;
+  const dpr = Math.min(2, devicePixelRatio || 1);
+  if (mapCanvas.width !== Math.round(w * dpr) || mapCanvas.height !== Math.round(h * dpr)) {
+    mapCanvas.width = Math.round(w * dpr);
+    mapCanvas.height = Math.round(h * dpr);
+  }
+  cube.setTransform(dpr, 0, 0, dpr, 0, 0);
+  cube.clearRect(0, 0, w, h);
+  const scale = Math.min(w * .237, h * .235), cx = w * .56, cy = h * .47;
+  const c = Math.cos(angle), s = Math.sin(angle), tilt = .47;
+  const rgb = $("#tuner").dataset.mode === "prefill" ? "255,182,102" : "112,247,220";
+  const point = ([x, y, z]) => {
+    const u = x * c - z * s, v = x * s + z * c;
+    const depth = y * Math.sin(tilt) + v * Math.cos(tilt), p = scale * 5 / (5 + depth);
+    return [cx + u * p, cy + (y * Math.cos(tilt) - v * Math.sin(tilt)) * p];
+  };
+  const path = vertices => {
+    cube.beginPath();
+    vertices.map(point).forEach(([x, y], i) => i ? cube.lineTo(x, y) : cube.moveTo(x, y));
+  };
+  const line = (vertices, alpha, width = 1, color = rgb) => {
+    path(vertices);
+    cube.strokeStyle = `rgba(${color},${alpha})`;
+    cube.lineWidth = width;
+    cube.stroke();
+  };
+  const square = y => [[-1,y,-1],[1,y,-1],[1,y,1],[-1,y,1],[-1,y,-1]];
+  cube.save();
+  cube.translate(cx, cy + scale * .59);
+  cube.scale(1, .32);
+  for (const r of [1.36, 1.59, 1.84]) {
+    cube.beginPath();
+    cube.arc(0, 0, scale * r, 0, Math.PI * 2);
+    cube.strokeStyle = "rgba(105,218,205,.19)";
+    cube.setLineDash(r === 1.59 ? [2, 5] : []);
+    cube.stroke();
+  }
+  cube.restore();
+  for (const y of lattice) {
+    const rim = Math.abs(y) === 1;
+    line(square(y), rim ? .65 : .20, rim ? 1.3 : .75);
+    for (const k of lattice) {
+      line([[k,y,-1], [k,y,1]], rim ? .24 : .065, .7);
+      line([[-1,y,k], [1,y,k]], rim ? .24 : .065, .7);
+    }
+  }
+  for (const x of lattice) for (const z of lattice) {
+    const surface = Math.abs(x) === 1 || Math.abs(z) === 1;
+    line([[x,-1,z], [x,1,z]], surface ? .23 : .05, .75);
+  }
+  // every sampled expert: a dot in its tier colour, brighter with recent lookups
+  const dot = Math.max(1.2, scale * cellR * .45);
+  for (const cell of cells) {
+    const [px, py] = point([cell.x, cell.y, cell.z]);
+    cube.fillStyle = `rgba(${cell.rgb},${.16 + .7 * cell.glow})`;
+    cube.fillRect(px - dot / 2, py - dot / 2, dot, dot);
+  }
+  const face = (vertices, color, alpha) => {
+    path(vertices);
+    cube.closePath();
+    cube.fillStyle = `rgba(${color},${alpha})`;
+    cube.fill();
+  };
+  // Y increases downwards: a decode wave falls through the cube, a prefill wave rises faster with a longer trail.
+  waves.forEach((wave, i) => {
+    const phase = paused ? .58 + i / (waves.length + 1) * .3 : (scan * (wave.prefill ? 1.6 : 1) + i / waves.length) % 1;
+    const front = (wave.prefill ? -1 : 1) * (phase * 2.24 - 1.12), dir = wave.prefill ? -1 : 1;
+    const trail = wave.prefill ? .8 : .5;
+    const lit = cells.filter(cell => {
+      const d = (front - cell.y) * dir;
+      return d >= -.14 && d < trail && cell.glow > .04;
+    }).sort((a, b) => (b.x - a.x) * s + (b.z - a.z) * c);
+    for (const cell of lit) {
+      const {x, y: level, z} = cell, r = cellR, a = Math.sign(s) * r, b = Math.sign(c) * r;
+      const opacity = (.25 + .7 * cell.glow) * (1 - Math.abs(front - level) / (trail + .14));
+      face([[x-a,level-r,z-r],[x-a,level-r,z+r],[x-a,level+r,z+r],[x-a,level+r,z-r]], wave.rgb, opacity * .55);
+      face([[x-r,level-r,z-b],[x+r,level-r,z-b],[x+r,level+r,z-b],[x-r,level+r,z-b]], wave.rgb, opacity * .74);
+      face([[x-r,level-r,z-r],[x+r,level-r,z-r],[x+r,level-r,z+r],[x-r,level-r,z+r]], wave.rgb, opacity);
+    }
+    if (Math.abs(front) <= 1) {
+      cube.shadowColor = `rgba(${wave.rgb},.85)`;
+      cube.shadowBlur = wave.looped ? 16 : 10;
+      cube.setLineDash(wave.looped ? [6, 4] : []);
+      line(square(front), wave.looped ? 1 : .8, wave.prefill ? 2 : 1.45, wave.rgb);
+      cube.setLineDash([]);
+      cube.shadowBlur = 0;
+    }
   });
 }
-new ResizeObserver(() => drawExperts(M?.experts_map)).observe(mapCanvas);
+// about 30 frames a second while waves run; idle turns slowly at 10
+function animateCube(now) {
+  const busy = waves.length > 0;
+  if (now - lastFrame >= (busy ? 33 : 100)) {
+    const step = Math.min(120, now - lastFrame);
+    lastFrame = now;
+    angle += step * (busy ? .00023 : .00006);
+    scan += step * .00048;
+    paintCube();
+  }
+  frame = requestAnimationFrame(animateCube);
+}
+function syncCube() {
+  motion.setAttribute("aria-pressed", String(paused));
+  motion.setAttribute("aria-label", paused ? "Play cube motion" : "Pause cube motion");
+  motion.title = motion.getAttribute("aria-label");
+  text(motion, paused ? "▷" : "Ⅱ");
+  const running = cube && cubeVisible && !document.hidden && !paused;
+  if (running && !frame) frame = requestAnimationFrame(animateCube);
+  if (!running && frame) { cancelAnimationFrame(frame); frame = 0; }
+  if (!running) paintCube();
+}
+motion.onclick = () => { paused = !paused; syncCube(); };
+reducedMotion.addEventListener("change", e => { paused = e.matches; syncCube(); });
+document.addEventListener("visibilitychange", syncCube);
+new ResizeObserver(() => { if (!frame) paintCube(); }).observe(mapCanvas);
+new IntersectionObserver(([entry]) => { cubeVisible = entry.isIntersecting; syncCube(); }).observe($("#tuner"));
+syncCube();
 
 /* ---- Speed ---- */
 const SC = ["#79F2D6", "#FFB66C", "#A0CEFF", "#D69FF3", "#E3CB76", "#82BFCC", "#ABD481", "#FF94A2"], SD = ["", "7 3", "1.5 3", "8 3 1.5 3"];
@@ -643,6 +786,7 @@ function drawEngine(live, eng) {
   text($("#tuner-queued"), reading(counts.queue_depth));
   text($("#tuner-context"), reading(eng.max_context));
   text($("#tuner-kv"), eng.kv?.toUpperCase() || "—");
+  drawWaves(M?.slots || []);
 }
 
 draw();
