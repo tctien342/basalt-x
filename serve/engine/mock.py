@@ -5,6 +5,7 @@ import threading
 import time
 from typing import Iterator, Protocol
 
+from serve.api.logprobs import LPIDS_KEY, MARK_KEY, token as logprob_token
 from serve.engine.slots import AdmissionQueue
 from serve.prompt import PromptText
 from serve.util.text import IM_END
@@ -33,6 +34,10 @@ class MockEngine:
                                                                                  else script)]
         self.script, self.turns = self.scripts[0], 0
         self.last_prompt: list[int] = []
+        # the engine's `mark=` as far as a bridge test can see it: the prefixes marked so far (what a slot's checkpoint keeps),
+        # and per request how many prompt tokens a kept prefix covered (what the engine would not read again)
+        self.checkpoints: list[tuple[int, ...]] = []
+        self.reused: list[int] = []
 
     def queue_depth(self) -> int:
         with self.cv:
@@ -62,9 +67,18 @@ class MockEngine:
                 self.cv.notify_all()
 
     def _run(self, ids, max_new, sampling, cancel, embeddings=None):
+        mark = (sampling or {}).get(MARK_KEY)
         if isinstance(ids, PromptText):
+            if isinstance(mark, int) and not isinstance(mark, bool) and mark > 0:
+                from serve.engine.process import mark_tokens
+                mark = mark_tokens(ids, mark)      # the engine's byte offset is a token index of the ids
             ids = ids.ids()          # the raw APIs' prompt: the engine tokenizes
         self.requests.append((list(ids), dict(sampling or {})))
+        prompt = tuple(ids)
+        self.reused.append(max((len(c) for c in self.checkpoints if prompt[:len(c)] == c), default=0))
+        if isinstance(mark, int) and not isinstance(mark, bool) and 0 < mark < len(prompt) and prompt[:mark] not in self.checkpoints:
+            self.checkpoints.append(prompt[:mark])
+        lpids = (sampling or {}).get(LPIDS_KEY)
         self.last_prompt = list(ids)
         self.last_embeddings = embeddings
         script = self.script
@@ -79,4 +93,7 @@ class MockEngine:
                 return
             if self.delay:
                 time.sleep(self.delay)
-            yield t
+            if lpids:   # the engine's lpids=: the pick at -0.1, the asked ids in the asked order at -0.5, -1.0, ...
+                yield logprob_token(t, (t, -0.1, [(i, -0.5 * (k + 1)) for k, i in enumerate(lpids)]))
+            else:
+                yield t

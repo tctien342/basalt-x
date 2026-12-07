@@ -7,6 +7,12 @@ from __future__ import annotations
 
 # the engine-side key of a request: the handler stores the checked count of alternatives there
 REQUEST_KEY = "_logprobs"
+# `sampling[LPIDS_KEY] = [token id, ...]`: log probabilities of exactly these tokens (the engine's `lpids=` key)
+LPIDS_KEY = "_lpids"
+MAX_LPIDS = 512
+# `sampling[MARK_KEY] = <int>`: the engine's `mark=` (a prompt read stops there with a conversation checkpoint its slot keeps);
+# a BYTE offset (one of the prompt's cut offsets) for a PromptText prompt, a token index for an id list
+MARK_KEY = "_mark"
 MAX_TOP = 20                                         # OpenAI's limit on top_logprobs, and the engine's
 
 
@@ -31,6 +37,18 @@ def checked(req: dict) -> int | None:
 def engine_key(top: int | None) -> str:
     """The engine protocol's ` logprobs=K`, or nothing."""
     return f" logprobs={int(top)}" if isinstance(top, int) and not isinstance(top, bool) and top >= 0 else ""
+
+
+def lpids_key(ids) -> str:
+    """The engine protocol's ` lpids=<id>,<id>,...` (1..512 token ids; every sent pick then has a P line whose alternatives are
+    these ids in this order), or nothing for None. ValueError for a list the engine would refuse."""
+    if ids is None:
+        return ""
+    ids = list(ids)
+    if not 1 <= len(ids) <= MAX_LPIDS or any(isinstance(i, bool) or not isinstance(i, int) or i < 0 for i in ids) \
+            or len(set(ids)) != len(ids):
+        raise ValueError(f"lpids: 1 to {MAX_LPIDS} distinct token ids")
+    return " lpids=" + ",".join(str(i) for i in ids)
 
 
 def parse_line(fields: list[str]) -> tuple[int, float, list[tuple[int, float]]] | None:

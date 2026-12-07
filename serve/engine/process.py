@@ -9,7 +9,11 @@ Protocol (one line each):
     GEN-family command or `PMATCH <handle> loop=1` (after any `lora=`) selects the looped run and its own conversations.
   * solo: `GEN <max_new> [k=v ...] <ids>` (GENI with embeddings) -> `T <id>`, `PP <read> <total> ...`,
     `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
-    `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `ERR ...` is a failure; a prompt that does not fit the
+    `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `lpids=<id>,<id>,...` (1..512
+    distinct ids; `sampling["_lpids"]`) gives every sent pick a `P` line (a slot's `BP`) without `logprobs=K`, whose alternatives are exactly those
+    ids in that order: `P <pick> <lp> <id>:<lp> ...` with `lp = logit - logsumexp(row)`. `mark=<pos>` (`sampling["_mark"]`) stops the prompt read
+    at `pos` with a checkpoint the slot keeps, so a later prompt with the same first `pos` tokens reads only the rest: a token index on a
+    GEN, a BYTE offset (one of the `cut` offsets) on a GENT or PROMPT, which the engine turns into a token index. `ERR ...` is a failure; a prompt that does not fit the
     context is `ERR <context_overflow|context_no_room> prompt=N [max_new=N] context=N [slot=N]: <message>`.
   * any time after READY: `CONV parked=N bytes=N evictions=N refused=N [restored=N restored_ms=X]`, the conversation cache's
     figures after a park or a restore (never a reply line, like INFO).
@@ -18,7 +22,8 @@ Protocol (one line each):
     afresh at each `cut` byte offset, an encoder's segment boundary) and answers like a GEN, with
     `PT <n> <max_new>` before the first PP line. `clip=1` cuts max_new to the room the context leaves after the prompt.
     The slot and batch forms are SGENT and BGENT; the server uses only GENT.
-  * held prompts (--batch): `PROMPT <nbytes> [plain=a:b,...] [cut=c,...]` + text (the engine tokenizes) or `PROMPTI [img] <ids>` ->
+  * held prompts (--batch): `PROMPT <nbytes> [plain=a:b,...] [cut=c,...] [mark=<byte offset>]` + text (the engine tokenizes) or
+    `PROMPTI [img] [mark=<token index>] <ids>` (the mark belongs to the held prompt: the GEN lines that name its handle carry none) ->
     `PROMPT <handle> <n>` at once, even while a request runs (or `PROMPT ERR <why>`). `PMATCH <handle>` -> `PMATCH
     <handle> <match>:<held> ...`, one pair per slot: the tokens of the prompt the slot's idle conversation continues
     (its reply the client sent back, cut into other pieces, still counts; another conversation sharing a head does not)
@@ -59,8 +64,8 @@ from pathlib import Path
 
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY, engine_key as grammar_key, gprompt_key
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
-from serve.api.logprobs import REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, parse_line as logprob_line, \
-    token as logprob_token
+from serve.api.logprobs import LPIDS_KEY, MARK_KEY, REQUEST_KEY as LOGPROBS_KEY, engine_key as logprobs_key, lpids_key, \
+    parse_line as logprob_line, token as logprob_token
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
 from serve.engine.flags import flag_value
@@ -205,6 +210,23 @@ FATAL_PREFIXES = ("ERR verify: timed out at layer ", "ERR verify batch: timed ou
 REQUEST_ERRS = ("prompt (", "bad request:", "sampling ", "logit_bias:", "grammar:", "ppl:",
                 "a token id is outside the vocabulary", "this engine was started without --vision",
                 "the prompt cannot end in an image")
+
+
+def mark_tokens(text: PromptText, mark: int) -> int:
+    """A BYTE offset `mark` into a text prompt as the token index it falls at: the tokens of the text before it, tokenized on
+    their own (a cut starts tokenizing afresh, so the offset must be one of the prompt's cut offsets). ValueError when it is
+    not a character boundary or leaves no token before or after it, as the engine's `mark=` refuses it."""
+    body = text.body.encode("utf-8")
+    try:
+        chars = len(body[:mark].decode("utf-8"))
+    except UnicodeDecodeError:
+        raise ValueError("mark: not a character boundary") from None
+    cuts = [c for c in text.cuts if c < chars]
+    before = text.tok.encode(text.body[:chars], parse_special=True, plain=text.plain, cuts=cuts) \
+        if text.plain or cuts else text.tok.encode(text.body[:chars], parse_special=True)
+    if not 0 < mark < len(body) or not 0 < len(before) < len(text.ids()):
+        raise ValueError("mark: inside the prompt")
+    return len(before)
 
 
 def request_err(err: str, shown: str | None = None) -> ValueError:
@@ -1069,7 +1091,20 @@ class ProcessEngine:
         if isinstance(wide, int) and not isinstance(wide, bool) and wide >= 0:
             keys += f" think_wide={wide}"   # max thinking: the engine thinks with its wide expert count until this token
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
-            + gram + gp + rk + logprobs_key(sampling.get(LOGPROBS_KEY))
+            + gram + gp + rk + logprobs_key(sampling.get(LOGPROBS_KEY)) + lpids_key(sampling.get(LPIDS_KEY))
+
+    @staticmethod
+    def mark_value(sampling) -> int | None:
+        """`sampling["_mark"]`: the prompt read stops here with a checkpoint the slot keeps (the engine's `mark=`): a BYTE offset
+        into a PromptText prompt (one of its cut offsets), a token index into an id list. None when unset or not a positive int."""
+        mark = (sampling or {}).get(MARK_KEY)
+        return mark if isinstance(mark, int) and not isinstance(mark, bool) and mark > 0 else None
+
+    @classmethod
+    def _mark_arg(cls, sampling) -> dict:
+        """`mark=` for _hold_prompt, only when the request has one."""
+        mark = cls.mark_value(sampling)
+        return {"mark": mark} if mark else {}
 
     @staticmethod
     def projection_key(sampling: dict) -> str:
@@ -1468,7 +1503,7 @@ class ProcessEngine:
         self.progress = None
         self._reset_read()
         self._reset_windows()
-        handle, n = self._hold_prompt(ids, embeddings)
+        handle, n = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling))
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
@@ -1505,7 +1540,7 @@ class ProcessEngine:
         def attach(match: bool = True) -> None:       # the control lines are held: the prompt on this engine, and what its slots cover of it
             nonlocal handle, meet, epoch
             if held["gen"] != self.gen:             # the engine restarted while this request waited: hold it again
-                handle, _ = self._hold_prompt(ids, embeddings)
+                handle, _ = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling))
                 held.update(handle=handle, gen=self.gen)
                 meet, epoch = [], []
             if match and (not meet or epoch != self.slot_epoch):
@@ -1781,7 +1816,7 @@ class ProcessEngine:
                                 # the engine holds a bounded number of prompts and newer requests' may have pushed this
                                 # one out while it waited: it is held again before the request asks again
                                 self._send(f"PFREE {handle}")
-                                handle, _ = self._hold_prompt(ids, embeddings)
+                                handle, _ = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling))
                                 held["handle"] = handle
                             continue
                         with self.slot_cv:
@@ -1949,18 +1984,20 @@ class ProcessEngine:
         self._hold(slot, run_size + len(gen) - 1 if gen else 0, cancelled=cancelled)
         self.slot_used[slot] = time.time()
 
-    def _hold_prompt(self, ids, embeddings):
+    def _hold_prompt(self, ids, embeddings, mark: int | None = None):
         """Hand the engine the prompt once: its text to tokenize, or its ids (a picture's request, a continued one).
-        The engine answers at once, whatever it is doing. Returns (handle, tokens)."""
+        The engine answers at once, whatever it is doing. Returns (handle, tokens). `mark` (ProcessEngine.mark_value) goes on
+        the PROMPT / PROMPTI line: every request that names the handle then stops its read there with a kept checkpoint."""
+        word = f" mark={int(mark)}" if mark else ""
         with self.prompt_lock:                  # the answers come in the order the prompts were sent
             try:
                 with self.wlock:
                     q, gen, proc = self.prompt_q, self.gen, self.proc
                     if isinstance(ids, PromptText):
                         body = ids.text
-                        self.proc.stdin.write(f"PROMPT {len(body.encode('utf-8'))}{ids.header_words()}\n{body}")
+                        self.proc.stdin.write(f"PROMPT {len(body.encode('utf-8'))}{ids.header_words()}{word}\n{body}")
                     else:
-                        self.proc.stdin.write("PROMPTI" + (" img" if embeddings else "") + " " +
+                        self.proc.stdin.write("PROMPTI" + (" img" if embeddings else "") + word + " " +
                                               ",".join(str(int(t)) for t in ids) + "\n")
                     self.proc.stdin.flush()
             except (OSError, AttributeError):
@@ -2149,8 +2186,11 @@ class ProcessEngine:
         if loop and not self.loop_depth:
             raise EngineError("the engine was started without the loop")
         text = ids if isinstance(ids, PromptText) else None
+        mark = self.mark_value(sampling)
         if text is not None and (embeddings or not self.info.get("text_prompt")):
-            ids, max_new = text.resolve(int(max_new), self.max_context)    # this engine takes ids
+            if mark:
+                mark = mark_tokens(text, mark)       # this engine takes ids: the byte offset is a token index then
+            ids, max_new = text.resolve(int(max_new), self.max_context)
             text = None
         if getattr(self, "batch", 0):
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
@@ -2162,7 +2202,7 @@ class ProcessEngine:
         self._reset_read()
         self.prefill_tok_s_mean = None
         keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") \
-            + (" loop=1" if loop else "")
+            + (" loop=1" if loop else "") + (f" mark={mark}" if mark else "")
         head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         try:
             if text is not None:
