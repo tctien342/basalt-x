@@ -3,7 +3,11 @@
 A fake engine behind the real ProcessEngine logs what it receives (`in <slot>` per BGEN line the moment it arrives) and what it
 answers (`out <slot>` per block), and gathers BGEN lines into one pass as the real engine does with lines that are in its input
 together: it answers none of a group before the whole group (`--gather N`) is in. Each decision's block carries its own numbers
-(the lp of its prompt's last id k is -0.kk, the DONE's reused is k), so a block read by the wrong request shows."""
+(the lp of its prompt's last id k is -0.kk, the DONE's reused is k), so a block read by the wrong request shows.
+
+`--cont`: the real slots but 0 answer as the real engine did in the DB3 window (evidence-systemone/tap/new3/decisions.json, the
+`serial` lists of slots 1-3): the block ends `BADM <slot> 2` (the slot goes on, no token yet) and the token comes later as the
+slot's own BP / BT / BDONE lines. The pass's refusal is the engine's recorded text."""
 from __future__ import annotations
 
 import subprocess
@@ -23,6 +27,7 @@ args = sys.argv[1:]
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default
 fit, batch, gather = int(opt("--fit", 4)), int(opt("--decision-batch", 0)), int(opt("--gather", 1))
+cont, late = "--cont" in args, float(opt("--late", 0.15))
 log, lock = open(opt("--log"), "a"), threading.Lock()
 def note(text):
     with lock:
@@ -65,7 +70,21 @@ def answer(l):
     note("out " + str(slot))
     if k == 50 and h not in refused:               # the pass cannot answer it
         refused.add(h)
-        say("ERR BGEN: no slotless answer (test)")
+        say(f"ERR BGEN: no slotless answer for slot {slot} (a decision with a mark and a root of its own, in the pass's pockets)")
+        return
+    if cont and 1 <= slot < fit:       # the recorded block of a real slot, then the slot's own lines
+        n = len(ids)
+        for x in (f"XSLOT {slot} 0 0 0 0 0 0 -", "INFO kv_pool_free_cells=2096796 kv_pool_total_cells=2097152", "RESUME 0",
+                  "PP 8 %d 22 355.8" % n, "PP 43 %d 130 329.7" % n, "PP %d %d 261 877.8" % (n - 1, n), "REUSED 0",
+                  "INFO kv_pool_free_cells=2096796 kv_pool_total_cells=2097152",
+                  "DONE 0 %d 261.0 0.0 length 0 0 %d 0 0 0 0 0.0 %d 0 0" % (n, k, n), f"BADM {slot} 2"):
+            say(x)
+
+        def tail():
+            say(f"BP {slot} 3 -0.{k:02d} 3:-0.{k:02d} 4:-1.5")
+            say(f"BT {slot} 3")
+            say(f"BDONE {slot} 1 length 7.5 0 0 1 0 0 0")
+        threading.Timer(late, tail).start()
         return
     say(f"P 3 -0.{k:02d} 3:-0.{k:02d} 4:-1.5")
     say("T 3")
@@ -98,13 +117,13 @@ except BaseException:
 
 
 class Pipe(unittest.TestCase):
-    def engine(self, d: str, decision_batch: int = 8, gather: int = 8):
+    def engine(self, d: str, decision_batch: int = 8, gather: int = 8, cont: bool = False, late: float = 0.15):
         script = Path(d) / "fake_engine.py"
         script.write_text(FAKE, encoding="utf-8")
         self.log = Path(d) / "events.log"
         real = subprocess.Popen
         extra = ["--max-running", "4", "--fit", "4", "--log", str(self.log), "--gather", str(gather),
-                 *(["--decision-batch", str(decision_batch)] if decision_batch else [])]
+                 *(["--decision-batch", str(decision_batch)] if decision_batch else []), *(["--cont", "--late", str(late)] if cont else [])]
         with mock.patch.object(subprocess, "Popen", lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
             engine = ProcessEngine("basalt", extra)
         return engine
@@ -170,7 +189,7 @@ class Pipe(unittest.TestCase):
     def test_a_line_the_pass_refuses_is_sent_again_the_ordinary_way(self):
         ks = [11, 12, 13, 50, 15, 16, 17, 18]
         with tempfile.TemporaryDirectory() as d:
-            engine = self.engine(d)
+            engine = self.engine(d, cont=True)         # the refused one goes on in a real slot, as the engine did in DB3
             got = self.run_all(engine, ks)
             engine.unload()
             events = self.events()
@@ -190,6 +209,49 @@ class Pipe(unittest.TestCase):
             events = self.events()
         self.check_blocks(got, ks)                                                       # the cancelled one still read its own block
         self.assertNotIn("stop", events)                                                 # nobody is STOPped at another request's line
+
+    def idle(self, engine):
+        end = time.monotonic() + 5
+        while any(engine.slot_busy) and time.monotonic() < end:
+            time.sleep(0.01)
+        return not any(engine.slot_busy)
+
+    def test_a_real_slot_that_goes_on_gives_its_token_from_its_own_lines(self):
+        # slots 1-3 answer `BADM <slot> 2` (DB3: this was a decision with no log probabilities, a 500) and the slot is not free yet
+        ks = list(range(11, 19))
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d, cont=True)
+            got = self.run_all(engine, ks)
+            self.assertTrue(self.idle(engine))                                         # every slot freed at its BDONE
+            engine.unload()
+            events = self.events()
+        self.check_blocks(got, ks)
+        self.assertEqual([e.split()[0] for e in events], ["in"] * 8 + ["out"] * 8)
+        for k, (pick, sampling) in got.items():
+            self.assertEqual(int(pick), 3, k)
+        # real slots 1-3: the BDONE's figures joined the block's own DONE; slot 0 and the numbers past the slots: the pass's block
+        decode = sorted(sampling[logprobs.DONE_KEY]["decode_ms"] for _, sampling in got.values())
+        self.assertEqual(decode, [1.0] * 5 + [7.5] * 3)
+
+    def test_a_cancelled_decision_in_a_slot_that_goes_on_frees_the_slot_at_its_bdone(self):
+        ks = list(range(21, 25))
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d, decision_batch=4, gather=4, cont=True, late=1.5)    # its lines come after the cancel
+            got = self.run_all(engine, ks, cancel_after=23)
+            self.assertTrue(self.idle(engine))
+            engine.unload()
+            events = self.events()
+        self.assertEqual(sorted(got), ks)
+        self.assertIn("stop", events)                                                  # the slot is BSTOPped, not left running
+
+    def test_the_slot_a_decision_went_on_in_serves_the_next_one(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d, cont=True)
+            for k in (11, 12, 13, 14, 15, 16):                                         # one after the other, on real slots
+                got = self.run_all(engine, [k])
+                self.check_blocks(got, [k])
+                self.assertTrue(self.idle(engine))
+            engine.unload()
 
     def test_no_decision_batch_in_info_the_lines_go_one_at_a_time(self):
         ks = list(range(31, 39))

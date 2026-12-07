@@ -1580,7 +1580,7 @@ class ProcessEngine:
         ok = yield from self._take_control(cancel, n, pipe=True)
         if not ok:
             return True
-        born, ticket, slot, real, reading = self.gen, {}, None, False, False
+        born, ticket, slot, real, reading, cont, own = self.gen, {}, None, False, False, False, None
         try:
             with self.slot_cv:
                 if cancel.is_set():
@@ -1622,8 +1622,14 @@ class ProcessEngine:
             if result and result[0] in ("slotless", "wait"):
                 return False
             if isinstance(self.last, dict) and self.last is not last0:
-                sampling[DONE_KEY] = self.last
-            return True
+                own = self.last
+            # BADM <slot> 1|2 on a real slot: the admission is over but the slot goes on (the token, with its log probabilities, comes
+            # from its first window as BP/BT/BDONE lines of the slot): nothing is answered yet and the slot is not free
+            cont = real and bool(result and result[0] == "badm" and result[1])
+            if not cont:
+                if own is not None:
+                    sampling[DONE_KEY] = own
+                return True
         finally:
             try:
                 if reading and not self._ctl_erred and self.gen == born and self.alive():
@@ -1633,11 +1639,69 @@ class ProcessEngine:
             with self.slot_cv:
                 if ticket in self.pipe:
                     self.pipe.remove(ticket)
-                if real and self.gen == born:
+                if real and self.gen == born and not cont:
                     self.slot_used[slot] = time.time()
                     self.slot_busy[slot] = False
                 self.slot_cv.notify_all()
             self._release_control(pipe=True)
+        # the control lines are given back: the slot's own lines are read on its queue, as the ordinary path does
+        yield from self._pipelined_slot(slot, born, cancel, own)
+        if own is not None:
+            sampling[DONE_KEY] = own
+        return True
+
+    def _pipelined_slot(self, slot: int, born: int, cancel, own):
+        """The rest of a decision that went on in a real slot (`BADM <slot> 2`): yields its token (with the log probabilities of the
+        BP line before it) and ends at the slot's BDONE, which completes `own` (the request's DONE figures, a list of one so the
+        caller sees the change). The slot is freed here; a consumer that leaves early BSTOPs it and waits for its BDONE."""
+        q, silence, heard, beat = self.slot_q[slot], float(self.silence_s or 0), time.monotonic(), time.monotonic()
+        lp, stop_sent, ended = None, False, False
+        try:
+            while True:
+                try:
+                    last = max(heard, getattr(self, "batch_progress", 0.0))
+                    line = q.get(timeout=0.5 if not silence else max(0.0, min(0.5, last + silence - time.monotonic())))
+                except queue.Empty:
+                    if silence and time.monotonic() >= max(heard, getattr(self, "batch_progress", 0.0)) + silence:
+                        raise self._batch_timeout(self.proc, f"the engine stopped answering batch slot {slot}")
+                    if cancel.is_set() and not stop_sent:
+                        self._send(f"BSTOP {slot}")
+                        stop_sent = True
+                    if time.monotonic() - beat >= 10.0:
+                        beat = time.monotonic()
+                        yield None
+                    continue
+                heard = beat = time.monotonic()
+                if line is None:
+                    raise self._died()
+                if line.startswith("BP "):
+                    lp = logprob_line(line.split()[2:])
+                elif line.startswith("BT "):
+                    self._count_window(len(line.split()) - 2)
+                    for t in line.split()[2:]:
+                        tok, lp = logprob_token(int(t), lp), None
+                        if not cancel.is_set():
+                            yield tok
+                elif line.startswith("BDONE "):
+                    f = line.split()
+                    ended = True
+                    self._note_bdone(slot, f)
+                    if own is not None:
+                        with self.slot_cv:
+                            self.last = own
+                            self._bdone_last(f)
+                            own.update(self.last)
+                    return
+        finally:
+            with self.slot_cv:
+                mine = self.gen == born
+            if mine and not ended:
+                self._release_slot_when_done(slot, None, wait_s=self.BDONE_WAIT_S, cancel=cancel, born=born)
+            elif mine:
+                with self.slot_cv:
+                    self.slot_used[slot] = time.time()
+                    self.slot_busy[slot] = False
+                    self.slot_cv.notify_all()
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                           pin_session=False, *, ucen=False, lora=0, loop=False):

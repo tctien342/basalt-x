@@ -1365,6 +1365,9 @@ def make_handler(target: Service | Router):
                                                                       arm.alias, path), cancel)
             except systemone.Cancelled:
                 raise ClientGone from None
+            except Exception as e:      # the reply is an empty 500 (or a 400): the class and message of what failed go to the log
+                print(f"[server] warning: {path} failed: {type(e).__name__}: {e}", flush=True)
+                raise
             body_began = time.monotonic()
             body = systemone.decisions_body(result, arm) if parsed.beta else systemone.systemone_body(result)
             timing = result.timing   # validation joins the engine requests' render and tokenize, the turn their queue
