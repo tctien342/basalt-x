@@ -61,6 +61,10 @@ Flow Request::parse() {
     req_score = -1;
     req_score_top = 20;
     req_logprobs = -1;   // logprobs=K (0..20): each sent pick's log probability and the row's K likeliest tokens
+    req_lpids.clear();   // lpids=id,id,...: the log probabilities of these tokens instead (logprobs=0's P lines)
+    req_mark = -1;       // mark=N: a checkpoint at prompt token N that the slot keeps
+    std::string lpids_text;
+    bool lpids_given = false;
     req_clip = 0;   // clip=1 (GENT): max_new is a cap, cut to the room the context leaves after the prompt
     req_loop_mode = req_loop_phase = 0;
     req_loop_close = req_loop_tool = -1;
@@ -106,6 +110,8 @@ Flow Request::parse() {
             else if (key == "seed") { req_seed = std::strtoull(tok.c_str() + eq + 1, nullptr, 10); req_seed_given = true; }
             else if (key == "relax") req_relax = fv;
             else if (key == "logprobs") req_logprobs = std::atoi(tok.c_str() + eq + 1);
+            else if (key == "lpids") { lpids_text = tok.substr(eq + 1); lpids_given = true; }
+            else if (key == "mark") req_mark = std::strtoll(tok.c_str() + eq + 1, nullptr, 10);
             else if (key == "clip") req_clip = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl") req_ppl = std::atoi(tok.c_str() + eq + 1);
             else if (key == "ppl_t") req_ppl_t = std::atoi(tok.c_str() + eq + 1);
@@ -166,6 +172,15 @@ Flow Request::parse() {
         std::printf("ERR sampling %s\n", bad);
         return Flow::next;
     }
+    if (lpids_given) {
+        std::string lerr;
+        if (!parse_lpids(lpids_text, runtime_.n_vocab, req_lpids, lerr)) {
+            req_lpids.clear();
+            std::printf("ERR sampling lpids: %s\n", lerr.c_str());
+            return Flow::next;
+        }
+        req_logprobs = 0;   // a P line for every sent pick; its alternatives are the asked ids
+    }
 
     if (req_bias_present) {
         std::string bias_error;
@@ -203,6 +218,7 @@ Flow Request::parse() {
                 pe = "the held prompt is gone";
             } else {
                 ids.assign(it->second.ids.begin(), it->second.ids.end());
+                if (req_mark < 0) req_mark = it->second.mark;   // the mark the prompt was held with (PROMPT ... mark=)
                 std::vector<int64_t> more;
                 ids_ok = *after != '+' || cli::parse_i64_list(after + 1, more, pe);
                 // what follows the held prompt is the reply so far, unless reply=N says it began earlier (the held
@@ -220,6 +236,10 @@ Flow Request::parse() {
         return Flow::next;
     }
     n = (int64_t) ids.size();
+    if (req_mark >= 0 && (req_mark < 1 || req_mark >= n)) {   // (the last token is the first generated token's row, never a mark)
+        std::printf("ERR bad request: mark: 1 to the prompt's token count minus one (%lld of %lld tokens)\n", (long long) req_mark, (long long) n);
+        return Flow::next;
+    }
 
     if (!req_grammar_text.empty() && runtime_.grammar_vocab) {
         std::string gerr;

@@ -60,6 +60,8 @@ protected:
     int req_score_top{};
     int req_clip{};
     int req_logprobs{};   // logprobs=K: a P line ahead of every sent pick, with the K likeliest tokens (-1: off)
+    std::vector<int32_t> req_lpids{};   // lpids=: the P line's alternatives are these tokens, in this order (req_logprobs is then 0)
+    int64_t req_mark{};   // mark=<token index>: the prompt read stops here with a checkpoint the slot keeps (-1: none)
     std::vector<float> req_bias{};
     std::string emb_path{};
     std::vector<int64_t> ids{};
@@ -137,12 +139,13 @@ protected:
     int64_t turn_at{};
     int64_t root_at{};
     int64_t media_at{};
+    int64_t mark_at{-1};   ///< mark=: the client's shared-prefix stop (req_mark when it is a stop of this read), -1 for none
     /// near-tail stops of a long read (tail_stops), -1 for none
     int64_t tail_at[2]{-1, -1};
     /// Whether the read stops at `to` with a conversation checkpoint: the root, the end of the last picture, a near-tail
-    /// stop, the turn.
+    /// stop, the client's mark, the turn.
     bool part_checkpoint(int64_t to) const {
-        return to == turn_at || to == root_at || to == media_at || to == tail_at[0] || to == tail_at[1];
+        return to == turn_at || to == root_at || to == media_at || to == tail_at[0] || to == tail_at[1] || to == mark_at;
     }
     int64_t at{};
     int64_t fold_p0{};

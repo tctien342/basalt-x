@@ -309,12 +309,13 @@ int Runtime::init_protocol() {
             const size_t lead = tk[0] == "PROMPT" ? 1 : tk[0] == "GENT" ? 2 : 3;   // the command, [the slot,] max_new
             std::string head = tk[0] == "PROMPT" ? tk[0] : tk[0].substr(0, tk[0].size() - 1);
             long long nbytes = -1;
-            std::string plain_text, cut_text;
+            std::string plain_text, cut_text, mark_text;
             bool sp = true;   // sp=0: tokenize the payload as plain text (no special tokens; the raw-completion API)
             for (size_t i = 1; i < tk.size(); ++i) {
                 if (i < lead) head += " " + tk[i];
                 else if (tk[i].rfind("plain=", 0) == 0) plain_text = tk[i].substr(6);
                 else if (tk[i].rfind("cut=", 0) == 0) cut_text = tk[i].substr(4);
+                else if (tk[i].rfind("mark=", 0) == 0) mark_text = tk[i].substr(5);   // a byte offset here, a token index on the GEN line
                 else if (tk[i] == "sp=0") sp = false;
                 else if (tk[i].find('=') != std::string::npos) head += " " + tk[i];
                 else if (nbytes < 0) {
@@ -358,9 +359,28 @@ int Runtime::init_protocol() {
             std::string terr;
             if (!text_tokenizer.encode(payload, sp, spans, cuts, tids, terr)) { line_out = "ERR_GENT tokenizer: " + terr; return true; }
             if (tids.empty()) { line_out = "ERR_GENT empty prompt"; return true; }
+            // mark=<byte offset>: one of the cuts, so a token boundary; the prompt's tokens before it are what the text before
+            // the offset tokenizes to on its own (the cut starts tokenizing afresh).  The line carries the token index.
+            int64_t mark_tok = -1;
+            if (!mark_text.empty()) {
+                char* me = nullptr;
+                const unsigned long long mb = std::strtoull(mark_text.c_str(), &me, 10);
+                std::vector<int32_t> before;
+                std::string merr;
+                std::vector<size_t> below;
+                for (const size_t c : cuts)
+                    if (c < mb) below.push_back(c);
+                if (*me != '\0' || me == mark_text.c_str() || std::find(cuts.begin(), cuts.end(), (size_t) mb) == cuts.end() ||
+                    !text_tokenizer.encode(std::string_view(payload).substr(0, (size_t) mb), sp, spans, below, before, merr) ||
+                    before.empty() || before.size() >= tids.size() || !std::equal(before.begin(), before.end(), tids.begin())) {
+                    line_out = "ERR_GENT bad mark: a byte offset that is one of the cut offsets and a token boundary inside the text";
+                    return true;
+                }
+                mark_tok = (int64_t) before.size();
+            }
             if (tk[0] == "PROMPT") {
                 const size_t n = tids.size();
-                const uint64_t handle = hold_prompt({std::move(tids), false});
+                const uint64_t handle = hold_prompt({std::move(tids), false, mark_tok});
                 std::printf("PROMPT %llu %zu\n", (unsigned long long) handle, n);
                 std::fflush(stdout);
                 line_out.clear();
@@ -371,7 +391,7 @@ int Runtime::init_protocol() {
             gent_ids[seq] = std::move(tids);
             constexpr size_t kGentIdsMax = 256;
             while (gent_ids.size() > kGentIdsMax) gent_ids.erase(gent_ids.begin());   // cap unclaimed requests
-            line_out = head + " @" + std::to_string(seq);
+            line_out = head + (mark_tok >= 0 ? " mark=" + std::to_string(mark_tok) : std::string()) + " @" + std::to_string(seq);
             return true;
         };
         while (getline_fd(l)) {

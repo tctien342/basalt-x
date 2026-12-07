@@ -198,6 +198,7 @@ Flow Request::complete() {
             sl.cvec = runtime_.cvec_cached;
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
+            sl.lp_ids = req_lpids;
                             sl.guard = std::move(gguard);   // the request's grammar, already past the tokens the request decoded here
             // the slot keeps its conversation's chain: the deepest checkpoints (its next turn, earlier turns' ends) and
             // its shortest (the system prompt, which other requests may share); below --prompt-cache 4, its shortest and

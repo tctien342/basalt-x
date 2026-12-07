@@ -216,6 +216,7 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
         return true;
     }
     std::vector<float> lp_rows;   // a logprobs slot's kept rows (row_logprobs)
+    std::vector<float> lp_logits;   // an lpids slot's row: its head logits, from which the asked ids' values are read
     bool grammar_dead = false;    // the grammar allowed no token: the slot ends as an error after this window
     const auto failed = [&](const std::string& m) {
         std::printf("ERR %s\n", m.c_str());
@@ -299,9 +300,16 @@ bool Runtime::slot_window_accept(int b, SlotWin& w) {
     }
     for (int i = 0; i <= emit_a && fin == nullptr; ++i) {
         const int32_t y = out_[(size_t) i];
-        if (sl.lp_top >= 0)   // ahead of the BT line
-            basalt::protocol::emit_text("BP " + std::to_string(b) +
-                                        logprob_fields(lp_rows.data() + (size_t) i * basalt::kernels::kLogprobStride, y, sl.lp_top) + "\n");
+        if (sl.lp_top >= 0) {   // ahead of the BT line
+            const float* lp_row = lp_rows.data() + (size_t) i * basalt::kernels::kLogprobStride;
+            if (sl.lp_ids.empty()) {
+                basalt::protocol::emit_text("BP " + std::to_string(b) + logprob_fields(lp_row, y, sl.lp_top) + "\n");
+            } else {   // lpids=: the asked ids' values from this row's head logits
+                lp_logits.resize((size_t) n_vocab);
+                if (const basalt::model::Result r = s.copy_logits(i, lp_logits.data()); !r.ok()) return failed(r.message);
+                basalt::protocol::emit_text("BP " + std::to_string(b) + lpid_fields(lp_row, lp_logits.data(), y, sl.lp_ids) + "\n");
+            }
+        }
         sl.ids.push_back(i == 0 ? win_[0] : (w.tree_acc >= 0 ? out_[(size_t) i - 1] : win_[(size_t) i]));
         ++sl.produced;
         ++sl.p;

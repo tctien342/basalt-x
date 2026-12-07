@@ -320,6 +320,7 @@ public:
     struct HeldPrompt {
         std::vector<int32_t> ids;
         bool media = false;   ///< its pictures are placed by the request that reads it: a held conversation meets it only as an exact prefix
+        int64_t mark = -1;    ///< PROMPT/PROMPTI mark=: the request that reads it stops at this token with a kept checkpoint (-1: none)
     };
     std::map<uint64_t, HeldPrompt> prompts{};
     /// Prompts held at once at most: past it the oldest goes (a request that never freed its prompt). Every slot's request
@@ -390,6 +391,7 @@ public:
         std::unique_ptr<basalt::program::grammar::Guard> guard;
         std::unique_ptr<basalt::serve::loop_guard::Policy> loop_guard;
         int lp_top = -1;   ///< the request's logprobs=K: a BP line ahead of the BT line for every kept pick (-1: off)
+        std::vector<int32_t> lp_ids;   ///< the request's lpids=: the BP line's alternatives are these tokens (lp_top is then 0)
         // the drafter's side of the slot: the drafts its session left for the slot's next window and their chances, its
         // prompt-lookup history and last proposal
         int32_t dr[basalt::spec::DraftPolicy::kMaxT] = {};

@@ -39,6 +39,7 @@ Flow Request::decode_loop(B& b) {
     const std::vector<int64_t>& eos_ids = runtime_.o.eos_ids;
     std::vector<float> lp_rows;             // logprobs=K: the picks' rows (row_logprobs)
     std::vector<std::string> lp_fields;     // and each pick's P line fields, sent ahead of its T line
+    std::vector<float> lp_logits;           // lpids=: a pick's head logits, from which the asked ids' values are read
     // the decode gap warnings (decode_gaps.hpp): the window record, and this slot's baselines it is judged against
     Clock::time_point prev_emit{};
     double idle0 = runtime_.gap_idle_ms;
@@ -202,8 +203,19 @@ Flow Request::decode_loop(B& b) {
                 std::printf("ERR logprobs: the head logits read failed\n");
                 return Flow::error;
             }
-            for (int i = e0; i <= emit_a; ++i)
-                lp_fields[(size_t) i] = logprob_fields(lp_rows.data() + (size_t) (i - e0) * S, outv[(size_t) i], req_logprobs);
+            for (int i = e0; i <= emit_a; ++i) {
+                const float* lp_row = lp_rows.data() + (size_t) (i - e0) * S;
+                if (req_lpids.empty()) {
+                    lp_fields[(size_t) i] = logprob_fields(lp_row, outv[(size_t) i], req_logprobs);
+                    continue;
+                }
+                lp_logits.resize((size_t) runtime_.n_vocab);   // lpids=: the asked ids' values from this row's head logits
+                if (!b.copy_logits(i, lp_logits.data())) {
+                    std::printf("ERR logprobs: the head logits read failed\n");
+                    return Flow::error;
+                }
+                lp_fields[(size_t) i] = lpid_fields(lp_row, lp_logits.data(), outv[(size_t) i], req_lpids);
+            }
         }
         if (ppl != nullptr) {   // every row scored and committed
             emit_a = a = T - 1;

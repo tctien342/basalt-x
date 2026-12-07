@@ -165,6 +165,20 @@ int run_prompt_parts_test() {
               "--prompt-cache 6: at most six kept, the root and the deepest among them");
     }
     {
+        // mark=: a shared-prefix checkpoint (tokens 1..3) with the turn checkpoint at n - 1 stays with its slot at either budget
+        const std::vector<int32_t> live = {1, 2, 3, 4, 5, 6, 7};
+        std::vector<FakeCk> a = {{{1, 2, 3}, {}}, {{1, 2, 3, 4, 5, 6}, {}}, {{1, 2, 3, 8, 9, 10}, {}}};
+        std::vector<FakeCk> kept;
+        basalt::program::serve::select_slot_checkpoints(a, live, eq, kept);
+        check(kept.size() == 2 && kept[0].ids.size() == 3 && kept[1].ids.size() == 6 && a.size() == 1,
+              "a mark checkpoint on the live path is kept at --prompt-cache below 4 (it is the root when no system root exists)");
+        std::vector<FakeCk> b = {{{1, 2, 3}, {}}, {{1, 2, 3, 4, 5, 6}, {}}, {{1, 2, 3, 8, 9, 10}, {}}};
+        std::vector<FakeCk> kept6;
+        basalt::program::serve::select_slot_checkpoints(b, live, eq, kept6, 6);
+        check(kept6.size() == 2 && kept6[0].ids.size() == 3 && b.size() == 1,
+              "a mark checkpoint on the live path is kept at --prompt-cache 6, the other prompt's branch stays behind");
+    }
+    {
         // the root and the two latest turn ends: a turn after a side request (a guess at the next message, sent with
         // the chat so far) resumes from the turn end before the side request's
         const std::vector<int32_t> live = {1, 2, 3, 4, 5, 6};

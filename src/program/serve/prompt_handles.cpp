@@ -55,6 +55,13 @@ void Runtime::take_prompt_ids(const std::string& cmd) {
         p.media = true;
         at += 3;
     }
+    // PROMPTI [img] [mark=<token index>] <ids>: the mark is the token the reading request stops at with a kept checkpoint
+    while (*at == ' ') ++at;
+    if (std::strncmp(at, "mark=", 5) == 0) {
+        char* after = nullptr;
+        p.mark = std::strtoll(at + 5, &after, 10);
+        at = after;
+    }
     std::vector<int64_t> v;
     std::string pe;
     if (!cli::parse_i64_list(at, v, pe)) {
@@ -64,6 +71,11 @@ void Runtime::take_prompt_ids(const std::string& cmd) {
     }
     p.ids.assign(v.begin(), v.end());
     const size_t n = p.ids.size();
+    if (p.mark != -1 && (p.mark < 1 || (size_t) p.mark >= n)) {
+        std::printf("PROMPT ERR bad request: mark: 1 to the prompt's token count minus one (%lld of %zu tokens)\n", (long long) p.mark, n);
+        std::fflush(stdout);
+        return;
+    }
     const uint64_t handle = hold_prompt(std::move(p));
     std::printf("PROMPT %llu %zu\n", (unsigned long long) handle, n);
     std::fflush(stdout);

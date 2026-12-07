@@ -2,6 +2,9 @@
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
+#include <algorithm>
+#include <array>
+
 namespace basalt::program::serve {
 
 Flow Request::read_prompt() {
@@ -87,6 +90,12 @@ Flow Request::read_prompt() {
         const std::vector<int64_t> stops = tail_stops(ids, floor, turn_at, runtime_.o.turn_token);
         for (size_t i = 0; i < stops.size() && i < 2; ++i) tail_at[i] = stops[i];
     }
+    // mark=N: the client's own stop, a checkpoint at token N that the slot keeps like the turn's (a later prompt that
+    // begins with the same N tokens restores there).  Only inside this read, in a text prompt (a read with pictures
+    // stops at its pictures' edges only), and only with --prompt-cache on; a read that resumes at or past N has it.
+    mark_at = -1;
+    if (runtime_.o.prompt_cache > 0 && req_mark > std::max(resume, read_from) && req_mark < n && runtime_.req_imgs.empty())
+        mark_at = req_mark;
     limit_parts();
     at = read_from;
     // the last window of the last windowed part carries the last prompt token too: the first generated
@@ -94,7 +103,9 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_at, tail_at[0], tail_at[1], turn_at, n - 1}) {
+    std::array<int64_t, 7> stops{root_at, media_at, tail_at[0], tail_at[1], mark_at, turn_at, n - 1};
+    std::sort(stops.begin(), stops.end());   // (the mark can fall between any two of the others)
+    for (const int64_t to : stops) {
         if (to <= at) continue;
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled
