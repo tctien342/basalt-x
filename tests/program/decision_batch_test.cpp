@@ -35,10 +35,10 @@ void test_shape() {
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 keep=0 @7", d), "turn not 0: a turn checkpoint stop");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 @7", d), "keep not 0: the slot would keep the conversation");
     check(decision_shape(dec(3, 7, " mark=40"), d) && d.mark == 40 && d.lpids == "1,2,3", "a mark is the root's length; the label ids are kept");
-    check(decision_shape(dec(3, 7), d) && d.mark == -1 && d.plain, "no mark: -1; no ucen, no adapter: plain");
-    check(decision_shape(dec(3, 7, " lora=0"), d) && d.plain && !(decision_shape(dec(3, 7, " ucen=1"), d) && d.plain) &&
+    check(decision_shape(dec(3, 7), d) && d.mark == -1 && d.plain && !d.ucen, "no mark: -1; no adapter: plain, no ucen");
+    check(decision_shape(dec(3, 7, " lora=0"), d) && d.plain && decision_shape(dec(3, 7, " ucen=1"), d) && d.plain && d.ucen &&
               !(decision_shape(dec(3, 7, " lora=1f"), d) && d.plain),
-          "an adapter or ucen is not the plain profile");
+          "an adapter is not plain; ucen is read by the pass");
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d), "a held prompt (handle): no");

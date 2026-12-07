@@ -78,7 +78,7 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
             ids = it->second;
         }
         const int64_t n = (int64_t) ids.size();
-        if (l.mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, l.mark)) return -1;
+        if (l.mark >= n || n + 9 > slot_context((size_t) sl < bs.size() ? sl : 0) || !ses.decision_ready(ids.data(), n, l.mark, l.ucen)) return -1;
         prompts[l.seq] = std::move(ids);
         return n - l.mark;
     };
@@ -111,7 +111,7 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
         std::string err;
         if (!parse_lpids(lines[i].lpids, n_vocab, lpids[i], err)) return false;   // (the ordinary path says why)
         const std::vector<int32_t>& ids = prompts[lines[i].seq];
-        asks.push_back({ids.data(), (int64_t) ids.size(), lines[i].mark});
+        asks.push_back({ids.data(), (int64_t) ids.size(), lines[i].mark, lines[i].ucen});
     }
     std::vector<basalt::model::ModelSession::DecisionPick> picks;
     const auto t0 = std::chrono::steady_clock::now();

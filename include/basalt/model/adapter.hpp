@@ -297,6 +297,7 @@ public:
         const int32_t* ids = nullptr;
         int64_t n = 0;
         int64_t mark = 0;
+        bool ucen = false;   ///< read with the ucen projection (the system arms); a pass takes prompts of one setting only
     };
     struct DecisionPick {
         int32_t pick = 0;
@@ -305,7 +306,7 @@ public:
     };
     virtual int decision_batch() const { return 0; }
     virtual int64_t decision_rows() const { return 0; }
-    virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark) const { (void) ids; (void) n; (void) mark; return false; }
+    virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const { (void) ids; (void) n; (void) mark; (void) ucen; return false; }
     virtual Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
         (void) prompts; (void) stop; (void) out;
         return {Status::Error, "decisions are not read slotless by this model"};

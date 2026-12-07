@@ -44,7 +44,7 @@ public:
     void capture_root(const int32_t* ids, int64_t n) override;
     int decision_batch() const override;
     int64_t decision_rows() const override;
-    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark) const override;
+    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const override;
     basalt::model::Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop,
                                  std::vector<DecisionPick>& out) override;
 

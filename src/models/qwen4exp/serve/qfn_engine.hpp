@@ -624,8 +624,8 @@ private:
     // ---- decisions read slotless (qfn_decision.cpp)
     std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory), the oldest first
     bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
-    const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark) const;
-    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
+    const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const;
+    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
     int64_t decision_rows() const;                                           ///< the rows one pass takes in all
     std::unique_ptr<DecisionKit> dec_;                       ///< the pockets (--decision-batch), made at the start
     bool decision_init(std::string& e);
@@ -633,7 +633,7 @@ private:
     static void decision_release(DecisionKit& kit);
     void decision_free();                                    ///< the pockets and the roots, before the devices go
     bool decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e);
-    void decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev);
+    void decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen);
     /// The rows of the prompts' parts after their roots in one pass over the pockets, the head over each prompt's last row (`out`).
     bool decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
                        std::string& e);
