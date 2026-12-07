@@ -20,10 +20,10 @@ sb.syntax(code)                     # -> serve.py_repair.check(code, <venv>/bin/
 `timeout` is the caller's remaining budget in seconds (the mini batch's deadline, shared by its parallel python items);
 the wall limit is `min(wall_s, timeout − time spent waiting)`. `run` is thread-safe: several threads run at once up to `concurrency`.
 Defaults: `cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64, concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536,
-max_code=8192, cpus=2`. `error` is `None` when ok, otherwise one line ≤ 200 chars, for example
+max_code=65536, cpus=2`. `error` is `None` when ok, otherwise one line ≤ 200 chars, for example
 `ZeroDivisionError: division by zero (line 7)` (the line is in the user's script, run as `/tmp/main.py`),
 `timed out after 10.0 s (CPU or wall limit); make it faster or smaller`, `killed: memory limit 1024 MiB`, `exit 3`,
-`code exceeds 8192 bytes`, `sandbox busy: no free sandbox in time; run fewer python items at once or retry`. stdout is decoded as UTF-8 with replacement; over
+`code exceeds 65536 bytes`, `sandbox busy: no free sandbox in time; run fewer python items at once or retry`. stdout is decoded as UTF-8 with replacement; over
 `stdout_cap` it keeps head + tail around a `… N bytes cut …` line (`truncated: true`). stderr keeps the last
 `stderr_cap` chars. Both pipes are drained by threads that keep only a bounded head/tail (a few × cap), so a script
 printing gigabytes costs time, not memory. Callers must treat all fields as untrusted text.

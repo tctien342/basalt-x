@@ -552,7 +552,7 @@ class PythonItemTests(unittest.TestCase):
 
     def test_the_code_is_checked_before_a_run(self):
         box = FakeSandbox()
-        for code, hint in ((None, "code"), ("", "code"), ("  \n", "code"), (5, "code"), ("é" * 4097, "8192 bytes")):
+        for code, hint in ((None, "code"), ("", "code"), ("  \n", "code"), (5, "code"), ("é" * 32769, "65536 bytes")):
             with self.subTest(code=str(code)[:5]):
                 self.assertIn(hint, run_py(box, py("p", code))[0]["error"])
         row = run_py(box, {"id": "p", "tool": "python", "code": "1", "expr": "2"})[0]

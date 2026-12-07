@@ -3,6 +3,7 @@
 Each run is a fresh process chain: [systemd-run --scope | taskset] -> setpriv (uid basalt-sbx, no_new_privs) -> bwrap
 (all namespaces unshared, read-only /usr + venv, size-capped tmpfs /tmp, no network, no host files) -> python -s -P (not -I: -E would drop PYTHONHASHSEED).
 The caller is expected to run as root. `Sandbox.problem()` says why the sandbox is unusable (None when usable)."""
+import fcntl
 import os
 import pwd
 import re
@@ -54,7 +55,7 @@ def _text(b):
 
 class Sandbox:
     def __init__(self, venv="/opt/basalt-sandbox/venv", *, cpu_s=10, wall_s=15, mem_mib=1024, tmp_mib=64,
-                 concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536, max_code=8192, cpus=2):
+                 concurrency=4, wait_s=30, stdout_cap=4096, stderr_cap=1536, max_code=65536, cpus=2):
         self.venv, self.cpu_s, self.wall_s, self.mem_mib, self.tmp_mib = venv, cpu_s, wall_s, mem_mib, tmp_mib
         self.wait_s, self.stdout_cap, self.stderr_cap, self.max_code, self.cpus = wait_s, stdout_cap, stderr_cap, max_code, cpus
         self._sem = threading.Semaphore(concurrency)
@@ -165,7 +166,9 @@ class Sandbox:
         rfd, wfd = os.pipe()
         nfd = None
         try:
-            os.write(wfd, code.encode("utf-8", errors="replace"))     # <= max_code bytes: fits the pipe buffer
+            data = code.encode("utf-8", errors="replace")
+            fcntl.fcntl(wfd, fcntl.F_SETPIPE_SZ, max(len(data), 4096))     # the whole script fits: the write never blocks
+            os.write(wfd, data)
             os.close(wfd)
             if self.stand_in_null:       # a regular /dev/null would be bound in as is (readable host junk): empty stand-in
                 nfd, w = os.pipe()

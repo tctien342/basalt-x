@@ -256,11 +256,22 @@ class Limits(unittest.TestCase):
             self.assertLessEqual(len(r["error"]), 200)
         self.assertIsNone(_SB.run("print(1)")["error"])
 
+    def test_a_script_near_the_limit_runs(self):
+        # a script that embeds the user's data: ~60 KB of multi-byte text, written to the pipe before the reader
+        # starts; the whole script must arrive intact
+        rows = ",".join(f'({i}, "Hà Nội {i}")' for i in range(2550))
+        code = f"data = [{rows}]\nprint(len(data), sum(i for i, _ in data), data[-1][1])\n"
+        self.assertGreater(len(code.encode()), 60000)
+        self.assertLessEqual(len(code.encode()), 65536)
+        r = _SB.run(code)
+        self.assertIsNone(r["error"], r)
+        self.assertEqual(r["stdout"].strip(), f"2550 {sum(range(2550))} Hà Nội 2549")
+
     def test_input_validation(self):
         self.assertEqual(_SB.run("   ")["error"], "empty code")
-        r = _SB.run("#" * 8193)
-        self.assertEqual(r["error"], "code exceeds 8192 bytes")
-        self.assertEqual(_SB.run("#é" * 4100)["error"], "code exceeds 8192 bytes")        # bytes, not characters
+        r = _SB.run("#" * 65537)
+        self.assertEqual(r["error"], "code exceeds 65536 bytes")
+        self.assertEqual(_SB.run("#é" * 21846)["error"], "code exceeds 65536 bytes")        # bytes, not characters
         self.assertEqual(r["ms"], 0)
 
 

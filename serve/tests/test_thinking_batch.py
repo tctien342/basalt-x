@@ -127,7 +127,7 @@ class Parser(unittest.TestCase):
         p, evs = parse("Thinking.\n" + frame(calc("a", "1")).removesuffix("</tool_call>"), 5)
         self.assertEqual(joined(evs, "reasoning"), "Thinking.\n")
         self.assertFalse(any(e.kind in ("content", "mini_batch") for e in evs))
-        p, evs = parse("Thinking.\n" + frame(calc("a", "1+" * 9000 + "1")), 50)
+        p, evs = parse("Thinking.\n" + frame(calc("a", "1+" * (mini_batch.MAX_BODY // 2 + 500) + "1")), 50)
         self.assertEqual([e.text for e in evs if e.kind == "mini_batch"], [None])
         self.assertIn("split it", mini_batch.execute(None, "", 1)[0]["error"])
 

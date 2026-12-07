@@ -26,10 +26,10 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import regex
 
-MAX_BODY = 16384            # characters of one call's body; a longer call is answered with an error
+MAX_BODY = 98304            # characters of one call's body; a longer call is answered with an error
 MAX_BATCHES = 8             # batches per reply (python debug loops); later ones are answered with an error
 MAX_ITEMS = 8
-MAX_CODE = 8192             # bytes of one python item's code
+MAX_CODE = 65536            # bytes of one python item's code (scripts that embed the user's data)
 PYTHON_BUDGET_S = 30.0      # a batch's wall deadline for its python items, which run in parallel
 JOIN_MARGIN_S = 5.0         # how long past that deadline a python thread is waited for (the sandbox ends its own run)
 SYNTAX_ERROR_CHARS = 400    # a syntax error row also carries the offending line and a caret
