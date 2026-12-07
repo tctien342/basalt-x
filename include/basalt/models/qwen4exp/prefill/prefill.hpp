@@ -181,9 +181,16 @@ public:
     /// shared.  One chunk only (the rows fit it), no drafter rows (`on_chunk` unset), no pictures, no looped piece.  The
     /// stage's next run takes the table and clears it; `set_segments({}, {})` clears it unread.  A run with no table is
     /// the single-sequence path, unchanged.
-    void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions);
-    /// Whether this stage's buffers and the bound session can read several sequences (`why` says what not): the default
-    /// BF16 attention layout, and the batched PLE block when the PLE runs here.
+    /// `gdn[i]` (optional, same length as `rows`): a sequence that starts from a stored root has no GDN rows of its own: `from` is
+    /// the root's rows on this stage (laid out as the session's `gdn_state`: row `ordinal - gdn_ord0`; host memory or device
+    /// memory), `work` one layer's scratch (`gdn_state_floats`) the recurrence runs on after the layer's rows are copied into it.
+    struct SegGdn {
+        const float* from = nullptr;
+        float* work = nullptr;
+    };
+    void set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions, std::vector<SegGdn> gdn = {});
+    /// Whether this stage's buffers and the bound session can read several sequences (`why` says what not): states whole in VRAM
+    /// (not a split session over shared host pages), and the batched PLE block when the PLE runs here.
     bool segments_ok(std::string& why) const;
 
     const PrefillStats& stats() const { return stats_; }
@@ -297,6 +304,7 @@ private:
     bool lp_on_ = false;
     std::vector<model::RowSegment> seg_rows_;      ///< set_segments: read by the next run
     std::vector<core::SessionState*> seg_ss_;
+    std::vector<SegGdn> seg_gdn_;
 
     std::string next_err_;
     std::future<bool> next_run_;

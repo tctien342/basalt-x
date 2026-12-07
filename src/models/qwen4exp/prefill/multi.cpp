@@ -29,15 +29,18 @@
 namespace basalt::prefill {
 using namespace detail;
 
-void Prefill::set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions) {
+void Prefill::set_segments(std::vector<model::RowSegment> rows, std::vector<core::SessionState*> sessions, std::vector<SegGdn> gdn) {
     seg_rows_ = std::move(rows);
     seg_ss_ = std::move(sessions);
+    seg_gdn_ = std::move(gdn);
 }
 
 bool Prefill::segments_ok(std::string& why) const {
     const Impl& m = *impl_;
     if (m.ss == nullptr || m.g == nullptr) { why = "no session bound"; return false; }
-    if (!m.qsa_bf16) { why = "the attention layout is not the default BF16 rows (rotated, hybrid or Q4 KV, or shared split)"; return false; }
+    // the sequences' own KV is whole in VRAM (mode 0, plain FP16 / INT8 cells): a session over shared host pages attends tile by
+    // tile over selected host pages, which this pass does not do
+    if (mapped_split_kv(*m.ss, *m.g)) { why = "the bound session is a split session over shared host pages"; return false; }
     // the PLE block of layer 1, when this stage holds it, must be the batched one (it reads a sequence's rows from its own history)
     const bool ple_on = m.ss->ple.ready() && stage_lb_ <= 1 && 1 < stage_le_;
     const bool ple_batch = ple_on && (m.ss->ple.w.key_bf16 != nullptr || m.ss->ple.w.key_native_data != nullptr) &&
@@ -176,11 +179,31 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
     const bool plane_path = !g.native_dense && !lora_on(lora::kGdnOut);
     void* plane = plane_path ? m.gemm.i8_plane() : nullptr;
     float* const plane_sc = plane_path ? i8::plane_scales(plane, T, K) : nullptr;
+    // each sequence's state on this layer: in its own session's rows (updated in place), or, for a sequence that starts from a stored root
+    // (SegGdn), copied from the root's rows into its scratch first, which the recurrence then updates (the root is never written;
+    // sequences of one root copy from the first one's scratch, before any recurrence of the layer has run)
+    std::vector<float*> states(run.segs.size());
+    for (size_t i = 0; i < run.segs.size(); ++i) {
+        const core::SessionState& si = *run.seg_ss[i];
+        const Prefill::SegGdn* gd = i < run.seg_gdn.size() && run.seg_gdn[i].from != nullptr ? &run.seg_gdn[i] : nullptr;
+        if (gd == nullptr) {
+            states[i] = si.gdn_state + (size_t) (gdn_index - si.gdn_ord0) * gdn_floats;
+            continue;
+        }
+        size_t first = i;
+        for (size_t j = 0; j < i; ++j)
+            if (run.seg_gdn[j].from == gd->from) { first = j; break; }
+        const cudaError_t ce = first < i
+            ? cudaMemcpyAsync(gd->work, run.seg_gdn[first].work, (size_t) gdn_floats * 4, cudaMemcpyDeviceToDevice, (cudaStream_t) m.cs)
+            : cudaMemcpyAsync(gd->work, gd->from + (size_t) (gdn_index - si.gdn_ord0) * gdn_floats, (size_t) gdn_floats * 4,
+                              cudaMemcpyDefault, (cudaStream_t) m.cs);
+        if (ce != cudaSuccess) { err = std::string("prefill: the root's GDN state: ") + cudaGetErrorString(ce); return false; }
+        states[i] = gd->work;
+    }
     for (size_t i = 0; i < run.segs.size(); ++i) {
         const model::RowSegment& sg = run.segs[i];
-        const core::SessionState& si = *run.seg_ss[i];
         const int64_t r = sg.row0;
-        float* state = si.gdn_state + (size_t) (gdn_index - si.gdn_ord0) * gdn_floats;
+        float* state = states[i];
         float* conv = state + (uint64_t) g.ssm_state_size * g.ssm_v_heads * g.ssm_state_size;
         if (plane_path)
             gdn_recurrence_bf16(state, conv, m.qkv + r * C, (const float*) wc->data, m.gate + r * HV, m.beta + r * HV, m.z + r * ZV,
@@ -202,9 +225,9 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
     return true;
 }
 
-// Chunk::qsa's BF16 branch over several sequences (the layout segments_ok accepts): the products on all the rows; per sequence the K norm
-// and rope, the KV append into its pages, the q and indexer-q norms, the indexer append, the block scores and selection, and the union attention
-// whose int8 rows land in the shared plane at the sequence's row offset
+// Chunk::qsa over several sequences, on states whole in VRAM (segments_ok): the products on all the rows; per sequence the K norm and rope,
+// the KV append into its cells, the q and indexer-q norms, the indexer append, the block scores and selection, and the union attention
+// whose int8 rows land in the shared plane at the sequence's row offset.  Both row layouts: BF16 rows (m.qsa_bf16) and FP32 rows.
 bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
     const core::WeightRef *wq = need(v, "attn_q.weight", err), *wk = need(v, "attn_k.weight", err),
                           *wv = need(v, "attn_v.weight", err), *wo = need(v, "attn_output.weight", err),
@@ -212,22 +235,39 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
                           *wqn = need(v, "attn_q_norm.weight", err), *wkn = need(v, "attn_k_norm.weight", err),
                           *wiqn = need(v, "indexer.q_norm.weight", err), *wikn = need(v, "indexer.k_norm.weight", err);
     if (!wq || !wk || !wv || !wo || !wik || !wiq || !wqn || !wkn || !wiqn || !wikn) return false;
-    if (!m.qsa_bf16) { err = "prefill: several sequences in one run: not the BF16 attention layout"; return false; }
+    const bool bf = m.qsa_bf16;
     const bool idx_i8 = wiq->i8 != nullptr && wik->i8 != nullptr;
     auto indexer_bf16 = [&]() {
         return bf16_proj(m.gemm, wik, m.mixed_bf, m.idx_raw, T, v.name("indexer.k_proj.weight"), err) &&
                bf16_proj(m.gemm, wiq, m.mixed_bf, m.q_idx, T, v.name("indexer.q_proj.weight"), err);
     };
-    if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T, {{"attn_q.weight", wq, m.Qfb}, {"attn_k.weight", wk, m.Kb},
-                                                              {"attn_v.weight", wv, m.Vb}}, err, i8::Epilogue::StoreBF16) ||
-        !(idx_i8 ? dense_proj(m.gemm, false, v, nullptr, T, {{"indexer.q_proj.weight", wiq, m.q_idx},
-                                                             {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
-                 : indexer_bf16()))
-        return false;
-    if (!lora16(lora::kK, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Kb) ||
-        !lora16(lora::kV, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Vb) ||
-        !lora16(lora::kQ, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Qfb))
-        return false;
+    if (bf) {
+        if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T, {{"attn_q.weight", wq, m.Qfb}, {"attn_k.weight", wk, m.Kb},
+                                                                  {"attn_v.weight", wv, m.Vb}}, err, i8::Epilogue::StoreBF16) ||
+            !(idx_i8 ? dense_proj(m.gemm, false, v, nullptr, T, {{"indexer.q_proj.weight", wiq, m.q_idx},
+                                                                 {"indexer.k_proj.weight", wik, m.idx_raw}}, err)
+                     : indexer_bf16()))
+            return false;
+        if (!lora16(lora::kK, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Kb) ||
+            !lora16(lora::kV, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Vb) ||
+            !lora16(lora::kQ, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Qfb))
+            return false;
+    } else {
+        if (idx_i8) {
+            if (!dense_proj(m.gemm, false, v, m.mixed_h, T,
+                            {{"attn_q.weight", wq, m.Qf}, {"attn_k.weight", wk, m.Kc}, {"attn_v.weight", wv, m.Vc},
+                             {"indexer.q_proj.weight", wiq, m.q_idx}, {"indexer.k_proj.weight", wik, m.idx_raw}}, err))
+                return false;
+        } else if (!dense_proj(m.gemm, g.native_dense, v, m.mixed_h, T,
+                               {{"attn_q.weight", wq, m.Qf}, {"attn_k.weight", wk, m.Kc}, {"attn_v.weight", wv, m.Vc}}, err) ||
+                   !indexer_bf16()) {
+            return false;
+        }
+        if (!lora(lora::kK, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Kc) ||
+            !lora(lora::kV, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Vc) ||
+            !lora(lora::kQ, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Qf))
+            return false;
+    }
     namespace tp = basalt::kernels::two_pass;
     static const bool tp_off = basalt::core::exp_flag("qsa_select_3x", 0) != 0;
     const uint64_t tp_bytes = m.attn_bytes;
@@ -237,16 +277,26 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
         const model::RowSegment& sg = run.segs[i];
         const core::QsaState& st = run.seg_ss[i]->qsa_states[qsa_index];
         const int64_t r = sg.row0, Ti = sg.n, pi = sg.pos;
-        if (st.kv_mode == 1 || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.kv_k8v5) {
-            err = "prefill: several sequences in one run: this session streams or rotates its KV";
+        if (st.kv_mode != 0 || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.kv_k8v5 || st.kv_arena != nullptr || st.host.host_pages != nullptr ||
+            pi + Ti > st.max_cells) {
+            err = "prefill: several sequences in one run: a sequence's KV is not whole in VRAM as plain cells, or its rows pass its cells";
             return false;
         }
-        norm_rope(m.Kb + r * 512, 512, 256, m.Kb + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
-                  basalt::kernels::rope_scaling(), m.cs);
-        kv_append(m.Kb + r * 512, m.Vb + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
-                  st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
-        norm_rope(m.Qfb + r * NH * 512, NH * 512, 512, m.qb + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
-                  basalt::kernels::rope_scaling(), m.cs);
+        if (bf) {
+            norm_rope(m.Kb + r * 512, 512, 256, m.Kb + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
+                      basalt::kernels::rope_scaling(), m.cs);
+            kv_append(m.Kb + r * 512, m.Vb + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
+                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
+            norm_rope(m.Qfb + r * NH * 512, NH * 512, 512, m.qb + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
+                      basalt::kernels::rope_scaling(), m.cs);
+        } else {
+            norm_rope(m.Kc + r * 512, 512, 256, m.Kc + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
+                      basalt::kernels::rope_scaling(), m.cs);
+            kv_append(m.Kc + r * 512, m.Vc + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
+                      st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
+            norm_rope(m.Qf + r * NH * 512, NH * 512, 512, m.q + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
+                      basalt::kernels::rope_scaling(), m.cs);
+        }
         norm_rope(m.q_idx + r * IDXQ, IDXQ, IDXD, m.q_idx + r * IDXQ, IDXQ, IDXD, (const float*) wiqn->data, Ti, 4, IDXD, EPS, pi,
                   basalt::kernels::rope_scaling(), m.cs);
         const basalt::kernels::QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_pooled_stride, st.idx_block_pos};
@@ -298,12 +348,24 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
         }
         basalt::kernels::QsaAttnPools pools = core::qsa_attn_pools(st);
         pools.kv_fp4 = st.kv_fp4;
-        if (!basalt::kernels::qsa_prompt_attn_union_bf16(m.qb + r * ZV, pools, m.sel_ids + r * m.cap,
-                                                         m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, m.Qfb + r * NH * 512,
-                                                         m.attn_h + r * ZV, Ti, m.attn, tp_bytes, m.cs,
-                                                         plane != nullptr ? (int8_t*) plane + r * ZV : nullptr,
-                                                         plane_sc != nullptr ? plane_sc + r : nullptr)) {
-            err = "prefill: " + v.name("attn_output.weight") + ": the union attention did not run on the BF16 rows (several sequences)";
+        bool ran;
+        if (bf)
+            ran = basalt::kernels::qsa_prompt_attn_union_bf16(m.qb + r * ZV, pools, m.sel_ids + r * m.cap,
+                                                              m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, m.Qfb + r * NH * 512,
+                                                              m.attn_h + r * ZV, Ti, m.attn, tp_bytes, m.cs,
+                                                              plane != nullptr ? (int8_t*) plane + r * ZV : nullptr,
+                                                              plane_sc != nullptr ? plane_sc + r : nullptr);
+        else if (plane != nullptr)
+            ran = basalt::kernels::qsa_prompt_attn_union(m.q + r * ZV, pools, m.sel_ids + r * m.cap,
+                                                         m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, nullptr,
+                                                         m.Qf + r * NH * 512, m.attn_h + r * ZV, Ti, m.attn, tp_bytes, m.cs,
+                                                         (int8_t*) plane + r * ZV, plane_sc + r);
+        else
+            ran = basalt::kernels::qsa_prompt_attn_union(m.q + r * ZV, pools, m.sel_ids + r * m.cap,
+                                                         m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, nullptr,
+                                                         m.Qf + r * NH * 512, m.attn_h + r * ZV, Ti, m.attn, tp_bytes, m.cs);
+        if (!ran) {
+            err = "prefill: " + v.name("attn_output.weight") + ": the union attention did not run (several sequences)";
             return false;
         }
     }

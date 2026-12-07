@@ -450,6 +450,11 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     return {Status::Error, err};
 }
 
+void QfnSession::capture_root(const int32_t* ids, int64_t n) {
+    std::string err;
+    if (!e_.decision_capture_root(b_, ids, n, err)) basalt::log::warn("basalt serve", "decision root: %s", err.c_str());
+}
+
 void QfnSession::end_prompt() {
     if (!reading_) return;
     reading_ = false;

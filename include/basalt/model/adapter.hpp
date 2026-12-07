@@ -285,6 +285,9 @@ public:
     /// them in memory.  Called on the input thread when a decision prompt arrives, while another request may be running; a model
     /// with no such table ignores it.
     virtual void warm_prompt(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
+    /// The slot has read the first `n` tokens of a decision prompt, its shared prefix (the request's `mark`): the model may keep that
+    /// state as a root the slotless decision pass resumes from (decide_batch).  Nothing else changes.
+    virtual void capture_root(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
     /// Draws the token of row `row` of the last decoded window again under `bias` (n_vocab floats): the grammar's mask.
     virtual Result resample_row(int row, const float* bias, int32_t& token) { (void) row; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows a decode window may hold; 1 when the session drafts nothing.

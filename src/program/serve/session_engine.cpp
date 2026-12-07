@@ -1828,6 +1828,10 @@ Flow SessionRequest::read_to(int64_t to) {
         std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    // a decision's mark (the end of its shared system prompt): the model may keep the state as a root the slotless decision pass
+    // resumes from; the slot holds exactly that state now
+    if (to == mark_at && !req_lpids.empty() && req_wread == 0 && req_turn == 0 && req_keep == 0 && ppl == nullptr)
+        rt_.session().capture_root(ids32.data(), to);
     if (after_image && can_yield && n - 1 - at > kWindowReadMax && !runtime_.halted() && yield_requested()) return park_prompt(0);
     return Flow::proceed;
 }

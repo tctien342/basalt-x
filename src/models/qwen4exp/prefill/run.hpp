@@ -34,10 +34,11 @@ struct Prefill::Run {
     struct Chunk;
     Run(Prefill& owner, const int64_t* tokens, int64_t n, int64_t pos0, std::string& err)
         : owner(owner), tokens(tokens), n(n), pos0(pos0), err(err), lp(owner.lp_), looped(owner.lp_on_),
-          segs(std::move(owner.seg_rows_)), seg_ss(std::move(owner.seg_ss_)) {
+          segs(std::move(owner.seg_rows_)), seg_ss(std::move(owner.seg_ss_)), seg_gdn(std::move(owner.seg_gdn_)) {
         owner.lp_on_ = false;   // a piece serves one run
         owner.seg_rows_.clear();   // and so does a table of sequences (set_segments)
         owner.seg_ss_.clear();
+        owner.seg_gdn_.clear();
     }
     bool execute();
     bool finish();
@@ -59,6 +60,7 @@ struct Prefill::Run {
     const bool looped;
     const std::vector<model::RowSegment> segs;     ///< set_segments (empty: the one sequence of `ss`)
     const std::vector<core::SessionState*> seg_ss;
+    const std::vector<SegGdn> seg_gdn;
     Impl& m = *owner.impl_;
     const core::OnDevice on_device{m.device};
     const core::ModelGeometry& g = *m.g;

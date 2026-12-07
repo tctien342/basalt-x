@@ -8,6 +8,7 @@
 #include "../../../program/cli/tokens.hpp"
 #include "loans.hpp"
 #include "loan_moves.hpp"
+#include "qfn_decision.hpp"
 #include "basalt/models/qwen4exp/options.hpp"
 #include "basalt/program/community_row.hpp"
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
@@ -618,6 +619,10 @@ private:
     /// prompt paths (Prefill::set_segments).  False with `e` when this engine cannot read them together.
     bool multi_read_setup(int b, const basalt::model::PrefillRequest& r, std::vector<int64_t>& tok, std::string& e);
     bool read_finish(int b, std::string& e);
+    // ---- decisions read slotless (qfn_decision.cpp)
+    std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory), the oldest first
+    bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
+    const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark) const;
     bool read_windows_ok(int64_t a, int64_t b) const;
     /// ModelSession::warm_prompt: the PLE rows of ids[2..n) into the table's row cache (any thread; nothing is kept but the cache)
     void warm_prompt(const int32_t* ids, int64_t n);
