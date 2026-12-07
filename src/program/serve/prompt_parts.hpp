@@ -62,6 +62,29 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
     return -1;
 }
 
+/// Near-tail stops of a long prompt read, each a checkpoint besides the turn's at `end`: for each distance in kTailBack, the
+/// last turn boundary (`turn_token`) at or before `end` minus it, above `from` and at least kTailGap from `from`, from
+/// `end` and from each other.  A divergence inside a long read (a client's edit of a recent message, a reply it spells in
+/// other pieces) then goes back to one of them instead of to the read's start.  Ascending; none for a read shorter than
+/// the first distance.  The slot chain keeps the deepest of them (conv_cache::chain_victim).
+inline constexpr int64_t kTailBack[] = {8192, 32768};
+inline constexpr int64_t kTailGap = 2048;
+template <class Ids>
+std::vector<int64_t> tail_stops(const Ids& ids, int64_t from, int64_t end, int64_t turn_token) {
+    std::vector<int64_t> out;
+    if (turn_token < 0 || end > (int64_t) ids.size()) return out;
+    int64_t above = end;   // the shallowest stop so far
+    for (const int64_t back : kTailBack) {
+        for (int64_t i = std::min(end - back, above - kTailGap); i > from + kTailGap; --i)
+            if (ids[(size_t) i] == turn_token) {
+                out.insert(out.begin(), i);
+                above = i;
+                break;
+            }
+    }
+    return out;
+}
+
 /// The checkpoints a batch slot keeps at admission, moved out of `checks`.  With `keep` (--prompt-cache) of 4 or more:
 /// every checkpoint on `live`'s path, so earlier turns' ends stay restore points when a later request edits a recent
 /// turn (at most `keep`, dropped by conv_cache::chain_victim).  Below 4: the conversation's shortest (the system prompt,

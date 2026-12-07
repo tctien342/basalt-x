@@ -79,6 +79,14 @@ Flow Request::read_prompt() {
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
     }
+    // A long read also stops at a turn boundary or two near its end (tail_stops), above every other part and picture
+    tail_at[0] = tail_at[1] = -1;
+    if (runtime_.o.prompt_cache > 0 && turn_at > 0) {
+        int64_t floor = std::max({resume, read_from, root_at, media_at});
+        if (!runtime_.req_imgs.empty()) floor = std::max(floor, runtime_.req_imgs.back().start);
+        const std::vector<int64_t> stops = tail_stops(ids, floor, turn_at, runtime_.o.turn_token);
+        for (size_t i = 0; i < stops.size() && i < 2; ++i) tail_at[i] = stops[i];
+    }
     limit_parts();
     at = read_from;
     // the last window of the last windowed part carries the last prompt token too: the first generated
@@ -86,7 +94,7 @@ Flow Request::read_prompt() {
     fold_p0 = n - 1;
     defer_read = -1;
     prompt_parts_begin();
-    for (const int64_t to : {root_at, media_at, turn_at, n - 1}) {
+    for (const int64_t to : {root_at, media_at, tail_at[0], tail_at[1], turn_at, n - 1}) {
         if (to <= at) continue;
         const Flow flow = read_to(to);
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled

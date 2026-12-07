@@ -478,6 +478,18 @@ public:
         return best;
     }
 
+    /// Every point a parked conversation of profile `cvec` can be continued from (its live tokens, then its checkpoints),
+    /// most recently parked first: `f(const ConversationCheckpoint&)`.  Read-only.
+    template<class F>
+    void for_each_point(uint32_t cvec, F&& f) const {
+        for (size_t i = entries_.size(); i-- > 0;) {
+            const auto& e = entries_[i];
+            if (e.cvec != cvec) continue;
+            f(e.live);
+            for (const auto& c : e.checkpoints) f(c);
+        }
+    }
+
     /// `m` reaches its entry through a checkpoint the entry holds a deeper one than: the prompt shares the
     /// conversation's start (a system prompt) and leaves it before its last turn boundary, so it is another
     /// conversation by the rule drop_superseded keeps one by.  A request copies that checkpoint out and the entry

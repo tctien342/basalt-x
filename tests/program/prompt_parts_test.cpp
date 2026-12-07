@@ -9,6 +9,7 @@
 
 using basalt::program::conv_cache::eviction_victim;
 using basalt::program::serve::root_boundary;
+using basalt::program::serve::tail_stops;
 
 namespace {
 int failures = 0;
@@ -314,5 +315,43 @@ int run_prompt_parts_test() {
         check(turn_boundary(ink, in, in - 1, kTurn, -1, true) == -1, "nothing past the resume: no checkpoint");
     }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
+    // near-tail stops of a long read: the last turn boundary at or before end - 8192 and end - 32768
+    {
+        std::vector<int64_t> agent;
+        turn(agent, kSystem, 3000);
+        std::vector<int64_t> starts;
+        for (int i = 0; i < 60; ++i) {   // 60 tool rounds of ~1000 tokens each
+            starts.push_back((int64_t) agent.size());
+            turn(agent, i % 2 ? kUser : kReply, 998);
+        }
+        const int64_t end = (int64_t) agent.size();
+        agent.push_back(kTurn);
+        agent.push_back(kReply);
+        const auto last_at_or_before = [&](int64_t t) {
+            int64_t b = -1;
+            for (const int64_t s0 : starts) if (s0 <= t) b = s0;
+            return b;
+        };
+        const std::vector<int64_t> st = tail_stops(agent, 0, end, kTurn);
+        check(st.size() == 2 && st[0] == last_at_or_before(end - 32768) && st[1] == last_at_or_before(end - 8192),
+              "a long read: stops at the turn boundaries 8K and 32K before its end");
+        check(tail_stops(agent, end - 8000, end, kTurn).empty(), "a read shorter than 8K: no stop");
+        const std::vector<int64_t> one = tail_stops(agent, end - 20000, end, kTurn);
+        check(one.size() == 1 && one[0] == last_at_or_before(end - 8192), "a read of 20K: one stop, 8K back");
+        check(tail_stops(agent, 0, end, -1).empty(), "no turn token: no stop");
+        // one long message (a 40K tool output) before the end: its boundary serves the 8K stop, the 32K one goes below it
+        std::vector<int64_t> big;
+        turn(big, kSystem, 3000);
+        for (int i = 0; i < 20; ++i) turn(big, kUser, 998);
+        const int64_t big_at = (int64_t) big.size();
+        turn(big, kUser, 40000);
+        const int64_t big_end = (int64_t) big.size();
+        const std::vector<int64_t> bs = tail_stops(big, 0, big_end, kTurn);
+        check(bs.size() == 2 && bs[1] == big_at && bs[0] <= big_at - 2048 && bs[0] > 3000,
+              "a 40K message at the end: the 8K stop at its start, the 32K one at least 2K below");
+        // stops stay 2K above `from` and below each other
+        const std::vector<int64_t> near = tail_stops(big, big_at - 1000, big_end, kTurn);
+        check(near.empty(), "no boundary 2K above the read's start: no stop");
+    }
     return failures ? 1 : 0;
 }
