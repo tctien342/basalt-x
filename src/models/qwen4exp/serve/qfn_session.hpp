@@ -42,6 +42,11 @@ public:
     bool slot_logit_bias() const override { return e_.turns; }
     void warm_prompt(const int32_t* ids, int64_t n) override { e_.warm_prompt(ids, n); }
     void capture_root(const int32_t* ids, int64_t n) override;
+    int decision_batch() const override;
+    int64_t decision_rows() const override;
+    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark) const override;
+    basalt::model::Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop,
+                                 std::vector<DecisionPick>& out) override;
 
     // the cells and the running state
     basalt::model::Result kv_back(int64_t positions) override;

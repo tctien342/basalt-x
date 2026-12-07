@@ -288,6 +288,28 @@ public:
     /// The slot has read the first `n` tokens of a decision prompt, its shared prefix (the request's `mark`): the model may keep that
     /// state as a root the slotless decision pass resumes from (decide_batch).  Nothing else changes.
     virtual void capture_root(const int32_t* ids, int64_t n) { (void) ids; (void) n; }
+    /// Decisions read slotless: `decision_batch` is the most prompts one `decide` takes (0: this model has none; the serial path
+    /// answers every decision), `decision_rows` the most rows after their roots it takes in all.  `decision_ready`: a root exists for
+    /// the prompt's first `mark` tokens and the prompt fits a pocket.  `decide` reads the prompts' rows after their roots (mark..n-1,
+    /// the last token included) in one pass and gives each its greedy pick, that pick's log probability, the row's logsumexp and raw head
+    /// logits (host memory valid until the next call); no slot is touched and nothing is kept.  `stop` true: the pass ends early with an error.
+    struct DecisionPrompt {
+        const int32_t* ids = nullptr;
+        int64_t n = 0;
+        int64_t mark = 0;
+    };
+    struct DecisionPick {
+        int32_t pick = 0;
+        float lp = 0, lse = 0;
+        const float* logits = nullptr;
+    };
+    virtual int decision_batch() const { return 0; }
+    virtual int64_t decision_rows() const { return 0; }
+    virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark) const { (void) ids; (void) n; (void) mark; return false; }
+    virtual Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
+        (void) prompts; (void) stop; (void) out;
+        return {Status::Error, "decisions are not read slotless by this model"};
+    }
     /// Draws the token of row `row` of the last decoded window again under `bias` (n_vocab floats): the grammar's mask.
     virtual Result resample_row(int row, const float* bias, int32_t& token) { (void) row; (void) bias; (void) token; return {Status::NotImplemented, "this model cannot draw again"}; }
     /// The rows a decode window may hold; 1 when the session drafts nothing.

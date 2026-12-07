@@ -340,6 +340,14 @@ Flow Runtime::dispatch() {
                 return Flow::next;
             }
         }
+        if (!bimg && !admit_hold && !admit_backfill) {   // a decision: the model's slotless pass may answer it (with the ones waiting)
+            const BusyScope busy_scope("decision pass");
+            const BusyClock busy(busy_s, busy_on, busy_from);
+            if (decision_pass(line, (int) b)) {
+                admit_slot = -1;
+                return Flow::next;
+            }
+        }
         line = std::string(bimg ? "GENI 1" : "GEN 1") + rest;
     }
     between_requests(line);

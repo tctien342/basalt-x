@@ -24,13 +24,21 @@ void test_shape() {
     DecisionLine d;
     check(decision_shape(dec(3, 7), d) && d.slot == 3 && d.seq == 7, "a decision line parses: slot and handle");
     check(decision_shape(dec(3, 7, " more=1"), d), "more=1 is the server's hold flag, not a key of the read");
-    check(decision_shape(dec(3, 7, " temperature=0.5 seed=4"), d), "sampling keys do not change the read");
+    check(decision_shape(dec(3, 7, " temperature=0 seed=4 top_k=5 top_p=0.9"), d), "a greedy pick: the filters and the seed change nothing");
+    check(!decision_shape(dec(3, 7, " temperature=0.5"), d), "a sampled pick is the request's own");
+    check(!decision_shape(dec(3, 7, " penalty_repeat=1.1"), d) && !decision_shape(dec(3, 7, " logit_bias=1:2"), d) &&
+              !decision_shape(dec(3, 7, " grammar=x"), d),
+          "a penalty, a bias or a grammar changes the pick");
     check(!decision_shape("BGEN 3 2 lpids=1 wread=0 turn=0 keep=0 @7", d), "max_new 2 is not a decision");
     check(!decision_shape("BGEN 3 1 wread=0 turn=0 keep=0 @7", d), "no lpids: not a decision");
     check(!decision_shape("BGEN 3 1 lpids=1 turn=0 keep=0 @7", d), "wread not 0: the tail goes through windows");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 keep=0 @7", d), "turn not 0: a turn checkpoint stop");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 @7", d), "keep not 0: the slot would keep the conversation");
-    check(!decision_shape(dec(3, 7, " mark=40"), d), "a mark adds a stop: no");
+    check(decision_shape(dec(3, 7, " mark=40"), d) && d.mark == 40 && d.lpids == "1,2,3", "a mark is the root's length; the label ids are kept");
+    check(decision_shape(dec(3, 7), d) && d.mark == -1 && d.plain, "no mark: -1; no ucen, no adapter: plain");
+    check(decision_shape(dec(3, 7, " lora=0"), d) && d.plain && !(decision_shape(dec(3, 7, " ucen=1"), d) && d.plain) &&
+              !(decision_shape(dec(3, 7, " lora=1f"), d) && d.plain),
+          "an adapter or ucen is not the plain profile");
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(!decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d), "a held prompt (handle): no");
@@ -51,7 +59,7 @@ struct Env {
     std::vector<size_t> gather(const std::deque<std::string>& q, const DecisionLine& lead, int64_t lead_rows, GatherLimits lim = {}) {
         return gather_decisions(
             q, lead, lead_rows, lim, [&](int s) { return !busy[s]; },
-            [&](uint64_t seq) { return rows.count(seq) ? rows[seq] : (int64_t) -1; }, [&](int s) { return run[s]; });
+            [&](const DecisionLine& d) { return rows.count(d.seq) ? rows[d.seq] : (int64_t) -1; }, [&](int s) { return run[s]; });
     }
 };
 
@@ -104,7 +112,9 @@ void test_gather() {
     env.rows[3] = 100;
 
     q = {dec(1, 2, " mark=30"), dec(2, 3)};
-    check(env.gather(q, lead, 100).empty(), "a request with a mark ends the search");
+    check(env.gather(q, lead, 100) == std::vector<size_t>({0, 1}), "a request with a mark joins: its root is the model's to find");
+    q = {dec(1, 2, " loop=1"), dec(2, 3)};
+    check(env.gather(q, lead, 100).empty(), "a looped request ends the search");
 
     q.clear();
     check(env.gather(q, lead, 100).empty(), "an empty queue: a pass of one");

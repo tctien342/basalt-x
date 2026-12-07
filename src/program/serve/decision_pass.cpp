@@ -1,0 +1,143 @@
+// src/program/serve/decision_pass.cpp - decisions answered by the model's slotless pass, ahead of the request flow.
+//
+// A decision (decision_batch.hpp: a one-token greedy pick among label ids, its system prompt a stored root of the model) that the
+// engine takes while others wait in the input queue is read together with them in one pass (ModelSession::decide), no slot touched.
+// The pass answers the request it took and the waiting ones at once; each answer is kept by its prompt's handle and printed when
+// that request's own line is taken, the lines in the order the serial path prints them, so every request keeps its own PT / RESUME
+// / REUSED / P / T / DONE / BADM block and the order of the queue.  Anything else (no waiting decision, no root, another profile,
+// an error of the pass) takes the ordinary path.
+#include "decision_batch.hpp"
+#include "logprobs.hpp"
+#include "state.hpp"
+
+#include "basalt/log.hpp"
+
+#include <algorithm>
+#include <chrono>
+#include <cstdio>
+#include <map>
+
+namespace basalt::program::serve {
+
+namespace {
+constexpr size_t kDoneMax = 64;      // answers kept for lines that never come
+constexpr int kPassMax = 16;         // decisions in one pass
+}  // namespace
+
+// the lines of a decision the pass answered, as the serial path prints them
+void Runtime::decision_emit(int slot, const DecisionDone& r) {
+    std::printf("PT %lld 1\n", (long long) r.n);
+    std::printf("RESUME %lld\n", (long long) r.mark);
+    std::printf("REUSED %lld\n", (long long) r.mark);
+    std::printf("P%s\n", r.fields.c_str());
+    std::printf("T %d\n", (int) r.tok);
+    std::printf("DONE 1 %lld %.1f 0.0 %s 0 0 %lld 0 0 0 0 0.0 %lld 0 1\n", (long long) r.n, r.ms, r.stop ? "stop" : "length",
+                (long long) r.mark, (long long) (r.n - r.mark));
+    std::printf("BADM %d 0\n", slot);
+    std::fflush(stdout);
+}
+
+// the request's tokenized prompt is spent, and the unclaimed ones before it (as the request's parse does)
+static void drop_gent(Runtime& rt, uint64_t seq) {
+    std::lock_guard<std::mutex> lk(rt.gent_mu);
+    const auto it = rt.gent_ids.find(seq);
+    if (it != rt.gent_ids.end()) rt.gent_ids.erase(rt.gent_ids.begin(), std::next(it));
+}
+
+// `line`: a BGEN line the engine took, `slot` its slot (a free one).  True: the request is answered (its lines are out, or its answer
+// was kept from a pass an earlier request led); false: the ordinary path takes it, nothing has changed.
+bool Runtime::decision_pass(const std::string& line, int slot) {
+    DecisionLine d;
+    if (!decision_shape(line, d) || !d.plain || d.mark < 2) return false;
+    basalt::model::ModelSession& ses = slot_session(0);
+    const int cap = std::min(ses.decision_batch(), kPassMax);
+    if (cap < 2) return false;   // a pass of one is the serial path's
+    // an answer an earlier pass kept for this line
+    if (const auto it = decision_done.find(d.seq); it != decision_done.end()) {
+        const DecisionDone r = std::move(it->second);
+        decision_done.erase(it);
+        drop_gent(*this, d.seq);
+        decision_emit(slot, r);
+        return true;
+    }
+    if (slot < 0 || (size_t) slot >= bs.size() || bs[(size_t) slot].partial) return false;
+    // the prompts of this request and of the waiting ones, by handle
+    std::map<uint64_t, std::vector<int32_t>> prompts;
+    const auto ready = [&](const DecisionLine& l, int sl) -> int64_t {   // the rows of a line, <= 0: not for the pass
+        if (!l.plain || l.mark < 2) return -1;
+        std::vector<int32_t> ids;
+        {
+            std::lock_guard<std::mutex> lk(gent_mu);
+            const auto it = gent_ids.find(l.seq);
+            if (it == gent_ids.end()) return -1;
+            ids = it->second;
+        }
+        const int64_t n = (int64_t) ids.size();
+        if (l.mark >= n || n + 9 > slot_context(sl) || !ses.decision_ready(ids.data(), n, l.mark)) return -1;
+        prompts[l.seq] = std::move(ids);
+        return n - l.mark;
+    };
+    const int64_t lead_rows = ready(d, slot);
+    if (lead_rows <= 0) return false;
+    std::deque<std::string> waiting;
+    {
+        std::lock_guard<std::mutex> lk(in_mu);
+        waiting = in_lines;
+    }
+    GatherLimits lim;
+    lim.max_seqs = cap;
+    lim.max_rows = ses.decision_rows();
+    if (lead_rows > lim.max_rows) return false;
+    const std::vector<size_t> take = gather_decisions(
+        waiting, d, lead_rows, lim,
+        [&](int s) { return s >= 0 && (size_t) s < bs.size() && !bs[(size_t) s].active && !bs[(size_t) s].partial; },
+        [&](const DecisionLine& l) { return ready(l, l.slot); }, [&](int s) { return s >= 0 && (size_t) s < bs.size() && bs[(size_t) s].active; });
+    if (take.empty()) return false;
+    // the pass: this request first, then the waiting ones in queue order
+    std::vector<DecisionLine> lines{d};
+    for (const size_t i : take) {
+        DecisionLine l;
+        decision_shape(waiting[i], l);
+        lines.push_back(l);
+    }
+    std::vector<basalt::model::ModelSession::DecisionPrompt> asks;
+    std::vector<std::vector<int32_t>> lpids(lines.size());
+    for (size_t i = 0; i < lines.size(); ++i) {
+        std::string err;
+        if (!parse_lpids(lines[i].lpids, n_vocab, lpids[i], err)) return false;   // (the ordinary path says why)
+        const std::vector<int32_t>& ids = prompts[lines[i].seq];
+        asks.push_back({ids.data(), (int64_t) ids.size(), lines[i].mark});
+    }
+    std::vector<basalt::model::ModelSession::DecisionPick> picks;
+    const auto t0 = std::chrono::steady_clock::now();
+    const basalt::model::Result res = ses.decide(asks, [&] { return halted(); }, picks);
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (!res.ok() || picks.size() != lines.size()) {
+        basalt::log::warn("basalt serve", "decision pass of %zu failed (%s); the requests take the ordinary path", lines.size(),
+                          res.message.c_str());
+        return false;
+    }
+    int64_t rows = 0;
+    for (size_t i = 0; i < lines.size(); ++i) {
+        const float row[2] = {picks[i].lp, picks[i].lse};
+        DecisionDone r;
+        r.fields = lpid_fields(row, picks[i].logits, picks[i].pick, lpids[i]);
+        r.tok = picks[i].pick;
+        r.n = asks[i].n;
+        r.mark = asks[i].mark;
+        r.ms = ms;
+        r.stop = std::find(o.eos_ids.begin(), o.eos_ids.end(), (int64_t) picks[i].pick) != o.eos_ids.end();
+        rows += r.n - r.mark;
+        if (i == 0) {
+            drop_gent(*this, lines[0].seq);
+            decision_emit(slot, r);
+        } else {
+            decision_done[lines[i].seq] = std::move(r);
+        }
+    }
+    while (decision_done.size() > kDoneMax) decision_done.erase(decision_done.begin());
+    basalt::log::info("basalt serve", "decision pass: %zu decisions, %lld rows, %.1f ms", lines.size(), (long long) rows, ms);
+    return true;
+}
+
+}  // namespace basalt::program::serve

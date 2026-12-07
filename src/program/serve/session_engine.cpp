@@ -1364,6 +1364,11 @@ private:
     void adopt_checkpoints() override { runtime_.checks = std::move(incoming->checkpoints); }
     bool slot_leave() override { rt_.set_active(0); return true; }
     void slot_set_sampling(int slot) override { rt_.set_slot_sampling(slot, req_sp); }
+    // a decision that resumes at its mark (the slot holds its shared system prompt's state): the model may keep it as a root
+    void prompt_parts_begin() override {
+        if (req_mark >= 2 && read_from == req_mark && !req_lpids.empty() && req_wread == 0 && req_turn == 0 && req_keep == 0 && ppl == nullptr)
+            rt_.session().capture_root(ids32.data(), req_mark);
+    }
     Flow prompt_end() override {
         rt_.session().admissions_follow(runtime_.admit_hold);
         rt_.session().end_prompt();

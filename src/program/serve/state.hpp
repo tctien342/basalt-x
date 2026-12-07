@@ -315,6 +315,17 @@ public:
     std::mutex gent_mu{};
     std::map<uint64_t, std::vector<int32_t>> gent_ids{};   // tokenized prompts waiting for their request line, by sequence
     uint64_t gent_seq{};
+    // ---- decisions answered by the model's slotless pass (decision_pass.cpp): the answers of the waiting requests, by prompt handle
+    struct DecisionDone {
+        std::string fields;       ///< the P line's fields (" <tok> <lp> <id>:<lp> ...")
+        int32_t tok = 0;
+        int64_t n = 0, mark = 0;  ///< the prompt's tokens, the root's
+        double ms = 0;            ///< the pass's time
+        bool stop = false;        ///< the pick ends the reply
+    };
+    std::map<uint64_t, DecisionDone> decision_done{};
+    bool decision_pass(const std::string& line, int slot);
+    void decision_emit(int slot, const DecisionDone& r);
     // ---- the slots: a prompt the server sends once (`PROMPT`: text the engine tokenizes, `PROMPTI`: ids) and then names by
     // handle (`#<handle>[+<id>,...]` where a GEN line has its ids), so a request that runs in several engine runs or
     // waits for a slot does not send or tokenize it again.  The input thread takes it in and answers `PROMPT <handle>

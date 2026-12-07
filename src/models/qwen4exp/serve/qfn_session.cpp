@@ -455,6 +455,25 @@ void QfnSession::capture_root(const int32_t* ids, int64_t n) {
     if (!e_.decision_capture_root(b_, ids, n, err)) basalt::log::warn("basalt serve", "decision root: %s", err.c_str());
 }
 
+int QfnSession::decision_batch() const { return e_.dec_ ? e_.dec_->n : 0; }
+int64_t QfnSession::decision_rows() const { return e_.decision_rows(); }
+bool QfnSession::decision_ready(const int32_t* ids, int64_t n, int64_t mark) const { return e_.decision_ready(ids, n, mark); }
+
+Result QfnSession::decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
+    std::vector<DecisionRead> reads;
+    for (const DecisionPrompt& p : prompts) {
+        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark);
+        if (root == nullptr) return {Status::Error, "decide: no root for a prompt"};
+        reads.push_back({root, p.ids, p.n});
+    }
+    std::vector<DecisionOut> got;
+    std::string err;
+    if (!e_.decision_read(reads, stop, got, err)) return {Status::Error, err};
+    out.assign(got.size(), DecisionPick{});
+    for (size_t i = 0; i < got.size(); ++i) out[i] = {got[i].pick, got[i].lp, got[i].lse, got[i].logits};
+    return {};
+}
+
 void QfnSession::end_prompt() {
     if (!reading_) return;
     reading_ = false;

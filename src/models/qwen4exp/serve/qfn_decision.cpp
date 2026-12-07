@@ -93,6 +93,7 @@ bool QfnEngine::decision_init(std::string& e) {
     if (o.decision_batch <= 0) return true;
     if (bslot_ss.empty()) { e = "decisions are read from roots saved from batch slots: this start has no slots"; return false; }
     if (loop_depth > 1) { e = "not with --loop-depth"; return false; }
+    if (cvec_summary != "0") { e = "a control vector is loaded"; return false; }
     if (ss.qsa_states == nullptr || ss.qsa_states[ss.qsa_primary()].kv_arena != nullptr) { e = "not with the elastic KV"; return false; }
     auto kit = std::make_unique<DecisionKit>();
     kit->n = (int) o.decision_batch;
@@ -297,6 +298,9 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
     if (!xq_drain()) { e = "an adaptive refill failed"; return false; }
     std::vector<int64_t> tok;
     std::vector<basalt::model::RowSegment> rows;
+    int64_t total = 0;
+    for (const DecisionRead& d : reads) total += d.n - (d.root == nullptr ? 0 : (int64_t) d.root->ids.size());
+    if (total > decision_rows()) { e = "decision pass: the rows do not fit one chunk"; return false; }
     for (const DecisionRead& d : reads) {
         const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
         if (d.root == nullptr || !pocket_fits(root_len, d.n, dec_->cap) || !root_fits(d.root->ids, d.ids, d.n, root_len)) {
@@ -406,5 +410,14 @@ bool QfnEngine::decision_head(const float* R, int64_t T, const std::vector<basal
     }
     return true;
 }
+
+bool QfnEngine::decision_ready(const int32_t* ids, int64_t n, int64_t mark) const {
+    if (dec_ == nullptr) return false;
+    const DecisionRoot* r = decision_root_for(ids, n, mark);
+    return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
+}
+
+// the rows one pass takes in all: one chunk of the prompt path
+int64_t QfnEngine::decision_rows() const { return dec_ == nullptr ? 0 : std::min<int64_t>(o.prefill_chunk, read_cap()); }
 
 }  // namespace basalt::models::qwen4exp::serve

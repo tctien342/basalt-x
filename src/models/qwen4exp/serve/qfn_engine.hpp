@@ -623,6 +623,8 @@ private:
     std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory), the oldest first
     bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
     const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark) const;
+    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark) const;   ///< pockets made, a root for the first `mark` tokens, the prompt fits one
+    int64_t decision_rows() const;                                           ///< the rows one pass takes in all
     std::unique_ptr<DecisionKit> dec_;                       ///< the pockets (--decision-batch), made at the start
     bool decision_init(std::string& e);
     static bool decision_pocket_ok(const basalt::core::SessionState& p, std::string& e);

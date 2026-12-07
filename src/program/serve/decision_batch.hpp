@@ -1,10 +1,11 @@
 // src/program/serve/decision_batch.hpp - which waiting requests read their prompts in one pass (header-only, CPU).
 //
 // The server sends every decision (a one-token answer picked among a few label ids) as `BGEN <slot> 1 lpids=... wread=0
-// turn=0 keep=0 [more=1] @<seq>`: its prompt is read whole through the prompt path and the slot is released after the
-// pick.  Such requests may share one prompt pass, each slot reading its own rows (the model's multi-sequence read).  This
-// file is the pure part: whether a line has that shape, which of the lines waiting in the input queue join the request the
-// engine just took, and the rows' layout.  It touches no queue and no session.
+// turn=0 keep=0 [mark=N] [more=1] @<seq>`: its prompt is read whole through the prompt path and the slot is released after
+// the pick.  Such requests may share one slotless pass (the model's decide: each prompt resumes from a stored root of its
+// first `mark` tokens in a pocket of its own, no slot).  This file is the pure part: whether a line has that shape, which of
+// the lines waiting in the input queue join the request the engine just took, and the rows' layout.  It touches no queue and
+// no session.
 #pragma once
 
 #include "basalt/model/segments.hpp"
@@ -22,10 +23,14 @@ struct DecisionLine {
     int slot = -1;
     uint64_t seq = 0;       ///< the tokenized prompt's handle (`@<seq>`)
     std::string profile;    ///< the keys that change how the prompt is read: ucen, lora, cvec; equal for one pass
+    int64_t mark = -1;      ///< `mark=N`: the first N tokens are the system prompt every decision of its arm shares (-1: none)
+    std::string lpids;      ///< the `lpids=` value: the label token ids
+    bool plain = false;     ///< no ucen and no adapter: the profile a stored root is read with
 };
 
-/// Whether `line` is a decision: `BGEN <slot> 1` with a tokenized prompt, `lpids=`, `wread=0`, `turn=0` and `keep=0`, and no key
-/// that changes what the read does (a mark, a reply, a score, a looped read, a backfill that may wait).
+/// Whether `line` is a decision: `BGEN <slot> 1` with a tokenized prompt, `lpids=`, `wread=0`, `turn=0` and `keep=0`, greedy, and no
+/// key that changes what the read or the pick does (a reply, a score, a looped read, a backfill that may wait, a bias, a grammar, a
+/// penalty or a sampling filter).  A mark is allowed (a stop the read makes anyway).
 inline bool decision_shape(const std::string& line, DecisionLine& out) {
     if (line.rfind("BGEN ", 0) != 0) return false;
     const char* p = line.c_str() + 5;
@@ -35,6 +40,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     p = e;
     const long long max_new = std::strtoll(p, &e, 10);
     if (e == p || max_new != 1) return false;
+    out = DecisionLine{};
     bool lpids = false, wread0 = false, turn0 = false, keep0 = false;
     std::string ucen = "0", lora = "0", cvec = "1";
     uint64_t seq = 0;
@@ -50,22 +56,29 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
         const size_t eq = tok.find('=');
         if (eq == std::string::npos) return false;
         const std::string key = tok.substr(0, eq), val = tok.substr(eq + 1);
-        if (key == "lpids") lpids = !val.empty();
+        if (key == "lpids") { lpids = !val.empty(); out.lpids = val; }
         else if (key == "wread") wread0 = val == "0";
         else if (key == "turn") turn0 = val == "0";
         else if (key == "keep") keep0 = val == "0";
         else if (key == "ucen") ucen = val;
         else if (key == "lora") lora = val;
         else if (key == "cvec") cvec = val;
-        else if (key == "mark" || key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" ||
-                 key == "score_top" || key == "backfill" || key == "loop" || key == "loop_mode" || key == "loop_phase")
+        else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
+        else if (key == "temperature") { if (std::strtof(val.c_str(), nullptr) != 0.0f) return false; }
+        else if (key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" || key == "score_top" ||
+                 key == "backfill" || key == "loop" || key == "loop_mode" || key == "loop_phase" || key == "loop_close" ||
+                 key == "loop_tool" || key == "logit_bias" || key == "grammar" || key == "think_wide" || key == "penalty_last_n" ||
+                 key == "penalty_repeat" || key == "penalty_freq" || key == "penalty_present" || key == "tfs" || key == "typ" ||
+                 key == "top_a" || key == "xtc_p" || key == "xtc_t" || key == "dyna_lo" || key == "dyna_hi" || key == "dyna_exp" ||
+                 key == "sm_f" || key == "sm_c")
             return false;
-        // the sampling keys, the grammar and the like only matter to the request's own window
+        // (top_p, top_k, min_p, seed, relax, clip, logprobs: nothing of a greedy pick of one token)
     }
     if (!lpids || !wread0 || !turn0 || !keep0 || seq == 0) return false;
     out.slot = (int) slot;
     out.seq = seq;
     out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec;
+    out.plain = ucen != "1" && std::strtoul(lora.c_str(), nullptr, 16) == 0;
     return true;
 }
 
@@ -76,7 +89,7 @@ struct GatherLimits {
 
 /// The lines after the request the engine took, in queue order, that read in the same pass: indexes into `lines`, ascending.
 /// A line joins when it is a decision of the same profile for a slot that is not the request's, not taken already, and
-/// `free_slot` (the slot is idle), `rows_of(seq)` (the rows it reads: its prompt's tokens less the last one; <= 0: unknown)
+/// `free_slot` (the slot is idle), `rows_of(line)` (the rows it reads; <= 0: unknown, or no root for it)
 /// and the limits allow.  The queue keeps its order: the first line that does not join (any other command, a decision that
 /// does not fit) ends the search, except the lines that change nothing a read runs (`TRACE`, `PFREE`, and a `BSTOP` of a slot
 /// that is not running), which are passed over as prompt_window_queue does.  The request's own rows (`lead_rows`) count.
@@ -97,7 +110,7 @@ inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines
         if (!decision_shape(l, d) || d.profile != lead.profile) break;
         bool again = false;
         for (const int s : slots) again = again || s == d.slot;
-        const int64_t n = rows_of(d.seq);
+        const int64_t n = rows_of(d);
         if (again || n <= 0 || !free_slot(d.slot) || rows + n > lim.max_rows) break;
         slots.push_back(d.slot);
         rows += n;
