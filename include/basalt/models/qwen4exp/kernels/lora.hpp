@@ -79,13 +79,22 @@ enum LoraInput : int {
     kLoraInF16 = 1,       // x: T x in FP16 bits
     kLoraInSwiglu = 2,    // silu(x) * x2, both T x in float (the shared expert's down projection input)
 };
+/// Rows up to which a launch may take the window kernels (one warp per A row over tiles of rows; the verify windows and short
+/// prompt chunks).  They sum an A row in another order than the row kernels (one block a row), so the same row got other
+/// bits from a chunk of 60 rows than from one of 199.
+inline constexpr int kLoraWindowMaxT = 64;
+/// Whether a launch of T rows takes the window kernels: `rows_only` (a decision's read, whose rows must not depend on the rows
+/// that share their run) never does.  (The kernels also need aligned, equal-width inputs.)
+inline bool lora_window_path(int T, bool rows_only) { return !rows_only && T <= kLoraWindowMaxT; }
+
 /// y (T x out) += the module's adapters on each row: row_masks (T u32, GPU-visible) or, when null, `uniform` for every
 /// row (a prefill chunk is one slot).  No-op for a module no adapter has; throws when its tables are not on the device.
+/// `rows_only`: the row kernels whatever T (lora_window_path).
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
-                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
+                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false);
 /// lora_apply onto BF16 rows y (the prompt path's projection outputs): each element is read, added to and rounded back to BF16.
 void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false);
 /// lora_apply of two modules that read the same FP32 rows x (k + v, GDN qkv + z, shared gate + up) in one launch pair
 /// (scratch: lora_head_scratch_floats).  A window of at most 64 rows takes one warp per A row over tiles of rows;
 /// a longer chunk, each module's row kernels.

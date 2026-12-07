@@ -19,7 +19,7 @@ constexpr int THREADS = 256;
 constexpr int UP_ROWS = 16;      // rows per up-kernel block (a prefill chunk's rows in tiles)
 constexpr int kHeadKind = 0;
 // the window kernels (T <= kWinMaxT): one warp per A row, every row of a tile at once, 16-byte loads
-constexpr int kWinMaxT = 64;     // (verify_kernels.hpp's kVerifyMaxT; a longer prefill chunk takes the row kernels)
+// (the limit is lora.hpp's kLoraWindowMaxT = verify_kernels.hpp's kVerifyMaxT; a longer prefill chunk takes the row kernels)
 constexpr int DW = 4;            // warps per down block
 constexpr int DROWS = 8;         // rows per down tile
 constexpr int kGroupMax = 2;     // modules of one input in one launch pair (qkv + z, k + v, gate + up)
@@ -348,8 +348,8 @@ void launch(const ModParams& p, const void* x, const float* x2, int input, float
 
 // modules of one input: the window kernels (one launch pair), else each module's row kernels
 void launch_group(const ModParams* const* ms, float* const* ys, int nm, const void* x, const float* x2, int input, int T,
-                  const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t s, bool y16 = false) {
-    bool win = T <= kWinMaxT && ((uintptr_t) x & 15) == 0 && ((uintptr_t) x2 & 15) == 0;
+                  const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t s, bool y16 = false, bool rows_only = false) {
+    bool win = lora_window_path(T, rows_only) && ((uintptr_t) x & 15) == 0 && ((uintptr_t) x2 & 15) == 0;
     for (int i = 0; i < nm; ++i) win = win && ms[i]->N % 8 == 0 && ms[i]->N == ms[0]->N;
     if (!win) {
         for (int i = 0; i < nm; ++i) launch(*ms[i], x, x2, input, ys[i], T, row_masks, uniform, scratch, s, y16);
@@ -506,18 +506,18 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
 int64_t lora_scratch_floats(int T) { return lora_kv_mask() == 0 ? 0 : (int64_t) T * (g_max_r + 1); }
 
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
-                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream) {
+                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only) {
     if (T < 1) return;
     const ModParams* m = module_of(kind, layer, row_masks, uniform);
-    if (m != nullptr) launch_group(&m, &y, 1, x, x2, input, T, row_masks, uniform, scratch, stream);
+    if (m != nullptr) launch_group(&m, &y, 1, x, x2, input, T, row_masks, uniform, scratch, stream, false, rows_only);
 }
 
 void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream) {
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only) {
     if (T < 1) return;
     const ModParams* m = module_of(kind, layer, row_masks, uniform);
     float* yf = reinterpret_cast<float*>(y);
-    if (m != nullptr) launch_group(&m, &yf, 1, x, x2, input, T, row_masks, uniform, scratch, stream, true);
+    if (m != nullptr) launch_group(&m, &yf, 1, x, x2, input, T, row_masks, uniform, scratch, stream, true, rows_only);
 }
 
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,

@@ -1,6 +1,7 @@
 // tests/program/decision_batch_test.cpp - which waiting requests share one prompt pass, and the rows' layout (header-only, CPU).
 #include "program/serve/decision_batch.hpp"
 #include "basalt/prefill/moe_mmq.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 
 #include <cstdio>
 #include <map>
@@ -214,6 +215,13 @@ void test_moe_plan() {
     check(one_a_tile, "with the flag every tile is one block, for a pass of 60 rows and of 1960 alike");
     check(diff > 0 && split > 0, "the flag changes launches that would have split a tile's K");
     check(basalt::prefill::mmq::kMmqOnlyRows == 1023, "a decision pass stays below the NVFP4 switch (1024 rows)");
+    // the LoRA hooks: a run of 60 rows took the window kernels and one of 199 the row kernels (DB3e: record 0 of lora=4 differed by
+    // 0.78 nats of log probability alone); a decision's run takes the row kernels at every size
+    using basalt::kernels::lora_window_path;
+    bool rows_always = true, window_kept = lora_window_path(60, false) && lora_window_path(64, false) && !lora_window_path(65, false);
+    for (int t = 1; t <= 2048; ++t) rows_always = rows_always && !lora_window_path(t, true);
+    check(rows_always, "a decision's LoRA hooks take the row kernels for a run of 60 rows and of 1960 alike");
+    check(window_kept, "every other read keeps the window kernels up to 64 rows");
 }
 #pragma GCC diagnostic pop
 }  // namespace

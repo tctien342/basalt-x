@@ -119,8 +119,8 @@ public:
     /// The slot's LoRA adapters (kernels/lora.hpp): each chunk's projections take their layer modules.
     void set_lora(uint32_t mask) { lora_ = mask; }
     /// The next runs are a decision's (`wread=0`: the serial read, the slotless pass): the MoE products take no stream-k split
-    /// (`mmq::Product::tiling`) and the CPU and peer shares are off, so a row's experts compute the same bits whatever else is in
-    /// the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
+    /// (`mmq::Product::tiling`), the CPU and peer shares are off and the LoRA hooks take the row kernels at any T
+    /// (`lora_window_path`), so a row computes the same bits whatever else is in the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
     void set_decision_moe(bool on) { decision_moe_ = on; }
 
     /// The next `run()` (once; cleared by it, also when it fails) reads as this piece instead of the stage's whole layer

@@ -8,11 +8,12 @@
 namespace basalt::prefill {
 using namespace detail;
 
-// y (T rows) += the slot's LoRA modules of the current layer (one slot per chunk: its mask for every row)
+// y (T rows) += the slot's LoRA modules of the current layer (one slot per chunk: its mask for every row); a decision's run takes
+// the row kernels at any T (the window kernels of a chunk of 64 rows or fewer sum in another order)
 bool Prefill::Run::Chunk::lora(int kind, const void* x, const float* x2, int input, float* y) {
     if (owner.lora_ == 0 || m.lora_scr == nullptr) return true;
     try {
-        basalt::kernels::lora_apply(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs);
+        basalt::kernels::lora_apply(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_);
     } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
     return true;
 }
@@ -21,7 +22,7 @@ bool Prefill::Run::Chunk::lora(int kind, const void* x, const float* x2, int inp
 bool Prefill::Run::Chunk::lora16(int kind, const void* x, const float* x2, int input, uint16_t* y) {
     if (owner.lora_ == 0 || m.lora_scr == nullptr) return true;
     try {
-        basalt::kernels::lora_apply_bf16(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs);
+        basalt::kernels::lora_apply_bf16(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_);
     } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
     return true;
 }
