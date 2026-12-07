@@ -455,7 +455,7 @@ class FakeEngine(MockEngine):
             if text:
                 text.set_counted(n, 1)
             entry["end"] = time.monotonic()
-            self.last = {"reused": 7, "prompt_tokens": n, "finish": "length"}
+            self.last = {"reused": 7, "prompt_tokens": n, "finish": "length", "prompt_ms": 41.5, "decode_ms": 11.0}
             lp = self.pick(sampling["_lpids"])
             pick = Token(max(lp, key=lp.get))
             pick.lp = (max(lp.values()), [(i, lp[i]) for i in sampling["_lpids"]])
@@ -524,6 +524,25 @@ class Http(unittest.TestCase):
         self.assertEqual((usage["output_tokens"], usage["cached_tokens"]), (0, 21))      # 3 prompts, 7 reused each
         self.assertEqual(usage["input_tokens"], sum(len(PromptText.ids(PromptText(LabelTok(), c["text"]))) for c in self.engine.calls))
         self.assertEqual(len(self.engine.calls), 3)
+
+    def test_server_timing_header_carries_the_engines_figures(self):
+        self.start()
+        one = {"team": self.QUESTIONS["team"]}
+        for path, body in (("/v1/systemone", {"state": "I was charged twice.", "questions": one}),
+                           ("/v1beta/decisions", {"input": [{"type": "text", "text": "I was charged twice."}], "questions": one})):
+            code, out, headers = self.post(path, body)
+            self.assertEqual(code, 200, out)
+            fields = dict(item.split(";dur=") for item in headers["Server-Timing"].split(", "))
+            self.assertEqual(list(fields), ["parse", "queue", "prefill", "pick", "wire", "post"])
+            self.assertEqual((float(fields["prefill"]), float(fields["pick"])), (41.5, 11.0))   # the engine's own, one request
+            self.assertTrue(all(float(v) >= 0.0 for v in fields.values()), fields)
+
+    def test_server_timing_of_several_requests_is_the_first_and_the_slowest_later_one(self):
+        self.start()
+        code, out, headers = self.post("/v1/systemone", {"state": "I was charged twice.", "questions": self.QUESTIONS})
+        self.assertEqual(code, 200, out)
+        fields = dict(item.split(";dur=") for item in headers["Server-Timing"].split(", "))
+        self.assertEqual((float(fields["prefill"]), float(fields["pick"])), (83.0, 22.0))   # two requests on the path, not three
 
     def test_a_decision_keeps_no_conversation_and_takes_no_turn_checkpoint(self):
         self.start()

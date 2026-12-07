@@ -1330,6 +1330,7 @@ def make_handler(target: Service | Router):
             """POST /v1/systemone and /v1beta/decisions (serve/api/systemone.py): each question is one engine request that
             reads the label tokens' log probabilities, nothing is generated. `model` names a decision arm (or its alias);
             `served`: the services that have a `decisions` block. A client that leaves cancels the engine requests."""
+            began = time.monotonic()
             parsed = (systemone.parse_decisions_request if path == "/v1beta/decisions" else systemone.parse_systemone)(req)
             if parsed.model is None and len(served) > 1:
                 raise ValueError("model: required, several models serve decisions")
@@ -1353,7 +1354,9 @@ def make_handler(target: Service | Router):
             svc.request_ctx.arrived = time.time()
             adapter, access, decisions = svc.request_adapter(), self._image_access(), svc.decisions
             self._open_live("sys1-" + uuid.uuid4().hex[:24], req)
+            turn_began = time.monotonic()
             self._take_turn(prompt="decide\n" + "".join(p.get("text", "") for p in parsed.parts)[:POOL_PREFIX_CHARS])
+            turn_ended = time.monotonic()
             self.svc.load()
             cancel = self._client_cancel()
             try:
@@ -1362,8 +1365,13 @@ def make_handler(target: Service | Router):
                                                                       arm.alias, path), cancel)
             except systemone.Cancelled:
                 raise ClientGone from None
+            body_began = time.monotonic()
             body = systemone.decisions_body(result, arm) if parsed.beta else systemone.systemone_body(result)
-            self._json(200, body, systemone.headers(arm))
+            timing = result.timing   # validation joins the engine requests' render and tokenize, the turn their queue
+            timing.parse += (turn_began - began) * 1000.0
+            timing.queue += (turn_ended - turn_began) * 1000.0
+            timing.post += (time.monotonic() - body_began) * 1000.0
+            self._json(200, body, systemone.headers(arm, timing))
 
         def _completions(self, req):
             """OpenAI's POST /v1/completions: the raw prompt continues as the model writes it - no chat

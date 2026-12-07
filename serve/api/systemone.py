@@ -20,8 +20,9 @@ import json
 import math
 import string
 import threading
+import time
 from concurrent.futures import FIRST_EXCEPTION, Future, InvalidStateError, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field, replace
+from dataclasses import asdict, astuple, dataclass, field, replace
 
 BACKEND = "qwen4-logprob-v1"            # X-Decision-Backend
 PATHS = ("/v1/systemone", "/v1beta/decisions")
@@ -558,11 +559,34 @@ def hierarchical_probs(n_groups: int, group_probs: dict, finalists: list, final:
 # ---- running a request ----
 
 @dataclass
+class Timing:
+    """Milliseconds of a decision, in the order of the `Server-Timing` metrics (headers()). One engine request fills
+    parse (render + tokenize), queue (the bridge's gate and turn, the service's FIFO), prefill and pick (the engine's own
+    "prompt ... read in X ms, ... generated in Y ms", from its DONE line) and wire (the rest of the engine round trip:
+    pipe, restore and release bookkeeping around the read, the line parsing); the call adds its validation to parse,
+    its wait for the turn to queue, and post (calibration, softmax, JSON)."""
+    parse: float = 0.0
+    queue: float = 0.0
+    prefill: float = 0.0
+    pick: float = 0.0
+    wire: float = 0.0
+    post: float = 0.0
+
+    def total(self) -> float:
+        return self.parse + self.queue + self.prefill + self.pick + self.wire + self.post
+
+    def __add__(self, other: "Timing") -> "Timing":
+        return Timing(*(a + b for a, b in zip(astuple(self), astuple(other))))
+
+
+@dataclass
 class Reply:
-    """One engine request's result: the log probability of each asked token id, and the prompt's token counts."""
+    """One engine request's result: the log probability of each asked token id, the prompt's token counts and its
+    timing."""
     lp: dict
     prompt_tokens: int
     reused: int
+    timing: Timing = field(default_factory=Timing)
 
 
 @dataclass
@@ -570,6 +594,7 @@ class Result:
     answers: dict
     input_tokens: int
     cached_tokens: int
+    timing: Timing = field(default_factory=Timing)   # one request's own; of several, the first and the slowest later one
 
 
 @dataclass
@@ -619,6 +644,7 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
     system = system_for(req.questions)
     plans = [plan(q, system, tokens, arm.calibration, req.beta) for q in req.questions]
     count, total = threading.Lock(), {"in": 0, "cached": 0}
+    replies, last_at = [], [0.0]            # every engine reply (the first one first), when the last came
 
     # a state is read once for the prompts that follow it: a call with one engine prompt has none, and sends no mark
     share = sum(len(p) for p, _ in plans) >= 2
@@ -626,11 +652,16 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
     def call(prompt: Prompt) -> Reply:
         if not share:
             prompt = replace(prompt, mark=False)
+        waited = time.monotonic()
         with decisions.gate.slot(cancel):
+            entered = time.monotonic()
             reply = ask(prompt)
+        reply.timing.queue += (entered - waited) * 1000.0
         with count:
             total["in"] += reply.prompt_tokens
             total["cached"] += reply.reused
+            replies.append(reply)
+            last_at[0] = time.monotonic()
         return reply
 
     pool = ThreadPoolExecutor(max_workers=decisions.max_slots, thread_name_prefix="decide")
@@ -687,7 +718,14 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
         pool.shutdown(wait=False, cancel_futures=True)
         raise
     pool.shutdown(wait=False)
-    return Result(answers, total["in"], total["cached"])
+    # the timing of a call with one engine request is that request's; of several: the first (it ran alone) and the
+    # slowest later one (the rest ran beside it), which stands for the longest chain except for a hierarchical choice's
+    # second round
+    timing = replies[0].timing
+    if len(replies) > 1:
+        timing = timing + max((r.timing for r in replies[1:]), key=Timing.total)
+    timing = replace(timing, post=(time.monotonic() - last_at[0]) * 1000.0)
+    return Result(answers, total["in"], total["cached"], timing)
 
 
 def systemone_body(result: Result) -> dict:
@@ -701,6 +739,9 @@ def decisions_body(result: Result, arm: Arm) -> dict:
                       "total_tokens": result.input_tokens}}
 
 
-def headers(arm: Arm) -> dict:
-    return {"X-Decision-Backend": BACKEND, "X-Decision-Model": arm.name,
-            "X-Decision-Calibrated": "true" if arm.calibrated else "false"}
+def headers(arm: Arm, timing: Timing | None = None) -> dict:
+    out = {"X-Decision-Backend": BACKEND, "X-Decision-Model": arm.name,
+           "X-Decision-Calibrated": "true" if arm.calibrated else "false"}
+    if timing is not None:   # the standard header (a list of name;dur=ms): where the call's time went
+        out["Server-Timing"] = ", ".join(f"{k};dur={v:.1f}" for k, v in asdict(timing).items())
+    return out

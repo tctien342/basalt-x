@@ -2572,10 +2572,12 @@ class Service:
                             {"role": "user", "content": [*parts, {"type": "text", "text": systemone.LEAD},
                                                          {"type": "text", "text": prompt.rest}]}],
                "chat_template_kwargs": {"reasoning_effort": "off"}}
+        began = time.monotonic()
         messages, _, kwargs = openai_to_messages(req)
         par = bool(getattr(self.engine, "batch", 0))
         self.embeddings.path = None
         try:
+            gate_began = time.monotonic()
             gate = self._vram_gate(cancel)                         # a queued VRAM resize holds new requests back
             try:
                 while True:
@@ -2583,6 +2585,7 @@ class Service:
             except StopIteration as e:
                 if not e.value:
                     raise systemone.Cancelled from None
+            gated = time.monotonic() - gate_began
             ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
             emb = getattr(self.embeddings, "path", None)
             mark = self._decision_mark(ids, prompt.rest, messages, kwargs) if prompt.mark else None
@@ -2591,6 +2594,7 @@ class Service:
             sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
                         **({"_mark": mark} if mark else {})}
             st = {}
+            prepared = time.monotonic()
             with contextlib.ExitStack() as turn:
                 if not par:
                     while not self.fifo.acquire(timeout=QUEUE_BEAT_S):
@@ -2611,6 +2615,7 @@ class Service:
                         self.status.update(st)
                     self.last_request_at = time.time()
                 before, pick, finish = getattr(self.engine, "last", None), None, "stop"
+                asked = time.monotonic()
                 try:
                     gen = self.engine.generate(ids, 1, sampling, cancel, embeddings=emb, **adapter) if emb \
                         else self.engine.generate(ids, 1, sampling, cancel, **adapter)
@@ -2633,9 +2638,18 @@ class Service:
                         raise EngineError("the engine sent no log probabilities for the decision (it does not take lpids)")
                 finally:
                     self._decision_done(st, before, len(ids), finish, path, par)
+            answered = time.monotonic()
             last = getattr(self.engine, "last", None)
-            reused = min(int(last.get("reused") or 0), len(ids)) if isinstance(last, dict) and last is not before else 0
-            return systemone.Reply(dict(lp[1]), len(ids), reused)
+            fresh = isinstance(last, dict) and last is not before
+            reused = min(int(last.get("reused") or 0), len(ids)) if fresh else 0
+            # the engine's own figures (its DONE line: the prompt read, the one-token window); the rest of the round trip
+            # is the wire; the gate, the FIFO and the load are the queue, the render and tokenize the parse
+            prefill, pick_ms = (float(last.get("prompt_ms") or 0.0), float(last.get("decode_ms") or 0.0)) if fresh else (0.0, 0.0)
+            ms = lambda a, b: max(0.0, (b - a) * 1000.0)   # noqa: E731
+            timing = systemone.Timing(parse=ms(began, prepared) - gated * 1000.0, queue=gated * 1000.0 + ms(prepared, asked),
+                                      prefill=prefill, pick=pick_ms,
+                                      wire=max(0.0, ms(asked, answered) - prefill - pick_ms))
+            return systemone.Reply(dict(lp[1]), len(ids), reused, timing)
         finally:
             if self.embeddings.path:
                 Path(self.embeddings.path).unlink(missing_ok=True)
