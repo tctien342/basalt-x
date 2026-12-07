@@ -219,6 +219,29 @@ Flow Request::complete() {
         std::fflush(stdout);
         runtime_.admit_slot = -1;
     }
+    // keep=0: the request's own conversation is not kept - the session goes back to its deepest checkpoint (the mark: the
+    // state a later prompt of the same call shares), so the slot holds that prefix with its running state valid at its end
+    // (cells past it are never read), or nothing when the request took none.  Done after DONE has left, and only for a
+    // request that ends here (not one that goes on in the batch windows).
+    if (req_keep == 0 && !in_batch && !cancelled && !ram_out && yielded_at < 0) {
+        std::fflush(stdout);
+        const ConvCheckpoint* c = runtime_.o.prompt_cache > 0 ? stopped_prompt_checkpoint(runtime_.checks) : nullptr;
+        if (c != nullptr && checkpoint_mount(*c)) {
+            runtime_.live = c->ids;
+            runtime_.live_imgs = c->imgs;
+            runtime_.live_ok = true;
+        } else {
+            if (c != nullptr) {
+                basalt::log::warn("basalt serve", "keep=0: mounting the checkpoint failed (%s); the slot's prefix is dropped",
+                                  runtime_.err.c_str());
+                runtime_.err.clear();
+            }
+            runtime_.live.clear();
+            runtime_.live_imgs.clear();
+            runtime_.live_ok = false;
+            runtime_.checks.clear();
+        }
+    }
     if (in_slot && !in_batch) {   // the conversation stays in the slot it ran in (a batch admission's too, ended here)
         slot_state_back(slot_b);
         if (yielded_at < 0) {   // (a read that gave way was parked in the slot already)

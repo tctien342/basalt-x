@@ -2585,8 +2585,11 @@ class Service:
                     raise systemone.Cancelled from None
             ids, _, _ = self.prepare(messages, None, kwargs, 1, image_access=image_access)
             emb = getattr(self.embeddings, "path", None)
-            mark = self._decision_mark(ids, prompt.rest, messages, kwargs)
-            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, **({"_mark": mark} if mark else {})}
+            mark = self._decision_mark(ids, prompt.rest, messages, kwargs) if prompt.mark else None
+            # whole prompt through the prompt path, no turn checkpoint, nothing of the conversation kept (a decision's
+            # last turn is a question nobody continues); the mark, when the call has more prompts, is what stays
+            sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
+                        **({"_mark": mark} if mark else {})}
             st = {}
             with contextlib.ExitStack() as turn:
                 if not par:

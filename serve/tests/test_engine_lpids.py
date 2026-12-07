@@ -95,6 +95,22 @@ class SoloLines(unittest.TestCase):
             raw = seen.read_bytes()
         self.assertEqual(raw, b"GENT 1 lpids=4,2 mark=6 11 cut=6\nhello world|")
 
+    def test_turn_and_keep_keys(self):
+        self.assertEqual(ProcessEngine.sampling_keys({logprobs.TURN_KEY: 0}), " turn=0")
+        self.assertEqual(ProcessEngine.sampling_keys({logprobs.KEEP_KEY: 0}), " keep=0")
+        for none in ({logprobs.TURN_KEY: 1}, {logprobs.KEEP_KEY: False}, {logprobs.TURN_KEY: None, logprobs.KEEP_KEY: None}):
+            self.assertEqual(ProcessEngine.sampling_keys(none), "")
+        self.assertEqual(ProcessEngine.sampling_keys({logprobs.LPIDS_KEY: [3], logprobs.WREAD_KEY: 0, logprobs.TURN_KEY: 0,
+                                                      logprobs.KEEP_KEY: 0}), " lpids=3 wread=0 turn=0 keep=0")
+
+    def test_gent_carries_turn_and_keep_with_the_mark(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine, seen = self.engine(d, True)
+            list(engine.generate(PromptText(ByteTokenizer(), "hello world", cuts=[6]), 1,
+                                 {logprobs.MARK_KEY: 6, logprobs.TURN_KEY: 0, logprobs.KEEP_KEY: 0}, threading.Event()))
+            raw = seen.read_bytes()
+        self.assertEqual(raw, b"GENT 1 turn=0 keep=0 mark=6 11 cut=6\nhello world|")
+
     def test_gent_and_gen_carry_wread(self):
         with tempfile.TemporaryDirectory() as d:
             engine, seen = self.engine(d, True)

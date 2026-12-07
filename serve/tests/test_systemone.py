@@ -268,6 +268,12 @@ class Hierarchical(unittest.TestCase):
                      threading.Event())
         return res, calls
 
+    def test_the_state_is_marked_only_when_prompts_share_it(self):
+        _, calls = self.go(5, 2)                      # one plain choice: one engine prompt
+        self.assertEqual([c.mark for c in calls], [False])
+        _, calls = self.go(30, 2)                     # two groups, then the final round: all of them share the state
+        self.assertTrue(len(calls) >= 3 and all(c.mark for c in calls))
+
     def test_groups(self):
         self.assertEqual([len(g) for g in s1.groups_of(27)], [14, 13])
         self.assertEqual([len(g) for g in s1.groups_of(77)], [26, 26, 25])
@@ -518,6 +524,22 @@ class Http(unittest.TestCase):
         self.assertEqual((usage["output_tokens"], usage["cached_tokens"]), (0, 21))      # 3 prompts, 7 reused each
         self.assertEqual(usage["input_tokens"], sum(len(PromptText.ids(PromptText(LabelTok(), c["text"]))) for c in self.engine.calls))
         self.assertEqual(len(self.engine.calls), 3)
+
+    def test_a_decision_keeps_no_conversation_and_takes_no_turn_checkpoint(self):
+        self.start()
+        code, body, _ = self.post("/v1/systemone", {"state": "I was charged twice.", "questions": self.QUESTIONS})
+        self.assertEqual(code, 200, body)
+        for c in self.engine.calls:
+            self.assertEqual((c["sampling"]["_wread"], c["sampling"]["_turn"], c["sampling"]["_keep"]), (0, 0, 0))
+
+    def test_a_call_with_one_engine_prompt_sends_no_mark(self):
+        self.start()
+        code, body, _ = self.post("/v1/systemone", {"state": "I was charged twice.", "questions": {"refund": self.QUESTIONS["refund"]}})
+        self.assertEqual(code, 200, body)
+        self.assertEqual(len(self.engine.calls), 1)
+        c = self.engine.calls[0]
+        self.assertNotIn("_mark", c["sampling"])
+        self.assertEqual((c["sampling"]["_turn"], c["sampling"]["_keep"]), (0, 0))
 
     def test_the_prompt_is_the_reference_format_and_the_state_is_shared(self):
         self.start(dialect=True)

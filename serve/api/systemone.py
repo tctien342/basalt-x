@@ -21,7 +21,7 @@ import math
 import string
 import threading
 from concurrent.futures import FIRST_EXCEPTION, Future, InvalidStateError, ThreadPoolExecutor, wait
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 BACKEND = "qwen4-logprob-v1"            # X-Decision-Backend
 PATHS = ("/v1/systemone", "/v1beta/decisions")
@@ -444,6 +444,7 @@ class Prompt:
     rest: str                           # the question, after the shared LEAD
     ids: tuple                          # token ids sent as `_lpids`
     labels: tuple                       # per label (A.., 0.., false/true): its positions in `ids`
+    mark: bool = True                   # the engine checkpoints the state (`_mark`): only worth it when another prompt follows it
 
 
 def system_for(questions) -> str:
@@ -619,7 +620,12 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
     plans = [plan(q, system, tokens, arm.calibration, req.beta) for q in req.questions]
     count, total = threading.Lock(), {"in": 0, "cached": 0}
 
+    # a state is read once for the prompts that follow it: a call with one engine prompt has none, and sends no mark
+    share = sum(len(p) for p, _ in plans) >= 2
+
     def call(prompt: Prompt) -> Reply:
+        if not share:
+            prompt = replace(prompt, mark=False)
         with decisions.gate.slot(cancel):
             reply = ask(prompt)
         with count:

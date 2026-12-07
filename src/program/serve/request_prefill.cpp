@@ -69,6 +69,9 @@ Flow Request::read_prompt() {
                   ? root_boundary(ids, turn_at, runtime_.o.turn_token, runtime_.o.reply_role_token, runtime_.o.prompt_cache_root,
                                   runtime_.o.system_role_token)
                   : -1;
+    // turn=0: nothing continues this conversation (a decision's last turn is a question no later prompt shares), so no turn
+    // checkpoint and no tail stops; the root above was found against the turn boundary
+    if (req_turn == 0) turn_at = -1;
     // A prompt with pictures also stops right after the last picture's rows before the new turn: another question
     // about the same pictures (a new chat, or the turn asked again) then finds them read, in a checkpoint that
     // ends where the question begins.
