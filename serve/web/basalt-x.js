@@ -307,7 +307,7 @@ function visionBadge(r) {
     ms == null ? "" : `encoder ${fmt(ms, 1)} ms (encoder time, not request wall time)`].filter(Boolean).join("; ");
   return `<span class="request-badge" title="${esc(tip)}" aria-label="Vision route ${esc(route || "image")}">${esc(route || "image")}</span>`;
 }
-const identityCell = r => `<span class="identity"><span class="identity-model" title="${esc(r.model || "Model unavailable")}">${esc(r.model || "—")}</span><span class="effort" title="${esc(effortTip(r.reasoning_effort))}">${esc(r.reasoning_effort ?? "—")}</span>${visionBadge(r)}</span>`;
+const identityCell = r => `<span class="identity"><span class="identity-model" title="${esc(r.model || "Model unavailable")}">${esc(r.model ? variantLabel(r.model) : "—")}</span><span class="effort" title="${esc(effortTip(r.reasoning_effort))}">${esc(r.reasoning_effort ?? "—")}</span>${visionBadge(r)}</span>`;
 const slotPhase = s => ({ prefill: "Prefill", decoding: "Decode", idle: "Idle", preempted: "Preempted" })[s.state] || "Unknown";
 // decode_mode is the last dispatched native command for a decode: it says nothing while the slot is reading a prompt
 const slotDecodeMode = s => s?.state === "decoding" && ["GEN", "SGEN", "BGEN"].includes(s.decode_mode) ? s.decode_mode : "";
@@ -335,21 +335,36 @@ function slotRows(rows, series) {
       </div>`;
     }).join("");
 }
-/* the aliases /v1/models lists with their adapters (a configured model), else the legacy `<model>-ucen` alias */
+/* the aliases /v1/models lists with their adapters or a loop depth (a configured model), else the legacy `<model>-ucen` alias */
 function adapterAliases(base) {
-  return catalog.filter(x => x.id !== base && (Array.isArray(x.adapters) ? x.adapters.length : x.id === `${base}-ucen`))
-    .map(x => ({id: x.id, adapters: Array.isArray(x.adapters) ? x.adapters : ["ucen"]}));
+  return catalog.filter(x => x.id !== base && (Array.isArray(x.adapters) ? x.adapters.length || x.loop : x.id === `${base}-ucen`))
+    .map(x => ({id: x.id, adapters: Array.isArray(x.adapters) ? x.adapters : ["ucen"], loop: x.loop}));
 }
 function adapterTip(model) {
   const row = catalog.find(x => x.id === model);
-  return Array.isArray(row?.adapters) && row.adapters.length ? `${model} · ${row.adapters.join(" + ")}` : model;
+  const parts = [...(Array.isArray(row?.adapters) ? row.adapters : []), row?.loop ? `loop ${row.loop}` : ""].filter(Boolean);
+  return parts.length ? `${model} · ${parts.join(" + ")}` : `${model} · no adapters`;
 }
+/* "qwen4-35b-uncen-writer:looped" -> {name: "uncen-writer", parts: ["uncen", "writer"], tag: "looped"}: drops the engine
+   model's family prefix ("qwen4-35b-" of "qwen4-35b-base") and splits a ":tag" suffix; other ids keep their full name */
+function variantParts(model, base = M?.engine?.model) {
+  const id = String(model ?? ""), at = id.indexOf(":");
+  const head = at < 0 ? id : id.slice(0, at), tag = at < 0 ? "" : id.slice(at + 1);
+  const cut = (base || "").lastIndexOf("-"), fam = cut > 0 ? base.slice(0, cut + 1) : "";
+  const short = fam && head.startsWith(fam) && head.length > fam.length;
+  const name = short ? head.slice(fam.length) : head;
+  return {name, parts: short ? name.split("-") : [name], tag};
+}
+const variantLabel = m => { const v = variantParts(m); return [...v.parts, v.tag].filter(Boolean).join(" · "); };
 function requestIdentity(r) {
   const model = r.model, base = M.engine?.model;
   const ctx = r.n_ctx ?? catalog.find(x => x.id === model)?.meta?.n_ctx;
   const badge = (label, value, hint) => `<span class="request-badge" title="${esc(hint)}" aria-label="${esc(label)}: ${esc(value)}">${esc(value)}</span>`;
   const pieces = [];
-  if (model) pieces.push(badge("Variant", model, model === base ? `${model} · no adapters` : adapterTip(model)));
+  if (model) {
+    const v = variantParts(model, base);
+    for (const part of [...v.parts, v.tag].filter(Boolean)) pieces.push(badge("Variant", part, adapterTip(model)));
+  }
   if (num(ctx)) pieces.push(badge("Context", ctx % 1024 === 0 ? `${ctx / 1024}K` : fmt(ctx), `${fmt(ctx)} tokens`));
   const vision = visionBadge(r);
   if (vision) pieces.push(vision);
@@ -488,11 +503,18 @@ function drawModel(name, slots, active) {
   root.hidden = !aliases.length;
   const running = slots.filter(s => s.is_processing);
   const known = active === running.length && running.every(s => s.model);
-  html(root, aliases.map(({id, adapters}) => {
-    const count = running.filter(s => s.model === id).length;
+  /* one chip per variant: its ":looped" twin folds in as a marker, so the bar stays one short row */
+  const groups = new Map();
+  for (const a of aliases) {
+    const v = variantParts(a.id, name), key = a.adapters.length ? v.name : variantParts(name, name).name;
+    if (!groups.has(key)) groups.set(key, {ids: [], tags: [], adapters: a.adapters});
+    const g = groups.get(key); g.ids.push(a.id); if (v.tag) g.tags.push(v.tag);
+  }
+  html(root, [...groups].map(([label, g]) => {
+    const count = running.filter(s => g.ids.includes(s.model)).length;
     const status = known ? count ? `${count} active` : "Idle" : "Usage unavailable";
-    const label = id.startsWith(`${name}-`) ? id.slice(name.length + 1) : id;
-    return `<span class="lora" data-active="${known && count > 0}" title="${esc(id)} · ${esc(adapters.join(" + "))} · ${status}">${esc(label)}${known && count ? ` <b>${count}</b>` : ""}</span>`;
+    const tip = `${g.ids.join(", ")} · ${g.adapters.length ? g.adapters.join(" + ") : "no adapters"} · ${status}`;
+    return `<span class="lora" data-active="${known && count > 0}" title="${esc(tip)}">${esc(label)}${g.tags.length ? `<i title="${esc(g.tags.map(t => ":" + t).join(" "))}">⟳</i>` : ""}${known && count ? ` <b>${count}</b>` : ""}</span>`;
   }).join(""));
 }
 

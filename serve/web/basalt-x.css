@@ -44,12 +44,15 @@ td, th, .v, .num { font-family: var(--font-mono); font-variant-numeric: tabular-
 .wordmark { font: 700 24px/1 var(--font-sans); letter-spacing: -.035em; }
 .model { font: 400 13px/1 var(--font-mono); color: var(--fg-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
 .grow { flex: 1; }
-.crumb { display: flex; align-items: center; gap: 14px; min-width: 0; }
+.crumb { display: flex; align-items: center; gap: 14px; min-width: 0; flex: 0 1 auto; overflow: hidden; }
+.crumb .model { flex: none; }
 .crumb .model { color: var(--fg); font-weight: 550; }
-.loras { display: flex; flex: none; gap: 5px; }
+.loras { display: flex; flex: 0 1 auto; gap: 5px; min-width: 0; overflow: hidden; }
 .lora { padding: 3px 6px; border: 1px solid var(--line); border-radius: 2px; color: var(--fg-3); font: 500 10px/1.15 var(--font-mono); text-transform: uppercase; }
 .lora[data-active="true"] { color: var(--accent); background: #133131; border-color: #487b73; box-shadow: inset 0 0 10px #79f2d61c; }
+.lora { flex: none; white-space: nowrap; }
 .lora b { margin-left: 3px; }
+.lora i { margin-left: 3px; font-style: normal; color: var(--fg-3); }
 .state { font: 500 13px/1 var(--font-mono); color: var(--fg-2); white-space: nowrap; }
 .state[data-s="generating"], .state[data-s="reading"] { color: var(--accent); }
 .state[data-s="offline"] { color: var(--err); }
