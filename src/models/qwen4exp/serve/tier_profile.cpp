@@ -304,7 +304,17 @@ basalt::model::Result QfnEngine::probe_command(const std::string& line) {
         if (!probe_adapt(line, e)) return {basalt::model::Status::Error, e};
         return {};
     }
-    return {basalt::model::Status::NotImplemented, "PROBE: expected PROBE rates, PROBE set or PROBE adapt"};
+    if (line.rfind("PROBE state ", 0) == 0) {
+        int slot = -1;
+        long long positions = 0;
+        std::string reply;
+        if (std::sscanf(line.c_str() + 12, "%d %lld", &slot, &positions) != 2) return {basalt::model::Status::Error, "PROBE state: expected <slot> <positions>"};
+        if (!probe_state(slot, positions, reply, e)) return {basalt::model::Status::Error, e};
+        std::printf("%s\n", reply.c_str());
+        std::fflush(stdout);
+        return {};
+    }
+    return {basalt::model::Status::NotImplemented, "PROBE: expected PROBE rates, PROBE set, PROBE adapt or PROBE state"};
 }
 
 }  // namespace basalt::models::qwen4exp::serve
