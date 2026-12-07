@@ -623,6 +623,16 @@ private:
     std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory), the oldest first
     bool decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e);
     const DecisionRoot* decision_root_for(const int32_t* ids, int64_t n, int64_t mark) const;
+    std::unique_ptr<DecisionKit> dec_;                       ///< the pockets (--decision-batch), made at the start
+    bool decision_init(std::string& e);
+    static bool decision_pocket_ok(const basalt::core::SessionState& p, std::string& e);
+    static void decision_release(DecisionKit& kit);
+    void decision_free();                                    ///< the pockets and the roots, before the devices go
+    bool decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e);
+    void decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev);
+    /// The rows of the prompts' parts after their roots in one pass over the pockets; `on_rows`: the last stage's chunk hook.
+    bool decision_read(const std::vector<DecisionRead>& reads, const decltype(basalt::prefill::Prefill::on_chunk)& on_rows,
+                       const std::function<bool()>& stop, std::string& e);
     bool read_windows_ok(int64_t a, int64_t b) const;
     /// ModelSession::warm_prompt: the PLE rows of ids[2..n) into the table's row cache (any thread; nothing is kept but the cache)
     void warm_prompt(const int32_t* ids, int64_t n);

@@ -2,9 +2,11 @@
 // memory) and the pass that reads several decisions' rows at once from them.  The model's side of the program layer's
 // decision batch (program/serve/decision_batch.hpp).  Flash-Next's engine.
 #include "qfn_engine.hpp"
+#include "qfn_read.hpp"
 #include "qfn_decision.hpp"
 
 #include "basalt/core/checkpoint_transfer.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/log.hpp"
 
 #include <cuda_runtime.h>
@@ -31,21 +33,26 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
         if ((int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
-    if (u.ucen || u.lora != 0 || slot_looped(b) || !mrope_host.empty() || vis_rope_offset(b) != 0) return true;
+    if (u.ucen || u.lora != 0 || u.wide || slot_looped(b) || vis_rope_offset(b) != 0) return true;
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
     // the running state: as a checkpoint saves it
     basalt::core::RunningState rs;
     if (!slot_running_state(b, n, true, rs, e)) return false;
+    {   // a slot that holds pictures is no root of a text pass
+        int32_t pics = 0;
+        std::memcpy(&pics, rs.head.data() + 2 * sizeof(int32_t), sizeof pics);
+        if (pics != 0) return true;
+    }
     root->blob.resize(rs.bytes());
     std::memcpy(root->blob.data(), rs.head.data(), rs.head.size());
-    if (!basalt::core::running_copy_out(rs, root->blob.data(), e)) return false;
+    if (!basalt::core::running_copy_out(rs, root->blob.data() + rs.head.size(), e)) return false;
     // each stage's sizes and where they sit
     for (size_t k = 0; k < snapshot_stages(); ++k) {
         const basalt::core::SessionState& shard = stage_slot_state(k, b);
         basalt::core::ConversationStateSizes z;
         if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
-        root->sizes.push_back({z.gdn, k == 0 && shard.ple_hist ? z.ple : 0, z.tail, z.dead, z.block_pos, shard.qsa_alloc});
+        root->sizes.push_back({z.gdn, shard.ple_hist ? z.ple : 0, z.tail, z.dead, z.block_pos, shard.qsa_alloc});
     }
     root->layout = root_layout(rs.head.size(), root->sizes);
     if (root->layout.total != root->blob.size()) {
@@ -69,6 +76,257 @@ const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, 
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
         if (root_fits(r->ids, ids, n, mark)) return r.get();
     return nullptr;
+}
+
+
+// ---- the pockets
+//
+// A pocket is a sequence's state without its GDN rows: the K/V cells and the indexer's state of `cap` cells on each stage, and the PLE
+// history on the stage that runs layer 1.  One layer of GDN scratch per pocket (a pass copies the layer's rows from the root into it and
+// runs the recurrence there; the root is never written).  Whole in VRAM as plain cells, and no lease of the shared host pool: a pocket's
+// cells are its own memory, so nothing of it is ever given back to a pool.
+
+// the pockets' memory, per stage: `n` states and `n` layers of GDN scratch
+bool QfnEngine::decision_init(std::string& e) {
+    if (o.decision_batch <= 0) return true;
+    if (bslot_ss.empty()) { e = "decisions are read from roots saved from batch slots: this start has no slots"; return false; }
+    if (loop_depth > 1) { e = "not with --loop-depth"; return false; }
+    if (ss.qsa_states == nullptr || ss.qsa_states[ss.qsa_primary()].kv_arena != nullptr) { e = "not with the elastic KV"; return false; }
+    auto kit = std::make_unique<DecisionKit>();
+    kit->n = (int) o.decision_batch;
+    kit->cap = (o.decision_cap + 3) / 4 * 4;
+    const uint64_t floats = basalt::core::gdn_layer_floats(g);
+    const size_t n_stages = stages.size() + 1;
+    kit->stage.resize(n_stages);
+    for (size_t k = 0; k < n_stages; ++k) {
+        DecisionKit::Stage& sk = kit->stage[k];
+        sk.dev = k == 0 ? 0 : stages[k - 1]->dev;
+        const basalt::core::OnDevice on(sk.dev);
+        const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
+        const int64_t hi = k == 0 ? (multi_gpu ? split_at[0] : -1) : stages[k - 1]->le;
+        sk.pocket_bytes = basalt::core::slot_state_bytes(g, kit->cap, lo, hi, false);
+        size_t free_b = 0, total_b = 0;
+        (void) basalt::core::gpu_mem_info(&free_b, &total_b);
+        const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4;
+        // the pockets are tens of MiB: a card that cannot spare them with room left says so, and decisions keep the serial path
+        if (want + (64ull << 20) > free_b) {
+            e = "CUDA" + std::to_string(sk.dev) + " has " + std::to_string(free_b >> 20) + " MiB free, the pockets want " +
+                std::to_string(want >> 20) + " MiB";
+            decision_release(*kit);
+            return false;
+        }
+        if (cudaMalloc((void**) &sk.mem, sk.pocket_bytes * (size_t) kit->n) != cudaSuccess ||
+            cudaMalloc((void**) &sk.gdn_work, (size_t) kit->n * floats * 4) != cudaSuccess) {
+            e = std::string("CUDA") + std::to_string(sk.dev) + ": " + cudaGetErrorString(cudaGetLastError());
+            (void) cudaGetLastError();
+            decision_release(*kit);
+            return false;
+        }
+        (void) cudaMemset(sk.mem, 0, sk.pocket_bytes * (size_t) kit->n);
+        (void) cudaMemset(sk.gdn_work, 0, (size_t) kit->n * floats * 4);
+        sk.pocket.resize((size_t) kit->n);
+        sk.view.resize((size_t) kit->n);
+        for (int i = 0; i < kit->n; ++i) {
+            if (basalt::core::slot_state_init(g, kit->cap, K, sk.mem + (uint64_t) i * sk.pocket_bytes, sk.pocket[(size_t) i],
+                                              k == 0 ? ss : stages[k - 1]->ss, lo, hi, {}, nullptr, false, false) == 0 ||
+                !decision_pocket_ok(sk.pocket[(size_t) i], e)) {
+                if (e.empty()) e = "a pocket's state did not initialize";
+                decision_release(*kit);
+                return false;
+            }
+        }
+        kit->bytes += (uint64_t) kit->n * (sk.pocket_bytes + floats * 4);
+    }
+    basalt::log::info("basalt serve", "decision pockets: %d x %lld cells on %zu card(s), %.1f MiB of VRAM (GDN state: one layer of scratch each)",
+                      kit->n, (long long) kit->cap, n_stages, (double) kit->bytes / 1048576.0);
+    dec_ = std::move(kit);
+    return true;
+}
+
+// whole in VRAM as plain cells: a state that streams from the pool, rotates or grows is not one the pass reads
+bool QfnEngine::decision_pocket_ok(const basalt::core::SessionState& p, std::string& e) {
+    for (int64_t j = 0; j < p.qsa_alloc; ++j) {
+        const basalt::core::QsaState& st = p.qsa_states[p.qsa_ord0 + j];
+        if (st.kv_mode != 0 || st.kv_arena != nullptr || st.kv_group != nullptr || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.host.host_pages != nullptr || st.host_n_pages != 0 ||
+            st.page_table == nullptr) {
+            e = "the KV is not whole in VRAM as plain cells";
+            return false;
+        }
+    }
+    return true;
+}
+
+// the kit's memory back: a start that failed half way, or the exit.  A pocket holds no lease and no table of the shared pool.
+void QfnEngine::decision_release(DecisionKit& kit) {
+    for (DecisionKit::Stage& sk : kit.stage) {
+        const basalt::core::OnDevice on(sk.dev);
+        (void) cudaDeviceSynchronize();
+        for (basalt::core::SessionState& p : sk.pocket) {
+            if (p.qsa_states == nullptr) continue;
+            basalt::core::session_release(p);
+            delete[] p.qsa_states;
+            p.qsa_states = nullptr;
+        }
+        sk.pocket.clear();
+        sk.view.clear();
+        if (sk.mem != nullptr) (void) cudaFree(sk.mem);
+        if (sk.gdn_work != nullptr) (void) cudaFree(sk.gdn_work);
+        sk.mem = nullptr;
+        sk.gdn_work = nullptr;
+    }
+}
+
+void QfnEngine::decision_free() {
+    if (dec_ == nullptr) return;
+    decision_release(*dec_);
+    dec_.reset();
+    dec_roots_.clear();
+}
+
+// Pocket i of stage k takes the root's state: the PLE history, the indexer's tail, dead key and block positions from the root's bytes, the K/V
+// cells and pooled keys from the root's cells, or from pocket `copy_from` (which took them already) by one device copy.
+bool QfnEngine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e) {
+    DecisionKit::Stage& sk = dec_->stage[k];
+    const basalt::core::OnDevice on(sk.dev);
+    basalt::core::SessionState& p = sk.pocket[(size_t) i];
+    const RootStageSizes& z = r.sizes[k];
+    const uint8_t* blob = r.blob.data();
+    const int64_t root_len = (int64_t) r.ids.size();
+    if (z.ple > 0 && p.ple_hist != nullptr &&
+        cudaMemcpyAsync(p.ple_hist, blob + r.layout.ple_at(k, r.sizes), z.ple, cudaMemcpyHostToDevice, nullptr) != cudaSuccess) {
+        e = "decision pocket: the PLE history";
+        return false;
+    }
+    size_t kv_at = 0;
+    for (size_t q = 0; q < k; ++q) kv_at += (size_t) r.sizes[q].qsa_layers;
+    const size_t row = (size_t) root_len / (size_t) basalt::kernels::qsa_real_shapes().idx_block;
+    for (int64_t j = 0; j < p.qsa_alloc; ++j) {
+        const basalt::core::QsaState& st = p.qsa_states[p.qsa_ord0 + j];
+        if (cudaMemcpyAsync(st.idx_tail, blob + r.layout.tail_at(k, j, r.sizes), z.tail, cudaMemcpyHostToDevice, nullptr) != cudaSuccess ||
+            cudaMemcpyAsync(st.idx_dead, blob + r.layout.dead_at(k, j, r.sizes), z.dead, cudaMemcpyHostToDevice, nullptr) != cudaSuccess ||
+            cudaMemcpyAsync(st.idx_block_pos, blob + r.layout.pos_at(k, j, r.sizes), z.block_pos, cudaMemcpyHostToDevice, nullptr) != cudaSuccess) {
+            e = "decision pocket: the indexer state";
+            return false;
+        }
+        if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "decision pocket: the state copies"; return false; }   // (the host bytes are read)
+        if (copy_from >= 0) {
+            if (!basalt::core::conversation_kv_copy(sk.pocket[(size_t) copy_from].qsa_states[p.qsa_ord0 + j], st, g, root_len, true, e)) return false;
+        } else if (!basalt::core::conversation_kv_restore(r.kv[kv_at + (size_t) j], st, g, root_len, true, e)) {
+            return false;
+        }
+        // the indexer's spare pooled row is a copy of the partial block's dead keys, as a checkpoint's restore makes it
+        if (z.dead > 0 && cudaMemcpyAsync(st.idx_pooled + row * (size_t) st.idx_pooled_stride, st.idx_dead, z.dead,
+                                          cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
+            e = "decision pocket: the spare pooled row";
+            return false;
+        }
+    }
+    if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "decision pocket: the restore did not finish"; return false; }
+    return true;
+}
+
+// the stage's solo session carrying pocket `p`: what the prompt path binds for a sequence (as make_view does for a slot's), with no
+// GDN rows of its own (the pass's scratch takes their place) and no pages of the shared host pool
+void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev) {
+    v = k == 0 ? ss : stages[k - 1]->ss;
+    v.ucen = false;
+    v.lora = 0;
+    v.wide = false;
+    v.gdn_state = nullptr;
+    v.gdn_alloc = 0;
+    v.qsa_states = p.qsa_states;
+    v.host_pages = nullptr;
+    v.host_lease = nullptr;
+    if (k > 0) return;   // the PLE block runs on the stage that holds layer 1
+    v.ple_hist = p.ple_hist;
+    v.ple.hist = p.ple_hist;
+    v.ple_prev[0] = prev[0];
+    v.ple_prev[1] = prev[1];
+    v.ple_token = -1;
+    v.ple.token = &v.ple_token;
+    v.ple.prev = v.ple_prev;
+}
+
+// The rows of `reads` (each: its root and its prompt, of which the rows after the root's prefix are read) in one pass of the prompt path
+// over the pockets: no slot is touched and nothing is kept.  `on_rows` (the last stage's chunk hook) sees the final rows (the head, S3c).
+// The prompt paths' bindings are the stages' own again on every exit, the error and cancellation ones included; the pockets keep nothing
+// to give back.
+bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const decltype(basalt::prefill::Prefill::on_chunk)& on_rows,
+                              const std::function<bool()>& stop, std::string& e) {
+    if (dec_ == nullptr) { e = "the decision pockets are not made"; return false; }
+    const size_t n = reads.size();
+    if (n == 0 || (int) n > dec_->n) { e = "decision pass: the number of sequences does not fit the pockets"; return false; }
+    solo_leave(e);
+    if (const cudaError_t pending = cudaGetLastError(); pending != cudaSuccess)
+        basalt::log::warn("basalt serve", "a CUDA error was pending before a decision pass: %s", cudaGetErrorString(pending));
+    apply_pending(true);
+    if (!xq_drain()) { e = "an adaptive refill failed"; return false; }
+    std::vector<int64_t> tok;
+    std::vector<basalt::model::RowSegment> rows;
+    for (const DecisionRead& d : reads) {
+        const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
+        if (d.root == nullptr || !pocket_fits(root_len, d.n, dec_->cap) || !root_fits(d.root->ids, d.ids, d.n, root_len)) {
+            e = "decision pass: a prompt does not fit its pocket or its root";
+            return false;
+        }
+        basalt::model::RowSegment sg;
+        sg.row0 = (int64_t) tok.size();
+        sg.n = d.n - root_len;
+        sg.pos = root_len;
+        std::memcpy(sg.prev, d.root->blob.data(), 2 * sizeof(int32_t));   // the root's PLE hash window (its running state's head)
+        rows.push_back(sg);
+        for (int64_t t = root_len; t < d.n; ++t) tok.push_back((int64_t) d.ids[t]);
+    }
+    // from here on the prompt paths' bindings are undone on every exit
+    struct Rebind {
+        QfnEngine& rt;
+        ~Rebind() {
+            rt.sp.set_segments({}, {});
+            rt.sp.set_session(rt.ss);
+            rt.sp.set_ucen(rt.ss.ucen);
+            rt.sp.set_lora(rt.ss.lora);
+            for (auto& st : rt.stages) {
+                st->sp.set_segments({}, {});
+                st->sp.set_session(st->ss);
+                st->sp.set_ucen(st->ss.ucen);
+                st->sp.set_lora(st->ss.lora);
+            }
+            rt.sp.should_stop = nullptr;
+        }
+    } rebind{*this};
+    // the pockets take their roots: the first of each root from its cells, the others by a device copy from it
+    for (size_t k = 0; k < dec_->stage.size(); ++k)
+        for (size_t i = 0; i < n; ++i) {
+            int from = -1;
+            for (size_t j = 0; j < i; ++j)
+                if (reads[j].root == reads[i].root) { from = (int) j; break; }
+            if (!decision_restore(*reads[i].root, k, (int) i, from, e)) return false;
+        }
+    const uint64_t floats = basalt::core::gdn_layer_floats(g);
+    for (size_t k = 0; k < dec_->stage.size(); ++k) {
+        DecisionKit::Stage& sk = dec_->stage[k];
+        std::vector<basalt::core::SessionState*> views;
+        std::vector<basalt::prefill::Prefill::SegGdn> gdn;
+        for (size_t i = 0; i < n; ++i) {
+            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev);
+            views.push_back(&sk.view[i]);
+            gdn.push_back({reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)), sk.gdn_work + i * floats});
+        }
+        basalt::prefill::Prefill& pf = k == 0 ? sp : stages[k - 1]->sp;
+        pf.set_session(sk.view[0]);
+        pf.set_ucen(false);
+        pf.set_lora(0);
+        std::string why;
+        if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
+        pf.set_segments(rows, std::move(views), std::move(gdn));
+    }
+    sp.should_stop = stop;
+    QfnRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
+    const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, e, on_rows);
+    std::string fe;
+    const bool fin = QfnRead(*this, nullptr, nullptr, 0).finish(fe);   // the read's loans go back before any window runs
+    if (ok && !fin) e = fe;
+    return ok && fin;
 }
 
 }  // namespace basalt::models::qwen4exp::serve

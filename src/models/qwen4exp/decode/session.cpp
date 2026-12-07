@@ -174,13 +174,13 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
     return used;
 }
 
-uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi) {
+uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo, int64_t layer_hi, bool with_gdn) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
     const int64_t q_lo = layer_lo / I, q_hi = layer_hi / I;
     const int64_t q_n = std::max<int64_t>(q_hi - q_lo, g.n_qsa_layers() > 0 ? 1 : 0);
-    const int64_t gdn_n = std::max<int64_t>((layer_hi - layer_lo) - std::max<int64_t>(q_hi - q_lo, 0), 0);
+    const int64_t gdn_n = with_gdn ? std::max<int64_t>((layer_hi - layer_lo) - std::max<int64_t>(q_hi - q_lo, 0), 0) : 0;
     uint64_t n = 0;
     n += align_up((uint64_t) gdn_n * gdn_state_floats(g) * 4, SESSION_STATE_ALIGN);
     if (g.n_qsa_layers() > 0) n += align_up((uint64_t) q_n * qsa_state_bytes(g, max_cells, false), SESSION_STATE_ALIGN);
@@ -190,7 +190,7 @@ uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t lay
 
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo, int64_t layer_hi,
-                         std::span<const basalt::kernels::KvHostPools> host_backing, SharedKvPages* shared_pages, bool own_lease) {
+                         std::span<const basalt::kernels::KvHostPools> host_backing, SharedKvPages* shared_pages, bool own_lease, bool with_gdn) {
     if (layer_hi < 0 || layer_hi > g.n_layers) layer_hi = g.n_layers;
     if (layer_lo < 0) layer_lo = 0;
     if (!init_host_lease(g, max_cells, s, layer_lo, layer_hi, host_backing, shared_pages, own_lease)) return 0;
@@ -210,8 +210,8 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
     s.qsa_ord0 = layer_lo / I;
     s.qsa_alloc = std::max<int64_t>(q_n_range, g.n_qsa_layers() > 0 ? 1 : 0);
     s.gdn_ord0 = layer_lo - layer_lo / I;
-    s.gdn_alloc = std::max<int64_t>((layer_hi - layer_lo) - q_n_range, 0);
-    s.gdn_state = (float*) take((uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4);
+    s.gdn_alloc = with_gdn ? std::max<int64_t>((layer_hi - layer_lo) - q_n_range, 0) : 0;
+    s.gdn_state = s.gdn_alloc > 0 ? (float*) take((uint64_t) s.gdn_alloc * gdn_state_floats(g) * 4) : nullptr;
     const uint64_t rest = qsa_state_bytes(g, max_cells, false);
     s.qsa_state_arena = take(g.n_qsa_layers() > 0 ? (uint64_t) s.qsa_alloc * rest : 0);
     s.qsa_states = new QsaState[(size_t) g.n_qsa_layers()]();
@@ -239,6 +239,8 @@ uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, v
     s.ple_hist = (float*) take(ple_hist_bytes());
     return used;
 }
+
+uint64_t gdn_layer_floats(const ModelGeometry& g) { return gdn_state_floats(g); }
 
 void slot_state_remap(SessionState& s) {
     // the state's ranges were backed again, zeroed (its page tables are the shared identity, outside them)

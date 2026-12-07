@@ -119,11 +119,14 @@ uint64_t session_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void
 /// pools, the PLE history), carved over `base` (`slot_state_bytes` long, device memory).  The scratch a window runs on is
 /// the verifier's, and the rope table is `rope_from`'s (the stage's own session).  A layer range as `session_init`.
 /// `own_lease`: with shared host pages, the state takes a lease even though its range starts past layer 0 (a loop session).
-uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1);
+/// `with_gdn` false: a pocket without GDN rows (the decision pass keeps one layer of them in scratch, never a model's worth): `gdn_alloc` 0.
+uint64_t slot_state_bytes(const ModelGeometry& g, int64_t max_cells, int64_t layer_lo = 0, int64_t layer_hi = -1, bool with_gdn = true);
 uint64_t slot_state_init(const ModelGeometry& g, int64_t max_cells, int64_t k, void* base, SessionState& s,
                          const SessionState& rope_from, int64_t layer_lo = 0, int64_t layer_hi = -1,
                          std::span<const basalt::kernels::KvHostPools> host_backing = {}, SharedKvPages* shared_pages = nullptr,
-                         bool own_lease = false);
+                         bool own_lease = false, bool with_gdn = true);
+/// The floats of one GDN layer's recurrent and conv state (a row of `SessionState::gdn_state`).
+uint64_t gdn_layer_floats(const ModelGeometry& g);
 /// A slot whose state was given back and backed again (zeroed): its PLE window as a new session's.
 void slot_state_remap(SessionState& s);
 /// Zeroes what a slot's session keeps, as `session_zero` does for a whole one.

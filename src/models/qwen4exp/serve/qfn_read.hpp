@@ -21,7 +21,9 @@ public:
     /// The rows of several sequences (the sessions the prompt paths hold segments for: Prefill::set_segments) in one run on the
     /// main card's chain, `tokens` laid out one sequence after the other, the first at `pos0`: no split across cards, no
     /// drafter rows.  The caller has set the segments and clears them.
-    bool read_many(const int64_t* tokens, int64_t total, int64_t pos0, std::string& e);
+    /// `on_rows`: the last stage's chunk hook (the final rows of the pass: the decisions' head); none: no rows are kept.
+    bool read_many(const int64_t* tokens, int64_t total, int64_t pos0, std::string& e,
+                   const decltype(basalt::prefill::Prefill::on_chunk)& on_rows = nullptr);
     /// The prompt is read: every lent slot gets its expert back and the memory of its own goes.
     bool finish(std::string& e);
 
