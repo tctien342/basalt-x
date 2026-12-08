@@ -119,7 +119,7 @@ def parse_calibration(where: str, value) -> Calibration:
 
 
 RATE_WINDOW_S = 10.0                    # Gate: the completions of the last 10 s give the service rate
-RATE_DEFAULT = 2.0                      # ... and with fewer than two of them, 2 a second (the engine's rate while a chat request runs)
+RATE_DEFAULT = 3.0                      # ... and with fewer than two of them, 3 a second (the engine's rate beside a running chat request: 10 decisions a 3.3 s cycle)
 RETRY_MAX_S = 60
 
 

@@ -471,14 +471,14 @@ class Hierarchical(unittest.TestCase):
         gate, now = s1.Gate(2, 16), 1000.0
         with patch.object(s1.time, "monotonic", lambda: now):
             gate.queue.extend(object() for _ in range(16))
-            self.assertEqual(gate.retry_after(), 8)                            # no completions: 2 a second, 16 waiting
+            self.assertEqual(gate.retry_after(), 6)                            # no completions: 3 a second, 16 waiting
             gate.done.extend(now - i * 0.5 for i in range(20))                 # 20 in the last 10 s: 2 a second
             self.assertEqual(gate.retry_after(), 8)
             gate.done.extend(now - 0.1 * i for i in range(100))                # 100 more in the last 10 s: 12 a second
             self.assertEqual(gate.retry_after(), 2)                            # ceil(16 / 12)
             gate.done.clear()
             gate.done.extend(now - 20 - i for i in range(50))                  # all older than the window: the default again
-            self.assertEqual(gate.retry_after(), 8)
+            self.assertEqual(gate.retry_after(), 6)
             gate.queue.clear()
             self.assertEqual(gate.retry_after(), 1)                            # at least one second
             gate.queue.extend(object() for _ in range(1000))
