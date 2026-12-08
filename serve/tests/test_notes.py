@@ -4,6 +4,7 @@ batch, and a full reply through the Service. No engine, no pack."""
 from __future__ import annotations
 
 import hashlib
+import http.client
 import json
 import math
 import os
@@ -13,6 +14,7 @@ import unittest
 
 from serve import mini_batch, notes
 from serve.config import build_parser, mini_notes
+from serve.handler import serve
 from serve.tests.test_thinking_batch import calc, frame, joined, run, service
 from serve.util.text import ByteTokenizer
 
@@ -260,6 +262,67 @@ class Reply(unittest.TestCase):
         _, evs, _ = run(svc, [{"role": "user", "content": "hi"}], {"reasoning_effort": "high"})
         self.assertIn("tool must be calculate, datetime or regex", svc.tok.decode(engine.requests[-1][0]))
         self.assertNotIn("take_notes (notes:", svc.tok.decode(engine.requests[0][0]))
+
+
+class FakeEngine:
+    """The engine's embed command as ProcessEngine will offer it (embed_info, embed, model_id): one vector per id list."""
+
+    def __init__(self, batch=2, cap=40):
+        self.embed_info, self.calls = {"batch": batch, "cap": cap, "dim": DIM, "layers": 48, "model_tag": "abc123"}, []
+
+    def embed(self, texts, layer=0, pool="last"):
+        self.calls.append((texts, layer, pool))
+        return [bag(" ".join(map(str, t))) for t in texts]
+
+    def model_id(self, layer, pool):
+        return f"abc123:{pool}:{layer or 48}:v1"
+
+
+def with_engine(batch=2):
+    svc, engine = service(["ok"])
+    engine.embed_info = None
+    fake = FakeEngine(batch)
+    svc.engine = fake
+    return svc, fake
+
+
+class Embedding(unittest.TestCase):
+    def test_the_service_embeds_in_the_engines_batches_within_its_cap(self):
+        svc, fake = with_engine(batch=2)
+        vectors, model = svc.notes_embed(["a", "b", "c", "d", "e" * 500])
+        self.assertEqual([len(c[0]) for c in fake.calls], [2, 2, 1])
+        self.assertEqual(len(vectors), 5)
+        self.assertTrue(all(len(c) <= fake.embed_info["cap"] for call in fake.calls for c in call[0]))
+        self.assertEqual(model, "abc123:last:48:v1:eol1")
+        self.assertEqual(svc.notes_embed(["a"], 12, "mean")[1], "abc123:mean:12:v1:raw1")
+        self.assertEqual(fake.calls[-1][1:], (12, "mean"))
+
+    def test_an_engine_without_embed_leaves_notes_findable_by_words(self):
+        svc, _ = service(["ok"])
+        svc.notes = store(svc.notes_embed)
+        svc.notes.take(FACTS)
+        self.assertEqual(svc.notes.get(["deploy key"])[0]["notes"][0]["text"], FACTS[0])
+
+    def test_the_probe_route(self):
+        svc, fake = with_engine()
+        def post(req):
+            httpd = serve(svc, port=0)
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=15)
+            try:
+                conn.request("POST", "/notes/embed", json.dumps(req), {"Content-Type": "application/json"})
+                r = conn.getresponse()
+                return r.status, json.loads(r.read().decode())
+            finally:
+                conn.close()
+                httpd.shutdown()
+                httpd.server_close()
+        self.assertEqual(post({"texts": ["x"]})[0], 404)               # notes are off
+        svc.notes = store(svc.notes_embed)
+        status, body = post({"texts": ["one", "two", "three"], "layer": 20, "pool": "mean", "model": "any-alias"})
+        self.assertEqual((status, body["model"], body["dim"], len(body["vectors"])), (200, "abc123:mean:20:v1:raw1", DIM, 3))
+        for bad in ({"texts": []}, {"texts": [""]}, {"texts": ["x"] * 17}, {"texts": ["x"], "pool": "first"}, {"texts": ["x"], "layer": -1}):
+            with self.subTest(bad=bad):
+                self.assertEqual(post(bad)[0], 400)
 
 
 if __name__ == "__main__":

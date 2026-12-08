@@ -762,14 +762,15 @@ class Service:
             spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None)[1]], tool_choice, raw_tools, response_format)
         return spec
 
-    def notes_embed(self, texts: list[str]):
+    def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None):
         """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`
         and `pool` from --mini-tools-notes, in the batches the engine takes."""
         from serve import notes
         info = getattr(self.engine, "embed_info", None)
         if not info:
             raise RuntimeError("the engine has no embed command (start it with --embed-batch)")
-        layer, pool = self.notes_embed_layer, self.notes_embed_pool
+        layer = self.notes_embed_layer if layer is None else layer
+        pool = self.notes_embed_pool if pool is None else pool
         ids = [notes.embed_ids(self.tok, t, info["cap"], pool) for t in texts]
         vectors = []
         for i in range(0, len(ids), info["batch"]):
