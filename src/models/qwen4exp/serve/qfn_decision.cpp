@@ -316,8 +316,8 @@ void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core:
 // (decision_head); `out` has each sequence's pick, its log probability, the row's logsumexp and logits.
 // The prompt paths' bindings are the stages' own again on every exit, the error and cancellation ones included; the pockets keep nothing
 // to give back.
-bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, const PocketRows& on_pass,
-                            std::string& e) {
+bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, bool det_moe,
+                            const PocketRows& on_pass, std::string& e) {
     if (dec_ == nullptr) { e = "the decision pockets are not made"; return false; }
     const size_t n = reads.size();
     if (n == 0 || (int) n > dec_->n) { e = "decision pass: the number of sequences does not fit the pockets"; return false; }
@@ -399,7 +399,7 @@ bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::f
         pf.set_session(sk.view[0]);
         pf.set_ucen(pass_ucen);
         pf.set_lora(pass_lora);
-        pf.set_decision_moe(true);
+        pf.set_decision_moe(det_moe);
         std::string why;
         if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
         pf.set_segments(rows, std::move(views), std::move(gdn));
@@ -423,7 +423,7 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
     const auto head_of = [this](const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err) {
         return decision_head(R, T, rows, err);
     };
-    if (!pocket_read(reads, stop, 0, head_of, e)) return false;
+    if (!pocket_read(reads, stop, 0, true, head_of, e)) return false;
     const DecisionKit::Head& h = dec_->head;
     out.assign(n, DecisionOut{});
     for (size_t i = 0; i < n; ++i) {

@@ -150,8 +150,8 @@ def mini_python(text: str) -> dict:
 
 
 MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int}
-MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 0, "pool": "last", "fusion": "rrf",
-                       "weight": 0.5, "max-notes": 5000}
+MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 32, "pool": "mean", "fusion": "sum",
+                       "weight": 0.7, "max-notes": 5000}   # the retrieval eval's pick (gates/notes_eval.py): mean pool at layer 32, sum fusion, vector share 0.7
 
 
 def mini_notes(text: str) -> dict:
@@ -849,8 +849,8 @@ def build_parser() -> argparse.ArgumentParser:
                          '"mem-mib": 1024, "concurrency": 4}, venv required (default off)')
     ap.add_argument("--mini-tools-notes", type=mini_notes, default=None, metavar="JSON",
                     help='with --mini-tools-helper: also offer the take_notes / get_note items, one SQLite store shared by every '
-                         'conversation (serve/notes.py): {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 0, '
-                         '"pool": "last", "fusion": "rrf", "weight": 0.5, "max-notes": 5000}; {} = these defaults. Vectors come '
+                         'conversation (serve/notes.py): {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 32, '
+                         '"pool": "mean", "fusion": "sum", "weight": 0.7, "max-notes": 5000}; {} = these defaults. Vectors come '
                          'from the engine\'s embed command (start it with --embed-batch); without it notes are found by words only (default off)')
     ap.add_argument("--video-max-tokens", type=video_tokens, default=None, metavar="N",
                     help=f"the most image tokens one video may take over all its frames (default: the model's own "

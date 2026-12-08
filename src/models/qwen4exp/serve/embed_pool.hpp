@@ -9,8 +9,9 @@
 
 namespace basalt::models::qwen4exp::serve {
 
-/// The most rows (tokens, all texts) one EMB pass reads: one call is a few hundred ms of engine time at most.
-constexpr int64_t kEmbedMaxRows = 512;
+/// The most rows (tokens, all texts) one EMB pass reads: one call is a few hundred ms of engine time at most (the prompt path's normal MoE, not the
+/// decision pass's: 256 rows ~0.3-0.5 s).
+constexpr int64_t kEmbedMaxRows = 256;
 
 /// Whether texts of `lens` tokens fit one EMB call on `batch` pockets of `cap` cells; `why` says what does not.
 inline bool embed_fits(const std::vector<int64_t>& lens, int64_t batch, int64_t cap, int64_t max_rows, std::string& why) {

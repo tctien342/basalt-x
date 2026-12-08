@@ -110,7 +110,7 @@ bool QfnEngine::embed_read(const std::vector<std::vector<int32_t>>& texts, int64
     const auto head_of = [&](const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err) {
         return embed_head(R, T, rows, mean, used, err);
     };
-    if (!pocket_read(reads, stop, cut, head_of, e)) return false;
+    if (!pocket_read(reads, stop, cut, false, head_of, e)) return false;
     const int64_t dim = g.n_embd;
     out.assign(texts.size() * (size_t) dim, 0.0f);
     int64_t at = 0;
