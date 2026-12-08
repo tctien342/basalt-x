@@ -43,8 +43,7 @@ bool overlaps(const void* a, size_t an, const void* b, size_t bn) {
 // would change the compiled default path's results).
 template <bool TAB>
 __global__ void apply(const float* x, float* out, int rows, int width,
-                      int n_rot, float theta_scale, float freq_scale, float corr_low, float corr_high,
-                      float ext_factor, float mscale, const int* positions, const int32_t* mtab, RopeTab rt) {
+                      int n_rot, float theta_scale, RopeKernelPair kp, const int* positions, const int32_t* mtab, RopeTab rt) {
     const int row = blockIdx.y;
     const int pair = blockIdx.x * blockDim.x + threadIdx.x;
     if (row >= rows || pair >= width / 2) return;
@@ -57,9 +56,11 @@ __global__ void apply(const float* x, float* out, int rows, int width,
         return;
     }
     float c, s;
-    if (!(TAB && rope_tab_cs(rt, mrope_pos(mtab, positions[row], pair), pair, c, s))) {
-        const float theta_extrap = mrope_pos(mtab, positions[row], pair) * powf(theta_scale, float(pair));
-        rope_scaled_angle(theta_extrap, freq_scale, corr_low, corr_high, ext_factor, mscale, pair, c, s);
+    int word = positions[row];
+    const RopeKernelArgs& k = kp.pick(word);   // the row's profile (rope_scaling.hpp); without profiles the word is as it was
+    if (!(TAB && rope_tab_cs(rt, mrope_pos(mtab, word, pair), pair, c, s))) {
+        const float theta_extrap = mrope_pos(mtab, word, pair) * powf(theta_scale, float(pair));
+        rope_scaled_angle(theta_extrap, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, pair, c, s);
     }
     const float a = x[start + pair], b = x[start + pair + n_rot / 2];
     out[start + pair] = a * c - b * s;
@@ -97,7 +98,7 @@ void rope_table_release(const float* cos_tab) {
 // the kernels compute the angles (the stored table is not read)
 RopeTab rope_table_for(const RopeScaling&) { return {}; }
 void native_rope_apply(const float* x, float* out, int rows, int head_dim,
-                       int n_rot, const RopeScaling& scaling, const int* positions, void* stream) {
+                       int n_rot, const RopeProfiles& scaling, const int* positions, void* stream) {
     if (!x || !out || !positions || !stream || rows < 1 || rows > 65535 ||
         (head_dim != 128 && head_dim != 256) || n_rot != 64 ||
         rope_scaling_invalid(scaling) != nullptr ||
@@ -112,16 +113,16 @@ void native_rope_apply(const float* x, float* out, int rows, int head_dim,
         throw std::invalid_argument("native RoPE buffers partially overlap");
     }
     // Match pinned host-side float powf before device fast powf/trigonometry.
-    const float theta_scale = powf((float) scaling.freq_base, -2.0f / n_rot);
-    const RopeKernelArgs k = scaling.kernel_args(n_rot);   // none: the identity constants
-    const RopeTab rt = rope_table_for(scaling);
+    const float theta_scale = powf((float) scaling.base->freq_base, -2.0f / n_rot);
+    const RopeKernelPair k = rope_kernel_pair(scaling, n_rot);   // none: the identity constants
+    const RopeTab rt = rope_table_for(*scaling.base);
     const dim3 grid((head_dim / 2 + 127) / 128, rows);
     if (rt.cos != nullptr)
         apply<true><<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
-            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
+            k, positions, mrope_table(), rt);
     else
         apply<false><<<grid, 128, 0, static_cast<cudaStream_t>(stream)>>>(x, out, rows, head_dim, n_rot, theta_scale,
-            k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, positions, mrope_table(), rt);
+            k, positions, mrope_table(), rt);
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }

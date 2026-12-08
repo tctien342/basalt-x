@@ -78,6 +78,9 @@ void last_look_dump(const char* why);
 /// LoRA adapters (`lora_kv_mask() << 1`, so at most bit 30 with 30 adapters), and this top bit a Looped-Qwen4 request (`loop=1`):
 /// its cells and running state hold the loop passes' too, and only a looped request reuses them.
 inline constexpr uint32_t kLoopProfileBit = 0x80000000u;
+/// ... and bit 30 a request of RoPE profile 1 (`rope_profile=1`, rope context profiles): its K/V is rotated by the run's resolved
+/// scaling (YaRN), another model's cells to a native-RoPE request.  The LoRA bits end at bit 29 then (a start with more refuses).
+inline constexpr uint32_t kRopeProfileBit = 0x40000000u;
 
 enum class Flow { proceed, next, quit, error };
 

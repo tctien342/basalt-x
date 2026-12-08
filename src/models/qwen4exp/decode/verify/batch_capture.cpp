@@ -129,7 +129,7 @@ bool Verifier::capture_commit_batch(int R, std::string& err, const LoopPiece* pc
                 q.gamma = (const float*) wikn->data;
                 ++qsa_index;
             }
-            if (ok && (pc == nullptr || qc.n_layers > 0)) native_qsa_indexer_commit_seg(qc, s, rope_scaling(), cs_);
+            if (ok && (pc == nullptr || qc.n_layers > 0)) native_qsa_indexer_commit_seg(qc, s, rope_profiles(), cs_);
         }
         if (ok && ss_->ple.ready() && ple_stage() && (pc == nullptr || (la <= 1 && 1 < lb))) ple_hist_scatter(d_ple_slots_, hist_snap_, segb_, HS, R, cs_);
     } catch (const std::exception& e) {

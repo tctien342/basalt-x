@@ -1,3 +1,4 @@
+#include "basalt/core/diag.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -48,6 +49,20 @@ int model(Context& context) {
             return 2;
         }
         basalt::kernels::rope_scaling_set(rope_cfg);
+        // rope context profiles (kernels/rope_scaling.hpp): profile 1 is the scaling just resolved, profile 0 the model's own RoPE
+        if (basalt::core::exp_flag("rope_context_profiles") != 0) {
+            if (rope_cfg.type == basalt::kernels::RopeScalingType::None ||
+                (double) o.max_context < rope_cfg.orig_ctx * rope_cfg.factor) {
+                basalt::log::error("basalt generate", "rope_context_profiles needs --rope-scaling yarn|linear and --max-context of at least "
+                                   "the scaled context (--yarn-orig-ctx x --rope-scale = %lld cells)", (long long) (rope_cfg.orig_ctx * rope_cfg.factor));
+                return 2;
+            }
+            if (o.lora_files.size() > 29) {   // bit 30 of the conversation profile is the RoPE profile's (program/serve/state.hpp)
+                basalt::log::error("basalt generate", "rope_context_profiles allows at most 29 --lora adapters");
+                return 2;
+            }
+            basalt::kernels::rope_profiles_enable();
+        }
     }
     basalt::core::LoadPlan reads;
     std::vector<std::function<bool(std::string&)>> after;

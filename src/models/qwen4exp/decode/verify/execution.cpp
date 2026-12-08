@@ -43,7 +43,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
-        const int32_t rope_pos = (int32_t) (pos0 + t) + solo_rope_off_;
+        const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);
         for (int64_t h = 0; h < g.n_head; ++h) h_pos_[t * g.n_head + h] = rope_pos;
         for (int64_t h = 0; h < g.n_head_kv; ++h) pk[t * g.n_head_kv + h] = rope_pos;
         for (int64_t h = 0; h < g.idx_q_heads; ++h) pi[t * g.idx_q_heads + h] = rope_pos;

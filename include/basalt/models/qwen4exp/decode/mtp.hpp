@@ -158,6 +158,11 @@ public:
         if ((size_t) id >= rope_off_.size()) rope_off_.resize((size_t) id + 1, 0);
         rope_off_[(size_t) id] = offset;
     }
+    /// Store `id`'s rope context profile (rope_scaling.hpp; 0 native, 1 the run's scaling): every draft cell's rotary word carries it.
+    void set_rope_profile(int id, int profile) {
+        if ((size_t) id >= rope_prof_.size()) rope_prof_.resize((size_t) id + 1, 0);
+        rope_prof_[(size_t) id] = (uint8_t) profile;
+    }
     bool use_main(std::string& err) { return use_store(n_stores_, err); }
     /// Cells [0, cells) of sequence `from` into sequence `to`.
     bool copy_store(int from, int to, int64_t cells, std::string& err);
@@ -320,6 +325,8 @@ private:
     int n_stores_ = 0, cur_ = 0;
     std::vector<int32_t> rope_off_;   ///< per store: the rotary position offset (set_rope_offset)
     int32_t rope_off() const { return (size_t) cur_ < rope_off_.size() ? rope_off_[(size_t) cur_] : 0; }
+    std::vector<uint8_t> rope_prof_;   ///< per store: the rope context profile (set_rope_profile)
+    int rope_prof() const { return (size_t) cur_ < rope_prof_.size() ? rope_prof_[(size_t) cur_] : 0; }
     std::vector<int64_t> store_hi_;
     std::vector<int64_t> store_cells_;   ///< set_stores: the slots' contexts
     std::vector<int64_t> store_pages_;   ///< pages each sequence can reach (the main store: all of st_'s)

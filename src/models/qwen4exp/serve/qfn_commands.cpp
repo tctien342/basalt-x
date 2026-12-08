@@ -229,6 +229,9 @@ std::string QfnEngine::info_words() {
     const std::string lora = basalt::kernels::lora_info();
     return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") +
            "loop=" + std::to_string(loop_depth) + " " +
+           // rope context profiles: the cells profile 0 and 1 reach (the bridge's alias caps)
+           (basalt::kernels::rope_profiles_on() ? "rope_context_profiles=1 rope_ctx=" + std::to_string(basalt::kernels::rope_profile_context(0)) +
+                                                  "," + std::to_string(basalt::kernels::rope_profile_context(1)) + " " : "") +
            // the slotless decision pass is on: decisions may come as BGEN <slot> with a number from --max-running up to 63
            (dec_ ? "decision_batch=" + std::to_string(dec_->n) + " " : "") +
            (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ");

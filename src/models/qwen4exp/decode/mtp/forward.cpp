@@ -78,7 +78,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
     try {
         auto norm_rope = [&](float* data, const float* gamma, int rows, int cols, const int32_t* p) {
             native_qsa_rms_norm_weighted(data, gamma, data, cols, rows, EPS, cs);
-            native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), p, cs);
+            native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_profiles(), p, cs);
         };
         bool kv_side = false;   // K/V on the second stream
         if (reuse_row) {
@@ -156,7 +156,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
                 kp.k_norm = f32("self_attn.k_norm.weight"); kp.steps = step;
                 kp.k_q = st_.k_q; kp.v_q = st_.v_q; kp.k_scale = st_.k_scale; kp.v_scale = st_.v_scale;
                 kp.page_table = st_.page_table; kp.host = st_.host; kp.eps = EPS;
-                qsa_dec_kv_post(kp, T, s, rope_scaling(), ckv);
+                qsa_dec_kv_post(kp, T, s, rope_profiles(), ckv);
             } else
             for (int t = 0; t < T; ++t) {
                 norm_rope(kcur_ + t * NKV * HD, f32("self_attn.k_norm.weight"), (int) NKV, (int) HD, pos + t * NH);
@@ -189,7 +189,7 @@ bool MtpDrafter::record_forward(int T, int step_row0, cudaStream_t cs, std::stri
         if (!st_.kv_rot && qsa_dec_fused_supported(s)) {
             QsaDecQPost qp;   // the query split, norm and RoPE in one launch
             qp.q_full = qfull_; qp.qcur = qcur_; qp.pos_q = pos; qp.q_norm = f32("self_attn.q_norm.weight"); qp.eps = EPS;
-            qsa_dec_q_post(qp, T, s, rope_scaling(), cs);
+            qsa_dec_q_post(qp, T, s, rope_profiles(), cs);
         } else
         for (int t = 0; t < T; ++t) {
             float* qc = qcur_ + t * NH * HD;

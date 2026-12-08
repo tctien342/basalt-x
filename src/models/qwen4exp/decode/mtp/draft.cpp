@@ -60,7 +60,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
         h_step_[row * 4 + 1] = (int32_t) (cell + 1);
         h_step_[row * 4 + 2] = (int32_t) ((cell + 1) / 4);
         h_step_[row * 4 + 3] = (int32_t) (cell + 1);
-        for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = (int32_t) cell + rope_off();
+        for (int64_t h = 0; h < NH; ++h) h_pos_[row * NH + h] = basalt::kernels::rope_word((int32_t) cell + rope_off(), rope_prof());
     };
     for (int t = 0; t < T; ++t) {
         h_tok_[t] = tokens[t];

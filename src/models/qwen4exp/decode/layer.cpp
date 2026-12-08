@@ -1224,7 +1224,7 @@ bool qsa_layer(const WeightTable& tables, const ModelGeometry& g, int64_t layer,
 const auto normalize_rotate = [&](float* data, const WeightRef* norm, int rows, int cols) {
     try {
         native_qsa_rms_norm_weighted(data, (const float*) norm->data, data, cols, rows, RMS_EPS, stream);
-        native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), st.pos_dev, stream);
+        native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_profiles(), st.pos_dev, stream);
         return true;
     } catch (const std::exception& error) {
         err = v.name("qsa_norm_rope") + ": " + error.what();
@@ -1292,7 +1292,7 @@ if (st.kv_k8v5) {
     basalt::kernels::kv_append_q4_step(st.k_q4, st.v_q4, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host, st.kv_fp4);
 } else if (st.kv_int8) kv_append_q8_step(st.k_q, st.v_q, st.k_scale, st.v_scale, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host);    else kv_append_step(st.k_pool, st.v_pool, st.page_table, st.step, b.kcur, b.vcur, s, stream, &st.host); } /* not K8V4 */    {        const uint64_t nvk = (uint64_t) g.n_head_kv * g.head_dim;        const uint64_t base = (uint64_t) 2 * g.n_embd + 2 * g.hc + (uint64_t) g.n_head * g.head_dim + 2 * nvk + 8;        if (!st.kv_int8 && !st.kv_hybrid) dump_slot(dump, g, layer, (const float*) st.k_pool, base, nvk / 2, stream);        if (!st.kv_int8 && !st.kv_hybrid) dump_slot(dump, g, layer, (const float*) st.v_pool, base + nvk / 2, nvk / 2, stream);        dump_slot(dump, g, layer, b.vcur, base + nvk, nvk, stream);        dump_slot(dump, g, layer, b.kcur, base + 2 * nvk, nvk, stream);    }    {        const QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_pooled_stride, st.idx_block_pos};        try {
             native_qsa_indexer_append(b.idx_raw, st.step + kStepPos, pos_base,
-                (const float*) w_ikn->data, RMS_EPS, ib, s, st.max_cells, rope_scaling(), stream);
+                (const float*) w_ikn->data, RMS_EPS, ib, s, st.max_cells, rope_profiles(), stream);
         } catch (const std::exception& error) { err = v.name("native_indexer") + ": " + error.what(); return false; }
     }
 // ---- 6. the query projection, and the HALF-SPLIT into q and gate.

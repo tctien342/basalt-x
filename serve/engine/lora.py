@@ -143,6 +143,7 @@ class Variant:
     kv: tuple[str, ...]         # the adapters that change the K/V: conversations are shared only within one such set
     refused: str | None         # why this engine cannot serve it (None: served)
     loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
+    rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
 
 
 def lora_info(info: dict) -> dict[str, bool]:
@@ -156,6 +157,7 @@ def lora_info(info: dict) -> dict[str, bool]:
 
 
 LOOPED = ":looped"
+LONG = "-512k"                  # the suffix of an alias that runs RoPE profile 1 (the run's YaRN scaling, the longer context)
 
 
 def loop_info(info: dict) -> int:
@@ -164,15 +166,23 @@ def loop_info(info: dict) -> int:
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 2 else 0
 
 
+def rope_info(info: dict) -> bool:
+    """The engine's INFO `rope_context_profiles=1`: it runs RoPE context profiles (the `-512k` aliases are served)."""
+    return info.get("rope_context_profiles") == 1
+
+
 def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool,
-             loop_depth: int = 0) -> dict[str, Variant]:
+             loop_depth: int = 0, rope_given: bool = False) -> dict[str, Variant]:
     """Each alias as this engine can serve it, and each listed (not hidden) alias again as `NAME:looped`: the same
     adapters with the loop. `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
     per lora adapter, whether it has a module other than the head (its conversion); `ucen_given`: the engine was
     launched with --ucen-artifact (its start fails without INFO ucen=1); `loop_depth`: the depth the server started
     it with. Before the engine reports its adapters, an adapter is taken as run (the engine refuses to start on one
     it cannot apply), and before it reports anything the loop runs at `loop_depth`; once it does, `:looped` needs its
-    INFO loop=N with N of 2 or more."""
+    INFO loop=N with N of 2 or more. With RoPE context profiles each listed alias also comes as `NAME-512k`: the same
+    adapters on profile 1 (the plain alias is profile 0). They exist when the engine reports INFO
+    rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
+    without them has no such name."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     out = {}
@@ -200,6 +210,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
             out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
                                             looped, depth)
+            if rope_info(info) if info else rope_given:
+                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1)
     return out
 
 

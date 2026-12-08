@@ -116,6 +116,10 @@ private:
     friend class QfnEngine;
     bool has_ucen() const override;
     void set_ucen(bool enabled) override;
+    bool has_rope_profiles() const override { return basalt::kernels::rope_profiles_on(); }
+    int64_t rope_profile_context(int profile) const override { return basalt::kernels::rope_profile_context(profile); }
+    void set_rope_profile(int profile) override;
+    int rope_profile() const override { return e_.stage_slot_state(0, b_).rope_prof; }
     uint32_t lora_kv_mask() const override;
     uint32_t lora_runnable() const override;
     void set_lora(uint32_t mask) override;

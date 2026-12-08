@@ -52,6 +52,7 @@ protected:
     int req_cvec{};
     bool req_ucen = false;
     uint32_t req_lora = 0;   ///< lora=<hex>: the request's LoRA adapters, one bit per --lora
+    int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile
     float req_relax{};
     int req_ppl{};
@@ -202,6 +203,8 @@ protected:
     virtual bool turn_checkpoint_at_last_token() const { return false; }
     // ---- restoring a conversation: what it does to the model's sessions.  Per request.
     virtual uint32_t cvec_wanted() const { return 1; }
+    /// The context this request may reach: `context` (the slot's or the run's) capped by its RoPE profile's cells.
+    virtual int64_t limit_context(int64_t context) const { return context; }
     virtual void set_cvec() {}
     virtual void select_view() {}
     virtual bool slot_draft_in(int) { return true; }

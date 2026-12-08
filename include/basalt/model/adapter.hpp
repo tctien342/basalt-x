@@ -449,6 +449,14 @@ public:
     virtual uint32_t lora_runnable() const { return 0; }
     /// The adapters this session's rows apply from now on (a subset of lora_runnable()).
     virtual void set_lora(uint32_t) {}
+    /// Rope context profiles (the engine's `--exp rope_context_profiles=1`): the engine runs two RoPE scalings at once, 0 the
+    /// model's own and 1 the run's resolved scaling; `rope_profile_context(p)` is the cells a profile reaches.  A request's profile
+    /// (`cvec_wanted`) carries it, so a conversation is reused only by the same profile.
+    virtual bool has_rope_profiles() const { return false; }
+    virtual int64_t rope_profile_context(int) const { return 0; }
+    /// This slot's next rows (prompt, window and draft) rotate by profile `p`.
+    virtual void set_rope_profile(int) {}
+    virtual int rope_profile() const { return 0; }
     /// Max thinking: the session can route its decode rows with a wider expert count while it thinks.
     /// Looped-Qwen4: the engine was started with a loop depth of 2 or more (its INFO `loop=N`), so a request may run looped.
     virtual bool has_loop() const { return false; }

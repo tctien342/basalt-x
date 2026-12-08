@@ -64,6 +64,7 @@ void QfnEngine::loop_flags(int b) {
             l.ucen = r.ucen;
             l.lora = r.lora;
             l.wide = r.wide;
+            l.rope_prof = r.rope_prof;
         }
 }
 
@@ -107,6 +108,7 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     v.ucen = t.ucen;
     v.lora = t.lora;
     v.wide = t.wide;
+    v.rope_prof = t.rope_prof;
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     if (stage > 0) return;   // the PLE block runs on the stage that holds layer 1
@@ -688,6 +690,7 @@ int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std:
     }
     const bool own_table = vis_rope_offset(b) != 0;
     if (mtp_on) mtp.set_rope_offset(mtp.main_store(), vis_rope_offset(b));   // the read's draft rows: the main sequence
+    if (mtp_on) mtp.set_rope_profile(mtp.main_store(), stage_slot_state(0, b).rope_prof);
     read_no_split_ = own_table || sp.embd_rows != nullptr;
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)

@@ -45,6 +45,9 @@ struct SessionState {
     uint32_t lora = 0;
     /// Max thinking: this slot's verify rows route the wide expert count in the last layers (Verifier::set_wide).
     bool wide = false;
+    /// Rope context profile of this slot's conversation (kernels/rope_scaling.hpp): 0 native, 1 the run's scaling.  Its rows'
+    /// rotary position words carry it (rope_word), the prompt path rotates by `rope_scaling(rope_prof)`.
+    uint8_t rope_prof = 0;
     SharedKvPages::Lease* host_lease = nullptr;
     int32_t* host_pages = nullptr;   ///< fixed CUDA table, -1 until publication; not the VRAM staging map
     /// Elastic arenas of state that grows with the sequence but is not a QSA layer of this session (the MTP draft

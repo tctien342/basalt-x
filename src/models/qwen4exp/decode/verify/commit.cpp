@@ -137,7 +137,7 @@ bool Verifier::capture_commit(std::string& err) {
                 q.tail = st.idx_tail; q.dead = st.idx_dead; q.pooled = st.idx_pooled; q.block_pos = st.idx_block_pos;
                 q.max_cells = (int) st.max_cells; q.pooled_stride = (int) st.idx_pooled_stride;
             }
-            if (ok) native_qsa_indexer_commit_layers(qa, s, rope_scaling(), cm_);
+            if (ok) native_qsa_indexer_commit_layers(qa, s, rope_profiles(), cm_);
             if (ok && ss.ple.ready() && ple_stage()) copy_indexed(ss.ple.hist, hist_snap_, HS, commit_ + 1, HS, cm_);
             if (ok) gdn_commit_layers_dyn(ga, commit_ctl_, cm_, kCommitBlocks);
         }

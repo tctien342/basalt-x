@@ -7,6 +7,9 @@ Protocol (one line each):
     `--lora NAME=FILE` reports `INFO lora=NAME:r|-,...`. A GEN-family `lora=<hex>` key selects those adapters by
     position (`r`: runnable). An engine started with `--loop FILE --loop-depth N` reports `INFO loop=N`; `loop=1` on a
     GEN-family command or `PMATCH <handle> loop=1` (after any `lora=`) selects the looped run and its own conversations.
+    An engine started with `--exp rope_context_profiles=1` reports `INFO rope_context_profiles=1 rope_ctx=C0,C1` (the cells of
+    RoPE profile 0 and 1); `rope_profile=1` on a GEN-family command or `PMATCH` selects profile 1 (the run's YaRN scaling), its own
+    conversations and its own context cap; absent is profile 0.
     `INFO decision_batch=N`: the engine answers `BGEN` lines of decisions (`lpids`, one token) that are in its input together in one
     slotless pass (up to N; numbers from `--max-running` to 63 name no slot, only the pass answers them, else `ERR BGEN: no
     slotless answer ...`): the bridge then writes those lines without waiting for the block before them (`_generate_pipelined`).
@@ -333,6 +336,8 @@ class ProcessEngine:
         self.model_path = flag_value(args, "--model") or ""
         self._ucen_artifact = flag_value(args, "--ucen-artifact")
         depth = flag_value(args, "--loop-depth")
+        exps = [a for a in args if isinstance(a, str) and a.startswith("rope_context_profiles=")]
+        self.rope_given = bool(exps) and exps[-1] == "rope_context_profiles=1"      # started with the RoPE context profiles
         self._loop_depth = int(depth) if depth and depth.isdigit() and int(depth) >= 2 else 0   # the loop it was started with
         self.quit_s = QUIT_DISK_S if (flag_value(args, "--conversation-cache-disk-mib") or "0") != "0" else QUIT_S
         self.log_path = log
@@ -510,7 +515,7 @@ class ProcessEngine:
         # conversation stays in the slot where its K/V sits, so its next turn continues it instead of being admitted
         # wherever and copied in.  A session may hold several slots: parallel agents of one session (a subagent
         # sends its parent's header), a retry while the first request runs.
-        self.slot_owner: dict[int, str | tuple[bool, int, bool, str]] = {}
+        self.slot_owner: dict[int, str | tuple] = {}
         # slot -> the (adapter mask, system text) of the last decision it ran: which system prompt state it kept (see pick_slot)
         self.slot_affinity: dict[int, tuple] = {}
         # the request thread that last took each slot: the slot table shows a running request on its own slot
@@ -1528,13 +1533,27 @@ class ProcessEngine:
         from serve.engine.lora import loop_info
         return loop_info(getattr(self, "info", None) or {})
 
+    @property
+    def rope_profiles(self) -> bool:
+        """The engine runs RoPE context profiles (INFO `rope_context_profiles=1`)."""
+        return (getattr(self, "info", None) or {}).get("rope_context_profiles") == 1
+
+    def context_for(self, rope: bool = False) -> int:
+        """The cells a request of RoPE profile `rope` may reach: the engine's context, capped by its profile's INFO `rope_ctx`."""
+        ctx = self.max_context
+        if ctx > 0 and self.rope_profiles:
+            cells = str((self.info or {}).get("rope_ctx") or "").split(",")
+            if len(cells) == 2 and cells[rope].isdigit() and int(cells[rope]) > 0:
+                ctx = min(ctx, int(cells[rope]))
+        return ctx
+
     def lora_runnable(self) -> int:
         """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""
         from serve.engine.lora import lora_info
         return sum(1 << i for i, on in enumerate(lora_info(self.info).values()) if on)
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False, *, ucen=False, lora=0, loop=False):
+                         pin_session=False, *, ucen=False, lora=0, loop=False, rope=False):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -1548,11 +1567,11 @@ class ProcessEngine:
         held = {"handle": handle, "gen": self.gen}      # the prompt on this engine process (a restart loses it)
         try:
             if isinstance(ids, PromptText):     # counted: an over-long prompt is refused here, before the stream starts
-                max_new = ids.settle(n, int(max_new), self.max_context)
+                max_new = ids.settle(n, int(max_new), self.context_for(rope))
                 yield None
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
-                     **({"loop": True} if loop else {})}
-            if self._pipelined(sampling, max_new, embeddings, session, loop):
+                     **({"loop": True} if loop else {}), **({"rope": True} if rope else {})}
+            if self._pipelined(sampling, max_new, embeddings, session, loop or rope):
                 if (yield from self._generate_pipelined(held, n, sampling, cancel, ucen=ucen, lora=lora)):
                     return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
@@ -1583,7 +1602,7 @@ class ProcessEngine:
         False then, and the caller sends the request the ordinary way, on a real slot by its affinity. True when the request is
         over: answered, or cancelled before its line was sent. Its block is always read to the end, whatever the consumer does,
         so the next decision's block starts at its own line."""
-        slot_ctx = int(self.info.get("slot_context") or 0) or self.max_context
+        slot_ctx = min(int(self.info.get("slot_context") or 0) or self.max_context, self.context_for())
         if slot_ctx - n - SLOT_MARGIN < 1:
             return False                                     # the ordinary path says why
         keys = self.sampling_keys(sampling) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "")
@@ -1637,14 +1656,17 @@ class ProcessEngine:
             self._release_control(pipe=True)
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False, *, ucen=False, lora=0, loop=False):
-        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + (" loop=1" if loop else "")
+                          pin_session=False, *, ucen=False, lora=0, loop=False, rope=False):
+        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + (" loop=1" if loop else "") \
+            + (" rope_profile=1" if rope else "")
         keys = self.sampling_keys(sampling or {}) + adapter
         # the conversation profile: ucen, the adapters that change the K/V (INFO lora_kv; head adapters leave it
         # base) and the loop. A client session does not own another profile's conversation.
         kv = lora & int(self.info.get("lora_kv") or 0)
         if session is not None and (self.ucen_artifact or kv or loop):
             session = (ucen, kv, loop, session)
+        if session is not None and rope:
+            session = ("rope", session)          # profile 1's conversations are its own (the engine keys them the same way)
         out: list[int] = []
         pending: list[int] = []
         left = int(max_new)
@@ -1860,7 +1882,7 @@ class ProcessEngine:
                             if slot_gen != born:                # engine restarted while waiting: re-pick on new gen
                                 slot, slot_gen = None, None
                                 continue
-                        slot_ctx = int((self.info or {}).get("slot_context") or 0) or self.max_context
+                        slot_ctx = min(int((self.info or {}).get("slot_context") or 0) or self.max_context, self.context_for(rope))
                         room = slot_ctx - size() - SLOT_MARGIN
                         if left < 1 or room < 1:
                             if out or left < 1:
@@ -2166,7 +2188,7 @@ class ProcessEngine:
         with self.slot_cv:
             return self.waiting + len(self.admission)
 
-    def pick_slot(self, meet: list[int], size: int, session: str | tuple[bool, int, bool, str] | None = None,
+    def pick_slot(self, meet: list[int], size: int, session: str | tuple | None = None,
                   pin_session: bool = False, affinity: tuple | None = None) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
@@ -2225,7 +2247,7 @@ class ProcessEngine:
             return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
 
         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
-        if getattr(self, "ucen_artifact", None) or self.loop_depth:
+        if getattr(self, "ucen_artifact", None) or self.loop_depth or self.rope_profiles:
             # PMATCH is profile-scoped. Recover a long entire idle tail before
             # replacing a stale session owner or bypassing it for an empty slot.
             donor = max(free, key=held_prefix)
@@ -2241,7 +2263,7 @@ class ProcessEngine:
             return best(unowned)
         return best(mine or free)
 
-    def claim_slot(self, slot: int, session: str | tuple[bool, int, bool, str] | None, affinity: tuple | None = None) -> None:
+    def claim_slot(self, slot: int, session: str | tuple | None, affinity: tuple | None = None) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session
         keeps every slot it took: its agents' conversations may run in several at once."""
         self.slot_thread[slot] = threading.get_ident()
@@ -2250,7 +2272,7 @@ class ProcessEngine:
         else:
             self.slot_affinity[slot] = affinity
         if session is None:
-            if self.ucen_artifact or self.loop_depth:
+            if self.ucen_artifact or self.loop_depth or self.rope_profiles:
                 self.slot_owner.pop(slot, None)  # an anonymous run may overwrite the other profile's slot
             return
         self.slot_owner[slot] = session
@@ -2301,7 +2323,7 @@ class ProcessEngine:
             return rows
 
     def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                 pin_session=False, *, ucen=False, lora=0, loop=False):
+                 pin_session=False, *, ucen=False, lora=0, loop=False, rope=False):
         """Yield token ids, and None as a 10 s heartbeat while the engine is quiet. An early-leaving consumer or
         `cancel` makes the engine STOP. `stop_soon` (an Event), once set, makes it STOP too, but the tokens of the
         windows already under way still come and the generator ends at the DONE: the engine holds exactly the prompt
@@ -2314,16 +2336,18 @@ class ProcessEngine:
             raise EngineError("the engine does not run every LoRA adapter this request names")
         if loop and not self.loop_depth:
             raise EngineError("the engine was started without the loop")
+        if rope and not self.rope_profiles:
+            raise EngineError("the engine was started without rope context profiles")
         text = ids if isinstance(ids, PromptText) else None
         mark = self.mark_value(sampling)
         if text is not None and (embeddings or not self.info.get("text_prompt")):
             if mark:
                 mark = mark_tokens(text, mark)       # this engine takes ids: the byte offset is a token index then
-            ids, max_new = text.resolve(int(max_new), self.max_context)
+            ids, max_new = text.resolve(int(max_new), self.context_for(rope))
             text = None
         if getattr(self, "batch", 0):
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
-                     **({"loop": True} if loop else {})}
+                     **({"loop": True} if loop else {}), **({"rope": True} if rope else {})}
             yield from self.generate_batched(ids, max_new, sampling, cancel, embeddings, session, stop_soon,
                                              pin_session=pin_session, **extra)
             return
@@ -2331,7 +2355,7 @@ class ProcessEngine:
         self._reset_read()
         self.prefill_tok_s_mean = None
         keys = self.sampling_keys(sampling or {}) + (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") \
-            + (" loop=1" if loop else "") + (f" mark={mark}" if mark else "")
+            + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "") + (f" mark={mark}" if mark else "")
         head = f"GENI {int(max_new)}{keys} {embeddings}" if embeddings else f"GEN {int(max_new)}{keys}"
         try:
             if text is not None:

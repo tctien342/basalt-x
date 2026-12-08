@@ -285,6 +285,7 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
         const model::RowSegment& sg = run.segs[i];
         const core::QsaState& st = run.seg_ss[i]->qsa_states[qsa_index];
         const int64_t r = sg.row0, Ti = sg.n, pi = sg.pos;
+        const basalt::kernels::RopeScaling& rs = basalt::kernels::rope_scaling(run.seg_ss[i]->rope_prof);   // the sequence's profile
         if (st.kv_mode != 0 || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.kv_k8v5 || st.kv_arena != nullptr || st.host.host_pages != nullptr ||
             pi + Ti > st.max_cells) {
             err = "prefill: several sequences in one run: a sequence's KV is not whole in VRAM as plain cells, or its rows pass its cells";
@@ -292,25 +293,25 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
         }
         if (bf) {
             norm_rope(m.Kb + r * 512, 512, 256, m.Kb + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
-                      basalt::kernels::rope_scaling(), m.cs);
+                      rs, m.cs);
             kv_append(m.Kb + r * 512, m.Vb + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
                       st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
             norm_rope(m.Qfb + r * NH * 512, NH * 512, 512, m.qb + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
-                      basalt::kernels::rope_scaling(), m.cs);
+                      rs, m.cs);
         } else {
             norm_rope(m.Kc + r * 512, 512, 256, m.Kc + r * 512, 512, 256, (const float*) wkn->data, Ti, 2, 256, EPS, pi,
-                      basalt::kernels::rope_scaling(), m.cs);
+                      rs, m.cs);
             kv_append(m.Kc + r * 512, m.Vc + r * 512, Ti, pi, st.page_table, s.page_size, st.kv_int8 ? nullptr : st.k_pool,
                       st.kv_int8 ? nullptr : st.v_pool, st.k_q, st.v_q, st.k_scale, st.v_scale, m.cs, &st.host, nullptr);
             norm_rope(m.Qf + r * NH * 512, NH * 512, 512, m.q + r * ZV, ZV, 256, (const float*) wqn->data, Ti, NH, 256, EPS, pi,
-                      basalt::kernels::rope_scaling(), m.cs);
+                      rs, m.cs);
         }
         norm_rope(m.q_idx + r * IDXQ, IDXQ, IDXD, m.q_idx + r * IDXQ, IDXQ, IDXD, (const float*) wiqn->data, Ti, 4, IDXD, EPS, pi,
-                  basalt::kernels::rope_scaling(), m.cs);
+                  rs, m.cs);
         const basalt::kernels::QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_pooled_stride, st.idx_block_pos};
         try {
             basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw + r * IDXD, Ti, pi, 0, (const float*) wikn->data, EPS, ib, s,
-                                                             st.max_cells, basalt::kernels::rope_scaling(), m.cs);
+                                                             st.max_cells, rs, m.cs);
         } catch (const std::exception& e) {
             err = std::string("prefill indexer (several sequences): layer ") + std::to_string(v.layer()) + ": " + e.what();
             return false;

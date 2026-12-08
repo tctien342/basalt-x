@@ -28,7 +28,7 @@ Flow Request::begin_quality_gate(const std::string& base, const std::string& out
 
 Flow Request::prepare_prompt() {
     if (const Flow flow = prepare_image(); flow != Flow::proceed) return flow;
-    const int64_t ctx = runtime_.admit_slot >= 0 ? runtime_.slot_context(runtime_.admit_slot) : runtime_.o.max_context;
+    const int64_t ctx = limit_context(runtime_.admit_slot >= 0 ? runtime_.slot_context(runtime_.admit_slot) : runtime_.o.max_context);
     long long& want = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : max_new;   // a slot's request: its own max_new
     if (from_text && req_clip) {
         const int64_t room = ctx - 8 - n;

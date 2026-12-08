@@ -54,21 +54,21 @@ bool qsa_dec_fused_supported(const QsaShapes& s) {
         default: return q4_flash::qsa_dec_fused_supported(s);
     }
 }
-void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
+void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeProfiles& scaling, void* stream) {
     switch (shape_index()) {
         case kMoeShape: q4_moe::qsa_dec_kv_post(a, n, s, scaling, stream); break;
         case kA3bShape: q4_flash::qsa_dec_kv_post(a, n, s, scaling, stream); break;
         default: q4_flash::qsa_dec_kv_post(a, n, s, scaling, stream);
     }
 }
-void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, const QsaShapes& s, const RopeScaling& scaling, bool int8, void* stream) {
+void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, const QsaShapes& s, const RopeProfiles& scaling, bool int8, void* stream) {
     switch (shape_index()) {
         case kMoeShape: q4_moe::qsa_dec_kv_post_seg(a, t, n, s, scaling, int8, stream); break;
         case kA3bShape: q4_flash::qsa_dec_kv_post_seg(a, t, n, s, scaling, int8, stream); break;
         default: q4_flash::qsa_dec_kv_post_seg(a, t, n, s, scaling, int8, stream);
     }
 }
-void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
+void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeProfiles& scaling, void* stream) {
     switch (shape_index()) {
         case kMoeShape: q4_moe::qsa_dec_q_post(a, n, s, scaling, stream); break;
         case kA3bShape: q4_flash::qsa_dec_q_post(a, n, s, scaling, stream); break;
