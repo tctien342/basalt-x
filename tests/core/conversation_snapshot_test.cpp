@@ -6,6 +6,7 @@
 #include <cuda_runtime.h>
 
 #include <array>
+#include <span>
 #include <cstdio>
 #include <cstdlib>
 #include <limits>
@@ -374,6 +375,44 @@ void mapped_host_snapshot(int fmt) {
     }
 }
 
+// The prompt split's stage copies cells between its own state and a slot's leased pool pages (qsa_state_copy_cells with the lease's
+// page ids): leased pages a -> plain host planes, then plain -> leased pages b, each compared by the logical image.
+void leased_cell_copy(int fmt) {
+    Fixture src(fmt,1), mid(fmt,1), dst(fmt,1);
+    auto& g = src.g;
+    std::array<int32_t,4> a{7,2,3,11}, b{3,9,10,1};
+    int32_t* src_pages = nullptr;
+    int32_t* dst_pages = nullptr;
+    const size_t table_bytes = size_t(src.state.n_pages) * sizeof(int32_t);
+    src.alloc(src_pages, table_bytes); dst.alloc(dst_pages, table_bytes);
+    cuda_check(cudaMemset(src_pages, 0xff, table_bytes));
+    cuda_check(cudaMemset(dst_pages, 0xff, table_bytes));
+    src.state.host.host_pages = src_pages;
+    dst.state.host.host_pages = dst_pages;
+    for (auto* f : {&src, &dst}) {
+        f->state.host_n_pages = f->state.n_pages;
+        f->state.n_pages = 4;
+        f->state.max_cells = 16;
+        f->state.map.n_blocks = 4;
+    }
+    cuda_check(cudaMemcpy(src_pages, a.data(), sizeof(a), cudaMemcpyHostToDevice));
+    cuda_check(cudaMemcpy(dst_pages, b.data(), sizeof(b), cudaMemcpyHostToDevice));
+    src.fill(17); mid.fill(5); dst.fill(91);
+    cuda_check(cudaDeviceSynchronize());
+    const auto copy = [](void* d, const void* s, uint64_t n) { return cudaMemcpy(d, s, (size_t) n, cudaMemcpyDefault) == cudaSuccess; };
+    std::string err;
+    check(!qsa_state_copy_cells(mid.state, src.state, g, 0, 16, copy, err),"a leased state without its page ids is refused");
+    check(qsa_state_copy_cells(mid.state, src.state, g, 0, 16, copy, err, {}, {}, std::span<const int32_t>(a)),"leased pages to plain host planes");
+    cuda_check(cudaDeviceSynchronize());
+    ConversationKv want, got;
+    check(conversation_kv_save(want,src.state,g,16,true,err) && conversation_kv_save(got,mid.state,g,16,true,err) && equal(want,got),
+          "the plain planes hold the leased pages' cells, in logical order");
+    check(qsa_state_copy_cells(dst.state, mid.state, g, 0, 16, copy, err, {}, std::span<const int32_t>(b), {}),"plain host planes to other leased pages");
+    cuda_check(cudaDeviceSynchronize());
+    ConversationKv back;
+    check(conversation_kv_save(back,dst.state,g,16,true,err) && equal(want,back),"the second lease holds the same cells at its own physical pages");
+}
+
 // An elastic state backs a prefix of its cells: a snapshot longer than that is refused, not copied past it.
 void elastic_backing() {
     KvArena arena;
@@ -406,6 +445,8 @@ int main() {
     elastic_backing();
     mapped_host_snapshot(kKvF16);
     mapped_host_snapshot(kKvInt8);
+    leased_cell_copy(kKvF16);
+    leased_cell_copy(kKvInt8);
     for (int fmt : std::array<int,5>{kKvF16,kKvInt8,kKvQ4,3,5}) for (int mode : {0,1,2}) {
         if ((fmt==3 || fmt==5) && mode!=0) continue;
         Fixture f(fmt,mode);

@@ -109,6 +109,7 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     v.lora = t.lora;
     v.wide = t.wide;
     v.rope_prof = t.rope_prof;
+    if (stage == 0) v.host_lease = t.host_lease;   // the slot's own pages (`ss`'s are the solo session's)
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     if (stage > 0) return;   // the PLE block runs on the stage that holds layer 1
