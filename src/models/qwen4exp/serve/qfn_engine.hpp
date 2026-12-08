@@ -644,8 +644,11 @@ private:
     bool decision_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err);
     /// The pass both the decisions and EMB run (qfn_decision.cpp): the reads' rows after their roots (none: from an empty sequence, base weights) over
     /// the pockets, the last stage's chunk hook `on_pass` over the final rows.  `cut` > 0: the chain ends after layer cut - 1 (EMB at an inner layer).
+    /// `det_moe` (decisions: true) = Prefill::set_decision_moe, the MoE bits do not follow the run's size and the CPU/peer expert shares are off; EMB passes
+    /// false and reads the prompt path's normal MoE (CPU and peer shares as a chat prompt read: the experts do not all stream over PCIe).
     using PocketRows = std::function<bool(const float*, int64_t, const std::vector<basalt::model::RowSegment>&, std::string&)>;
-    bool pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, const PocketRows& on_pass, std::string& e);
+    bool pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, bool det_moe, const PocketRows& on_pass,
+                     std::string& e);
     // ---- EMB: prefill-only embeddings on the pockets (qfn_embed.cpp)
     float* emb_gdn0_ = nullptr;                              ///< pinned zeros, the GDN rows of an empty sequence (stage 0's size); null: EMB off
     std::string emb_tag_;                                    ///< the pack's identity (16 hex), reported in INFO embed= and every reply

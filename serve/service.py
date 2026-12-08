@@ -762,7 +762,7 @@ class Service:
             spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None)[1]], tool_choice, raw_tools, response_format)
         return spec
 
-    EMBED_ROWS = 512     # the most token rows one EMB call computes (the engine refuses a call over it)
+    EMBED_ROWS = 256     # the most token rows one EMB call computes (the engine refuses a call over it; kEmbedMaxRows)
 
     def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None):
         """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`
@@ -773,7 +773,8 @@ class Service:
             raise RuntimeError("the engine has no embed command (start it with --embed-batch)")
         layer = self.notes_embed_layer if layer is None else layer
         pool = self.notes_embed_pool if pool is None else pool
-        ids = [notes.embed_ids(self.tok, t, info["cap"], pool) for t in texts]
+        cap = min(info["cap"], self.EMBED_ROWS)       # one text is at most one call
+        ids = [notes.embed_ids(self.tok, t, cap, pool) for t in texts]
         vectors, i = [], 0
         while i < len(ids):
             j, rows = i, 0

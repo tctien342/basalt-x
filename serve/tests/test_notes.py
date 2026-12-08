@@ -166,13 +166,15 @@ class Ids(unittest.TestCase):
 class Config(unittest.TestCase):
     def test_defaults_and_errors(self):
         self.assertEqual(mini_notes("{}")["path"], "/root/Strata/basalt-state/notes/notes.sqlite")
-        cfg = mini_notes('{"layer": 30, "pool": "mean", "max_notes": 10}')
-        self.assertEqual((cfg["layer"], cfg["pool"], cfg["max_notes"], cfg["fusion"]), (30, "mean", 10, "rrf"))
+        d = mini_notes("{}")
+        self.assertEqual((d["layer"], d["pool"], d["fusion"], d["weight"]), (32, "mean", "sum", 0.7))
+        cfg = mini_notes('{"layer": 30, "pool": "last", "max_notes": 10}')
+        self.assertEqual((cfg["layer"], cfg["pool"], cfg["max_notes"], cfg["fusion"]), (30, "last", 10, "sum"))
         for bad in ('[]', '{"nope": 1}', '{"pool": "first"}', '{"layer": "x"}', '{"weight": 2}', '{"max-notes": 0}', 'x'):
             with self.subTest(bad=bad), self.assertRaises(Exception):
                 mini_notes(bad)
         args = build_parser().parse_args(["--mini-tools-helper", "--mini-tools-notes", "{}"])
-        self.assertEqual(args.mini_tools_notes["fusion"], "rrf")
+        self.assertEqual(args.mini_tools_notes["fusion"], "sum")
 
 
 def items(rows):
@@ -316,7 +318,7 @@ class Embedding(unittest.TestCase):
         svc, fake = with_engine(batch=4)
         fake.info["cap"] = 300
         svc.notes_embed(["x" * 200, "y" * 200, "z" * 200])      # PromptEOL adds a few tokens to each
-        self.assertEqual([len(c[0]) for c in fake.calls], [2, 1])
+        self.assertEqual([len(c[0]) for c in fake.calls], [1, 1, 1])      # each text is over half of a 256-row call
         self.assertTrue(all(sum(map(len, call[0])) <= svc.EMBED_ROWS for call in fake.calls))
 
     def test_an_engine_without_embed_leaves_notes_findable_by_words(self):
