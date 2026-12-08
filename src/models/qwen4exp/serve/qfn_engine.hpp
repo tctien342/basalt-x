@@ -685,9 +685,9 @@ private:
     double bt_gap{}, bt_up{};
     // --exp phase_log=1 (phase_log.cpp): one `PW` line per decode window, written when the next window begins
     struct PwSnap {   // counters since the engine started (what the window's line differences)
-        double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, mrun = 0, peerw = 0, strag = 0;
+        double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, mrun = 0, peerw = 0, strag = 0, peerb = 0;
         double v2d = 0, d2v = 0, dgpu = 0, cgpu = 0;
-        int64_t cpu_jobs = 0, cpu_ent = 0, vram = 0, peer = 0, off = 0, pcie_ex = 0;
+        int64_t cpu_jobs = 0, cpu_ent = 0, vram = 0, peer = 0, off = 0, pcie_ex = 0, cpu_layers = 0, layers = 0;
     };
     struct PwRec {
         bool open = false, solo = false;

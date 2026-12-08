@@ -23,6 +23,9 @@
 //     p_plan p_act p_jobs   dispatch planning / activation quantizing / job build.  p_run   CPU pool run (the pool's wait_done)
 //     p_peer   host waiting for CUDA1's experts (PeerExperts::finish), after the pool run
 //     strag    CPU-pool straggler: per layer batch, last thread's last task end - the median thread's, summed
+//     p_peer_busy  CUDA1's own busy span for its expert layers (timing events on its compute stream); CUDA1 idle in the
+//              window = p_run + p_peer - p_peer_busy
+//   cpu_layers (verify layers with any CPU job) layers (verify layers): the rest needed no CPU pool wait
 //   cpu_exp (routed entries the CPU served) cpu_jobs (distinct experts it ran)  vram (CUDA0 resident entries)  peer (CUDA1 entries)
 //   pcie (entries CUDA0 read over PCIe)  pcie_ex (distinct experts so read)
 #include "basalt/core/diag.hpp"
@@ -61,6 +64,9 @@ QfnEngine::PwSnap QfnEngine::pw_snap() const {
     s.jobs = d.ms_jobs;
     s.mrun = d.ms_run;
     s.peerw = d.peer != nullptr ? d.peer->ms_wait : 0.0;
+    s.peerb = d.peer != nullptr ? d.peer->ms_busy : 0.0;
+    s.cpu_layers = d.cpu_layers;
+    s.layers = d.layers;
     s.strag = d.pool != nullptr ? d.pool->ms_straggle : 0.0;
     s.cpu_jobs = d.multi_misses;
     s.cpu_ent = d.multi_entries;
@@ -79,6 +85,7 @@ QfnEngine::PwSnap QfnEngine::pw_snap() const {
 // The previous window's line is written, a record for this one opens.  Called after the previous window's commit settled.
 void QfnEngine::pw_begin(bool solo, int slots, int rows) {
     if (!pw_on_) return;
+    if (drive.d.peer != nullptr) drive.d.peer->timing_on = true;   // CUDA1's busy span (two events per launched layer)
     const Clock::time_point now = Clock::now();
     const PwSnap s1 = pw_snap();
     if (pw_.open) {
@@ -163,6 +170,7 @@ void QfnEngine::pw_emit(Clock::time_point now, const PwSnap& s1) {
     const double peerw = dd(s1.peerw, s0.peerw);
     putd("p_run", std::max(0.0, dd(s1.mrun, s0.mrun) - peerw));   // the dispatch's run section holds the pool run and the peer's finish
     putd("p_peer", peerw);
+    putd("p_peer_busy", dd(s1.peerb, s0.peerb));
     putd("strag", dd(s1.strag, s0.strag));
     puti("cpu_exp", di(s1.cpu_ent, s0.cpu_ent));
     puti("cpu_jobs", di(s1.cpu_jobs, s0.cpu_jobs));
@@ -170,6 +178,8 @@ void QfnEngine::pw_emit(Clock::time_point now, const PwSnap& s1) {
     puti("peer", di(s1.peer, s0.peer));
     puti("pcie", std::max(0LL, di(s1.off, s0.off) - di(s1.peer, s0.peer)));   // (offload entries are PCIe or peer)
     puti("pcie_ex", di(s1.pcie_ex, s0.pcie_ex));
+    puti("cpu_layers", di(s1.cpu_layers, s0.cpu_layers));
+    puti("layers", di(s1.layers, s0.layers));
     char key[8];
     for (int k = 0; k < 2; ++k)
         for (int i = 1; i < basalt::core::Verifier::kProfPer; ++i) {
