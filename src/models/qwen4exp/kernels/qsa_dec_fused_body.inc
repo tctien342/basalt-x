@@ -30,7 +30,8 @@ __device__ __forceinline__ float norm_scale256(float x, int d, int n_cols, float
 }
 
 struct RopeArgs {
-    float theta_scale, freq_scale, corr_low, corr_high, ext_factor, mscale;
+    float theta_scale;
+    RopeKernelPair kp;   // both profiles' constants (rope_scaling.hpp); a row's rotary word picks
     const int32_t* mtab;
     RopeTab rt;
 };
@@ -42,9 +43,10 @@ __device__ __forceinline__ void rope_row(float* row, int pos, int d, const RopeA
     const int pair = d;
     if (pair < ROT / 2) {
         float c, s;
+        const RopeKernelArgs& k = ra.kp.pick(pos);   // pos is the row's rotary word; the profile bit is stripped
         if (!(TAB && rope_tab_cs(ra.rt, mrope_pos(ra.mtab, pos, pair), pair, c, s))) {
             const float theta_extrap = mrope_pos(ra.mtab, pos, pair) * powf(ra.theta_scale, float(pair));
-            rope_scaled_angle(theta_extrap, ra.freq_scale, ra.corr_low, ra.corr_high, ra.ext_factor, ra.mscale, pair, c, s);
+            rope_scaled_angle(theta_extrap, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, pair, c, s);
         }
         const float a = row[pair], b = row[pair + ROT / 2];
         r0 = a * c - b * s;
@@ -121,9 +123,11 @@ __device__ __forceinline__ void indexer_append_row(const float* raw, int pos, co
     float c = 0.0f, sn = 0.0f;
     if (d < ROT) {
         const int pair = d % (ROT / 2);
-        if (!(TAB && rope_tab_cs(ra.rt, pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair), pair, c, sn))) {
-            const float theta_extrap = (pos == 0 ? 0 : mrope_pos(ra.mtab, rope_pos + rope_off, pair)) * powf(ra.theta_scale, float(pair));
-            rope_scaled_angle(theta_extrap, ra.freq_scale, ra.corr_low, ra.corr_high, ra.ext_factor, ra.mscale, pair, c, sn);
+        int word = rope_pos + rope_off;   // the row's rotary word (its profile bit rides in the offset)
+        const RopeKernelArgs& k = ra.kp.pick(word);
+        if (!(TAB && rope_tab_cs(ra.rt, pos == 0 ? 0 : mrope_pos(ra.mtab, word, pair), pair, c, sn))) {
+            const float theta_extrap = (pos == 0 ? 0 : mrope_pos(ra.mtab, word, pair)) * powf(ra.theta_scale, float(pair));
+            rope_scaled_angle(theta_extrap, k.freq_scale, k.corr_low, k.corr_high, k.ext_factor, k.attn_factor, pair, c, sn);
         }
     }
     float mean = 0.0f;
@@ -387,14 +391,12 @@ __global__ void __launch_bounds__(THREADS) q_post_kernel(QsaDecQPost a, int n, i
     q_post_dev<TAB>(a, n, n_head, idx_heads, ra, blockIdx.x + (a.part == 2 ? n * n_head : 0));
 }
 
-RopeArgs rope_args(const RopeScaling& scaling) {
+RopeArgs rope_args(const RopeProfiles& scaling) {
     RopeArgs ra;
-    ra.theta_scale = powf((float) scaling.freq_base, -2.0f / ROT);
-    const RopeKernelArgs k = scaling.kernel_args(ROT);
-    ra.freq_scale = k.freq_scale; ra.corr_low = k.corr_low; ra.corr_high = k.corr_high;
-    ra.ext_factor = k.ext_factor; ra.mscale = k.attn_factor;
+    ra.theta_scale = powf((float) scaling.base->freq_base, -2.0f / ROT);
+    ra.kp = rope_kernel_pair(scaling, ROT);
     ra.mtab = mrope_table();
-    ra.rt = rope_table_for(scaling);
+    ra.rt = rope_table_for(*scaling.base);
     return ra;
 }
 void check(const char* what) {
@@ -412,7 +414,7 @@ bool qsa_dec_fused_supported(const QsaShapes& s) {
            s.page_size > 0 && KV_Q8_GROUP == 64;
 }
 
-void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
+void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const RopeProfiles& scaling, void* stream) {
     if (n <= 0) return;
     if (!Q4_NS::qsa_dec_fused_supported(s) || rope_scaling_invalid(scaling) != nullptr ||
         (a.idx_raw != nullptr && a.part != 1 && a.pooled_stride < s.idx_dim)) {
@@ -431,7 +433,7 @@ void qsa_dec_kv_post(const QsaDecKvPost& a, int n, const QsaShapes& s, const Rop
 }
 
 void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, const QsaShapes& s,
-                         const RopeScaling& scaling, bool int8, void* stream) {
+                         const RopeProfiles& scaling, bool int8, void* stream) {
     if (n <= 0) return;
     if (!Q4_NS::qsa_dec_fused_supported(s) || rope_scaling_invalid(scaling) != nullptr || t.n_seg <= 0 || t.n_seg > n) {
         basalt::log::error("basalt", "qsa_dec_kv_post_seg: unsupported geometry, scaling or table");
@@ -455,7 +457,7 @@ void qsa_dec_kv_post_seg(const QsaDecKvPost& a, const QsaSegTable& t, int n, con
     check("qsa_dec_kv_post_seg");
 }
 
-void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeScaling& scaling, void* stream) {
+void qsa_dec_q_post(const QsaDecQPost& a, int n, const QsaShapes& s, const RopeProfiles& scaling, void* stream) {
     if (n <= 0) return;
     if (!Q4_NS::qsa_dec_fused_supported(s) || rope_scaling_invalid(scaling) != nullptr) {
         basalt::log::error("basalt", "qsa_dec_q_post: unsupported geometry or scaling");

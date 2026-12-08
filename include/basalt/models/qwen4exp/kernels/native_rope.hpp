@@ -13,6 +13,10 @@ namespace basalt::kernels {
 // original contract exactly, linear/YaRN apply ggml's rope_yarn - the interpolation mix, the
 // corr_dims ramp along the pairs, and the mscale magnitude correction folded into cos and sin.
 // The struct's knobs are process constants, so kernel arguments baked at graph capture stay valid.
+//
+// With rope context profiles (`scaling.mixed()`, rope_scaling.hpp) a row whose position word carries `kRopeProfileBit`
+// rotates by `scaling.alt`, every other row by `scaling.base`; the bit is stripped before the position is used.  A bare
+// `RopeScaling` is the one-scaling set: positions are then read as they always were.
 void native_rope_apply(const float* x, float* out, int rows, int head_dim,
-                       int n_rot, const RopeScaling& scaling, const int* positions, void* stream);
+                       int n_rot, const RopeProfiles& scaling, const int* positions, void* stream);
 }

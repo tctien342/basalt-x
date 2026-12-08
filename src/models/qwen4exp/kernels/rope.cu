@@ -40,10 +40,24 @@ namespace {
 // The process's rope config (rope_scaling.hpp).  One writer - the engine's startup thread, before
 // session_init builds any table or captures any graph - and readers after it.
 RopeScaling g_rope_scaling;
+// Rope context profiles (rope_scaling.hpp): profile 0 = identity at the run's base, profile 1 = g_rope_scaling.
+RopeScaling g_rope_native;
+RopeProfiles g_rope_profiles{g_rope_scaling};
+bool g_rope_profiles_on = false;
 }  // namespace
 
 void rope_scaling_set(const RopeScaling& scaling) { g_rope_scaling = scaling; }
 const RopeScaling& rope_scaling() { return g_rope_scaling; }
+
+void rope_profiles_enable() {
+    g_rope_native = RopeScaling{};
+    g_rope_native.freq_base = g_rope_scaling.freq_base;
+    g_rope_profiles = RopeProfiles(g_rope_native, &g_rope_scaling);
+    g_rope_profiles_on = true;
+}
+bool rope_profiles_on() { return g_rope_profiles_on; }
+const RopeProfiles& rope_profiles() { return g_rope_profiles; }
+const RopeScaling& rope_scaling(int profile) { return g_rope_profiles_on && profile == 0 ? g_rope_native : g_rope_scaling; }
 
 void build_rope_table(int n_rot, double theta, int max_pos, float* cos_tab, float* sin_tab) {
     const int half = n_rot / 2;

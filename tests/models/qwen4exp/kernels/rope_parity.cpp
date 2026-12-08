@@ -432,6 +432,65 @@ int main(int argc, char** argv) {
         bad += (int) none_bad5;
     }
 
+    // ---- 6. ROPE CONTEXT PROFILES: one launch over rows of both profiles equals, row for row and bit for bit, a launch of
+    // each scaling alone (rope_scaling.hpp: a row's profile rides in bit 30 of its position word)
+    {
+        using namespace basalt::kernels;
+        const int nrows = 64 * 4;
+        RopeScaling native6;
+        RopeScaling yarn6;
+        yarn6.type = RopeScalingType::YaRN;
+        yarn6.factor = 2.0;
+        yarn6.ext_factor = 1.0;
+        yarn6.orig_ctx = 262144;
+        std::mt19937 rng6(23);
+        std::normal_distribution<float> g6(0.0f, 1.0f);
+        std::vector<float> h6((size_t) nrows * head_dim);
+        for (auto& v : h6) v = g6(rng6);
+        std::vector<int> word(nrows), plain(nrows);
+        for (int r = 0; r < nrows; ++r) {
+            const int p = (r * 7919) % 520000;   // past the trained context too
+            plain[(size_t) r] = p;
+            word[(size_t) r] = rope_word(p, (r / 3) % 2);
+        }
+        float *d_in = nullptr, *d_mix = nullptr, *d_n = nullptr, *d_y = nullptr;
+        int *d_w = nullptr, *d_p = nullptr;
+        check(cudaMalloc(&d_in, h6.size() * 4), "malloc in6");
+        check(cudaMalloc(&d_mix, h6.size() * 4), "malloc mix6");
+        check(cudaMalloc(&d_n, h6.size() * 4), "malloc n6");
+        check(cudaMalloc(&d_y, h6.size() * 4), "malloc y6");
+        check(cudaMalloc(&d_w, nrows * 4), "malloc w6");
+        check(cudaMalloc(&d_p, nrows * 4), "malloc p6");
+        check(cudaMemcpy(d_in, h6.data(), h6.size() * 4, cudaMemcpyHostToDevice), "up in6");
+        check(cudaMemcpy(d_w, word.data(), nrows * 4, cudaMemcpyHostToDevice), "up w6");
+        check(cudaMemcpy(d_p, plain.data(), nrows * 4, cudaMemcpyHostToDevice), "up p6");
+        cudaStream_t st6;
+        check(cudaStreamCreate(&st6), "stream6");
+        native_rope_apply(d_in, d_mix, nrows, head_dim, n_rot, RopeProfiles(native6, &yarn6), d_w, st6);
+        native_rope_apply(d_in, d_n, nrows, head_dim, n_rot, RopeProfiles(native6), d_p, st6);
+        native_rope_apply(d_in, d_y, nrows, head_dim, n_rot, RopeProfiles(yarn6), d_p, st6);
+        check(cudaStreamSynchronize(st6), "sync6");
+        std::vector<float> m6(h6.size()), n6(h6.size()), y6(h6.size());
+        check(cudaMemcpy(m6.data(), d_mix, m6.size() * 4, cudaMemcpyDeviceToHost), "dn mix6");
+        check(cudaMemcpy(n6.data(), d_n, n6.size() * 4, cudaMemcpyDeviceToHost), "dn n6");
+        check(cudaMemcpy(y6.data(), d_y, y6.size() * 4, cudaMemcpyDeviceToHost), "dn y6");
+        long long prof_bad = 0, differ = 0;
+        for (int r = 0; r < nrows; ++r) {
+            const std::vector<float>& want = rope_word_profile(word[(size_t) r]) ? y6 : n6;
+            for (int d = 0; d < head_dim; ++d) {
+                const size_t i = (size_t) r * head_dim + d;
+                if (std::memcmp(&m6[i], &want[i], 4) != 0) ++prof_bad;
+                if (std::memcmp(&n6[i], &y6[i], 4) != 0) ++differ;
+            }
+        }
+        std::printf("  mixed-profile rows vs each scaling alone   %s (%lld of %d differ; profiles differ on %lld values)\n",
+                    prof_bad ? "*** WRONG ***" : "bit-exact", prof_bad, nrows * head_dim, differ);
+        if (differ == 0) { std::printf("  *** the two profiles rotate alike: the check is vacuous ***\n"); ++bad; }
+        bad += (int) prof_bad;
+        cudaFree(d_in); cudaFree(d_mix); cudaFree(d_n); cudaFree(d_y); cudaFree(d_w); cudaFree(d_p);
+        cudaStreamDestroy(st6);
+    }
+
     std::printf("\nrope: %d failures\n", bad);
     if (bad) return 1;
     if (selftest) std::printf("rope_parity OK\n");

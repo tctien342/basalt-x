@@ -59,14 +59,14 @@ struct QsaCommitLayers {
     float epsilon = 0.0f;
     int n_layers = 0, n_tok = 0;
 };
-void native_qsa_indexer_commit_layers(const QsaCommitLayers& a, const QsaShapes& s, const RopeScaling& scaling,
+void native_qsa_indexer_commit_layers(const QsaCommitLayers& a, const QsaShapes& s, const RopeProfiles& scaling,
                                       void* stream);
 // rope_pos_device: the row's K rotary position; a completed block's pooled key rotates by its difference from the
 // cell (a decode window's image offset), the block position unchanged
 void native_qsa_indexer_append(const float* raw, const int32_t* relative_pos_device,
                                int32_t pos_base, const float* gamma, float epsilon,
                                const QsaIndexerBuffers& buffers, const QsaShapes& shapes,
-                               int64_t max_cells, const RopeScaling& scaling, void* stream,
+                               int64_t max_cells, const RopeProfiles& scaling, void* stream,
                                const int32_t* rope_pos_device = nullptr);
 
 /// Loads this file's kernels now (their first launch otherwise loads them, milliseconds, inside the first prompt).

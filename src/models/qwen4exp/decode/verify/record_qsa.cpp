@@ -42,7 +42,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         return false;
     auto norm_rope = [&](float* data, const WeightRef* norm, int rows, int cols, const int32_t* pos) {
         native_qsa_rms_norm_weighted(data, (const float*) norm->data, data, cols, rows, EPS, cs);
-        native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_scaling(), pos, cs);
+        native_rope_apply(data, data, rows, cols, (int) s.n_rot, rope_profiles(), pos, cs);
     };
     float* idx_raw = v_.rep_idx(pass_, qi);   // (pass 0: idx_raw_L_ + qi * MT * ID)
     // the per-token GEMVs / norms / RoPEs / copies of this layer as one launch over the window's rows each
@@ -78,8 +78,8 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     // a batch window's rows are different sequences: the per-slot pointers come from the layer's table
     const QsaSegTable seg_tab{v_.batch_rec_ ? v_.d_qslots_[(size_t) qi] : nullptr, v_.d_qrows_, v_.d_qsegs_, (int) n, (int) n};
     auto kv_post = [&](const QsaDecKvPost& a, cudaStream_t q) {
-        if (v_.batch_rec_) qsa_dec_kv_post_seg(a, seg_tab, (int) n, s, rope_scaling(), st.kv_int8, q);
-        else qsa_dec_kv_post(a, n, s, rope_scaling(), q);
+        if (v_.batch_rec_) qsa_dec_kv_post_seg(a, seg_tab, (int) n, s, rope_profiles(), st.kv_int8, q);
+        else qsa_dec_kv_post(a, n, s, rope_profiles(), q);
     };
     auto q_post_args = [&] {
         QsaDecQPost qp;
@@ -133,7 +133,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         {
             QsaDecQPost qi2 = q_post_args();
             qi2.part = 2;
-            qsa_dec_q_post(qi2, n, s, rope_scaling(), v_.qs_[1]);
+            qsa_dec_q_post(qi2, n, s, rope_profiles(), v_.qs_[1]);
         }
         cudaEventRecord(v_.qev_[4], v_.qs_[1]);
         if (kv_after_q) cudaStreamWaitEvent(v_.qs_[1], v_.qev_[0], 0);
@@ -185,7 +185,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         {
             QsaDecQPost qp1 = q_post_args();
             qp1.part = 1;
-            qsa_dec_q_post(qp1, n, s, rope_scaling(), cs);
+            qsa_dec_q_post(qp1, n, s, rope_profiles(), cs);
         }
         if (qhalf) {   // the gate rows on the K branch, its appends done; the merge waits for them
             cudaEventRecord(v_.qev_[0], cs);
@@ -251,7 +251,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
             const QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_pooled_stride, st.idx_block_pos};
             native_qsa_indexer_append(idx_raw + t * ID, v_.step_ + t * kStepCount + kStepPos, 0,
                                       (const float*) wikn->data, EPS, ib, s, st.max_cells,
-                                      rope_scaling(), cs, pos_k + t * NKV);
+                                      rope_profiles(), cs, pos_k + t * NKV);
         }
     }
     stamp(l, 9);
@@ -269,7 +269,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         else for (int t = 0; t < T; ++t)
             bf16_gemv_fp32_mmvf(v_.mixed_ + t * N, (const uint16_t*) wiq->data, v_.qidx_ + t * IQ * ID, (int) N,
                                 (int) (IQ * ID), cs);
-        qsa_dec_q_post(q_post_args(), n, s, rope_scaling(), cs);
+        qsa_dec_q_post(q_post_args(), n, s, rope_profiles(), cs);
     } else if (qb) {
         if (cudaMemcpy2DAsync(v_.qcur_, (size_t) HD * 4, v_.qfull_, (size_t) HD * 2 * 4,
                               (size_t) HD * 4, (size_t) (n * NH), cudaMemcpyDeviceToDevice, cs) != cudaSuccess) {
