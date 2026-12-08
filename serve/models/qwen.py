@@ -2,7 +2,7 @@
 `<tool_call><function=...>` calls."""
 from __future__ import annotations
 
-from serve import frontend
+from serve import frontend, mini_batch
 from serve.models import Dialect
 from serve.util.text import IM_END
 
@@ -16,6 +16,8 @@ class Qwen(Dialect):
     video_pad = "<|video_pad|>"
     video_marker = "<|vision_start|><|video_pad|><|vision_end|>"
     grammar_bans_thinking = True        # a prompt with thinking off already holds its <think></think>
+    mini_turns = mini_batch.QWEN_TURNS  # --mini-tools-helper: the private engine_mini_batch tool
+    max_thinking = True                 # reasoning_effort max (the engine's `--target-k-thinking-num` decides whether it widens)
     # chat_template.jinja: tools and several calls per turn, the efforts xhigh/medium/low, a leading system turn,
     # and `preserve_thinking`
     caps = {"supports_tool_calls": True, "supports_parallel_tool_calls": True, "supports_reasoning_effort": True,

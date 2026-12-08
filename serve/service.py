@@ -300,7 +300,7 @@ class Service:
         self.loop_guard_mode = "full"
         self.thinking_loop_tokens = 256                  # one token repeated this often in the thinking ends it (0: off)
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
-        self.mini_tools_helper = False                   # --mini-tools-helper: thinking Qwen4 replies get engine_mini_batch
+        self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get engine_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None
@@ -1516,7 +1516,7 @@ class Service:
             tools = [*(tools or ()), tool]
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
-        max_thinking = self.dialect.name == "qwen4" and kwargs.get("reasoning_effort") == "max" and self.thinking_on(kwargs)
+        max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)
@@ -1799,8 +1799,8 @@ class Service:
             if len(close) == len(tool) == 1:
                 guard_markers = (close[0], tool[0])
         think_wide = None   # max thinking: the close token the engine's wide expert routing runs until
-        if self.dialect.name == "qwen4" and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)):
-            close_ids = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
+        if self.dialect.max_thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)):
+            close_ids = self.tok.encode(self.dialect.reasoning_close.strip(), parse_special=True)   # the </think> token itself
             if len(close_ids) == 1:
                 think_wide = close_ids[0]
         guard_terminated = False
@@ -2274,10 +2274,12 @@ class Service:
                             reasoning = parser.mini_from == "reasoning"
                             final = batches == mini_batch.MAX_BATCHES + 1   # past the limit: the reply answers now
                             left = max(mini_batch.MAX_BATCHES - batches, 0)
-                            extra = mini_batch.result_ids(self.tok, results, reasoning, final, left)
+                            extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
+                                                          self.dialect.reasoning_close)
                             if len(extra) >= max_new - n:
                                 results = [{"error": "the results exceed the reply's remaining token budget"}]
-                                extra = mini_batch.result_ids(self.tok, results, reasoning, final, left)
+                                extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
+                                                          self.dialect.reasoning_close)
                             if len(extra) >= max_new - n:
                                 break                   # no room to go on: "length"
                             max_new -= len(extra)       # the results take the reply's room, not its tokens

@@ -810,11 +810,11 @@ def build_parser() -> argparse.ArgumentParser:
                          "block before saying anything or calling a tool, close it and force a call, as tool_choice "
                          "required would (default: the model decides)")
     ap.add_argument("--mini-tools-helper", action="store_true", default=False,
-                    help="Qwen4: a thinking reply with tool choice auto may call the private engine_mini_batch helper "
+                    help="a thinking reply (Qwen dialects) with tool choice auto may call the private engine_mini_batch helper "
                          "(exact calculator, dates, regex; serve/mini_batch.py); the server runs it and the reply goes "
                          "on thinking, and the client never sees the call (default off)")
     ap.add_argument("--mini-tools-python", type=mini_python, default=None, metavar="JSON",
-                    help='Qwen4 with --mini-tools-helper: also offer python items, run in a bubblewrap sandbox '
+                    help='with --mini-tools-helper: also offer python items, run in a bubblewrap sandbox '
                          '(serve/sandbox.py): {"venv": "/opt/basalt-sandbox/venv", "cpu-s": 10, "wall-s": 15, '
                          '"mem-mib": 1024, "concurrency": 4}, venv required (default off)')
     ap.add_argument("--video-max-tokens", type=video_tokens, default=None, metavar="N",

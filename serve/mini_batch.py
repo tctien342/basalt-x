@@ -1,4 +1,4 @@
-"""Private, request-local helper tools a thinking Qwen4 reply may call (`--mini-tools-helper`).
+"""Private, request-local helper tools a thinking Qwen reply (Qwen3.x Flash-Next or Qwen4) may call (`--mini-tools-helper`).
 
 The model calls `engine_mini_batch` in its ordinary tool-call format; the server runs the batch, appends a `tool` turn
 with the results and a new assistant turn that opens thinking, and the reply goes on. The call and its results never
@@ -22,6 +22,7 @@ import threading
 import time
 from decimal import Decimal, DecimalException, localcontext
 from fractions import Fraction
+from typing import NamedTuple
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 import regex
@@ -620,22 +621,34 @@ def packed(results, left=None) -> str:
     return text.replace("<", "\\u003c").replace(">", "\\u003e")
 
 
+class Turns(NamedTuple):
+    """The text a dialect's template puts around a tool result: after the model's `</tool_call>` the end of its turn
+    and the opening of the result (`open`), after the result the end of that turn and the opening of a new assistant
+    turn that thinks (`close`), and what closes that turn's thinking when it must answer (`answer`)."""
+    open: str
+    close: str
+    answer: str
+
+
 # Qwen4's encoder (serve/models/qwen4_encoding.py): an assistant turn ends `<|im_end|>\n`, a tool turn is
 # `<|im_start|>tool\n` + content + `\n<|im_end|>\n`, and the next reply opens `<|im_start|>assistant\n<think>`.
-RESULT_OPEN = "<|im_end|>\n<|im_start|>tool\n"
-RESULT_CLOSE = "\n<|im_end|>\n<|im_start|>assistant\n<think>"
-RESULT_ANSWER = RESULT_CLOSE + "\n\n</think>\n\n"     # after the batch limit: the new turn answers (thinking closed)
+QWEN4_TURNS = Turns("<|im_end|>\n<|im_start|>tool\n", "\n<|im_end|>\n<|im_start|>assistant\n<think>", "\n\n</think>\n\n")
+# the Qwen3.x chat template (serve/chat_template.jinja): results are a user turn of `<tool_response>` blocks, and a
+# thinking-off turn opens `<think>\n\n</think>\n\n`
+QWEN_TURNS = Turns("<|im_end|>\n<|im_start|>user\n<tool_response>\n",
+                   "\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n", "\n</think>\n\n")
 
 
-def result_ids(tok, results, reasoning: bool, final: bool = False, left=None) -> list[int]:
-    """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first when the
-    call was written inside it), the results as a tool turn, and a new assistant turn that thinks; `final` (the call
-    past the batch limit): that turn's thinking is closed, so the reply writes its answer instead of calling again.
-    `left`: the batches the reply has left, told to the model after the results (not on that final turn, whose
-    result is the limit message)."""
-    before = ("</think>" if reasoning else "") + RESULT_OPEN
+def result_ids(tok, results, reasoning: bool, final: bool = False, left=None, turns: Turns = QWEN4_TURNS,
+               think_close: str = "</think>") -> list[int]:
+    """The tokens that follow the model's `</tool_call>`: the end of its turn (closing its thinking first, with the
+    dialect's `think_close`, when the call was written inside it), the results as a tool turn, and a new assistant turn
+    that thinks; `final` (the call past the batch limit): that turn's thinking is closed, so the reply writes its answer
+    instead of calling again. `left`: the batches the reply has left, told to the model after the results (not on that
+    final turn, whose result is the limit message)."""
+    before = (think_close if reasoning else "") + turns.open
     return (tok.encode(before, parse_special=True) + tok.encode(packed(results, None if final else left), parse_special=False)
-            + tok.encode(RESULT_ANSWER if final else RESULT_CLOSE, parse_special=True))
+            + tok.encode(turns.close + turns.answer if final else turns.close, parse_special=True))
 
 
 def user_text(messages) -> str:

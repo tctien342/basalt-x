@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 
-from serve import frontend
+from serve import frontend, mini_batch
 from serve.models.qwen import Qwen
 from serve.models.qwen4_encoding import Qwen4ChatEncoder
 
@@ -114,6 +114,7 @@ class Qwen4(Qwen):
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.</think>"
     effort_turn = ""
     marked_controls = MARKED
+    mini_turns = mini_batch.QWEN4_TURNS
     video_max_tokens = 12288    # the video processor's own budget (video_preprocessor_config.json's longest_edge)
 
     def template(self, source):
