@@ -234,6 +234,29 @@ void test_gate() {
     check(!decision_gated_line(dec(3, 7, " more=1")) && decision_gated_line(dec(70, 1)) && !decision_gated_line(dec(3, 7, " cvec=2")) &&
               !decision_gated_line(chat) && !decision_gated_line("BSTOP 3"),
           "held: a plain decision with no more=1; not a chat request, a control line or a decision the pass cannot read");
+    // DNOW: a chat request waits for the decisions' control, the held decisions run now (once)
+    {
+        DecisionGate s;
+        s.ran(true, 1000, 87);
+        std::deque<std::string> dq{dec(70, 1), dec(71, 2), "DNOW"};
+        check(!s.open(true, 1100) && next_line_index(dq, false, held) == 2, "queue [decision, decision, DNOW], gate shut: the decisions are held, only DNOW comes out");
+        check(take_dnow(dq) && dq.size() == 2 && dq[0] == dec(70, 1), "DNOW is consumed wherever it is, the decisions keep their order");
+        s.next_at = 0;
+        check(s.open(true, 1100) && next_line_index(dq, s.open(true, 1100), held) == 0, "the next take returns the first decision");
+        s.ran(true, 1300, 130);
+        check(s.next_at == 1300 + 9 * 130 && !s.open(true, 1400), "the pass that ran sets the next wait as usual: DNOW opened the gate once");
+        std::deque<std::string> one{"DNOW"};
+        check(take_dnow(one) && one.empty() && !take_dnow(one), "DNOW alone: consumed, nothing else changes");
+        std::deque<std::string> mid{dec(70, 1), "DNOW", chat, "DNOW"};
+        check(take_dnow(mid) && mid.size() == 2 && mid[1] == chat, "every DNOW is consumed, the other lines stay in order");
+        DecisionLine ld;
+        decision_shape(dec(69, 100), ld);
+        Env e2;
+        e2.rows[1] = 96; e2.rows[2] = 96;
+        const std::deque<std::string> wq{dec(71, 1), "DNOW", dec(72, 2)};
+        check(e2.gather(wq, ld, 96).size() == 2, "a DNOW between waiting decisions does not end a pass's search");
+        check(!decision_gated_line("DNOW"), "DNOW is not a held decision");
+    }
     // coalescing: the pass that is allowed takes every decision waiting (up to the pass's limits), the lines behind a gate shut for long
     Env env;
     for (int i = 1; i <= 12; ++i) env.rows[(uint64_t) i] = 96;

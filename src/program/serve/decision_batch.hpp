@@ -114,7 +114,7 @@ inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines
     int64_t rows = lead_rows;
     for (size_t i = 0; i < lines.size() && (int) slots.size() < lim.max_seqs; ++i) {
         const std::string& l = lines[i];
-        if (l == "TRACE" || l.rfind("PFREE ", 0) == 0) continue;
+        if (l == "TRACE" || l == "DNOW" || l.rfind("PFREE ", 0) == 0) continue;
         if (l.rfind("BSTOP ", 0) == 0) {
             if (running(std::atoi(l.c_str() + 6))) break;
             continue;
@@ -154,6 +154,14 @@ struct DecisionGate {
 inline bool decision_gated_line(const std::string& line) {
     DecisionLine d;
     return decision_shape(line, d) && d.plain && line.find(" more=1") == std::string::npos;
+}
+
+/// `DNOW` (the server's: a chat request is waiting for the decision pipeline's control): no reply, the gate opens once.  The line is
+/// consumed wherever it is in the queue; true if there was one (the caller then sets `DecisionGate::next_at = 0`).
+inline bool take_dnow(std::deque<std::string>& lines) {
+    const size_t before = lines.size();
+    for (auto it = lines.begin(); it != lines.end();) it = *it == "DNOW" ? lines.erase(it) : it + 1;
+    return lines.size() != before;
 }
 
 /// The index of the line the engine takes next from the queue: the first when the gate is open, else the first line that is not
