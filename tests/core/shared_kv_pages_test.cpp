@@ -237,7 +237,9 @@ int main() {
         auto f = q; f.n_qsa_layers = 12; f.max_context = 524288; f.batch = 4;
         check(shared_host_kv(f), "the layer count is the model's");
         auto f8 = q; f8.kv = "int8";
-        check(!shared_host_kv(f8), "INT8 has no pool yet");
+        check(shared_host_kv(f8), "INT8 slots on one stage share a pool");
+        f8.multi_gpu = true;
+        check(!shared_host_kv(f8), "INT8 has no split pool");
         auto f4 = q; f4.kv = "q4_0";
         check(!shared_host_kv(f4), "other KV formats have no pool");
     }

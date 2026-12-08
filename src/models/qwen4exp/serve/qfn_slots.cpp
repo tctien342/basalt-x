@@ -3,11 +3,13 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
+#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_read.hpp"
 #include "qfn_session.hpp"
 #include "slot_read.hpp"
 
+#include <array>
 #include <cstdlib>
 
 namespace basalt::models::qwen4exp::serve {
@@ -220,9 +222,7 @@ Result QfnEngine::remap_shared_slot(int b, size_t first, std::span<const int32_t
 bool QfnEngine::copy_shared_edge(int b, int32_t from, int32_t to, int cells, std::string& e) {
     using basalt::core::SharedKvPages;
     if (cells == 0 || from == to) return true;
-    const size_t head_values = SharedKvPages::cells_per_page * g.head_dim;
-    const size_t page_values = g.n_head_kv * head_values;
-    const size_t bytes = (size_t) cells * g.head_dim * sizeof(uint16_t);
+    const size_t groups = (size_t) g.head_dim / basalt::kernels::KV_Q8_GROUP;
     for (size_t k = 0; k <= stages.size(); ++k) {
         const int dev = stage_device(k);
         const basalt::core::OnDevice on(dev);
@@ -231,12 +231,23 @@ bool QfnEngine::copy_shared_edge(int b, int32_t from, int32_t to, int cells, std
         bool ok = true;
         for (int64_t j = 0; ok && j < shard.qsa_alloc; ++j) {
             const auto& h = shard.qsa_states[shard.qsa_ord0 + j].host;
-            for (auto* plane : {h.k_pool, h.v_pool}) {
-                if (!plane) { ok = false; break; }
+            // the layer's pool arrays and the bytes of one cell of one head in each: FP16 K and V, or INT8 codes and their scales
+            struct Plane { uint8_t* base; size_t cell; };
+            const std::array<Plane, 4> planes = h.k_q
+                ? std::array<Plane, 4>{{{(uint8_t*) h.k_q, (size_t) g.head_dim}, {(uint8_t*) h.v_q, (size_t) g.head_dim},
+                                        {(uint8_t*) h.k_scale, groups * 2}, {(uint8_t*) h.v_scale, groups * 2}}}
+                : std::array<Plane, 4>{{{(uint8_t*) h.k_pool, (size_t) g.head_dim * 2}, {(uint8_t*) h.v_pool, (size_t) g.head_dim * 2},
+                                        {nullptr, 0}, {nullptr, 0}}};
+            for (const Plane& plane : planes) {
+                if (plane.cell == 0) continue;
+                if (!plane.base) { ok = false; break; }
+                const size_t head_bytes = SharedKvPages::cells_per_page * plane.cell;
+                const size_t page_bytes = g.n_head_kv * head_bytes;
                 for (int64_t head = 0; head < g.n_head_kv && ok; ++head) {
-                    const size_t off = head * head_values;
-                    ok = cudaMemcpy(plane + (size_t) to * page_values + off,
-                                    plane + (size_t) from * page_values + off, bytes, cudaMemcpyDefault) == cudaSuccess;
+                    const size_t off = head * head_bytes;
+                    ok = cudaMemcpy(plane.base + (size_t) to * page_bytes + off,
+                                    plane.base + (size_t) from * page_bytes + off, (size_t) cells * plane.cell,
+                                    cudaMemcpyDefault) == cudaSuccess;
                 }
             }
         }

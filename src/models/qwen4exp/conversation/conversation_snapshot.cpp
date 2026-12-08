@@ -17,9 +17,20 @@ struct Layout {
     int format;
     int64_t cells, pooled_rows, page_size;
     size_t data, scales, pooled, value_data, value_scales;
-    size_t tail_head_bytes = 0, tail_live_bytes = 0;
+    size_t tail_head_bytes = 0, tail_live_bytes = 0;               // a head's page in the K/V array, and its live part
+    size_t scale_head_bytes = 0, scale_live_bytes = 0;             // the same in the scale arrays (INT8)
     std::vector<int32_t> host_pages{};
 };
+// The leased pages of one pool array (K, V, their scales: 0..3) and the tail's measures in that array's pages.
+struct Mapped {
+    const std::vector<int32_t>* pages = nullptr;
+    size_t tail_head_bytes = 0, tail_live_bytes = 0;
+};
+Mapped mapped_of(const Layout& l, size_t i) {
+    if (i >= 4 || l.host_pages.empty()) return {};
+    return i < 2 ? Mapped{&l.host_pages, l.tail_head_bytes, l.tail_live_bytes}
+                 : Mapped{&l.host_pages, l.scale_head_bytes, l.scale_live_bytes};
+}
 
 bool valid_extent(const QsaState& st, int64_t upto, std::string& error) {
     const int64_t page = basalt::kernels::qsa_real_shapes().page_size;
@@ -42,9 +53,11 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
     }
     const auto s = basalt::kernels::qsa_real_shapes();
     if (st.host.host_pages &&
-        (st.kv_mode != 1 || st.kv_int8 || st.kv_q4 || st.kv_fp4 || st.kv_rot || st.kv_hybrid || st.kv_k8v5 ||
-         g.n_head_kv != s.n_head_kv || g.head_dim != s.head_dim || !st.host.k_pool || !st.host.v_pool)) {
-        error = "conversation snapshot: mapped host pages require streamed FP16 K/V";
+        (st.kv_mode != 1 || st.kv_q4 || st.kv_fp4 || st.kv_rot || st.kv_hybrid || st.kv_k8v5 ||
+         g.n_head_kv != s.n_head_kv || g.head_dim != s.head_dim ||
+         (st.kv_int8 ? !st.host.k_q || !st.host.v_q || !st.host.k_scale || !st.host.v_scale
+                     : !st.host.k_pool || !st.host.v_pool))) {
+        error = "conversation snapshot: mapped host pages require streamed FP16 or INT8 K/V";
         return false;
     }
     const bool int8_keys = st.kv_int8 || st.kv_hybrid;
@@ -81,6 +94,11 @@ bool layout(const QsaState& st, const ModelGeometry& g, int64_t upto, bool index
     if (st.host.host_pages && upto % s.page_size) {
         l.tail_head_bytes = size_t(s.page_size) * per;
         l.tail_live_bytes = size_t(upto % s.page_size) * per;
+        if (st.kv_int8) {
+            const size_t scale_per = size_t(g.head_dim / 64) * 2;   // a cell's FP16 scales in one head
+            l.scale_head_bytes = size_t(s.page_size) * scale_per;
+            l.scale_live_bytes = size_t(upto % s.page_size) * scale_per;
+        }
     }
     if (st.kv_hybrid) {
         if (!product(l.value_data, {(uint64_t) cells, (uint64_t) g.n_head_kv,
@@ -184,10 +202,10 @@ bool read_host_pages(const QsaState& st, Layout& l, std::string& error) {
 // Bytes [at, at + n) on the image side against the pool's pages (to_dev: the image is the source).
 // A private pool may have a fixed stride; mapped K/V planes instead use the checked logical-to-physical table.
 bool paged_transfer(bool to_dev, void* dev, size_t page, size_t stride, void* image, size_t n, size_t at,
-                    std::string& error, const Layout* mapped = nullptr, bool mask_tail = false) {
+                    std::string& error, const Mapped* mapped = nullptr, bool mask_tail = false) {
     if (!n) return true;
     if (mapped) {
-        const auto& pages = mapped->host_pages;
+        const auto& pages = *mapped->pages;
         const size_t whole = pages.size() - (mask_tail && mapped->tail_head_bytes != 0);
         for (size_t done = 0; done < n;) {
             const size_t pos = at + done, pg = pos / page, off = pos % page;
@@ -309,7 +327,8 @@ bool conversation_kv_save(ConversationKv& image, const QsaState& st, const Model
         dst[i]->resize_for_overwrite(sizes[i]);   // every new byte is copied in below
         size_t page = 0, stride = 0;
         page_span(st, l, sizes[i], i, page, stride);
-        const Layout* mapped = i < 2 && !l.host_pages.empty() ? &l : nullptr;
+        const Mapped table = mapped_of(l, i);
+        const Mapped* mapped = table.pages ? &table : nullptr;
         if (!dst[i]->visit(keep, sizes[i] - keep, [&](uint8_t* p, size_t n, size_t at) {
                 return paged_transfer(false, src[i], page, stride, p, n, at, error, mapped, true);
             })) return false;
@@ -369,7 +388,8 @@ bool conversation_kv_restore(const ConversationKv& image, const QsaState& st, co
     for (size_t i = 0; i < src.size(); ++i) {
         size_t page = 0, stride = 0;
         page_span(st, l, src[i]->size(), i, page, stride);
-        const Layout* mapped = i < 2 && !l.host_pages.empty() ? &l : nullptr;
+        const Mapped table = mapped_of(l, i);
+        const Mapped* mapped = table.pages ? &table : nullptr;
         if (!src[i]->visit(0, src[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
                 return paged_transfer(true, dst[i], page, stride, const_cast<uint8_t*>(p), n, at, error, mapped);
             })) return false;
@@ -419,7 +439,7 @@ bool conversation_kv_verify(const ConversationKv& image, const QsaState& st, con
     std::array<uint8_t, 65536> buffer;
     uint64_t hash = 1469598103934665603ull;
     auto compare = [&](const void* device, const uint8_t* expected, size_t bytes, bool include_hash, size_t page = 0,
-                       size_t stride = 0, size_t base = 0, const Layout* mapped = nullptr) {
+                       size_t stride = 0, size_t base = 0, const Mapped* mapped = nullptr) {
         for (size_t offset = 0; offset < bytes;) {
             const size_t n = std::min(buffer.size(), bytes - offset);
             if (!paged_transfer(false, const_cast<void*>(device), page, stride, buffer.data(), n, base + offset, error,
@@ -438,7 +458,8 @@ bool conversation_kv_verify(const ConversationKv& image, const QsaState& st, con
     for (size_t i = 0; i < saved.size(); ++i) {
         size_t page = 0, stride = 0;
         page_span(st, l, saved[i]->size(), i, page, stride);
-        const Layout* mapped = i < 2 && !l.host_pages.empty() ? &l : nullptr;
+        const Mapped table = mapped_of(l, i);
+        const Mapped* mapped = table.pages ? &table : nullptr;
         if (!saved[i]->visit(0, saved[i]->size(), [&](const uint8_t* p, size_t n, size_t at) {
                 return compare(authoritative[i], p, n, true, page, stride, at, mapped);
             })) return false;

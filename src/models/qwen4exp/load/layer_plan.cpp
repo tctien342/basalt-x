@@ -32,7 +32,7 @@ int layer_plan(Context& context) {
          o.batch, o.kv_resident, basalt::core::qsa_kv_resident_min(), o.max_context, g.n_qsa_layers(), o.kv});
     const int64_t pool_cells = o.kv_pool_cells > 0 ? o.kv_pool_cells : o.max_context;
     if (o.kv_pool_cells && (!shared_host || pool_cells < o.max_context))
-        return fatal_start_error("--kv-pool-cells requires shared text FP16 streaming with multiple slots and capacity >= --max-context");
+        return fatal_start_error("--kv-pool-cells requires shared text FP16 or INT8 streaming with multiple slots and capacity >= --max-context");
     SharedKvPages pages(shared_host ? SharedKvPages::pages_for((uint32_t) pool_cells) : 0);
     if (shared_host) context.host_kv_pages = &pages;
     // The pool is pinned host RAM, so the prompt path may borrow expert-cache slots as before. When the cards hold every routed
