@@ -25,7 +25,7 @@ std::string Verifier::profile_report() {
                                           "k/v+norm-rope", "kv+idx append", "q+q-idx", "scores+topk", "kv-resolve",
                                           "attention", "gate", "", "out-proj", "hc-read1+router", "shared+quant",
                                           "waitA", "VRAM hits", "waitB", "PCIe grp", "waitCPU", "copy+combine",
-                                          "(gap)", "head", "  hc0 norm", "  hc0 down", "  hc0 up", "", "", ""};
+                                          "(gap)", "head", "  hc0 norm", "  hc0 down", "  hc0 up", "wait CUDA1", "", ""};
     std::string out;
     char b[80];
     double total = 0;
@@ -271,6 +271,12 @@ void Verifier::collect_profile() {
             prev = x;
         }
         if (l + 1 < L) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
+        // slot 30: the combine's poll for the peers' (CUDA1) rows ended (dec_moe_combine, device-planned tail): the
+        // part of stage 24 spent waiting for CUDA1 moves to stage 30
+        if (const double pw = gap(at(l, 30), at(l, 23)); pw > 0 && at(l, 24) >= at(l, 30)) {
+            prof_sum_[kind][30] += pw;
+            prof_sum_[kind][24] -= pw;
+        }
         const double dn = gap(at(l, 27), at(l, 0)), dd = gap(at(l, 28), at(l, 27)), du = gap(at(l, 1), at(l, 28));
         if (dn > 0 && dd > 0 && du > 0) {   // the split exists: show it split, not twice
             prof_sum_[kind][27] += dn;      // hc-read0: norm
