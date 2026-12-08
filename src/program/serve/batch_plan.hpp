@@ -114,6 +114,35 @@ inline std::vector<int> batch_fair_shares(const std::vector<int>& want, int cap)
     return rows;
 }
 
+/// Max thinking: a window with a thinking row gives every row the wide stride, so it holds at most `wc` rows. Each group of
+/// `groups` that holds a thinking slot (`think[i]`) and more than `wc` slots, or a multi-row prompt read (`big_read[i]`, which
+/// cannot be trimmed), is cut: windows of `wc` slots with the thinking slots first and the others after them, then one group of
+/// the rest (the big reads last). Slots keep their order inside a group. Other groups are returned unchanged.
+inline std::vector<std::vector<size_t>> cut_wide_groups(std::vector<std::vector<size_t>> groups, int wc,
+                                                        const std::vector<bool>& think, const std::vector<bool>& big_read) {
+    if (wc < 1) return groups;
+    std::vector<std::vector<size_t>> out;
+    for (std::vector<size_t>& group : groups) {
+        const bool any = std::any_of(group.begin(), group.end(), [&](size_t i) { return think[i]; });
+        const bool big = any && std::any_of(group.begin(), group.end(), [&](size_t i) { return big_read[i]; });
+        if (!any || ((int) group.size() <= wc && !big)) {
+            out.push_back(std::move(group));
+            continue;
+        }
+        std::vector<size_t> hot, rest, apart;
+        for (const size_t i : group) (think[i] ? hot : big_read[i] ? apart : rest).push_back(i);
+        for (size_t at = 0; at < hot.size(); at += (size_t) wc) {
+            std::vector<size_t> g(hot.begin() + (std::ptrdiff_t) at, hot.begin() + (std::ptrdiff_t) std::min(hot.size(), at + (size_t) wc));
+            while (g.size() < (size_t) wc && !rest.empty()) { g.push_back(rest.front()); rest.erase(rest.begin()); }
+            std::sort(g.begin(), g.end());
+            out.push_back(std::move(g));
+        }
+        rest.insert(rest.end(), apart.begin(), apart.end());
+        if (!rest.empty()) { std::sort(rest.begin(), rest.end()); out.push_back(std::move(rest)); }
+    }
+    return out;
+}
+
 /// The windows of `rows` packed into groups of at most `cap` rows and at most `max_segs` segments, first fit in slot
 /// order: each group starts at the first window not yet taken and takes every later one that still fits. Any window
 /// larger than `cap` runs alone in its own group rather than being dropped.

@@ -62,14 +62,10 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     const int* const fs = flag_slots != nullptr ? flag_slots : slots;   // (a looped piece's rows carry the real slots' flags)
     for (int s = 0; s < S; ++s) win_lora |= slots_[(size_t) fs[s]]->lora & lora_layers_;
     lora_win_ = lora_classes(win_lora);
-    {   // max thinking: a window whose rows all think is a wide window (a looped piece never is)
-        bool any_wide = false, all_wide = true;
-        for (int s = 0; s < S; ++s) {
-            const bool w = slots_[(size_t) fs[s]]->wide != 0;
-            any_wide = any_wide || w;
-            all_wide = all_wide && w;
-        }
-        pick_wide_window(R, any_wide, all_wide && pc == nullptr, true);
+    {   // max thinking: a window with a thinking row is a wide window (a looped piece never is); the other rows keep the model's picks
+        bool any_wide = false;
+        for (int s = 0; s < S; ++s) any_wide = any_wide || slots_[(size_t) fs[s]]->wide != 0;
+        pick_wide_window(R, any_wide && pc == nullptr, true);
     }
     // a row count's graphs are captured by its first window, with room made for them first (they are never warmed). The
     // room can send experts out of the cache, which turns the window from the zero-doorbell graph to the doorbell one: the

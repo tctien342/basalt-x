@@ -49,19 +49,20 @@ int Verifier::wide_rows_cap() const {
     return wide_k_ > 0 && dm_ != nullptr && wide_from_ < le_ ? std::min(dm_rows_, (int) (basalt::kernels::kDmCap / wide_k_)) : 0;
 }
 
-// Max thinking: whether the window about to be recorded or run routes wide (see wide_win_). `any`: some row thinks, `all`: every row.
-void Verifier::pick_wide_window(int rows, bool any, bool all, bool batch) {
+// Max thinking: whether the window about to be recorded or run routes wide (see wide_win_). `any`: some row thinks; the other rows of
+// a wide window keep the model's picks (padded to the wide stride).
+void Verifier::pick_wide_window(int rows, bool any, bool batch) {
     wide_win_ = false;
     if (!any || wide_k_ <= 0 || dm_ == nullptr || wide_from_ >= le_) return;   // (an all-resident stage widens per row)
-    if (all && lora_win_ == 0 && rows * wide_k_ <= basalt::kernels::kDmCap && rows <= dm_rows_ && (!batch || batch_dm_)) {
+    if (lora_win_ == 0 && rows * wide_k_ <= basalt::kernels::kDmCap && rows <= dm_rows_ && (!batch || batch_dm_)) {
         wide_win_ = true;
         ++wstat_.wide_windows;
         return;
     }
     if (!wide_warned_) {
         wide_warned_ = true;
-        basalt::log::warn("basalt verify", "max thinking: a window of %d rows (%s) routes narrow: a wide window holds only rows that all think, "
-                          "at most %d, outside adapters", rows, all ? "all think" : "mixed rows", basalt::kernels::kDmCap / wide_k_);
+        basalt::log::warn("basalt verify", "max thinking: a window of %d rows routes narrow: a wide window holds at most %d rows, "
+                          "outside adapters and looped pieces", rows, basalt::kernels::kDmCap / wide_k_);
     }
 }
 
@@ -152,7 +153,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
     refresh_ar();
     lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
-    pick_wide_window(T, ss.wide, ss.wide, false);
+    pick_wide_window(T, ss.wide != 0, false);
     if (!capture(T, err) || !capture_commit(err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
