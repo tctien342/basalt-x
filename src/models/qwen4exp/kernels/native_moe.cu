@@ -120,6 +120,7 @@ __global__ void dm_combine_kernel(const float* __restrict__ parts, const float* 
     };
     float sum = row(0) * weights[0];
     for (int expert = 1; expert < k; ++expert) {
+        if (s_kind[expert] == -2) continue;   // a pad (a normal row's pick past its 10th in a max-thinking window): not in the sum
         sum += row(expert) * weights[expert];
     }
     if (shared) sum += sh_gate ? sh_mul(shared[tk * n_embd + col], sh_gate[tk]) : shared[tk * n_embd + col];
@@ -211,7 +212,7 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
     for (int j = 0; j < KM; ++j) {
         if (j >= k) break;
         const int kd = s_kind[j];
-        if ((unsigned) kd > 1u && !(TAG && kd >= 2)) v[j] = __ldcv(mapped_row(j, kd));
+        if ((unsigned) kd > 1u && kd != -2 && !(TAG && kd >= 2)) v[j] = __ldcv(mapped_row(j, kd));
     }
     if constexpr (TAG) {
         // a peer row still holding the tag word is read again until none is; a released window (tag_done past ring)
@@ -249,6 +250,7 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
 #pragma unroll
     for (int j = 1; j < KM; ++j) {
         if (j >= k) break;
+        if (s_kind[j] == -2) continue;   // a pad: no row was read, none is summed (the real picks keep their order)
         sx += v[j].x * w[j];
         sy += v[j].y * w[j];
         sz += v[j].z * w[j];

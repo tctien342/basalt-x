@@ -56,6 +56,10 @@ namespace {
 int g_fail = 0;
 int64_t H = 2560, FF = 640, NE = 512, KK = 10, MT = 8;   // --a3b: 2048, 512, 256, 8, 16
 bool g_wide = false;   // --wide N: every layer of the window routes N picks (the peer kernel takes the model k 10 and k_wide N)
+bool g_mixed = false;  // --mixed N: --wide N, and the windows' odd rows are normal rows: their 10 picks and pads (id -1, weight 0) up to N
+// A pad entry's kind is -2 in a plan (and in these references), -1 beside its id -1 in a ring (the host pool skips ids < 0)
+constexpr int kPad = -2;
+int ring_kind(int kind) { return kind == kPad ? -1 : kind; }
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
@@ -585,6 +589,13 @@ int main(int argc, char** argv) {
             g_wide = true;
             continue;
         }
+        if (std::strcmp(argv[i], "--mixed") == 0 && i + 1 < argc) {   // max thinking's mixed window: thinking rows N picks, normal rows 10 + pads
+            KK = std::atoi(argv[++i]);
+            if (KK < 11 || KK > 23) { std::fprintf(stderr, "--mixed: 11..23\n"); return 2; }
+            MT = K::kDmCap / KK;
+            g_wide = g_mixed = true;
+            continue;
+        }
         if (std::strcmp(argv[i], "--stress") == 0 && i + 1 < argc) { stress_n = std::atoi(argv[++i]); continue; }
         if (std::strcmp(argv[i], "--stress-dup") == 0) { stress_dup = true; continue; }
         if (std::strcmp(argv[i], "--stress-torn") == 0) { stress_torn = true; continue; }
@@ -792,7 +803,7 @@ int main(int argc, char** argv) {
         float* h_ymiss = hmap<float>((size_t) K::kDmCap * H);
         const size_t xq_stride = (size_t) MT * H / 32 * 36;
         // --wide N: windows of up to MT = kDmCap / N rows (a window holds kDmCap entries and the buffers MT rows)
-        const std::vector<int> Ts = a3b ? std::vector<int>{1, 3, 8, 9, 12, 16} : g_wide ? std::vector<int>{1, 3, (int) MT} : std::vector<int>{1, 3, 8};
+        const std::vector<int> Ts = a3b ? std::vector<int>{1, 3, 8, 9, 12, 16} : g_mixed ? std::vector<int>{1, 2, 3, (int) MT} : g_wide ? std::vector<int>{1, 3, (int) MT} : std::vector<int>{1, 3, 8};
         for (int T : Ts) {
             const int n = T * (int) KK;
             std::vector<int32_t> ids(n);
@@ -805,9 +816,11 @@ int main(int argc, char** argv) {
                 // --a3b: every token routes to expert 7 too, so a window of 16 rows makes a group of 16 entries
                 if (a3b && std::find(pick.begin(), pick.end(), 7) == pick.end()) pick[(size_t) (t % KK)] = 7;
                 for (int j = 0; j < KK; ++j) ids[t * KK + j] = pick[j];
+                if (g_mixed && (t + T) % 2 == 1)   // a normal row: 10 picks, then pads
+                    for (int j = 10; j < KK; ++j) ids[t * KK + j] = -1;
             }
             std::vector<float> w(n), sh((size_t) T * H), cpu((size_t) n * H), peer((size_t) n * H);
-            for (auto& v : w) v = std::fabs(nd(rng)) * 0.1f;
+            for (int i = 0; i < n; ++i) w[i] = ids[i] < 0 ? 0.0f : std::fabs(nd(rng)) * 0.1f;
             for (auto& v : sh) v = nd(rng);
             for (auto& v : cpu) v = nd(rng);
             for (auto& v : peer) v = nd(rng);
@@ -829,8 +842,8 @@ int main(int argc, char** argv) {
             std::vector<int32_t> kind(n);
             int nc = 0, np = 0;
             for (int i = 0; i < n; ++i) {
-                kind[i] = res0[ids[i]] >= 0 ? 0 : res1[ids[i]] >= 0 ? 2 : -1;
-                nc += kind[i] < 0;
+                kind[i] = ids[i] < 0 ? kPad : res0[ids[i]] >= 0 ? 0 : res1[ids[i]] >= 0 ? 2 : -1;
+                nc += kind[i] == -1;
                 np += kind[i] == 2;
             }
             K::DmPlan P;
@@ -845,7 +858,7 @@ int main(int argc, char** argv) {
                     if (i >= 0 && i < n) ++seen[i];
                 }
             for (int i = 0; i < n; ++i) bad += (kind[i] == 0) != (seen[i] == 1) || P.kind[i] != kind[i] ||
-                                               h_rings[5].kind[i] != kind[i] || h_rings[5].ids[i] != ids[i];
+                                               h_rings[5].kind[i] != ring_kind(kind[i]) || h_rings[5].ids[i] != ids[i];
             bad += P.counts[2] != np || P.counts[3] != nc || h_rings[5].n_peer != np || h_rings[5].n_cpu != nc ||
                    h_rings[5].n_tok != T || h_words[0] != 6 || (h_words[16] & 0xffffu) != 6 ||
                    ((h_words[16] >> 16) & 0xffu) != (uint32_t) T || ((h_words[16] >> 28) & 1u) != (np > 0 ? 1u : 0u);
@@ -902,7 +915,7 @@ int main(int argc, char** argv) {
             // old: the mapped rows (CPU and peer rows, zeros at hits), copied with the hit rows zeroed, the hits
             // added, then the native combine
             for (int i = 0; i < n; ++i)
-                std::memcpy(h_ymiss + (size_t) i * H, kind[i] == 0 ? std::vector<float>(H, 0.f).data()
+                std::memcpy(h_ymiss + (size_t) i * H, kind[i] == 0 || kind[i] == kPad ? std::vector<float>(H, 0.f).data()
                                                       : (kind[i] == 2 ? peer.data() : cpu.data()) + (size_t) i * H, H * 4);
             float* d_parts2 = d_hit + 0;   // reuse: hit rows go to d_hit, parts2 is a second buffer below
             float* d_p2 = dmal<float>((size_t) K::kDmCap * H);
@@ -919,6 +932,54 @@ int main(int argc, char** argv) {
             std::snprintf(what, sizeof what, "tail T=%d", T);
             report(what, l, nd2, a.size());
             cudaFree(d_p2);
+            if (g_mixed) {   // a row's output does not depend on the window's pads: each class of rows again as a window of
+                // its own width (the normal rows at stride 10, the thinking rows at stride KK), the same tiers' rows, kinds
+                // and weights moved to their places, then the same combine: every row of it bit for bit the mixed window's
+                const auto parts = down(d_parts, (size_t) n * H);
+                float* h_peer2 = hmap<float>((size_t) K::kDmCap * H);
+                float* h_cpu2 = hmap<float>((size_t) K::kDmCap * H);
+                K::DmPlan* d_plan2 = dmal<K::DmPlan>(1);
+                float* d_pp2 = dmal<float>((size_t) K::kDmCap * H);
+                float* d_w2 = dmal<float>(K::kDmCap);
+                float* d_sh2 = dmal<float>((size_t) MT * H);
+                float* d_bo5 = dmal<float>((size_t) MT * H);
+                size_t nbad = 0, nrow = 0;
+                for (int wide = 0; wide < 2; ++wide) {
+                    std::vector<int> rows;
+                    for (int t = 0; t < T; ++t)
+                        if ((ids[(size_t) t * KK + 10] < 0) == (wide == 0)) rows.push_back(t);   // a pad at its 11th pick: a normal row
+                    if (rows.empty()) continue;
+                    const int ks = wide ? (int) KK : 10, T2 = (int) rows.size(), n2 = T2 * ks;
+                    K::DmPlan P2 = P;
+                    std::vector<float> w2((size_t) n2), pp2((size_t) n2 * H), sh2((size_t) T2 * H);
+                    for (int r = 0; r < T2; ++r) {
+                        std::memcpy(sh2.data() + (size_t) r * H, sh.data() + (size_t) rows[r] * H, H * 4);
+                        for (int j = 0; j < ks; ++j) {
+                            const size_t src = (size_t) rows[r] * KK + j, dst = (size_t) r * ks + j;
+                            P2.kind[dst] = P.kind[src];
+                            w2[dst] = w[src];
+                            std::memcpy(pp2.data() + dst * H, parts.data() + src * H, H * 4);
+                            std::memcpy(h_peer2 + dst * H, peer.data() + src * H, H * 4);
+                            std::memcpy(h_cpu2 + dst * H, cpu.data() + src * H, H * 4);
+                        }
+                    }
+                    ck(cudaMemcpy(d_plan2, &P2, sizeof P2, cudaMemcpyHostToDevice), "plan2");
+                    ck(cudaMemcpy(d_pp2, pp2.data(), pp2.size() * 4, cudaMemcpyHostToDevice), "parts2");
+                    ck(cudaMemcpy(d_w2, w2.data(), w2.size() * 4, cudaMemcpyHostToDevice), "w2");
+                    ck(cudaMemcpy(d_sh2, sh2.data(), sh2.size() * 4, cudaMemcpyHostToDevice), "sh2");
+                    K::dec_moe_combine(d_pp2, h_peer2, h_cpu2, d_plan2, d_w2, d_sh2, d_bo5, H, ks, T2, nullptr, nullptr, 6, s0);
+                    ck(cudaStreamSynchronize(s0), "combine, own width");
+                    const auto o2 = down(d_bo5, (size_t) T2 * H);
+                    for (int r = 0; r < T2; ++r) {
+                        for (int c = 0; c < (int) H; ++c) nbad += std::memcmp(&o2[(size_t) r * H + c], &a[(size_t) rows[r] * H + c], 4) != 0;
+                        nrow += H;
+                    }
+                }
+                std::snprintf(what, sizeof what, "mixed rows vs own-width windows T=%d", T);
+                report(what, l, nbad, nrow);
+                cudaFree(d_plan2); cudaFree(d_pp2); cudaFree(d_w2); cudaFree(d_sh2); cudaFree(d_bo5);
+                cudaFreeHost(h_peer2); cudaFreeHost(h_cpu2);
+            }
             if (bench) {   // the combine alone, tiers landed 
                 const double uc = time_us(s0, 200, [&] {
                     K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo, H, KK, T, h_words + 32,
@@ -1298,11 +1359,11 @@ int main(int argc, char** argv) {
                 // the reference: CUDA0's kinds, then the last stage_k[m] distinct misses with a host address, every
                 // entry of theirs
                 std::vector<int32_t> rk(n);
-                for (int i = 0; i < n; ++i) rk[i] = res0[ids[i]] >= 0 ? 0 : -1;
+                for (int i = 0; i < n; ++i) rk[i] = ids[i] < 0 ? kPad : res0[ids[i]] >= 0 ? 0 : -1;
                 std::vector<int> firsts;
                 for (int i = 0; i < n; ++i) {
-                    bool first = rk[i] < 0;
-                    for (int j = 0; first && j < i; ++j) first = !(ids[j] == ids[i] && rk[j] < 0);
+                    bool first = rk[i] == -1;
+                    for (int j = 0; first && j < i; ++j) first = !(ids[j] == ids[i] && rk[j] == -1);
                     if (first) firsts.push_back(i);
                 }
                 const int m = (int) firsts.size(), kk = kt[(size_t) m];
@@ -1314,8 +1375,8 @@ int main(int argc, char** argv) {
                 auto is_staged = [&](int e) { return std::find(staged.begin(), staged.end(), e) != staged.end(); };
                 int rnc = 0;
                 for (int i = 0; i < n; ++i) {
-                    if (rk[i] < 0 && is_staged(ids[i])) rk[i] = 1;
-                    rnc += rk[i] < 0;
+                    if (rk[i] == -1 && is_staged(ids[i])) rk[i] = 1;
+                    rnc += rk[i] == -1;
                 }
                 uint32_t* sw = hmap<uint32_t>(64);
                 K::DmRouteArgs rs = ra;
@@ -1330,7 +1391,7 @@ int main(int argc, char** argv) {
                 K::DmPlan S;
                 ck(cudaMemcpy(&S, d_plan, sizeof S, cudaMemcpyDeviceToHost), "plan");
                 size_t bst = 0;
-                for (int i = 0; i < n; ++i) bst += S.kind[i] != rk[i] || h_rings[5].kind[i] != rk[i];
+                for (int i = 0; i < n; ++i) bst += S.kind[i] != rk[i] || h_rings[5].kind[i] != ring_kind(rk[i]);
                 bst += h_rings[5].n_cpu != rnc || S.counts[3] != rnc || S.scounts[0] != (int) staged.size();
                 const auto stg = down(d_stg, (size_t) K::kDmStageMax * stride);
                 std::vector<int> sseen(n, 0);
@@ -1416,7 +1477,7 @@ int main(int argc, char** argv) {
                     K::DmPlan G2;
                     ck(cudaMemcpy(&G2, d_plan, sizeof G2, cudaMemcpyDeviceToHost), "plan");
                     size_t badg = 0;
-                    for (int i = 0; i < n; ++i) badg += G2.kind[i] != rk[i] || h_rings[5].kind[i] != rk[i];
+                    for (int i = 0; i < n; ++i) badg += G2.kind[i] != rk[i] || h_rings[5].kind[i] != ring_kind(rk[i]);
                     badg += h_rings[5].n_cpu != rnc;
                     std::snprintf(what, sizeof what, "staged glue kinds T=%d", T);
                     report(what, l, badg, (size_t) n);
@@ -1478,8 +1539,8 @@ int main(int argc, char** argv) {
                 int xc = 0, xp0 = 0, xn[2] = {0, 0};
                 for (int i = 0; i < n; ++i) {
                     const int e = ids[i];
-                    xk[i] = rr0[e] >= 0 ? 0 : res1[e] >= 0 ? 2 : rx0[e] >= 0 ? 3 : rx1[e] >= 0 ? 4 : -1;
-                    xc += xk[i] < 0;
+                    xk[i] = e < 0 ? kPad : rr0[e] >= 0 ? 0 : res1[e] >= 0 ? 2 : rx0[e] >= 0 ? 3 : rx1[e] >= 0 ? 4 : -1;
+                    xc += xk[i] == -1;
                     xp0 += xk[i] == 2;
                     if (xk[i] >= 3) ++xn[xk[i] - 3];
                 }
@@ -1487,7 +1548,7 @@ int main(int argc, char** argv) {
                 auto rings_ok = [&](const K::DmPlan& Q, bool plan_kinds) {
                     size_t b = 0;
                     for (int i = 0; i < n; ++i) {
-                        b += h_rings[6].kind[i] != xk[i] || h_rings[6].ids[i] != ids[i];
+                        b += h_rings[6].kind[i] != ring_kind(xk[i]) || h_rings[6].ids[i] != ids[i];
                         if (plan_kinds) b += Q.kind[i] != xk[i];
                         for (int q = 0; q < 2; ++q)
                             b += xr[q].ids[i] != ids[i] || xr[q].kind[i] != (xk[i] == 3 + q ? 2 : xk[i] >= 0 ? 0 : -1);
@@ -1684,9 +1745,10 @@ int main(int argc, char** argv) {
             std::vector<int32_t> ids(n);
             int np = 0;
             for (int t = 0; t < T; ++t)
-                for (int j = 0; j < KK; ++j) ids[t * KK + j] = (t * 7 + j * 13) % 64;
-            for (int i = 0; i < n; ++i) np += res0[ids[i]] < 0 && res1[ids[i]] >= 0;
+                for (int j = 0; j < KK; ++j) ids[t * KK + j] = g_mixed && t % 2 == 1 && j >= 10 ? -1 : (t * 7 + j * 13) % 64;   // --mixed: row 1 is a normal row
+            for (int i = 0; i < n; ++i) np += ids[i] >= 0 && res0[ids[i]] < 0 && res1[ids[i]] >= 0;
             ck(cudaMemcpy(d_ids, ids.data(), n * 4, cudaMemcpyHostToDevice), "ids");
+            std::memset(h_peer, 0x5a, (size_t) K::kDmCap * H * 4);   // a pad's row must still hold this once the window is through
             auto run_window = [&](bool peer_on, bool vram, int rings) {
                 std::memset(h_words, 0, 256);
                 h_words[48] = 0xfffffff0u;   // no CPU wait
@@ -1726,7 +1788,7 @@ int main(int argc, char** argv) {
                 std::vector<int> rows;
                 int e = 0;
                 for (int i = 0; i < n; ++i) {
-                    if (!(res0[ids[i]] < 0 && res1[ids[i]] >= 0)) continue;
+                    if (ids[i] < 0 || !(res0[ids[i]] < 0 && res1[ids[i]] >= 0)) continue;
                     bool first = true;
                     for (int j = 0; j < i; ++j) first &= ids[j] != ids[i];
                     if (!first) continue;
@@ -1746,6 +1808,20 @@ int main(int argc, char** argv) {
                 char what[64];
                 std::snprintf(what, sizeof what, "window peer rows (%d entries)", (int) rows.size());
                 report(what, l, ndiff_rows(a, b, rows), rows.size() * H);
+                if (g_mixed) {   // a pad is nobody's entry: the peer wrote no row for it
+                    size_t bp = 0, np2 = 0;
+                    for (int i = 0; i < n; ++i)
+                        if (ids[i] < 0) {
+                            ++np2;
+                            for (int c = 0; c < (int) H; ++c) {
+                                uint32_t u;
+                                std::memcpy(&u, h_peer + (size_t) i * H + c, 4);
+                                bp += u != 0x5a5a5a5au;
+                            }
+                        }
+                    std::snprintf(what, sizeof what, "window peer pad rows untouched (%d pads)", (int) np2);
+                    report(what, l, bp, np2 * H);
+                }
                 // a window whose last ring sends the peer nothing has no done count to check
                 bool done_ok = rows.empty() || h_words[32] == (uint32_t) RINGS;
                 if (!done_ok) { std::printf("  peer done word %u, want %d\n", h_words[32], RINGS); ++g_fail; }
