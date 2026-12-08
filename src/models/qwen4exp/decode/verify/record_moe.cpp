@@ -209,6 +209,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         const volatile uint32_t* tag_done = !dm_tag ? nullptr : v_.dm_->xp.empty() ? v_.dm_->m_w + 16 : v_.dm_->m_w + 60;
         // profile stamp 30: the peers' (CUDA1) rows seen, by whichever launch polls for them (the wait or the combine)
         unsigned long long* peer_st = v_.prof_on_ ? v_.prof_ + l * Verifier::kProfPer + 30 : nullptr;
+        mixer_pf(l + 1);   // P1 prefetch: the next layer's first mixer weights into L2 during the wait
         if (!v_.dm_->tags) {
             PdlScope pw(false);
             dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, true, dm_tag,
