@@ -918,6 +918,10 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
 
 bool QfnEngine::read_finish(int b, std::string& e) {
     reading_.erase(b);
+    return read_pause(e);
+}
+
+bool QfnEngine::read_pause(std::string& e) {
     sp.set_ple_warm(nullptr, 0, 0, 0);
     QfnRead rd(*this, nullptr, nullptr, 0);
     const bool ok = rd.finish(e);

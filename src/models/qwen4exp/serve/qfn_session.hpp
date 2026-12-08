@@ -15,7 +15,14 @@ public:
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override;
     void end_prompt() override;
     void admissions_follow(bool more) override { e_.keep_own_ = more; }
-    int prefill_window_rows() const override { return 0; }
+    // While other slots decode, a prompt is read in slices of kPromptGridChunks chunks with their windows between (a slice is
+    // several chunks so a layer split's pipeline still overlaps its cards); a read with no slot decoding is one part, as before.
+    static constexpr int kPromptGridChunks = 3;
+    int prefill_window_rows() const override {
+        return (int) std::min<int64_t>(std::numeric_limits<int>::max(), e_.o.prefill_chunk * kPromptGridChunks);
+    }
+    int prefill_alone_rows() const override { return 0; }
+    int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     basalt::model::Result prepare() override { return {}; }
     int batch_rows() const override;
     int round_rows(int slots) const override;

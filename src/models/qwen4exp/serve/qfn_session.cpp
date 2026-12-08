@@ -453,6 +453,8 @@ Result QfnSession::prefill_chunk(const basalt::model::PrefillRequest& r) {
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;
     const int64_t stopped = e_.slot_read(b_, r, err, this);
+    // other slots' windows run before the next slice: the read's loan goes back first (their windows need the whole cache)
+    if (stopped == 0 && r.between && r.more && !e_.read_pause(err)) return {Status::Error, err};
     if (stopped == 0) return {};
     if (r.stop && r.stop()) return {};   // the engine ends a cancelled read
     return {Status::Error, err};
