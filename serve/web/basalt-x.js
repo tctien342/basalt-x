@@ -488,17 +488,23 @@ function adapterTip(model) {
   const parts = [...(Array.isArray(row?.adapters) ? row.adapters : []), row?.loop ? `loop ${row.loop}` : ""].filter(Boolean);
   return parts.length ? `${model} · ${parts.join(" + ")}` : `${model} · no adapters`;
 }
-/* "qwen4-35b-uncen-writer:looped" -> {name: "uncen-writer", parts: ["uncen", "writer"], tag: "looped"}: drops the engine
-   model's family prefix ("qwen4-35b-" of "qwen4-35b-base") and splits a ":tag" suffix; other ids keep their full name */
+/* "qwen4-35b-uncen-writer:looped" -> {name: "uncen-writer", parts: ["uncen", "writer"], tag: "looped", ctx: ""}: drops the
+   engine model's stem ("qwen4-35b-" of "qwen4-35b-base"; a base without "-base" is its own stem: "qwen3.8-flash-next-")
+   and splits a ":tag" suffix and a trailing "-512k" context suffix (`ctx`) off; the base itself is "base" or, without a
+   "-base" name, "default"; ids outside the stem keep their full name */
 function variantParts(model, base = M?.engine?.model) {
   const id = String(model ?? ""), at = id.indexOf(":");
-  const head = at < 0 ? id : id.slice(0, at), tag = at < 0 ? "" : id.slice(at + 1);
-  const cut = (base || "").lastIndexOf("-"), fam = cut > 0 ? base.slice(0, cut + 1) : "";
-  const short = fam && head.startsWith(fam) && head.length > fam.length;
-  const name = short ? head.slice(fam.length) : head;
-  return {name, parts: short ? name.split("-") : [name], tag};
+  const full = at < 0 ? id : id.slice(0, at), tag = at < 0 ? "" : id.slice(at + 1);
+  const ck = /-(\d+k)$/.exec(full), ctx = ck ? ck[1] : "", head = ck ? full.slice(0, ck.index) : full;
+  const named = (base || "").endsWith("-base"), stem = named ? base.slice(0, -5) : base || "";
+  let name = head, short = false;
+  if (stem.includes("-")) {
+    if (head === base || (head === stem && named)) { name = named ? "base" : "default"; short = true; }
+    else if (head.startsWith(stem + "-") && head.length > stem.length + 1) { name = head.slice(stem.length + 1); short = true; }
+  }
+  return {name, parts: short ? name.split("-") : [name], tag, ctx};
 }
-const variantLabel = m => { const v = variantParts(m); return [...v.parts, v.tag].filter(Boolean).join(" · "); };
+const variantLabel = m => { const v = variantParts(m); return [...v.parts, v.ctx, v.tag].filter(Boolean).join(" · "); };
 function requestIdentity(r) {
   const model = r.model, base = M.engine?.model;
   const ctx = r.n_ctx ?? catalog.find(x => x.id === model)?.meta?.n_ctx;
@@ -507,8 +513,9 @@ function requestIdentity(r) {
   if (model) {
     const v = variantParts(model, base);
     for (const part of [...v.parts, v.tag].filter(Boolean)) pieces.push(badge("Variant", part, adapterTip(model)));
+    if (v.ctx) pieces.push(badge("Context", v.ctx, `${model} · ${v.ctx} context alias`));
   }
-  if (num(ctx)) pieces.push(badge("Context", ctx % 1024 === 0 ? `${ctx / 1024}K` : fmt(ctx), `${fmt(ctx)} tokens`));
+  if (num(ctx) && !(model && variantParts(model, base).ctx)) pieces.push(badge("Context", ctx % 1024 === 0 ? `${ctx / 1024}K` : fmt(ctx), `${fmt(ctx)} tokens`));
   const vision = visionBadge(r);
   if (vision) pieces.push(vision);
   if (r.reasoning_effort != null) pieces.push(badge("Thinking", r.reasoning_effort, effortTip(r.reasoning_effort)));
