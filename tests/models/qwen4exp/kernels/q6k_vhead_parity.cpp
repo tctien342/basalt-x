@@ -7,6 +7,9 @@
 //   - every column is bitwise the column computed alone, at every width;
 //   - with the first k columns marked discarded (`col_from`), the others keep the full call's bits and the first k
 //     their approximate scores; with every column discarded nothing is written, and the next call is exact again;
+//   - q6k_head_mmvq's gate after the two-stage head (verify with head adapters loaded): no column word with the gate's
+//     bit leaves the two-stage bits untouched, one such column gives every column the exact bits; the closed gate's
+//     launch time;
 // for two sets of columns: all at a head's spread, and with flat columns (a small spread puts most rows within the
 // margin, as a prompt row folded into a window can); then a cold microbench of both kernels per set.
 //   q6k_vhead_parity [rows] [iters] [spread|flat]     (iters 0: no microbench, e.g. under compute-sanitizer)
@@ -192,6 +195,8 @@ int main(int argc, char** argv) {
     ck(cudaMalloc(&flush, 256u << 20), "flush");
     int* d_cf = nullptr;   // the kernel's col_from
     ck(cudaMalloc(&d_cf, sizeof(int)), "col_from");
+    uint32_t* d_gate = nullptr;   // q6k_head_mmvq's gate words, one per column
+    ck(cudaMalloc(&d_gate, MT * sizeof(uint32_t)), "gate");
     // one set of columns: column c is the random column c times scale[c], quantized
     auto run_set = [&](const char* set, const float* scale) {
         for (int c = 0; c < MT; ++c)
@@ -305,6 +310,37 @@ int main(int argc, char** argv) {
                 ck(cudaMemcpy(c.data(), y1, c.size() * 4, cudaMemcpyDeviceToHost), "c2");
                 skip_bad += std::memcmp(c.data(), b.data(), c.size() * 4) != 0;
             }
+            long gate_bad = 0;   // q6k_head_mmvq's gate behind the two-stage head
+            double gate_us = 0;
+            {
+                std::vector<uint32_t> gw(MT, 0x1u);   // adapters without the gate's bit (0x2)
+                ck(cudaMemcpy(d_gate, gw.data(), MT * 4, cudaMemcpyHostToDevice), "gate off");
+                k::q6k_vhead(proxy, w, xq, y1, kNin, rows, nc, scratch, s);
+                k::q6k_head_mmvq(w, xq, y1, kNin, rows, nc, s, d_gate, 0x2u);
+                ck(cudaStreamSynchronize(s), "gate off");
+                std::vector<float> c((size_t) nc * rows);
+                ck(cudaMemcpy(c.data(), y1, c.size() * 4, cudaMemcpyDeviceToHost), "gate off down");
+                gate_bad += std::memcmp(c.data(), b.data(), c.size() * 4) != 0;
+                gw[(size_t) nc - 1] = 0x3u;   // the last column has the gate's bit: every column exact
+                ck(cudaMemcpy(d_gate, gw.data(), MT * 4, cudaMemcpyHostToDevice), "gate on");
+                k::q6k_vhead(proxy, w, xq, y1, kNin, rows, nc, scratch, s);
+                k::q6k_head_mmvq(w, xq, y1, kNin, rows, nc, s, d_gate, 0x2u);
+                ck(cudaStreamSynchronize(s), "gate on");
+                ck(cudaMemcpy(c.data(), y1, c.size() * 4, cudaMemcpyDeviceToHost), "gate on down");
+                gate_bad += std::memcmp(c.data(), a.data(), c.size() * 4) != 0;
+                gw[(size_t) nc - 1] = 0x1u;
+                ck(cudaMemcpy(d_gate, gw.data(), MT * 4, cudaMemcpyHostToDevice), "gate off again");
+                for (int it = 0; it < iters; ++it) {
+                    cudaEventRecord(e0, s);
+                    k::q6k_head_mmvq(w, xq, y1, kNin, rows, nc, s, d_gate, 0x2u);
+                    cudaEventRecord(e1, s);
+                    cudaEventSynchronize(e1);
+                    float ms;
+                    cudaEventElapsedTime(&ms, e0, e1);
+                    gate_us += 1e3 * ms;
+                }
+                if (iters > 0) gate_us /= iters;
+            }
             // cold time: each launch after a flush of the L2
             float tot[2] = {0, 0};
             for (int it = 0; it < iters; ++it)
@@ -320,13 +356,13 @@ int main(int argc, char** argv) {
                     tot[v] += ms;
                 }
             const double u0 = iters > 0 ? 1e3 * tot[0] / iters : 0.0, u1 = iters > 0 ? 1e3 * tot[1] / iters : 0.0;
-            const bool bad = missed || off_cpu || argmax_bad || width_bad || skip_bad;
+            const bool bad = missed || off_cpu || argmax_bad || width_bad || skip_bad || gate_bad;
             std::printf("%s ncols %d: %s (near-top rows not exact %ld, approximate rows off the CPU score %ld, max dev "
                         "%.2e, argmax differs %ld, columns differing from the column alone %ld, discarded-columns errors %ld; exact "
-                        "rows per column %.0f) | "
-                        "cold: q6k_head %6.1f us | vhead %6.1f us | %.2fx\n",
-                        set, nc, bad ? "FAIL" : "ok", missed, off_cpu, max_dev, argmax_bad, width_bad, skip_bad, exact_rows[nc], u0, u1,
-                        u1 > 0.0 ? u0 / u1 : 0.0);
+                        "rows per column %.0f, gate errors %ld) | "
+                        "cold: q6k_head %6.1f us | vhead %6.1f us | %.2fx | closed gate %5.1f us\n",
+                        set, nc, bad ? "FAIL" : "ok", missed, off_cpu, max_dev, argmax_bad, width_bad, skip_bad, exact_rows[nc], gate_bad,
+                        u0, u1, u1 > 0.0 ? u0 / u1 : 0.0, gate_us);
             if (bad) fail = 1;
         }
     };

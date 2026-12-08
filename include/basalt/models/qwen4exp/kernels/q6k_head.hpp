@@ -11,7 +11,10 @@ namespace basalt::kernels {
 
 bool q6k_head_supported(int n_in, int ncols);
 /// y[j * n_out + r] = row r of `weights` (Q6_K, n_in / 256 blocks per row) . column j of `x_q8_1`
-void q6k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream);
+/// `gate` (device-readable, e.g. mapped; may be null): ncols words read on the device at launch; unless one of them has
+/// a bit of `gate_bits`, the launch writes nothing (a captured window runs it only when it needs it).
+void q6k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream,
+                   const uint32_t* gate = nullptr, uint32_t gate_bits = 0u);
 
 /// One column: the logits as above, and in the same launch the first row of the largest logit (through `map` when
 /// non-null; rows with a negative id are skipped, their logits set to -inf) and its softmax probability over the

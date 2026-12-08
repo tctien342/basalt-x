@@ -178,8 +178,19 @@ constexpr int XBLK = BPR * QK / Q8K;   // q8_1 blocks per column
 template <int NC>
 __global__ void __launch_bounds__(WPB * WARP) q6k_head_kernel(const Q6KBlock* __restrict__ w,
                                                               const Q81Block* __restrict__ x, float* __restrict__ y,
-                                                              int n_out) {
+                                                              int n_out, const uint32_t* gate, uint32_t gate_bits) {
     extern __shared__ __align__(16) int2 xe[];
+    if (gate != nullptr) {   // q6k_head_mmvq's gate: every block leaves at once unless a column's word has a bit
+        __shared__ int s_go;
+        if (threadIdx.x == 0) {
+            uint32_t any = 0u;
+#pragma unroll
+            for (int j = 0; j < NC; ++j) any |= ((const volatile uint32_t*) gate)[j];
+            s_go = (any & gate_bits) != 0u;
+        }
+        __syncthreads();
+        if (s_go == 0) return;
+    }
     for (int i = threadIdx.x; i < NC * XBLK * 8; i += blockDim.x) {
         const int b = i / 8, pos = i % 8;
         const Q81Block* blk = x + b;
@@ -262,7 +273,8 @@ __global__ void __launch_bounds__(WPB * WARP) q6k_head_top1_kernel(const Q6KBloc
 }
 
 template <int NC>
-void launch_nc(const void* w, const void* x, float* y, int n_out, cudaStream_t s) {
+void launch_nc(const void* w, const void* x, float* y, int n_out, cudaStream_t s, const uint32_t* gate = nullptr,
+               uint32_t gate_bits = 0u) {
     // one resident wave: every warp walks rows with the grid's stride
     static int grid_max[64] = {};
     static std::atomic<bool> ready[64];
@@ -282,7 +294,7 @@ void launch_nc(const void* w, const void* x, float* y, int n_out, cudaStream_t s
     }
     const long long want = ((long long) n_out + WPB - 1) / WPB;
     const unsigned grid = (unsigned) (want < grid_max[dev] ? want : grid_max[dev]);
-    q6k_head_kernel<NC><<<grid, WPB * WARP, smem, s>>>((const Q6KBlock*) w, (const Q81Block*) x, y, n_out);
+    q6k_head_kernel<NC><<<grid, WPB * WARP, smem, s>>>((const Q6KBlock*) w, (const Q81Block*) x, y, n_out, gate, gate_bits);
 }
 
 // ---- the 2-bit copy and the two-stage argmax (head_proxy.cuh)
@@ -716,21 +728,22 @@ bool q6k_head_top1(const void* weights, const void* x_q8_1, float* y, int n_in, 
     return true;
 }
 
-void q6k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream) {
+void q6k_head_mmvq(const void* weights, const void* x_q8_1, float* y, int n_in, int n_out, int ncols, void* stream,
+                   const uint32_t* gate, uint32_t gate_bits) {
     if (!q6k_head_supported(n_in, ncols) || n_out <= 0 || !weights || !x_q8_1 || !y) {
         basalt::log::error("basalt", "q6k_head_mmvq: unsupported shape (n_in %d, ncols %d)", n_in, ncols);
         std::exit(1);
     }
     const auto s = (cudaStream_t) stream;
     switch (ncols) {
-        case 1: launch_nc<1>(weights, x_q8_1, y, n_out, s); break;
-        case 2: launch_nc<2>(weights, x_q8_1, y, n_out, s); break;
-        case 3: launch_nc<3>(weights, x_q8_1, y, n_out, s); break;
-        case 4: launch_nc<4>(weights, x_q8_1, y, n_out, s); break;
-        case 5: launch_nc<5>(weights, x_q8_1, y, n_out, s); break;
-        case 6: launch_nc<6>(weights, x_q8_1, y, n_out, s); break;
-        case 7: launch_nc<7>(weights, x_q8_1, y, n_out, s); break;
-        default: launch_nc<8>(weights, x_q8_1, y, n_out, s); break;
+        case 1: launch_nc<1>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        case 2: launch_nc<2>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        case 3: launch_nc<3>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        case 4: launch_nc<4>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        case 5: launch_nc<5>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        case 6: launch_nc<6>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        case 7: launch_nc<7>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
+        default: launch_nc<8>(weights, x_q8_1, y, n_out, s, gate, gate_bits); break;
     }
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
