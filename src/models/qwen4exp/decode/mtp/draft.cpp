@@ -28,6 +28,7 @@ bool MtpDrafter::draft_rows(int T, const int32_t* tokens, int64_t p, int a, int3
         return false;
     }
     note_cells(p, p + T + max_t_ + 1);
+    if (!load_below((p - cap_) / shapes_of(*g_).page_size - 1, err)) return false;   // the pages the rows' attention reads
     if (n_xcap_ > 0) {   // the window's committed picks (rows 0..a) may hold names the subset lacks
         for (int t = 0; t <= a; ++t) ctx_note(tokens[t]);
         ctx_flush(cs_);

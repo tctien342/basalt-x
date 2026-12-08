@@ -36,6 +36,7 @@ bool MtpDrafter::prefill(const float* R_rows, const int32_t* next_tokens, int64_
 bool MtpDrafter::prefill_cur(const float* R_rows, const int32_t* next_tokens, int64_t n, int64_t cell0, std::string& err) {
     const OnDevice on_device(device_);
     note_cells(cell0, cell0 + n);
+    if (!load_below((cell0 - cap_) / shapes_of(*g_).page_size - 1, err)) return false;   // the pages the rows' attention reads
     const Clock::time_point t0 = Clock::now();
     const int64_t HCN = g_->hc * g_->n_embd;
     // cells the window can never reach again need no K/V; the prompt is the main sequence's, so a batch slot's

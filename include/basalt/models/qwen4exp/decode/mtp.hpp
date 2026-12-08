@@ -151,7 +151,9 @@ public:
     void set_stores(int n, std::vector<int64_t> cells = {}, bool lazy = false) { n_stores_ = n; store_cells_ = std::move(cells); lazy_stores_ = lazy; }
     KvArena* store_arena(int id) const { return id >= 0 && (size_t) id < store_arena_.size() ? store_arena_[(size_t) id] : nullptr; }
     int main_store() const { return n_stores_; }
-    bool use_store(int id, std::string& err);
+    /// The working state holds sequence `id` whole (every page its store keeps), as every reader outside the draft
+    /// rounds expects.
+    bool use_store(int id, std::string& err) { return use_store(id, false, err); }
     /// Store `id`'s (a slot's) rotary position offset: the rows of the image position table its conversation reads
     /// (range * cells, as Verifier::set_slot_rope_offset); every draft cell's rope position is cell + offset.
     void set_rope_offset(int id, int32_t offset) {
@@ -341,6 +343,12 @@ private:
     /// own window.  Waits for the drafter's stream; a no-op without a ring or stores.
     bool ring_to_host(std::string& err);
     int64_t dirty_lo_ = 0, dirty_hi_ = 0;   // empty when hi <= lo
+    /// A draft round's swap-in (`part`) brings only the pages its attention reads (the window and the cells written
+    /// ahead); the rest of the store's ring, pages [ld_full_, ld_lo_), follows when something reads lower
+    /// (`load_below`: a rollback's round, or the whole for any other reader).  The same K/V is read either way.
+    bool use_store(int id, bool part, std::string& err);
+    bool load_below(int64_t page, std::string& err);
+    int64_t ld_full_ = 0, ld_lo_ = 0;
     float* rkeep_ = nullptr;    ///< a batch window's rows (kVerifyMaxT), kept while its slots draft one after another
     float* rstage_ = nullptr;   ///< draft_seq's copy of the rows
     // the window rows live on another GPU than the drafter (a layer split's last stage): `relay_src_` is where

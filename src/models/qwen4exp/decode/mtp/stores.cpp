@@ -73,8 +73,22 @@ bool MtpDrafter::copy_pages(int to, bool to_work, int from, bool from_work, int6
     return true;
 }
 
-bool MtpDrafter::use_store(int id, std::string& err) {
-    if (id == cur_) return true;
+bool MtpDrafter::load_below(int64_t page, std::string& err) {
+    const int64_t a = std::max(page, ld_full_);
+    if (a >= ld_lo_) return true;
+    const OnDevice on_device(device_);
+    KvArr lay[4];
+    const int na = kv_layout(lay);
+    if (!copy_pages(cur_, true, cur_, false, a, ld_lo_, lay, na)) {
+        err = "mtp: loading the private ring failed";
+        return false;
+    }
+    ld_lo_ = a;
+    return true;
+}
+
+bool MtpDrafter::use_store(int id, bool part, std::string& err) {
+    if (id == cur_) return part || load_below(0, err);
     if (id < 0 || id > n_stores_) { err = "mtp: no such K/V store"; return false; }
     const OnDevice on_device(device_);
     KvArr lay[4];
@@ -88,9 +102,12 @@ bool MtpDrafter::use_store(int id, std::string& err) {
             return false;
         }
     }
-    // the new sequence's last pages: all its window reads
+    // the new sequence's last pages: all its window reads (a draft round's: its window's, the rest on demand)
     const int64_t n1 = std::min<int64_t>({store_pages_[(size_t) id], (store_hi_[(size_t) id] + ps - 1) / ps, store_mapped(id) < store_ring_[(size_t) id] ? store_mapped(id) : INT64_MAX});
-    if (!copy_pages(id, true, id, false, std::max<int64_t>(0, n1 - store_ring_[(size_t) id]), n1, lay, na)) {
+    static const bool part_on = exp_flag("mtp_swap_window", 1) != 0;
+    ld_full_ = std::max<int64_t>(0, n1 - store_ring_[(size_t) id]);
+    ld_lo_ = part && part_on && window_ > 0 ? std::max(ld_full_, n1 - (cap_ + 4 * (int64_t) max_t_ + 64 + ps - 1) / ps - 1) : ld_full_;
+    if (!copy_pages(id, true, id, false, ld_lo_, n1, lay, na)) {
         err = "mtp: loading the private ring failed";
         return false;
     }
@@ -103,7 +120,7 @@ bool MtpDrafter::use_store(int id, std::string& err) {
 bool MtpDrafter::copy_store(int from, int to, int64_t cells, std::string& err) {
     if (n_stores_ == 0 || from == to) return true;
     if (from < 0 || from > n_stores_ || to < 0 || to > n_stores_) { err = "mtp: no such K/V store"; return false; }
-    if (!flush(from, err)) return false;
+    if (!flush(from, err) || !load_below(0, err)) return false;
     pend_tok_[(size_t) to].clear();
     const OnDevice on_device(device_);
     KvArr lay[4];
@@ -168,6 +185,7 @@ bool MtpDrafter::save_store(int id, int64_t cells, ConversationKv& out, std::str
     if (n_stores_ == 0) return conversation_kv_save(out, st_, *g_, cells, false, err);
     if (id < 0 || id > n_stores_) { err = "mtp: no such K/V store"; return false; }
     const int prev = cur_;
+    if (!load_below(0, err)) return false;
     if (!pend_tok_[(size_t) id].empty()) {
         // its deferred rows are computed in the working state; the sequence there comes back whole within its ring
         note_cells(0, store_hi_[(size_t) prev]);
@@ -211,6 +229,7 @@ bool MtpDrafter::save_store(int id, int64_t cells, ConversationKv& out, std::str
 
 bool MtpDrafter::ring_to_host(std::string& err) {
     if (st_.kv_mode != 2 || n_stores_ == 0) return true;
+    if (!load_below(0, err)) return false;
     const OnDevice on_device(device_);
     const basalt::kernels::QsaShapes s = shapes_of(*g_);
     const size_t c = (size_t) cur_;
