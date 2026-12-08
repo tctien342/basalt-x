@@ -67,6 +67,15 @@ void prompt_windows() {
     check(prompt_decode_windows(start, [&] { return windows < 5; }, next) && windows == 5,
           "a slot that stopped during the first window takes no more");
     check(!prompt_decode_windows(start, ready, [] { return false; }), "a failed batch window ends the read");
+    {
+        const int before = windows;
+        start = TestClock::now();
+        TestClock::time += 100ms;
+        check(prompt_decode_windows(start, ready, next, 10) && windows - before == 5, "a 10% share of 100 ms: five two-ms windows");
+        start = TestClock::now();
+        TestClock::time += 100ms;
+        check(prompt_decode_windows(start, ready, next, 0) && windows - before == 6, "a 0% share: one window");
+    }
 
     using basalt::program::serve::plan_prompt_grid;
     using basalt::program::serve::PromptGridSlice;
