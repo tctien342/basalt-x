@@ -447,6 +447,16 @@ def notes_of(a, svc):
     return store
 
 
+def notes_engine_line(engine) -> tuple[str, str]:
+    """(log tag, text) of the engine's embed command as the bridge sees it after a load: the engine's own `INFO embed=` fact
+    (texts per call, tokens per text, dim, layers, pack tag), or a warning that the notes are found by words only."""
+    raw = (getattr(engine, "info", None) or {}).get("embed")
+    if isinstance(raw, str) and getattr(engine, "embed_info", lambda: None)():
+        return "engine", f"notes: engine embed={raw}"
+    return "warning", ("notes: the engine has no embed command (INFO embed= absent: --embed-batch missing or the engine logged "
+                       "'EMB is off' / 'pockets are off'); notes are found by words only")
+
+
 def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
@@ -741,6 +751,8 @@ def main() -> int:
                           flush=True)
             print(tagged("weights", f"loaded{f' {s.model}' if multi else ''}, ctx={engine.max_context} "
                                     f"images={'on' if s.vision else 'off'}"), flush=True)
+            if s.notes is not None:
+                print(tagged(*notes_engine_line(engine)), flush=True)
             # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
             video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
             if video and not said_video[0]:
