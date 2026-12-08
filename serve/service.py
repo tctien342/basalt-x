@@ -206,6 +206,11 @@ class Service:
         return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
                 **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
 
+    def alias_defaults(self) -> dict:
+        """The sampling and reasoning_effort defaults of this request's alias (its config's `defaults`); empty for most."""
+        v = self.variants().get(self.request_model)
+        return dict(v.defaults) if v is not None else {}
+
     def request_context(self) -> int:
         """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the
         engine reports no profiles)."""
@@ -401,10 +406,11 @@ class Service:
     def with_defaults(self, sampling):
         """The request's sampling with the server's defaults in the fields it leaves out. A greedy request
         (temperature 0) takes no default penalty: its own penalties stay, a preset's would still move its argmax."""
-        if not self.sampling_defaults:
+        alias = {k: v for k, v in self.alias_defaults().items() if k != "reasoning_effort"}
+        defaults = {**self.sampling_defaults, **alias}
+        if not defaults:
             return sampling
         req_values = {k: v for k, v in (sampling or {}).items() if v is not None}
-        defaults = self.sampling_defaults
         temp = req_values.get("temperature")
         if isinstance(temp, (int, float)) and not isinstance(temp, bool) and temp == 0:
             defaults = {k: v for k, v in defaults.items() if k not in GREEDY_DROPS}
@@ -1431,9 +1437,10 @@ class Service:
         """The request's template kwargs, with the server's default effort when it names no effort and no thinking
         switch (a request's budget already named a level); `minimal` is thinking off for a template without that level."""
         kwargs = self.minimal_off(kwargs)
-        if self.reasoning_effort is None or "reasoning_effort" in kwargs or "enable_thinking" in kwargs:
+        effort = self.alias_defaults().get("reasoning_effort", self.reasoning_effort)
+        if effort is None or "reasoning_effort" in kwargs or "enable_thinking" in kwargs:
             return kwargs
-        return {**kwargs, **effort_kwargs(self.reasoning_effort)}
+        return {**kwargs, **effort_kwargs(effort)}
 
     def encode_prompt(self, messages, tools, kwargs, videos=None) -> list[int]:
         """The rendered, tokenized prompt (see render_text). `videos`: the text standing for each video in prompt order,
