@@ -42,9 +42,9 @@ int main() {
     cudaMalloc(&d_in, MAXT * MAXKW * 4);
     cudaMalloc(&d_flag, MAXT);
     long bad = 0, rows_wide = 0, rows_narrow = 0, windows = 0, unsupported = 0;
-    struct Shape { int ne, k, kw0; };
-    for (const Shape sh : {Shape{256, 8, 9}, Shape{512, 10, 11}}) {
-        for (int kw = sh.kw0; kw <= MAXKW; ++kw) {
+    struct Shape { int ne, k, kw0, kw1; };   // the built k_wide range of each shape (route_wide_fn)
+    for (const Shape sh : {Shape{256, 8, 9, 15}, Shape{512, 10, 11, 23}}) {
+        for (int kw = sh.kw0; kw <= sh.kw1; ++kw) {
             if (!native_router_wide_supported(sh.ne, sh.k, kw)) { ++unsupported; continue; }
             for (int it = 0; it < 120; ++it) {
                 const bool norm = it % 2 == 0;
@@ -102,7 +102,7 @@ int main() {
     }
     // an unbuilt pair is refused, not routed narrow
     const bool refuses = !native_router_wide_supported(512, 10, 10) && !native_router_wide_supported(512, 10, 24) &&
-                         !native_router_wide_supported(256, 8, 8) && !native_router_wide_supported(384, 8, 12);
+                         !native_router_wide_supported(256, 8, 8) && !native_router_wide_supported(256, 8, 16) && !native_router_wide_supported(384, 8, 12);
     std::printf("route_wide_parity: %ld windows, %ld wide rows, %ld narrow rows, %ld mismatches, unbuilt refused: %s\n", windows,
                 rows_wide, rows_narrow, bad, refuses ? "yes" : "NO");
     return bad == 0 && refuses && unsupported == 0 ? 0 : 1;
