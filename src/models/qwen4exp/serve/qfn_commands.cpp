@@ -233,7 +233,10 @@ std::string QfnEngine::info_words() {
            (basalt::kernels::rope_profiles_on() ? "rope_context_profiles=1 rope_ctx=" + std::to_string(basalt::kernels::rope_profile_context(0)) +
                                                   "," + std::to_string(basalt::kernels::rope_profile_context(1)) + " " : "") +
            // the slotless decision pass is on: decisions may come as BGEN <slot> with a number from --max-running up to 63
-           (dec_ ? "decision_batch=" + std::to_string(dec_->n) + " " : "") +
+           (dec_ && o.decision_batch > 0 ? "decision_batch=" + std::to_string(dec_->n) + " " : "") +
+           // EMB is on: <texts per call>,<tokens per text>,<dim>,<layers>,<pack tag>
+           (emb_gdn0_ != nullptr ? "embed=" + std::to_string(o.embed_batch) + "," + std::to_string(std::min<int64_t>(o.embed_cap, dec_->cap)) + "," +
+                                   std::to_string(g.n_embd) + "," + std::to_string(g.n_layers) + "," + emb_tag_ + " " : "") +
            (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ");
 }
 

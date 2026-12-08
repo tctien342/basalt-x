@@ -51,6 +51,9 @@ Protocol (one line each):
     is being written, the recorder is off, the dump did not finish).  At any time, also while a request decodes;
     one TRACE at a time, one that comes while a dump has not finished is dropped.  A long decode gap
     (`--trace-gap-ms MS`) dumps the recorder on its own too, at most once a minute.
+  * `EMB [layer=<L|final>] [pool=last|mean] <ids> ; <ids> ...` (INFO `embed=<texts>,<tokens>,<dim>,<layers>,<tag>`, --embed-batch): prefill-only
+    embeddings of the base model, nothing kept, between two decode windows -> `EMB OK <n> <dim> <layer> <pool> <rows> <ms> <tag>` then one
+    `EV <i> <base64 little-endian float32 x dim>` per text (L2-normalized), or `ERR EMB: <why>`.
   * `ENC <image> <out> [<image> <out> ...]` (--vision): one `ENC OK <n> <nx> <ny> <ms>` per image, or `ENC ERR`;
     `ENCV <video> <out> [k=v ...]`: one `ENC OK <groups> <nx> <ny> <ms> <time,...>`, or `ENC ERR`. At start a
     `VIDEO on|off ...` line says whether the encoder reads video.
@@ -133,6 +136,16 @@ def info_facts(line: str) -> dict:
     return facts
 
 
+def decode_embedding(b64: str, dim: int) -> list[float]:
+    """The `EV` line's vector: base64 of `dim` little-endian float32."""
+    import base64
+    import struct
+    raw = base64.b64decode(b64, validate=True)
+    if len(raw) != 4 * dim:
+        raise ValueError(f"an embedding of {len(raw)} bytes, not {4 * dim}")
+    return list(struct.unpack(f"<{dim}f", raw))
+
+
 AUTO_FLAGS = "auto flags: "
 # the console's names: short ones, and `resident` is only the experts held in RAM, not the model
 AUTO_NAMES = {"peer-exclusive": "peer-excl", "pool-workers": "pool", "resident": "ram-experts"}
@@ -153,7 +166,7 @@ def relay_auto_flags(line: str) -> bool:
 # First words of the stdout lines the server reads (or knowingly ignores); any other line is the engine talking to
 # its log, such as a device-side trap message.
 PROTOCOL_LINES = (AUTO_FLAGS, "INFO ", "CONV ", "READY", "T ", "P ", "PP ", "PL ", "PT ", "RESUME ", "REUSED ", "DONE", "ERR",
-                  "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "ENC ", "VIDEO ") + CONSOLE_LINES
+                  "PROMPT ", "PMATCH ", "BADM ", "BWAIT ", "BT ", "BP ", "BDONE ", "YIELDED ", "VRAM ", "TRACE ", "ENC ", "VIDEO ", "EMB ", "EV ") + CONSOLE_LINES
 
 
 def log_unparsed(line: str, log) -> None:
@@ -1018,6 +1031,75 @@ class ProcessEngine:
                     self._retire(f"the {what} command timed out")
                     raise EngineDied(f"the engine did not answer the {what} command")
             return got
+        finally:
+            if have_ctl:
+                self._release_control()
+
+    EMBED_TIMEOUT_S = 60.0
+
+    def embed_info(self) -> dict | None:
+        """The engine's EMB limits and identity (INFO `embed=<texts>,<tokens>,<dim>,<layers>,<tag>`), or None: it runs without --embed-batch.
+        `{"batch": texts a call, "cap": tokens a text, "dim": vector size, "layers": layers, "model_tag": the pack's identity}`."""
+        v = self.info.get("embed")
+        if not isinstance(v, str):
+            return None
+        batch, cap, dim, layers, tag = v.split(",")
+        return {"batch": int(batch), "cap": int(cap), "dim": int(dim), "layers": int(layers), "model_tag": tag}
+
+    def embed_model_id(self, layer: int = 0, pool: str = "last") -> str:
+        """The vector space's id for a store: `<pack tag>:<pool>:<resolved layer>:v1` (ValueError: no EMB)."""
+        info = self.embed_info()
+        if info is None:
+            raise ValueError("the engine runs without --embed-batch")
+        return f"{info['model_tag']}:{pool}:{layer or info['layers']}:v1"
+
+    def embed(self, texts: list[list[int]], layer: int = 0, pool: str = "last", timeout: float | None = None) -> list[list[float]]:
+        """EMB: one L2-normalized vector (the base model's, no adapter) per text of token ids; layer 0 = after the last layer, else after that
+        many; pool `last` token or `mean`. One short pass beside decoding slots (the control lines are taken as for ENC). Caller holds the
+        service FIFO. ValueError carries the engine's refusal (limits: embed_info()); EngineDied when it does not answer."""
+        if pool not in ("last", "mean"):
+            raise ValueError(f"pool is last or mean, not {pool!r}")
+        if not texts or any(not t for t in texts):
+            raise ValueError("every text needs at least one token id")
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        command = f"EMB layer={int(layer)} pool={pool} " + " ; ".join(" ".join(str(int(i)) for i in t) for t in texts)
+        timeout = self.EMBED_TIMEOUT_S if timeout is None else timeout
+        have_ctl = False
+        if self.batch:
+            turn = self._take_control(threading.Event(), 1)
+            try:
+                while True:
+                    next(turn)
+            except StopIteration:
+                have_ctl = True
+        try:
+            self._send(command)
+            deadline = time.monotonic() + timeout
+            dim = None
+            vectors: list[list[float]] = []
+            while dim is None or len(vectors) < len(texts):
+                try:
+                    line = self.lines.get(timeout=max(0.1, deadline - time.monotonic()))
+                except queue.Empty:
+                    self._retire("the EMB command timed out")
+                    raise EngineDied("the engine did not answer the EMB command") from None
+                if line is None:
+                    raise EngineDied("the engine ended")
+                line = line.strip()
+                if line.startswith("ERR EMB"):
+                    raise ValueError(line[len("ERR EMB"):].lstrip(": ") or "the engine refused the EMB command")
+                if line.startswith("EMB OK "):
+                    dim = int(line.split()[3])
+                elif dim is not None and line.startswith("EV "):
+                    _, i, b64 = line.split()
+                    if int(i) != len(vectors):
+                        raise ValueError("the engine's embeddings came out of order")
+                    vectors.append(decode_embedding(b64, dim))
+                elif time.monotonic() > deadline:
+                    self._retire("the EMB command timed out")
+                    raise EngineDied("the engine did not answer the EMB command")
+            return vectors
         finally:
             if have_ctl:
                 self._release_control()
