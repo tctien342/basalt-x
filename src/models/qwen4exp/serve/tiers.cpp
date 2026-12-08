@@ -375,6 +375,7 @@ void QfnEngine::xq_settle() {
 
 // `ranked`: the round's ranking already made (rank_swaps reads nothing xq_settle changes)
 bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
+    const Clock::time_point r0 = Clock::now();
     xq_settle();
     std::vector<Swap> swaps;
     if (ranked != nullptr) swaps.swap(*ranked);
@@ -439,9 +440,11 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
             if (x.xchg) src.spare_return(x.lout, x.off);
         xq.clear();
     };
+    const Clock::time_point r1 = Clock::now();
     const size_t n_base = std::min(swaps.size(), base);
     for (size_t i = 0; i < n_base; ++i)
         if (!plan(swaps[i])) { rollback_xq(); return false; }
+    const Clock::time_point r2 = Clock::now();
     for (size_t i = 0; i < heat.size(); ++i) heat[i] += (double) drive.d.usage[i];
     std::vector<size_t> peer_takes;
     if (peer.valid()) {   // the peer tiers take the next most-routed CPU misses (not the ones moving to CUDA0)
@@ -469,6 +472,15 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
         if (std::binary_search(peer_takes.begin(), peer_takes.end(),
                                (size_t) swaps[i].layer * g.n_expert + swaps[i].in)) continue;
         if (!plan(swaps[i])) { rollback_xq(); return false; }
+    }
+    {   // a round that held the windows' thread (more than 5 ms): its parts, the first 64 and then every 64th
+        static int64_t slow = 0;
+        const Clock::time_point r3 = Clock::now();
+        const auto ms = [](Clock::time_point a, Clock::time_point b) { return std::chrono::duration<double, std::milli>(b - a).count(); };
+        if (ms(r0, r3) > 5.0 && (slow++ < 64 || slow % 64 == 0))
+            basalt::log::info("basalt batch adapt", "slow round %lld: %.2f ms (settle+rank %.2f, base plans %.2f, peers+rest %.2f), "
+                              "%zu ranked, %zu queued", (long long) slow, ms(r0, r3), ms(r0, r1), ms(r1, r2), ms(r2, r3),
+                              n_ranked, xq.size());
     }
     xq_swapped += (int64_t) xq.size();
     xq_noplace += (int64_t) n_noplace;
