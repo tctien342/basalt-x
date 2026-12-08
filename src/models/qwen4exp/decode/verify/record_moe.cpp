@@ -207,6 +207,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // --wait-stats it also waits for the CPU pool's word itself, with no wait launch before it.
         const bool dm_tag = v_.dm_->tags || (v_.dm_->tag && (v_.dm_->wstat == nullptr || !v_.dm_->xp.empty()));
         const volatile uint32_t* tag_done = !dm_tag ? nullptr : v_.dm_->xp.empty() ? v_.dm_->m_w + 16 : v_.dm_->m_w + 60;
+        mixer_pf(l + 1);   // P1 prefetch: the next layer's first mixer weights into L2 during the wait
         if (!v_.dm_->tags) {
             PdlScope pw(false);
             dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, true, dm_tag);

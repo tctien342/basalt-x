@@ -1,6 +1,6 @@
 // tests/models/qwen4exp/kernels/dense_tc_parity.cpp - dense_tc (DEC_DTC) against native_mmvq, and its column contract.
 //
-//     build/dense_tc_parity [--bench]
+//     build/dense_tc_parity [--bench | --bench-pf | --pf-ncu MB T]
 //
 // Random GGUF blocks (fp16 scales rewritten as normal values) and normal activations, one q8_1 quantization shared
 // by both paths, at the model's projection shapes.  Checks:
@@ -12,6 +12,8 @@
 //     RMS of the diff over the RMS of ref, per case; it fails above 1e-3 RMS.
 // --bench: native_mmvq and dense_tc timed per T as CUDA graphs over enough weight copies that the L2 holds none
 // (launched as programmatic dependents under PDL=1).
+// --bench-pf: the L2 prefetch (dense_tc_l2_prefetch) issued while the GPU idles, against the projection after it;
+// --pf-ncu MB T: one cold layer run eagerly, for ncu.
 #include "basalt/models/qwen4exp/kernels/dense_tc.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -447,6 +449,144 @@ void bench_pair(cudaStream_t s, bool warm) {
     }
 }
 
+// --bench-pf: does an L2 prefetch issued while the GPU idles (waiting for the CPU pool) help the projection after it?
+// One layer = [prefetch MB of its first weights, a plain launch] [idle] [a 6 MB read: the combine and the next hc read]
+// [the projection at T columns], each on its own weight copy (> L2), the layers captured as one graph as time_graph does.
+// A .cpp holds no kernel of its own: the idle is a run of one-column quantizations (--pf-idle US sets its length, measured
+// per kernel in a graph) and the read is a quantization of 600 columns.
+struct PfW { const char* name; int a, b; };   // CASES indices; b < 0: one matrix
+const PfW PF_W[] = {{"GDN pair Q8_0 qkv+z", 25, 26}, {"GDN pair Q6_K qkv+z", 0, 4}, {"QSA q Q6_K", 12, -1}};
+
+struct PfSet {
+    const Case *a, *b;
+    std::size_t wba, wbb, off1, wb;
+    int NL, idle_k = 1;
+    uint8_t* dw = nullptr;
+    void *xq = nullptr, *tout = nullptr, *iout = nullptr;
+    float *dx = nullptr, *ya = nullptr, *yb = nullptr, *tin = nullptr, *iin = nullptr;
+};
+
+PfSet pf_open(const PfW& w) {
+    PfSet p;
+    p.a = &CASES[w.a];
+    p.b = w.b >= 0 ? &CASES[w.b] : nullptr;
+    p.wba = basalt::kernels::native_mmvq_weight_bytes(p.a->type, p.a->n_in, p.a->n_out);
+    p.wbb = p.b ? basalt::kernels::native_mmvq_weight_bytes(p.b->type, p.b->n_in, p.b->n_out) : 0;
+    p.off1 = (p.wba + 255) & ~(std::size_t) 255;
+    p.wb = p.off1 + ((p.wbb + 255) & ~(std::size_t) 255);
+    p.NL = std::max(8, (int) ((448u << 20) / p.wb) + 1);
+    std::mt19937 rng(5u);
+    const std::vector<uint8_t> w0 = make_weights(*p.a, rng), w1 = p.b ? make_weights(*p.b, rng) : std::vector<uint8_t>();
+    cudaMalloc(&p.dw, p.wb * p.NL);
+    for (int l = 0; l < p.NL; ++l) {
+        cudaMemcpy(p.dw + p.wb * l, w0.data(), p.wba, cudaMemcpyHostToDevice);
+        if (p.b) cudaMemcpy(p.dw + p.wb * l + p.off1, w1.data(), p.wbb, cudaMemcpyHostToDevice);
+    }
+    const int n_in = p.a->n_in;
+    cudaMalloc(&p.xq, basalt::kernels::native_q8_1_bytes(n_in, 8));
+    cudaMalloc(&p.dx, (std::size_t) 8 * n_in * 4);
+    cudaMalloc(&p.ya, (std::size_t) 8 * p.a->n_out * 4);
+    cudaMalloc(&p.yb, (std::size_t) 8 * (p.b ? p.b->n_out : 1) * 4);
+    std::vector<float> x((std::size_t) 8 * n_in);
+    std::normal_distribution<float> nd(0.f, 1.f);
+    for (auto& v : x) v = nd(rng);
+    cudaMemcpy(p.dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+    cudaMalloc(&p.tin, (std::size_t) 600 * n_in * 4);   // 6.1 MB
+    cudaMalloc(&p.tout, basalt::kernels::native_q8_1_bytes(n_in, 600));
+    cudaMalloc(&p.iin, 32 * 4);
+    cudaMalloc(&p.iout, 64);
+    cudaMemset(p.tin, 0, (std::size_t) 600 * n_in * 4);
+    cudaMemset(p.iin, 0, 32 * 4);
+    cudaDeviceSynchronize();
+    return p;
+}
+
+void pf_close(PfSet& p) {
+    cudaFree(p.dw); cudaFree(p.xq); cudaFree(p.dx); cudaFree(p.ya); cudaFree(p.yb); cudaFree(p.tin); cudaFree(p.tout);
+    cudaFree(p.iin); cudaFree(p.iout);
+}
+
+void pf_idle(const PfSet& p, cudaStream_t s) {
+    basalt::kernels::PdlScope plain(false);
+    for (int k = 0; k < p.idle_k; ++k) basalt::kernels::native_quantize_q8_1(p.iin, p.iout, 32, 1, s);
+}
+
+// layer l: the first MB of its weights (the first matrix, then the second), the idle, the read, the projection
+void pf_layer(const PfSet& p, int l, int MB, int T, cudaStream_t s) {
+    uint8_t* w = p.dw + p.wb * l;
+    {
+        basalt::kernels::PdlScope plain(false);   // starts after the previous layer's projection has ended
+        std::size_t left = (std::size_t) MB << 20;
+        if (left > 0) {
+            const std::size_t n0 = std::min(left, p.wba);
+            basalt::kernels::dense_tc_l2_prefetch(w, n0, s);
+            if (p.b && left > n0) basalt::kernels::dense_tc_l2_prefetch(w + p.off1, std::min(left - n0, p.wbb), s);
+        }
+        pf_idle(p, s);
+        basalt::kernels::native_quantize_q8_1(p.tin, p.tout, p.a->n_in, 600, s);
+    }
+    if (p.b)
+        basalt::kernels::dense_tc_pair(p.a->type, w, p.ya, p.a->n_out, p.b->type, w + p.off1, p.yb, p.b->n_out, p.xq,
+                                       p.a->n_in, T, s);
+    else
+        basalt::kernels::dense_tc(p.a->type, w, p.xq, p.ya, p.a->n_in, p.a->n_out, T, s);
+}
+
+// the idle's length: us per tiny kernel in a graph, then enough of them for idle_us
+void pf_calibrate(PfSet& p, int idle_us, cudaStream_t s) {
+    p.idle_k = 1;
+    const double per = time_graph([&](int) { pf_idle(p, s); }, 256, s);
+    p.idle_k = std::max(1, (int) std::lround(idle_us / per));
+    const double got = time_graph([&](int) { pf_idle(p, s); }, 32, s);
+    std::printf("idle: %.2f us a kernel, %d kernels = %.1f us (wanted %d)\n", per, p.idle_k, got, idle_us);
+}
+
+void bench_pf(cudaStream_t s, int idle_us) {
+    cudaDeviceProp pr;
+    int dev = 0;
+    cudaGetDevice(&dev);
+    cudaGetDeviceProperties(&pr, dev);
+    std::printf("\nprefetch bench: l2CacheSize %.1f MB, persistingL2CacheMaxSize %.1f MB; us per layer (median of 7 "
+                "replays), save = MB 0 minus this\n", pr.l2CacheSize / 1048576.0, pr.persistingL2CacheMaxSize / 1048576.0);
+    for (const PfW& w : PF_W) {
+        PfSet p = pf_open(w);
+        pf_calibrate(p, idle_us, s);
+        std::printf("%s  %.1f MB, %d copies\n  MB  %s\n", w.name, (p.wba + p.wbb) / 1e6, p.NL,
+                    "T=1 us   save    T=2 us   save    T=4 us   save    T=8 us   save");
+        double base[4] = {0, 0, 0, 0};
+        for (const int MB : {0, 8, 12, 16, 20, 24, 28}) {
+            std::printf(" %3d ", MB);
+            int i = 0;
+            for (const int T : {1, 2, 4, 8}) {
+                const double t = time_graph([&](int l) { pf_layer(p, l, MB, T, s); }, p.NL, s);
+                if (MB == 0) base[i] = t;
+                std::printf(" %8.2f %6.2f  ", t, base[i++] - t);
+            }
+            std::printf("\n");
+        }
+        pf_close(p);
+    }
+}
+
+// --pf-ncu MB T [--pf-w K]: layer copy 0 once (the kernels' first-use setup), a 64 MB read to flush L2, then copy 1
+// eagerly; ncu the projection (-k regex:dense_tc_(kernel|tile|one|pair|wide) --launch-skip 1 --launch-count 1)
+void pf_ncu(cudaStream_t s, int MB, int T, int widx, int idle_us) {
+    PfSet p = pf_open(PF_W[widx]);
+    p.idle_k = std::max(1, idle_us / 2);   // about 2 us a kernel; --bench-pf measures it
+    float *fi = nullptr, *fo = nullptr;
+    cudaMalloc(&fi, (std::size_t) 6400 * 2560 * 4);
+    cudaMalloc(&fo, basalt::kernels::native_q8_1_bytes(2560, 6400));
+    pf_layer(p, 0, MB, T, s);
+    cudaStreamSynchronize(s);
+    basalt::kernels::native_quantize_q8_1(fi, fo, 2560, 6400, s);
+    pf_layer(p, 1, MB, T, s);
+    cudaStreamSynchronize(s);
+    std::printf("pf-ncu: %s, prefetch %d MB, T=%d done; ncu -k regex:dense_tc_(kernel|tile|one|pair|wide) "
+                "--launch-skip 1 --launch-count 1 (the projection of copy 1)\n", PF_W[widx].name, MB, T);
+    cudaFree(fi); cudaFree(fo);
+    pf_close(p);
+}
+
 }  // namespace
 
 // The shared expert's down projection: native_i8row_swiglu_down (1 to 3 columns, one launch) against the unfused
@@ -565,6 +705,8 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     cudaStreamCreateWithFlags(&s, cudaStreamNonBlocking);
     bool only_bench = false, run_bench = false, pair_only = false, bench_pair_on = false, warm = false;
+    bool pf_on = false;
+    int pf_idle_us = 90, pf_mb = -1, pf_t = 1, pf_w = 0;
     const char* pick = nullptr;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
@@ -574,9 +716,17 @@ int main(int argc, char** argv) {
         else if (a == "--bench-pair") bench_pair_on = true;
         else if (a == "--bench-warm") warm = true;
         else if (a == "--bench-cases" && i + 1 < argc) pick = argv[++i];
+        else if (a == "--bench-pf") pf_on = only_bench = true;
+        else if (a == "--pf-idle" && i + 1 < argc) pf_idle_us = std::atoi(argv[++i]);
+        else if (a == "--pf-w" && i + 1 < argc) pf_w = std::min(2, std::max(0, std::atoi(argv[++i])));
+        else if (a == "--pf-ncu" && i + 2 < argc) {
+            pf_mb = std::atoi(argv[++i]);
+            pf_t = std::min(8, std::max(1, std::atoi(argv[++i])));
+            only_bench = true;
+        }
         else {
             std::printf("usage: dense_tc_parity [--bench | --bench-only] [--bench-cases NAMES] [--bench-warm] "
-                        "[--bench-pair] [--pair-only]\n");
+                        "[--bench-pair] [--pair-only] [--bench-pf [--pf-idle US]] [--pf-ncu MB T [--pf-w 0|1|2]]\n");
             return 2;
         }
     }
@@ -601,6 +751,8 @@ int main(int argc, char** argv) {
         ok = i8_wide_identity(*q, z, s) && ok;     // the GDN qkv and z pair
         ok = i8_wide_identity(*kv, kv, s) && ok;   // the attention k and v pair
     }
+    if (pf_on) bench_pf(s, pf_idle_us);
+    if (pf_mb >= 0) pf_ncu(s, pf_mb, pf_t, pf_w, pf_idle_us);
     if (run_bench) {
         if (bench_pair_on) bench_pair(s, warm);
         else bench(s, pick, warm);

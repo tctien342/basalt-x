@@ -300,6 +300,13 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     }
     }
     stamp(l, 10);
+    // the output projection's weights into L2 beside the selection and attention, which read little (PDL: the next kernel
+    // starts at once and still waits for the one before; the same bits); off with --exp mixer_pf=0
+    if (mixer_pf_on()) {
+        PdlScope pf(pdl);
+        dense_tc_l2_prefetch(wo->native_data,
+                             basalt::kernels::native_mmvq_weight_bytes(wo->native_type, (int) (NH * HD), (int) N) & ~(size_t) 15, cs);
+    }
     bool gated_merge = false;   // the fused chunks and their merge both run, and the merge applies the gate
     bool chunk_attn = false;    // the fused chunks run (the gate, if any, is the caller's)
     bool attn_q8 = false;   // the merge wrote the q8_1 rows

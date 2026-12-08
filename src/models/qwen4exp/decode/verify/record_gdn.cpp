@@ -7,9 +7,40 @@
 #include "basalt/kernels/native_mmvq.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/core/diag.hpp"
+#include <algorithm>
 
 namespace basalt::core {
 using namespace verify_detail;
+
+// Layer l's first mixer projection into L2 while CUDA0 waits for the previous layer's CPU share (the device-planned
+// tail's wait: its resident experts are done, so neither their reads nor their L2 lines are in the way): the start of the
+// GDN qkv matrix (then z) or of the QSA query matrix, the bytes the layer's first projection reads first.  A plain launch
+// (after the resident experts end) of dense_tc_l2_kernel, which lets the wait in at once; the bits are unchanged.
+// --exp mixer_pf=MB (default 20, 0 off).
+int64_t Verifier::WindowRecorder::mixer_pf_mb() {
+    static const int64_t mb = (int64_t) basalt::core::exp_flag("mixer_pf", 20);
+    return mb;
+}
+
+void Verifier::WindowRecorder::mixer_pf(int64_t l) {
+    const int64_t mb = mixer_pf_mb();
+    if (mb <= 0 || l >= b_ || l < a_) return;
+    if (!is_qsa_layer(g, l) && v_.gs_nk0_ > 0 && !v_.batch_rec_) return;   // a key-head split layer reads its own copies
+    const LayerView v(wt, l);
+    const WeightRef* w[2] = {nullptr, nullptr};
+    if (is_qsa_layer(g, l)) w[0] = v.get("attn_q.weight");
+    else { w[0] = v.get("attn_qkv.weight"); w[1] = v.get("attn_gate.weight"); }
+    size_t left = (size_t) mb << 20;
+    for (const WeightRef* r : w) {
+        if (r == nullptr || r->native_data == nullptr || left == 0) break;
+        const size_t bytes = std::min(left, basalt::kernels::native_mmvq_weight_bytes(r->native_type, (int) r->ne0,
+                                                                                        (int) r->ne1)) & ~(size_t) 15;
+        basalt::kernels::PdlScope ps(false);
+        kernels::dense_tc_l2_prefetch(r->native_data, bytes, cs);
+        left -= std::min(left, bytes);
+    }
+}
 
 bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split) {
     using namespace basalt::kernels;

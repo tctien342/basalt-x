@@ -27,6 +27,9 @@ struct Verifier::WindowRecorder {
     bool pre(int64_t l);
     bool gdn(int64_t l, const LayerView& v, bool read_q8, bool gs_split);
     bool qsa(int64_t l, const LayerView& v, bool read_q8);
+    void mixer_pf(int64_t l);   // layer l's first mixer weights into L2 (record_gdn.cpp), while CUDA0 waits for the CPU
+    static int64_t mixer_pf_mb();   // --exp mixer_pf=MB (default 20; 0: no mixer prefetch, nor the QSA output's)
+    static bool mixer_pf_on() { return mixer_pf_mb() > 0; }
     bool post(int64_t l);
     bool dense_ffn(int64_t l, const LayerView& v);   // a dense model's feed-forward in place of the router, the experts and the combine
     bool layer_tail(int64_t l);                       // after the layer's output: the last layer's write, a control vector
