@@ -124,6 +124,10 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
         asks.push_back({ids.data(), (int64_t) ids.size(), mark_of[lines[i].key()], lines[i].ucen, lines[i].lora});
     }
     std::vector<basalt::model::ModelSession::DecisionPick> picks;
+    const bool chat = batch_on();   // a slot decodes: the gate's budget (decision_batch.hpp) counts this pass
+    const double waited = decision_held_since == Clock::time_point{}
+                              ? 0.0 : std::chrono::duration<double, std::milli>(Clock::now() - decision_held_since).count();
+    decision_held_since = Clock::time_point{};
     const auto t0 = std::chrono::steady_clock::now();
     const basalt::model::Result res = ses.decide(asks, [&] { return halted(); }, picks);
     const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
@@ -152,7 +156,12 @@ bool Runtime::decision_pass(const std::string& line, int slot, bool virt) {
         }
     }
     while (decision_done.size() > kDoneMax) decision_done.erase(decision_done.begin());
-    basalt::log::info("basalt serve", "decision pass: %zu decisions, %lld rows, %.1f ms", lines.size(), (long long) rows, ms);
+    decision_gate.ran(chat, gate_now_ms(), ms);
+    if (chat)
+        basalt::log::info("basalt serve", "decision pass: %zu decisions, %lld rows, %.1f ms; chat active, waited %.0f ms for chat, next in %.0f ms",
+                          lines.size(), (long long) rows, ms, waited, decision_gate.wait_ms(true, gate_now_ms()));
+    else
+        basalt::log::info("basalt serve", "decision pass: %zu decisions, %lld rows, %.1f ms", lines.size(), (long long) rows, ms);
     return true;
 }
 

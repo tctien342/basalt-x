@@ -209,6 +209,25 @@ bool Runtime::try_next_line(std::string& out) {
     return true;
 }
 
+// the batch loop's take: while a slot decodes and the decision gate is shut, a decision line (not one whose answer a pass kept) stays
+// in the queue and the lines behind it come first; with every line held the caller runs a decode window
+bool Runtime::try_next_line_gated(std::string& out) {
+    const bool open = decision_gate.open(true, gate_now_ms());
+    std::lock_guard<std::mutex> lk(in_mu);
+    bool held_any = false;
+    const size_t i = next_line_index(in_lines, open, [&](const std::string& l) {
+        DecisionLine d;
+        const bool held = decision_gated_line(l) && decision_shape(l, d) && decision_done.find(d.key()) == decision_done.end();
+        held_any = held_any || held;
+        return held;
+    });
+    if (held_any && decision_held_since == Clock::time_point{}) decision_held_since = Clock::now();
+    if (i == std::string::npos) return false;
+    out = std::move(in_lines[i]);
+    in_lines.erase(in_lines.begin() + (std::ptrdiff_t) i);
+    return true;
+}
+
 int Runtime::init_protocol() {
 
     text_tokenizer_note = "this pack has no tokenizer tables this engine can read";

@@ -4,6 +4,7 @@
 #include "../cli/tokens.hpp"
 #include "batch_plan.hpp"
 #include "console_stats.hpp"
+#include "decision_batch.hpp"
 #include "decode_gaps.hpp"
 #include "loop_guard_policy.hpp"
 #include "basalt/core/checkpoint_transfer.hpp"
@@ -327,6 +328,12 @@ public:
     std::map<uint64_t, DecisionDone> decision_done{};
     static constexpr int kVirtualSlots = 64;   ///< slotless decisions' numbers: past the engine's slots, below this
     bool decision_pass(const std::string& line, int slot, bool virt = false);
+    /// The duty-cycle gate (decision_batch.hpp): while a batch slot decodes, a decision starts only at gate.next_at.  Command thread only.
+    DecisionGate decision_gate{};
+    Clock::time_point decision_held_since{};   ///< when the gate first held a decision back in this wait (zero: none held)
+    static double gate_now_ms() { return std::chrono::duration<double, std::milli>(Clock::now().time_since_epoch()).count(); }
+    /// try_next_line with the gate: the queue's first line, or while the gate is shut the first that is not a decision it holds.
+    bool try_next_line_gated(std::string& out);
     void decision_emit(int slot, const DecisionDone& r);
     // ---- the slots: a prompt the server sends once (`PROMPT`: text the engine tokenizes, `PROMPTI`: ids) and then names by
     // handle (`#<handle>[+<id>,...]` where a GEN line has its ids), so a request that runs in several engine runs or

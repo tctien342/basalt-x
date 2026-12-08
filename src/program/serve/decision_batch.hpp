@@ -133,6 +133,38 @@ inline std::vector<size_t> gather_decisions(const std::deque<std::string>& lines
     return take;
 }
 
+/// While a chat request decodes, decisions may use this share of the engine's time: one in kDecisionDutyOneIn (10%).  A decision
+/// pass (or a decision read on a real slot) of `ms` that ran beside chat holds the next one back for (kDecisionDutyOneIn - 1) * ms,
+/// so the chat's decode windows have the rest.  A fixed constant of the engine: no key, no flag.
+inline constexpr int kDecisionDutyOneIn = 10;
+
+/// The gate: decisions wait for `next_at` only while chat is active.  Times in ms on one clock.
+struct DecisionGate {
+    double next_at = 0;
+    bool open(bool chat, double now) const { return !chat || now >= next_at; }
+    double wait_ms(bool chat, double now) const { return open(chat, now) ? 0.0 : next_at - now; }
+    /// A run of `ms` that ended at `end`: while chat was active it sets the next start; with no chat it changes nothing.
+    void ran(bool chat, double end, double ms) {
+        if (chat) next_at = end + (kDecisionDutyOneIn - 1) * ms;
+    }
+};
+
+/// A line the gate holds back while it is shut: a decision the pass or the serial read answers (`plain`, no `more=1` hold: that
+/// line belongs to the admission after it).  The caller also exempts a decision whose answer is already kept.
+inline bool decision_gated_line(const std::string& line) {
+    DecisionLine d;
+    return decision_shape(line, d) && d.plain && line.find(" more=1") == std::string::npos;
+}
+
+/// The index of the line the engine takes next from the queue: the first when the gate is open, else the first line that is not
+/// held back (a chat request does not wait behind decisions); npos: every line is held, the engine runs a decode window instead.
+template <class Held>
+inline size_t next_line_index(const std::deque<std::string>& lines, bool open, Held held) {
+    for (size_t i = 0; i < lines.size(); ++i)
+        if (open || !held(lines[i])) return i;
+    return std::string::npos;
+}
+
 /// One sequence of a pass: its slot, the position it resumes at, the rows it reads, and the two tokens before its first row.
 struct DecisionRead {
     int slot = -1;

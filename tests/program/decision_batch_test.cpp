@@ -204,12 +204,58 @@ void test_moe_plan() {
 #pragma GCC diagnostic pop
 }  // namespace
 
+// the duty-cycle gate: decisions beside a decoding chat slot use at most one in kDecisionDutyOneIn of the engine's time
+void test_gate() {
+    check(kDecisionDutyOneIn == 10, "decisions use at most 10% of the engine's time beside chat");
+    DecisionGate g;
+    check(g.open(false, 0) && g.open(false, 1e9) && g.wait_ms(false, 5) == 0, "no chat active: the gate is open, whatever it holds");
+    g.ran(false, 1000, 87);
+    check(g.next_at == 0 && g.open(false, 1001), "a pass that ran with no chat sets nothing (idle behaviour unchanged)");
+    check(g.open(true, 0), "chat active and no pass yet: the first decision starts at once");
+    g.ran(true, 1000, 87);   // a pass of 87 ms that ended at t=1000 beside chat
+    check(g.next_at == 1000 + 9 * 87, "a pass beside chat holds the next one for 9 x its time (the pass is 10% of pass + wait)");
+    check(!g.open(true, 1000) && !g.open(true, 1782.9) && g.open(true, 1783) && g.open(true, 5000), "chat active: closed until next_at, open from it");
+    check(g.wait_ms(true, 1100) == 1783 - 1100 && g.wait_ms(true, 1783) == 0, "the wait is the time left");
+    check(g.open(false, 1100) && g.wait_ms(false, 1100) == 0, "chat ends: the gate opens at once, before next_at");
+    check(!g.open(true, 1100), "a chat request that starts again while the gate is shut: decisions wait");
+    g.ran(true, 2000, 276);
+    check(g.next_at == 2000 + 9 * 276, "the next pass's time sets the next wait (a bigger pass waits longer)");
+    const double wait = g.next_at - 2000, used = 276;
+    check(used / (used + wait) <= 0.1000001, "pass time / (pass + wait) is at most 10%");
+
+    // the queue: while the gate is shut a chat request is not held behind the decisions; every line held: a decode window runs
+    const std::string chat = "BGEN 1 400 temperature=0.7 @9";
+    const std::deque<std::string> q{dec(70, 1), dec(71, 2), chat, dec(72, 3)};
+    const auto held = [](const std::string& l) { return decision_gated_line(l); };
+    check(next_line_index(q, true, held) == 0, "gate open: the queue's first line, as before");
+    check(next_line_index(q, false, held) == 2, "gate shut: the first line that is not a held decision (the chat request)");
+    check(next_line_index(std::deque<std::string>{dec(70, 1), dec(71, 2)}, false, held) == std::string::npos, "gate shut, only decisions: none (a window runs)");
+    check(next_line_index(std::deque<std::string>{}, false, held) == std::string::npos, "an empty queue: none");
+    check(!decision_gated_line(dec(3, 7, " more=1")) && decision_gated_line(dec(70, 1)) && !decision_gated_line(dec(3, 7, " cvec=2")) &&
+              !decision_gated_line(chat) && !decision_gated_line("BSTOP 3"),
+          "held: a plain decision with no more=1; not a chat request, a control line or a decision the pass cannot read");
+    // coalescing: the pass that is allowed takes every decision waiting (up to the pass's limits), the lines behind a gate shut for long
+    Env env;
+    for (int i = 1; i <= 12; ++i) env.rows[(uint64_t) i] = 96;
+    std::deque<std::string> w;
+    for (int i = 1; i <= 12; ++i) w.push_back(dec(70 + i, i));
+    DecisionLine lead;
+    decision_shape(dec(69, 100), lead);
+    GatherLimits lim;
+    lim.max_seqs = 16;
+    lim.max_rows = 1023;
+    check(env.gather(w, lead, 96, lim).size() == 9, "12 decisions of 96 rows wait: one pass takes the lead and 9 more (960 rows, <= 1023), the rest go in the next");
+    lim.max_rows = 2000;
+    check(env.gather(w, lead, 96, lim).size() == 12, "with room for them all, one pass takes everything that waits");
+}
+
 int run_decision_batch_test() {
     failures = 0;
     test_shape();
     test_gather();
     test_segments();
     test_moe_plan();
+    test_gate();
     std::printf("%s\n", failures == 0 ? "decision_batch: all ok" : "decision_batch: FAILED");
     return failures == 0 ? 0 : 1;
 }

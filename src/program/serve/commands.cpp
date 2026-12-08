@@ -171,7 +171,7 @@ Flow Runtime::dispatch() {
             held = false;                // hold ends as if no line had come
         }
         admit_hold = admit_hold && held;
-        if (!held && !try_next_line(line)) {
+        if (!held && !try_next_line_gated(line)) {
             if (stdin_lost.load()) {
                 if (!drain_split_pipeline()) return Flow::error;
                 basalt::log::info("basalt serve", "input pipe closed");
@@ -307,6 +307,7 @@ Flow Runtime::dispatch() {
         line = std::string(simg ? "GENI" : "GEN") + e1;
     }
     admit_backfill = false;
+    bool decision_read = false;
     if (line.rfind("BGEN ", 0) == 0 || line.rfind("BGENI ", 0) == 0) {
         const bool bimg = line.rfind("BGENI ", 0) == 0;
         char* e1 = nullptr;
@@ -359,13 +360,23 @@ Flow Runtime::dispatch() {
             }
         }
         line = std::string(bimg ? "GENI 1" : "GEN 1") + rest;
+        decision_read = !bimg && !admit_hold && !admit_backfill && mn == 1 && decision_gated_line("BGEN " + std::to_string(b) + " 1" + rest);
     }
     between_requests(line);
     if (line == "QUIT") return Flow::quit;
     // the watchdog watches a request from here until this iteration ends, whichever way it ends
     const BusyScope busy_scope("request");
     const BusyClock busy(busy_s, busy_on, busy_from);
-    return run_request();
+    if (!decision_read) return run_request();
+    // a decision read on a real slot (no pass answered it): beside decoding slots its run time counts against the gate's budget
+    const bool chat = batch_on();
+    decision_held_since = Clock::time_point{};
+    const Clock::time_point t0 = Clock::now();
+    const Flow flow = run_request();
+    const double ms = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    decision_gate.ran(chat, gate_now_ms(), ms);
+    if (chat) basalt::log::info("basalt serve", "decision read: %.1f ms; chat active, the next decision waits %.0f ms", ms, decision_gate.wait_ms(true, gate_now_ms()));
+    return flow;
 }
 
 }  // namespace basalt::program::serve
