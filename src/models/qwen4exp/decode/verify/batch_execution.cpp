@@ -283,6 +283,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             if (pool != nullptr) pool(user, dm_->h_x + (size_t) k * dm_->x_stride, Rg.ids, R, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
         } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, layer_k(l), h_ymiss_, l);
+        note_pool_k(l);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
