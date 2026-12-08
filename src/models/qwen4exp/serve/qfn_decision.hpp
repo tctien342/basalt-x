@@ -56,11 +56,14 @@ struct DecisionKit {
         int32_t* picks = nullptr;
         float* h_logits = nullptr;   ///< pinned, n x n_vocab
         float* h_lp = nullptr;       ///< pinned, n x kLogprobStride
+        float* emb = nullptr;        ///< --embed-batch: the EMB pass's rows (device, kEmbedMaxRows x n_embd) and
+        float* h_emb = nullptr;      ///< their pinned host copy
     } head;
     uint64_t bytes = 0;                                  ///< device memory taken, all stages
 };
 
-/// One decision of a pass: the prompt (`ids`, `n` tokens) and the root its first `root->ids.size()` tokens are.
+/// One decision of a pass: the prompt (`ids`, `n` tokens) and the root its first `root->ids.size()` tokens are (null: an EMB text, read from
+/// an empty start; decision_read refuses it).
 struct DecisionRead {
     const DecisionRoot* root = nullptr;
     const int32_t* ids = nullptr;

@@ -309,6 +309,21 @@ public:
         float lp = 0, lse = 0;
         const float* logits = nullptr;
     };
+    /// EMB (prefill-only embeddings, base weights, nothing kept): `embed_info` fills the limits and identity when this model has it on (false: off);
+    /// `embed` gives each text (token ids) one L2-normalized vector of `dim` floats in `out` (n x dim): `layer` 0 = after the last layer, else after that
+    /// many layers; `mean` pools every token, else the last.  `stop` true ends the pass early with an error.  The caller checks the limits (`ERR` otherwise).
+    struct EmbedInfo {
+        int batch = 0;       ///< the most texts per call
+        int64_t cap = 0;     ///< the most tokens per text
+        int dim = 0;
+        int layers = 0;
+        std::string tag;     ///< the pack's identity (16 hex)
+    };
+    virtual bool embed_info(EmbedInfo& info) const { (void) info; return false; }
+    virtual Result embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop, std::vector<float>& out) {
+        (void) texts; (void) layer; (void) mean; (void) stop; (void) out;
+        return {Status::NotImplemented, "this model does not embed"};
+    }
     virtual int decision_batch() const { return 0; }
     virtual int64_t decision_rows() const { return 0; }
     virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
