@@ -57,6 +57,10 @@ void rope_profiles_enable() {
 }
 bool rope_profiles_on() { return g_rope_profiles_on; }
 const RopeProfiles& rope_profiles() { return g_rope_profiles; }
+int64_t rope_profile_context(int profile) {
+    if (!g_rope_profiles_on) return 0;
+    return (int64_t) (profile == 0 ? g_rope_scaling.orig_ctx : g_rope_scaling.orig_ctx * g_rope_scaling.factor);
+}
 const RopeScaling& rope_scaling(int profile) { return g_rope_profiles_on && profile == 0 ? g_rope_native : g_rope_scaling; }
 
 void build_rope_table(int n_rot, double theta, int max_pos, float* cos_tab, float* sin_tab) {

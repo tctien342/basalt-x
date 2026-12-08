@@ -58,7 +58,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
             !lora16(lora::kQ, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Qfb))
             return false;
         norm_rope(m.Kb, 512, 256, m.Kb, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
-                  basalt::kernels::rope_scaling(), m.cs);
+                  basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
     } else {
         if (idx_i8) {
             if (!dense_proj(m.gemm, false, v, m.mixed_h, T,
@@ -75,7 +75,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
             !lora(lora::kQ, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.Qf))
             return false;
         norm_rope(m.Kc, 512, 256, m.Kc, 512, 256, (const float*) wkn->data, T, 2, 256, EPS, p0,
-                  basalt::kernels::rope_scaling(), m.cs);
+                  basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
     }
     // KV streaming: this layer's cells [0, p0) come in from the host copy to the staging pool, and the
     // chunk's cells go to the host copy, the staging pool, and the VRAM slots of resident blocks
@@ -120,13 +120,13 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     // q from q_full's q halves, normed and rotated
     if (m.qsa_bf16)
         norm_rope(m.Qfb, NH * 512, 512, m.qb, ZV, 256, (const float*) wqn->data, T, NH, 256, EPS, p0,
-                  basalt::kernels::rope_scaling(), m.cs);
+                  basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
     else
         norm_rope(m.Qf, NH * 512, 512, m.q, ZV, 256, (const float*) wqn->data, T, NH, 256, EPS, p0,
-                  basalt::kernels::rope_scaling(), m.cs);
+                  basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
     if (st.kv_rot) basalt::kernels::fwht256_inplace_cuda(m.q, T * NH, m.cs);
     norm_rope(m.q_idx, IDXQ, IDXD, m.q_idx, IDXQ, IDXD, (const float*) wiqn->data, T, 4, IDXD, EPS, p0,
-              basalt::kernels::rope_scaling(), m.cs);
+              basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
     // the indexer appends, token by token; then scores + selection for many queries at once:
     // a query reads completed blocks (final once completed) and `dead` for its own tail block
     const basalt::kernels::QsaIndexerBuffers ib{st.idx_tail, st.idx_dead, st.idx_pooled, st.idx_pooled_stride, st.idx_block_pos};
@@ -135,7 +135,7 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     try {
         basalt::kernels::native_qsa_indexer_append_batch(m.idx_raw, T, p0, 0, (const float*) wikn->data,
                                                          EPS, ib, s, st.max_cells,
-                                                         basalt::kernels::rope_scaling(), m.cs);
+                                                         basalt::kernels::rope_scaling(ss.rope_prof), m.cs);
     } catch (const std::exception& e) {
         // which state this ran on, so a call that names the wrong one says so: the layer, its QSA ordinal, the
         // session's layer range and cells, and the state's own cells.

@@ -123,6 +123,7 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
         ver.set_solo_rope_offset(ro);
         if (pipe_on) ver_b.set_solo_rope_offset(ro);
         if (mtp_on) mtp.set_rope_offset(mtp.main_store(), ro);
+        if (mtp_on) mtp.set_rope_profile(mtp.main_store(), stage_slot_state(0, b).rope_prof);   // (rope context profiles)
     }
     drive.d.layers = 0;
     drive.d.experts = 0;

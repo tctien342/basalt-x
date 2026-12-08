@@ -351,6 +351,14 @@ void QfnSession::set_ucen(bool enabled) {
     e_.loop_flags(b_);
 }
 
+void QfnSession::set_rope_profile(int profile) {
+    const uint8_t p = basalt::kernels::rope_profiles_on() && profile != 0 ? 1 : 0;
+    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).rope_prof = p;
+    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].rope_prof = p;
+    e_.loop_flags(b_);
+    if (e_.mtp_on) e_.mtp.set_rope_profile(b_, p);
+}
+
 uint32_t QfnSession::lora_runnable() const { return basalt::kernels::lora_runnable_mask(); }
 
 void QfnSession::set_lora(uint32_t mask) {

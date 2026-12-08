@@ -88,5 +88,8 @@ bool rope_profiles_on();
 const RopeProfiles& rope_profiles();
 /// The scaling of one profile for the eager paths (prefill, the drafter's prompt K/V).
 const RopeScaling& rope_scaling(int profile);
+/// The positions a profile reaches (cells): profile 0 the trained context (`orig_ctx`), profile 1 that times the scale
+/// (the resolved scaling's `orig_ctx * factor`).  0 without profiles: no cap of its own.
+int64_t rope_profile_context(int profile);
 
 }  // namespace basalt::kernels
