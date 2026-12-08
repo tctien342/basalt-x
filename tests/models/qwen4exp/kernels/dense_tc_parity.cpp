@@ -492,7 +492,7 @@ PfSet pf_open(const PfW& w) {
     for (auto& v : x) v = nd(rng);
     cudaMemcpy(p.dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
     cudaMalloc(&p.tin, (std::size_t) 600 * n_in * 4);   // 6.1 MB
-    cudaMalloc(&p.tout, basalt::kernels::native_q8_1_bytes(n_in, 600));
+    cudaMalloc(&p.tout, 2 * basalt::kernels::native_q8_1_bytes(n_in, 300));
     cudaMalloc(&p.iin, 32 * 4);
     cudaMalloc(&p.iout, 64);
     cudaMemset(p.tin, 0, (std::size_t) 600 * n_in * 4);
@@ -523,7 +523,9 @@ void pf_layer(const PfSet& p, int l, int MB, int T, cudaStream_t s) {
             if (p.b && left > n0) basalt::kernels::dense_tc_l2_prefetch(w + p.off1, std::min(left - n0, p.wbb), s);
         }
         pf_idle(p, s);
-        basalt::kernels::native_quantize_q8_1(p.tin, p.tout, p.a->n_in, 600, s);
+        const std::size_t q300 = basalt::kernels::native_q8_1_bytes(p.a->n_in, 300);   // (at most 320 columns a call)
+        basalt::kernels::native_quantize_q8_1(p.tin, p.tout, p.a->n_in, 300, s);
+        basalt::kernels::native_quantize_q8_1(p.tin + (std::size_t) 300 * p.a->n_in, (uint8_t*) p.tout + q300, p.a->n_in, 300, s);
     }
     if (p.b)
         basalt::kernels::dense_tc_pair(p.a->type, w, p.ya, p.a->n_out, p.b->type, w + p.off1, p.yb, p.b->n_out, p.xq,
@@ -575,10 +577,13 @@ void pf_ncu(cudaStream_t s, int MB, int T, int widx, int idle_us) {
     p.idle_k = std::max(1, idle_us / 2);   // about 2 us a kernel; --bench-pf measures it
     float *fi = nullptr, *fo = nullptr;
     cudaMalloc(&fi, (std::size_t) 6400 * 2560 * 4);
-    cudaMalloc(&fo, basalt::kernels::native_q8_1_bytes(2560, 6400));
+    const std::size_t f320 = basalt::kernels::native_q8_1_bytes(2560, 320);
+    cudaMalloc(&fo, 20 * f320);
     pf_layer(p, 0, MB, T, s);
     cudaStreamSynchronize(s);
-    basalt::kernels::native_quantize_q8_1(fi, fo, 2560, 6400, s);
+    for (int c = 0; c < 6400; c += 320)
+        basalt::kernels::native_quantize_q8_1(fi + (std::size_t) c * 2560, (uint8_t*) fo + (std::size_t) (c / 320) * f320,
+                                              2560, 320, s);
     pf_layer(p, 1, MB, T, s);
     cudaStreamSynchronize(s);
     std::printf("pf-ncu: %s, prefetch %d MB, T=%d done; ncu -k regex:dense_tc_(kernel|tile|one|pair|wide) "

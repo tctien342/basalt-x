@@ -17,9 +17,9 @@ using namespace verify_detail;
 // tail's wait: its resident experts are done, so neither their reads nor their L2 lines are in the way): the start of the
 // GDN qkv matrix (then z) or of the QSA query matrix, the bytes the layer's first projection reads first.  A plain launch
 // (after the resident experts end) of dense_tc_l2_kernel, which lets the wait in at once; the bits are unchanged.
-// --exp mixer_pf=MB (default 20, 0 off).
+// --exp mixer_pf=MB (default 0: off; dense_tc_parity --bench-pf measured no gain from the bulk L2 prefetch).
 int64_t Verifier::WindowRecorder::mixer_pf_mb() {
-    static const int64_t mb = (int64_t) basalt::core::exp_flag("mixer_pf", 20);
+    static const int64_t mb = (int64_t) basalt::core::exp_flag("mixer_pf", 0);
     return mb;
 }
 
