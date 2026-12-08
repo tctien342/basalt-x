@@ -762,20 +762,27 @@ class Service:
             spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None)[1]], tool_choice, raw_tools, response_format)
         return spec
 
+    EMBED_ROWS = 512     # the most token rows one EMB call computes (the engine refuses a call over it)
+
     def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None):
         """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`
-        and `pool` from --mini-tools-notes, in the batches the engine takes."""
+        and `pool` from --mini-tools-notes, in calls of at most the engine's texts (--embed-batch) and EMBED_ROWS rows."""
         from serve import notes
-        info = getattr(self.engine, "embed_info", None)
+        info = getattr(self.engine, "embed_info", lambda: None)()
         if not info:
             raise RuntimeError("the engine has no embed command (start it with --embed-batch)")
         layer = self.notes_embed_layer if layer is None else layer
         pool = self.notes_embed_pool if pool is None else pool
         ids = [notes.embed_ids(self.tok, t, info["cap"], pool) for t in texts]
-        vectors = []
-        for i in range(0, len(ids), info["batch"]):
-            vectors += self.engine.embed(ids[i:i + info["batch"]], layer, pool)
-        return vectors, f"{self.engine.model_id(layer, pool)}:{notes.TEMPLATE_TAG[pool]}"
+        vectors, i = [], 0
+        while i < len(ids):
+            j, rows = i, 0
+            while j < len(ids) and j - i < info["batch"] and (j == i or rows + len(ids[j]) <= self.EMBED_ROWS):
+                rows += len(ids[j])
+                j += 1
+            vectors += self.engine.embed(ids[i:j], layer, pool)
+            i = j
+        return vectors, f"{self.engine.embed_model_id(layer, pool)}:{notes.TEMPLATE_TAG[pool]}"
 
     def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False, raw_tools=None):
         """Whether the request gets the private engine_mini_batch helper (serve/mini_batch.py): the server runs with

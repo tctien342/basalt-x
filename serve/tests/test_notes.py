@@ -265,22 +265,24 @@ class Reply(unittest.TestCase):
 
 
 class FakeEngine:
-    """The engine's embed command as ProcessEngine will offer it (embed_info, embed, model_id): one vector per id list."""
+    """The engine's embed command as ProcessEngine offers it (embed_info(), embed(), embed_model_id()): one vector per id list."""
 
     def __init__(self, batch=2, cap=40):
-        self.embed_info, self.calls = {"batch": batch, "cap": cap, "dim": DIM, "layers": 48, "model_tag": "abc123"}, []
+        self.info, self.calls = {"batch": batch, "cap": cap, "dim": DIM, "layers": 48, "model_tag": "abc123"}, []
+
+    def embed_info(self):
+        return self.info
 
     def embed(self, texts, layer=0, pool="last"):
         self.calls.append((texts, layer, pool))
         return [bag(" ".join(map(str, t))) for t in texts]
 
-    def model_id(self, layer, pool):
+    def embed_model_id(self, layer, pool):
         return f"abc123:{pool}:{layer or 48}:v1"
 
 
 def with_engine(batch=2):
     svc, engine = service(["ok"])
-    engine.embed_info = None
     fake = FakeEngine(batch)
     svc.engine = fake
     return svc, fake
@@ -292,10 +294,17 @@ class Embedding(unittest.TestCase):
         vectors, model = svc.notes_embed(["a", "b", "c", "d", "e" * 500])
         self.assertEqual([len(c[0]) for c in fake.calls], [2, 2, 1])
         self.assertEqual(len(vectors), 5)
-        self.assertTrue(all(len(c) <= fake.embed_info["cap"] for call in fake.calls for c in call[0]))
+        self.assertTrue(all(len(c) <= fake.info["cap"] for call in fake.calls for c in call[0]))
         self.assertEqual(model, "abc123:last:48:v1:eol1")
         self.assertEqual(svc.notes_embed(["a"], 12, "mean")[1], "abc123:mean:12:v1:raw1")
         self.assertEqual(fake.calls[-1][1:], (12, "mean"))
+
+    def test_a_call_stays_within_the_engines_row_limit(self):
+        svc, fake = with_engine(batch=4)
+        fake.info["cap"] = 300
+        svc.notes_embed(["x" * 200, "y" * 200, "z" * 200])      # PromptEOL adds a few tokens to each
+        self.assertEqual([len(c[0]) for c in fake.calls], [2, 1])
+        self.assertTrue(all(sum(map(len, call[0])) <= svc.EMBED_ROWS for call in fake.calls))
 
     def test_an_engine_without_embed_leaves_notes_findable_by_words(self):
         svc, _ = service(["ok"])

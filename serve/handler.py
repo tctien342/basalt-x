@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -1579,7 +1579,8 @@ def make_handler(target: Service | Router):
                 raise ValueError("layer: a whole number >= 0 (0 = the last); pool: last or mean")
             self.svc.load()
             t0 = time.time()
-            vectors, model = self.svc.notes_embed(texts, layer, pool)
+            with (self.svc.fifo if not getattr(self.svc.engine, "batch", 0) else nullcontext()):   # a serial engine's one turn
+                vectors, model = self.svc.notes_embed(texts, layer, pool)
             self._json(200, {"model": model, "dim": len(vectors[0]), "ms": round((time.time() - t0) * 1000, 1), "vectors": vectors})
 
         def _detokenize(self, req):
