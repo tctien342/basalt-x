@@ -2,7 +2,6 @@
 // verifier over the slot's own state, its cells and running state, its prompt reads and its drafts.
 #pragma once
 
-#include "basalt/core/diag.hpp"
 #include "qfn_engine.hpp"
 
 namespace basalt::models::qwen4exp::serve {
@@ -16,17 +15,15 @@ public:
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest& r) override;
     void end_prompt() override;
     void admissions_follow(bool more) override { e_.keep_own_ = more; }
-    // While other slots decode, a prompt is read in slices of kPromptGridChunks chunks with their windows between (a slice is
-    // several chunks so a layer split's pipeline still overlaps its cards); a read with no slot decoding is one part, as before.
-    static constexpr int kPromptGridChunks = 3;   // `--exp prompt_grid_chunks=N`: a test of other slice sizes
+    // While other slots decode, a prompt is read in slices of kPromptGridChunks chunks (several, so a layer split's pipeline still
+    // overlaps its cards) and the slots' windows run between them for at most kPromptDecodePct of a slice's time (one window
+    // always runs). Measured on 94K beside a decoding slot (plan 28): max gap 16 s, B 1423 tok/s. A read with no slot decoding is one part.
+    static constexpr int kPromptGridChunks = 2;
+    static constexpr int kPromptDecodePct = 15;
     int prefill_window_rows() const override {
-        const int64_t n = (int64_t) basalt::core::exp_flag("prompt_grid_chunks", kPromptGridChunks);
-        return (int) std::min<int64_t>(std::numeric_limits<int>::max(), e_.o.prefill_chunk * std::max<int64_t>(1, n));
+        return (int) std::min<int64_t>(std::numeric_limits<int>::max(), e_.o.prefill_chunk * (int64_t) kPromptGridChunks);
     }
-    static constexpr int kPromptDecodePct = 50;   // `--exp prompt_decode_pct=N`: the share of a slice's time its windows may take
-    int prefill_decode_share_pct() const override {
-        return (int) basalt::core::exp_flag("prompt_decode_pct", kPromptDecodePct);
-    }
+    int prefill_decode_share_pct() const override { return kPromptDecodePct; }
     int prefill_alone_rows() const override { return 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     basalt::model::Result prepare() override { return {}; }
