@@ -1,6 +1,6 @@
 # Qwen4Exp CUDA kernels
 
-`kv_stream.cu` resolves sparse QSA page selections, then stages misses from pinned host memory. `kv_stream_resolve_seg` runs one map per segment and copies FP16 or INT8 pages using the same byte layouts as solo resolve. It depends on the slot descriptors in `basalt/models/qwen4exp/kernels` and mutates GPU staging slots and residency counters; resident slots are skipped.
+`kv_stream.cu` resolves sparse QSA page selections, then stages misses from pinned host memory (FP16 and INT8 host copies read and write through `KvHostPools.host_pages` when a lease table is bound, identity otherwise: `kv_q8.cu` append, the fused decode append and `kv_stage_from_host`). `kv_stream_resolve_seg` runs one map per segment and copies FP16 or INT8 pages using the same byte layouts as solo resolve. It depends on the slot descriptors in `basalt/models/qwen4exp/kernels` and mutates GPU staging slots and residency counters; resident slots are skipped.
 
 Shared split prefill marks the selected historical-page union, compacts it and stages from the resident cache or the FP16 host lease. It leaves selector IDs and the resident map unchanged. FP16 miss copies and plain/fused appends use the optional `KvHostPools::host_pages` table at the host boundary only. GPU slot residency stays logical, and ring transfers stay identity-only.
 

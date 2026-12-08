@@ -45,6 +45,7 @@ __host__ __device__ Runs runs_int8(const QsaAttnPools& slots, const KvHostPools&
     r.src[2] = (const uint8_t*) host.k_scale; r.dst[2] = (uint8_t*) slots.k_scale; r.len[2] = scales;
     r.src[3] = (const uint8_t*) host.v_scale; r.dst[3] = (uint8_t*) slots.v_scale; r.len[3] = scales;
     r.n = 4;
+    r.host_pages = host.host_pages;
     return r;
 }
 

@@ -572,9 +572,10 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     }
     st.kv_rot = st.kv_q4 || st.kv_k8v5;   // K8V4 rotates only V (below); K8V5 rotates K, V and Q
     if (host_binding != nullptr &&
-        (p.mode != 1 || ring_cells != 0 || st.kv_int8 || st.kv_q4 || st.kv_hybrid || st.kv_k8v5 ||
-         !host_binding->k_pool || !host_binding->v_pool || !host_binding->host_pages)) {
-        basalt::log::error("basalt", "shared host KV requires a complete FP16 streamed binding");
+        (p.mode != 1 || ring_cells != 0 || st.kv_q4 || st.kv_hybrid || st.kv_k8v5 || !host_binding->host_pages ||
+         (st.kv_int8 ? !host_binding->k_q || !host_binding->v_q || !host_binding->k_scale || !host_binding->v_scale
+                     : !host_binding->k_pool || !host_binding->v_pool))) {
+        basalt::log::error("basalt", "shared host KV requires a complete FP16 or INT8 streamed binding");
         return 0;
     }
     st.kv_mode = p.mode;

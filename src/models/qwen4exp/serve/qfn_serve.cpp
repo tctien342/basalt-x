@@ -132,16 +132,21 @@ void QfnEngine::warm_batch_graphs() {
 }
 
 void QfnEngine::warm_prompt_path(QfnSession& s) {
-    if (solo() || turns || !stages.empty() || o.prefill_chunk <= 0 || kv_floor <= 0) return;
+    // The elastic start and the streamed start (--kv-resident, private or leased host cells) warm; any other KV layout never did.
+    if (solo() || turns || !stages.empty() || o.prefill_chunk <= 0 || (kv_floor <= 0 && o.kv_resident <= 0)) return;
     const auto t0 = Clock::now();
     const std::vector<float> usage = drive.d.usage;   // the warm prompts' routing must not seed the first request's adaptation
     // a pass of `n` tokens: only when its cells fit beside the cache as it is (no expert leaves the cache for them)
     const int64_t cells0 = basalt::core::session_kv_cells(slot_state(0));
-    int64_t read_n[2] = {0, 0};
-    int k = 0;
+    // a leased slot gives its cells back to the pool, as the first request will take them; a private streamed slot holds all of its cells
+    const basalt::core::SessionState& s0 = slot_state(0);
+    const int64_t leased0 = s0.host_lease ? (int64_t) s0.host_lease->pages().size() * basalt::core::SharedKvPages::cells_per_page : 0;
+    int64_t last_n = 0;
+    int reads = 0;
     const auto pass = [&](int64_t n) {
         while (n > 1024 && slot_room_wanted(0, n) > 0) n -= 256;
-        read_n[k++ & 1] = n;
+        last_n = n;
+        ++reads;
         if (slot_room_wanted(0, n) > 0) return false;
         std::vector<int32_t> ids((size_t) n);
         uint32_t x = 12345u;
@@ -159,17 +164,24 @@ void QfnEngine::warm_prompt_path(QfnSession& s) {
         bool ok = kb.ok() && s.prefill_chunk(r).ok();
         s.end_prompt();
         std::string ke;
+        if (s0.host_lease) slot_kv_trim_one(0, leased0);
         return kv_release(slot_state(0), cells0, ke) && ok;   // the slot's cells back to what the start gave it
     };
     const int64_t cap = o.max_context - 2;   // (the slot's cells end there)
     const int64_t n1 = std::min<int64_t>(o.prefill_chunk + 1, cap), n2 = std::min<int64_t>(o.prefill_chunk / 2 + 257, cap);
-    const bool a = pass(n1);
-    const bool b = pass(n2);
+    bool all = pass(n1);
+    all = pass(n2) && all;
+    if (kv_floor <= 0) {
+        // The streamed start has no elastic cells to leave room, so what the first reads load (tile kernels per width, graphs)
+        // must be loaded now, while the card still has it: a read of any common size then finds its tile kernels in place.
+        for (const int64_t n : {128, 320, 1024, 4096})
+            if (n < n2) all = pass(std::min<int64_t>(n, cap)) && all;
+    }
     drive.d.usage = usage;
     cudaDeviceSynchronize();
     (void) cudaGetLastError();
-    basalt::log::info("basalt serve", "prompt path warmed by two internal prompts of %lld and %lld tokens (%s) in %.1f s",
-                      (long long) read_n[0], (long long) read_n[1], a && b ? "both read" : "one or both skipped",
+    basalt::log::info("basalt serve", "prompt path warmed by %d internal prompts, the last of %lld tokens (%s) in %.1f s",
+                      reads, (long long) last_n, all ? "all read" : "one or more skipped",
                       std::chrono::duration<double>(Clock::now() - t0).count());
 }
 

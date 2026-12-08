@@ -210,5 +210,38 @@ int main() {
     check(publish_shared_kv_suffix(a, 4, 2, publish, clear) == SharedKvPublish::Uncertain &&
           a.pages().size() == 4 && pool.available() == 0 && !back(b, 1),
           "failed rollback does not credit any uncertain IDs (caller must fail closed)");
+    {
+        using basalt::core::SharedHostRequest;
+        using basalt::core::shared_host_kv;
+        SharedHostRequest q;   // FP16, resident 20480 of 131072, two slots
+        q.kv_pool = q.serve = q.shape_ok = true;
+        q.batch = 2; q.kv_resident = 20480; q.resident_min = 20480; q.max_context = 131072; q.kv = "fp16"; q.n_qsa_layers = 10;
+        check(shared_host_kv(q), "streamed FP16 slots share a pool");
+        auto s = q; s.multi_gpu = true;
+        check(shared_host_kv(s), "FP16 splits keep the pool");
+        for (auto off : {&SharedHostRequest::kv_pool, &SharedHostRequest::serve, &SharedHostRequest::shape_ok,
+                         &SharedHostRequest::split_same}) {
+            auto r = q; r.*off = !(r.*off);
+            check(!shared_host_kv(r), "a gate that is off turns the pool off");
+        }
+        auto q1 = q; q1.batch = 1;
+        check(!shared_host_kv(q1), "one slot has no pool");
+        auto qr = q; qr.kv_resident = 0;
+        check(!shared_host_kv(qr), "no streaming, no pool");
+        auto qc = q; qc.max_context = 16384;
+        check(!shared_host_kv(qc), "a context inside the resident window has nothing to share");
+        auto qb = q; qb.max_context = SharedKvPages::max_slot_cells + 1;
+        check(!shared_host_kv(qb), "a slot context past the page table limit");
+        auto qn = q; qn.n_qsa_layers = 0;
+        check(!shared_host_kv(qn), "no QSA layer, no KV");
+        auto f = q; f.n_qsa_layers = 12; f.max_context = 524288; f.batch = 4;
+        check(shared_host_kv(f), "the layer count is the model's");
+        auto f8 = q; f8.kv = "int8";
+        check(shared_host_kv(f8), "INT8 slots on one stage share a pool");
+        f8.multi_gpu = true;
+        check(!shared_host_kv(f8), "INT8 has no split pool");
+        auto f4 = q; f4.kv = "q4_0";
+        check(!shared_host_kv(f4), "other KV formats have no pool");
+    }
     return fails != 0;
 }

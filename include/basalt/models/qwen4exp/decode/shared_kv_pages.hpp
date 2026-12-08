@@ -6,6 +6,7 @@
 #include <cstdlib>
 #include <optional>
 #include <span>
+#include <string_view>
 #include <vector>
 
 namespace basalt::core {
@@ -177,6 +178,23 @@ private:
     std::vector<int32_t> free_;
     std::vector<PageRefs> refs_;
 };
+
+// What one start asks of the shared host KV pool. The pool needs the kernels' KV shape (`shape_ok`: qsa_real_shapes' KV heads,
+// head_dim and page), an FP16 or INT8 streamed cache and several slots. INT8 runs one stage: the split's selected-page staging
+// copies FP16 pages only.
+struct SharedHostRequest {
+    bool kv_pool = false, serve = false, split_same = false, multi_gpu = false, shape_ok = false;
+    int64_t batch = 0, kv_resident = 0, resident_min = 0, max_context = 0, n_qsa_layers = 0;
+    std::string_view kv;
+};
+inline bool shared_host_kv(const SharedHostRequest& r) {
+    using P = SharedKvPages;
+    const bool format = r.kv == "fp16" || (r.kv == "int8" && !r.multi_gpu);
+    return r.kv_pool && r.serve && r.batch > 1 && r.kv_resident > 0 && !r.split_same && r.shape_ok && format &&
+        r.n_qsa_layers > 0 && r.max_context > 0 && r.max_context <= P::max_slot_cells &&
+        P::pages_for((uint32_t) r.max_context) >
+            P::pages_for((uint32_t) std::min(r.max_context, std::max(r.kv_resident, r.resident_min)));
+}
 
 // Single scheduler owner: the slot may consume the new extent only after Ready.
 // Both callbacks must report completion, not just enqueue. Uncertain keeps the IDs reserved; the caller must stop.

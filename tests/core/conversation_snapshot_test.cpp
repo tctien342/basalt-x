@@ -263,12 +263,17 @@ void full_session(int fmt, int mode, int experts) {
     check(ss.ple_prev[0]==2 && ss.ple_prev[1]==3,"checkpoint PLE token window");
 }
 
-void mapped_host_snapshot() {
-    Fixture src(kKvF16,1), dst(kKvF16,1), linear(kKvF16,1);
+void mapped_host_snapshot(int fmt) {
+    const bool int8 = fmt == kKvInt8;
+    Fixture src(fmt,1), dst(fmt,1), linear(fmt,1);
     auto& g = src.g;
     const auto shapes = qsa_real_shapes();
-    const size_t row = size_t(g.head_dim) * sizeof(uint16_t);
-    const size_t page = row * shapes.page_size * g.n_head_kv;
+    // the pool arrays: K and V, and for INT8 their scales; `row` is a cell's bytes in one head of an array
+    const size_t planes = int8 ? 4 : 2;
+    const auto row_of = [&](size_t plane) { return int8 ? (plane < 2 ? size_t(g.head_dim) : size_t(g.head_dim / 64) * 2)
+                                                        : size_t(g.head_dim) * sizeof(uint16_t); };
+    const auto page_of = [&](size_t plane) { return row_of(plane) * shapes.page_size * g.n_head_kv; };
+    const size_t row = row_of(0), page = page_of(0);
     constexpr int64_t start = 5, end = 13;
     std::array<int32_t,4> a{7,2,3,11}, b{3,9,10,1};
     int32_t* src_pages = nullptr;
@@ -290,17 +295,18 @@ void mapped_host_snapshot() {
     cuda_check(cudaMemcpy(dst_pages, b.data(), sizeof(b), cudaMemcpyHostToDevice));
     src.fill(17); linear.fill(17); dst.fill(91);
     const auto seed = [&](size_t block, size_t live, uint8_t salt) {
-        for (size_t plane = 0; plane < 2; ++plane) {
-            std::vector<uint8_t> clean(page, 0), dirty(page, 0xee);
+        for (size_t plane = 0; plane < planes; ++plane) {
+            const size_t pb = page_of(plane), rb = row_of(plane);
+            std::vector<uint8_t> clean(pb, 0), dirty(pb, 0xee);
             for (size_t h = 0; h < size_t(g.n_head_kv); ++h) {
-                const size_t off = h * shapes.page_size * row;
-                for (size_t j = 0; j < live * row; ++j)
+                const size_t off = h * shapes.page_size * rb;
+                for (size_t j = 0; j < live * rb; ++j)
                     dirty[off+j] = clean[off+j] = uint8_t(salt + plane*31 + h*13 + j/17);
             }
-            cuda_check(cudaMemcpy(static_cast<uint8_t*>(src.sources[plane]) + a[block]*page,
-                                  dirty.data(), page, cudaMemcpyDefault));
-            cuda_check(cudaMemcpy(static_cast<uint8_t*>(linear.sources[plane]) + block*page,
-                                  clean.data(), page, cudaMemcpyDefault));
+            cuda_check(cudaMemcpy(static_cast<uint8_t*>(src.sources[plane]) + a[block]*pb,
+                                  dirty.data(), pb, cudaMemcpyDefault));
+            cuda_check(cudaMemcpy(static_cast<uint8_t*>(linear.sources[plane]) + block*pb,
+                                  clean.data(), pb, cudaMemcpyDefault));
         }
     };
 
@@ -310,6 +316,7 @@ void mapped_host_snapshot() {
     // Force the segmented buffer to split inside a K head's tail and a V head's live row.
     image.k.resize(page + row + 17);
     image.v.resize(page + 4*row + 29);
+    if (int8) { image.k_scale.resize(page_of(2) + row_of(2) + 3); image.v_scale.resize(page_of(3) + 2*row_of(3) + 5); }
     std::string err;
     check(conversation_kv_save(image,src.state,g,start,true,err),"save sparse mapped prefix");
     check(conversation_kv_save(expected,linear.state,g,start,true,err) && equal(image,expected),
@@ -322,7 +329,7 @@ void mapped_host_snapshot() {
     cuda_check(cudaDeviceSynchronize());
     size_t reused = 0;
     check(conversation_kv_save(image,src.state,g,end,true,err,start,&reused)
-          && reused == 2*page + idx_row,"retain only unchanged full pages and completed indexer rows");
+          && reused == 2*page + (int8 ? 2*page_of(2) : 0) + idx_row,"retain only unchanged full pages and completed indexer rows");
     check(conversation_kv_save(expected,linear.state,g,end,true,err) && equal(image,expected),
           "incremental mapped save recopies partial page and moving spare row");
 
@@ -350,13 +357,18 @@ void mapped_host_snapshot() {
           && mapped_hash == linear_hash,"verify restored mapped image and fingerprint logical bytes");
     check(conversation_kv_save(after,physical,g,physical.max_cells,true,err),"inspect physical destination pages");
     std::vector<uint8_t> got(page), want(page);
-    for (auto plane : {&ConversationKv::k, &ConversationKv::v}) {
+    std::vector<decltype(&ConversationKv::k)> checked = {&ConversationKv::k, &ConversationKv::v};
+    if (int8) { checked.push_back(&ConversationKv::k_scale); checked.push_back(&ConversationKv::v_scale); }
+    for (size_t pi = 0; pi < checked.size(); ++pi) {
+        const auto plane = checked[pi];
+        const size_t pb = page_of(pi);
+        got.assign(pb, 0); want.assign(pb, 0);
         for (int32_t id = 0; id < physical.n_pages; ++id) {
             const auto it = std::find(b.begin(), b.end(), id);
             const auto& ref = it == b.end() ? before.*plane : image.*plane;
             const size_t logical = it == b.end() ? size_t(id) : size_t(it - b.begin());
-            check((after.*plane).read(got.data(), size_t(id)*page, page) &&
-                  ref.read(want.data(), logical*page, page) && got == want,
+            check((after.*plane).read(got.data(), size_t(id)*pb, pb) &&
+                  ref.read(want.data(), logical*pb, pb) && got == want,
                   "restore writes exactly the leased physical pages");
         }
     }
@@ -392,7 +404,8 @@ int main() {
     int devices=0;
     if (cudaGetDeviceCount(&devices)!=cudaSuccess || !devices) return 77;
     elastic_backing();
-    mapped_host_snapshot();
+    mapped_host_snapshot(kKvF16);
+    mapped_host_snapshot(kKvInt8);
     for (int fmt : std::array<int,5>{kKvF16,kKvInt8,kKvQ4,3,5}) for (int mode : {0,1,2}) {
         if ((fmt==3 || fmt==5) && mode!=0) continue;
         Fixture f(fmt,mode);

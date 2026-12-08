@@ -2,6 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/elastic_kv.hpp"
+#include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "context.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
 
@@ -221,19 +222,25 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         const auto cells = capacity * SharedKvPages::cells_per_page;
         const auto resident = std::min<int64_t>(o.max_context, std::max(o.kv_resident, basalt::core::qsa_kv_resident_min()));
         if (!o.serve || o.batch < 1 || split_same ||
-            o.kv != "fp16" || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::max_slot_cells ||
+            (o.kv != "fp16" && o.kv != "int8") || o.kv_resident <= 0 || o.max_context <= 0 || o.max_context > SharedKvPages::max_slot_cells ||
             capacity < SharedKvPages::pages_for((uint32_t) o.max_context) || cells > SharedKvPages::pool_cells ||
             SharedKvPages::pages_for((uint32_t) o.max_context) <= SharedKvPages::pages_for((uint32_t) resident) || g.n_qsa_layers() <= 0)
-            return fatal_start_error("shared host KV requires text FP16 streaming with batch slots on distinct devices");
+            return fatal_start_error("shared host KV requires text FP16 or INT8 streaming with batch slots on distinct devices");
         if (o.spec > 1 && (o.mtp.empty() || !o.dflash2.empty() || o.mtp_window <= 0 || o.mtp_window >= o.max_context))
             return fatal_start_error("shared host KV speculation requires MTP with a bounded draft window");
 
-        const uint64_t bytes_per_head_dim = uint64_t{cells} * 2 * sizeof(uint16_t);   // K + V
+        // FP16: K and V planes of 2 bytes a value. INT8: K and V codes (1 byte a value) then their FP16 scales (2 bytes a 64 values).
+        const bool int8 = o.kv == "int8";
+        const uint64_t bytes_per_head_dim = uint64_t{cells} * 2 * (int8 ? 1 : sizeof(uint16_t));   // K + V
         constexpr uint64_t limit = std::numeric_limits<size_t>::max();
         if (g.n_head_kv <= 0 || g.head_dim <= 0 ||
             (uint64_t) g.n_head_kv > limit / bytes_per_head_dim / (uint64_t) g.head_dim)
             return fatal_start_error("shared host KV plane size overflow");
-        const uint64_t layer_bytes = bytes_per_head_dim * g.n_head_kv * g.head_dim;
+        const uint64_t code_bytes = bytes_per_head_dim * g.n_head_kv * g.head_dim;
+        const uint64_t scale_bytes = int8 ? uint64_t{cells} * 2 * g.n_head_kv * (g.head_dim / basalt::kernels::KV_Q8_GROUP) * sizeof(uint16_t) : 0;
+        if (int8 && g.head_dim % basalt::kernels::KV_Q8_GROUP != 0)
+            return fatal_start_error("shared host KV INT8 needs a head_dim that is a multiple of 64");
+        const uint64_t layer_bytes = code_bytes + scale_bytes;
         if ((uint64_t) g.n_qsa_layers() > limit / layer_bytes)
             return fatal_start_error("shared host KV pool size overflow");
 
@@ -258,12 +265,19 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             if (e != cudaSuccess)
                 return fatal_start_error(std::string("shared host KV pin/map failed: ") + cudaGetErrorString(e));
             KvHostPools view{};
-            view.k_pool = static_cast<uint16_t*>(d);
-            view.v_pool = view.k_pool + layer_bytes / 2 / sizeof(uint16_t);
+            if (int8) {
+                view.k_q = static_cast<int8_t*>(d);
+                view.v_q = view.k_q + code_bytes / 2;
+                view.k_scale = reinterpret_cast<uint16_t*>(view.k_q + code_bytes);
+                view.v_scale = view.k_scale + scale_bytes / 2 / sizeof(uint16_t);
+            } else {
+                view.k_pool = static_cast<uint16_t*>(d);
+                view.v_pool = view.k_pool + layer_bytes / 2 / sizeof(uint16_t);
+            }
             host_backing.push_back(view);
         }
-        basalt::log::info("basalt generate", "shared FP16 host KV: %u cells, %llu pinned bytes",
-                          cells, (unsigned long long) (layer_bytes * g.n_qsa_layers()));
+        basalt::log::info("basalt generate", "shared %s host KV: %u cells, %llu pinned bytes",
+                          int8 ? "INT8" : "FP16", cells, (unsigned long long) (layer_bytes * g.n_qsa_layers()));
     }
 
     uint64_t solo_kv_bytes = 0;   // the solo session's state on CUDA0, reported once it is known to be a session of its own

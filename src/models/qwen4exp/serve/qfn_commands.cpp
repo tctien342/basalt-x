@@ -253,7 +253,7 @@ int QfnEngine::init() {
                               stage_device(k), (long long) kept);
         }
     }
-    if (ss.host_lease && o.peer_device >= 1) {
+    if (ss.host_lease && o.peer_device >= 1 && !pf_borrow) {
         int64_t main = 0, other = 0;
         for (int64_t l = 0; l < g.n_layers; ++l)
             for (int64_t e = 0; e < g.n_expert; ++e) {
