@@ -31,6 +31,20 @@
 namespace basalt::core {
 using namespace verify_detail;
 
+void Verifier::note_pool_k(int64_t l) {
+    if (wide_k_ <= 0 || dm_ == nullptr || wide_from_ >= le_) return;
+    const int k = layer_k(l);
+    if (l >= wide_from_) ++(k == wide_k_ ? wstat_.late_wide : wstat_.late_narrow);
+    else ++(k == (int) ss_->k ? wstat_.early_narrow : wstat_.early_other);
+    const auto now = std::chrono::steady_clock::now();
+    if (now - wstat_.last < std::chrono::seconds(5)) return;
+    wstat_.last = now;
+    basalt::log::info("basalt verify", "max thinking pool calls: layers >= %d: %llu with %d picks, %llu with %d; earlier layers: %llu with %d, %llu other; %llu wide windows",
+                      (int) wide_from_, (unsigned long long) wstat_.late_wide, wide_k_, (unsigned long long) wstat_.late_narrow, (int) ss_->k,
+                      (unsigned long long) wstat_.early_narrow, (int) ss_->k, (unsigned long long) wstat_.early_other,
+                      (unsigned long long) wstat_.wide_windows);
+}
+
 int Verifier::wide_rows_cap() const {
     return wide_k_ > 0 && dm_ != nullptr && wide_from_ < le_ ? std::min(dm_rows_, (int) (basalt::kernels::kDmCap / wide_k_)) : 0;
 }
@@ -41,6 +55,7 @@ void Verifier::pick_wide_window(int rows, bool any, bool all, bool batch) {
     if (!any || wide_k_ <= 0 || dm_ == nullptr || wide_from_ >= le_) return;   // (an all-resident stage widens per row)
     if (all && lora_win_ == 0 && rows * wide_k_ <= basalt::kernels::kDmCap && rows <= dm_rows_ && (!batch || batch_dm_)) {
         wide_win_ = true;
+        ++wstat_.wide_windows;
         return;
     }
     if (!wide_warned_) {
@@ -347,6 +362,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         } else if (pool != nullptr)
             pool(user, h_x_, h_ids_, n, layer_k(l),
                  h_ymiss_, l);
+        note_pool_k(l);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();
