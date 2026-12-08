@@ -19,7 +19,7 @@ void native_router(const float* logits, int32_t* ids, float* weights, int n_expe
 void native_router_multi(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, void* stream,
                          bool norm = true);
 /// Max thinking: as native_router_multi with a stride of k_wide; a row whose `wide[row]` is nonzero picks k_wide experts,
-/// every other row k (bit for bit native_router_multi's picks and weights) padded with id -1, weight 0. 256 experts top 8 (k_wide 9..15) and 512 experts top 10 (k_wide 11..15).
+/// every other row k (bit for bit native_router_multi's picks and weights) padded with id -1, weight 0. 256 experts top 8 (k_wide 9..15) and 512 experts top 10 (k_wide 11..23).
 bool native_router_wide_supported(int64_t n_expert, int64_t k, int k_wide);
 void native_router_wide(const float* logits, int32_t* ids, float* weights, int n_tok, int n_expert, int k, int k_wide,
                         const uint8_t* wide, void* stream, bool norm);

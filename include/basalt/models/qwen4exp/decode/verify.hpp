@@ -162,6 +162,9 @@ public:
     /// The rows of a batch window the device-planned MoE tail holds (0: the tail is off; a window of more rows plans its
     /// experts on the host).
     int dm_rows() const { return dm_ != nullptr ? dm_rows_ : 0; }
+    /// Max thinking through the device-planned tail (experts in host RAM): windows of thinking rows only, at most this many
+    /// rows (0: the stage widens per row, or max thinking is off)
+    int wide_rows_cap() const;
     bool zero_doorbell() const { return ar_on(); }   // every window plans its experts on the device (no host-planned rows)
     /// The batch window's and its commit's graphs for R rows captured now (a start's warm-up), as its first window would.
     bool capture_batch_rows(int R, std::string& err) {
@@ -562,7 +565,7 @@ private:
     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
-        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | ((uint64_t) lora_win_ << 59);   // (classes: bits 59-61)
+        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) lora_win_ << 59);   // (classes: bits 59-61, a wide window bit 62)
     }
     /// Instantiates a finished batch capture as the executable of a new key.
     bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
@@ -758,12 +761,13 @@ private:
     SessionState* home_ss_ = nullptr;
     bool stale_[9] = {}, stale_nr_[9] = {}, stale_lw_[8][2][9] = {}, stale_commit_ = false;
     /// The solo graph of a T-row window as the next window runs it (adapter / doorbell / zero-doorbell).
-    cudaGraphExec_t& solo_exec(int T) { return lora_win_ ? exec_lw_[lora_win_][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
-    bool& solo_stale(int T) { return lora_win_ ? stale_lw_[lora_win_][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
+    // (a wide window, never a lora one, keeps its graphs at class 0 of the adapter table, which no adapter window uses)
+    cudaGraphExec_t& solo_exec(int T) { return lora_win_ || wide_win_ ? exec_lw_[lora_win_][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
+    bool& solo_stale(int T) { return lora_win_ || wide_win_ ? stale_lw_[lora_win_][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
     cudaGraphExec_t solo_exec(int T) const {
-        return lora_win_ ? exec_lw_[lora_win_][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T];
+        return lora_win_ || wide_win_ ? exec_lw_[lora_win_][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T];
     }
-    bool solo_stale(int T) const { return lora_win_ ? stale_lw_[lora_win_][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
+    bool solo_stale(int T) const { return lora_win_ || wide_win_ ? stale_lw_[lora_win_][ar_off_][T] : ar_off_ ? stale_nr_[T] : stale_[T]; }
     /// `graph` into `ex`: an update of a graph that points at another session's state, else a new instance.
     bool place_graph(cudaGraphExec_t& ex, bool& stale, cudaGraph_t graph, unsigned long long flags);
 
@@ -773,6 +777,15 @@ private:
     uint8_t* wide_rows_d_ = nullptr;
     int wide_k_ = 0;
     int64_t wide_from_ = 1ll << 40;
+    /// Max thinking on a device-planned tail (experts in host RAM): the window is a WIDE window when every row thinks.
+    /// Its layers from wide_from_ on route wide_k_ picks a row through the same device-planned tail (the rings, the
+    /// peer's window, the pool's calls and the combine take the layer's count), its graphs are their own variants, and it
+    /// holds at most kDmCap / wide_k_ rows. A mixed window, one that does not fit, or a lora window routes narrow.
+    bool wide_win_ = false;
+    bool wide_warned_ = false;
+    void pick_wide_window(int rows, bool any, bool all, bool batch);
+    /// the picks a row routes in layer `l` of the window being run
+    int layer_k(int64_t l) const { return wide_win_ && l >= wide_from_ ? wide_k_ : (int) ss_->k; }
     uint8_t* ucen_rows_d_ = nullptr;
     // LoRA adapters (kernels/lora.hpp).  A window with a row whose slot names an adapter with layer modules in
     // [lb_, le_) is an "adapter window".  Its classes (the module groups its adapters have on this stage: GDN, QSA,

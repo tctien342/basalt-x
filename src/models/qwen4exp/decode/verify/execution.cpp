@@ -31,6 +31,25 @@
 namespace basalt::core {
 using namespace verify_detail;
 
+int Verifier::wide_rows_cap() const {
+    return wide_k_ > 0 && dm_ != nullptr && wide_from_ < le_ ? std::min(dm_rows_, (int) (basalt::kernels::kDmCap / wide_k_)) : 0;
+}
+
+// Max thinking: whether the window about to be recorded or run routes wide (see wide_win_). `any`: some row thinks, `all`: every row.
+void Verifier::pick_wide_window(int rows, bool any, bool all, bool batch) {
+    wide_win_ = false;
+    if (!any || wide_k_ <= 0 || dm_ == nullptr || wide_from_ >= le_) return;   // (an all-resident stage widens per row)
+    if (all && lora_win_ == 0 && rows * wide_k_ <= basalt::kernels::kDmCap && rows <= dm_rows_ && (!batch || batch_dm_)) {
+        wide_win_ = true;
+        return;
+    }
+    if (!wide_warned_) {
+        wide_warned_ = true;
+        basalt::log::warn("basalt verify", "max thinking: a window of %d rows (%s) routes narrow: a wide window holds only rows that all think, "
+                          "at most %d, outside adapters", rows, all ? "all think" : "mixed rows", basalt::kernels::kDmCap / wide_k_);
+    }
+}
+
 void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
     using namespace basalt::kernels;
     const ModelGeometry& g = *g_;
@@ -118,6 +137,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (pos0 + T > ss.qsa_states[ss.qsa_primary()].max_cells) { err = "verify: the window runs past the context"; return false; }
     refresh_ar();
     lora_win_ = lora_classes(ss.lora & lora_layers_);   // the slot's adapters change this stage's layers: their graphs
+    pick_wide_window(T, ss.wide, ss.wide, false);
     if (!capture(T, err) || !capture_commit(err)) return false;
     DecodeGaps& gm = decode_gaps();
     gm.mark(11);
@@ -322,10 +342,10 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             const basalt::kernels::DmRing& R = dm_->h_ring[k];
             sink_.ext_kind = R.kind;
             if (pool != nullptr)
-                pool(user, dm_->h_x + (size_t) k * dm_->x_stride, R.ids, n, ss.k, h_ymiss_, l);
+                pool(user, dm_->h_x + (size_t) k * dm_->x_stride, R.ids, n, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
         } else if (pool != nullptr)
-            pool(user, h_x_, h_ids_, n, ss.k,
+            pool(user, h_x_, h_ids_, n, layer_k(l),
                  h_ymiss_, l);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);

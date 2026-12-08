@@ -190,7 +190,7 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
             if (warm_next) dm_warm(a, sm, xq, w_tok, w_layer, ring + 1u, wlog, wlist, 0u);
             continue;
         }
-        const int n_tok = min(hdr->n_tok, kVerifyDmMaxT), layer = hdr->layer, n = n_tok * a.k;
+        const int n_tok = min(hdr->n_tok, kVerifyDmMaxT), layer = hdr->layer, ring_k = dm_layer_k(a, layer), n = n_tok * ring_k;
         w.layer = layer; w.n_tok = n_tok; w.n = n;
         unsigned long long blob = 0ull;   // a peer entry's blob, loaded while the block groups
         if (tid < n) {
@@ -202,7 +202,7 @@ __global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel(DmPeerArgs a) {
         __syncthreads();
         dm_group(sm.ids, sm.kind, n, 2, tid, sm.first, sm.cnt, sm.gstart, sm.gidx, sm.pos, sm.start, &sm.ng, &sm.ne);
         if (tid < n && sm.kind[tid] == 2) {
-            sm.tok[sm.pos[tid]] = tid / a.k;
+            sm.tok[sm.pos[tid]] = tid / ring_k;
             sm.dst[sm.pos[tid]] = tid;
             if (sm.first[tid]) sm.gptr[sm.gidx[tid]] = blob;
         }

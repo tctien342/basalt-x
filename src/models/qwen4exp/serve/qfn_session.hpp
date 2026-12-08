@@ -134,6 +134,8 @@ private:
     uint32_t lora_runnable() const override;
     void set_lora(uint32_t mask) override;
     bool has_think_wide() const override;
+    int wide_rows_cap() const override;
+    int batch_class() const override;
     void set_think_wide(bool enabled) override;
     QfnEngine& e_;
     const int b_;

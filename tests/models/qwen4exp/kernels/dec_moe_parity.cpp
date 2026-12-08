@@ -55,6 +55,7 @@ namespace {
 
 int g_fail = 0;
 int64_t H = 2560, FF = 640, NE = 512, KK = 10, MT = 8;   // --a3b: 2048, 512, 256, 8, 16
+bool g_wide = false;   // --wide N: every layer of the window routes N picks (the peer kernel takes the model k 10 and k_wide N)
 
 void ck(cudaError_t e, const char* what) {
     if (e != cudaSuccess) {
@@ -357,7 +358,7 @@ void stress(const basalt::GgufFile* gguf, int l, int gt, int dt, int windows, bo
         K::DmPeerArgs pa;
         pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
         pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
-        pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = steps;
+        pa.n_expert = (int) NE; pa.k = g_wide ? 10 : (int) KK; pa.k_wide = g_wide ? (int) KK : 0; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = steps;
         pa.scratch = pscr; pa.arrive = parr; pa.diag_m = h_diag;
         if (warm) { pa.rq = d_rq; pa.rs = d_rs; }
         if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
@@ -565,7 +566,7 @@ int main(int argc, char** argv) {
     setvbuf(stdout, nullptr, _IONBF, 0);
     if (argc < 2) {
         std::fprintf(stderr, "usage: dec_moe_parity <shard1.gguf> [layer,layer,...] [--bench | --stress N [--stress-dup] [--stress-torn] "
-                     "[--stress-seed N] [--stress-warm PCT]]\n       dec_moe_parity --nvfp4 [--bench | --stress N]\n       dec_moe_parity --a3b [--bench]\n"
+                     "[--stress-seed N] [--stress-warm PCT]] [--wide N]\n       dec_moe_parity --nvfp4 [--bench | --stress N]\n       dec_moe_parity --a3b [--bench]\n"
                      "       dec_moe_parity --kq [--bench]\n");
         return 2;
     }
@@ -577,6 +578,13 @@ int main(int argc, char** argv) {
     std::vector<int> layers;
     for (int i = 2; i < argc; ++i) {
         if (std::strcmp(argv[i], "--bench") == 0) { bench = true; continue; }
+        if (std::strcmp(argv[i], "--wide") == 0 && i + 1 < argc) {   // max thinking: 11..23 picks a row, windows of 128 / N rows
+            KK = std::atoi(argv[++i]);
+            if (KK < 11 || KK > 23) { std::fprintf(stderr, "--wide: 11..23\n"); return 2; }
+            MT = K::kDmCap / KK;
+            g_wide = true;
+            continue;
+        }
         if (std::strcmp(argv[i], "--stress") == 0 && i + 1 < argc) { stress_n = std::atoi(argv[++i]); continue; }
         if (std::strcmp(argv[i], "--stress-dup") == 0) { stress_dup = true; continue; }
         if (std::strcmp(argv[i], "--stress-torn") == 0) { stress_torn = true; continue; }
@@ -1686,7 +1694,7 @@ int main(int argc, char** argv) {
                     K::DmPeerArgs pa;
                     pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                     pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
-                    pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = rings;
+                    pa.n_expert = (int) NE; pa.k = g_wide ? 10 : (int) KK; pa.k_wide = g_wide ? (int) KK : 0; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = rings;
                     pa.scratch = pscr; pa.arrive = parr;
                     if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
                     ck(cudaSetDevice(0), "dev0");
@@ -1766,7 +1774,7 @@ int main(int argc, char** argv) {
                     K::DmPeerArgs pa;
                     pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                     pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
-                    pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = RINGS;
+                    pa.n_expert = (int) NE; pa.k = g_wide ? 10 : (int) KK; pa.k_wide = g_wide ? (int) KK : 0; pa.n_embd = (int) H; pa.n_ff = (int) FF; pa.steps = RINGS;
                     pa.scratch = pscr; pa.arrive = parr; pa.stamps_m = h_st;
                     if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
                     ck(cudaSetDevice(0), "dev0");
@@ -1822,7 +1830,7 @@ int main(int argc, char** argv) {
                             K::DmPeerArgs pa;
                             pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                             pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_ptab; pa.lay = d_lay;
-                            pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF;
+                            pa.n_expert = (int) NE; pa.k = g_wide ? 10 : (int) KK; pa.k_wide = g_wide ? (int) KK : 0; pa.n_embd = (int) H; pa.n_ff = (int) FF;
                             pa.steps = RINGS; pa.scratch = pscr; pa.arrive = parr;
                             if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);
                             bool active = false;
@@ -1937,7 +1945,7 @@ int main(int argc, char** argv) {
                         K::DmPeerArgs pa;
                         pa.rings_m = h_rings; pa.xq_m = h_xq; pa.xq_stride = xq_stride; pa.seq_m = h_words + 16;
                         pa.done_m = h_words + 32; pa.rows_m = h_peer; pa.ptr = d_wtab; pa.lay = d_lay;
-                        pa.n_expert = (int) NE; pa.k = (int) KK; pa.n_embd = (int) H; pa.n_ff = (int) FF;
+                        pa.n_expert = (int) NE; pa.k = g_wide ? 10 : (int) KK; pa.k_wide = g_wide ? (int) KK : 0; pa.n_embd = (int) H; pa.n_ff = (int) FF;
                         pa.steps = RINGS; pa.scratch = pscr; pa.arrive = warr;
                         if (warm) { pa.rq = d_rq; pa.rs = d_rs; }
                         if (!K::dec_moe_peer_launch(pa, pblocks, s1, L.gu_type == 42)) std::exit(2);

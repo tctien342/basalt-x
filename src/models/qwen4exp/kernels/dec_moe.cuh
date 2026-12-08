@@ -1211,6 +1211,11 @@ __device__ __forceinline__ unsigned int dm_ld(const unsigned int* p) { return *(
 // them in the L2.  Each part is skipped or cut short once the doorbell is in (kDmWarmGo).  Writes nothing the rings
 // read.  Not inlined: the rings' expert loop keeps its own register allocation.  `a` is taken by value: a reference to
 // the kernel parameter makes ptxas build a local copy that the non-inlined callee reads through an unset base.
+// the picks a row routes in `layer` (a wide window's layers from first_wide on route k_wide)
+__device__ __forceinline__ int dm_layer_k(const DmPeerArgs& a, int layer) {
+    return a.k_wide > 0 && layer >= a.first_wide ? a.k_wide : a.k;
+}
+
 __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_1* xq, int n_tok, int layer,
                                      uint32_t next, float* logits, unsigned long long* list, unsigned int ring_arrivals) {
     __shared__ int32_t s_last, s_go;   // block-uniform decisions (go moves while the block reads it)
@@ -1220,7 +1225,8 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     constexpr int WB = kDmThreads / 32;
     const int nw = (int) (gridDim.x - 1) * WB, gw = (int) (blockIdx.x - 1) * WB + warp;
     const int ne = a.n_expert, nblk = a.n_embd / 32, l1 = layer + 1;
-    const bool on = n_tok > 0 && ne <= kDmPredExperts && a.k <= 32 && n_tok * a.k <= kDmCap;
+    const int ka = dm_layer_k(a, l1);
+    const bool on = n_tok > 0 && ne <= kDmPredExperts && ka <= 32 && n_tok * ka <= kDmCap;
     if (tid == 0) {
         if (on && ring_arrivals != 0u)   // the router pass waits until every block has left the ring
             while (dm_ld(a.arrive) < ring_arrivals && dm_ld(go) < next && dm_ld(a.arrive + 2) == 0u) __nanosleep(100);
@@ -1283,7 +1289,7 @@ __device__ __noinline__ void dm_warm(DmPeerArgs a, DmShared& sm, const block_q8_
     if (s_last && on && !s_go) {   // the last to arrive: the list
         int32_t* first = (int32_t*) sm.grid;   // restaged by the next ring's experts
         for (int i = tid; i < kDmPredExperts; i += kDmThreads) first[i] = INT32_MAX;
-        const int k = a.k, n = pt * k;
+        const int k = ka, n = pt * k;
         if (warp < pt) {
             float v[kDmPredExperts / 32];
 #pragma unroll
