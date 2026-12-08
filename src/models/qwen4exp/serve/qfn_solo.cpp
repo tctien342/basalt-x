@@ -4,7 +4,6 @@
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
-#include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_session.hpp"
 
@@ -41,14 +40,10 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
         const int sets = ver.solo_set_count();
         bool fresh = sets < kSoloSets;
         if (fresh) {
-            // the cache was sized so that the reserve is what the late allocations (the windows' graphs among them) take: the
-            // free VRAM after loading is about the reserve's leftover, never the reserve plus more, so a set needs only its
-            // own bytes and the 208 MiB margin free (--exp solo_reserve=1: the reserve on top as well, which no start passed)
-            static const bool reserve_too = basalt::core::exp_flag("solo_reserve", 0) != 0;
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
-            const int64_t need = (reserve_too ? ((int64_t) o.vram_reserve_mib << 20) : 0) + (int64_t) kSoloGraphBytes + (208ll << 20);
-            fresh = (kv_floor > 0 || (int64_t) fb >= need) && graph_room(kSoloGraphBytes, e);
+            fresh = (kv_floor > 0 || (int64_t) fb >= ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20)) &&
+                    graph_room(kSoloGraphBytes, e);
         }
         if ((!fresh && sets == 0) || !ver.warm_session(view, e, fresh)) {
             if (!fresh && sets == 0) solo_retry_ = kSoloRetry;
