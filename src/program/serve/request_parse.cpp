@@ -51,6 +51,7 @@ Flow Request::parse() {
     req_ucen = false;
     req_lora = 0;
     req_loop = false;
+    req_rope = 0;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
     req_relax = default_relax();   // relax=P: this request's --relaxed-drafting (0 = exact)
     // ppl=K [ppl_t=T]: quality gate (basalt/program/ppl_gate.hpp) - chunk K of --ppl-base, the rest of
@@ -91,6 +92,14 @@ Flow Request::parse() {
             else if (key == "ucen") req_ucen = tok.substr(eq + 1) == "1";
             else if (key == "lora") req_lora = (uint32_t) std::strtoul(tok.c_str() + eq + 1, nullptr, 16);
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
+            else if (key == "rope_profile") {
+                const std::string value = tok.substr(eq + 1);
+                if (value != "0" && value != "1") {
+                    std::printf("ERR rope_profile must be 0 or 1\n");
+                    return Flow::next;
+                }
+                req_rope = value == "1" ? 1 : 0;
+            }
             else if (key == "cvec") req_cvec = std::atoi(tok.c_str() + eq + 1);
             else if (key == "temperature") req_temperature = fv;
             else if (key == "top_p") req_top_p = fv;

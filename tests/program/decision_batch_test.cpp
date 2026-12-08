@@ -43,6 +43,8 @@ void test_shape() {
           "ucen and a LoRA mask are read by the pass; a control vector is not");
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
+    check(decision_shape(dec(3, 7, " rope_profile=0"), d) && d.plain, "native RoPE (profile 0): the slotless pass reads it");
+    check(!decision_shape(dec(3, 7, " rope_profile=1"), d), "a profile-1 read: not for the pass (it reads with native RoPE)");
     check(decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d) && d.handle == 5 && d.seq == 0 && d.mark == -1 &&
               d.key() == (5ull | (1ull << 63)),
           "a held prompt (what the bridge sends): its handle is the key, the mark is the prompt's");

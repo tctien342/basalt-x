@@ -72,6 +72,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
         else if (key == "ucen") ucen = val;
         else if (key == "lora") lora = val;
         else if (key == "cvec") cvec = val;
+        else if (key == "rope_profile") { if (val != "0") return false; }   // the slotless pass reads with native RoPE only
         else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
         else if (key == "temperature") { if (std::strtof(val.c_str(), nullptr) != 0.0f) return false; }
         else if (key == "reply" || key == "gprompt" || key == "ppl" || key == "ppl_t" || key == "score" || key == "score_top" ||

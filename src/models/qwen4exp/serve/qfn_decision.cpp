@@ -44,7 +44,7 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
         if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
-    if ( u.wide || slot_looped(b) || vis_rope_offset(b) != 0) return true;
+    if ( u.wide || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
     if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
@@ -286,6 +286,7 @@ bool QfnEngine::decision_restore(const DecisionRoot& r, size_t k, int i, int cop
 void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
+    v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a profile-1 request never takes it)
     v.lora = lora;
     v.wide = false;
     v.gdn_state = nullptr;

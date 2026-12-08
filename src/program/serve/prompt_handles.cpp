@@ -102,16 +102,18 @@ void Runtime::prompt_command(const std::string& cmd) {
     }
     std::string reply = "PMATCH " + std::to_string((unsigned long long) handle);
     // the profile the request would read with (session_engine's cvec_wanted): ` ucen=1` and ` lora=<hex>` keys
-    bool ucen = false, loop = false;
+    bool ucen = false, loop = false, rope = false;
     uint32_t lora = 0;
     for (const char* k = end; (k = std::strchr(k, ' ')) != nullptr;) {
         ++k;
         if (std::strncmp(k, "ucen=1", 6) == 0) ucen = true;
         else if (std::strncmp(k, "lora=", 5) == 0) lora = (uint32_t) std::strtoul(k + 5, nullptr, 16);
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
+        else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
-    const uint32_t lp = loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u;   // (a looped request on a plain engine errors at its GEN)
+    const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
+                        (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)
     const int64_t profile = slot_session(0).has_ucen() ? (int64_t) ((ucen ? 1u : 0u) | kv | lp)
                             : (kv | lp) != 0           ? (int64_t) (1u | kv | lp) : -1;
     for (const SlotMeet& m : slot_meets(p.ids, p.media, profile))
