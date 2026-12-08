@@ -4,8 +4,17 @@
 #include "basalt/core/window_clock.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_session.hpp"
+#include <thread>
 
 namespace basalt::models::qwen4exp::serve {
+
+namespace {
+// A swap round's step lets its copies run one window per this many bytes before the next step waits for them: a
+// saturated round (4 x --adapt-swaps experts, about 900 MB) took ~70 ms on CUDA0's PCIe 3.0 x16 link (~12 GB/s) and the
+// next window's round_begin waited for it; 256 MiB fit in the shortest windows (~25 ms).  The pace counts windows, not
+// time, so a step still lands at the same window from run to run; a round of up to 256 MiB steps every window as before.
+constexpr uint64_t kXqPaceBytes = 256ull << 20;
+}  // namespace
 
 uint64_t QfnEngine::row_hash(int t) {
     lh_buf.resize((size_t) n_vocab);
@@ -57,50 +66,76 @@ bool QfnEngine::round_begin(int running, std::string& e) {
     room_take();
     apply_pending(o.reproducible);   // --reproducible: swaps in flight take their next phase at each round, not when their copies happen to be done
     if (batch_adapt) {
-        const Clock::time_point ta = Clock::now();
-        bool ok = true, acted = false;
-        ++ba_win;
-        // each step lands at its window count, whether or not the copies are done (the window waits for them): which
-        // experts the GPU computes and which the CPU does round differently, so a swap landing when a copy happens to
-        // finish would change a row's bits from run to run
-        if (ba_job) ba_join();
-        {
-            if (xq_stage != 0) {
-                const int was = xq_stage;
-                ok = xq_advance(true);
-                // the copies are taken here, on the windows' thread, so the next window's launch cannot reach
-                // for them while the worker runs them
-                if (ok && was == 1 && xq_stage == 2)
-                    if (std::function<void()> copies = ver.take_post_launch()) {
-                        ba_thr.run(std::move(copies));
-                        ba_job = true;
-                    }
-                acted = true;
-            } else if (ba_win % o.adapt_every == 0) {
-                const int64_t np0 = xq_noplace;
-                ok = xq_round();
-                ba_swaps += (int64_t) xq.size();
-                ba_noplace += xq_noplace - np0;
-                ++ba_rounds;
-                acted = true;
-            }
-        }
-        std::string perr;
-        if (ok && acted && !ver.dm_presync(perr)) basalt::log::warn("basalt serve", "%s", perr.c_str());
-        if (!ok) { e = "an adaptive refill failed"; return false; }
-        ba_ms += std::chrono::duration<double, std::milli>(Clock::now() - ta).count();
-        if (ba_win % 2000 == 0 && ba_win > 0) {   // the swap rate and the hit rate over the last 2000 windows
-            const int64_t h = drive.d.cache_hits, m = drive.d.multi_misses;
-            basalt::log::info("basalt batch adapt", "window %lld: %lld swaps in %lld rounds, VRAM hits %.2f and CPU "
-                                 "experts %.2f per layer-window", (long long) ba_win, (long long) (ba_swaps - ba_swaps_l),
-                         (long long) (ba_rounds - ba_rounds_l), (double) (h - ba_h_l) / (2000.0 * g.n_layers),
-                         (double) (m - ba_m_l) / (2000.0 * g.n_layers));
-            ba_swaps_l = ba_swaps; ba_rounds_l = ba_rounds; ba_h_l = h; ba_m_l = m;
-        }
+        // the step after the last window, unless the drafter's launch took it beside its GPU work (slot_windows arms it)
+        if (ba_early == 1) mtp.set_launch_hook(nullptr);
+        const int early = ba_early;
+        ba_early = 0;
+        if (early == 3) { e = "an adaptive refill failed"; return false; }
+        if (early != 2 && !adapt_step(e)) return false;
     }
     const double rb_ms = std::chrono::duration<double, std::milli>(Clock::now() - rb0).count();
     bt_up += rb_ms;
     if (pw_on_) pw_up_ += rb_ms;
+    return true;
+}
+
+// The adaptive tier's step between two batch windows: a swap round every --adapt-every windows, then its copies' steps.
+// round_begin takes it, or the drafter's launch after the window (slot_windows arms it) while the draft runs on the GPU:
+// the same step at the same window either way.
+bool QfnEngine::adapt_step(std::string& e) {
+    const Clock::time_point ta = Clock::now();
+    bool ok = true, acted = false;
+    ++ba_win;
+    // the windows the step just taken gives its copies beyond the one every step has: its outstanding bytes (the
+    // evictions to RAM after the round, the incoming copies after step 1) at kXqPaceBytes a window
+    const auto xq_pace = [&]() -> int {
+        const auto& lay = basalt::kernels::cpu::expert_layout();
+        uint64_t b = 0;
+        for (const XSwap& x : xq)
+            b += xq_stage == 1 ? (x.xchg ? (uint64_t) lay.blob_bytes(x.lout) : 0) : (uint64_t) lay.blob_bytes(x.layer);
+        return b == 0 ? 0 : (int) ((b - 1) / kXqPaceBytes);
+    };
+    // each step lands at its window count, whether or not the copies are done (the window waits for them): which
+    // experts the GPU computes and which the CPU does round differently, so a swap landing when a copy happens to
+    // finish would change a row's bits from run to run
+    if (ba_job) ba_join();
+    {
+        if (xq_stage != 0 && xq_hold > 0) {
+            --xq_hold;   // the step's copies run on beside this window
+        } else if (xq_stage != 0) {
+            const int was = xq_stage;
+            ok = xq_advance(true);
+            if (ok) xq_hold = xq_stage != 0 ? xq_pace() : 0;
+            // the copies are taken here, on the windows' thread, so the next window's launch cannot reach
+            // for them while the worker runs them
+            if (ok && was == 1 && xq_stage == 2)
+                if (std::function<void()> copies = ver.take_post_launch()) {
+                    ba_thr.run(std::move(copies));
+                    ba_job = true;
+                }
+            acted = true;
+        } else if (ba_win % o.adapt_every == 0) {
+            const int64_t np0 = xq_noplace;
+            ok = xq_round();
+            xq_hold = ok && xq_stage != 0 ? xq_pace() : 0;
+            ba_swaps += (int64_t) xq.size();
+            ba_noplace += xq_noplace - np0;
+            ++ba_rounds;
+            acted = true;
+        }
+    }
+    std::string perr;
+    if (ok && acted && !ver.dm_presync(perr)) basalt::log::warn("basalt serve", "%s", perr.c_str());
+    if (!ok) { e = "an adaptive refill failed"; return false; }
+    ba_ms += std::chrono::duration<double, std::milli>(Clock::now() - ta).count();
+    if (ba_win % 2000 == 0 && ba_win > 0) {   // the swap rate and the hit rate over the last 2000 windows
+        const int64_t h = drive.d.cache_hits, m = drive.d.multi_misses;
+        basalt::log::info("basalt batch adapt", "window %lld: %lld swaps in %lld rounds, VRAM hits %.2f and CPU "
+                             "experts %.2f per layer-window", (long long) ba_win, (long long) (ba_swaps - ba_swaps_l),
+                     (long long) (ba_rounds - ba_rounds_l), (double) (h - ba_h_l) / (2000.0 * g.n_layers),
+                     (double) (m - ba_m_l) / (2000.0 * g.n_layers));
+        ba_swaps_l = ba_swaps; ba_rounds_l = ba_rounds; ba_h_l = h; ba_m_l = m;
+    }
     return true;
 }
 
@@ -186,6 +221,20 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     pw_run_done();
     ++bt_windows;
     bt_rows += R;
+    // the next round's adaptive step goes beside the drafts: the drafter's first graph launch after this window takes
+    // it on this thread while the draft runs on the GPU (round_begin takes it when no draft follows)
+    if (batch_adapt && ba_early == 0) {
+        ba_early = 1;
+        int dev = 0;
+        cudaGetDevice(&dev);   // the drafter switches to its own card (a layer split's last stage): the step runs on this one
+        mtp.set_launch_hook([this, dev, tid = std::this_thread::get_id()] {
+            if (ba_early != 1 || std::this_thread::get_id() != tid) return;
+            const basalt::core::OnDevice on(dev);
+            std::string ae;
+            ba_early = adapt_step(ae) ? 2 : 3;
+            if (ba_early == 3) basalt::log::error("basalt serve", "%s", ae.c_str());
+        });
+    }
     last_window_end_ = Clock::now();
     return true;
 }
