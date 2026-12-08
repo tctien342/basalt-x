@@ -1221,6 +1221,8 @@ bool FileExpertSource::reserve_exchanges(int64_t n, std::string& err) {
     xstage_ = (uint8_t*) p;
     xstage_cap_ = n;
     xstage_blob_ = blob;
+    basalt::log::info("basalt", "FileExpertSource: %lld exchange buffers of %llu bytes, %s", (long long) n,
+                      (unsigned long long) blob, xstage_pinned_ ? "page-locked" : "ordinary memory");
     return true;
 }
 
@@ -1420,6 +1422,25 @@ bool FileExpertSource::pinned(int64_t layer, int64_t expert) const {
     // a partial pin (CS-T): only the registered prefix
     return !complement_partial_ ||
            complement_offsets_[index] + layer_blob_bytes_[(size_t) layer] <= complement_pin_limit_;
+}
+
+const char* FileExpertSource::blob_where(int64_t layer, int64_t expert) const {
+    if (!complement_ready_ || layer < 0 || expert < 0 || layer >= n_layers_ || expert >= n_expert_) return "no RAM places";
+    const size_t index = (size_t) layer * (size_t) n_expert_ + (size_t) expert;
+    const uint64_t off = index < complement_offsets_.size() ? complement_offsets_[index] : kNoComplement;
+    if (off == kNoComplement) {
+        if (!override_.empty() && override_[index] != nullptr)
+            return xstage_pinned_ ? "exchange stage, page-locked" : "exchange stage, ordinary memory";
+        return "file mapping (no RAM place)";
+    }
+    if (off >= homes_start()) {
+        const int r = detail::home_region_find(homes_, off, layer_blob_bytes_[(size_t) layer]);
+        return r < 0 ? "home, no region" : homes_[(size_t) r].pinned ? "home, page-locked" : "home, ordinary memory";
+    }
+    if (off >= complement_bytes_) return top_pinned_ ? "top-up, page-locked" : "top-up, ordinary memory";
+    if (!complement_pinned_) return "complement, ordinary memory";
+    return complement_partial_ && off + layer_blob_bytes_[(size_t) layer] > complement_pin_limit_
+               ? "complement, past the pinned prefix" : "complement, page-locked";
 }
 
 void FileExpertSource::repin_join() {
