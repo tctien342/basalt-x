@@ -791,7 +791,8 @@ int main(int argc, char** argv) {
         float* h_peer = hmap<float>((size_t) K::kDmCap * H);
         float* h_ymiss = hmap<float>((size_t) K::kDmCap * H);
         const size_t xq_stride = (size_t) MT * H / 32 * 36;
-        const std::vector<int> Ts = a3b ? std::vector<int>{1, 3, 8, 9, 12, 16} : std::vector<int>{1, 3, 8};
+        // --wide N: windows of up to MT = kDmCap / N rows (a window holds kDmCap entries and the buffers MT rows)
+        const std::vector<int> Ts = a3b ? std::vector<int>{1, 3, 8, 9, 12, 16} : g_wide ? std::vector<int>{1, 3, (int) MT} : std::vector<int>{1, 3, 8};
         for (int T : Ts) {
             const int n = T * (int) KK;
             std::vector<int32_t> ids(n);
@@ -1678,6 +1679,7 @@ int main(int argc, char** argv) {
             const int pblocks = K::dec_moe_peer_blocks(L.gu_type == 42);
             ck(cudaSetDevice(0), "dev0");
             const int T = 3, n = T * (int) KK;
+            const int XO = (int) std::min<int64_t>(4, MT - T);   // the odd rings read x from row XO (4 when the buffers hold 7 rows or more; --wide 23 holds 5)
             // one routing for every ring; peer entries guaranteed
             std::vector<int32_t> ids(n);
             int np = 0;
@@ -1701,7 +1703,7 @@ int main(int argc, char** argv) {
                 }
                 for (int r = 0; r < rings; ++r) {
                     K::DmRouteArgs ra;
-                    ra.ids = d_ids; ra.x = dv[0].x + (size_t) (r % 2) * 4 * H;   // rings alternate inputs
+                    ra.ids = d_ids; ra.x = dv[0].x + (size_t) (r % 2) * XO * H;   // rings alternate inputs
                     ra.n_tok = T; ra.k = (int) KK; ra.n_embd = (int) H;
                     ra.n_expert = (int) NE; ra.layer = l; ra.res0 = d_res0; ra.res1 = peer_on ? d_res1 : nullptr;
                     ra.cache_base = dv[0].blob; ra.blob = (long long) L.bytes; ra.plan = d_plan; ra.xq = d_xq2;
@@ -1731,7 +1733,7 @@ int main(int argc, char** argv) {
                     G.ptr.push_back((unsigned long long) (dv[1].blob + (size_t) res1[ids[i]] * L.bytes));
                     G.start.push_back(e);
                     for (int j = i; j < n; ++j)
-                        if (ids[j] == ids[i]) { G.dst.push_back(j); G.tok.push_back(j / KK + 4); rows.push_back(j); ++e; }
+                        if (ids[j] == ids[i]) { G.dst.push_back(j); G.tok.push_back(j / KK + XO); rows.push_back(j); ++e; }
                 }
                 G.start.push_back(e);
                 G.upload();
