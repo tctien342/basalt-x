@@ -137,11 +137,15 @@ int main(int argc, char** argv) {
     auto d_row = [](int type) { return ggml_row_size((ggml_type) type, NFF); };
     struct Gu { int type; const char* name; };
     // gate/up: i-quants on both sets
-    for (Gu g : {Gu{18, "IQ3_XXS gate/up"}, Gu{21, "IQ3_S gate/up"}, Gu{16, "IQ2_XXS gate/up"}, Gu{17, "IQ2_XS gate/up"}, Gu{22, "IQ2_S gate/up"}}) {
+    for (Gu g : {Gu{18, "IQ3_XXS gate/up"}, Gu{21, "IQ3_S gate/up"}, Gu{16, "IQ2_XXS gate/up"}, Gu{17, "IQ2_XS gate/up"}, Gu{22, "IQ2_S gate/up"}, Gu{23, "IQ4_XS gate/up"}}) {
         const size_t row = gu_row(g.type), up = row * NFF, bytes = 2 * up;
         const int type = g.type;
         ops.push_back({g.name, "avx512", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::iq512_gu_rows(type, b, row, up, NH, pk, NT, ff, r0, r1); }, bytes});
         ops.push_back({g.name, "avx2", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::iq256_gu_rows(type, b, row, up, NH, pk, NT, ff, r0, r1); }, bytes});
+    }
+    {   // IQ3_XXS gate/up in kernel mode 1 (64-value groups, gathered grid rows; the same bits), which the base build never takes
+        const size_t row = gu_row(18), up = row * NFF, bytes = 2 * up;
+        ops.push_back({"IQ3_XXS gate/up", "avx2 g1", bytes, NFF, [=](const uint8_t* b, int r0, int r1, int) { cpu::iq256_gu_rows_mode_base(1, 18, b, row, up, NH, pk, NT, ff, r0, r1); }, bytes});
     }
     {   // Q4_K gate/up: AVX-512 CPUs run ggml's dot per token; AVX2 CPUs the multi-token kernel
         const size_t row = gu_row(12), up = row * NFF, bytes = 2 * up;
@@ -184,12 +188,28 @@ int main(int argc, char** argv) {
             for (int r = r0; r < r1; ++r) for (int k = 0; k < NT; ++k) t->vec_dot(NFF, &out[k][r], 0, b + r * drow, 0, ph0[k], 0, 1); }, dbytes});
         ops.push_back({"IQ4_NL down", "avx2", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::iq4nl256_down_rows(b, drow, NFF, ph0, NT, out, r0, r1); }, dbytes});
     }
+    {   // Q5_0 down: the multi-token K-quant/Q5_0 rows (kq_avx2.cpp) on Q8_0 activations, as the pool runs it
+        const size_t drow = d_row(6), dbytes = drow * NH;
+        ops.push_back({"Q5_0 down", "avx2", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::kq256_rows(6, b, drow, NFF, ph0, NT, out, r0, r1); }, dbytes});
+    }
     {   // Q2_0 down
         const size_t drow = d_row(42), dbytes = drow * NH;
         ops.push_back({"Q2_0 down", "avx512", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::q2_0_gguf_rows_multi(b, drow, NFF / 64, ph1, NT, out, r0, r1); }, dbytes});
         ops.push_back({"Q2_0 down", "avx2", dbytes, NH, [=](const uint8_t* b, int r0, int r1, int) { cpu::q2_0_gguf_rows_multi_avx2(b, drow, NFF / 64, ph1, NT, out, r0, r1); }, dbytes});
     }
 
+    if (const char* only = std::getenv("AVX_BENCH_OPS")) {   // comma-separated name substrings: time only those ops
+        const std::string all(only);
+        ops.erase(std::remove_if(ops.begin(), ops.end(), [&](const Op& op) {
+            for (size_t a = 0; a <= all.size();) {
+                size_t b = all.find(',', a);
+                if (b == std::string::npos) b = all.size();
+                if (b > a && std::string(op.name).find(all.substr(a, b - a)) != std::string::npos) return false;
+                a = b + 1;
+            }
+            return true;
+        }), ops.end());
+    }
     // a CPU without AVX-512 times only the sets it can run
     const bool avx512 = cpu::cpu_avx512_ok();
     if (!avx512) {
@@ -229,7 +249,7 @@ int main(int argc, char** argv) {
         size_t blk = 0;
         if (n.rfind("IQ3_XXS", 0) == 0) type = 18; else if (n.rfind("IQ3_S", 0) == 0) type = 21; else if (n.rfind("IQ2_XXS", 0) == 0) type = 16;
         else if (n.rfind("IQ2_XS", 0) == 0) type = 17; else if (n.rfind("IQ2_S", 0) == 0) type = 22; else if (n.rfind("Q4_K", 0) == 0) type = 12;
-        else if (n.rfind("NVFP4", 0) == 0) type = 40; else if (n.rfind("IQ4_NL", 0) == 0) type = 20; else if (n.rfind("Q2_0", 0) == 0) type = 42;
+        else if (n.rfind("NVFP4", 0) == 0) type = 40; else if (n.rfind("IQ4_XS", 0) == 0) type = 23; else if (n.rfind("Q5_0", 0) == 0) type = 6; else if (n.rfind("IQ4_NL", 0) == 0) type = 20; else if (n.rfind("Q2_0", 0) == 0) type = 42;
         blk = ggml_type_size((ggml_type) type);
         const size_t stride = (op.bytes + 63) & ~size_t(63);
         std::vector<uint8_t> mem(stride * E + 64);
