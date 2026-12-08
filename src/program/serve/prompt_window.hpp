@@ -61,11 +61,12 @@ bool prompt_window_queue(std::deque<std::string>& lines, std::vector<Slot>& slot
     return false;
 }
 
-/// Between two prompt chunks, run at least one ready window. Start another while less than half the chunk time has elapsed.
+/// Between two prompt chunks (or slices), run at least one ready window. Start another while less than `share_pct` percent
+/// of the chunk time has elapsed (a model that reads in slices asks for less than the default half).
 template <class Clock, class Ready, class Next>
-bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next) {
+bool prompt_decode_windows(std::chrono::time_point<Clock> chunk_start, Ready ready, Next next, int share_pct = 50) {
     const auto start = Clock::now();
-    const auto budget = (start - chunk_start) / 2;
+    const auto budget = (start - chunk_start) * std::max(0, share_pct) / 100;
     do {
         if (!ready()) break;
         if (!next()) return false;
