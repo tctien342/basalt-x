@@ -1365,6 +1365,9 @@ def make_handler(target: Service | Router):
                                                                       arm.alias, path), cancel)
             except systemone.Cancelled:
                 raise ClientGone from None
+            except systemone.Busy as e:     # the queue is full: nothing of this request ran, the client asks again later
+                return self._json(503, {"error": {"type": "server_error", "message": f"{e}; try again in {e.retry_after} s"}},
+                                  {"Retry-After": str(e.retry_after)})
             except Exception as e:      # the reply is an empty 500 (or a 400): the class and message of what failed go to the log
                 print(f"[server] warning: {path} failed: {type(e).__name__}: {e}", flush=True)
                 raise

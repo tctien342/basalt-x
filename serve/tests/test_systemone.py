@@ -375,6 +375,117 @@ class Hierarchical(unittest.TestCase):
         self.assertEqual(err, ["cancelled"])
 
 
+    def hold_gate(self, n, cap):
+        """A gate with `n` requests in flight (held until `release` is set) and `cap` waiting: (gate, release, waiters' order)."""
+        gate, release, order, threads = s1.Gate(n, cap), threading.Event(), [], []
+        entered = threading.Barrier(n + 1)
+
+        def runner():
+            with gate.slot(threading.Event(), True):
+                entered.wait(2)
+                release.wait(5)
+
+        def waiter(name):
+            with gate.slot(threading.Event(), True):
+                order.append(name)
+        for _ in range(n):
+            threads.append(threading.Thread(target=runner))
+            threads[-1].start()
+        entered.wait(2)
+        for name in range(cap):
+            threads.append(threading.Thread(target=waiter, args=(name,)))
+            threads[-1].start()
+            time.sleep(0.05)
+        self.addCleanup(release.set)
+        return gate, release, order, threads
+
+    def test_a_full_queue_refuses_the_next_call_and_the_waiting_ones_finish_in_order(self):
+        gate, release, order, threads = self.hold_gate(2, 3)
+        self.assertEqual((gate.running, len(gate.queue)), (2, 3))
+        with self.assertRaises(s1.Busy) as refused:
+            with gate.slot(threading.Event(), True):
+                self.fail("ran")
+        self.assertGreaterEqual(refused.exception.retry_after, 1)
+        self.assertIsInstance(refused.exception.retry_after, int)
+        self.assertEqual(len(gate.queue), 3)                                  # the refused one never queued
+        with gate.slot(threading.Event()):                                     # the rest of an admitted call is not refused
+            pass
+        release.set()
+        for t in threads:
+            t.join(3)
+        self.assertEqual(order, [0, 1, 2])
+
+    def test_a_cancelled_waiter_gives_its_place_back(self):
+        gate, release, order, threads = self.hold_gate(1, 0)                   # one runs, nobody waits
+        gate.cap = 1
+        gone, err = threading.Event(), []
+
+        def leaver():
+            try:
+                with gate.slot(gone):
+                    err.append("ran")
+            except s1.Cancelled:
+                err.append("cancelled")
+        t = threading.Thread(target=leaver)
+        t.start()
+        time.sleep(0.1)
+        with self.assertRaises(s1.Busy):                                       # one waits: the cap of 1 is reached
+            with gate.slot(threading.Event(), True):
+                pass
+        gone.set()
+        t.join(2)
+        self.assertEqual((err, len(gate.queue)), (["cancelled"], 0))
+        got = []
+
+        def late():
+            with gate.slot(threading.Event(), True):
+                got.append("ran")
+        t = threading.Thread(target=late)
+        t.start()
+        time.sleep(0.1)
+        self.assertEqual((len(gate.queue), got), (1, []))                      # queued now, not refused
+        release.set()
+        t.join(3)
+        self.assertEqual(got, ["ran"])
+
+    def test_an_idle_gate_never_refuses(self):
+        gate = s1.Gate(2, 1)
+        for _ in range(5):
+            with gate.slot(threading.Event(), True):
+                with gate.slot(threading.Event(), True):                      # both in flight, nobody waits: no refusal
+                    pass
+        self.assertEqual(s1.Gate(1).cap, None)
+        gate = s1.Gate(1)                                                      # no cap: never refused
+        gate.queue.extend(object() for _ in range(100))
+        gate.running = 1
+        self.assertIsNone(gate.cap)
+        self.assertEqual(s1.parse_decisions("t", {"arms": {"d": {"alias": "a"}}, "max_slots": 5}, {"a"}).gate.cap, 5)
+
+    def test_no_bridge_timeout_is_shorter_than_the_longest_wait_a_refusal_promises(self):
+        from serve.engine import process
+        self.assertGreater(process.ENGINE_SILENCE_S, s1.RETRY_MAX_S)           # the watchdog on a decision's block outlasts any queue
+        gate = s1.Gate(1, 1)
+        self.assertEqual(gate.cap, 1)                                          # a waiter has no timeout of its own (see Gate.slot)
+
+    def test_retry_after_is_the_queue_over_the_recent_rate(self):
+        gate, now = s1.Gate(2, 16), 1000.0
+        with patch.object(s1.time, "monotonic", lambda: now):
+            gate.queue.extend(object() for _ in range(16))
+            self.assertEqual(gate.retry_after(), 8)                            # no completions: 2 a second, 16 waiting
+            gate.done.extend(now - i * 0.5 for i in range(20))                 # 20 in the last 10 s: 2 a second
+            self.assertEqual(gate.retry_after(), 8)
+            gate.done.extend(now - 0.1 * i for i in range(100))                # 100 more in the last 10 s: 12 a second
+            self.assertEqual(gate.retry_after(), 2)                            # ceil(16 / 12)
+            gate.done.clear()
+            gate.done.extend(now - 20 - i for i in range(50))                  # all older than the window: the default again
+            self.assertEqual(gate.retry_after(), 8)
+            gate.queue.clear()
+            self.assertEqual(gate.retry_after(), 1)                            # at least one second
+            gate.queue.extend(object() for _ in range(1000))
+            gate.done.extend(now - 9.9 for _ in range(2))                      # 0.2 a second: 5000 s, at most a minute
+            self.assertEqual(gate.retry_after(), 60)
+
+
 class Config(unittest.TestCase):
     aliases = {"qwen4-35b-base": [], "qwen4-decision-system15": ["x"], "qwen4-decision-system1": ["y"]}
     block = {"default": "system-1.5", "max_slots": 2, "arms": {
@@ -536,6 +647,44 @@ class Http(unittest.TestCase):
         self.assertEqual((usage["output_tokens"], usage["cached_tokens"]), (0, 21))      # 3 prompts, 7 reused each
         self.assertEqual(usage["input_tokens"], sum(len(PromptText.ids(PromptText(LabelTok(), c["text"]))) for c in self.engine.calls))
         self.assertEqual(len(self.engine.calls), 3)
+
+    def test_a_full_decision_queue_answers_503_with_retry_after_at_once(self):
+        self.start(delay=0.6)                                        # max_slots 2: two in flight, two may wait
+        one = {"refund": self.QUESTIONS["refund"]}
+        out, began = [], time.monotonic()
+
+        def call(i):
+            t0 = time.monotonic()
+            out.append((i, *self.post("/v1/systemone", {"state": f"state {i}", "questions": one}), time.monotonic() - t0))
+        threads = []
+        for i in range(6):
+            threads.append(threading.Thread(target=call, args=(i,)))
+            threads[-1].start()
+            time.sleep(0.05)                                         # in this order: the first four are admitted
+        for t in threads:
+            t.join(20)
+        by = {i: (code, body, headers, took) for i, code, body, headers, took in out}
+        self.assertEqual(sorted(i for i, v in by.items() if v[0] == 200), [0, 1, 2, 3])
+        for i in (4, 5):
+            code, body, headers, took = by[i]
+            self.assertEqual(code, 503, body)
+            self.assertEqual(body["error"]["type"], "server_error")
+            self.assertIn("try again in", body["error"]["message"])
+            self.assertTrue(headers["Retry-After"].isdigit() and int(headers["Retry-After"]) >= 1, headers)
+            self.assertLess(took, 0.4)                               # at once: well before a decision of 0.6 s ends
+        self.assertEqual(self.engine.peak, 2)                        # never more than max_slots in flight
+        self.assertEqual(len(self.engine.calls), 4)                  # the refused two never reached the engine
+        starts = [c["start"] for c in sorted(self.engine.calls, key=lambda c: c["start"])]
+        self.assertEqual(starts, sorted(starts))                     # the waiting ones ran after the two in flight
+        code, body, _ = self.post("/v1/systemone", {"state": "again", "questions": one})
+        self.assertEqual(code, 200, body)                            # the queue drained: the same call is served
+
+    def test_a_decision_queue_that_is_not_full_never_refuses(self):
+        self.start(delay=0.05)
+        one = {"refund": self.QUESTIONS["refund"]}
+        for i in range(4):                                           # one after another: nothing waits
+            code, body, _ = self.post("/v1beta/decisions", {"input": [{"type": "text", "text": f"s{i}"}], "questions": one})
+            self.assertEqual(code, 200, body)
 
     def test_server_timing_header_carries_the_engines_figures(self):
         self.start()

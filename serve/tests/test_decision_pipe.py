@@ -22,12 +22,12 @@ from unittest import mock
 from serve.api import logprobs
 from serve.engine.process import ProcessEngine
 
-FAKE = r'''import queue, sys, threading
+FAKE = r'''import queue, sys, threading, time
 args = sys.argv[1:]
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default
 fit, batch, gather = int(opt("--fit", 4)), int(opt("--decision-batch", 0)), int(opt("--gather", 1))
-cont, late = "--cont" in args, float(opt("--late", 0.15))
+cont, late, hold = "--cont" in args, float(opt("--late", 0.15)), float(opt("--hold", 0))
 log, lock = open(opt("--log"), "a"), threading.Lock()
 def note(text):
     with lock:
@@ -105,6 +105,8 @@ def main():
                 group.append(nxt)
         for g in group:
             seen.add(int(g.split()[-1][1:]))
+        if hold:                       # the engine's duty-cycle gate while a chat request runs: the pass waits, the lines stay unanswered
+            time.sleep(hold)
         for g in group:
             answer(g)
 try:
@@ -117,13 +119,14 @@ except BaseException:
 
 
 class Pipe(unittest.TestCase):
-    def engine(self, d: str, decision_batch: int = 8, gather: int = 8, cont: bool = False, late: float = 0.15):
+    def engine(self, d: str, decision_batch: int = 8, gather: int = 8, cont: bool = False, late: float = 0.15, hold: float = 0):
         script = Path(d) / "fake_engine.py"
         script.write_text(FAKE, encoding="utf-8")
         self.log = Path(d) / "events.log"
         real = subprocess.Popen
         extra = ["--max-running", "4", "--fit", "4", "--log", str(self.log), "--gather", str(gather),
-                 *(["--decision-batch", str(decision_batch)] if decision_batch else []), *(["--cont", "--late", str(late)] if cont else [])]
+                 *(["--decision-batch", str(decision_batch)] if decision_batch else []), *(["--cont", "--late", str(late)] if cont else []),
+                 *(["--hold", str(hold)] if hold else [])]
         with mock.patch.object(subprocess, "Popen", lambda cmd, **kw: real([sys.executable, str(script), *cmd[1:]], **kw)):
             engine = ProcessEngine("basalt", extra)
         return engine
@@ -238,6 +241,23 @@ class Pipe(unittest.TestCase):
             engine.unload()
             events = self.events()
         self.assertEqual([int(e.split()[1]) for e in events if e.startswith("in ")], [4, 4, 4])
+
+    def test_a_pass_the_engine_holds_back_is_waited_for_and_a_cancel_leaves_the_others_alone(self):
+        # the engine's duty-cycle gate (chat running): the lines are written, the answers come seconds later. Nothing on the bridge
+        # side ends a decision for waiting (the silence watchdog is ENGINE_SILENCE_S, and every line of a running chat resets it), a
+        # cancelled one is read to the end of its own block (the engine is at the line of another request), the rest are unaffected
+        ks = list(range(21, 29))
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d, hold=2.0)
+            began = time.monotonic()
+            got = self.run_all(engine, ks, cancel_after=24)
+            took = time.monotonic() - began
+            engine.unload()
+            events = self.events()
+        self.assertGreaterEqual(took, 2.0)
+        self.check_blocks(got, ks)
+        self.assertNotIn("stop", events)
+        self.assertEqual([e.split()[0] for e in events], ["in"] * 8 + ["out"] * 8)
 
     def test_no_decision_batch_in_info_the_lines_go_one_at_a_time(self):
         ks = list(range(31, 39))

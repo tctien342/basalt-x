@@ -57,6 +57,14 @@ class Cancelled(Exception):
     """The client left: the outstanding engine requests were cancelled."""
 
 
+class Busy(Exception):
+    """The decision queue is full: the request was refused before any of it ran. `retry_after`: whole seconds (>= 1), see Gate."""
+
+    def __init__(self, retry_after: int, waiting: int):
+        super().__init__(f"{waiting} decision requests are already waiting for a slot")
+        self.retry_after, self.waiting = retry_after, waiting
+
+
 # ---- the config: serve.json model entry "decisions" ----
 
 CAL_KEYS = ("temperature_choice", "temperature_noul", "temperature_score", "noul_yes_bias", "choice_prior_biases")
@@ -110,16 +118,37 @@ def parse_calibration(where: str, value) -> Calibration:
     return Calibration(**out)
 
 
-class Gate:
-    """At most `n` decision engine requests in flight, the oldest waiter first, a waiter leaving when `cancel` is set."""
+RATE_WINDOW_S = 10.0                    # Gate: the completions of the last 10 s give the service rate
+RATE_DEFAULT = 2.0                      # ... and with fewer than two of them, 2 a second (the engine's rate while a chat request runs)
+RETRY_MAX_S = 60
 
-    def __init__(self, n: int):
-        self.n, self.running, self.queue, self.cv = n, 0, collections.deque(), threading.Condition()
+
+class Gate:
+    """At most `n` decision engine requests in flight, the oldest waiter first, a waiter leaving when `cancel` is set.
+    `cap`: how many may wait beyond the ones in flight; a request that would be the next one over it is refused at once
+    (`Busy`, see `slot`). A waiter has no time limit of its own: it waits until its turn or until `cancel` is set."""
+
+    def __init__(self, n: int, cap: int | None = None):
+        self.n, self.cap, self.running, self.queue, self.cv = n, cap, 0, collections.deque(), threading.Condition()
+        self.done = collections.deque(maxlen=256)      # when each engine request that ran ended, oldest first
+
+    def retry_after(self) -> int:
+        """Seconds a refused client should wait (caller holds `cv`): the waiting requests over the service rate, which is the
+        completions of the last RATE_WINDOW_S seconds over that time (RATE_DEFAULT a second when there are fewer than two),
+        rounded up, at least 1 and at most RETRY_MAX_S: about when the queue has drained, as the retry would see it."""
+        now = time.monotonic()
+        recent = [t for t in self.done if now - t <= RATE_WINDOW_S]
+        rate = len(recent) / RATE_WINDOW_S if len(recent) >= 2 else RATE_DEFAULT
+        return max(1, min(RETRY_MAX_S, math.ceil(len(self.queue) / rate)))
 
     @contextlib.contextmanager
-    def slot(self, cancel: threading.Event):
+    def slot(self, cancel: threading.Event, admit: bool = False):
+        """One engine request's place. `admit`: the first request of a call, which the cap may refuse (Busy) when it has to
+        wait and `cap` requests already do; the rest of an admitted call is never refused."""
         ticket = object()
         with self.cv:
+            if admit and self.cap is not None and (self.running >= self.n or self.queue) and len(self.queue) >= self.cap:
+                raise Busy(self.retry_after(), len(self.queue))
             self.queue.append(ticket)
             try:
                 while not (self.running < self.n and self.queue[0] is ticket):
@@ -138,6 +167,7 @@ class Gate:
         finally:
             with self.cv:
                 self.running -= 1
+                self.done.append(time.monotonic())
                 self.cv.notify_all()
 
 
@@ -146,7 +176,7 @@ class Decisions:
 
     def __init__(self, default: str, arms: dict[str, Arm], max_slots: int):
         self.default, self.arms, self.max_slots = default, arms, max_slots
-        self.gate = Gate(max_slots)
+        self.gate = Gate(max_slots, max_slots)         # as many may wait as are in flight
         self._tokens = None
         self._lock = threading.Lock()
 
@@ -639,8 +669,8 @@ def plan(q: Question, system: str, tokens: Tokens, cal: Calibration, beta: bool)
 def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cancel: threading.Event) -> Result:
     """Answer every question. `ask(prompt) -> Reply` sends one engine request (thread-safe). The first prompt goes alone
     (it reads the state, which the engine checkpoints), the rest follow concurrently, `decisions.max_slots` at a time
-    across the whole bridge. A client that leaves (`cancel`) raises Cancelled; any other failure sets `cancel` to stop
-    the rest and is raised."""
+    across the whole bridge. A client that leaves (`cancel`) raises Cancelled; a full queue (`Gate.cap`) refuses the call with
+    Busy before anything ran; any other failure sets `cancel` to stop the rest and is raised."""
     system = system_for(req.questions)
     plans = [plan(q, system, tokens, arm.calibration, req.beta) for q in req.questions]
     count, total = threading.Lock(), {"in": 0, "cached": 0}
@@ -649,11 +679,11 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
     # a state is read once for the prompts that follow it: a call with one engine prompt has none, and sends no mark
     share = sum(len(p) for p, _ in plans) >= 2
 
-    def call(prompt: Prompt) -> Reply:
+    def call(prompt: Prompt, admit: bool = False) -> Reply:
         if not share:
             prompt = replace(prompt, mark=False)
         waited = time.monotonic()
-        with decisions.gate.slot(cancel):
+        with decisions.gate.slot(cancel, admit):
             entered = time.monotonic()
             reply = ask(prompt)
         reply.timing.queue += (entered - waited) * 1000.0
@@ -706,7 +736,7 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
         return done
 
     try:
-        warm = call(plans[0][0][0])             # the first prompt alone: its slot reads the state and checkpoints it
+        warm = call(plans[0][0][0], True)       # the first prompt alone: its slot reads the state and checkpoints it (the queue may refuse it: Busy)
         futures = [start(p, t, warm if i == 0 else None) for i, (p, t) in enumerate(plans)]
         finished, _ = wait(futures, return_when=FIRST_EXCEPTION)
         for f in finished:
