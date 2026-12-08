@@ -271,11 +271,18 @@ void Verifier::collect_profile() {
             prev = x;
         }
         if (l + 1 < L) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
-        // slot 30: the combine's poll for the peers' (CUDA1) rows ended (dec_moe_combine, device-planned tail): the
-        // part of stage 24 spent waiting for CUDA1 moves to stage 30
-        if (const double pw = gap(at(l, 30), at(l, 23)); pw > 0 && at(l, 24) >= at(l, 30)) {
-            prof_sum_[kind][30] += pw;
-            prof_sum_[kind][24] -= pw;
+        // slot 30: the time CUDA1's done word was seen (device-planned tail), stamped by whichever launch polls it: the
+        // TAG combine (production: inside stage 24) or dm_wait_kernel (--wait-stats: inside stage 23).  The CUDA1-bound
+        // part of that stage moves to stage 30.
+        if (const unsigned long long p30 = at(l, 30); p30 != 0) {
+            int from = 0;
+            if (at(l, 23) != 0 && p30 >= at(l, 23) && at(l, 24) >= p30) from = 23;        // in the combine
+            else if (at(l, 22) != 0 && p30 >= at(l, 22) && at(l, 23) >= p30) from = 22;   // in the wait kernel
+            if (from != 0) {
+                const double pw = gap(p30, at(l, from));
+                prof_sum_[kind][30] += pw;
+                prof_sum_[kind][from + 1] -= pw;
+            }
         }
         const double dn = gap(at(l, 27), at(l, 0)), dd = gap(at(l, 28), at(l, 27)), du = gap(at(l, 1), at(l, 28));
         if (dn > 0 && dd > 0 && du > 0) {   // the split exists: show it split, not twice
