@@ -106,10 +106,10 @@ class Continuation(unittest.TestCase):
                 self.assertIn('"value":"10"', suffix)
                 self.assertTrue(suffix.endswith("\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n"), suffix)
                 self.assertEqual(sampling[REPLY_KEY], len(a))
-                # xhigh is max here (the template has no level above it): the wide expert routing is asked for
+                # only max asks for the wide expert routing; xhigh is the template's own level
                 wide = svc.tok.encode("</think>", parse_special=True)
                 self.assertEqual(len(wide), 1)
-                self.assertEqual(sampling.get("_think_wide"), wide[0])
+                self.assertEqual(sampling.get("_think_wide"), wide[0] if effort == "max" else None)
 
     def test_the_template_renders_the_same_turn_from_history(self):
         # the private turn is the text the template itself writes for a call and its result
@@ -173,15 +173,15 @@ class Continuation(unittest.TestCase):
 
 
 class MaxThinking(unittest.TestCase):
-    def test_xhigh_and_max_are_max_thinking_high_is_not(self):
+    def test_only_max_is_max_thinking_xhigh_stays_the_templates_level(self):
         svc, _ = service(["OK"])
-        for effort, is_max in (("low", False), ("medium", False), ("high", False), ("xhigh", True), ("max", True)):
+        for effort, is_max in (("low", False), ("medium", False), ("high", False), ("xhigh", False), ("max", True), ("maximum", True)):
             with self.subTest(effort=effort):
                 messages, tools, kwargs = openai_to_messages(
                     {"messages": [{"role": "user", "content": "2+2?"}], "reasoning_effort": effort})
                 ids, _, _ = svc.prepare(messages, tools, kwargs, 64)
                 self.assertEqual(isinstance(ids, (_MaxThinkingIds, _MaxThinkingText)), is_max)
-                level = {"low": "low", "medium": "medium"}.get(effort, "xhigh")
+                level = {"low": "low", "medium": "medium"}.get(effort, "xhigh")   # max renders as the template's xhigh
                 prompt = svc.tok.decode(list(ids.ids() if hasattr(ids, "ids") else ids))
                 self.assertIn(f"Reasoning effort is set to {level}.", prompt) if level != "medium" else None
 

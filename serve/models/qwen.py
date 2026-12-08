@@ -17,6 +17,7 @@ class Qwen(Dialect):
     video_marker = "<|vision_start|><|video_pad|><|vision_end|>"
     grammar_bans_thinking = True        # a prompt with thinking off already holds its <think></think>
     mini_turns = mini_batch.QWEN_TURNS  # --mini-tools-helper: the private engine_mini_batch tool
+    own_xhigh = True                    # a client's xhigh stays xhigh (the template's level); only max is max thinking
     max_thinking = True                 # reasoning_effort max (the engine's `--target-k-thinking-num` decides whether it widens)
     # chat_template.jinja: tools and several calls per turn, the efforts xhigh/medium/low, a leading system turn,
     # and `preserve_thinking`
