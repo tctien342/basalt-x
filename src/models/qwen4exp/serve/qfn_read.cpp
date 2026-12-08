@@ -378,8 +378,7 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
     // a looped slot's part is read chunk by chunk through the looped sequence (read_looped), never across the tier cards
     const int64_t lchunk = loop_slot_ >= 0 ? loop_chunk() : 0;
     const SplitPlan split = lchunk > 0 ? SplitPlan{} :
-        split_plan(a0, b0, rt_.ss.host_lease ? "shared host KV uses one QSA stage" :
-                           rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+        split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
     bool ok = lend(b0 - a0, e, lchunk > 0 ? lchunk : split.chunk, lchunk > 0 ? 0 : split.head);
     bool ran = true;
     if (ok) {

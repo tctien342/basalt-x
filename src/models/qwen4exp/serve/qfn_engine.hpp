@@ -621,6 +621,7 @@ private:
     /// prompt paths (Prefill::set_segments).  False with `e` when this engine cannot read them together.
     bool multi_read_setup(int b, const basalt::model::PrefillRequest& r, std::vector<int64_t>& tok, std::string& e);
     bool read_finish(int b, std::string& e);
+    bool read_pause(std::string& e);   ///< between two slices of one read: the loan is refilled and the prompt paths rebound, the read stays open
     // ---- decisions read slotless (qfn_decision.cpp)
     std::vector<std::unique_ptr<DecisionRoot>> dec_roots_;   ///< the stored roots (host memory); the least recently used goes first when full
     RootSeen dec_seen_;                                      ///< the prefixes decisions showed lately: a root is captured the second time

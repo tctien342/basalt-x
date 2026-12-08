@@ -109,6 +109,7 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     v.lora = t.lora;
     v.wide = t.wide;
     v.rope_prof = t.rope_prof;
+    if (stage == 0) v.host_lease = t.host_lease;   // the slot's own pages (`ss`'s are the solo session's)
     v.gdn_state = t.gdn_state;
     v.qsa_states = t.qsa_states;
     if (stage > 0) return;   // the PLE block runs on the stage that holds layer 1
@@ -917,6 +918,10 @@ bool QfnEngine::read_windows(QfnSession& self, const int64_t* ids, int64_t a, in
 
 bool QfnEngine::read_finish(int b, std::string& e) {
     reading_.erase(b);
+    return read_pause(e);
+}
+
+bool QfnEngine::read_pause(std::string& e) {
     sp.set_ple_warm(nullptr, 0, 0, 0);
     QfnRead rd(*this, nullptr, nullptr, 0);
     const bool ok = rd.finish(e);

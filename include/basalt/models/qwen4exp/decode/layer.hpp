@@ -42,6 +42,7 @@
 #include <cstdlib>
 #include <cstdint>
 #include <functional>
+#include <span>
 #include <string>
 #include <vector>
 #include "basalt/log.hpp"
@@ -374,7 +375,8 @@ using DeviceCopy2D =
 /// Copies the K/V and pooled keys of cells [cell0, cell1), and the indexer's tail, spare and block position, from `src`
 /// into `dst` (both whole in VRAM, one format) through `copy` (and `copy_2d` when a side is strided via QsaKvGroup).
 bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometry& g, int64_t cell0, int64_t cell1,
-                          const DeviceCopy& copy, std::string& err, const DeviceCopy2D& copy_2d = {});
+                          const DeviceCopy& copy, std::string& err, const DeviceCopy2D& copy_2d = {},
+                          std::span<const int32_t> dst_pages = {}, std::span<const int32_t> src_pages = {});
 
 // ================================ PER-STAGE TIMING, DEBUG ONLY ================================
 //

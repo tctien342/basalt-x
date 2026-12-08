@@ -1017,10 +1017,12 @@ void qsa_prompt_state_clear(const QsaState& st, const ModelGeometry& g, void* st
 }
 
 bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometry& g, int64_t cell0, int64_t cell1,
-                          const DeviceCopy& copy, std::string& err, const DeviceCopy2D& copy_2d) {
+                          const DeviceCopy& copy, std::string& err, const DeviceCopy2D& copy_2d,
+                          std::span<const int32_t> dst_pages, std::span<const int32_t> src_pages) {
     const QsaShapes s = qsa_shapes(g);
-    if (dst.host.host_pages || src.host.host_pages) {
-        err = "direct QSA state copy cannot copy leased host pages";
+    // a state on leased host pages holds its cells in the pool's physical pages: the lease's ids map them
+    if ((dst.host.host_pages != nullptr) != !dst_pages.empty() || (src.host.host_pages != nullptr) != !src_pages.empty()) {
+        err = "a QSA state copy of leased host pages needs that lease's page ids (and only a leased state takes them)";
         return false;
     }
     if (dst.kv_mode == 2 || src.kv_mode == 2 || (dst.kv_mode == 1 && !dst.host.present()) ||
@@ -1063,13 +1065,27 @@ bool qsa_state_copy_cells(QsaState& dst, const QsaState& src, const ModelGeometr
         arrs = {{dh ? dst.host.k_pool : dst.k_pool, sh ? src.host.k_pool : src.k_pool, code * 2},
                 {dh ? dst.host.v_pool : dst.v_pool, sh ? src.host.v_pool : src.v_pool, code * 2}};
     const int64_t p0 = cell0 / s.page_size, p1 = (cell1 + s.page_size - 1) / s.page_size;
+    if ((!dst_pages.empty() && (int64_t) dst_pages.size() < p1) || (!src_pages.empty() && (int64_t) src_pages.size() < p1)) {
+        err = "a QSA state copy past the cells a lease holds";
+        return false;
+    }
     bool ok = true;
     for (const Arr& a : arrs) {
         const size_t dst_pitch = (size_t) (a.page * dst_mul);
         const size_t src_pitch = (size_t) (a.page * src_mul);
         uint8_t* dp = (uint8_t*) a.d + (size_t) p0 * dst_pitch;
         const uint8_t* sp = (const uint8_t*) a.s + (size_t) p0 * src_pitch;
-        if (dst_mul == 1 && src_mul == 1) {
+        if (!dst_pages.empty() || !src_pages.empty()) {
+            // each logical page at its physical place; neighbours that are also neighbours there go in one copy
+            const auto at = [](std::span<const int32_t> ids, int64_t p) { return ids.empty() ? p : (int64_t) ids[(size_t) p]; };
+            for (int64_t p = p0; ok && p < p1;) {
+                int64_t n = 1;
+                while (p + n < p1 && at(dst_pages, p + n) == at(dst_pages, p) + n && at(src_pages, p + n) == at(src_pages, p) + n) ++n;
+                ok = copy((uint8_t*) a.d + (size_t) at(dst_pages, p) * dst_pitch, (const uint8_t*) a.s + (size_t) at(src_pages, p) * src_pitch,
+                          (uint64_t) n * a.page);
+                p += n;
+            }
+        } else if (dst_mul == 1 && src_mul == 1) {
             ok = ok && copy(dp, sp, (uint64_t) (p1 - p0) * a.page);
         } else if (copy_2d) {
             ok = ok && copy_2d(dp, dst_pitch, sp, src_pitch, (size_t) a.page, (size_t) (p1 - p0));
