@@ -196,15 +196,22 @@ class Service:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
         info = getattr(self.engine, "info", None) or {}
         return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
-                        getattr(self, "loop_depth", 0))
+                        getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)))
 
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask> and loop=True as it names them."""
+        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True and rope=True as it names them."""
         v = self.variants().get(self.request_model)
         if v is None:
             return {}
         return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
-                **({"loop": True} if v.loop else {})}
+                **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
+
+    def request_context(self) -> int:
+        """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the
+        engine reports no profiles)."""
+        v = self.variants().get(self.request_model)
+        ctx_for = getattr(self.engine, "context_for", None)
+        return ctx_for(bool(v and v.rope)) if ctx_for is not None else self.engine.max_context
 
     @property
     def request_model(self) -> str:
@@ -1533,7 +1540,7 @@ class Service:
         answer cap with the engine (clip: cut to the room the context leaves)."""
         text, plain, cuts = self.render_text(messages, tools, kwargs)
         tail = self.dialect.nothink_lead + force if force and kwargs.get("enable_thinking", True) is False else ""
-        ctx = self.engine.max_context
+        ctx = self.request_context()
         if ctx <= 0:
             if getattr(self.engine, "starting", False):
                 raise EngineStarting("the engine is starting (a minute or two); try again shortly")
@@ -1654,7 +1661,7 @@ class Service:
 
     def _fit(self, ids, kwargs, max_new):
         """(ids, thinking, max_new) with the answer cap settled against the context."""
-        ctx = self.engine.max_context
+        ctx = self.request_context()
         if ctx <= 0:
             if getattr(self.engine, "starting", False):   # starting, not an oversized prompt
                 raise EngineStarting("the engine is starting (a minute or two); try again shortly")
@@ -1958,7 +1965,7 @@ class Service:
                         if forced_now and has_grammar:
                             if isinstance(ids, PromptText) and ids.tail:
                                 tail_n = len(self.tok.encode(ids.tail, parse_special=True))
-                                ids, max_new = ids.resolve(max_new, self.engine.max_context)
+                                ids, max_new = ids.resolve(max_new, self.request_context())
                                 gprompt0 = len(ids) - tail_n
                             elif not isinstance(ids, PromptText):
                                 tail_n = len(self.tok.encode(opening_text, parse_special=True))
@@ -2046,7 +2053,7 @@ class Service:
                                     pt_settled = True
                                     # the engine checked this pass's cap, which a thinking budget may have lowered:
                                     # the whole cap must fit before a token goes out, as an id prompt's does
-                                    ctx = self.engine.max_context or getattr(self.engine, "known_ctx", 0)
+                                    ctx = self.request_context() or getattr(self.engine, "known_ctx", 0)
                                     if not ids.clip and ctx > 0 and ids.n + CTX_SLACK + max_new > ctx:
                                         raise overflow_error(ids.n, max_new, ctx)
                                     if ids.max_new and ids.max_new < cap:
@@ -2058,7 +2065,7 @@ class Service:
                                     # unclipped and max_new stayed at ctx - CTX_SLACK; lower it to the actual room left
                                     # after ids.n so a wrap-up continuation pass does not overflow the context (#595).
                                     if ids.clip:
-                                        ctx_now = self.engine.max_context or getattr(self.engine, "known_ctx", 0)
+                                        ctx_now = self.request_context() or getattr(self.engine, "known_ctx", 0)
                                         room = ctx_now - CTX_SLACK - ids.n
                                         if room >= 1:
                                             max_new = min(max_new, n_pass0 + room)
