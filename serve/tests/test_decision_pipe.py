@@ -23,6 +23,7 @@ from serve.api import logprobs
 from serve.engine.process import ProcessEngine
 
 FAKE = r'''import queue, sys, threading, time
+dnow = threading.Event()
 args = sys.argv[1:]
 def opt(name, default=None):
     return args[args.index(name) + 1] if name in args else default
@@ -55,6 +56,9 @@ def reader():
                 answer(l)
             else:
                 lines.put(l)
+        elif l == "DNOW":
+            note("dnow")
+            dnow.set()
         elif l.startswith(("STOP", "BSTOP")):
             note("stop")
         elif l.startswith("PMATCH "):
@@ -108,8 +112,9 @@ def main():
                 group.append(nxt)
         for g in group:
             seen.add(int(g.split()[-1][1:]))
-        if hold:                       # the engine's duty-cycle gate while a chat request runs: the pass waits, the lines stay unanswered
-            time.sleep(hold)
+        if hold:                       # the engine's duty-cycle gate while a chat request runs: the pass waits, the lines stay unanswered, DNOW opens it
+            dnow.wait(hold)
+            dnow.clear()
         for g in group:
             answer(g)
 try:
@@ -262,14 +267,12 @@ class Pipe(unittest.TestCase):
         self.assertNotIn("stop", events)
         self.assertEqual([e.split()[0] for e in events], ["in"] * 8 + ["out"] * 8)
 
-    def test_a_chat_request_after_queued_decisions_is_written_after_their_blocks_were_read(self):
-        # Follow-up 16: the engine takes a chat line ahead of the decision lines it holds (the fake answers it at once). The bridge
-        # never has both outstanding: a chat request takes the control lines `ctl` alone, and the pipeline holds them until its last
-        # block is read, so no chat block can arrive between decision blocks and each reader gets its own. The price is the chat
-        # request's admission: it waits for the held pass (the figure asserted below is that wait)
+    def chat_after_decisions(self, chats: int = 1, hold: float = 2.0):
+        """Four decisions queued behind a held pass (the engine's duty-cycle gate), then `chats` chat requests: (events, decision
+        picks, chat results, the chats' waits)."""
         ks = [11, 12, 13, 14]
         with tempfile.TemporaryDirectory() as d:
-            engine = self.engine(d, hold=1.0, gather=4)
+            engine = self.engine(d, hold=hold, gather=4)
             got, chat, errors = {}, {}, []
 
             def decision(k):
@@ -280,11 +283,11 @@ class Pipe(unittest.TestCase):
                         pick = t
                 got[k] = pick
 
-            def talk():
+            def talk(i):
                 began = time.monotonic()
                 try:
-                    chat["pick"] = [t for t in engine.generate([5, 6, 7, 60], 1, {"temperature": 0.0}, threading.Event()) if t is not None]
-                    chat["took"] = time.monotonic() - began
+                    chat[i] = ([t for t in engine.generate([5, 6, 7, 60 + i], 1, {"temperature": 0.0}, threading.Event()) if t is not None],
+                               time.monotonic() - began)
                 except Exception as e:      # noqa: BLE001
                     errors.append(e)
             threads = [threading.Thread(target=decision, args=(k,)) for k in ks]
@@ -293,18 +296,45 @@ class Pipe(unittest.TestCase):
             end = time.monotonic() + 10
             while sum(e.startswith("in ") for e in self.events()) < len(ks) and time.monotonic() < end:
                 time.sleep(0.01)
-            chat_thread = threading.Thread(target=talk)
-            chat_thread.start()
-            for t in [*threads, chat_thread]:
+            threads += [threading.Thread(target=talk, args=(i,)) for i in range(chats)]
+            for t in threads[len(ks):]:
+                t.start()
+            for t in threads:
                 t.join(30)
             engine.unload()
             events = self.events()
         self.assertEqual(errors, [])
         for k in ks:
             self.assertEqual(got[k].lp[0], -k / 100, k)                                  # each decision read its own block
-        self.assertEqual(chat["pick"][0].lp[0], -0.60)                                    # and the chat request its own
-        self.assertEqual([e.split()[0] for e in events], ["in"] * 4 + ["out"] * 4 + ["in", "out"])
-        self.assertGreaterEqual(chat["took"], 0.8)                                       # it waited for the held pass: the cost to chat
+        return events, got, chat
+
+    def test_a_chat_request_after_queued_decisions_asks_for_the_held_pass_and_waits_for_it_only(self):
+        # Follow-up 16: the engine takes a chat line ahead of the decision lines it holds. The bridge never has both outstanding:
+        # a chat request takes the control lines `ctl` alone and the pipeline holds them until its last block is read, so no chat
+        # block lands between decision blocks. The chat request that waits sends DNOW once: the engine runs the held pass now
+        # (the fake holds it 2 s, a chat that waited for the gate cycle would wait that long), so the wait is the pass
+        events, got, chat = self.chat_after_decisions()
+        self.assertEqual(chat[0][0][0].lp[0], -0.60)                                      # the chat request read its own block
+        self.assertEqual([e.split()[0] for e in events], ["in"] * 4 + ["dnow"] + ["out"] * 4 + ["in", "out"])
+        self.assertLess(chat[0][1], 1.0)                                                  # the pass, not the 2 s hold
+
+    def test_several_waiting_chat_requests_send_one_dnow(self):
+        events, got, chat = self.chat_after_decisions(chats=3)
+        self.assertEqual(events.count("dnow"), 1)
+        self.assertEqual(sorted(c[0][0].lp[0] for c in chat.values()), [-0.62, -0.61, -0.60])
+        self.assertLess(max(c[1] for c in chat.values()), 1.5)
+
+    def test_no_dnow_without_a_pipeline_and_none_for_decisions(self):
+        with tempfile.TemporaryDirectory() as d:
+            engine = self.engine(d, hold=2.0, gather=1)
+            began = time.monotonic()
+            for k in (11, 12):                                                           # decisions alone, then chat alone: nobody waits for ctl
+                self.run_all(engine, [k])
+            pick = [t for t in engine.generate([5, 6, 7, 60], 1, {"temperature": 0.0}, threading.Event()) if t is not None]
+            engine.unload()
+            events = self.events()
+        self.assertEqual(pick[0].lp[0], -0.60)
+        self.assertNotIn("dnow", events)
 
     def test_no_decision_batch_in_info_the_lines_go_one_at_a_time(self):
         ks = list(range(31, 39))

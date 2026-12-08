@@ -524,6 +524,7 @@ class ProcessEngine:
             self.ctl = threading.Lock()                 # one admission or solo request at a time
             self.pipe: list[dict] = []                  # decisions whose BGEN line is written and block unread, in the order written
             self.pipe_n, self.pipe_gen = 0, 0           # decisions in the pipeline (they share the control lines), and its engine process
+            self.pipe_dnow = False                      # whether a waiting chat request already sent this pipeline's DNOW
             self.admission = AdmissionQueue()           # requests waiting for a free slot
             self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
             self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
@@ -1423,7 +1424,9 @@ class ProcessEngine:
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False):
         """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: let requests
         already waiting go first. `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
-        lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline."""
+        lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
+        A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
+        decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle."""
         entry = [plen, pipe]
         joined = False
         with self.slot_cv:
@@ -1437,6 +1440,12 @@ class ProcessEngine:
                     # engine gone and not restarting: end now rather than wait for lines nobody will answer
                     raise EngineDied("the engine stopped while this request waited; it was not sent")
                 with self.slot_cv:
+                    if not pipe and getattr(self, "pipe", None) and not self.pipe_dnow and self.pipe_gen == self.gen and self.info.get("decision_batch"):
+                        self.pipe_dnow = True            # the decisions' lines may be held back beside a chat decode: ask for their pass now, once per pipeline
+                        try:
+                            self._send("DNOW")
+                        except EngineDied:
+                            pass                         # the loop below ends this request
                     turn = after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1
                     if pipe and self.pipe_open() and all(e[1] for e in self.wait_lens):    # none else waits: a chat request is not held behind decisions
                         joined, acquired = True, True
@@ -1468,7 +1477,7 @@ class ProcessEngine:
                     self.admitting = getattr(self, "admitting", 0) + 1
                     self.ctl_epoch += 1
                     if pipe and not joined:
-                        self.pipe_n, self.pipe_gen = 1, self.gen
+                        self.pipe_n, self.pipe_gen, self.pipe_dnow = 1, self.gen, False
                     self.slot_cv.notify_all()
         return "join" if joined else True
 
