@@ -777,7 +777,7 @@ private:
     uint8_t* wide_rows_d_ = nullptr;
     int wide_k_ = 0;
     int64_t wide_from_ = 1ll << 40;
-    /// Max thinking on a device-planned tail (experts in host RAM): the window is a WIDE window when any row thinks.
+    /// Max thinking on a device-planned tail (experts in host RAM): the window is a WIDE window when any row thinks (`mixed`: some row does not).
     /// Its layers from wide_from_ on have the wide stride (wide_k_ entries a row) through the same device-planned tail (the
     /// rings, the peer's window, the pool's calls and the combine take the layer's stride); a thinking row routes wide_k_
     /// picks there and every other row (wide_rows_d_ 0) its model's picks, the rest padded (id -1, weight 0: no entry, no
@@ -785,13 +785,13 @@ private:
     /// that does not fit, or a lora window, routes narrow.
     bool wide_win_ = false;
     bool wide_warned_ = false;
-    void pick_wide_window(int rows, bool any, bool batch);
+    void pick_wide_window(int rows, bool any, bool mixed, bool batch);
     /// the entry stride (picks a row routes, padded) in layer `l` of the window being run
     int layer_k(int64_t l) const { return wide_win_ && l >= wide_from_ ? wide_k_ : (int) ss_->k; }
     /// The picks the pool calls carried (max thinking's evidence in the engine log, at most one line every few seconds):
     /// layers from wide_from_ on with the wide count / the model's, the earlier layers with the model's / another count.
     struct WideStat {
-        uint64_t late_wide = 0, late_narrow = 0, early_narrow = 0, early_other = 0, wide_windows = 0;
+        uint64_t late_wide = 0, late_narrow = 0, early_narrow = 0, early_other = 0, wide_windows = 0, mixed_windows = 0;
         std::chrono::steady_clock::time_point last{};
     } wstat_;
     void note_pool_k(int64_t l);
