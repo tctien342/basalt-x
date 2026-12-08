@@ -13,6 +13,7 @@
 
 #include <algorithm>
 #include <cmath>
+#include <filesystem>
 #include <fstream>
 #include <iterator>
 
@@ -203,14 +204,27 @@ int weights(Context& context) {
     }
     // before session_init: every graph captured from here on has the vector's kernels where it applies
     if (!o.ucen_artifact.empty()) {
-        if (!context.host_kv_pages || !o.cvec_files.empty() || o.conversation_cache_disk_mib > 0)
-            return fatal_start_error("--ucen-artifact requires shared FP16 host KV, no control vector or disk cache");
+        // The artifact is FP32 [layers][n_embd][2]. One row set per layer of the model projects every layer's writers (and the token
+        // embedding and PLE value rows, which the same table covers); the published Qwen4 artifact has 26 rows, layers 8..33. Slots are
+        // told apart by the conversation profile (ucen bit), whichever KV they use.
+        if (!o.cvec_files.empty() || o.conversation_cache_disk_mib > 0)
+            return fatal_start_error("--ucen-artifact requires no control vector or disk cache");
+        const int width = (int) g.n_embd;
+        std::error_code ec;
+        const uintmax_t bytes = std::filesystem::file_size(o.ucen_artifact, ec);
+        const uintmax_t row = (uintmax_t) width * 2 * sizeof(float);
+        const int rows = ec || bytes % row != 0 ? 0 : (int) (bytes / row);
+        const int first = rows == (int) g.n_layers ? 0 : 8;   // (a Qwen4 table: 26 rows, layers 8..33)
+        const int last = first + rows - 1;
+        if (rows != (int) g.n_layers && !(rows == 26 && last == 33 && last < (int) g.n_layers))
+            return fatal_start_error("--ucen-artifact: expected " + std::to_string(g.n_layers) + "x" + std::to_string(width) +
+                                     "x2 (or 26 rows for layers 8..33) finite FP32-LE values");
         std::ifstream in(o.ucen_artifact, std::ios::binary);
-        std::vector<float> basis(26 * 2048 * 2);
+        std::vector<float> basis((size_t) rows * (size_t) width * 2);
         if (!in.read(reinterpret_cast<char*>(basis.data()), basis.size() * sizeof(float)) || in.peek() != EOF ||
             !std::all_of(basis.begin(), basis.end(), [](float x) { return std::isfinite(x); }))
-            return fatal_start_error("--ucen-artifact: expected 26x2048x2 finite FP32-LE values");
-        if (!basalt::kernels::ucen_upload(basis, err)) return fatal_start_error(err);
+            return fatal_start_error("--ucen-artifact: unreadable or non-finite FP32-LE values");
+        if (!basalt::kernels::ucen_upload(basis, first, last, width, err)) return fatal_start_error(err);
     }
     // --lora: every adapter is read and checked; the ones of kinds this build runs are kept for the devices that apply
     // them (the head's tables go up where the head is, Verifier::init)

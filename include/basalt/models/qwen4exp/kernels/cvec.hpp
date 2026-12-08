@@ -61,14 +61,17 @@ bool cvec_enabled();
 void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* bo, int64_t bo_ld, const float* inj,
                 int64_t inj_ld, bool write, void* stream);
 
-/// Immutable startup table on the current CUDA device: unscaled FP32 B[layer 8..33][2048][2], row-major.
-bool ucen_upload(const std::vector<float>& basis, std::string& err);
+/// Immutable startup table on the current CUDA device: unscaled FP32 B[layer first..last][width][2], row-major (Qwen4: 8..33,
+/// 2048; Flash-Next: 0..47, 2560).  Layers outside first..last are not projected.
+bool ucen_upload(const std::vector<float>& basis, int first, int last, int width, std::string& err);
 /// Replicate the table on the current device at startup. No-op if absent or already present here.
 bool ucen_replicate(std::string& err);
 bool ucen_loaded();
 bool ucen_covers(int64_t layer, int64_t n_embd);
 
-/// Project packed FP32 writer rows in place before residual injection: bo -= 1.5 B (B^T bo).
+/// Project packed FP32 writer rows in place before residual injection: bo -= 1.5 B (B^T bo).  The same call projects the
+/// token-embedding rows (layer = the first covered layer) and the PLE value rows (layer 1) of a model whose artifact covers them;
+/// where it does not cover the layer it does nothing.
 /// One GPU-visible byte per row (zero leaves it untouched); nullptr projects all rows for scalar prefill.
 void ucen_project(float* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream);
 /// The same over BF16 rows (the prompt path's writer rows): each row is read, projected in FP32 and rounded back to BF16.

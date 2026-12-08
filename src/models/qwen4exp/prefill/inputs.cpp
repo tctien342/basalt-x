@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
 #include <algorithm>
@@ -71,6 +72,12 @@ bool Prefill::Run::Chunk::inputs() {
                                                   (uint64_t) (wemb->ne0 / (8 / wemb->code_bits)),
                                                   (uint64_t) (wemb->ne0 / wemb->group_elems), m.emb, m.cs);
         }
+        // a ucen request's embedding rows are projected before they are broadcast to the streams
+        if (owner.ucen_ && basalt::kernels::ucen_covers(0, N)) {
+            try {
+                basalt::kernels::ucen_project(m.emb, 0, T, nullptr, m.cs);
+            } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
+        }
     }
     for (int64_t t = 0; first_stage && !batched && t < T; ++t) {
         const float* row = owner.embd_rows ? owner.embd_rows[p0 + t] : nullptr;
@@ -81,6 +88,10 @@ bool Prefill::Run::Chunk::inputs() {
             }
         } else if (!core::embed_row(*m.wt, g, tokens[c0 + t], m.emb + t * N, m.cs, err)) {
             return false;
+        } else if (owner.ucen_ && basalt::kernels::ucen_covers(0, N)) {   // a text row only: the picture rows above stay as they are
+            try {
+                basalt::kernels::ucen_project(m.emb + t * N, 0, 1, nullptr, m.cs);
+            } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
         }
     }
     if (first_stage) gr_broadcast(m.emb, m.Rb, T, m.cs);

@@ -5,6 +5,7 @@
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/kernels/bf16_gemv.hpp"
 #include "basalt/kernels/elementwise.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/kernels/ple_dev.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/core/diag.hpp"
@@ -31,6 +32,8 @@ bool Verifier::WindowRecorder::ple_fork() {
         }
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.key_bf16, v_.ple_key_, HC * N, N, HC * N, T, v_.ple_s_);
         bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16, v_.ple_val_, N, N, N, T, v_.ple_s_);
+        // a ucen request's PLE value: the projection comes before the gate and the norm, which are not linear in it
+        if (v_.ucen_rows_d_ != nullptr && ucen_covers(1, N)) ucen_project(v_.ple_val_, 1, T, v_.ucen_rows_d_, v_.ple_s_);
         cudaEventRecord(v_.ev_ple_join_, v_.ple_s_);
     } catch (const std::exception& e) {
         err = std::string("verify PLE side: ") + e.what();
@@ -92,6 +95,14 @@ bool Verifier::WindowRecorder::inputs() {
     // residual, pending write and inject (see set_stage)
     // (a looped piece: its own input mode - the hand-off, the shared loop-back rows, or what the previous piece on this stage left)
     const Verifier::LoopIn in_mode = pc_ != nullptr ? pc_->in : (v_.lb_ > 0 ? Verifier::kLpHandIn : Verifier::kLpEmbed);
+    // a ucen request's embedding rows (text rows: the window's tokens) take the projection before they are broadcast to the streams
+    auto project_emb = [&]() {
+        if (v_.ucen_rows_d_ == nullptr || !ucen_covers(0, N)) return true;
+        try {
+            ucen_project(v_.emb_, 0, T, v_.ucen_rows_d_, cs);
+        } catch (const std::exception& e) { err = std::string("verify embedding: ") + e.what(); return false; }
+        return true;
+    };
     if (in_mode == Verifier::kLpKeep) {
         // R_, bo_ and inj2_ stay as the previous piece's graph left them
     } else if (in_mode == Verifier::kLpHandIn || in_mode == Verifier::kLpBack) {
@@ -104,6 +115,7 @@ bool Verifier::WindowRecorder::inputs() {
         copy_from_mapped(v_.inj2_, hin + rows * (HC + 1) * N, (int64_t) T * HC, cs);
     } else if (const NativeEmbed* ne = native_embed()) {   // the GGUF-form table
         ne->gather_dev(v_.tok_, T, v_.emb_, cs);
+        if (!project_emb()) return false;
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);
     } else {
         const WeightRef* w = wt.find("token_embd.weight");
@@ -118,6 +130,7 @@ bool Verifier::WindowRecorder::inputs() {
         const uint64_t row_groups = (uint64_t) (w->ne0 / w->group_elems);
         embedding_gather_dev(codes, scales, offsets, v_.tok_, T, w->ne0, w->code_bits, w->code_bias, w->group_elems,
                              row_codes, row_groups, v_.emb_, cs);
+        if (!project_emb()) return false;
         broadcast_streams(v_.emb_, v_.R_, N, (int) HC, T, cs);
     }
 

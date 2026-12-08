@@ -22,8 +22,9 @@ struct DevTables { float* dir = nullptr; float* s = nullptr; int* on = nullptr; 
 DevTables g_dev[kDevices];
 std::vector<float> g_dir_host, g_s_host;
 
-// The rank-2 writer projection is independent of residual control vectors and their global switch.
-constexpr int kUcenFirst = 8, kUcenLast = 33, kUcenWidth = 2048;
+// The rank-2 writer projection is independent of residual control vectors and their global switch.  The covered layers and
+// the width are set by the artifact's upload (Qwen4: 8..33 x 2048; Flash-Next: every layer x 2560).
+int g_ucen_first = 8, g_ucen_last = 33, g_ucen_width = 2048;
 std::vector<float> g_ucen_host;
 const float2* g_ucen_dev[kDevices]{};   // process lifetime; never changed after capture
 
@@ -129,14 +130,14 @@ __device__ __forceinline__ void ucen_store(uint16_t* h, int i, float v) {
 
 // E: float (the decode window's FP32 rows) or uint16_t (the prompt path's BF16 rows)
 template <typename E>
-__global__ void ucen_kernel(E* bo, const float2* basis, const uint8_t* row_flags) {
+__global__ void ucen_kernel(E* bo, const float2* basis, const uint8_t* row_flags, int width) {
     const unsigned row = blockIdx.x;
     if (row_flags != nullptr && row_flags[row] == 0) return;
-    E* h = bo + (size_t) row * kUcenWidth;
+    E* h = bo + (size_t) row * width;
     __shared__ float2 part[THREADS / 32];
     float2 d = make_float2(0.0f, 0.0f);
-#pragma unroll
-    for (int i = threadIdx.x; i < kUcenWidth; i += THREADS) {
+#pragma unroll 4
+    for (int i = threadIdx.x; i < width; i += THREADS) {
         const float2 b = basis[i];
         const float x = ucen_load<E>(h, i);
         d.x = fmaf(x, b.x, d.x);
@@ -152,8 +153,8 @@ __global__ void ucen_kernel(E* bo, const float2* basis, const uint8_t* row_flags
     }
     __syncthreads();
     d = part[0];
-#pragma unroll
-    for (int i = threadIdx.x; i < kUcenWidth; i += THREADS) {
+#pragma unroll 4
+    for (int i = threadIdx.x; i < width; i += THREADS) {
         const float2 b = basis[i];
         ucen_store(h, i, fmaf(d.y, b.y, fmaf(d.x, b.x, ucen_load<E>(h, i))));
     }
@@ -242,16 +243,20 @@ void cvec_apply(float* R, int64_t layer, int64_t T, int64_t r_ld, const float* b
 bool ucen_loaded() { return !g_ucen_host.empty(); }
 
 bool ucen_covers(int64_t layer, int64_t n_embd) {
-    return n_embd == kUcenWidth && layer >= kUcenFirst && layer <= kUcenLast && ucen_loaded();
+    return n_embd == g_ucen_width && layer >= g_ucen_first && layer <= g_ucen_last && ucen_loaded();
 }
 
-bool ucen_upload(const std::vector<float>& basis, std::string& err) {
+bool ucen_upload(const std::vector<float>& basis, int first, int last, int width, std::string& err) {
     if (ucen_loaded()) { err = "ucen: basis already loaded"; return false; }
-    if (basis.size() != (kUcenLast - kUcenFirst + 1) * kUcenWidth * 2) {
-        err = "ucen: expected 26 x 2048 x 2 FP32 basis";
+    if (first < 0 || last < first || width < 1 || width > THREADS * MAXK ||
+        basis.size() != (size_t) (last - first + 1) * (size_t) width * 2) {
+        err = "ucen: expected " + std::to_string(last - first + 1) + " x " + std::to_string(width) + " x 2 FP32 basis";
         return false;
     }
     for (float v : basis) if (!std::isfinite(v)) { err = "ucen: non-finite basis"; return false; }
+    g_ucen_first = first;
+    g_ucen_last = last;
+    g_ucen_width = width;
     g_ucen_host = basis;
     if (ucen_replicate(err)) return true;
     g_ucen_host.clear();
@@ -280,13 +285,13 @@ bool ucen_replicate(std::string& err) {
 namespace {
 template <typename E>
 void ucen_project_rows(E* bo, int64_t layer, int64_t rows, const uint8_t* row_flags, cudaStream_t stream) {
-    if (rows < 1 || !ucen_covers(layer, kUcenWidth)) return;
+    if (rows < 1 || !ucen_covers(layer, g_ucen_width)) return;
     const int d = ucen_device();
     if (d < 0 || g_ucen_dev[d] == nullptr)
         throw std::runtime_error("ucen: basis not on this device (ucen_replicate)");
-    const float2* basis = g_ucen_dev[d] + (layer - kUcenFirst) * kUcenWidth;
+    const float2* basis = g_ucen_dev[d] + (layer - g_ucen_first) * g_ucen_width;
     // A plain launch: wait for the mixer/combined experts, even if the producer used PDL.
-    ucen_kernel<E><<<(unsigned) rows, THREADS, 0, stream>>>(bo, basis, row_flags);
+    ucen_kernel<E><<<(unsigned) rows, THREADS, 0, stream>>>(bo, basis, row_flags, g_ucen_width);
     const auto st = cudaGetLastError();
     if (st != cudaSuccess) throw std::runtime_error(std::string("ucen: projection launch: ") + cudaGetErrorString(st));
 }

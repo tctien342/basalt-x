@@ -13,6 +13,7 @@
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/kernels/native_qsa_indexer.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_prompt_attn.hpp"
@@ -147,6 +148,7 @@ bool Prefill::Run::Chunk::ple_rows_multi() {
             }
             m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
             try {
+                if (owner.ucen_) basalt::kernels::ucen_project(val, 1, nb, nullptr, m.cs);   // (before the gate and the norm)
                 basalt::kernels::native_ple_postops_batch(key, m.R + row * D, val, si.ple.hist, pw, qn, gate, (int) nb, m.cs);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
         }

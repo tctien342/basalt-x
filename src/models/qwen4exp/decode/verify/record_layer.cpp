@@ -81,6 +81,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         // the rows' write, post-ops, history advance and snapshots in two launches, the value projection on the side
         // stream beside the key's
         cudaStream_t pside = v_.sh_hi_ != nullptr ? v_.sh_hi_ : v_.sh_cs_;
+        // a ucen request's PLE value is projected before the gate and the norm (the side branch does it where it computes it)
+        const bool ucen_value = v_.ucen_rows_d_ != nullptr && ucen_covers(1, N);
         const bool ple_fork = !v_.prof_on_ && pside != nullptr && v_.ev_fork_ != nullptr && v_.ev_join_ != nullptr;
         if (ple_side) {
             cudaStreamWaitEvent(cs, v_.ev_ple_join_, 0);
@@ -92,12 +94,16 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                     cudaStreamWaitEvent(pside, v_.ev_fork_, 0);
                     bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
                                               v_.z_, N, N, N, n, pside);
+                    if (ucen_value) ucen_project(v_.z_, 1, n, v_.ucen_rows_d_, pside);
                     cudaEventRecord(v_.ev_join_, pside);
                 }
                 ple_key_rows(v_.ple_, n, ss.ple.w, v_.xn_, v_.ple_q8_, cs);
                 if (ple_fork) cudaStreamWaitEvent(cs, v_.ev_join_, 0);
-                else bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
-                                               v_.z_, N, N, N, n, cs);
+                else {
+                    bf16_gemv_fp32_mmvf_multi(v_.ple_, N, ss.ple.w.value_bf16,
+                                              v_.z_, N, N, N, n, cs);
+                    if (ucen_value) ucen_project(v_.z_, 1, n, v_.ucen_rows_d_, cs);
+                }
             } catch (const std::exception& e) {
                 err = std::string("verify PLE multi: ") + e.what();
                 return false;

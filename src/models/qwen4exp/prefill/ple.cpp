@@ -5,6 +5,7 @@
 #include "basalt/models/qwen4exp/kernels/ple.hpp"
 #include "basalt/models/qwen4exp/kernels/native_ple_postops.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+#include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/prefill/gemm.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/models/qwen4exp/prefill/kernels.hpp"
@@ -156,11 +157,18 @@ bool Prefill::Run::Chunk::ple_rows() {
             }
             m.gemm.bf16(e16, pw.value_bf16, val, nb, N, N);
             try {
+                // a ucen request's PLE value is projected before the gate and the norm, which are not linear in it
+                if (owner.ucen_) basalt::kernels::ucen_project(val, 1, nb, nullptr, m.cs);
                 basalt::kernels::native_ple_postops_batch(key, m.R + s0 * D, val, ss.ple.hist, pw, qn, gate, (int) nb, m.cs);
             } catch (const std::exception& e) { err = std::string("prefill PLE: ") + e.what(); return false; }
         }
         owner.stats_.ms_ple += ms_since(tp);
     } else {
+        // (the token-by-token block has no row hook for the ucen projection of its value: such a request is refused)
+        if (owner.ucen_ && basalt::kernels::ucen_covers(1, N)) {
+            err = "prefill PLE: a ucen request needs the batched PLE block";
+            return false;
+        }
         const auto tp = Clock::now();
         for (int64_t t = 0; t < T; ++t) {
             basalt::kernels::PleOut po;
