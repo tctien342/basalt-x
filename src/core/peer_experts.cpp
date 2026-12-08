@@ -623,6 +623,24 @@ bool PeerExperts::finish(float* out, std::string& err) {
 
 bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, std::string& err) {
     if (!evicting_.empty() || max_swaps <= 0) return true;
+    using Clock = std::chrono::steady_clock;
+    const Clock::time_point t0 = Clock::now();
+    double ms_src = 0, ms_copy = 0;   // in the RAM copy's calls, in issuing the copies
+    int n_copies = 0;
+    const auto ms_since = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
+    struct Slow {   // a round that held the caller's thread more than 3 ms, split
+        const Clock::time_point& t0; const Clock::time_point& t1; const double& src; const double& copy; const int& n;
+        size_t swaps = 0;
+        ~Slow() {
+            static int64_t count = 0;
+            const double all = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+            if (all > 3.0 && (count++ < 32 || count % 32 == 0))
+                basalt::log::info("basalt", "peer experts: slow swap round %lld: %.2f ms (rank %.2f, RAM copy calls %.2f, "
+                                  "copy issue %.2f over %d copies), %zu swaps", (long long) count, all,
+                                  std::chrono::duration<double, std::milli>(t1 - t0).count(), src, copy, n, swaps);
+        }
+    };
+    Clock::time_point t1 = t0;
     // experts whose refill is still landing are not resident yet: they must not be picked again as candidates
     // (their slots belong to no resident expert, so no victim can collide with them)
     std::vector<uint8_t> inflight;
@@ -657,30 +675,45 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
             swaps.push_back({cand[i].first - vict[i].first, (int32_t) l, cand[i].second, vict[i].second});
         }
     }
+    t1 = Clock::now();
     if (swaps.empty()) return true;
     std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
     if ((int) swaps.size() > max_swaps) swaps.resize((size_t) max_swaps);
+    Slow slow{t0, t1, ms_src, ms_copy, n_copies, swaps.size()};
+    Clock::time_point tc = Clock::now();
     On on(device_);
+    ms_copy += ms_since(tc);
     if (fsrc_ != nullptr) {
         // exclusive: a victim without a RAM place is copied into a free one first (it stays resident and computing
         // meanwhile); one that has a place already (a slot reassigned from the primary) needs no copy.  Either way
         // the slot is refilled at apply_pending, once the copy has landed
         for (const Swap& s : swaps) {
             const int32_t slot = res_[(size_t) (s.layer * n_expert_ + s.out)];
-            if (slot < 0 || !fsrc_->has_resident(s.layer, s.in)) continue;
+            Clock::time_point ts = Clock::now();
+            if (slot < 0 || !fsrc_->has_resident(s.layer, s.in)) { ms_src += ms_since(ts); continue; }
             uint64_t off = kHasPlace;
             if (!fsrc_->has_resident(s.layer, s.out)) {
                 uint8_t* dst = fsrc_->spare_take(s.layer, off);
+                ms_src += ms_since(ts);
                 if (dst == nullptr) continue;
-                if (!ck(cudaMemcpyAsync(dst, cache_.device_slot(slot), (size_t) lay.blob_bytes(s.layer),
-                                        cudaMemcpyDeviceToHost, refill_), "evict", err)) {
+                tc = Clock::now();
+                const bool ok = ck(cudaMemcpyAsync(dst, cache_.device_slot(slot), (size_t) lay.blob_bytes(s.layer),
+                                                   cudaMemcpyDeviceToHost, refill_), "evict", err);
+                ms_copy += ms_since(tc);
+                ++n_copies;
+                if (!ok) {
                     fsrc_->spare_return(s.layer, off);
                     return false;
                 }
+            } else {
+                ms_src += ms_since(ts);
             }
             evicting_.push_back({s.layer, s.in, s.out, slot, off});
         }
-        return evicting_.empty() || ck(cudaEventRecord(evict_ev_, refill_), "evict event", err);
+        tc = Clock::now();
+        const bool rec = evicting_.empty() || ck(cudaEventRecord(evict_ev_, refill_), "evict event", err);
+        ms_copy += ms_since(tc);
+        return rec;
     }
     for (const Swap& s : swaps) {
         const size_t in = (size_t) (s.layer * n_expert_ + s.in), out = (size_t) (s.layer * n_expert_ + s.out);
