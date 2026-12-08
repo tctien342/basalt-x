@@ -1592,6 +1592,12 @@ target_include_directories(route_plan_parity PRIVATE ${_gpu_include_directories}
 target_link_libraries(route_plan_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME route_plan_parity COMMAND route_plan_parity)
 set_tests_properties(route_plan_parity PROPERTIES SKIP_RETURN_CODE 77)
+# max thinking's wide router against native_router_multi (the narrow rows, bitwise) and a CPU top-k (the wide rows; GPU, synthetic, no model)
+add_executable(route_wide_parity tests/models/qwen4exp/kernels/route_wide_parity.cpp)
+target_include_directories(route_wide_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(route_wide_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME route_wide_parity COMMAND route_wide_parity)
+set_tests_properties(route_wide_parity PROPERTIES SKIP_RETURN_CODE 77)
 # the overlapped windows kernels: the list copy of a stage snapshot against a CPU copy, and the flag raised behind a
 # stream writes (GPU, synthetic, no model; --bench)
 add_executable(pair_snapshot_parity tests/models/qwen4exp/kernels/pair_snapshot_parity.cpp)

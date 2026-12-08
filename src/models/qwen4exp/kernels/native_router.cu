@@ -391,7 +391,20 @@ using RouteFn = void (*)(const float*, int32_t*, float*);
 using RouteWideFn = void (*)(const float*, int32_t*, float*, const uint8_t*);
 template <int KW>
 RouteWideFn wide_fn_of(bool norm) { return norm ? route_wide<8, 8, KW, true> : route_wide<8, 8, KW, false>; }
+// Flash-Next's 512 experts top 10: the same kernel with sixteen registers a lane
+template <int KW>
+RouteWideFn wide_fn_of_fn(bool norm) { return norm ? route_wide<16, 10, KW, true> : route_wide<16, 10, KW, false>; }
 RouteWideFn route_wide_fn(int n_expert, int k, int k_wide, bool norm) {
+    if (n_expert == 512 && k == 10) {
+        switch (k_wide) {
+            case 11: return wide_fn_of_fn<11>(norm);
+            case 12: return wide_fn_of_fn<12>(norm);
+            case 13: return wide_fn_of_fn<13>(norm);
+            case 14: return wide_fn_of_fn<14>(norm);
+            case 15: return wide_fn_of_fn<15>(norm);
+            default: return nullptr;
+        }
+    }
     if (n_expert != 256 || k != 8) return nullptr;
     switch (k_wide) {
         case 9: return wide_fn_of<9>(norm);
