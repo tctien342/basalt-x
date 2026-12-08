@@ -430,6 +430,23 @@ def mini_sandbox_of(a):
     return sandbox
 
 
+def notes_of(a, svc):
+    """The note store of one model (--mini-tools-notes with --mini-tools-helper), None for none; an unusable one is
+    logged once and the tools stay off."""
+    if not svc.mini_tools_helper or not a.mini_tools_notes:
+        return None
+    from serve.notes import Notes
+    cfg = a.mini_tools_notes
+    svc.notes_embed_layer, svc.notes_embed_pool = cfg["layer"], cfg["pool"]
+    store = Notes(cfg["path"], svc.notes_embed, cfg["fusion"], cfg["weight"], cfg["max_notes"])
+    problem = store.problem()
+    if problem:
+        print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)
+        return None
+    print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
+    return store
+
+
 def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
@@ -533,6 +550,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
     svc.force_call_on_reopen = a.force_call_on_reopen
     svc.mini_tools_helper = bool(a.mini_tools_helper) and dialect.mini_turns is not None
     svc.mini_sandbox = mini_sandbox if svc.mini_tools_helper else None
+    svc.notes = notes_of(a, svc)
     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
     svc.gpu_index = svc.gpu_indices[0]
     if multi:

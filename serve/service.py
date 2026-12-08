@@ -314,6 +314,8 @@ class Service:
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get engine_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
+        self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no take_notes / get_note
+        self.notes_embed_layer, self.notes_embed_pool = 0, "last"     # its vectors: the engine's embed layer (0 = final) and pooling
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
         self._stop_ids = None
 
@@ -757,8 +759,30 @@ class Service:
             return None
         spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
         if mini and isinstance(spec, dict) and spec.get("tools"):
-            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python")[1]], tool_choice, raw_tools, response_format)
+            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None)[1]], tool_choice, raw_tools, response_format)
         return spec
+
+    EMBED_ROWS = 512     # the most token rows one EMB call computes (the engine refuses a call over it)
+
+    def notes_embed(self, texts: list[str], layer: int | None = None, pool: str | None = None):
+        """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`
+        and `pool` from --mini-tools-notes, in calls of at most the engine's texts (--embed-batch) and EMBED_ROWS rows."""
+        from serve import notes
+        info = getattr(self.engine, "embed_info", lambda: None)()
+        if not info:
+            raise RuntimeError("the engine has no embed command (start it with --embed-batch)")
+        layer = self.notes_embed_layer if layer is None else layer
+        pool = self.notes_embed_pool if pool is None else pool
+        ids = [notes.embed_ids(self.tok, t, info["cap"], pool) for t in texts]
+        vectors, i = [], 0
+        while i < len(ids):
+            j, rows = i, 0
+            while j < len(ids) and j - i < info["batch"] and (j == i or rows + len(ids[j]) <= self.EMBED_ROWS):
+                rows += len(ids[j])
+                j += 1
+            vectors += self.engine.embed(ids[i:j], layer, pool)
+            i = j
+        return vectors, f"{self.engine.embed_model_id(layer, pool)}:{notes.TEMPLATE_TAG[pool]}"
 
     def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False, raw_tools=None):
         """Whether the request gets the private engine_mini_batch helper (serve/mini_batch.py): the server runs with
@@ -1524,8 +1548,9 @@ class Service:
         if mini and self.thinking_on(effective):
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"
+            prepared["mini_notes"] = self.notes is not None
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
-            instructions, tool = mini_batch.helper(mini == "python")
+            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None)
             messages = [{"role": "system", "content": instructions}, *messages]
             tools = [*(tools or ()), tool]
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
@@ -1824,6 +1849,7 @@ class Service:
         parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
+        mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
         parser.mini = mini_input is not None
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
@@ -2284,7 +2310,7 @@ class Service:
                                 finish = "stop"
                                 break
                             results = mini_batch.execute(mini_call.text, mini_input, batches,
-                                                         self.mini_sandbox if mini_python else None)
+                                                         self.mini_sandbox if mini_python else None, mini_notes)
                             reasoning = parser.mini_from == "reasoning"
                             final = batches == mini_batch.MAX_BATCHES + 1   # past the limit: the reply answers now
                             left = max(mini_batch.MAX_BATCHES - batches, 0)
