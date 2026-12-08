@@ -207,15 +207,18 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         // --wait-stats it also waits for the CPU pool's word itself, with no wait launch before it.
         const bool dm_tag = v_.dm_->tags || (v_.dm_->tag && (v_.dm_->wstat == nullptr || !v_.dm_->xp.empty()));
         const volatile uint32_t* tag_done = !dm_tag ? nullptr : v_.dm_->xp.empty() ? v_.dm_->m_w + 16 : v_.dm_->m_w + 60;
+        // profile stamp 30: the peers' (CUDA1) rows seen, by whichever launch polls for them (the wait or the combine)
+        unsigned long long* peer_st = v_.prof_on_ ? v_.prof_ + l * Verifier::kProfPer + 30 : nullptr;
         if (!v_.dm_->tags) {
             PdlScope pw(false);
-            dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, true, dm_tag);
+            dec_moe_wait(v_.dm_->plan, v_.dm_->m_w + 16, v_.m_flag_, ring, cs, v_.dm_->wstat, (int) l, true, dm_tag,
+                         peer_st);
         }   // true: the combine is the wait's programmatic dependent
         stamp(l, 23);
         try {
             dec_moe_combine(v_.parts_, v_.dm_->m_rows, v_.m_ymiss_, v_.dm_->plan, v_.w_, v_.shared_, v_.bo_, N, k_at(l), n, nullptr, nullptr,
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
-                            sh_read ? v_.sh_g_ : nullptr);
+                            sh_read ? v_.sh_g_ : nullptr, dm_tag ? peer_st : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
     } else if (n == 1 && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) &&
                !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N))) {
