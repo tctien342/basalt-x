@@ -57,6 +57,10 @@ int model(Context& context) {
                                    "the scaled context (--yarn-orig-ctx x --rope-scale = %lld cells)", (long long) (rope_cfg.orig_ctx * rope_cfg.factor));
                 return 2;
             }
+            if (o.lora_files.size() > 29) {   // bit 30 of the conversation profile is the RoPE profile's (program/serve/state.hpp)
+                basalt::log::error("basalt generate", "rope_context_profiles allows at most 29 --lora adapters");
+                return 2;
+            }
             basalt::kernels::rope_profiles_enable();
         }
     }
