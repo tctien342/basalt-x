@@ -321,7 +321,6 @@ private:
     std::vector<XSwap> xq{};
     int xq_stage{};
     int xq_hold{};   // the batch rounds the swap round's current step still lets its copies run before its next step
-    int ba_early{};  // the adaptive step after the last batch window: 1 armed on the drafter's launch, 2 taken there, 3 failed there
     int64_t ba_unlanded{}, ba_unlanded_l{};   // the windows a swap step waited out for its copies (no --reproducible)
     bool xq_saturated{};
     // since the start: the swaps the rounds queued, and those a round left for a later one (no free RAM place)
@@ -534,6 +533,7 @@ private:
     int solo_b_ = -1;
     bool read_others_ = false;   ///< the prompt read now is a slot's while other slots decode: its windows are batch windows
     bool solo_off_ = false;
+    int solo_retry_ = 0;   ///< windows before solo_enter tries a first solo graph set again (no room the last time)
     basalt::model::Result solo_kept(int keep);
     basalt::model::Result solo_draft(int32_t anchor, int64_t pos, int n);
     basalt::model::Result solo_draft_block(int32_t anchor, int64_t pos);

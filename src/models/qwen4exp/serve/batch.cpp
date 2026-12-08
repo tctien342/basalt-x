@@ -4,7 +4,6 @@
 #include "basalt/core/window_clock.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_session.hpp"
-#include <thread>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -65,23 +64,16 @@ bool QfnEngine::round_begin(int running, std::string& e) {
     kv_keep_routed = running > 1;   // a fit while slots decode keeps their routed experts
     room_take();
     apply_pending(o.reproducible);   // --reproducible: swaps in flight take their next phase at each round, not when their copies happen to be done
-    if (batch_adapt) {
-        // the step after the last window, unless the drafter's launch took it beside its GPU work (slot_windows arms it)
-        if (ba_early == 1) mtp.set_launch_hook(nullptr);
-        const int early = ba_early;
-        ba_early = 0;
-        if (early == 3) { e = "an adaptive refill failed"; return false; }
-        if (early != 2 && !adapt_step(e)) return false;
-    }
+    if (batch_adapt && !adapt_step(e)) return false;
     const double rb_ms = std::chrono::duration<double, std::milli>(Clock::now() - rb0).count();
     bt_up += rb_ms;
     if (pw_on_) pw_up_ += rb_ms;
     return true;
 }
 
-// The adaptive tier's step between two batch windows: a swap round every --adapt-every windows, then its copies' steps.
-// round_begin takes it, or the drafter's launch after the window (slot_windows arms it) while the draft runs on the GPU:
-// the same step at the same window either way.
+// The adaptive tier's step between two batch windows (round_begin): a swap round every --adapt-every windows, then its
+// copies' steps.  (Taking it on the drafter's launch, beside the draft, left the GPU idle between the draft and the next
+// verify in solo windows: TABLE 1, S1 77.0 -> 70.7 tok/s.)
 bool QfnEngine::adapt_step(std::string& e) {
     const Clock::time_point ta = Clock::now();
     bool ok = true, acted = false;
@@ -242,20 +234,6 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     pw_run_done();
     ++bt_windows;
     bt_rows += R;
-    // the next round's adaptive step goes beside the drafts: the drafter's first graph launch after this window takes
-    // it on this thread while the draft runs on the GPU (round_begin takes it when no draft follows)
-    if (batch_adapt && ba_early == 0) {
-        ba_early = 1;
-        int dev = 0;
-        cudaGetDevice(&dev);   // the drafter switches to its own card (a layer split's last stage): the step runs on this one
-        mtp.set_launch_hook([this, dev, tid = std::this_thread::get_id()] {
-            if (ba_early != 1 || std::this_thread::get_id() != tid) return;
-            const basalt::core::OnDevice on(dev);
-            std::string ae;
-            ba_early = adapt_step(ae) ? 2 : 3;
-            if (ba_early == 3) basalt::log::error("basalt serve", "%s", ae.c_str());
-        });
-    }
     last_window_end_ = Clock::now();
     return true;
 }
