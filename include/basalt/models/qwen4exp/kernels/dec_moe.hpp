@@ -31,7 +31,9 @@ struct DmRing {
     int32_t n_tok = 0, layer = 0, n_vram = 0, n_peer = 0, n_cpu = 0, pad[3] = {};
     int32_t ids[kDmCap] = {};
     int32_t kind[kDmCap] = {};       ///< 0: CUDA0's VRAM tier, 2: the peer card, 3 + q: further peer q, -1: the CPU
-                                     ///< pool; a further peer's own ring holds its entries as 2 and every other GPU's as 0
+                                     ///< pool; a further peer's own ring holds its entries as 2 and every other GPU's as 0.
+                                     ///< A pad (ids[i] == -1: a normal row's pick past its 10th in a max-thinking window
+                                     ///< that has thinking rows too) is -1 here with its id -1, and is in no count
 };
 
 /// CUDA0's grouped plan (native_expert_grouped's lists) and every entry's tier, on the device.
@@ -40,7 +42,8 @@ struct DmPlan {
     int32_t start[kDmCap + 1];
     int32_t dst[kDmCap];
     int32_t tok[kDmCap];
-    int32_t kind[kDmCap];            ///< 0 CUDA0's VRAM tier, 1 the staged share, 2 + the peers, -1 the CPU pool
+    int32_t kind[kDmCap];            ///< 0 CUDA0's VRAM tier, 1 the staged share, 2 + the peers, -1 the CPU pool, -2 a pad
+                                     ///< (id -1: in no group, no count, no row: the combine leaves it out of its sum)
     unsigned long long ptr[kDmCap];
     /// the staged share (kind 1): CPU misses CUDA0 copies from host RAM into staging and computes; its own lists
     int32_t scounts[2];              ///< [0] groups, [1] entries

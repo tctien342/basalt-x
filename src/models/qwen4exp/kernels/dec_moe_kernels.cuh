@@ -24,7 +24,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
         // one entry per token (kDmMaxEnt, the persistent kernels' shared rows)
         bool ok = e >= 0 && e < a.n_expert;
         for (int j = tid - tid % a.k; ok && j < tid; ++j) ok = s_ids[j] != e;
-        s_kind[tid] = ok ? dm_tier(a, e) : -1;
+        s_kind[tid] = e < 0 ? kDmPad : ok ? dm_tier(a, e) : -1;
     }
     __syncthreads();
     if (a.peer_cap > 0) {   // the peer's groups past peer_cap (distinct ids in routing order) go to the CPU pool
@@ -45,7 +45,8 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
     }
     dm_stage_split(a, s_ids, s_kind, n, tid, s_first);
     if (tid < n) {
-        if (s_kind[tid] < 0) atomicAdd(&s_ncpu, 1);
+        if (s_kind[tid] == kDmPad) {}   // a pad is nobody's entry
+        else if (s_kind[tid] < 0) atomicAdd(&s_ncpu, 1);
         else if (s_kind[tid] == 2) atomicAdd(&s_npeer, 1);
         else if (s_kind[tid] >= 3) atomicAdd(&s_nx[s_kind[tid] - 3], 1);
     }
@@ -56,7 +57,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
     if (blockIdx.x == 0 && !plan) {   // the ring's header only
         if (tid < n) {
             a.ring_m->ids[tid] = s_ids[tid];
-            a.ring_m->kind[tid] = s_kind[tid];
+            a.ring_m->kind[tid] = s_kind[tid] == kDmPad ? -1 : s_kind[tid];
             if (a.kinds) a.plan->kind[tid] = s_kind[tid];
         }
         if (a.kinds && tid == 0) {
@@ -91,7 +92,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_route_kernel(DmRouteArgs a) {
             }
             if (pub) {
                 a.ring_m->ids[tid] = s_ids[tid];
-                a.ring_m->kind[tid] = kd;
+                a.ring_m->kind[tid] = kd == kDmPad ? -1 : kd;
             }
         }
         if (tid == 0) {

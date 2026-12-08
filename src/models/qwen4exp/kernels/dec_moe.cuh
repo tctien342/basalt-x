@@ -11,6 +11,10 @@ namespace basalt::kernels {
 namespace {
 
 constexpr int kDmThreads = 256;
+// A pad entry (max thinking's mixed window: a normal row's picks past its 10th, id -1, weight 0) holds no tier: kind kDmPad in
+// a plan (and in the kernels' own shared arrays), kind -1 beside its id -1 in a ring (the host pool skips ids < 0).  It is
+// in no group, no count and no fetch, and the combine leaves it out of its sum.
+constexpr int32_t kDmPad = -2;
 static_assert(kVerifyDmMaxT * 10 <= kDmCap, "a window of the tail's rows fits its entry tables");
 
 __device__ __forceinline__ unsigned long long dm_clock() {
@@ -254,7 +258,7 @@ __device__ void dm_ring_head(const DmRouteArgs& a, const int32_t* res0, const in
         const int32_t e = r_ids[tid];
         bool ok = e >= 0 && e < a.n_expert;
         for (int j = tid - tid % a.k; ok && j < tid; ++j) ok = r_ids[j] != e;
-        r_kind[tid] = ok ? dm_tier_rows(a, res0, res1, e) : -1;
+        r_kind[tid] = e < 0 ? kDmPad : ok ? dm_tier_rows(a, res0, res1, e) : -1;
     }
     __syncthreads();
     if (a.peer_cap > 0) {   // dm_route_kernel's cap: the peer's groups past peer_cap go to the CPU pool
@@ -274,7 +278,8 @@ __device__ void dm_ring_head(const DmRouteArgs& a, const int32_t* res0, const in
     }
     dm_stage_split(a, r_ids, r_kind, n, tid, r_pf);
     if (tid < n) {
-        if (r_kind[tid] < 0) atomicAdd(&r_cnt[0], 1);
+        if (r_kind[tid] == kDmPad) {}   // a pad is nobody's entry
+        else if (r_kind[tid] < 0) atomicAdd(&r_cnt[0], 1);
         else if (r_kind[tid] == 2) atomicAdd(&r_cnt[1], 1);
         else if (r_kind[tid] >= 3) atomicAdd(&r_cnt[r_kind[tid]], 1);   // further peer q at 3 + q
         else atomicAdd(&r_cnt[2], 1);
@@ -285,7 +290,7 @@ __device__ void dm_ring_head(const DmRouteArgs& a, const int32_t* res0, const in
     dm_xring_headers(a, r_ids, r_kind, n, tid, r_cnt + 3, r_cnt[2], r_cnt[0]);
     if (tid < n) {
         a.ring_m->ids[tid] = r_ids[tid];
-        a.ring_m->kind[tid] = r_kind[tid];
+        a.ring_m->kind[tid] = r_kind[tid] == kDmPad ? -1 : r_kind[tid];
         if (a.kinds) a.plan->kind[tid] = r_kind[tid];
     }
     if (tid == 0) {
