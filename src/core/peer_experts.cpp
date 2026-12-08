@@ -79,6 +79,8 @@ void PeerExperts::close() {
         if (go_) cudaFreeHost(go_);
         if (refill_ev_) cudaEventDestroy(refill_ev_);
         if (evict_ev_) cudaEventDestroy(evict_ev_);
+        if (busy_beg_) cudaEventDestroy(busy_beg_);
+        if (busy_end_) cudaEventDestroy(busy_end_);
         if (stream_) cudaStreamDestroy(stream_);
         if (refill_) cudaStreamDestroy(refill_);
         for (cudaEvent_t e : marks_) cudaEventDestroy(e);
@@ -573,6 +575,10 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
     launched_rows_ = rows;
     On on(device_);
     const cudaStream_t s = stream_;
+    if (timing_on && busy_beg_ == nullptr &&
+        (cudaEventCreate(&busy_beg_) != cudaSuccess || cudaEventCreate(&busy_end_) != cudaSuccess))
+        timing_on = false;
+    busy_pending_ = timing_on && cudaEventRecord(busy_beg_, s) == cudaSuccess;
     // direct: x is the verifier's pinned (portable) doorbell row block - copied from where it is
     if (!direct) std::memcpy(h_x_, x, (size_t) (n_tok * n_embd_) * sizeof(float));
     if (!ck(cudaMemcpyAsync(d_x_, direct ? x : h_x_, (size_t) (n_tok * n_embd_) * sizeof(float), cudaMemcpyHostToDevice, s), "input", err) ||
@@ -589,10 +595,13 @@ bool PeerExperts::launch_layout(int64_t layer, const kernels::NativeExpertLayout
             basalt::kernels::scatter_rows_f32(d_out_, out, dm->out_row, rows, n_embd_, s);
         } catch (const std::exception& e) { err = std::string("peer experts: scatter: ") + e.what(); return false; }
         launched_direct_ = true;
+        if (busy_pending_) busy_pending_ = cudaEventRecord(busy_end_, s) == cudaSuccess;
         return true;
     }
-    return ck(cudaMemcpyAsync(h_out_, d_out_, (size_t) rows * n_embd_ * sizeof(float), cudaMemcpyDeviceToHost, s),
-              "results", err);
+    const bool ok = ck(cudaMemcpyAsync(h_out_, d_out_, (size_t) rows * n_embd_ * sizeof(float), cudaMemcpyDeviceToHost, s),
+                       "results", err);
+    if (busy_pending_) busy_pending_ = cudaEventRecord(busy_end_, s) == cudaSuccess;
+    return ok;
 }
 
 bool PeerExperts::idle(std::string& err) {
@@ -604,6 +613,9 @@ bool PeerExperts::idle(std::string& err) {
         while ((e = cudaStreamQuery(stream_)) == cudaErrorNotReady) {
         }
         if (!ck(e, "finish", err)) return false;
+        float busy = 0;
+        if (busy_pending_ && cudaEventElapsedTime(&busy, busy_beg_, busy_end_) == cudaSuccess) ms_busy += busy;
+        busy_pending_ = false;
     }
     ms_wait += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
     queued_ = false;
@@ -626,18 +638,19 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
     using Clock = std::chrono::steady_clock;
     const Clock::time_point t0 = Clock::now();
     double ms_src = 0, ms_copy = 0;   // in the RAM copy's calls, in issuing the copies
-    int n_copies = 0;
+    int n_copies = 0, n_pageable = 0;
     const auto ms_since = [](Clock::time_point a) { return std::chrono::duration<double, std::milli>(Clock::now() - a).count(); };
     struct Slow {   // a round that held the caller's thread more than 3 ms, split
         const Clock::time_point& t0; const Clock::time_point& t1; const double& src; const double& copy; const int& n;
+        const int& pageable;
         size_t swaps = 0;
         ~Slow() {
             static int64_t count = 0;
             const double all = std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
             if (all > 3.0 && (count++ < 32 || count % 32 == 0))
                 basalt::log::info("basalt", "peer experts: slow swap round %lld: %.2f ms (rank %.2f, RAM copy calls %.2f, "
-                                  "copy issue %.2f over %d copies), %zu swaps", (long long) count, all,
-                                  std::chrono::duration<double, std::milli>(t1 - t0).count(), src, copy, n, swaps);
+                                  "copy issue %.2f over %d copies, %d skipped as unpinned), %zu swaps", (long long) count, all,
+                                  std::chrono::duration<double, std::milli>(t1 - t0).count(), src, copy, n, pageable, swaps);
         }
     };
     Clock::time_point t1 = t0;
@@ -679,7 +692,7 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
     if (swaps.empty()) return true;
     std::sort(swaps.begin(), swaps.end(), [](const Swap& a, const Swap& b) { return a.gain > b.gain; });
     if ((int) swaps.size() > max_swaps) swaps.resize((size_t) max_swaps);
-    Slow slow{t0, t1, ms_src, ms_copy, n_copies, swaps.size()};
+    Slow slow{t0, t1, ms_src, ms_copy, n_copies, n_pageable, swaps.size()};
     Clock::time_point tc = Clock::now();
     On on(device_);
     ms_copy += ms_since(tc);
@@ -718,16 +731,32 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
     for (const Swap& s : swaps) {
         const size_t in = (size_t) (s.layer * n_expert_ + s.in), out = (size_t) (s.layer * n_expert_ + s.out);
         const int32_t slot = res_[out];
+        Clock::time_point ts = Clock::now();
         const uint8_t* b = src_->blob(s.layer, s.in);
+        ms_src += ms_since(ts);
         if (slot < 0 || b == nullptr) continue;
-        if (!ck(cudaMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(s.layer), cudaMemcpyHostToDevice,
-                                refill_), "refill", err))
-            return false;
+        // A copy from pageable memory is synchronous: it waits for every copy queued before it on the stream (~0.3 ms
+        // per expert), so one such source held the window thread for up to 40 ms.  Its swap waits for a later round.
+        cudaPointerAttributes pa{};
+        if (cudaPointerGetAttributes(&pa, b) != cudaSuccess || pa.type != cudaMemoryTypeHost) {
+            (void) cudaGetLastError();
+            ++n_pageable;
+            continue;
+        }
+        tc = Clock::now();
+        const bool ok = ck(cudaMemcpyAsync(cache_.device_slot(slot), b, (size_t) lay.blob_bytes(s.layer), cudaMemcpyHostToDevice,
+                                           refill_), "refill", err);
+        ms_copy += ms_since(tc);
+        ++n_copies;
+        if (!ok) return false;
         res_[out] = kNotResident;              // evicted now: the CPU computes it meanwhile
         pending_.emplace_back((int32_t) in, slot);
         ++swaps_;
     }
-    return ck(cudaEventRecord(refill_ev_, refill_), "refill event", err);
+    tc = Clock::now();
+    const bool rec = ck(cudaEventRecord(refill_ev_, refill_), "refill event", err);
+    ms_copy += ms_since(tc);
+    return rec;
 }
 
 std::vector<size_t> PeerExperts::incoming() const {

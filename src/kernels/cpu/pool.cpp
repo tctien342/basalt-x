@@ -139,6 +139,10 @@ ExpertPool::~ExpertPool() {
     for (auto& t : threads_) t.join();
 }
 
+static int64_t now_ns() {
+    return std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+}
+
 void ExpertPool::publish() {
     // Both sides are seq_cst, and that is the whole lost-wakeup argument: a worker going to sleep does
     // `sleepers_++` and then reads `epoch_`, the host does `epoch_++` and then reads `sleepers_`.  In one total
@@ -471,6 +475,7 @@ void ExpertPool::drain(int id, uint32_t epoch) {
         } else {
             // a native layer in one batch: gate/up parts, then down parts, each down part after its expert's quantize
             const int n = fused_n_, pg = fused_gu_parts_, pd = fused_d_parts_;
+            if (straggle_on && i == 0) ph_first_.store(now_ns(), std::memory_order_relaxed);
             if ((int) i < n * pg) {
                 const int e = (int) i / pg, part = (int) i % pg;
                 native_gu_range(e, part_row(part, pg, (int) nfmt_->n_ff), part_row(part + 1, pg, (int) nfmt_->n_ff));
@@ -478,6 +483,11 @@ void ExpertPool::drain(int id, uint32_t epoch) {
                 if (fe.gu_left.fetch_sub(1, std::memory_order_acq_rel) == 1) {
                     native_quantize(e);
                     fe.ready.store(1, std::memory_order_release);
+                    if (straggle_on) {
+                        const int64_t t = now_ns();
+                        int64_t was = ph_ready_.load(std::memory_order_relaxed);
+                        while (was < t && !ph_ready_.compare_exchange_weak(was, t, std::memory_order_relaxed)) {}
+                    }
                 }
             } else {
                 const int k = (int) i - n * pg, e = k / pd, part = k % pd;
@@ -633,7 +643,7 @@ void ExpertPool::run_phase(int mode, int n_tasks) {
 
 void ExpertPool::note_task_end(int id) {
     TaskEnd& t = task_end_[(size_t) (id < 0 ? n_ : id)];
-    t.ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    t.ns = now_ns();
     ++t.tasks;
 }
 
@@ -715,6 +725,11 @@ bool ExpertPool::start_split_multi_native(const NativeFmt& f, ExpertJobMulti* jo
     }
     mode_ = 8;
     njobs_ = tasks;
+    if (straggle_on) {
+        ph_first_.store(0, std::memory_order_relaxed);
+        ph_ready_.store(0, std::memory_order_relaxed);
+        ph_pub_ = now_ns();
+    }
     pend_epoch_ = begin_batch(tasks);
     pend_tasks_ = tasks;
     pend_n_ = n;
@@ -732,7 +747,22 @@ void ExpertPool::finish_split_multi_native() {
         wait_done(pend_tasks_);
         hstate_.store(kIdle, std::memory_order_relaxed);
         hstate_ms_.store(now_ms(), std::memory_order_relaxed);
-        if (straggle_on) note_straggle();
+        if (straggle_on) {
+            note_straggle();
+            const int64_t seen = now_ns(), first = ph_first_.load(std::memory_order_relaxed),
+                          ready = ph_ready_.load(std::memory_order_relaxed);
+            int64_t end = 0;
+            for (int i = 0; i <= n_; ++i)
+                if (task_end_[(size_t) i].tasks > 0) end = (std::max)(end, task_end_[(size_t) i].ns);
+            if (mode_ == 8 && ph_pub_ > 0 && first >= ph_pub_ && ready >= first && end >= ready && seen >= end) {
+                ms_ph_wake += (double) (first - ph_pub_) / 1e6;
+                ms_ph_gu += (double) (ready - first) / 1e6;
+                ms_ph_down += (double) (end - ready) / 1e6;
+                ms_ph_seen += (double) (seen - end) / 1e6;
+                ++ph_batches;
+            }
+            ph_pub_ = 0;
+        }
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pend_t0_).count();
         ms_multi_gu += ms * pend_gu_share_;
         ms_multi_down += ms * (1.0 - pend_gu_share_);
