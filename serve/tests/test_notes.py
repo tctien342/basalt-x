@@ -10,6 +10,7 @@ import math
 import os
 import sqlite3
 import tempfile
+import types
 import unittest
 
 from serve import mini_batch, notes
@@ -286,6 +287,18 @@ def with_engine(batch=2):
     fake = FakeEngine(batch)
     svc.engine = fake
     return svc, fake
+
+
+class EngineLine(unittest.TestCase):
+    def test_the_bridge_logs_the_engines_embed_fact_or_says_it_is_missing(self):
+        from serve.server import notes_engine_line
+        eng = types.SimpleNamespace(info={"embed": "4,256,2560,48,0722fa48f6e5f111"})
+        eng.embed_info = lambda: {"batch": 4}
+        self.assertEqual(notes_engine_line(eng), ("engine", "notes: engine embed=4,256,2560,48,0722fa48f6e5f111"))
+        kind, text = notes_engine_line(types.SimpleNamespace(info={}, embed_info=lambda: None))
+        self.assertEqual(kind, "warning")
+        self.assertIn("words only", text)
+        self.assertEqual(notes_engine_line(object())[0], "warning")
 
 
 class Embedding(unittest.TestCase):
