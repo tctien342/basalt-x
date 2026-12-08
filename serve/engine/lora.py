@@ -32,6 +32,9 @@ FORMAT_VERSION = 1
 CONVERTER_VERSION = 1           # bump when the conversion changes: the cache key includes it
 MAX_ADAPTERS = 32
 MAX_RANK = 64
+# what an alias's "defaults" may set: sampling fields (numbers) and the thinking level; a request's own fields win
+ALIAS_SAMPLING = ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty")
+ALIAS_EFFORT = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max")
 NAME = re.compile(r"[A-Za-z0-9._-]+")
 HEADER_MAX = 64 << 20           # a safetensors header larger than this is refused unread
 
@@ -66,6 +69,7 @@ class Alias:
     name: str
     adapters: tuple[str, ...]
     hidden: bool = False
+    defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
 
 
 @dataclass
@@ -81,6 +85,19 @@ class Plan:
     @property
     def ucen(self) -> Adapter | None:
         return next((a for a in self.adapters.values() if a.kind == "ucen"), None)
+
+
+def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
+    """An alias's `defaults`: sampling numbers and `reasoning_effort` (none = thinking off), as sorted pairs."""
+    if not isinstance(spec, dict) or set(spec) - {*ALIAS_SAMPLING, "reasoning_effort"}:
+        raise AdapterError(f"aliases.{name}.defaults: an object of {', '.join(ALIAS_SAMPLING)} and reasoning_effort")
+    for k, v in spec.items():
+        if k == "reasoning_effort":
+            if v not in ALIAS_EFFORT:
+                raise AdapterError(f"aliases.{name}.defaults.reasoning_effort: one of {', '.join(ALIAS_EFFORT)}")
+        elif isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+            raise AdapterError(f"aliases.{name}.defaults.{k}: a number")
+    return tuple(sorted(spec.items()))
 
 
 def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
@@ -114,10 +131,12 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden = False
+        hidden, defaults = False, ()
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden"} or not isinstance(spec.get("hidden", False), bool):
-                raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true}}')
+            if set(spec) - {"adapters", "hidden", "defaults"} or not isinstance(spec.get("hidden", False), bool):
+                raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
+                                   f'"defaults": {{...}}}}')
+            defaults = alias_defaults(name, spec.get("defaults", {}))
             hidden, spec = spec.get("hidden", False), spec.get("adapters", [])
         if not isinstance(spec, list) or not all(isinstance(x, str) for x in spec):
             raise AdapterError(f"aliases.{name}: a list of adapter names")
@@ -126,7 +145,7 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
                 raise AdapterError(f"aliases.{name}: no adapter {x!r}")
         if len(set(spec)) != len(spec):
             raise AdapterError(f"aliases.{name}: an adapter named twice")
-        plan.aliases[name] = Alias(name, tuple(spec), hidden)
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults)
     return plan
 
 
@@ -144,6 +163,7 @@ class Variant:
     refused: str | None         # why this engine cannot serve it (None: served)
     loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
     rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
+    defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
 
 
 def lora_info(info: dict) -> dict[str, bool]:
@@ -204,14 +224,14 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
             if not runs and why is None:
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
                        f"adapter {name!r} is not run by this engine")
-        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why)
+        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults)
         if not al.hidden:
             depth = loop_info(info) if info else loop_depth
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
             out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                            looped, depth)
+                                            looped, depth, defaults=al.defaults)
             if rope_info(info) if info else rope_given:
-                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1)
+                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
     return out
 
 

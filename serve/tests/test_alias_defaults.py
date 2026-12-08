@@ -1,0 +1,60 @@
+"""An alias's `defaults` in the config: sampling fields and the thinking level a request of that alias leaves out.
+No GPU, weights or engine."""
+import unittest
+from pathlib import Path
+
+from serve.engine import lora
+from serve.engine.process import ProcessEngine
+from serve.frontend import ChatTemplate
+from serve.service import Service
+from serve.util.text import ByteTokenizer
+
+CYBER = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5, "reasoning_effort": "none"}
+PLAN = lora.parse_plan({"cyber": {"kind": "lora", "path": "c"}},
+                       {"q": [], "q-cyber": {"adapters": ["cyber"], "defaults": CYBER}})
+INFO = {"rope_context_profiles": 1, "rope_ctx": "262144,524288", "lora": "cyber:r"}
+
+
+class Config(unittest.TestCase):
+    def test_every_variant_of_the_alias_carries_its_defaults(self):
+        v = lora.variants(PLAN, INFO, {"cyber": True}, False)
+        for name in ("q-cyber", "q-cyber-512k", "q-cyber:looped"):
+            self.assertEqual(dict(v[name].defaults), CYBER, name)
+        for name in ("q", "q-512k"):
+            self.assertEqual(v[name].defaults, (), name)
+
+    def test_malformed_defaults_are_refused(self):
+        for bad in ({"temperature": "hot"}, {"temperature": True}, {"seed": 1}, {"reasoning_effort": "lots"}, [1]):
+            with self.assertRaises(lora.AdapterError, msg=bad):
+                lora.parse_plan({}, {"q": {"adapters": [], "defaults": bad}})
+
+
+class Request(unittest.TestCase):
+    def service(self):
+        e = ProcessEngine.__new__(ProcessEngine)
+        e.info, e.max_context = dict(INFO), 524288
+        template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
+        svc = Service(e, ByteTokenizer(), template, model_name="q", sampling_defaults={"temperature": 1.0, "top_p": 0.95})
+        svc.lora_plan, svc.lora_kv = PLAN, {"cyber": True}
+        svc.reasoning_effort = "high"
+        return svc
+
+    def test_the_alias_defaults_replace_the_models_and_the_request_wins(self):
+        svc = self.service()
+        svc.request_ctx.model = "q-cyber-512k"
+        self.assertEqual(svc.with_defaults({}), {k: v for k, v in CYBER.items() if k != "reasoning_effort"})
+        self.assertEqual(svc.with_defaults({"temperature": 0.2, "top_k": None})["temperature"], 0.2)
+        self.assertEqual(svc.with_defaults({"temperature": 0.2, "top_k": None})["top_k"], 20)
+        self.assertNotIn("presence_penalty", svc.with_defaults({"temperature": 0}))      # greedy: no default penalty
+        self.assertEqual(svc.thinking_kwargs({}), {"enable_thinking": False})
+        self.assertEqual(svc.thinking_kwargs({"reasoning_effort": "low"}), {"reasoning_effort": "low"})
+
+    def test_other_aliases_keep_the_models_defaults(self):
+        svc = self.service()
+        svc.request_ctx.model = "q"
+        self.assertEqual(svc.with_defaults({}), {"temperature": 1.0, "top_p": 0.95})
+        self.assertEqual(svc.thinking_kwargs({}), {"reasoning_effort": "high"})
+
+
+if __name__ == "__main__":
+    unittest.main()
