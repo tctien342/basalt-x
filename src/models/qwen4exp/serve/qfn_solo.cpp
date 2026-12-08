@@ -18,6 +18,13 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
     if (solo_off_ || bslot_ss.empty() || !stages.empty() || ((slots_running_ > 1 || read_others_) && !turns)) return false;
     std::string e;
     if (solo_bound_ != nullptr && solo_b_ == b) return true;
+    // no room for a first solo graph set the last time: the next try (a commit wait, the view, the free-VRAM query) comes
+    // kSoloRetry windows later, not in every window of a lone slot (the window runs as a batch window of one meanwhile)
+    constexpr int kSoloRetry = 256;
+    if (solo_retry_ > 0 && ver.solo_set_count() == 0) {
+        --solo_retry_;
+        return false;
+    }
     if (!commit_settle(e) || !ver.wait_commit(e)) return false;
     // the slot's own state under the solo windows: a view carrying it, slot 0's too (bound to the solo session itself, a slot-0
     // window differs from the same window in a batch)
@@ -39,6 +46,7 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
                     graph_room(kSoloGraphBytes, e);
         }
         if ((!fresh && sets == 0) || !ver.warm_session(view, e, fresh)) {
+            if (!fresh && sets == 0) solo_retry_ = kSoloRetry;
             if (!e.empty()) basalt::log::warn("basalt serve", "slot %d's solo windows: %s", b, e.c_str());
             return false;
         }
