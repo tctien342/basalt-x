@@ -126,10 +126,18 @@ bool Verifier::WindowRecorder::head() {
                     if (!ok) { err = "verify: the split head's hand-off failed"; return false; }
                 } else if (v_.head_->type() == 13 && q5k_head_supported((int) N, T))   // the same bits, one wave
                     q5k_head_mmvq(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T, cs);
-                else if (v_.head_->type() == 14 && v_.vhead_scratch_ != nullptr && !v_.lora_head_on_ &&   // (a head adapter needs every logit)
-                         q6k_vhead_supported((int) N, (int) v_.n_vocab_, T))
+                else if (v_.head_->type() == 14 && v_.vhead_scratch_ != nullptr &&
+                         q6k_vhead_supported((int) N, (int) v_.n_vocab_, T) &&
+                         (!v_.lora_head_on_ || q6k_head_supported((int) N, T))) {
                     q6k_vhead(v_.head_->vproxy(), v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T,
                               v_.vhead_scratch_, cs, v_.batch_rec_ ? nullptr : v_.head_from_d_);
+                    // a head adapter moves logits the screen did not bound, so a window with a row that has one takes
+                    // the exact head over every column (the rows' masks, read on the device: a captured window serves
+                    // any mix; without such a row the launch writes nothing)
+                    if (v_.lora_head_on_)
+                        q6k_head_mmvq(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T, cs,
+                                      v_.lora_rows_d_, lora_head_mask());
+                }
                 else if (v_.head_->type() == 14 && q6k_head_supported((int) N, T))
                     q6k_head_mmvq(v_.head_->weights(), v_.xq_, v_.head_logits_, (int) N, (int) v_.n_vocab_, T, cs);
                 // the exact list's rows, the rest bounded; a batch window's list length is 0, so with the two-stage

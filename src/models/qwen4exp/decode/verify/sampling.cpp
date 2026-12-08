@@ -104,7 +104,6 @@ bool Verifier::exact_head_rows(int T, std::string& err) {
         return false;
     }
     if (head_ == nullptr || !head_->loaded() || head_->type() != 14 || vhead_scratch_ == nullptr || hs_rows_ > 0 ||
-        lora_head_on_ ||   // the window recorded the exact head (record_head)
         g_ == nullptr || !q6k_vhead_supported((int) g_->n_embd, (int) n_vocab_, T))
         return true;                         // this window's head was exact
     const OnDevice on_device(device_);
@@ -114,6 +113,7 @@ bool Verifier::exact_head_rows(int T, std::string& err) {
             q6k_head_mmvq(head_->weights(), xq_, head_logits_, N, (int) n_vocab_, T, cs_);
         else
             native_mmvq(head_->type(), head_->weights(), xq_, head_logits_, N, (int) n_vocab_, T, cs_);
+        lora_head(T, cs_);   // the exact logits again: the rows' head adapters again
     } catch (const std::exception& e) {
         err = std::string("verify head: ") + e.what();
         return false;
