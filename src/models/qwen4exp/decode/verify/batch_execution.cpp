@@ -148,7 +148,10 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     }
     for (int sg = S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     ple_defer_n_ = 0;
-    if (do_ple && ar_on() && lb_ == 0) {   // gathered once the graph is launched (run_slot_segs)
+    // gathered once the graph is launched (batch_launch): the zero-doorbell graph and the device-planned one both copy the rows at
+    // layer 1 behind the flag the host raises after the gather (ar_handoff / layer 0's ring), so the reads overlap layer 0
+    const bool dm_win = dm_ != nullptr && batch_dm_ && R <= dm_rows_;   // (batch_launch's `dm`, the graph's own record test)
+    if (do_ple && (ar_on() || dm_win) && lb_ == 0) {
         ple_defer_keys_.assign(ple_rows, ple_rows + (size_t) R * PLE_N_HEADS);
         ple_defer_n_ = (size_t) R;
     } else if (do_ple && !ss_->ple.table->gather_batch(ple_rows, (size_t) R, h_ple_, err)) return false;
@@ -238,6 +241,11 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
         const size_t n = ple_defer_n_;
         ple_defer_n_ = 0;
         if (!ss_->ple.table->gather_batch(ple_defer_keys_.data(), n, h_ple_, err)) {
+            if (dm) {   // the device-planned window waits on its rings: release them; it is discarded with the error
+                release_gpu_waits(5000);
+                (void) peer_released();
+                return false;
+            }
             ar_handoff();   // the window runs on stale rows and is discarded with the error
             (void) cudaStreamSynchronize(cs_);
             return false;
