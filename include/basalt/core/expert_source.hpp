@@ -388,6 +388,9 @@ public:
     const uint8_t* resident_blob(int64_t layer, int64_t expert) const override;
     void advise_cpu(int64_t layer, const int32_t* ids, int64_t n) const override;
     bool pinned(int64_t layer, int64_t expert) const override;
+    /// Where `blob(layer, expert)` lies, for a log line: complement / top-up / home / exchange stage / file, and
+    /// whether that memory is page-locked.
+    const char* blob_where(int64_t layer, int64_t expert) const;
     bool file_extent(int64_t layer, int64_t expert, int& fd, uint64_t& offset) const override;
     const uint8_t* device_alias(int64_t layer, int64_t expert) const override;
     uint64_t places_generation() const override { return places_gen_; }

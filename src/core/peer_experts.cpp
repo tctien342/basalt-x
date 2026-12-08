@@ -741,6 +741,14 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
         if (cudaPointerGetAttributes(&pa, b) != cudaSuccess || pa.type != cudaMemoryTypeHost) {
             (void) cudaGetLastError();
             ++n_pageable;
+            static int logged = 0;
+            if (logged < 16) {
+                ++logged;
+                const auto* fs = dynamic_cast<const FileExpertSource*>(src_);
+                basalt::log::info("basalt", "peer experts: swap source not page-locked: layer %d expert %d (%s, CUDA type %d)",
+                                  (int) s.layer, (int) s.in, fs != nullptr ? fs->blob_where(s.layer, s.in) : "not a file source",
+                                  (int) pa.type);
+            }
             continue;
         }
         tc = Clock::now();
