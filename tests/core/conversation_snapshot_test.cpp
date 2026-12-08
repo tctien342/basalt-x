@@ -397,6 +397,18 @@ void leased_cell_copy(int fmt) {
     }
     cuda_check(cudaMemcpy(src_pages, a.data(), sizeof(a), cudaMemcpyHostToDevice));
     cuda_check(cudaMemcpy(dst_pages, b.data(), sizeof(b), cudaMemcpyHostToDevice));
+    std::string err0;
+    // the copy also moves the indexer's spare key, raw tail and block position: the fixtures need them, as a real state has
+    ConversationStateSizes zs;
+    check(conversation_state_sizes(g, zs, err0), "running-state sizes of the fixture geometry");
+    for (auto* f : {&src, &mid, &dst}) {
+        f->alloc(f->state.idx_tail, zs.tail);
+        f->alloc(f->state.idx_dead, zs.dead);
+        f->alloc(f->state.idx_block_pos, zs.block_pos);
+        cuda_check(cudaMemset(f->state.idx_tail, 0, zs.tail));
+        cuda_check(cudaMemset(f->state.idx_dead, 0, zs.dead));
+        cuda_check(cudaMemset(f->state.idx_block_pos, 0, zs.block_pos));
+    }
     src.fill(17); mid.fill(5); dst.fill(91);
     cuda_check(cudaDeviceSynchronize());
     const auto copy = [](void* d, const void* s, uint64_t n) { return cudaMemcpy(d, s, (size_t) n, cudaMemcpyDefault) == cudaSuccess; };
