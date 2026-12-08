@@ -44,6 +44,8 @@ bool QfnEngine::round_begin(int running, std::string& e) {
         }
         const std::string pr = ver.profile_report();   // --profile: the window's GPU stages
         if (!pr.empty()) basalt::log::raw("basalt batch GPU stages (ms/window):%s\n", pr.c_str());
+        for (int st = 0; st < std::max(n_stages, 1); ++st)   // test-only (exp tailskip_count)
+            if (const std::string tc = stage_ver(st).tailcount_report(); !tc.empty()) basalt::log::raw("basalt batch%s\n", tc.c_str());
         if (loop_depth > 1)   // Looped-Qwen4: the looped windows' pieces since the last report (empty when none ran)
             if (const std::string lr = ver.loop_report(); !lr.empty()) basalt::log::raw("basalt batch looped windows:\n%s", lr.c_str());
         basalt::log::info("basalt batch", "per window: %.2f slots, %.2f tokens kept, %.2f drafts offered, %.2f accepted",

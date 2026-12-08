@@ -420,6 +420,14 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             route_tail_skip(v_.ids_, v_.w_, held, n * (int) K, (int) K, v_.route_tail_skip_, (int) g.n_expert,
                             v_.dm_->route_counts, cs);
     }
+    if (dm && v_.dm_->tail_cnt != nullptr && n * (int) K <= kDmCap) {   // test-only (exp tailskip_count): count what a tail skip would drop
+        ResidentTabs held;
+        held.add(v_.dm_->res0 + l * g.n_expert);
+        if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
+        for (const DecMoe::XPeer& x : v_.dm_->xp) held.add(x.res + l * g.n_expert);
+        PdlScope pt(false);
+        route_tail_count(v_.ids_, v_.w_, held, n * (int) K, (int) K, (int) l, 9, 8, (int) g.n_expert, v_.dm_->tail_cnt, cs);
+    }
     if (dm) {   // the tiers, CUDA0's plan, the q8_1 rows and the rings in one launch
         DmRouteArgs ra;
         ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) K; ra.n_embd = (int) N;

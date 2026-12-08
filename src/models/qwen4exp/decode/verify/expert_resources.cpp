@@ -5,6 +5,7 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/kernels/route_lossy.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
 #include "basalt/core/on_device.hpp"
@@ -140,6 +141,10 @@ bool Verifier::dm_init(std::string& err) {
              cudaMemset(d->wstat, 0, kDmStatWords * 8) == cudaSuccess;
     if (ok && (route_tail_skip_ > 0 || route_prior_ > 0.0f))
         ok = cudaMalloc((void**) &d->route_counts, 8 * 8) == cudaSuccess && cudaMemset(d->route_counts, 0, 8 * 8) == cudaSuccess;
+    if (ok && basalt::core::exp_flag("tailskip_count", 0) != 0) {
+        const size_t nb = (size_t) g_->n_layers * 2 * kTailCountFields * 8;
+        ok = cudaMalloc((void**) &d->tail_cnt, nb) == cudaSuccess && cudaMemset(d->tail_cnt, 0, nb) == cudaSuccess;
+    }
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
     d->rows_words = (size_t) (T * K * N);
     d->tags = d->wstat == nullptr;
@@ -328,7 +333,7 @@ void Verifier::dm_free() {
     for (void* p : {(void*) d->res0, (void*) d->res1, (void*) d->plan, (void*) d->ctr, (void*) d->slot_off, d->vscr,
                     (void*) d->vsync, d->xq_pub, (void*) d->wstat,
                     (void*) d->ptab0, (void*) d->pub, (void*) d->cseen, (void*) d->landed,
-                    (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts})
+                    (void*) d->stage_src, (void*) d->stage_k, (void*) d->route_counts, (void*) d->tail_cnt})
         if (p) cudaFree(p);
     if (d->stage_host) cudaFreeHost(d->stage_host);
     if (d->pin) cudaFreeHost(d->pin);
@@ -337,6 +342,38 @@ void Verifier::dm_free() {
         if (h) cudaFreeHost(h);
     delete d;
     dm_ = nullptr;
+}
+
+// Test-only (exp tailskip_count): what a route tail skip at R 9 and R 8 would have dropped since the last report (the window itself is
+// unchanged), then the counters restart.  Empty when the flag is off or no window ran.
+std::string Verifier::tailcount_report() {
+    if (dm_ == nullptr || dm_->tail_cnt == nullptr) return std::string();
+    const OnDevice on(device_);
+    const int L = (int) g_->n_layers, F = basalt::kernels::kTailCountFields;
+    std::vector<unsigned long long> c((size_t) L * 2 * F);
+    if (basalt::core::device_copy(c.data(), dm_->tail_cnt, c.size() * 8, cudaMemcpyDeviceToHost) != cudaSuccess) {
+        cudaGetLastError();
+        return std::string();
+    }
+    (void) cudaMemset(dm_->tail_cnt, 0, c.size() * 8);
+    std::string out;
+    char b[640];
+    for (int rc = 0; rc < 2; ++rc) {
+        double s[8] = {};
+        for (int l = 0; l < L; ++l) {
+            const unsigned long long* x = &c[((size_t) l * 2 + rc) * F];
+            for (int f = 0; f < F; ++f) s[f] += (double) x[f];
+        }
+        if (s[0] <= 0) return std::string();
+        const double W = s[0] / (double) L, rows = s[1] / (double) ss_->k / s[0];
+        std::snprintf(b, sizeof b,
+                      "\ntailcount R=%d: %.0f windows, %.2f rows each; per window (all %d layers): %.1f entries on RAM-miss experts, %.1f distinct missed experts, "
+                      "%.1f droppable (%.1f%% of them, %.1f%% of miss entries), %.2f layers lose their whole CPU job; dropped router weight %.4f per token-layer",
+                      rc == 0 ? 9 : 8, W, rows, L, s[2] / W, s[3] / W, s[5] / W, 100.0 * s[5] / std::max(1.0, s[3]), 100.0 * s[4] / std::max(1.0, s[2]),
+                      s[6] / W, s[7] * 1e-6 / (s[1] / (double) ss_->k));
+        out += b;
+    }
+    return out;
 }
 
 std::vector<std::string> Verifier::route_report() const {

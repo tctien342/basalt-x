@@ -18,6 +18,31 @@
 
 namespace basalt::program::serve {
 
+// Test-only (--exp host_split=1, default off): where a batch round's host time goes, ms per round, logged every 256 rounds.
+namespace {
+struct HostSplit {
+    bool on = basalt::core::exp_flag("host_split", 0) != 0;
+    double between = 0, begin = 0, plan = 0, win = 0, accept = 0, kept = 0, emit = 0, draft = 0, end = 0;
+    long rounds = 0;
+    void tick() {
+        if (!on || ++rounds < 256) return;
+        const double r = (double) rounds;
+        basalt::log::info("basalt batch", "host split ms/round (%ld rounds): between rounds (command thread) %.3f, round_begin %.3f, plan+groups %.3f, "
+                          "window call %.3f, accept %.3f, decode_kept %.3f, emit %.3f, draft_batch %.3f, slot_window_end %.3f",
+                          rounds, between / r, begin / r, plan / r, win / r, accept / r, kept / r, emit / r, draft / r, end / r);
+        between = begin = plan = win = accept = kept = emit = draft = end = 0;
+        rounds = 0;
+    }
+};
+HostSplit& hs() { static HostSplit h; return h; }
+struct HsT {   // adds the scope's ms to *d when the flag is on
+    double* d;
+    std::chrono::steady_clock::time_point t0;
+    explicit HsT(double* x) : d(hs().on ? x : nullptr), t0(d ? std::chrono::steady_clock::now() : std::chrono::steady_clock::time_point{}) {}
+    ~HsT() { if (d) *d += std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count(); }
+};
+}  // namespace
+
 // A/B switch while the draft cost model is measured: BASALT_EXP_DRAFT_COST=1 prices a round's draft rows (DraftCost)
 static bool draft_cost_on() {
     static const bool on = [] {
@@ -727,6 +752,7 @@ bool Runtime::batch_round() {
     // counted here rather than in dispatch(), so the prompt reads' next_batch_window rounds are counted too
     if (round_end_.time_since_epoch().count() != 0)
         gap_between_ms += std::chrono::duration<double, std::milli>(Clock::now() - round_end_).count();
+    if (hs().on && round_end_.time_since_epoch().count() != 0) hs().between += std::chrono::duration<double, std::milli>(Clock::now() - round_end_).count();
     struct RoundOut {
         Runtime& rt;
         ~RoundOut() { rt.round_end_ = Clock::now(); }   // the round ends on the way out, at any return point
@@ -1044,11 +1070,13 @@ bool Runtime::batch_round() {
         return true;
     }
     const int n_act = (int) act.size();
+    const Clock::time_point hs_rb0 = Clock::now();
     if (const basalt::model::Result r = slot_session(act[0]).round_begin(n_act); !r.ok()) {
         std::printf("ERR %s\n", r.message.c_str());
         return false;
     }
     const Clock::time_point round0 = Clock::now();
+    if (hs().on) hs().begin += std::chrono::duration<double, std::milli>(round0 - hs_rb0).count();
     // `cap`: the drafts' rows (round_rows, past batch_cap when the round runs several full windows), or one row a slot when
     // the rounds measured more without drafts; the groups take up to batch_cap rows, so a slot reading its prompt's forced
     // rows is not held to a draft share
@@ -1141,6 +1169,7 @@ bool Runtime::batch_round() {
         basalt::log::info("basalt batch", "round groups: %s; tokens a ms by slot class with drafts and without:%s",
                           gpolicy.describe().c_str(), spolicy.describe().c_str());
     if (draft_cost_on() && ++dc_rounds_ % 256 == 0) basalt::log::info("basalt batch", "draft cost: %s", dcost.describe().c_str());
+    if (hs().on) hs().plan += std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
     int round_tokens = 0;
     double round_win_ms = 0.0, round_draft_ms = 0.0;
     int round_win_rows = 0;
@@ -1181,6 +1210,7 @@ bool Runtime::batch_round() {
         for (const size_t i : group) group_busy = group_busy || !wins[i].reading;
         if (group_busy) decode_busy_s += win_ms / 1000;
         gap_work_ms += win_ms;   // once per call: a group counts once, not once per slot
+        if (hs().on) hs().win += win_ms;
         basalt::core::WindowParts gp{};   // the group's parts: one difference for all of its slots
         if (have_parts) gp = parts_diff(wp1, wp0);
         for (const size_t i : group) {
@@ -1205,7 +1235,10 @@ bool Runtime::batch_round() {
             wins[i].tw0 = tw0;
             wins[i].tw1 = tw1;
             wins[i].solo = group.size() == 1;
-            if (!slot_window_accept(act[i], wins[i])) return false;
+            {
+                const HsT hst(&hs().accept);
+                if (!slot_window_accept(act[i], wins[i])) return false;
+            }
             kept.push_back(wins[i].kept);
             if (!wins[i].reading) round_tokens += wins[i].kept;
             // bound drafted tokens to what a slot's share of the batch window can verify next round; a confident round's
@@ -1225,25 +1258,33 @@ bool Runtime::batch_round() {
         const Clock::time_point kept0 = Clock::now();
         if (const basalt::model::Result r = ss[0]->decode_kept(ss.data(), kept.data(), (int) ss.size()); !r.ok()) return failed(r.message);
         gap_work_ms += ms_since(kept0);
+        if (hs().on) hs().kept += ms_since(kept0);
         // the drafts and their reads are many short launches: a prompt chunk reading beside holds its next layers meanwhile
         basalt::model::beside_yield().store(true, std::memory_order_release);
         struct Resume {
             ~Resume() { basalt::model::beside_yield().store(false, std::memory_order_release); }
         } resume;
         // the tokens go out while the drafter runs (a model whose drafts are read lazily leaves it running to here)
-        for (const size_t i : group) slot_window_emit(act[i], wins[i]);
+        {
+            const HsT hst(&hs().emit);
+            for (const size_t i : group) slot_window_emit(act[i], wins[i]);
+        }
         if (!ds.empty()) {
             const Clock::time_point draft0 = Clock::now();
             const basalt::model::Result r = ds[0]->draft_batch(ds.data(), anchors.data(), dpos.data(), dn.data(), (int) ds.size());
             const double draft_ms = ms_since(draft0);
             gap_work_ms += draft_ms;
             round_draft_ms += draft_ms;
+            if (hs().on) hs().draft += draft_ms;
             if (!r.ok() && r.status != basalt::model::Status::NotImplemented) return failed(r.message);
             for (const size_t i : group) wins[i].drafting = r.ok() && wins[i].want > 0;
         }
         stats_lookups_end();
-        for (const size_t i : group)
-            if (!slot_window_end(act[i], wins[i])) return false;
+        {
+            const HsT hst(&hs().end);
+            for (const size_t i : group)
+                if (!slot_window_end(act[i], wins[i])) return false;
+        }
         basalt::model::beside_yield().store(false, std::memory_order_release);
     }
     // (a round that reads prompt rows is not the steady state the group means follow: they stay out of them)
@@ -1251,6 +1292,7 @@ bool Runtime::batch_round() {
     const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
     if (measured) spolicy.observe(round_tokens, round_ms);
     if (draft_cost_on() && round_draft_ms > 0.0) dcost.observe_draft(round_draft_ms);
+    hs().tick();
     return true;
 }
 

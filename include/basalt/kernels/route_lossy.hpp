@@ -59,4 +59,12 @@ ROUTE_LOSSY_HD inline bool route_tail_drop(const int32_t* ids, const uint8_t* ta
 void route_tail_skip(int32_t* ids, float* weights, const ResidentTabs& held, int n_entries, int k, int rank, int n_expert,
                      unsigned long long* counts, void* stream);
 
+/// Test-only (exp flag tailskip_count): what route_tail_skip would drop at ranks R0 and R1, counted per layer, the window left as
+/// it is.  cnt (device) = [layer][2][kTailCountFields], added to: 0 windows, 1 entries, 2 entries no GPU holds, 3 distinct such
+/// experts, 4 entries dropped, 5 distinct experts dropped, 6 windows whose every missed expert would be dropped, 7 dropped
+/// router weight (millionths, summed over entries).
+constexpr int kTailCountFields = 8;
+void route_tail_count(const int32_t* ids, const float* weights, const ResidentTabs& held, int n_entries, int k, int layer,
+                      int R0, int R1, int n_expert, unsigned long long* cnt, void* stream);
+
 }  // namespace basalt::kernels

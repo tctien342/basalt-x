@@ -137,6 +137,8 @@ public:
     void set_route_prior(float lambda) { route_prior_ = lambda; }
     /// What the routing changes did since the start, one line each; empty when none applied.
     std::vector<std::string> route_report() const;
+    /// Test-only (exp tailskip_count): the dry-run counts of a route tail skip at R 9 and 8 since the last call, then the counters restart.
+    std::string tailcount_report();
 
     /// The watchdog's view of the window in flight: the layer, the GPU's sequence, the flags.
     void diag(std::FILE* f) const;
