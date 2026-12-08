@@ -11,7 +11,7 @@ import sys
 import threading
 import time
 import uuid
-from contextlib import closing
+from contextlib import closing, nullcontext
 from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from urllib.parse import parse_qs, unquote, urlsplit
@@ -50,7 +50,7 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 # editor or an HTTP tool) rather than a path that does not exist, so it is told the method, not "not found" (#1220).
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
-    "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount",
+    "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount", "/notes/embed",
 })
 # OpenAI families this server has no route of at all: any path in one - the family or anything under it - is refused
 # as not implemented (501), the same way, rather than as an unknown URL. A family it partly serves is not here
@@ -775,7 +775,7 @@ def make_handler(target: Service | Router):
                 # llama.cpp's tokenizer and template routes name no model: the shown one's tokenizer, as /props describes it
                 raw_model_optional = requested is None and path in (
                     "/tokenize", "/detokenize", "/apply-template", "/v1/completions", "/api/v1/generate",
-                    "/api/extra/generate/stream", "/api/extra/tokencount")
+                    "/api/extra/generate/stream", "/api/extra/tokencount", "/notes/embed")
                 router.await_model(requested)                # a model still being registered is waited for, bounded
                 self.svc = router.shown() if raw_model_optional else router.service_for(requested)
                 if (self.svc is None and not router.multi and isinstance(requested, str) and requested.strip()
@@ -821,6 +821,8 @@ def make_handler(target: Service | Router):
                         self._count_tokens(req)
                     elif path == "/tokenize":
                         self._tokenize(req)
+                    elif path == "/notes/embed":
+                        self._notes_embed(req)
                     elif path == "/detokenize":
                         self._detokenize(req)
                     elif path == "/apply-template":
@@ -1562,6 +1564,24 @@ def make_handler(target: Service | Router):
             if not isinstance(parse, bool):
                 raise ValueError("parse_special: true or false")
             self._json(200, {"tokens": self.svc.tok.encode(content, parse_special=parse)})
+
+        def _notes_embed(self, req):
+            """POST /notes/embed {"texts": [...], "layer"?: int, "pool"?: "last"|"mean"}: the vectors the note store would
+            keep for these texts (the engine's base weights whatever alias `model` names), with the model id, for the
+            note eval and gates. A 404 on a model without --mini-tools-notes."""
+            from serve import notes
+            if self.svc.notes is None:
+                return self._json(404, {"error": {"message": "this model has no notes (--mini-tools-notes)"}})
+            texts, layer, pool = req.get("texts"), req.get("layer", self.svc.notes_embed_layer), req.get("pool", self.svc.notes_embed_pool)
+            if not isinstance(texts, list) or not 1 <= len(texts) <= 16 or not all(isinstance(t, str) and 1 <= len(t) <= notes.MAX_NOTE for t in texts):
+                raise ValueError(f"texts: 1-16 strings of 1-{notes.MAX_NOTE} characters")
+            if type(layer) is not int or layer < 0 or pool not in notes.TEMPLATE_TAG:
+                raise ValueError("layer: a whole number >= 0 (0 = the last); pool: last or mean")
+            self.svc.load()
+            t0 = time.time()
+            with (self.svc.fifo if not getattr(self.svc.engine, "batch", 0) else nullcontext()):   # a serial engine's one turn
+                vectors, model = self.svc.notes_embed(texts, layer, pool)
+            self._json(200, {"model": model, "dim": len(vectors[0]), "ms": round((time.time() - t0) * 1000, 1), "vectors": vectors})
 
         def _detokenize(self, req):
             """llama.cpp's /detokenize: the text of `tokens`, a list of the model's token ids."""

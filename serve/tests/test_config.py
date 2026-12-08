@@ -28,6 +28,7 @@ from serve.config import (  # noqa: E402
     check_engine_flags,
     engine_flags_of,
     load_config_file,
+    mini_notes,
     mini_python,
     model_settings,
     running_count,
@@ -581,6 +582,8 @@ class EveryOption(unittest.TestCase):
             v = "localhost" if name == "host" else self.sample(act)
             if act.type is mini_python:                    # a JSON object on the command line, an object in the file
                 cli, cfgv = ["--" + name, '{"venv": "/v"}'], {"venv": "/v"}
+            elif act.type is mini_notes:                   # likewise: {} is the defaults
+                cli, cfgv = ["--" + name, "{}"], {}
             elif isinstance(act, argparse._AppendAction):
                 cli, cfgv = ["--" + name, str(v)], [v]
             elif v is True:

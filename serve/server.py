@@ -430,6 +430,33 @@ def mini_sandbox_of(a):
     return sandbox
 
 
+def notes_of(a, svc):
+    """The note store of one model (--mini-tools-notes with --mini-tools-helper), None for none; an unusable one is
+    logged once and the tools stay off."""
+    if not svc.mini_tools_helper or not a.mini_tools_notes:
+        return None
+    from serve.notes import Notes
+    cfg = a.mini_tools_notes
+    svc.notes_embed_layer, svc.notes_embed_pool = cfg["layer"], cfg["pool"]
+    store = Notes(cfg["path"], svc.notes_embed, cfg["fusion"], cfg["weight"], cfg["max_notes"])
+    problem = store.problem()
+    if problem:
+        print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)
+        return None
+    print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
+    return store
+
+
+def notes_engine_line(engine) -> tuple[str, str]:
+    """(log tag, text) of the engine's embed command as the bridge sees it after a load: the engine's own `INFO embed=` fact
+    (texts per call, tokens per text, dim, layers, pack tag), or a warning that the notes are found by words only."""
+    raw = (getattr(engine, "info", None) or {}).get("embed")
+    if isinstance(raw, str) and getattr(engine, "embed_info", lambda: None)():
+        return "engine", f"notes: engine embed={raw}"
+    return "warning", ("notes: the engine has no embed command (INFO embed= absent: --embed-batch missing or the engine logged "
+                       "'EMB is off' / 'pockets are off'); notes are found by words only")
+
+
 def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Service:
     """The Service of one checked model, unloaded. With several models a numbered vision sidecar waits for its model's
     turn too."""
@@ -533,6 +560,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
     svc.force_call_on_reopen = a.force_call_on_reopen
     svc.mini_tools_helper = bool(a.mini_tools_helper) and dialect.mini_turns is not None
     svc.mini_sandbox = mini_sandbox if svc.mini_tools_helper else None
+    svc.notes = notes_of(a, svc)
     svc.gpu_indices = gpus_in_play(cfg, engine_args(cfg) if not a.mock_engine else [])   # the cards /metrics reads
     svc.gpu_index = svc.gpu_indices[0]
     if multi:
@@ -723,6 +751,8 @@ def main() -> int:
                           flush=True)
             print(tagged("weights", f"loaded{f' {s.model}' if multi else ''}, ctx={engine.max_context} "
                                     f"images={'on' if s.vision else 'off'}"), flush=True)
+            if s.notes is not None:
+                print(tagged(*notes_engine_line(engine)), flush=True)
             # with image input on, whether video works too: the encoder's own word (FFmpeg found or not), once
             video = s.vision.video_state() if s.vision is not None and hasattr(s.vision, "video_state") else None
             if video and not said_video[0]:

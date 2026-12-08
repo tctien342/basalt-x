@@ -364,6 +364,8 @@ public:
     void take_prompt_ids(const std::string& line);
     /// PMATCH <handle> | PFREE <handle>, from the main loop.
     void prompt_command(const std::string& line);
+    /// EMB: prefill-only embeddings (embed_command.cpp), between requests and decode windows
+    void embed_command(const std::string& line);
     std::atomic<bool> stop_req{};
     std::atomic<bool> stdin_lost{};
     std::thread reader_{};

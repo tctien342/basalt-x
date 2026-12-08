@@ -204,6 +204,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/qfn_slots.cpp
   src/models/qwen4exp/serve/qfn_read.cpp
   src/models/qwen4exp/serve/qfn_decision.cpp
+  src/models/qwen4exp/serve/qfn_embed.cpp
   src/models/qwen4exp/serve/qfn_serve.cpp
   src/models/qwen4exp/serve/qfn_solo.cpp
   src/models/qwen4exp/serve/qfn_vision.cpp
@@ -234,6 +235,11 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_decision_root_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
   target_link_libraries(qwen4exp_decision_root_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_decision_root_test COMMAND qwen4exp_decision_root_test)
+  # EMB's limits, pooling, wire line and base64 (host only)
+  add_executable(qwen4exp_embed_test tests/models/qwen4exp/serve/embed_test.cpp)
+  target_include_directories(qwen4exp_embed_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  target_link_libraries(qwen4exp_embed_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_embed_test COMMAND qwen4exp_embed_test)
   # which --kv formats run with batch slots, and the refusal for the rest (host only)
   add_executable(qwen4exp_kv_batch_test tests/models/qwen4exp/cli/kv_batch_test.cpp)
   target_include_directories(qwen4exp_kv_batch_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
@@ -1123,6 +1129,7 @@ add_library(serve_shared STATIC src/program/serve/commands.cpp
             src/program/serve/request_restore.cpp
             src/program/serve/prompt_handles.cpp
             src/program/serve/decision_pass.cpp
+            src/program/serve/embed_command.cpp
             src/program/serve/session_engine.cpp
             src/program/cli/tokens.cpp
             src/program/cli/help.cpp)

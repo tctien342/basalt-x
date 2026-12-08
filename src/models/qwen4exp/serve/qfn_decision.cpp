@@ -4,6 +4,7 @@
 #include "qfn_engine.hpp"
 #include "qfn_read.hpp"
 #include "qfn_decision.hpp"
+#include "embed_pool.hpp"
 
 #include "basalt/core/checkpoint_transfer.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -108,13 +109,13 @@ const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, 
 
 // the pockets' memory, per stage: `n` states and `n` layers of GDN scratch
 bool QfnEngine::decision_init(std::string& e) {
-    if (o.decision_batch <= 0) return true;
+    if (o.decision_batch <= 0 && o.embed_batch <= 0) return true;
     if (bslot_ss.empty()) { e = "decisions are read from roots saved from batch slots: this start has no slots"; return false; }
     if (cvec_summary != "0") { e = "a control vector is loaded"; return false; }
     if (ss.qsa_states == nullptr || ss.qsa_states[ss.qsa_primary()].kv_arena != nullptr) { e = "not with the elastic KV"; return false; }
     auto kit = std::make_unique<DecisionKit>();
-    kit->n = (int) o.decision_batch;
-    kit->cap = (o.decision_cap + 3) / 4 * 4;
+    kit->n = (int) std::max(o.decision_batch, o.embed_batch);   // (the pockets serve decisions and EMB both)
+    kit->cap = (std::max(o.decision_batch > 0 ? o.decision_cap : 0, o.embed_batch > 0 ? o.embed_cap : 0) + 3) / 4 * 4;
     const uint64_t floats = basalt::core::gdn_layer_floats(g);
     const size_t n_stages = stages.size() + 1;
     kit->stage.resize(n_stages);
@@ -128,8 +129,9 @@ bool QfnEngine::decision_init(std::string& e) {
         size_t free_b = 0, total_b = 0;
         (void) basalt::core::gpu_mem_info(&free_b, &total_b);
         const bool last = k + 1 == n_stages;
+        const uint64_t emb_bytes = last && o.embed_batch > 0 ? (uint64_t) kEmbedMaxRows * (uint64_t) g.n_embd * 4 : 0;
         const uint64_t head_bytes = !last ? 0 : (uint64_t) kit->n * ((uint64_t) n_vocab * 4 + (uint64_t) basalt::kernels::kLogprobStride * 4 + 4) +
-                                                basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4;
+                                                basalt::kernels::row_logprobs_scratch_floats(kit->n, (int) n_vocab) * 4 + emb_bytes;
         const uint64_t want = sk.pocket_bytes * (uint64_t) kit->n + (uint64_t) kit->n * floats * 4 + head_bytes;
         // the pockets are tens of MiB: a card that cannot spare them with room left says so, and decisions keep the serial path
         if (want + (64ull << 20) > free_b) {
@@ -167,7 +169,9 @@ bool QfnEngine::decision_init(std::string& e) {
                 cudaMalloc((void**) &h.picks, (size_t) kit->n * 4) != cudaSuccess ||
                 cudaMemset(h.picks, 0, (size_t) kit->n * 4) != cudaSuccess ||
                 cudaHostAlloc((void**) &h.h_logits, (size_t) kit->n * (size_t) n_vocab * 4, cudaHostAllocPortable) != cudaSuccess ||
-                cudaHostAlloc((void**) &h.h_lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4, cudaHostAllocPortable) != cudaSuccess) {
+                cudaHostAlloc((void**) &h.h_lp, (size_t) kit->n * basalt::kernels::kLogprobStride * 4, cudaHostAllocPortable) != cudaSuccess ||
+                (emb_bytes > 0 && (cudaMalloc((void**) &h.emb, emb_bytes) != cudaSuccess ||
+                                   cudaHostAlloc((void**) &h.h_emb, emb_bytes, cudaHostAllocPortable) != cudaSuccess))) {
                 e = std::string("the head's buffers: ") + cudaGetErrorString(cudaGetLastError());
                 (void) cudaGetLastError();
                 decision_release(*kit);
@@ -228,11 +232,14 @@ void QfnEngine::decision_release(DecisionKit& kit) {
         if (h.picks != nullptr) (void) cudaFree(h.picks);
         if (h.h_logits != nullptr) (void) cudaFreeHost(h.h_logits);
         if (h.h_lp != nullptr) (void) cudaFreeHost(h.h_lp);
+        if (h.emb != nullptr) (void) cudaFree(h.emb);
+        if (h.h_emb != nullptr) (void) cudaFreeHost(h.h_emb);
         h = DecisionKit::Head{};
     }
 }
 
 void QfnEngine::decision_free() {
+    if (emb_gdn0_ != nullptr) { (void) cudaFreeHost(emb_gdn0_); emb_gdn0_ = nullptr; }
     if (dec_ == nullptr) return;
     decision_release(*dec_);
     dec_.reset();
@@ -309,8 +316,8 @@ void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core:
 // (decision_head); `out` has each sequence's pick, its log probability, the row's logsumexp and logits.
 // The prompt paths' bindings are the stages' own again on every exit, the error and cancellation ones included; the pockets keep nothing
 // to give back.
-bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
-                              std::string& e) {
+bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, bool det_moe,
+                            const PocketRows& on_pass, std::string& e) {
     if (dec_ == nullptr) { e = "the decision pockets are not made"; return false; }
     const size_t n = reads.size();
     if (n == 0 || (int) n > dec_->n) { e = "decision pass: the number of sequences does not fit the pockets"; return false; }
@@ -324,12 +331,14 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
     int64_t total = 0;
     for (const DecisionRead& d : reads) total += d.n - (d.root == nullptr ? 0 : (int64_t) d.root->ids.size());
     if (total > decision_rows()) { e = "decision pass: the rows do not fit one chunk"; return false; }
+    // a read with no root (EMB) starts from an empty sequence: base weights, the engine's zero state (decision_zero), PLE window -1 -1
     const bool pass_ucen = reads[0].root != nullptr && reads[0].root->ucen;
     const uint32_t pass_lora = reads[0].root != nullptr ? reads[0].root->lora : 0;
     for (const DecisionRead& d : reads) {
+        if ((d.root == nullptr) != (reads[0].root == nullptr)) { e = "decision pass: rooted and root-less reads do not mix"; return false; }
         if (d.root != nullptr && (d.root->ucen != pass_ucen || d.root->lora != pass_lora)) { e = "decision pass: the prompts differ in their ucen or LoRA setting"; return false; }
         const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
-        if (d.root == nullptr || !pocket_fits(root_len, d.n, dec_->cap) || !root_fits(d.root->ids, d.ids, d.n, root_len)) {
+        if (!pocket_fits(root_len, d.n, dec_->cap) || (d.root != nullptr && !root_fits(d.root->ids, d.ids, d.n, root_len))) {
             e = "decision pass: a prompt does not fit its pocket or its root";
             return false;
         }
@@ -337,13 +346,15 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
         sg.row0 = (int64_t) tok.size();
         sg.n = d.n - root_len;
         sg.pos = root_len;
-        std::memcpy(sg.prev, d.root->blob.data(), 2 * sizeof(int32_t));   // the root's PLE hash window (its running state's head)
+        if (d.root != nullptr) std::memcpy(sg.prev, d.root->blob.data(), 2 * sizeof(int32_t));   // the root's PLE hash window (its running state's head)
+        else sg.prev[0] = sg.prev[1] = -1;
         rows.push_back(sg);
         for (int64_t t = root_len; t < d.n; ++t) tok.push_back((int64_t) d.ids[t]);
     }
     // from here on the prompt paths' bindings are undone on every exit
     struct Rebind {
         QfnEngine& rt;
+        int64_t cut;
         ~Rebind() {
             rt.sp.set_decision_moe(false);
             rt.sp.set_segments({}, {});
@@ -358,15 +369,20 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
                 st->sp.set_lora(st->ss.lora);
             }
             rt.sp.should_stop = nullptr;
+            if (cut > 0) rt.sp.set_stage(0, -1, nullptr);   // (a cut pass ran the chain's first layers only: the whole chain again)
         }
-    } rebind{*this};
+    } rebind{*this, cut};
+    if (cut > 0) {   // EMB at an inner layer: the chain ends after layer cut - 1 and its final rows go to the hook as the last layer's would
+        if (multi_gpu || cut >= g.n_layers) { e = "decision pass: a cut needs the one-card chain and a layer inside it"; return false; }
+        sp.set_stage(0, cut, nullptr);
+    }
     // the pockets take their roots: the first of each root from its cells, the others by a device copy from it
     for (size_t k = 0; k < dec_->stage.size(); ++k)
         for (size_t i = 0; i < n; ++i) {
             int from = -1;
             for (size_t j = 0; j < i; ++j)
                 if (reads[j].root == reads[i].root) { from = (int) j; break; }
-            if (!decision_restore(*reads[i].root, k, (int) i, from, e)) return false;
+            if (!(reads[i].root != nullptr ? decision_restore(*reads[i].root, k, (int) i, from, e) : decision_zero(k, (int) i, e))) return false;
         }
     const uint64_t floats = basalt::core::gdn_layer_floats(g);
     for (size_t k = 0; k < dec_->stage.size(); ++k) {
@@ -376,25 +392,38 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
         for (size_t i = 0; i < n; ++i) {
             decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora);
             views.push_back(&sk.view[i]);
-            gdn.push_back({reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)), sk.gdn_work + i * floats});
+            gdn.push_back({reads[i].root != nullptr ? reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)) : emb_gdn0_,
+                           sk.gdn_work + i * floats});
         }
         basalt::prefill::Prefill& pf = k == 0 ? sp : stages[k - 1]->sp;
         pf.set_session(sk.view[0]);
         pf.set_ucen(pass_ucen);
         pf.set_lora(pass_lora);
-        pf.set_decision_moe(true);
+        pf.set_decision_moe(det_moe);
         std::string why;
         if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
         pf.set_segments(rows, std::move(views), std::move(gdn));
     }
     sp.should_stop = stop;
     QfnRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
-    const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return decision_head(R, T, rows, err); };
+    const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return on_pass(R, T, rows, err); };
     const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, e, on_rows);
     std::string fe;
     const bool fin = QfnRead(*this, nullptr, nullptr, 0).finish(fe);   // the read's loans go back before any window runs
     if (ok && !fin) e = fe;
-    if (!ok || !fin) return false;
+    return ok && fin;
+}
+
+// The decisions' pass: pocket_read with the head over each prompt's last row (decision_head), then what it found for each.
+bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
+                              std::string& e) {
+    for (const DecisionRead& d : reads)
+        if (d.root == nullptr) { e = "decision pass: a prompt has no root"; return false; }
+    const size_t n = reads.size();
+    const auto head_of = [this](const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err) {
+        return decision_head(R, T, rows, err);
+    };
+    if (!pocket_read(reads, stop, 0, true, head_of, e)) return false;
     const DecisionKit::Head& h = dec_->head;
     out.assign(n, DecisionOut{});
     for (size_t i = 0; i < n; ++i) {

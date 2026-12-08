@@ -203,11 +203,16 @@ int QfnEngine::serve() {
     warm_solo_graphs();
     warm_batch_graphs();
     warm_prompt_path(static_cast<QfnSession&>(*started.sessions[0]));
-    if (o.decision_batch > 0) {   // the slotless decision pass's pockets: tens of MiB per card, or the serial path stays
+    if (o.decision_batch > 0 || o.embed_batch > 0) {   // the slotless pass's pockets (decisions, EMB): tens of MiB per card, or the serial path stays
         std::string de;
         if (!decision_init(de)) {
-            basalt::log::warn("basalt serve", "decision pockets are off: %s", de.c_str());
+            basalt::log::warn("basalt serve", "decision and embed pockets are off: %s", de.c_str());
             o.decision_batch = 0;
+            o.embed_batch = 0;
+        } else if (!embed_init(de)) {
+            basalt::log::warn("basalt serve", "EMB is off: %s", de.c_str());
+            o.embed_batch = 0;
+            if (o.decision_batch <= 0) decision_free();
         }
     }
     const int code = basalt::program::serve::run_session(o, model_file, *adapter, started);

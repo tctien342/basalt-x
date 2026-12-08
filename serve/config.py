@@ -149,6 +149,35 @@ def mini_python(text: str) -> dict:
     return {k.replace("-", "_"): v for k, v in {**MINI_PYTHON_DEFAULTS, **value}.items()}
 
 
+MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int}
+MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 32, "pool": "mean", "fusion": "sum",
+                       "weight": 0.7, "max-notes": 5000}   # the retrieval eval's pick (gates/notes_eval.py): mean pool at layer 32, sum fusion, vector share 0.7
+
+
+def mini_notes(text: str) -> dict:
+    """--mini-tools-notes: the note store's settings as a JSON object, defaults filled in, keys with underscores. `layer`:
+    the engine's embed layer (0 = the last), `pool`: last or mean, `fusion`: rrf or sum, `weight`: the vector share of sum."""
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not JSON: {e}") from None
+    if not isinstance(value, dict):
+        raise argparse.ArgumentTypeError('an object like {"path": "/root/Strata/basalt-state/notes/notes.sqlite"} ({} = defaults)')
+    value = {config_name(k): v for k, v in value.items()}
+    if set(value) - set(MINI_NOTES_KEYS):
+        raise argparse.ArgumentTypeError(f"unknown key {', '.join(sorted(set(value) - set(MINI_NOTES_KEYS)))}; "
+                                         f"known: {', '.join(MINI_NOTES_KEYS)}")
+    for key, kind in MINI_NOTES_KEYS.items():
+        if key in value and not (type(value[key]) is kind or (kind is float and type(value[key]) is int)):
+            raise argparse.ArgumentTypeError(f'"{key}": a {kind.__name__}')
+    if value.get("pool", "last") not in ("last", "mean") or value.get("fusion", "rrf") not in ("rrf", "sum"):
+        raise argparse.ArgumentTypeError('"pool": last or mean; "fusion": rrf or sum')
+    if value.get("layer", 0) < 0 or value.get("max-notes", 1) < 1 or not 0 <= value.get("weight", 0.5) <= 1 \
+            or not value.get("path", "x").strip():
+        raise argparse.ArgumentTypeError('"layer" >= 0, "max-notes" >= 1, "weight" 0-1, "path" not empty')
+    return {k.replace("-", "_"): v for k, v in {**MINI_NOTES_DEFAULTS, **value}.items()}
+
+
 def option_words(where: str, key, value, act, here: Path) -> list[str]:
     """The command-line words of one server option from a config file, so every command-line check applies."""
     name = config_name(key)
@@ -169,9 +198,10 @@ def option_words(where: str, key, value, act, here: Path) -> list[str]:
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value):
             raise ValueError(f"{where}.{key}: a number, a list of numbers or a string")
         return [flag, ",".join(str(x) for x in value)]
-    if name == "mini-tools-python":                    # an object, read by mini_python
+    if name in ("mini-tools-python", "mini-tools-notes"):     # an object, read by mini_python / mini_notes
         if not isinstance(value, dict):
-            raise ValueError(f'{where}.{key}: an object like {{"venv": "/opt/basalt-sandbox/venv"}}')
+            raise ValueError(f'{where}.{key}: an object like {{"venv": "/opt/basalt-sandbox/venv"}}' if name.endswith("python")
+                             else f'{where}.{key}: an object ({{}} = defaults)')
         return [flag, json.dumps(value)]
     if act.nargs == 0:                                 # a switch
         if not isinstance(value, bool):
@@ -817,6 +847,11 @@ def build_parser() -> argparse.ArgumentParser:
                     help='with --mini-tools-helper: also offer python items, run in a bubblewrap sandbox '
                          '(serve/sandbox.py): {"venv": "/opt/basalt-sandbox/venv", "cpu-s": 10, "wall-s": 15, '
                          '"mem-mib": 1024, "concurrency": 4}, venv required (default off)')
+    ap.add_argument("--mini-tools-notes", type=mini_notes, default=None, metavar="JSON",
+                    help='with --mini-tools-helper: also offer the take_notes / get_note items, one SQLite store shared by every '
+                         'conversation (serve/notes.py): {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 32, '
+                         '"pool": "mean", "fusion": "sum", "weight": 0.7, "max-notes": 5000}; {} = these defaults. Vectors come '
+                         'from the engine\'s embed command (start it with --embed-batch); without it notes are found by words only (default off)')
     ap.add_argument("--video-max-tokens", type=video_tokens, default=None, metavar="N",
                     help=f"the most image tokens one video may take over all its frames (default: the model's own "
                          f"budget, else {VIDEO_MAX_TOKENS}): "

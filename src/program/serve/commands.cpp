@@ -293,6 +293,11 @@ Flow Runtime::dispatch() {
         prompt_command(line);
         return Flow::next;
     }
+    if (line.rfind("EMB ", 0) == 0) {   // prefill-only embeddings on the pockets: one short pass, between requests and windows
+        const BusyScope busy_scope("embed");
+        embed_command(line);
+        return Flow::next;
+    }
     if (line.rfind("ERR_GENT ", 0) == 0) {
         std::printf("ERR %s\n", line.c_str() + 9);
         std::fflush(stdout);

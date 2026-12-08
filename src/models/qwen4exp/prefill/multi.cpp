@@ -281,6 +281,10 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
     const uint64_t tp_bytes = m.attn_bytes;
     void* const plane = !g.native_dense ? m.gemm.i8_plane() : nullptr;
     float* const plane_sc = plane != nullptr ? i8::plane_scales(plane, T, ZV) : nullptr;
+    // The union kernel takes 8 query heads a KV head (Qwen4: 16 heads, 2 KV heads).  A model it does not take (Flash-Next: 24 heads) runs
+    // the other gated kernel of the single-sequence prompt path, per sequence over its own rows, in FP32 rows: it has no int8 plane
+    // epilogue (the o-projection then reads attn_h).
+    bool gated_rows = false;
     for (size_t i = 0; i < run.segs.size(); ++i) {
         const model::RowSegment& sg = run.segs[i];
         const core::QsaState& st = run.seg_ss[i]->qsa_states[qsa_index];
@@ -357,8 +361,9 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
         }
         basalt::kernels::QsaAttnPools pools = core::qsa_attn_pools(st);
         pools.kv_fp4 = st.kv_fp4;
-        bool ran;
-        if (bf)
+        bool ran = false;
+        if (gated_rows) {
+        } else if (bf)
             ran = basalt::kernels::qsa_prompt_attn_union_bf16(m.qb + r * ZV, pools, m.sel_ids + r * m.cap,
                                                               m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, m.Qfb + r * NH * 512,
                                                               m.attn_h + r * ZV, Ti, m.attn, tp_bytes, m.cs,
@@ -373,12 +378,17 @@ bool Prefill::Run::Chunk::qsa_multi(const core::LayerView& v) {
             ran = basalt::kernels::qsa_prompt_attn_union(m.q + r * ZV, pools, m.sel_ids + r * m.cap,
                                                          m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, nullptr,
                                                          m.Qf + r * NH * 512, m.attn_h + r * ZV, Ti, m.attn, tp_bytes, m.cs);
+        if (!ran && !bf && i == 0) gated_rows = true;   // (the union declined this layer: it wrote nothing)
+        if (gated_rows)
+            ran = basalt::kernels::qsa_prompt_attn_gated(m.q + r * ZV, pools, m.sel_ids + r * m.cap,
+                                                         m.steps_dev + r * basalt::kernels::kStepCount, m.cap, s, m.Qf + r * NH * 512,
+                                                         m.attn_h + r * ZV, Ti, m.cs);
         if (!ran) {
             err = "prefill: " + v.name("attn_output.weight") + ": the union attention did not run (several sequences)";
             return false;
         }
     }
-    const bool rows_i8 = plane != nullptr;
+    const bool rows_i8 = plane != nullptr && !gated_rows;
     if (!dense_proj(m.gemm, g.native_dense, v, rows_i8 ? nullptr : m.attn_h, T, {{"attn_output.weight", wo, m.bo}}, err,
                     i8::Epilogue::StoreBF16))
         return false;

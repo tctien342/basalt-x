@@ -102,6 +102,8 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--short-read") o.short_read = std::max(0LL, std::atoll(args.next("--short-read")));
     else if (a == "--decision-batch") o.decision_batch = std::clamp<long long>(std::atoll(args.next("--decision-batch")), 0LL, 16LL);
     else if (a == "--decision-cap") o.decision_cap = std::clamp<long long>(std::atoll(args.next("--decision-cap")), 64LL, 2048LL);
+    else if (a == "--embed-batch") o.embed_batch = std::clamp<long long>(std::atoll(args.next("--embed-batch")), 0LL, 16LL);
+    else if (a == "--embed-cap") o.embed_cap = std::clamp<long long>(std::atoll(args.next("--embed-cap")), 16LL, 1024LL);
     else if (a == "--suffix-draft") o.suffix_draft = std::max(0, std::atoi(args.next("--suffix-draft")));
     else if (a == "--drafter") {
         o.drafter = args.next("--drafter");

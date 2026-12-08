@@ -487,7 +487,22 @@ void QfnSession::capture_root(const int32_t* ids, int64_t n) {
     }
 }
 
-int QfnSession::decision_batch() const { return e_.dec_ ? e_.dec_->n : 0; }
+int QfnSession::decision_batch() const { return e_.dec_ && e_.o.decision_batch > 0 ? e_.dec_->n : 0; }   // (EMB's pockets are not a decision pass)
+bool QfnSession::embed_info(EmbedInfo& info) const {
+    if (e_.o.embed_batch <= 0 || e_.emb_gdn0_ == nullptr) return false;
+    info.batch = (int) e_.o.embed_batch;
+    info.cap = std::min<int64_t>(e_.o.embed_cap, e_.dec_->cap);
+    info.dim = (int) e_.g.n_embd;
+    info.layers = (int) e_.g.n_layers;
+    info.tag = e_.emb_tag_;
+    return true;
+}
+Result QfnSession::embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
+                         std::vector<float>& out) {
+    std::string err;
+    if (!e_.embed_read(texts, layer, mean, stop, out, err)) return {Status::Error, err};
+    return {};
+}
 int64_t QfnSession::decision_rows() const { return e_.decision_rows(); }
 bool QfnSession::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     return e_.decision_ready(ids, n, mark, ucen, lora);
