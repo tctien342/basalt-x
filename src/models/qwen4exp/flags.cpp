@@ -49,8 +49,8 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--target-k-thinking-num" || a == "--target-k-last-layer-num") {
         const bool experts = a == "--target-k-thinking-num";
         const int v = std::atoi(args.next(a.c_str()));
-        if (experts ? (v != 0 && (v < 9 || v > 15)) : (v < 1 || v > 64)) {
-            basalt::log::error("basalt", experts ? "--target-k-thinking-num expects 0 (off) or 9..15"
+        if (experts ? (v != 0 && (v < 9 || v > 23)) : (v < 1 || v > 64)) {
+            basalt::log::error("basalt", experts ? "--target-k-thinking-num expects 0 (off) or 9..23"
                                                  : "--target-k-last-layer-num expects 1..64");
             code = 2;
         }

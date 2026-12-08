@@ -437,14 +437,6 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
             all_resident_ = all_ok || ar_forced_;
         }
     }
-    // max thinking widens only the zero-doorbell graph's rows (record.hpp wide_at): the device-planned peer tail, the host
-    // plan and the CPU pool are laid out for the model's picks, so a stage that serves experts from host RAM would route
-    // every row narrow; refuse that instead of running without the setting
-    if (wide_k_ > 0 && !g.dense() && le_ > wide_from_ && !all_resident_) {
-        err = "verify: max thinking (--target-k-thinking-num) needs every expert of layers " + std::to_string(std::max(lb_, wide_from_)) +
-              "-" + std::to_string(le_ - 1) + " resident in VRAM; this stage serves experts from host RAM";
-        return false;
-    }
     device_plan_ = false;
     if (all_resident_ || device_plan_) {
         bool ok2 = true;
@@ -458,6 +450,14 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (!ok2) { cudaGetLastError(); all_resident_ = false; device_plan_ = false; }
     }
     if (!dm_init(err)) return false;
+    // max thinking widens the zero-doorbell graph's rows per row (record.hpp wide_at), and on a stage that serves experts from
+    // host RAM a window whose rows all think (pick_wide_window) through the device-planned tail; the host plan is laid out
+    // for the model's picks, so without that tail every row would route narrow: refuse that instead of running without the setting
+    if (wide_k_ > 0 && !g.dense() && le_ > wide_from_ && !all_resident_ && dm_ == nullptr) {
+        err = "verify: max thinking (--target-k-thinking-num) needs every expert of layers " + std::to_string(std::max(lb_, wide_from_)) +
+              "-" + std::to_string(le_ - 1) + " resident in VRAM or the device-planned MoE tail; this stage has neither";
+        return false;
+    }
     basalt::log::info("basalt verify", "window up to %d tokens, %.1f MiB of device buffers%s", max_t,
                  (double) count.used / 1048576.0,
                  all_resident_ ? " (100% VRAM resident: zero-doorbell graph)" : "");

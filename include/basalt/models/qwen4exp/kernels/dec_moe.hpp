@@ -160,6 +160,8 @@ struct DmPeerArgs {
     const unsigned long long* ptr = nullptr;     ///< peer device: [n_layers * n_expert] blob address or 0
     const NativeExpertLayout* lay = nullptr;     ///< peer device: per layer
     int n_expert = 0, k = 0, n_embd = 0, n_ff = 0, steps = 0;
+    /// max thinking (a wide window): the layers from first_wide on route k_wide picks a row (0: every layer routes k)
+    int k_wide = 0, first_wide = 0;
     void* scratch = nullptr;                     ///< peer device: dec_moe_peer_scratch_bytes
     unsigned int* arrive = nullptr;              ///< peer device: 16 words zeroed before the launch (arrivals, barrier,
                                                  ///< abort, the warm-up's words)

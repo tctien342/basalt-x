@@ -62,6 +62,15 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
     const int* const fs = flag_slots != nullptr ? flag_slots : slots;   // (a looped piece's rows carry the real slots' flags)
     for (int s = 0; s < S; ++s) win_lora |= slots_[(size_t) fs[s]]->lora & lora_layers_;
     lora_win_ = lora_classes(win_lora);
+    {   // max thinking: a window whose rows all think is a wide window (a looped piece never is)
+        bool any_wide = false, all_wide = true;
+        for (int s = 0; s < S; ++s) {
+            const bool w = slots_[(size_t) fs[s]]->wide != 0;
+            any_wide = any_wide || w;
+            all_wide = all_wide && w;
+        }
+        pick_wide_window(R, any_wide, all_wide && pc == nullptr, true);
+    }
     // a row count's graphs are captured by its first window, with room made for them first (they are never warmed). The
     // room can send experts out of the cache, which turns the window from the zero-doorbell graph to the doorbell one: the
     // graph is chosen again after it, the doorbell graph's room made in turn, and the choice made last (#1566). A looped
@@ -271,9 +280,9 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
         if (dm) {   // the ring's own rows and tiers: the pool computes the CPU's entries only
             const basalt::kernels::DmRing& Rg = dm_->h_ring[k];
             sink_.ext_kind = Rg.kind;
-            if (pool != nullptr) pool(user, dm_->h_x + (size_t) k * dm_->x_stride, Rg.ids, R, ss_->k, h_ymiss_, l);
+            if (pool != nullptr) pool(user, dm_->h_x + (size_t) k * dm_->x_stride, Rg.ids, R, layer_k(l), h_ymiss_, l);
             sink_.ext_kind = nullptr;
-        } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, ss_->k, h_ymiss_, l);
+        } else if (pool != nullptr) pool(user, h_x_, h_ids_, R, layer_k(l), h_ymiss_, l);
         progress_tick();
         std::atomic_thread_fence(std::memory_order_seq_cst);
         basalt::platform::store_fence();

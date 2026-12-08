@@ -402,6 +402,14 @@ RouteWideFn route_wide_fn(int n_expert, int k, int k_wide, bool norm) {
             case 13: return wide_fn_of_fn<13>(norm);
             case 14: return wide_fn_of_fn<14>(norm);
             case 15: return wide_fn_of_fn<15>(norm);
+            case 16: return wide_fn_of_fn<16>(norm);
+            case 17: return wide_fn_of_fn<17>(norm);
+            case 18: return wide_fn_of_fn<18>(norm);
+            case 19: return wide_fn_of_fn<19>(norm);
+            case 20: return wide_fn_of_fn<20>(norm);
+            case 21: return wide_fn_of_fn<21>(norm);
+            case 22: return wide_fn_of_fn<22>(norm);
+            case 23: return wide_fn_of_fn<23>(norm);
             default: return nullptr;
         }
     }

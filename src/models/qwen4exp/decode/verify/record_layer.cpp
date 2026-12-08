@@ -406,7 +406,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         mb.logits = v_.logits_ + t * NE; mb.ids = v_.ids_ + t * K; mb.weights = v_.w_ + t * K;
         if (!moe_route(wt, g, l, K, mb, v_.mixed_ + t * N, cs, err, nullptr)) return false;
     }
-    if (dm && (v_.route_prior_ > 0.0f || v_.route_tail_skip_ > 0) && n * (int) K <= kDmCap) {   // opt-in routing changes
+    if (dm && (v_.route_prior_ > 0.0f || v_.route_tail_skip_ > 0) && !wide_at(l) && n * (int) K <= kDmCap) {   // opt-in routing changes
         ResidentTabs held;
         held.add(v_.dm_->res0 + l * g.n_expert);
         if (v_.dm_->pdev >= 0) held.add(v_.dm_->res1 + l * g.n_expert);
@@ -422,7 +422,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     }
     if (dm) {   // the tiers, CUDA0's plan, the q8_1 rows and the rings in one launch
         DmRouteArgs ra;
-        ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) K; ra.n_embd = (int) N;
+        ra.ids = v_.ids_; ra.x = xm; ra.n_tok = n; ra.k = (int) k_at(l); ra.n_embd = (int) N;
         ra.n_expert = (int) g.n_expert; ra.layer = (int) l;
         ra.res0 = v_.dm_->res0 + l * g.n_expert;
         ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + l * g.n_expert : nullptr;

@@ -102,6 +102,8 @@ bool Verifier::dm_init(std::string& err) {
     dm_ = d;
     dm_rows_ = std::min(max_t_, rows);
     const int64_t LE = g.n_layers * g.n_expert, N = g.n_embd, T = dm_rows_, K = ss_->k;
+    // the entries' rows the peer and the CPU write: a max-thinking window's wide layers fill kDmCap of them
+    const int64_t KR = wide_k_ > 0 ? std::max<int64_t>(K, (kDmCap + T - 1) / T) : K;
     d->rings = le_ - lb_;
     d->x_stride = (size_t) (T * N);
     d->xq_stride = (size_t) (T * (N / 32) * 36);
@@ -114,7 +116,7 @@ bool Verifier::dm_init(std::string& err) {
               mapped((size_t) d->rings * d->x_stride * 4, (void**) &d->h_x, (void**) &d->m_x) &&
               mapped((size_t) d->rings * d->xq_stride, (void**) &d->h_xq, (void**) &d->m_xq) &&
               mapped(256, (void**) &d->h_w, (void**) &d->m_w) &&
-              mapped((size_t) (T * K * N) * 4, (void**) &d->h_rows, (void**) &d->m_rows) &&
+              mapped((size_t) (T * KR * N) * 4, (void**) &d->h_rows, (void**) &d->m_rows) &&
               cudaMalloc(&d->vscr, dec_moe_vram_scratch_bytes((int) lay.fmt[0].n_ff)) == cudaSuccess &&
               cudaMalloc((void**) &d->vsync, (kDmCap + 1) * 4) == cudaSuccess &&
               cudaMemset(d->vsync, 0, (kDmCap + 1) * 4) == cudaSuccess &&
@@ -141,7 +143,7 @@ bool Verifier::dm_init(std::string& err) {
     if (ok && (route_tail_skip_ > 0 || route_prior_ > 0.0f))
         ok = cudaMalloc((void**) &d->route_counts, 8 * 8) == cudaSuccess && cudaMemset(d->route_counts, 0, 8 * 8) == cudaSuccess;
     if (!ok) { err = "verify: device-planned MoE buffers"; return false; }
-    d->rows_words = (size_t) (T * K * N);
+    d->rows_words = (size_t) (T * KR * N);
     d->tags = d->wstat == nullptr;
     d->shadow0.assign((size_t) LE, INT32_MIN);
     d->shadow1.assign((size_t) LE, -1);

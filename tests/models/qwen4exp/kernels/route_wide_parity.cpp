@@ -2,7 +2,7 @@
 //
 //     build/route_wide_parity
 //
-// Random logits for windows of 1..64 rows at 256 experts top 8 (k_wide 9..15) and 512 experts top 10 (k_wide 11..15), each
+// Random logits for windows of 1..64 rows at 256 experts top 8 (k_wide 9..15) and 512 experts top 10 (k_wide 11..23), each
 // row wide or not at random, normalised and not.  A row that is not wide must equal native_router_multi's picks and weights
 // bit for bit, padded with id -1 and weight 0 up to the stride; a wide row must pick the k_wide largest probabilities (ties to
 // the lower id) in rank order, its weights the double-precision softmax of those picks (renormalised over them when `norm`).
@@ -28,7 +28,7 @@ int main() {
         std::printf("route_wide_parity: no CUDA device, skipped\n");
         return 77;
     }
-    constexpr int MAXT = 64, MAXE = 512, MAXKW = 15;
+    constexpr int MAXT = 64, MAXE = 512, MAXKW = 23;
     std::mt19937 rng(20261208);
     cudaStream_t s;
     cudaStreamCreate(&s);
@@ -101,7 +101,7 @@ int main() {
         }
     }
     // an unbuilt pair is refused, not routed narrow
-    const bool refuses = !native_router_wide_supported(512, 10, 10) && !native_router_wide_supported(512, 10, 16) &&
+    const bool refuses = !native_router_wide_supported(512, 10, 10) && !native_router_wide_supported(512, 10, 24) &&
                          !native_router_wide_supported(256, 8, 8) && !native_router_wide_supported(384, 8, 12);
     std::printf("route_wide_parity: %ld windows, %ld wide rows, %ld narrow rows, %ld mismatches, unbuilt refused: %s\n", windows,
                 rows_wide, rows_narrow, bad, refuses ? "yes" : "NO");

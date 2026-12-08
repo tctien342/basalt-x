@@ -475,6 +475,9 @@ public:
     /// the loop: the disk store's identity text takes it, so another loop file or depth never reads these conversations.
     virtual std::string loop_identity() const { return {}; }
     virtual bool has_think_wide() const { return false; }
+    /// Max thinking on a model that serves experts from host RAM: the most rows a window of thinking rows holds (they share
+    /// windows only with each other, see batch_class), 0 when the model widens per row or has no such limit.
+    virtual int wide_rows_cap() const { return 0; }
     /// Its following decode rows take the wide count (true) or the model's own (false).
     virtual void set_think_wide(bool) {}
     /// The device bytes the model's experts want beyond what the cards have free once this session's cells back

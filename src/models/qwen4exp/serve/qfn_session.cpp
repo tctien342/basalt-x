@@ -369,6 +369,12 @@ void QfnSession::set_lora(uint32_t mask) {
 
 bool QfnSession::has_think_wide() const { return e_.o.target_k_thinking_num > 0; }
 
+int QfnSession::wide_rows_cap() const { return e_.ver.wide_rows_cap(); }
+
+// a thinking slot of an engine that serves experts from host RAM runs its windows apart from the other slots': the wide
+// layers' picks fill the device-planned tail's entries with a window of thinking rows only (Verifier::pick_wide_window)
+int QfnSession::batch_class() const { return e_.ver.wide_rows_cap() > 0 && e_.stage_slot_state(0, b_).wide ? 1 : 0; }
+
 void QfnSession::set_think_wide(bool enabled) {
     const bool on = enabled && has_think_wide();
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).wide = on;
