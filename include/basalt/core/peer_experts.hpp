@@ -220,8 +220,14 @@ public:
     /// Read on the tier's owning thread, outside the decode loop.
     SlotStats slot_stats() const;
     double ms_wait = 0;                               ///< host time spent in finish() waiting for the peer
+    /// --exp phase_log sets `timing_on`: each launched layer then adds to `ms_busy` its span on the peer GPU (two timing
+    /// events on the compute stream, read in finish), so the CPU pool's run can be compared with the peer's work.
+    bool timing_on = false;
+    double ms_busy = 0;
 
 private:
+    cudaEvent_t busy_beg_ = nullptr, busy_end_ = nullptr;
+    bool busy_pending_ = false;
     int device_ = -1;
     int64_t n_layers_ = 0, n_expert_ = 0;
     ExpertCache cache_;

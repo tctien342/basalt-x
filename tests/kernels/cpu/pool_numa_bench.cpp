@@ -101,10 +101,14 @@ int main(int argc, char** argv) {
     // worker count against the layer's size. SWEEP_WORKERS: a comma list of active worker counts.
     uint8_t* a = (uint8_t*) mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (a == MAP_FAILED) { std::printf("mmap failed\n"); return 1; }
-    madvise(a, total, MADV_NOHUGEPAGE);
+    // 4 KiB pages as the engine's RAM experts have them; BENCH_THP=1: 2 MiB transparent huge pages
+    const bool thp = std::getenv("BENCH_THP") != nullptr && std::atoi(std::getenv("BENCH_THP")) == 1;
+    madvise(a, total, thp ? MADV_HUGEPAGE : MADV_NOHUGEPAGE);
+    std::printf("pages: %s\n", thp ? "2 MiB (THP)" : "4 KiB");
     prefer_node(a, total, gnode.back());
     for (int b = 0; b < NB; ++b) fill_blob(a + (size_t) b * stride, f, (uint64_t) b + 1);
     cpu::ExpertPool pool(W);
+    pool.straggle_on = true;   // the phase stamps
     std::mt19937 rng(11);
     auto list = [](const char* q, const char* def) {
         std::vector<int> v;
@@ -123,6 +127,9 @@ int main(int argc, char** argv) {
                 const int n = shape.first, nt = shape.second;
                 std::vector<cpu::ExpertJobMulti> jobs((size_t) n);
                 std::vector<double> us;
+                const double w0 = pool.ms_ph_wake, g0 = pool.ms_ph_gu, d0 = pool.ms_ph_down, s0 = pool.ms_ph_seen,
+                             st0 = pool.ms_straggle;
+                const int64_t b0 = pool.ph_batches;
                 for (int l = 0; l < LAYERS; ++l) {
                     for (int e = 0; e < n; ++e) {
                         cpu::ExpertJobMulti& j = jobs[(size_t) e];
@@ -145,6 +152,10 @@ int main(int argc, char** argv) {
                 mean /= (double) us.size();
                 std::printf("  %2d experts x %d tok: mean %7.1f us  p50 %7.1f  p90 %7.1f  (%.1f GB/s at mean)\n", n, nt, mean,
                             us[us.size() / 2], us[us.size() * 9 / 10], (double) n * (double) f.bytes / (mean * 1e3));
+                const double nb = (double) (std::max)((int64_t) 1, pool.ph_batches - b0);
+                std::printf("      phases us: wake %6.1f  gate/up+quant %6.1f  down %6.1f  seen %5.1f  (straggle %5.1f, %lld batches)\n",
+                            (pool.ms_ph_wake - w0) * 1e3 / nb, (pool.ms_ph_gu - g0) * 1e3 / nb, (pool.ms_ph_down - d0) * 1e3 / nb,
+                            (pool.ms_ph_seen - s0) * 1e3 / nb, (pool.ms_straggle - st0) * 1e3 / nb, (long long) (pool.ph_batches - b0));
             }
         }
     munmap(a, total);

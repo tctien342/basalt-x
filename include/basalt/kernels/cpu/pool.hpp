@@ -157,6 +157,10 @@ public:
     /// its slowest thread beyond a typical one.  Off: nothing is stamped.
     bool straggle_on = false;
     double ms_straggle = 0;
+    /// With `straggle_on`, each split native batch (start/finish) adds its phases, ms: publish to the first task's start,
+    /// to the last expert's gate/up rows quantized, to the last task's end, to the host's finish seeing it done.
+    double ms_ph_wake = 0, ms_ph_gu = 0, ms_ph_down = 0, ms_ph_seen = 0;
+    int64_t ph_batches = 0;
 
     /// Total `_mm_pause` iterations spent waiting are not counted - see the note on the
     /// atomics below.  Counting needs a LOCKED read-modify-write in the park loop, which would add to the
@@ -239,6 +243,8 @@ private:
     /// A worker writes its slot before its `done_` increment, so the host reads it after `wait_done`.
     struct alignas(64) TaskEnd { int64_t ns = 0; int32_t tasks = 0; };
     std::unique_ptr<TaskEnd[]> task_end_;
+    int64_t ph_pub_ = 0;
+    std::atomic<int64_t> ph_first_{0}, ph_ready_{0};
     void note_task_end(int id);
     void note_straggle();
     std::atomic<int32_t> hstate_{kIdle};
