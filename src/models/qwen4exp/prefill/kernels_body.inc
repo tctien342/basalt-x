@@ -949,8 +949,9 @@ __global__ void kv_append_kernel(const KT* __restrict__ K, const KT* __restrict_
         if (threadIdx.x == 0) (is_v ? v_scale : k_scale)[row * 4 + g] = sb;
     }
     if (host.k_q != nullptr) {
-        (is_v ? host.v_q : host.k_q)[row_id * 256 + d] = (int8_t) q;
-        if (threadIdx.x == 0) (is_v ? host.v_scale : host.k_scale)[row_id * 4 + g] = sb;
+        const int64_t row_host = (basalt::kernels::kv_host_page(host.host_pages, block) * 2 + kvh) * page_size + pos % page_size;
+        (is_v ? host.v_q : host.k_q)[row_host * 256 + d] = (int8_t) q;
+        if (threadIdx.x == 0) (is_v ? host.v_scale : host.k_scale)[row_host * 4 + g] = sb;
     }
     if (stage.k_q != nullptr) {
         (is_v ? stage.v_q : stage.k_q)[row_id * 256 + d] = (int8_t) q;

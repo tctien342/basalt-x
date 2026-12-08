@@ -84,6 +84,11 @@ int main(int argc, char** argv) {
     for (int i = 5; i < pages; i += 61) table[i] = -1;   // streamed-out pages: host copy only
     int32_t* d_table = dalloc<int32_t>(pages);
     up(d_table, table);
+    // the host copy's leased pages (kv_stream.hpp host_pages): a permutation, so a writer that skips the table lands elsewhere
+    std::vector<int32_t> leased(pages);
+    for (int i = 0; i < pages; ++i) leased[i] = (i * 13 + 5) % pages;
+    int32_t* d_leased = dalloc<int32_t>(pages);
+    up(d_leased, leased);
     State st[2]{};
     for (State& x : st) {
         if (q4) {
@@ -126,7 +131,7 @@ int main(int argc, char** argv) {
         const int32_t* pos_i = pos + MT * (NH + NKV);
         k::KvHostPools hp;
         if (q4) { hp.k_q4 = x.hk4; hp.v_q4 = x.hv4; }
-        else { hp.k_q = x.hkq; hp.v_q = x.hvq; hp.k_scale = x.hks; hp.v_scale = x.hvs; }
+        else { hp.k_q = x.hkq; hp.v_q = x.hvq; hp.k_scale = x.hks; hp.v_scale = x.hvs; hp.host_pages = d_leased; }
         if (which == 0) {
             k::native_qsa_rms_norm_weighted(kc, knorm, kc, HD, n * NKV, 1e-6f, cs);
             k::native_rope_apply(kc, kc, n * NKV, HD, 64, sc, pos_k, cs);

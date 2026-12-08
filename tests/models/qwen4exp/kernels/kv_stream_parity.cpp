@@ -218,9 +218,17 @@ bool run_selected_stage() {
     return ok;
 }
 
-bool run_mapped_fp16() {
+// The pool arrays of one format as byte pointers, in `host_arrays` order.
+std::vector<const uint8_t*> device_arrays(const Pools& x, int fmt) {
+    if (fmt == k::kKvInt8)
+        return {(const uint8_t*) x.p.k_q, (const uint8_t*) x.p.v_q, (const uint8_t*) x.p.k_scale, (const uint8_t*) x.p.v_scale};
+    return {(const uint8_t*) x.p.k_pool, (const uint8_t*) x.p.v_pool};
+}
+
+// A host copy behind leased pages (`host_pages`) against the identity layout: appends, whole-prefix staging, resolve (plain
+// and segmented) must land and read the same bytes. FP16 and INT8.
+bool run_mapped(int fmt) {
     const k::QsaShapes s = k::qsa_real_shapes();
-    constexpr int fmt = k::kKvF16;
     constexpr int64_t blocks = 2, backing = 5, slots = k::kKvStreamMinSlots;
     const int32_t pages[blocks] = {4, 2};
     int32_t* d_pages = dalloc<int32_t>(blocks);
@@ -244,7 +252,8 @@ bool run_mapped_fp16() {
         int32_t st[k::kStepCount];
         k::qsa_step_fill(st, pos, s);
         st[k::kStepWidth] = (int32_t) blocks;
-        const std::vector<float> key(width, 1.f + b), value(width, -3.f - b);
+        std::vector<float> key(width, 1.f + b), value(width, -3.f - b);
+        for (size_t i = 0; i < width; ++i) { key[i] += 0.01f * (float) i; value[i] -= 0.02f * (float) i; }
         ck(cudaMemcpy(kc, key.data(), width * sizeof(float), cudaMemcpyHostToDevice), "keys");
         ck(cudaMemcpy(vc, value.data(), width * sizeof(float), cudaMemcpyHostToDevice), "values");
         ck(cudaMemcpy(step, st, sizeof(st), cudaMemcpyHostToDevice), "step");
@@ -260,12 +269,12 @@ bool run_mapped_fp16() {
         for (int p = 0; p < backing; ++p)
             if (p != pages[0] && p != pages[1]) ok &= std::memcmp(zero.data(), a.y + p * a.len, a.len) == 0;
     }
-    auto check_page = [&](const Pools& dst, int page, int block) {
-        const uint16_t* dev[] = {dst.p.k_pool, dst.p.v_pool};
-        for (int a = 0; a < 2; ++a) {
+    const auto check_page = [&](const Pools& dst, int page, int block) {
+        const auto dev = device_arrays(dst, fmt);
+        for (size_t a = 0; a < planes.size(); ++a) {
             const size_t n = planes[a].len;
             std::vector<uint8_t> bytes(n);
-            ck(cudaMemcpy(bytes.data(), dev[a] + page * (n / sizeof(uint16_t)), n, cudaMemcpyDeviceToHost), "page");
+            ck(cudaMemcpy(bytes.data(), dev[a] + (size_t) page * n, n, cudaMemcpyDeviceToHost), "page");
             ok &= std::memcmp(bytes.data(), planes[a].x + block * n, n) == 0;
         }
     };
@@ -276,7 +285,8 @@ bool run_mapped_fp16() {
     const int32_t hids[blocks] = {(int32_t) s.page_size - 1, (int32_t) s.page_size};
     ck(cudaMemcpy(ids, hids, sizeof(hids), cudaMemcpyHostToDevice), "ids");
     k::QsaSegSlot slot;
-    slot.k_pool = pool.p.k_pool; slot.v_pool = pool.p.v_pool; slot.page_table = m.page_table;
+    slot.k_pool = pool.p.k_pool; slot.v_pool = pool.p.v_pool; slot.k_q = pool.p.k_q; slot.v_q = pool.p.v_q;
+    slot.k_scale = pool.p.k_scale; slot.v_scale = pool.p.v_scale; slot.page_table = m.page_table;
     slot.host = mapped.p; slot.map = m;
     auto* d_slot = dalloc<k::QsaSegSlot>(1);
     auto* d_seg = dalloc<k::QsaSeg>(1);
@@ -284,8 +294,9 @@ bool run_mapped_fp16() {
     ck(cudaMemcpy(d_slot, &slot, sizeof(slot), cudaMemcpyHostToDevice), "slot");
     ck(cudaMemcpy(d_seg, &seg, sizeof(seg), cudaMemcpyHostToDevice), "segment");
     for (bool segmented : {false, true}) {
-        ck(cudaMemset(pool.p.k_pool, 0xff, slots * planes[0].len), "poison K slots");
-        ck(cudaMemset(pool.p.v_pool, 0xff, slots * planes[1].len), "poison V slots");
+        const auto dev = device_arrays(pool, fmt);
+        for (size_t a = 0; a < planes.size(); ++a)
+            ck(cudaMemset(const_cast<uint8_t*>(dev[a]), 0xff, slots * planes[a].len), "poison slots");
         k::kv_stream_reset(m, nullptr);
         if (segmented) k::kv_stream_resolve_seg({d_slot, d_seg, d_seg, 1, 1}, ids, step, blocks, s, nullptr);
         else k::kv_stream_resolve(m, pool.attn(m.page_table), mapped.p, fmt, ids, step, 1, blocks, s, nullptr);
@@ -296,7 +307,7 @@ bool run_mapped_fp16() {
             else check_page(pool, resident[b], b);
         }
     }
-    std::printf("  mapped FP16 append, staging and misses vs identity: %s\n", ok ? "PASS" : "FAIL");
+    std::printf("  mapped %s append, staging and misses vs identity: %s\n", fmt == k::kKvInt8 ? "INT8" : "FP16", ok ? "PASS" : "FAIL");
     return ok;
 }
 
@@ -723,7 +734,7 @@ int main(int argc, char** argv) {
     const bool a = run(k::kKvInt8), b = run(k::kKvF16), c = run(k::kKvQ4), d = run_segments(k::kKvInt8, bench);
     basalt::models::qwen4exp::active_shape_index_ref() = basalt::models::qwen4exp::kA3bShape;
     const bool e = run_segments(k::kKvF16, false);
-    const bool f = run_mapped_fp16();
+    const bool f = run_mapped(k::kKvF16) & run_mapped(k::kKvInt8);
     const bool g = run_selected_stage();
     if (!a || !b || !c || !d || !e || !f || !g) ++g_fail;
     std::printf(g_fail ? "FAIL\n" : "PASS\n");
