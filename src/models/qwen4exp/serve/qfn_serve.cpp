@@ -50,6 +50,10 @@ int QfnEngine::init_slots() {
     bt_dr_acc = 0;
     // concur9_logit_hash: a hash of the head logits of every accepted row, on stderr
     logit_hash = basalt::core::exp_flag("concur9_logit_hash", 0) != 0;
+    pw_on_ = basalt::core::exp_flag("phase_log", 0) != 0;
+    pw_ = PwRec{};
+    pw_up_ = 0;
+    if (pw_on_ && drive.d.pool != nullptr) drive.d.pool->straggle_on = true;
     solo_rule_on_ = basalt::core::exp_flag("mtp_rule", 0) != 0;
     solo_skip_on_ = solo_rule_on_ && basalt::core::exp_flag("mtp_skip", 0) != 0;
     solo_rule_.use_top1 = solo_rule_on_ && basalt::core::exp_flag("mtp_top1", 0) != 0;

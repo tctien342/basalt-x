@@ -98,7 +98,9 @@ bool QfnEngine::round_begin(int running, std::string& e) {
             ba_swaps_l = ba_swaps; ba_rounds_l = ba_rounds; ba_h_l = h; ba_m_l = m;
         }
     }
-    bt_up += std::chrono::duration<double, std::milli>(Clock::now() - rb0).count();
+    const double rb_ms = std::chrono::duration<double, std::milli>(Clock::now() - rb0).count();
+    bt_up += rb_ms;
+    if (pw_on_) pw_up_ += rb_ms;
     return true;
 }
 
@@ -168,6 +170,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     int loop_slots[2 * MR] = {};   // [(pass - 1) * S_l + segment]: the engine slot index of looped segment k's pass-`pass` loop session
     for (int k = 0; k < S_l; ++k)
         for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);
+    pw_begin(false, n, R);
     const Clock::time_point w0 = Clock::now();
     if (!(S_l > 0 ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, win_pool_fn, win_pool_user, win_out, e)
                   : ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e)) || drive.d.failed) {
@@ -180,6 +183,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     win_segs = n;
     measure_link();
     bt_run += std::chrono::duration<double, std::milli>(Clock::now() - w0).count();
+    pw_run_done();
     ++bt_windows;
     bt_rows += R;
     last_window_end_ = Clock::now();
@@ -212,7 +216,9 @@ bool QfnEngine::commit_settle(std::string& e) {
     commit_open = false;
     const Clock::time_point c0 = Clock::now();
     const bool ok = ver.commit_slots_end(e);
-    bt_commit += std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+    const double cs_ms = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+    bt_commit += cs_ms;
+    pw_.commit += cs_ms;   // (lands in the window whose commit it is: the next window's record opens after this)
     return ok;
 }
 

@@ -116,6 +116,7 @@ ExpertPool::ExpertPool(int n_workers, PoolAffinity affinity)
     if (n_ < 1) n_ = 1;
     active_.store(n_);
     wstate_.reset(new std::atomic<int32_t>[(size_t) n_]);
+    task_end_.reset(new TaskEnd[(size_t) n_ + 1]);
     for (int i = 0; i < n_; ++i) wstate_[(size_t) i].store(kParked);
     hstate_ms_.store(now_ms());
     g_diag_pool.store(this);
@@ -397,6 +398,7 @@ void ExpertPool::drain_groups(int id, uint32_t epoch) {
         if (id >= 0) wstate_[(size_t) id].store(i, std::memory_order_relaxed);
         else { hstate_.store(i, std::memory_order_relaxed); hstate_ms_.store(now_ms(), std::memory_order_relaxed); }
         run_group_task(g, i, epoch);
+        if (straggle_on) note_task_end(id);
         done_.fetch_add(1, std::memory_order_release);
     }
 }
@@ -489,6 +491,7 @@ void ExpertPool::drain(int id, uint32_t epoch) {
                 }
                 native_down_range(e, r0, r1);
             }
+            if (straggle_on) note_task_end(id);
         }
         done_.fetch_add(1, std::memory_order_release);
     }
@@ -628,7 +631,25 @@ void ExpertPool::run_phase(int mode, int n_tasks) {
     hstate_ms_.store(now_ms(), std::memory_order_relaxed);
 }
 
+void ExpertPool::note_task_end(int id) {
+    TaskEnd& t = task_end_[(size_t) (id < 0 ? n_ : id)];
+    t.ns = std::chrono::duration_cast<std::chrono::nanoseconds>(std::chrono::steady_clock::now().time_since_epoch()).count();
+    ++t.tasks;
+}
+
+void ExpertPool::note_straggle() {
+    int64_t e[256];
+    int k = 0;
+    for (int i = 0; i <= n_ && k < 256; ++i)
+        if (task_end_[(size_t) i].tasks > 0) e[k++] = task_end_[(size_t) i].ns;
+    if (k < 2) return;
+    std::sort(e, e + k);
+    ms_straggle += (double) (e[k - 1] - e[(k - 1) / 2]) / 1e6;
+}
+
 int ExpertPool::split_multi_batch(const NativeFmt& f, ExpertJobMulti* jobs, int nb, double& gu_share) {
+    if (straggle_on)
+        for (int i = 0; i <= n_; ++i) task_end_[(size_t) i] = TaskEnd{};
     mjobs_ = jobs;
     nfmt_ = &f;
     const int threads = active_.load(std::memory_order_relaxed) + 1;
@@ -711,6 +732,7 @@ void ExpertPool::finish_split_multi_native() {
         wait_done(pend_tasks_);
         hstate_.store(kIdle, std::memory_order_relaxed);
         hstate_ms_.store(now_ms(), std::memory_order_relaxed);
+        if (straggle_on) note_straggle();
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - pend_t0_).count();
         ms_multi_gu += ms * pend_gu_share_;
         ms_multi_down += ms * (1.0 - pend_gu_share_);
@@ -736,6 +758,7 @@ void ExpertPool::run_split_multi_native_locked(const NativeFmt& f, ExpertJobMult
         const auto a = std::chrono::steady_clock::now();
         double gu_share = 0;
         run_phase(8, split_multi_batch(f, jobs + b0, nb, gu_share));
+        if (straggle_on) note_straggle();
         // the three steps are not timed apart: the batch's time is shared out by the bytes of the two projections
         const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - a).count();
         ms_multi_gu += ms * gu_share;

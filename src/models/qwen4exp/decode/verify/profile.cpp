@@ -254,6 +254,8 @@ void Verifier::collect_profile() {
     basalt::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, cudaMemcpyDeviceToHost);
     const int64_t L = g.n_layers;
     auto at = [&](int64_t l, int i) { return prof_h_[(size_t) (l * kProfPer + i)]; };
+    double before[2][kProfPer];
+    if (pw_on_) std::copy(&prof_sum_[0][0], &prof_sum_[0][0] + 2 * kProfPer, &before[0][0]);
     // the derived columns read stamps the hc-read kernels write themselves or the next layer's first; a slot no kernel
     // stamped is 0, so a missing or out-of-order stamp contributes nothing instead of an unsigned wrap
     const auto gap = [](unsigned long long to, unsigned long long from) {
@@ -279,6 +281,12 @@ void Verifier::collect_profile() {
     }
     prof_sum_[0][26] += gap(at(L, 1), at(L, 0));
     prof_graph0_ += gap(at(0, 0), at(L, 2));
+    if (pw_on_) {   // this run's share of the sums, for the window's PW line
+        for (int k = 0; k < 2; ++k)
+            for (int i = 0; i < kProfPer; ++i) pw_.s[k][i] += prof_sum_[k][i] - before[k][i];
+        pw_.gpu += gap(at(L, 1), at(0, 0));
+        ++pw_.runs;
+    }
     DecodeGaps& dg = decode_gaps();
     if (dg.draft_end != 0 && at(0, 0) > dg.draft_end) {
         dg.d2v += (double) (at(0, 0) - dg.draft_end);

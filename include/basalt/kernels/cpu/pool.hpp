@@ -152,6 +152,11 @@ public:
     /// The native batches' time shared out by bytes, accumulated ms: gate/up rows, the intermediate quantization, down rows.
     double ms_multi_gu = 0, ms_multi_q = 0, ms_multi_down = 0;
     int64_t multi_bytes = 0;
+    /// --exp phase_log=1 sets `straggle_on`: each native batch then adds to `ms_straggle` the last thread's last task end
+    /// minus the median thread's (over the threads that ran a task, the host counting as one), the time the layer waited for
+    /// its slowest thread beyond a typical one.  Off: nothing is stamped.
+    bool straggle_on = false;
+    double ms_straggle = 0;
 
     /// Total `_mm_pause` iterations spent waiting are not counted - see the note on the
     /// atomics below.  Counting needs a LOCKED read-modify-write in the park loop, which would add to the
@@ -230,6 +235,12 @@ private:
     static constexpr int32_t kParked = -1, kSleeping = -2, kBetween = -3, kIdle = -10, kWaitParked = -11,
                              kWaitDone = -12;
     std::unique_ptr<std::atomic<int32_t>[]> wstate_;
+    /// `straggle_on`: each thread's last native task end (steady-clock ns) and task count in the batch; [n_] is the host's.
+    /// A worker writes its slot before its `done_` increment, so the host reads it after `wait_done`.
+    struct alignas(64) TaskEnd { int64_t ns = 0; int32_t tasks = 0; };
+    std::unique_ptr<TaskEnd[]> task_end_;
+    void note_task_end(int id);
+    void note_straggle();
     std::atomic<int32_t> hstate_{kIdle};
     std::atomic<int64_t> hstate_ms_{0};
     alignas(64) std::atomic<uint64_t> head_{0};   // epoch << 32 | njobs << 16 | next index

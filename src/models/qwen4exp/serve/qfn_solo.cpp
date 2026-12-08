@@ -90,6 +90,7 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
     } else if (solo_bound_ != &ss && solo_bound_ != &rviews[(size_t) b]) {
         return {Status::Error, "qwen4exp: a solo window of a slot that is not bound"};
     }
+    pw_begin(true, 1, r.n_tokens);
     basalt::kernels::SamplerParams sp;
     sp.greedy = true;
     if (r.sampling != nullptr) sp = *r.sampling;
@@ -141,6 +142,7 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
     }
     const bool ran = ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e);
     ver.set_taps_hook(nullptr);
+    pw_run_done();
     if (!ran || drive.d.failed) {
         if (drive.d.failed && drive.d.fail) e = drive.d.fail;
         return {Status::Error, e};
@@ -159,6 +161,10 @@ Result QfnEngine::solo_window(int b, const basalt::model::DecodeRequest& r) {
 // drafts' kernels are launched (solo_draft), or before whatever needs it first, so the draft runs ahead of it
 Result QfnEngine::solo_kept(int keep) {
     std::string e;
+    const PwSpan pw_span(pw_on_, pw_.commit);
+    pw_.kept = keep;
+    pw_.drafted = solo_T_ - 1;
+    pw_.accepted = keep - 1;
     solo_kept_ = keep;
     if (solo_T_ > 1 && solo_own_) solo_cum_.observe(solo_conf_, solo_T_ - 1, keep - 1);
     if (solo_rule_on_) solo_rule_.observe(solo_own_ ? solo_T_ - 1 : 0, solo_own_ ? keep - 1 : 0);
@@ -177,6 +183,7 @@ Result QfnEngine::solo_kept(int keep) {
 Result QfnEngine::solo_draft(int32_t anchor, int64_t pos, int n) {
     (void) n;
     std::string e;
+    const PwSpan pw_span(pw_on_, pw_.draft);
     solo_n_ = 0;
     if (df_on) return solo_draft_block(anchor, pos);
     if (!mtp_on) return {Status::NotImplemented, "this model has no drafter"};

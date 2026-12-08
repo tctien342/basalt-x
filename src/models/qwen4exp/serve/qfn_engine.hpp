@@ -662,6 +662,34 @@ private:
     bool regrow_due_ = false;          ///< the cells gave room back that the expert cache has not mapped again
     Clock::time_point last_window_end_{};
     double bt_gap{}, bt_up{};
+    // --exp phase_log=1 (phase_log.cpp): one `PW` line per decode window, written when the next window begins
+    struct PwSnap {   // counters since the engine started (what the window's line differences)
+        double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, mrun = 0, peerw = 0, strag = 0;
+        double v2d = 0, d2v = 0, dgpu = 0, cgpu = 0;
+        int64_t cpu_jobs = 0, cpu_ent = 0, vram = 0, peer = 0, off = 0, pcie_ex = 0;
+    };
+    struct PwRec {
+        bool open = false, solo = false;
+        Clock::time_point t0{};
+        int slots = 0, rows = 0, kept = 0, drafted = 0, accepted = 0;
+        double run = 0, commit = 0, draft = 0;   // host ms
+        PwSnap s0{};
+    };
+    struct PwSpan {   // adds the host ms of its scope to `x` when phase_log is on
+        double* d;
+        Clock::time_point t0;
+        PwSpan(bool on, double& x) : d(on ? &x : nullptr), t0(on ? Clock::now() : Clock::time_point{}) {}
+        PwSpan(const PwSpan&) = delete;
+        PwSpan& operator=(const PwSpan&) = delete;
+        ~PwSpan() { if (d) *d += std::chrono::duration<double, std::milli>(Clock::now() - t0).count(); }
+    };
+    bool pw_on_ = false;
+    PwRec pw_{};
+    double pw_up_ = 0;   // round_begin's host ms since the last window began
+    PwSnap pw_snap() const;
+    void pw_begin(bool solo, int slots, int rows);
+    void pw_run_done();
+    void pw_emit(Clock::time_point now, const PwSnap& s1);
     struct DispSnap { double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, run = 0; int64_t misses = 0, entries = 0, hits = 0, pcie = 0, peer = 0; } bt_ds{};   ///< the dispatch counters at the last window report
     int slots_running_ = 1;            ///< the slots of the last round
 

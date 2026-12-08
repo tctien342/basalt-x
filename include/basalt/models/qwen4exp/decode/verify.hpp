@@ -471,6 +471,20 @@ public:
     int64_t windows = 0;
     /// --profile: GPU stage times of the windows since the last call (ms per window), as one line; empty when off.
     std::string profile_report();
+    static constexpr int kProfPer = 33;              // stamps per layer (32 left the hc-read second
+                                      // half's up-stamp at slot 32 = the next layer's slot 0: D8)
+    /// --exp phase_log=1 (which turns the --profile stamps on): the stage times (ns, [GDN / QSA layers][stamp index], as
+    /// prof_sum_ holds them) and the first-to-last stamp span of the runs since the last `pw_take`.
+    struct PwStages {
+        double s[2][kProfPer] = {};
+        double gpu = 0;
+        int runs = 0;
+    };
+    PwStages pw_take() {
+        PwStages r = pw_;
+        pw_ = PwStages{};
+        return r;
+    }
 
 private:
     struct WindowRecorder;
@@ -708,9 +722,9 @@ private:
     bool capture_commit(std::string& err);
     bool record_window(int T, cudaStream_t cs, std::string& err, const LoopPiece* pc = nullptr);
     double prof_graph0_ = 0;                        // the graph's start to layer 0's first stamp (ns, summed)
-    static constexpr int kProfPer = 33;              // stamps per layer (32 left the hc-read second
-                                      // half's up-stamp at slot 32 = the next layer's slot 0: D8)
     bool prof_on_ = false;
+    bool pw_on_ = false;
+    PwStages pw_{};
     /// Batch windows' staged copies timed on the GPU (two stamps a layer, written around the copy when it runs inline) and the link rate they imply.
     unsigned long long* link_st_ = nullptr;
     double link_gbps_ = 18.0;

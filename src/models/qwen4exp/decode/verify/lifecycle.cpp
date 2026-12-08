@@ -338,7 +338,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         if (cudaMalloc((void**) &link_st_, nst * 8) != cudaSuccess) { link_st_ = nullptr; (void) cudaGetLastError(); }
         else cudaMemset(link_st_, 0, nst * 8);
     }
-    prof_on_ = diagnostics().profile;
+    pw_on_ = exp_flag("phase_log", 0) != 0;   // --exp phase_log=1 needs the --profile stamps: it turns them on
+    prof_on_ = diagnostics().profile || pw_on_;
     if (prof_on_) decode_gaps().host_on = true;
     if (next_ == nullptr && exp_flag("host_ev", 0) != 0) decode_events().enable(4000);
     if (prof_on_) {

@@ -127,6 +127,9 @@ Result QfnSession::decode_kept(basalt::model::ModelSession* const* sessions, con
         rt.bt_tokens += kept[i];
         rt.bt_dr_off += Tw - 1;
         rt.bt_dr_acc += a;
+        rt.pw_.kept += kept[i];
+        rt.pw_.drafted += Tw - 1;
+        rt.pw_.accepted += a;
         if (rt.logit_hash)
             for (int e = 0; e < kept[i]; ++e)
                 basalt::log::raw("LH %d %lld %016llx\n", s.b_, (long long) (s.pos0_ + e), (unsigned long long) rt.row_hash(s.r0_ + e));
@@ -148,7 +151,9 @@ Result QfnSession::decode_kept(basalt::model::ModelSession* const* sessions, con
     } else if (!rt.ver.commit_slots(nk, err)) {
         return {Status::Error, err};
     }
-    rt.bt_commit += std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+    const double ck_ms = std::chrono::duration<double, std::milli>(Clock::now() - c0).count();
+    rt.bt_commit += ck_ms;
+    rt.pw_.commit += ck_ms;
     return {};
 }
 
@@ -236,7 +241,11 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const 
                                       (long long) slots_differ, (long long) slots);
             }
         }
-        rt.bt_draft += std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+        {
+            const double dr_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+            rt.bt_draft += dr_ms;
+            rt.pw_.draft += dr_ms;
+        }
         if (!deferred && !rt.commit_settle(err)) return {Status::Error, err};   // (deferred: the first draft_end settles it)
         return {};
     }
@@ -273,7 +282,11 @@ Result QfnSession::draft_batch(basalt::model::ModelSession* const* peers, const 
     }
     rt.mtp.set_ple_session(rt.rsp);
     if (!rt.mtp.idle(err)) return {Status::Error, err};   // (the kept rows are copied)
-    rt.bt_draft += std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+    {
+        const double dr_ms = std::chrono::duration<double, std::milli>(Clock::now() - d0).count();
+        rt.bt_draft += dr_ms;
+        rt.pw_.draft += dr_ms;
+    }
     if (!rt.commit_settle(err)) return {Status::Error, err};
     return {};
 }
