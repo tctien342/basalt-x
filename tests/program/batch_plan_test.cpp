@@ -441,6 +441,27 @@ int run_batch_plan_test() {
         check(sim(settled, 0.28, 0.35, 8, 2560) < 2560 / 32 / 2, "SpecPolicy: retries of an arm clearly behind back off");
     }
 
+    {   // max thinking: a group with a thinking slot holds at most wide_rows_cap slots (thinking first), a prompt read apart
+        using basalt::program::serve::cut_wide_groups;
+        using G = std::vector<std::vector<size_t>>;
+        const auto flags = [](std::initializer_list<size_t> on, size_t n) {
+            std::vector<bool> f(n, false);
+            for (const size_t i : on) f[i] = true;
+            return f;
+        };
+        check(cut_wide_groups(G{{0, 1, 2}}, 8, flags({}, 3), flags({}, 3)) == G{{0, 1, 2}}, "wide cut: no thinking slot, unchanged");
+        check(cut_wide_groups(G{{0, 1, 2}}, 8, flags({1}, 3), flags({}, 3)) == G{{0, 1, 2}}, "wide cut: a thinking slot that fits, unchanged");
+        check(cut_wide_groups(G{{0, 1, 2, 3}}, 0, flags({1}, 4), flags({}, 4)) == G{{0, 1, 2, 3}}, "wide cut: no wide windows, unchanged");
+        check(cut_wide_groups(G{{0, 1, 2, 3, 4}}, 3, flags({3}, 5), flags({}, 5)) == G{{0, 1, 3}, {2, 4}},
+              "wide cut: the thinking slot's window fills up to the cap, the rest follow in their own");
+        check(cut_wide_groups(G{{0, 1, 2, 3, 4, 5}}, 2, flags({1, 4, 5}, 6), flags({}, 6)) == G{{1, 4}, {0, 5}, {2, 3}},
+              "wide cut: more thinking slots than the cap take several windows, then the others");
+        check(cut_wide_groups(G{{0, 1, 2}}, 8, flags({0}, 3), flags({2}, 3)) == G{{0, 1}, {2}},
+              "wide cut: a multi-row prompt read leaves a thinking window");
+        check(cut_wide_groups(G{{0, 1}, {2, 3, 4}}, 2, flags({2}, 5), flags({}, 5)) == G{{0, 1}, {2, 3}, {4}},
+              "wide cut: only the group with the thinking slot is cut");
+    }
+
     std::printf("%s\n", failures ? "FAILED" : "all passed");
     return failures ? 1 : 0;
 }

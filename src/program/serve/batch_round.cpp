@@ -1098,23 +1098,18 @@ bool Runtime::batch_round() {
         }
     }
 
-    // a window never mixes session classes (a looped slot's window runs its passes beside nothing else): the groups the policy
-    // formed are cut by class, keeping the slot order inside each
+    // max thinking: a window with a thinking row gives every row the wide stride, so it holds at most wide_rows_cap rows (the
+    // thinking rows beside the others, one window). A group the policy formed with more slots than that is cut: the thinking slots
+    // first with the others up to the cap, a prompt read of several rows (it cannot be trimmed) and the rest in windows of their own.
     std::vector<std::vector<size_t>> groups =
         measured ? gpolicy.groups(rows, batch_cap, basalt::kernels::kWindowSegsMax) : batch_groups(rows, batch_cap);
-    {
-        std::vector<std::vector<size_t>> by_class;
-        for (const std::vector<size_t>& group : groups) {
-            std::vector<std::pair<int, std::vector<size_t>>> parts;   // (class, members), in order of first appearance
-            for (const size_t i : group) {
-                const int cls = slot_session(act[i]).batch_class();
-                auto it = std::find_if(parts.begin(), parts.end(), [&](const auto& p) { return p.first == cls; });
-                if (it == parts.end()) it = parts.insert(parts.end(), {cls, {}});
-                it->second.push_back(i);
-            }
-            for (auto& p : parts) by_class.push_back(std::move(p.second));
+    if (const int wc = slot_session(act[0]).wide_rows_cap(); wc > 0) {
+        std::vector<bool> think(rows.size()), big_read(rows.size());
+        for (size_t i = 0; i < rows.size(); ++i) {
+            think[i] = slot_session(act[i]).batch_class() == 1;
+            big_read[i] = wins[i].reading && rows[i] > 1;
         }
-        groups = std::move(by_class);
+        groups = basalt::program::serve::cut_wide_groups(std::move(groups), wc, think, big_read);
     }
     // each group's rows down to a count whose graphs the model captured ahead: the longest decoding windows give up their
     // last draft rows first (a slot keeps its row; a slot reading its prompt is not trimmed)
@@ -1122,7 +1117,7 @@ bool Runtime::batch_round() {
         int total = 0;
         for (const size_t i : group) total += rows[i];
         int target = slot_session(act[0]).window_rows_class(total);
-        if (slot_session(act[group[0]]).batch_class() == 1)   // a wide window of thinking rows holds what the tail's entries allow
+        if (std::any_of(group.begin(), group.end(), [&](size_t i) { return slot_session(act[i]).batch_class() == 1; }))   // a wide window holds what the tail's entries allow
             if (const int wc = slot_session(act[group[0]]).wide_rows_cap(); wc > 0) target = std::min(target, wc);
         if (target >= total) continue;
         std::vector<int> want(rows);
