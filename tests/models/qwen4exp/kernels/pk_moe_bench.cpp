@@ -4,7 +4,10 @@
 // Synthetic weights in the model's formats (random bytes are valid codes; only the fp16 block scales are set); all
 // routed experts are VRAM-resident.
 //
-//     build/pk_moe_bench [--gu 18] [--dt 20] [--layers 6] [--tlo 1] [--thi 4] [--reps 40] [--corr 0.7] [--nowait]
+//     build/pk_moe_bench [--gu 18] [--dt 20] [--layers 6] [--tlo 1] [--thi 4] [--reps 40] [--corr 0.7] [--nowait] [--p3]
+//
+// --p3: time only the routed tail per layer (graphs of NL layers on one router output): dec_moe_glue (gate/up, SwiGLU,
+// down), and dec_moe_glue -> dec_moe_wait -> dec_moe_combine, instead of ref vs pk.
 //
 // Per layer, reference: hc_fused_read (router, q8_1 rows) -> dec_moe_glue (gate/up, SwiGLU, down) with the shared
 // expert on a side stream -> dec_moe_wait -> dec_moe_combine.  pk: hc_fused_read -> pk_moe_experts with the shared
@@ -106,6 +109,7 @@ int main(int argc, char** argv) {
     int only = -1;
     bool trace = false;
     bool hot = false;
+    bool p3 = false;
     for (int i = 1; i < argc; ++i) {
         const std::string a = argv[i];
         auto num = [&](int& v) { if (i + 1 < argc) v = std::atoi(argv[++i]); };
@@ -120,6 +124,7 @@ int main(int argc, char** argv) {
         else if (a == "--nowait") with_wait = false;
         else if (a == "--only") num(only);
         else if (a == "--trace") trace = true;
+        else if (a == "--p3") p3 = true;
         else if (a == "--hot") hot = true;   // experts alias a few blobs: weights stay in L2 (compute-only timing)
         else if (a == "--exp" && i + 1 < argc) {
             const std::string kv = argv[++i];
@@ -356,6 +361,50 @@ int main(int argc, char** argv) {
             continue;
         }
 
+        if (p3) {   // ---- time: the routed tail alone (one router output, every layer's own experts)
+            hc(0, T, true);
+            shared_chain(0, T, false);
+            join_side();
+            ck(cudaStreamSynchronize(cs), "sync");
+            auto tail = [&](int l, bool comb) {
+                {
+                    K::PdlScope ps(true, l == 0);
+                    K::DmGlueArgs ga;
+                    ga.ids = ids; ga.ptab = lay[l].ptab; ga.n_tok = T; ga.k = KT; ga.n_expert = NE; ga.plan = plan; ga.xq = xq;
+                    K::dec_moe_glue(L, ga, scratch, parts, T * KT, cs);
+                }
+                if (!comb) return;
+                if (with_wait) {
+                    K::PdlScope ps(false);
+                    K::dec_moe_wait(plan, m_w + 16, m_flag, (uint32_t) (l + 1), cs, nullptr, l, true);
+                }
+                K::dec_moe_combine(parts, m_rows, m_rows, plan, wts, shared, out_ref, N, KT, T, nullptr, nullptr,
+                                   (uint32_t) (l + 1), cs, with_wait);
+            };
+            cudaGraph_t pg[2];
+            cudaGraphExec_t pe[2];
+            for (int v = 0; v < 2; ++v) {
+                ck(cudaStreamBeginCapture(cs, cudaStreamCaptureModeThreadLocal), "capture");
+                for (int l = 0; l < NL; ++l) tail(l, v == 0);
+                ck(cudaStreamEndCapture(cs, &pg[v]), "capture");
+                ck(cudaGraphInstantiate(&pe[v], pg[v], 0), "instantiate");
+            }
+            std::vector<float> pt[2];
+            for (int i = 0; i < 8 + reps; ++i)
+                for (int v = 0; v < 2; ++v) {
+                    ck(cudaEventRecord(e0, cs), "record");
+                    ck(cudaGraphLaunch(pe[v], cs), "launch");
+                    ck(cudaEventRecord(e1, cs), "record");
+                    ck(cudaEventSynchronize(e1), "bench");
+                    float ms = 0;
+                    ck(cudaEventElapsedTime(&ms, e0, e1), "elapsed");
+                    if (i >= 8) pt[v].push_back(1e3f * ms / NL);
+                }
+            std::printf("  T %d p3: glue+wait+combine %.1f us/layer   glue (gate/up, swiglu, down) %.1f us/layer\n", T,
+                        median(pt[0]), median(pt[1]));
+            for (int v = 0; v < 2; ++v) { cudaGraphExecDestroy(pe[v]); cudaGraphDestroy(pg[v]); }
+            continue;
+        }
         // ---- time: NL layers per graph, ref and pk alternating
         cudaGraph_t g[2];
         cudaGraphExec_t ge[2];

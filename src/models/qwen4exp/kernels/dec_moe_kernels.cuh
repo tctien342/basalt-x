@@ -223,16 +223,19 @@ __global__ void __launch_bounds__(kDmThreads) dm_stage_kernel(DmRouteArgs a, uin
 }
 
 __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer_done, const volatile uint32_t* host_flag,
-                               uint32_t ring, unsigned long long* stats, int layer, int trigger) {
+                               uint32_t ring, unsigned long long* stats, int layer, int trigger,
+                               unsigned long long* pst) {
     if ((trigger & 1) != 0) pdl_trigger();
     if (stats != nullptr) {
         stats[1] = dm_clock();
         dm_poll_tiers(plan, peer_done, host_flag, ring, stats);
+        if (pst != nullptr && (trigger & 2) == 0) *pst = plan->counts[2] > 0 ? stats[2] : stats[1];   // the peer landed
         pdl_wait();
         dm_stat_record(stats, plan, layer);
         return;
     }
     if (plan->counts[2] > 0 && (trigger & 2) == 0) while (*peer_done < ring) spin_pause();
+    if (pst != nullptr && (trigger & 2) == 0) *pst = dm_clock();   // the peer landed
     if (plan->counts[3] > 0) while (*host_flag < ring) spin_pause();
     __threadfence_system();
     pdl_wait();   // started during the down kernel: its rows are complete once this returns

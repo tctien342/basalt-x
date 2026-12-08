@@ -1011,6 +1011,8 @@ int main(int argc, char** argv) {
             for (int late = 0; late < 2; ++late) {
                 float* d_bo4 = dmal<float>((size_t) MT * H);
                 unsigned* d_seen = dmal<unsigned>(1);
+                unsigned long long* d_pst = dmal<unsigned long long>(1);   // the profile stamp 30 (peer rows seen)
+                ck(cudaMemset(d_pst, 0, 8), "stamp");
                 const unsigned prev = 5;
                 ck(cudaMemcpy(d_seen, &prev, 4, cudaMemcpyHostToDevice), "seen");
                 const uint32_t tagw = K::dec_moe_tag_word();
@@ -1022,7 +1024,7 @@ int main(int argc, char** argv) {
                 *(volatile uint32_t*) (h_words + 48) = late ? 5u : 6u;
                 std::atomic_thread_fence(std::memory_order_seq_cst);
                 K::dec_moe_combine(d_parts, h_peer, h_cpu, d_plan, d_w, d_sh, d_bo4, H, KK, T, nullptr, nullptr, 6, s0, false,
-                                   h_words + 32, h_words + 48, d_seen);
+                                   h_words + 32, h_words + 48, d_seen, nullptr, d_pst);
                 if (late) {   // the peer's rows land, then the pool's word
                     std::this_thread::sleep_for(std::chrono::milliseconds(2));
                     // Write each word once in order: glibc memcpy can issue overlapping 64-byte vector stores
@@ -1045,6 +1047,10 @@ int main(int argc, char** argv) {
                 unsigned seen = 0;
                 ck(cudaMemcpy(&seen, d_seen, 4, cudaMemcpyDeviceToHost), "seen");
                 const size_t seen_diff = seen != 6u;
+                unsigned long long pst = 0;
+                ck(cudaMemcpy(&pst, d_pst, 8, cudaMemcpyDeviceToHost), "stamp");
+                cudaFree(d_pst);
+                const size_t pst_diff = pst == 0ull;   // every warp raises it once past its peer rows
                 for (int i = 0; i < n; ++i) {
                     if (kind[i] != 2) continue;
                     float* r = h_peer + (size_t) i * H;
@@ -1055,7 +1061,7 @@ int main(int argc, char** argv) {
                     }
                     std::memcpy(r, peer.data() + (size_t) i * H, H * 4);   // for the cases below
                 }
-                const size_t nd4 = out_diff + seen_diff + tag_diff;
+                const size_t nd4 = out_diff + seen_diff + tag_diff + pst_diff;
                 if (nd4)
                     std::printf("    detail: out=%zu seen=%u (want 6) tags_not_restored=%zu\n",
                                 out_diff, seen, tag_diff);

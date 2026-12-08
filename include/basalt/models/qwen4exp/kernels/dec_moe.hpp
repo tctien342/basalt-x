@@ -254,10 +254,12 @@ std::string dec_moe_stats_text(const unsigned long long* w, double windows);
 
 /// CUDA0's spin until the tiers this layer uses have landed (the combine waits by itself; this one is for profiles).
 /// `trigger`: the next launch (a programmatic dependent) may start while this one waits.  `skip_peer`: the peer's
-/// rows are polled by the combine (its tag_done), so only the CPU pool's word is waited for.
+/// rows are polled by the combine (its tag_done), so only the CPU pool's word is waited for.  `peer_stamp` (profile
+/// stamps, else null): the GPU time (globaltimer ns) the peer's done word was seen, or the poll's start when the layer
+/// has no peer entries; not written with skip_peer (the combine writes it).
 void dec_moe_wait(const DmPlan* plan, const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m,
                   uint32_t ring, void* stream, unsigned long long* stats = nullptr, int layer = 0, bool trigger = false,
-                  bool skip_peer = false);
+                  bool skip_peer = false, unsigned long long* peer_stamp = nullptr);
 
 /// CUDA0's VRAM share of the plan in one launch (gate/up, SwiGLU, down; native_expert_grouped's rows bit for bit):
 /// entry e's row into row plan->dst[e] of `out`.  `sync`: kDmCap + 1 zeroed device words, left zeroed.
@@ -288,12 +290,14 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
 /// ring with bit 30 set until that thread's own peer rows are in.
 /// `shared_gate` ([n_tok], or null): `shared` is the shared expert before its per-token gate, and the combine applies
 /// it as shared_expert_multi does (one IEEE product per value) before the add.
+/// `peer_stamp` (profile stamps, else null; with tag_done): raised (atomicMax) to the GPU time (globaltimer ns) the
+/// launch's last warp finished polling the peers' rows, before the sums; the sums are unchanged.
 constexpr uint32_t dec_moe_tag_word() { return 0x7fa5a5a5u; }
 void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
                      void* stream, bool dep = false, const volatile uint32_t* tag_done = nullptr,
                      const volatile uint32_t* cpu_done = nullptr, unsigned int* cpu_seen = nullptr,
-                     const float* shared_gate = nullptr);
+                     const float* shared_gate = nullptr, unsigned long long* peer_stamp = nullptr);
 
 }  // namespace basalt::kernels
