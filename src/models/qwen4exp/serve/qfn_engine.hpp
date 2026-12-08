@@ -320,6 +320,8 @@ private:
     bool xq_across{};
     std::vector<XSwap> xq{};
     int xq_stage{};
+    int xq_hold{};   // the batch rounds the swap round's current step still lets its copies run before its next step
+    int ba_early{};  // the adaptive step after the last batch window: 1 armed on the drafter's launch, 2 taken there, 3 failed there
     bool xq_saturated{};
     // since the start: the swaps the rounds queued, and those a round left for a later one (no free RAM place)
     int64_t xq_swapped{};
@@ -647,6 +649,7 @@ private:
     void warm_prompt(const int32_t* ids, int64_t n);
     bool read_windows(QfnSession& self, const int64_t* ids, int64_t a, int64_t b, const basalt::model::PrefillRequest& r, std::string& e);
     bool round_begin(int running, std::string& e);
+    bool adapt_step(std::string& e);
     /// The running totals behind a window's time (core/window_parts.hpp), over both verifier chains.
     bool window_parts(basalt::core::WindowParts& p) const;
     basalt::model::Result probe_env(basalt::program::ProbeEnv& env);
