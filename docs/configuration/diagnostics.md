@@ -31,6 +31,7 @@ Binary: **CLI** = `bin/basalt` one-shot (`--tokens IDS`), **serve** = `--serve` 
 | `--gpu-stages` | CLI | Time each layer's three graphs, print, exit. Not with `gpu-mode split`. |
 | `--profile` | serve | GPU stage times per request. Not for A/B timing. |
 | `--exp phase_log=1` | serve | One `PW` engine-log line per decode window (solo and batch): the `--profile` stage times (implied, so timing differs from an unprofiled run), draft/commit/host gaps, wait splits, CPU-pool straggler, expert counts. Field list in `src/models/qwen4exp/serve/phase_log.cpp`; `phase_table.py` tabulates it. |
+| `--exp vision_main=1` | serve | Qwen3.8-Flash-Next with `--vision` and a peer tier: keep the in-engine image encoder on the main GPU (CUDA0, borrowing its expert cache) instead of the tier card. |
 | `--wait-stats` | serve | Host wait times in the decode loop. |
 | `--gap-warnings[=N\|all]` | serve | A warning line per decode gap over N ms (default 50), naming its cause; `all` drops the per-slot limit; at most 1000 lines an hour, then one capped line. `basalt serve --debug` turns it on. |
 | `--trace-ring[=S]` | serve | Flight recorder: keeps the last S s of trace events in RAM (default 10, at most 60), dumped to a JSON file by `POST /v1/trace`; the dumps open in [ui.perfetto.dev](https://ui.perfetto.dev). `basalt serve --debug` turns it on. |

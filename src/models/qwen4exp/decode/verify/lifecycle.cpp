@@ -273,6 +273,17 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         sink_.ctx = this;
     }
 
+    // The host-planned windows' PCIe staging (kStagingHost blobs) is read only by the host-planned tail.  A peer-served device tail
+    // (dm_: dm_init, expert_resources.cpp) plans every window of up to kVerifyDmMaxT rows on the device and its own staged share is off
+    // with a peer (`pdev < 0` / `xp.empty()` in dm_init), so no window reaches the host-planned PCIe groups: leave the buffer out.
+    // If dm_ ends up off anyway, staging_cap 0 below keeps the host planner from staging (no PCIe share, no stray write).
+    const bool dm_covers = !g.dense() && ((peer_ != nullptr && peer_->valid()) || !xpeers_.empty()) &&
+                           max_t <= basalt::kernels::kVerifyDmMaxT;
+    const int64_t staging_blobs = dm_covers ? 0 : kStagingHost;
+    if (staging_blobs == 0)
+        basalt::log::info("basalt verify", "no PCIe staging buffer: the peer-served device-planned tail plans every window of up to "
+                          "%d rows (%.1f MiB not allocated)", max_t,
+                          (double) ((uint64_t) kStagingHost * basalt::kernels::cpu::expert_layout().max_blob) / 1048576.0);
     // ---- the device arena: the same sequence counted, then carved
     auto carve = [&](Bump& b) {
         tok_ = b.take<int32_t>(T); step_ = b.take<int32_t>(T * basalt::kernels::kStepCount);
@@ -297,7 +308,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         shared_ = b.take<float>(T * N); parts_ = b.take<float>(T * K * N); hit_out_ = b.take<float>(T * K * N);
         hit_slot_ = b.take<int32_t>(T * K); hit_dst_ = b.take<int32_t>(T * K); hit_count_ = b.take<int32_t>(4);
         plan_ = b.take<int32_t>((uint64_t) plan_i32_ + 16);
-        staging_ = b.take<uint8_t>((uint64_t) kStagingHost * basalt::kernels::cpu::expert_layout().max_blob);
+        staging_ = staging_blobs > 0 ? b.take<uint8_t>((uint64_t) staging_blobs * basalt::kernels::cpu::expert_layout().max_blob)
+                                     : nullptr;   // (a zero take would still return the next buffer's address)
         hit_xq_ = b.take<uint8_t>(T * (N / 32) * 34); hit_xs_ = b.take<float>(T * (N / 32));
         uint64_t nat_act = (N / 32) * 36, nat_scratch = basalt::kernels::native_expert_scratch_bytes((int64_t) (T * K), g.n_ff);
         for (const auto& f : basalt::kernels::cpu::expert_layout().fmt) {   // the EXL3 types need more of both
@@ -352,7 +364,7 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     Bump real;
     real.base = (uint8_t*) arena_;
     carve(real);
-    sink_.staging_cap = kStagingHost;
+    sink_.staging_cap = staging_ != nullptr ? kStagingHost : 0;   // 0: the host planner sends no expert over the bus
     (void) TS;
     int cs_least = 0, cs_greatest = 0;
     cudaDeviceGetStreamPriorityRange(&cs_least, &cs_greatest);

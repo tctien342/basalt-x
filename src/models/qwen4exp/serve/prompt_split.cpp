@@ -83,6 +83,11 @@ bool QfnRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool& ra
     std::vector<basalt::prefill::PrefillStats> st0;
     for (PromptStage* st : run) st0.push_back(st->sp.stats());
     const basalt::prefill::PrefillStats sm0 = rt_.sp.stats();
+    // the image encoder's loan of the tier card's tail is given back at the end of every ENC; a split never lends over it
+    if (!rt_.vis_lent_.empty()) {
+        e = "prompt split: the image encoder still holds the tier's slots";
+        return false;
+    }
     // the tiers' swaps land first: no copy may still write a slot a stage takes
     for (PromptStage* st : run) {
         st->tier->apply_pending(true);

@@ -1,5 +1,8 @@
+#include "basalt/core/diag.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
+#include "../serve/vision_card.hpp"
 #include "context.hpp"
 
 namespace basalt::models::qwen4exp::generate {
@@ -150,10 +153,16 @@ int vision(Context& context) {
 
     // ---- --vision: the image encoder's weights staged in pinned host memory, its stream and product handle made,
     // and one full-size encode run in a temporary region (the product library loads its kernels on first use), all
-    // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots
+    // before the expert cache is sized: afterwards the encoder holds no VRAM until an ENC borrows cache slots.
+    // With a tier card that has RAM copies of its experts all of it is done on that card (it borrows the tier's tail);
+    // --exp vision_main=1 keeps it on CUDA0.
     basalt::vision::CudaEncoder vis_enc;
     const int vis_max_tokens = vision_geometry().max_tokens;
+    int vis_card = 0;
     if (o.vision_in_engine && o.serve) {
+        vis_card = serve::vision_card(o.peer_device, o.resident_cpu_experts, o.peer_exclusive,
+                                      basalt::core::exp_flag("vision_main") != 0);
+        const basalt::core::OnDevice on_card(vis_card);
         const auto t0 = Clock::now();
         std::string verr;
         basalt::vision::Mmproj mp;
@@ -182,10 +191,16 @@ int vision(Context& context) {
             basalt::log::error("basalt generate", "the image encoder warm-up failed: %s", vis_enc.last_error().c_str());
             return 1;
         }
-        basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
-                             "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
-                     (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
-                     std::chrono::duration<double>(Clock::now() - t0).count());
+        if (vis_card == 0)
+            basalt::log::info("basalt serve", "image encoder staged: %.0f MiB of weights in pinned memory, an image borrows up "
+                                 "to %.2f GiB of expert-cache slots while it is read (%.1f s)",
+                         (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0,
+                         std::chrono::duration<double>(Clock::now() - t0).count());
+        else
+            basalt::log::info("basalt serve", "image encoder staged on CUDA%d: %.0f MiB of weights in pinned memory, an image "
+                                 "borrows up to %.2f GiB of CUDA%d's expert-tier slots while it is read (%.1f s)",
+                         vis_card, (double) vis_enc.weights_bytes() / 1048576.0, (double) tmp_bytes / 1073741824.0, vis_card,
+                         std::chrono::duration<double>(Clock::now() - t0).count());
     }
 
     float* d_parts = nullptr;
@@ -199,6 +214,7 @@ int vision(Context& context) {
 
     context.ple_table = &ple_table;
     context.vis_enc = &vis_enc;
+    context.vis_card = &vis_card;
     context.d_parts = &d_parts;
     return sessions(context, context.host_kv_pages);
 }

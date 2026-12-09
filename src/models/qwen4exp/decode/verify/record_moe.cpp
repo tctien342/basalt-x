@@ -170,7 +170,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         stamp(l, 20);
         if (v_.device_plan_) wait_flag_ge_or(v_.m_flagB_, ring, v_.skip_, cs);
         else wait_flag_ge(v_.m_flagB_, ring, cs);                 // the PCIe groups are planned
-        {   // stage them with a copy kernel, then point at staging (timed in a batch window: the rate the copies reach beside the pool)
+        if (v_.staging_ == nullptr) {   // left out (a peer-served device tail covers every window): the planner staged nothing
+            note_fallback("host-planned window without a staging buffer (no PCIe share)", (int) v_.max_t_, 0);
+        } else {   // stage them with a copy kernel, then point at staging (timed in a batch window: the rate the copies reach beside the pool)
             const int64_t per = kStagingBlobs;
             uint8_t* stage = v_.staging_;
             const bool timed = v_.batch_rec_ && v_.link_st_ != nullptr && !v_.prof_on_;

@@ -233,6 +233,7 @@ last bits of the logits, so a greedy answer can fork after some tokens (`dynamic
 | `cpu` | sidecar on the CPU | none | much slower |
 
 `dynamic` borrows the cache's last slots per image and refills them afterwards, so the cache is identical after.
+With a peer tier (`gpu-mode peer`, experts kept in RAM, not `--peer-exclusive`) Qwen3.8-Flash-Next's in-engine encoder runs on the tier card instead and borrows the tier's last slots (`--exp vision_main=1`: on the main GPU as above).
 Hy4-flash reads images with `dynamic` only: its main-card expert slots go back for the request's pictures and fill again as after a
 prompt. Gemma 4
 reads images with `dynamic` only, from the room it keeps free beside its caches. Which

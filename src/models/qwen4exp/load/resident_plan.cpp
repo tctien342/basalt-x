@@ -192,8 +192,11 @@ int resident_plan(Context& context) {
         if (k > 0) { lend_from = xcache.slots() - k; lend_chunk = chunk; }
     }
     // --vision: the image encoder borrows CUDA0's last slots for its largest picture, so they keep their experts in RAM
-    // too (a lent slot's expert is a CPU miss meanwhile, and the slot is refilled from that copy)
-    if (o.vision_in_engine && o.serve && context.vis_enc != nullptr && d_res != nullptr && xcache.slots() > 0) {
+    // too (a lent slot's expert is a CPU miss meanwhile, and the slot is refilled from that copy).  On a tier card
+    // (vis_card) it borrows that tier's slots instead, whose experts the RAM complement holds (no --peer-exclusive):
+    // nothing is carved on CUDA0 for it.
+    const int vis_card = context.vis_card != nullptr ? *context.vis_card : 0;
+    if (o.vision_in_engine && o.serve && vis_card == 0 && context.vis_enc != nullptr && d_res != nullptr && xcache.slots() > 0) {
         const int64_t vk = serve_loans::cache_slots_for(xcache, context.vis_enc->arena_bytes(vision_geometry().max_tokens));
         const int64_t vfrom = std::max<int64_t>(0, xcache.slots() - vk);
         lend_from = lend_from >= 0 ? std::min(lend_from, vfrom) : vfrom;
@@ -277,6 +280,10 @@ int resident_plan(Context& context) {
         const bp::AutoPlan plan = bp::choose_auto(in);
         auto_resident_bytes = plan.resident_bytes;
         if (plan.peer_exclusive_src == bp::AutoSource::Auto) o.peer_exclusive = plan.peer_exclusive;
+        if (vis_card != 0 && o.peer_exclusive)   // the encoder was staged on the tier card before this pick
+            return fatal_start_error("the image encoder runs on CUDA" + std::to_string(vis_card) + " and borrows its tier's slots, "
+                                     "which need RAM copies of their experts, but the RAM left picked peer-exclusive: free RAM "
+                                     "or start with --exp vision_main=1");
         const cpu::PoolAffinity affinity = plan.pool_affinity == bp::AutoAffinity::All    ? cpu::PoolAffinity::All
                                            : plan.pool_affinity == bp::AutoAffinity::PCores ? cpu::PoolAffinity::PCores
                                                                                             : cpu::PoolAffinity::Auto;
