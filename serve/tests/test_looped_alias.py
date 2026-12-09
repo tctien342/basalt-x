@@ -31,7 +31,7 @@ KV = {"multilingual": False}
 class Variants(unittest.TestCase):
     def test_every_listed_alias_has_a_looped_variant_when_the_engine_runs_the_loop(self):
         v = lora.variants(PLAN, {"loop": 3, "ucen": 1, "lora": "multilingual:r"}, KV, True, 3)
-        self.assertEqual(set(v), {"q-base", "q-uncen", "q-multi", "q",
+        self.assertEqual({n for n in v if lora.LONG not in n}, {"q-base", "q-uncen", "q-multi", "q",
                                   "q-base:looped", "q-uncen:looped", "q-multi:looped"})    # hidden: no looped one
         for name in ("q-base", "q-uncen", "q-multi"):
             plain, looped = v[name], v[name + ":looped"]
@@ -99,7 +99,7 @@ class FnVariants(unittest.TestCase):
         self.assertEqual((v["fn-multi-512k"].loop, v["fn-multi-512k"].rope, v["fn-multi:looped"].rope), (0, 1, 0))
         self.assertNotIn("fn-hidden-512k:looped", v)
         v = lora.variants(FN_PLAN, {**FN_INFO, "rope_context_profiles": 0}, {"multi": True, "cyber": True}, False, 2, True)
-        self.assertNotIn("fn-multi-512k:looped", v)                     # no rope profiles: no such name
+        self.assertEqual((v["fn-multi-512k:looped"].hidden, v["fn-multi-512k:looped"].rope), (True, 0))   # no profiles: a hidden plain name
         self.assertIn("fn-multi:looped", v)
 
 

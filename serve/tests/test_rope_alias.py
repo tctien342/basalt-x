@@ -20,7 +20,8 @@ class Variants(unittest.TestCase):
     def test_every_listed_alias_has_a_long_variant_when_the_engine_runs_profiles(self):
         v = lora.variants(PLAN, INFO, KV, True)
         self.assertEqual(set(v), {"q-base", "q-uncen", "q-multi", "q", "q-base:looped", "q-uncen:looped", "q-multi:looped",
-                                  "q-base-512k", "q-uncen-512k", "q-multi-512k"})      # hidden: neither looped nor long
+                                  "q-base-512k", "q-uncen-512k", "q-multi-512k",
+                                  "q-base-512k:looped", "q-uncen-512k:looped", "q-multi-512k:looped"})      # hidden: neither looped nor long
         for name in ("q-base", "q-uncen", "q-multi"):
             plain, long = v[name], v[name + lora.LONG]
             self.assertIsNone(long.refused)
@@ -28,17 +29,23 @@ class Variants(unittest.TestCase):
                              (plain.adapters, plain.ucen, plain.lora, plain.kv, False))
             self.assertEqual((plain.rope, long.rope, long.loop), (0, 1, 0))
 
-    def test_no_long_names_without_profiles(self):
+    def test_without_profiles_long_names_are_hidden_plain_aliases(self):
         for info in ({"ucen": 1}, {"ucen": 1, "rope_context_profiles": 0}, {}):
             v = lora.variants(PLAN, info, KV, True)
-            self.assertFalse([n for n in v if n.endswith(lora.LONG)], info)    # nothing changes for an engine without them
             self.assertIsNone(v["q-multi"].refused)
-        self.assertEqual(set(lora.variants(PLAN, {}, KV, True)), {"q-base", "q-uncen", "q-multi", "q", "q-base:looped",
-                                                                  "q-uncen:looped", "q-multi:looped"})
+            for name in ("q-base", "q-uncen", "q-multi"):
+                for suffix in (lora.LONG, lora.LONG + lora.LOOPED):
+                    plain, compat = v[name + suffix.replace(lora.LONG, "")], v[name + suffix]
+                    self.assertEqual((compat.adapters, compat.ucen, compat.lora, compat.kv, compat.refused, compat.loop),
+                                     (plain.adapters, plain.ucen, plain.lora, plain.kv, plain.refused, plain.loop), info)
+                    self.assertEqual((compat.hidden, compat.rope), (True, 0))    # unlisted, the plain alias's RoPE
+        self.assertNotIn("q-512k", lora.variants(PLAN, {}, KV, True))          # a hidden alias gets no compat name either
+        self.assertEqual({n for n, x in lora.variants(PLAN, {}, KV, True).items() if not x.hidden},
+                         {"q-base", "q-uncen", "q-multi", "q-base:looped", "q-uncen:looped", "q-multi:looped"})
 
     def test_before_the_engine_reports_the_start_flag_decides(self):
         self.assertIsNone(lora.variants(PLAN, {}, KV, True, 0, True)["q-multi-512k"].refused)
-        self.assertNotIn("q-multi-512k", lora.variants(PLAN, {"ucen": 1}, KV, True, 0, True))   # it reported none: none
+        self.assertEqual(lora.variants(PLAN, {"ucen": 1}, KV, True, 0, True)["q-multi-512k"].rope, 0)   # it reported none: compat
 
     def test_an_alias_the_engine_cannot_serve_cannot_be_long_either(self):
         v = lora.variants(PLAN, {**INFO, "lora": "other:r"}, KV, True)

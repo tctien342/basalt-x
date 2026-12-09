@@ -205,8 +205,9 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     INFO loop=N with N of 2 or more. With RoPE context profiles each listed alias also comes as `NAME-512k`: the same
     adapters on profile 1 (the plain alias is profile 0), and as `NAME-512k:looped` (profile 1 and the loop: the engine keys such a
     conversation by both bits). They exist when the engine reports INFO
-    rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
-    without them has no such name."""
+    rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`). An engine
+    without them serves every alias at its whole context with the model's own RoPE, and takes `NAME-512k` (and
+    `NAME-512k:looped`) as a hidden (unlisted) name for the plain alias, so clients of the old names keep working."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     out = {}
@@ -238,6 +239,11 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                 out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
                 out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
                                                        looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
+            else:   # no profiles: every alias reaches the engine's whole context unscaled; the old names stay accepted, unlisted
+                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, True, ucen, mask, tuple(sorted(kv)), why,
+                                              defaults=al.defaults)
+                out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, True, ucen, mask, tuple(sorted(kv)),
+                                                       looped, depth, defaults=al.defaults)
     return out
 
 

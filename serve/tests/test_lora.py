@@ -204,7 +204,7 @@ class Variants(unittest.TestCase):
     def test_masks_profiles_and_what_is_served(self):
         info = {"ucen": 1, "lora": "multilingual:r,pi-agent:-,antislop:-"}
         v = lora.variants(self.plan, info, self.kv, True)
-        self.assertEqual({n for n, x in v.items() if x.refused is None},
+        self.assertEqual({n for n, x in v.items() if x.refused is None and lora.LONG not in n},
                          {"f-base", "f-uncen", "f-multi", "f-uncen-multi", "f"})
         self.assertEqual((v["f-uncen-multi"].ucen, v["f-uncen-multi"].lora), (True, 0b001))
         self.assertEqual(v["f-agent"].lora, 0b011)
