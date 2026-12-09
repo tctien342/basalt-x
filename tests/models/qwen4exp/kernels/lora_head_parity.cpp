@@ -1,7 +1,11 @@
 // tests/models/qwen4exp/kernels/lora_head_parity.cpp - lora_head_apply and lora_apply against an FP64 host reference:
 // every row's adapters (by its mask, or one uniform mask: a prefill chunk) added to the projection's rows, rows without
-// one bit-identical, another module's bit ignored; FP32, FP16 and swiglu inputs (GPU).
+// one bit-identical, another module's bit ignored; FP32, FP16 and swiglu inputs (GPU).  Also the GDN in_proj_a/b and router
+// modules: their deltas (the pair into lora_ab_delta, a strided y), the gate kernels (gdn_ab_multi, dec_gdn_gates) adding the
+// deltas before softplus / sigmoid, FP64 references.
+#include "basalt/kernels/gdn_window.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -103,6 +107,191 @@ static int layer_case(const char* name, int kind, int64_t layer, int input, int 
     return ok ? 0 : 1;
 }
 
+static double bf(uint16_t v) { return (double) from_bf16(v); }
+
+// the delta of the modules `ms` of a row's mask `mt` on input row xr (N floats), FP64: scale * B (A x)
+static std::vector<double> delta_ref(const std::vector<LoraModuleHost>& ms, uint32_t mt, const float* xr, int N, int V) {
+    std::vector<double> d((size_t) V, 0.0);
+    for (const auto& m : ms) {
+        if (!((mt >> m.bit) & 1u)) continue;
+        for (int j = 0; j < m.rank; ++j) {
+            double s = 0;
+            for (int k = 0; k < N; ++k) s += bf(m.a[(size_t) j * N + k]) * xr[k];
+            s *= m.scale;
+            for (int v = 0; v < V; ++v) d[(size_t) v] += bf(m.b[(size_t) v * m.rank + j]) * s;
+        }
+    }
+    return d;
+}
+
+// in_proj_a/b: (1) the pair into lora_ab_delta's rows of a zeroed scratch, (2) a strided y (the prompt path's alpha | beta rows),
+// (3) the gate kernels adding the deltas before softplus / sigmoid (gdn_ab_multi, dec_gdn_gates), against FP64
+static int ab_cases(const std::vector<LoraModuleHost>& ga, const std::vector<LoraModuleHost>& gb, const uint32_t* m6,
+                    const uint32_t* m40, std::mt19937& rng) {
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    const int N = 2560, HV = 48;
+    int fails = 0;
+    // (1) + (3): T rows, per-row masks
+    for (int T : {6, 20}) {
+        const uint32_t* masks = T == 6 ? m6 : m40;
+        std::vector<float> x((size_t) T * N);
+        for (auto& v : x) v = nd(rng);
+        float *dx, *ds;
+        uint32_t* dm;
+        cudaMalloc(&dx, x.size() * 4);
+        cudaMalloc(&ds, (size_t) lora_head_scratch_floats(T) * 4);
+        cudaMalloc(&dm, (size_t) T * 4);
+        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+        cudaMemcpy(dm, masks, (size_t) T * 4, cudaMemcpyHostToDevice);
+        float* dd = lora_ab_delta(ds, T);
+        if (dd + (size_t) 2 * T * HV > ds + lora_head_scratch_floats(T) || dd < ds + (size_t) T) {
+            std::printf("FAIL lora_ab_delta outside the scratch\n");
+            ++fails;
+            continue;
+        }
+        cudaMemset(dd, 0, (size_t) 2 * T * HV * 4);
+        lora_apply_pair(7, dd, 8, dd + (size_t) T * HV, 6, dx, T, dm, 0, ds, nullptr);
+        std::vector<float> got((size_t) 2 * T * HV);
+        cudaMemcpy(got.data(), dd, got.size() * 4, cudaMemcpyDeviceToHost);
+        double worst = 0;
+        bool zero_ok = true;
+        std::vector<std::vector<double>> ra(T), rb(T);
+        for (int t = 0; t < T; ++t) {
+            ra[t] = delta_ref(ga, masks[t], &x[(size_t) t * N], N, HV);
+            rb[t] = delta_ref(gb, masks[t], &x[(size_t) t * N], N, HV);
+            for (int v = 0; v < HV; ++v) {
+                const float ga_ = got[(size_t) t * HV + v], gb_ = got[(size_t) (T + t) * HV + v];
+                if (((masks[t] & 0x9u) == 0 && ga_ != 0.0f) || ((masks[t] & 0x8u) == 0 && gb_ != 0.0f)) zero_ok = false;
+                worst = std::max({worst, std::fabs(ga_ - ra[t][(size_t) v]) / (1.0 + std::fabs(ra[t][(size_t) v])),
+                                  std::fabs(gb_ - rb[t][(size_t) v]) / (1.0 + std::fabs(rb[t][(size_t) v]))});
+            }
+        }
+        bool ok = zero_ok && worst < 1e-4;
+        std::printf("%s   a/b deltas in the scratch, T %d: rows without the bit exactly zero, worst relative error %.3g\n",
+                    ok ? "ok" : "FAIL", T, worst);
+        fails += ok ? 0 : 1;
+        // the gate kernels on those deltas
+        std::vector<float> dt(HV), sa(HV);
+        std::vector<uint16_t> wa((size_t) HV * N), wb((size_t) HV * N);
+        for (auto& v : dt) v = 0.5f * nd(rng);
+        for (auto& v : sa) v = -std::fabs(nd(rng)) - 0.1f;
+        for (auto& v : wa) v = to_bf16(0.02f * nd(rng));
+        for (auto& v : wb) v = to_bf16(0.02f * nd(rng));
+        // a base sum large enough that the softplus' large-x branch is also taken for some heads
+        for (int h = 0; h < 3; ++h) dt[(size_t) h] = 25.0f;
+        float *ddt, *dsa, *gate, *beta, *gate0, *beta0, *gates;
+        uint16_t *dwa, *dwb;
+        cudaMalloc(&ddt, HV * 4); cudaMalloc(&dsa, HV * 4);
+        cudaMalloc(&dwa, wa.size() * 2); cudaMalloc(&dwb, wb.size() * 2);
+        cudaMalloc(&gate, (size_t) T * HV * 4); cudaMalloc(&beta, (size_t) T * HV * 4);
+        cudaMalloc(&gate0, (size_t) T * HV * 4); cudaMalloc(&beta0, (size_t) T * HV * 4);
+        cudaMalloc(&gates, (size_t) 2 * T * HV * 4);
+        cudaMemcpy(ddt, dt.data(), HV * 4, cudaMemcpyHostToDevice);
+        cudaMemcpy(dsa, sa.data(), HV * 4, cudaMemcpyHostToDevice);
+        cudaMemcpy(dwa, wa.data(), wa.size() * 2, cudaMemcpyHostToDevice);
+        cudaMemcpy(dwb, wb.data(), wb.size() * 2, cudaMemcpyHostToDevice);
+        // the zero-delta buffers and the real ones: a gate with zero deltas is the gate without
+        float* zeros;
+        cudaMalloc(&zeros, (size_t) T * HV * 4);
+        cudaMemset(zeros, 0, (size_t) T * HV * 4);
+        gdn_ab_multi(dx, dwa, dwb, ddt, dsa, gate0, beta0, N, HV, T, nullptr);
+        gdn_ab_multi(dx, dwa, dwb, ddt, dsa, gate, beta, N, HV, T, nullptr, zeros, zeros);
+        std::vector<float> g0((size_t) T * HV), b0((size_t) T * HV), g1((size_t) T * HV), b1((size_t) T * HV);
+        cudaMemcpy(g0.data(), gate0, g0.size() * 4, cudaMemcpyDeviceToHost);
+        cudaMemcpy(b0.data(), beta0, b0.size() * 4, cudaMemcpyDeviceToHost);
+        cudaMemcpy(g1.data(), gate, g1.size() * 4, cudaMemcpyDeviceToHost);
+        cudaMemcpy(b1.data(), beta, b1.size() * 4, cudaMemcpyDeviceToHost);
+        const bool same0 = std::memcmp(g0.data(), g1.data(), g0.size() * 4) == 0 && std::memcmp(b0.data(), b1.data(), b0.size() * 4) == 0;
+        gdn_ab_multi(dx, dwa, dwb, ddt, dsa, gate, beta, N, HV, T, nullptr, dd, dd + (size_t) T * HV);
+        cudaMemcpy(g1.data(), gate, g1.size() * 4, cudaMemcpyDeviceToHost);
+        cudaMemcpy(b1.data(), beta, b1.size() * 4, cudaMemcpyDeviceToHost);
+        // dec_gdn_gates (the batch window's gate kernel, alpha rows then beta rows)
+        DecRecArgs a;
+        a.x = dx; a.w_alpha = dwa; a.w_beta = dwb; a.dt = ddt; a.ssm_a = dsa; a.n_embd = N; a.h_v = HV; a.h_k = 16;
+        cudaStream_t s;
+        cudaStreamCreate(&s);
+        dec_gdn_gates(a, T, gates, s);
+        std::vector<float> gg0((size_t) 2 * T * HV), gg1((size_t) 2 * T * HV);
+        cudaStreamSynchronize(s);
+        cudaMemcpy(gg0.data(), gates, gg0.size() * 4, cudaMemcpyDeviceToHost);
+        a.ab_da = dd; a.ab_db = dd + (size_t) T * HV;
+        dec_gdn_gates(a, T, gates, s);
+        cudaStreamSynchronize(s);
+        cudaMemcpy(gg1.data(), gates, gg1.size() * 4, cudaMemcpyDeviceToHost);
+        a.ab_da = zeros; a.ab_db = zeros;
+        dec_gdn_gates(a, T, gates, s);
+        cudaStreamSynchronize(s);
+        std::vector<float> gg2((size_t) 2 * T * HV);
+        cudaMemcpy(gg2.data(), gates, gg2.size() * 4, cudaMemcpyDeviceToHost);
+        const bool same1 = std::memcmp(gg0.data(), gg2.data(), gg0.size() * 4) == 0;
+        // FP64 reference of the gate, from the same BF16 weights, the row's input and the delta
+        double w1 = 0, w2 = 0;
+        bool rows_same = true;
+        for (int t = 0; t < T; ++t)
+            for (int h = 0; h < HV; ++h) {
+                double sa_ = 0, sb_ = 0;
+                for (int k = 0; k < N; ++k) {
+                    sa_ += bf(wa[(size_t) h * N + k]) * x[(size_t) t * N + k];
+                    sb_ += bf(wb[(size_t) h * N + k]) * x[(size_t) t * N + k];
+                }
+                const double vv = sa_ + ra[t][(size_t) h] + dt[(size_t) h];
+                const double rg = (vv > 20.0 ? vv : std::log1p(std::exp(vv))) * sa[(size_t) h];
+                const double rbeta = 1.0 / (1.0 + std::exp(-(sb_ + rb[t][(size_t) h])));
+                const size_t i = (size_t) t * HV + h;
+                w1 = std::max({w1, std::fabs(g1[i] - rg) / (1.0 + std::fabs(rg)), std::fabs(b1[i] - rbeta) / (1.0 + std::fabs(rbeta))});
+                w2 = std::max({w2, std::fabs(gg1[i] - rg) / (1.0 + std::fabs(rg)),
+                               std::fabs(gg1[(size_t) T * HV + i] - rbeta) / (1.0 + std::fabs(rbeta))});
+                // a row without any adapter bit: the gate as without deltas, bit for bit
+                if ((masks[t] & 0x9u) == 0 && (std::memcmp(&g1[i], &g0[i], 4) != 0 || std::memcmp(&b1[i], &b0[i], 4) != 0 ||
+                                               std::memcmp(&gg1[i], &gg0[i], 4) != 0 ||
+                                               std::memcmp(&gg1[(size_t) T * HV + i], &gg0[(size_t) T * HV + i], 4) != 0))
+                    rows_same = false;
+            }
+        ok = same0 && same1 && rows_same && w1 < 2e-4 && w2 < 2e-4;
+        std::printf("%s   gate kernels with a/b deltas, T %d: zero deltas = none (%d, %d), unmasked rows unchanged (%d), "
+                    "gdn_ab_multi %.3g, dec_gdn_gates %.3g vs FP64\n",
+                    ok ? "ok" : "FAIL", T, (int) same0, (int) same1, (int) rows_same, w1, w2);
+        fails += ok ? 0 : 1;
+        cudaStreamDestroy(s);
+        for (void* p : {(void*) dx, (void*) ds, (void*) dm, (void*) ddt, (void*) dsa, (void*) dwa, (void*) dwb, (void*) gate,
+                        (void*) beta, (void*) gate0, (void*) beta0, (void*) gates, (void*) zeros})
+            cudaFree(p);
+    }
+    // (2) the prompt path's strided y: alpha onto columns [0, 48) and beta onto [48, 96) of 96-float rows, FP16 inputs
+    for (int T : {40, 90}) {   // (the window kernels, the row kernels)
+        std::vector<float> x((size_t) T * N), y((size_t) T * 2 * HV);
+        std::vector<__half> xh((size_t) T * N);
+        for (size_t i = 0; i < x.size(); ++i) { xh[i] = __float2half(nd(rng)); x[i] = __half2float(xh[i]); }
+        for (auto& v : y) v = nd(rng);
+        void *dx, *ds, *dy;
+        cudaMalloc(&dx, xh.size() * 2); cudaMalloc(&dy, y.size() * 4);
+        cudaMalloc(&ds, (size_t) lora_head_scratch_floats(T) * 4);
+        cudaMemcpy(dx, xh.data(), xh.size() * 2, cudaMemcpyHostToDevice);
+        cudaMemcpy(dy, y.data(), y.size() * 4, cudaMemcpyHostToDevice);
+        lora_apply(7, 6, dx, nullptr, kLoraInF16, (float*) dy, T, nullptr, 0x9, (float*) ds, nullptr, false, 2 * HV);
+        lora_apply(8, 6, dx, nullptr, kLoraInF16, (float*) dy + HV, T, nullptr, 0x9, (float*) ds, nullptr, false, 2 * HV);
+        std::vector<float> out(y.size());
+        cudaMemcpy(out.data(), dy, out.size() * 4, cudaMemcpyDeviceToHost);
+        double worst = 0;
+        const std::vector<double> da = delta_ref(ga, 0x9, &x[0], N, HV), db = delta_ref(gb, 0x9, &x[0], N, HV);
+        for (int t : {0, T / 2, T - 1}) {
+            const std::vector<double> ra = delta_ref(ga, 0x9, &x[(size_t) t * N], N, HV),
+                                      rb = delta_ref(gb, 0x9, &x[(size_t) t * N], N, HV);
+            for (int v = 0; v < HV; ++v) {
+                const double wa_ = y[(size_t) t * 2 * HV + v] + ra[(size_t) v], wb_ = y[(size_t) t * 2 * HV + HV + v] + rb[(size_t) v];
+                worst = std::max({worst, std::fabs(out[(size_t) t * 2 * HV + v] - wa_) / (1.0 + std::fabs(wa_)),
+                                  std::fabs(out[(size_t) t * 2 * HV + HV + v] - wb_) / (1.0 + std::fabs(wb_))});
+            }
+        }
+        (void) da; (void) db;
+        const bool ok = worst < 1e-4;
+        std::printf("%s   a/b onto alpha|beta rows (ldy %d), T %d: worst relative error %.3g\n", ok ? "ok" : "FAIL", 2 * HV, T, worst);
+        fails += ok ? 0 : 1;
+        cudaFree(dx); cudaFree(dy); cudaFree(ds);
+    }
+    return fails;
+}
+
 static int layer_modules() {
     std::mt19937 rng(11);
     std::normal_distribution<float> nd(0.0f, 1.0f);
@@ -123,8 +312,13 @@ static int layer_modules() {
     std::vector<LoraModuleHost> down = {make(12, 5, 1, 32, 512, 2048, 2.0f)};
     std::vector<LoraModuleHost> k = {make(2, 3, 1, 16, 2048, 512, 1.0f), make(2, 3, 3, 32, 2048, 512, 2.0f)};
     std::vector<LoraModuleHost> vv = {make(3, 3, 1, 16, 2048, 512, 1.0f)};
+    // FN's shapes: in_proj_a/b of layer 6 (in 2560, out 48 value heads; a: bits 0, 3, b: bit 3 only, rank 12), the router of
+    // layer 7 (out 512 expert logits; bits 0, 3)
+    std::vector<LoraModuleHost> ga = {make(7, 6, 0, 16, 2560, 48, 2.0f), make(7, 6, 3, 16, 2560, 48, 0.5f)};
+    std::vector<LoraModuleHost> gb = {make(8, 6, 3, 12, 2560, 48, 1.5f)};
+    std::vector<LoraModuleHost> rt = {make(13, 7, 0, 16, 2560, 512, 2.0f), make(13, 7, 3, 8, 2560, 512, 1.0f)};
     std::vector<LoraModuleHost> all = qkv;
-    for (const auto* g : {&z, &o, &down, &k, &vv}) all.insert(all.end(), g->begin(), g->end());
+    for (const auto* g : {&z, &o, &down, &k, &vv, &ga, &gb, &rt}) all.insert(all.end(), g->begin(), g->end());
     std::string err;
     if (!lora_layer_set(all, err) || !lora_layer_replicate(0, 40, err)) { std::printf("FAIL layer setup: %s\n", err.c_str()); return 1; }
     const int gdn_kinds[] = {5, 6, 9};
@@ -147,6 +341,18 @@ static int layer_modules() {
     f += layer_case("pair gdn qkv + z, FP32 rows, per-row masks", 5, 0, kLoraInF32, 6, m6, 0, qkv, rng, 6, &z);
     f += layer_case("pair k + v, 40 per-row masks", 2, 3, kLoraInF32, 40, m40.data(), 0, k, rng, 3, &vv);
     f += layer_case("pair gdn qkv + z, uniform 0x1 (z: none)", 5, 0, kLoraInF32, 3, nullptr, 0x1, qkv, rng, 6, &z);
+    f += layer_case("pair gdn a + b, FP32 rows, per-row masks", 7, 6, kLoraInF32, 6, m6, 0, ga, rng, 8, &gb);
+    f += layer_case("pair gdn a + b, 40 per-row masks", 7, 6, kLoraInF32, 40, m40.data(), 0, ga, rng, 8, &gb);
+    f += layer_case("pair gdn a + b, 80 rows uniform 0x9 (row kernels)", 7, 6, kLoraInF32, 80, nullptr, 0x9, ga, rng, 8, &gb);
+    f += layer_case("gdn a alone, FP16 chunk of 40, uniform 0x8", 7, 6, kLoraInF16, 40, nullptr, 0x8, ga, rng);
+    f += layer_case("gdn b alone, FP16 chunk of 90, uniform 0x8", 8, 6, kLoraInF16, 90, nullptr, 0x8, gb, rng);
+    f += layer_case("router, FP32 rows, per-row masks", 13, 7, kLoraInF32, 6, m6, 0, rt, rng);
+    f += layer_case("router, 40 per-row masks", 13, 7, kLoraInF32, 40, m40.data(), 0, rt, rng);
+    f += layer_case("router, 64 per-row masks", 13, 7, kLoraInF32, 64, m40.data(), 0, rt, rng);
+    f += layer_case("router, FP16 chunk of 40, uniform 0x9", 13, 7, kLoraInF16, 40, nullptr, 0x9, rt, rng);
+    f += layer_case("router, FP16 chunk of 200, uniform 0x8 (row kernels)", 13, 7, kLoraInF16, 200, nullptr, 0x8, rt, rng);
+    f += layer_case("router, uniform without its bits", 13, 7, kLoraInF32, 6, nullptr, 0x2, rt, rng);
+    f += ab_cases(ga, gb, m6, m40.data(), rng);
     return f;
 }
 

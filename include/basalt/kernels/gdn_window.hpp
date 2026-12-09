@@ -37,6 +37,10 @@ struct DecRecArgs {
     float* h = nullptr;              // conv output (q/k normalized), token t at h + t * C
     float* gate = nullptr;           // token t at gate + t * h_v
     float* beta = nullptr;
+    // in_proj_a / in_proj_b adapters (an adapter window): the deltas of the alpha and beta sums, token t at ab_da / ab_db +
+    // t * h_v (the layer's value heads), added before softplus(alpha + dt) / sigmoid(beta); null: none (the plain kernels)
+    const float* ab_da = nullptr;
+    const float* ab_db = nullptr;
     float* y = nullptr;              // optional fp32 output, token t at y + t * h_v * S
     uint16_t* y16 = nullptr;         // optional bf16 output, laid out as y
     float* o = nullptr;              // dec_gdn_rec_split: the raw (pre-norm) output, laid out as y
@@ -101,7 +105,7 @@ void dec_gdn_rec_seg(const DecRecArgs& a, const SegRow* rows, size_t state_off, 
 void dec_gdn_rec_seg_split(const DecRecArgs& a, const SegRow* rows, size_t state_off, int n_rows, int max_n, int n_tok,
                            void* stream, const SegDst* dst, size_t off_c, size_t off_hv, const float* gates);
 /// The gates of rows [0, n_tok) and every value head (a.nk = 0): alpha [n_tok][h_v] at `gates`, then beta, the values
-/// the recurrence kernels compute.  Reads a.x, a.w_alpha, a.w_beta, a.dt, a.ssm_a only.
+/// the recurrence kernels compute.  Reads a.x, a.w_alpha, a.w_beta, a.dt, a.ssm_a (and a.ab_da / a.ab_db) only.
 void dec_gdn_gates(const DecRecArgs& a, int n_tok, float* gates, void* stream);
 /// dec_gdn_rec in two launches: the split kernel (conv, gates, recurrence; never reads z) writes the raw output to
 /// a.o, dec_gdn_rec_norm applies the gated RMS norm and writes a.yq (and a.y); the same bits as dec_gdn_rec.  The z

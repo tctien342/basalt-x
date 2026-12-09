@@ -76,6 +76,17 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         v_.lora_pair(lk::kGdnQkv, qkv, lk::kGdnZ, v_.z_, l, xm, n, cs);
     };
     auto lora_out = [&] { v_.lora_layer(lk::kGdnOut, l, v_.y_, nullptr, kLoraInF32, v_.bo_, n, cs); };
+    // in_proj_a / in_proj_b: the deltas of the alpha and beta sums into the lora scratch ([n][HV] each, zero for a row
+    // without the adapter), which the gate kernels add before softplus / sigmoid (DecRecArgs::ab_da, gdn_ab_multi's da)
+    const float *dab_a = nullptr, *dab_b = nullptr;
+    auto lora_ab = [&] {
+        if (!lw || (!basalt::kernels::lora_module_on(lk::kGdnA, l) && !basalt::kernels::lora_module_on(lk::kGdnB, l))) return;
+        float* d = basalt::kernels::lora_ab_delta(v_.lora_scratch_, n);
+        cudaMemsetAsync(d, 0, (size_t) 2 * n * HV * sizeof(float), cs);
+        v_.lora_pair(lk::kGdnA, d, lk::kGdnB, d + (size_t) n * HV, l, xm, n, cs);
+        dab_a = d;
+        dab_b = d + (size_t) n * HV;
+    };
     if (gs_split) {   // CUDA0's key heads in place (dec_gdn_rec's head map); the peer's arrive in the combine
         const GsLayer& GL = v_.gs_layers_[(size_t) (gi - gdn_first)];
         const int C0 = (int) (C / HK * v_.gs_nk0_), Z0 = (int) (ZV / HK * v_.gs_nk0_);
@@ -104,6 +115,8 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.o = v_.y_; ra.single_in_place = true;
         if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
+        lora_ab();
+        ra.ab_da = dab_a; ra.ab_db = dab_b;
         dec_gdn_gates(ra, n, v_.gab_, cs);
         if (pair_ok) {
             kernels::dense_tc_pair(wqkv->native_type, wqkv->native_data, qkv, (int) C, wg->native_type, wg->native_data,
@@ -155,6 +168,7 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         }
         for (int i = 2; i <= 5; ++i) stamp(l, i);
         if (lw) lora_in();
+        lora_ab();
         DecRecArgs ra;
         ra.state = state; ra.qkv = qkv; ra.conv_w = (const float*) wc->data; ra.x = xm;
         ra.w_alpha = (const uint16_t*) wa->data; ra.w_beta = (const uint16_t*) wb->data;
@@ -162,9 +176,10 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
         ra.early_trigger = pdl;   // PDL2: the out projection stages its weights
+        ra.ab_da = dab_a; ra.ab_db = dab_b;
         if (lw) ra.y = v_.y_;
         {
-            PdlScope pr(pdl);
+            PdlScope pr(pdl && dab_a == nullptr);   // (the recurrence kernel reads the a/b deltas before its grid wait: they must be complete)
             rec(ra);
         }
         stamp(l, 6);
@@ -224,7 +239,12 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
             dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
             for (int i = 3; i <= 5; ++i) stamp(l, i);
             if (lw) { lora_in(); ra.y = v_.y_; }
-            dec_gdn_rec(ra, n, cs);
+            lora_ab();
+            ra.ab_da = dab_a; ra.ab_db = dab_b;
+            {
+                PdlScope pr(pdl && dab_a == nullptr);   // (as above)
+                dec_gdn_rec(ra, n, cs);
+            }
             stamp(l, 6);
             out_proj();
             lora_out();
@@ -239,9 +259,10 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
     } else
     gdn_conv_l2_multi(conv, qkv, (const float*) wc->data, hb, (int) C, (int) (2 * HK), EPS, n, cs, 0);
     stamp(l, 3);
+    lora_ab();
     gdn_ab_multi(xm, (const uint16_t*) wa->data, (const uint16_t*) wb->data, (const float*) wdt->data,
                  (const float*) wsa->data, gate, beta, (int) N, (int) HV,
-                 n, cs);
+                 n, cs, dab_a, dab_b);
     stamp(l, 4);
     dense_proj(2, wg->native_type, wg->native_data, v_.xq_, v_.z_, (int) N, (int) ZV, n, cs);
     if (lw) v_.lora_layer(lk::kGdnZ, l, xm, nullptr, kLoraInF32, v_.z_, n, cs);

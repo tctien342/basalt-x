@@ -113,7 +113,7 @@ struct Prefill::Run::Chunk {
     bool rows_out(float* host);
     bool loop_changes(int64_t nl) const;
     // y (T rows) += the slot's LoRA modules (kind, the current layer) on input x (kernels/lora.hpp)
-    bool lora(int kind, const void* x, const float* x2, int input, float* y);
+    bool lora(int kind, const void* x, const float* x2, int input, float* y, int ldy = 0);   // ldy: y's row stride (0: the module's width)
     bool lora16(int kind, const void* x, const float* x2, int input, uint16_t* y);   // onto BF16 rows
     bool lora_on(int kind) const;   // the slot has an adapter with a module of `kind` in the current layer
     // R's rows inside the chunk are BF16 (m.Rb); the loop ops, the host copies and the chunk's hand-off read FP32 (r_wide)

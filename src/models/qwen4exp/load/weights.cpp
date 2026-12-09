@@ -272,6 +272,8 @@ int weights(Context& context) {
                         case lora::kGdnQkv: if (!qsa) { wi = N; wo = C; } break;
                         case lora::kGdnZ: if (!qsa) { wi = N; wo = ZV; } break;
                         case lora::kGdnOut: if (!qsa) { wi = ZV; wo = N; } break;
+                        case lora::kGdnA: case lora::kGdnB: if (!qsa) { wi = N; wo = g.ssm_v_heads; } break;   // one value per value head
+                        case lora::kRouter: wi = N; wo = g.n_expert; break;
                         case lora::kShGate: case lora::kShUp: wi = N; wo = FF; break;
                         case lora::kShDown: wi = FF; wo = N; break;
                         default: break;

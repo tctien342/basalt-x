@@ -159,7 +159,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const bool read_q8 = dec_hc && hc_fused_q8_rows_ok();
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && native_router_supported(NE, K);
-    const bool router_hc = router_multi && NE == 512 && K == 10 && !wide_at(l);   // the fused hc read's router is built for 512 experts, 10 picks (a wide layer routes more)
+    // a router adapter (mlp.gate): its delta joins the logits before the top-k, which the fused hc read's router would pick from
+    // the base logits: an adapter window routes with the GEMV and the router kernels
+    const bool router_lora = (v_.lora_win_ & Verifier::kLwShared) != 0 &&
+                             basalt::kernels::lora_module_on(basalt::models::qwen4exp::lora::kRouter, l);
+    if (router_lora && !router_multi) { err = "verify layer " + std::to_string(l) + ": a router adapter needs the batched router"; return false; }
+    const bool router_hc = router_multi && NE == 512 && K == 10 && !wide_at(l) && !router_lora;   // the fused hc read's router is built for 512 experts, 10 picks (a wide layer routes more)
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
@@ -387,6 +392,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                           NE, n, cs);
             }
+            // an adapter window: the router adapters' delta on the logits, before the top-k reads them
+            if (router_lora)
+                v_.lora_layer(basalt::models::qwen4exp::lora::kRouter, l, v_.mixed_, nullptr, kLoraInF32, v_.logits_, n, cs);
             if (wide_at(l)) {
                 native_router_wide(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, v_.wide_k_, v_.wide_rows_d_, cs,
                                    g.norm_topk);

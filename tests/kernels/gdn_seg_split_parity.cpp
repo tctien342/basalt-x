@@ -1,7 +1,8 @@
 // tests/kernels/gdn_seg_split_parity.cpp - dec_gdn_gates, then dec_gdn_rec_seg_split (split kernel per segment, then
 // the norm), against dec_gdn_rec_seg (a cluster per head) bitwise: h, gates, betas, the raw qkv channels, y, y16 and the q8_1 rows, over
 // segment mixes up to the batch window's 16 rows, with and without SegDst, both widths and both output gates, the
-// norm in place (a.o == a.y), and tree segments (a parent per row).  dec_gdn_rec_seg is itself bitwise to dec_gdn_rec per segment (dec_gdn_parity).
+// norm in place (a.o == a.y), and tree segments (a parent per row), also with in_proj_a/b adapter deltas (a.ab_da / ab_db: the
+// rows' offsets in the segment kernel against the gate kernel's).  dec_gdn_rec_seg is itself bitwise to dec_gdn_rec per segment (dec_gdn_parity).
 // Exit 77 without a GPU.
 #include "basalt/kernels/gdn_window.hpp"
 
@@ -63,7 +64,7 @@ struct Geo {
     int n_embd, h_k, h_v;
 };
 
-void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, bool in_place, bool tree = false) {
+void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, bool in_place, bool tree = false, bool ab = false) {
     const int SS = 128, C = 2 * g.h_k * SS + g.h_v * SS, VD = g.h_v * SS, E = g.n_embd;
     int rows = 0, max_n = 0;
     for (int n : seg) { rows += n; max_n = std::max(max_n, n); }
@@ -94,6 +95,10 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
     a.z = up(randn((size_t) rows * VD, 1.f));
     a.gamma = up(randn(SS, 1.f));
     a.C = C; a.n_embd = E; a.h_k = g.h_k; a.h_v = g.h_v; a.eps = 1e-6f; a.gate_act = gate;
+    if (ab) {   // adapter deltas of the sums (some of them large: the softplus' two branches)
+        a.ab_da = up(randn((size_t) rows * g.h_v, 3.f));
+        a.ab_db = up(randn((size_t) rows * g.h_v, 3.f));
+    }
     // one set of outputs per path
     struct Out {
         float *h, *gate, *beta, *y, *o, *qkv;
@@ -145,11 +150,13 @@ void run(const Geo& g, const std::vector<int>& seg, bool use_dst, GdnGate gate, 
     }
     std::printf("n_embd %d segments", E);
     for (int n : seg) std::printf(" %d", n);
-    std::printf("%s%s%s%s: %s\n", use_dst ? ", dst" : "", gate == GdnGate::Silu ? ", silu" : "", in_place ? ", in place" : "",
-                tree ? ", tree" : "", ok ? "bitwise" : "FAIL");
+    std::printf("%s%s%s%s%s: %s\n", use_dst ? ", dst" : "", gate == GdnGate::Silu ? ", silu" : "", in_place ? ", in place" : "",
+                tree ? ", tree" : "", ab ? ", a/b deltas" : "", ok ? "bitwise" : "FAIL");
     if (!ok) ++fails;
     for (float* p : states) cudaFree(p);
     for (int32_t* p : parents) cudaFree(p);
+    cudaFree(const_cast<float*>(a.ab_da));
+    cudaFree(const_cast<float*>(a.ab_db));
     for (const void* p : {(const void*) d_rows, (const void*) a.qkv, (const void*) a.conv_w, (const void*) a.x, (const void*) a.w_alpha,
                           (const void*) a.w_beta, (const void*) a.dt, (const void*) a.ssm_a, (const void*) a.z, (const void*) a.gamma,
                           (const void*) dd[0], (const void*) dd[1], (const void*) gates})
@@ -174,6 +181,9 @@ int main() {
     run(small, {6, 3}, true, GdnGate::Sigmoid, true);
     for (const auto& m : mixes) run(big, m, true, GdnGate::Silu, true, true);
     run(small, {8, 5, 3}, false, GdnGate::Sigmoid, false, true);
+    run(small, {5, 3}, false, GdnGate::Sigmoid, false, false, true);
+    run(big, {8, 8}, true, GdnGate::Silu, true, false, true);
+    run(big, {2, 14}, true, GdnGate::Silu, true, true, true);
     std::printf("%s\n", fails ? "FAIL" : "PASS");
     return fails ? 1 : 0;
 }
