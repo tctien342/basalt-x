@@ -697,7 +697,7 @@ double worst_err_ff(const float* got, const float* ref, int T) {
 }
 
 // T rows through the GEMM path where T is at or above its threshold (entry kLoopBigTEntry, loop_mix_deltas / loop_mix_delta kLoopBigTMix) against the same rows in calls of 32 rows (the
-// 8-row-tile path), relative L2 per (row, stream) <= kTol2; the single-mixer call equals the batched slice bitwise.
+// 8-row-tile path), relative L2 per (row, stream) <= kTol2; the single-mixer call equals the batched slice to <= kTol2 (the GEMM path splits K by the batch size, so not bitwise).
 int big_vs_small(const LoopDev& dev, int T, std::mt19937& rng) {
     std::normal_distribution<float> nd(0.0f, 1.0f);
     auto rnd = [&](size_t n, float sc) {
@@ -755,18 +755,18 @@ int big_vs_small(const LoopDev& dev, int T, std::mt19937& rng) {
             e_d = std::max(e_d, worst_err_ff(got.data(), &small[(size_t) m * n * H2], n));
         }
     }
-    bool single = true;
+    double e_single = 0;
     for (const int m : {0, 7, 15}) {
         loop_mix_delta(d_m, m, 1, T, dev, d_one, scratch, nullptr);
         cudaDeviceSynchronize();
         const std::vector<float> a = download(d_one, (size_t) T * H2), b = download(d_big + (size_t) m * T * H2, (size_t) T * H2);
-        single = single && a == b;
+        e_single = std::max(e_single, worst_err_ff(a.data(), b.data(), T));
     }
     const cudaError_t st = cudaDeviceSynchronize();
-    const bool ok = st == cudaSuccess && e_R <= kTol2 && e_s <= kTol2 && e_d <= kTol2 && bo_zero && single && std::isfinite(e_R + e_s + e_d);
+    const bool ok = st == cudaSuccess && e_R <= kTol2 && e_s <= kTol2 && e_d <= kTol2 && bo_zero && e_single <= kTol2 && std::isfinite(e_R + e_s + e_d + e_single);
     std::printf("%s   T=%-4d GEMM path vs 32-row calls: entry R %.3g, s_prev_out %.3g, 16 mixer deltas %.3g (tolerance %g)%s%s; "
-                "single-mixer == batched slice: %s; loop_mix_deltas %.2f ms%s\n",
-                ok ? "ok  " : "FAIL", T, e_R, e_s, e_d, kTol2, bo_zero ? "" : ", bo not zeroed", "", single ? "bitwise" : "NO", ms,
+                "single-mixer vs batched slice %.3g; loop_mix_deltas %.2f ms%s\n",
+                ok ? "ok  " : "FAIL", T, e_R, e_s, e_d, kTol2, bo_zero ? "" : ", bo not zeroed", "", e_single, ms,
                 st == cudaSuccess ? "" : (std::string("  ") + cudaGetErrorString(st)).c_str());
     fails += ok ? 0 : 1;
     for (void* d : {(void*) d_m, (void*) d_big, (void*) d_one, scratch, scratch_small, (void*) d_small}) cudaFree(d);

@@ -99,8 +99,8 @@ void loop_cd(float* R, float* bo, const float* inj, const float* s0, int T, cons
 /// deltas + i*T*hc*n), scratch from loop_scratch_bytes(max_T, dev).  `pass` is only range-checked (the deltas do not depend on
 /// it).  Two launches per slab of 64 rows below the threshold or of 512 rows (the GEMM path).
 void loop_mix_deltas(const float* m_prev, int pass, int T, const LoopDev&, float* deltas, void* scratch, cudaStream_t);
-/// The same for ONE mixer: delta [T][hc*n] = (norm_i(m_prev) @ A_i) @ B_i, bitwise what loop_mix_deltas puts in mixer
-/// i's slice.  For prefill chunks of thousands of rows, where the [n_mix][T][hc*n] buffer (40 KiB x 16 per row) is too large:
+/// The same for ONE mixer: delta [T][hc*n] = (norm_i(m_prev) @ A_i) @ B_i, what loop_mix_deltas puts in mixer
+/// i's slice (to FP32 summation order: the GEMM path's split-K count depends on the batch).  For prefill chunks of thousands of rows, where the [n_mix][T][hc*n] buffer (40 KiB x 16 per row) is too large:
 /// compute a mixer's delta right before its layer (T = 4096: 168 MB).
 void loop_mix_delta(const float* m_prev, int mixer_index, int pass, int T, const LoopDev&, float* delta, void* scratch,
                     cudaStream_t);
