@@ -132,6 +132,45 @@ bool QfnEngine::adapt_peers(const std::vector<int32_t>& r0, std::string& perr) {
     return true;
 }
 
+// CUDA0's residency as the peer tiers see it: the round planned or in flight (xq) already applied, its victims gone
+std::vector<int32_t> QfnEngine::main_view() const {
+    std::vector<int32_t> r0 = host_res;
+    for (const XSwap& x : xq) {
+        r0[(size_t) x.layer * g.n_expert + x.in] = x.slot;
+        r0[(size_t) x.lout * g.n_expert + x.out] = basalt::core::kNotResident;
+    }
+    return r0;
+}
+
+// Whether every peer tier's last round has landed (an invalid tier counts as landed)
+bool QfnEngine::peer_landed() const {
+    if (peer.valid() && peer.has_pending()) return false;
+    for (const auto& x : xpeers)
+        if (x->valid() && x->has_pending()) return false;
+    return true;
+}
+
+int64_t QfnEngine::peer_swaps() const {
+    int64_t n = peer.valid() ? peer.swaps() : 0;
+    for (const auto& x : xpeers)
+        if (x->valid()) n += x->swaps();
+    return n;
+}
+
+// --peer-adapt-every: the peer tiers' own swap round at a window boundary, once their last round's copies landed.  It runs
+// on the windows' thread at the same boundary (round_begin, after ba_join) as the round inside xq_round, so no window runs
+// and no adaptive copy job reads the tier meanwhile; the peer's refill copies run on its own refill stream over its own
+// link, and the residency reaches the next window through dm_sync as it does today.
+bool QfnEngine::peer_round(std::string& e) {
+    if (o.peer_adapt_every <= 0 || !peer.valid() || ba_win - peer_win < o.peer_adapt_every || !peer_landed()) return true;
+    const Clock::time_point t0 = Clock::now();
+    peer_win = ba_win;
+    ++pa_rounds;
+    const bool ok = adapt_peers(main_view(), e);
+    pa_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
+    return ok;
+}
+
 void QfnEngine::apply_pending(bool wait, bool exchanges) {
     if (peer.valid()) {
         if (!wait) peer.apply_pending(wait);
@@ -449,16 +488,16 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
     std::vector<size_t> peer_takes;
     if (peer.valid()) {   // the peer tiers take the next most-routed CPU misses (not the ones moving to CUDA0)
         // r0 is CUDA0 after the round: its victims are gone, so a peer copy of one is no second copy to drop
-        std::vector<int32_t> r0 = host_res;
-        for (const XSwap& x : xq) {
-            r0[(size_t) x.layer * g.n_expert + x.in] = x.slot;
-            r0[(size_t) x.lout * g.n_expert + x.out] = basalt::core::kNotResident;
-        }
         std::string perr;
-        if (!adapt_peers(r0, perr)) {
-            basalt::log::error("basalt serve", "%s", perr.c_str());
-            rollback_xq();
-            return false;
+        // --peer-adapt-every: a round never stacks its copies onto an unlanded one (it would also hold back the earlier
+        // round's landing: the refill event is recorded again per round)
+        if (o.peer_adapt_every <= 0 || peer_landed()) {
+            if (!adapt_peers(main_view(), perr)) {
+                basalt::log::error("basalt serve", "%s", perr.c_str());
+                rollback_xq();
+                return false;
+            }
+            peer_win = ba_win;
         }
         if (swaps.size() > n_base) {
             peer_takes = peer.incoming();

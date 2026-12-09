@@ -138,6 +138,7 @@ Command line `--name`; the Where column says which config block takes it.
 | `adapt-every` | engine | windows | 1 on a server, 4 with `gpu-mode split` (`0` = off) | Flash-Next only. An adaptive round every N windows. [adaptive](adaptive.md) |
 | `adapt-swaps` | engine | integer | 96 (`0` = off) | Flash-Next only. Most experts one round swaps into the main GPU. [adaptive](adaptive.md) |
 | `peer-adapt-swaps` | engine | integer | `adapt-swaps` | Flash-Next only. Most experts one round swaps into the peer card. |
+| `peer-adapt-every` | engine | integer | 0 | Flash-Next only. With `gpu-mode peer`, the peer tiers also run a swap round of their own once this many batch windows passed and their last copies landed. `0` = only beside the main card's rounds. [adaptive](adaptive.md) |
 | `adapt-decay` | engine | number | 0.85 (0.7 with `gpu-mode split`) | Flash-Next only. Factor applied to routing counts after each round. [adaptive](adaptive.md) |
 
 ## Prompt processing

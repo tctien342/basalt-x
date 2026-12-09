@@ -54,8 +54,11 @@ bool QfnEngine::round_begin(int running, std::string& e) {
         if (!pr.empty()) basalt::log::raw("basalt batch GPU stages (ms/window):%s\n", pr.c_str());
         if (loop_depth > 1)   // Looped-Qwen4: the looped windows' pieces since the last report (empty when none ran)
             if (const std::string lr = ver.loop_report(); !lr.empty()) basalt::log::raw("basalt batch looped windows:\n%s", lr.c_str());
-        basalt::log::info("basalt batch", "per window: %.2f slots, %.2f tokens kept, %.2f drafts offered, %.2f accepted",
-                          (double) bt_slotwin / w, (double) bt_tokens / w, (double) bt_dr_off / w, (double) bt_dr_acc / w);
+        basalt::log::info("basalt batch", "per window: %.2f slots, %.2f tokens kept, %.2f drafts offered, %.2f accepted, "
+                          "swaps %.2f CUDA0 / %.2f peer",
+                          (double) bt_slotwin / w, (double) bt_tokens / w, (double) bt_dr_off / w, (double) bt_dr_acc / w,
+                          (double) (ba_swaps - bt_sw0) / w, (double) (peer_swaps() - bt_sw1) / w);
+        bt_sw0 = ba_swaps; bt_sw1 = peer_swaps();
         bt_slotwin = bt_tokens = bt_dr_off = bt_dr_acc = 0;
         bt_windows = bt_rows = 0;
         bt_run = bt_commit = bt_draft = bt_gap = bt_up = 0;
@@ -123,6 +126,12 @@ bool QfnEngine::adapt_step(std::string& e) {
             acted = true;
         }
     }
+    if (ok && peer_win != ba_win) {   // --peer-adapt-every: the peer tiers' own round, once their copies landed
+        std::string perr;
+        const int64_t pr0 = pa_rounds;
+        if (!peer_round(perr)) { basalt::log::error("basalt serve", "%s", perr.c_str()); ok = false; }
+        acted = acted || pa_rounds != pr0;
+    }
     const Clock::time_point tp = Clock::now();
     std::string perr;
     if (ok && acted && !ver.dm_presync(perr)) basalt::log::warn("basalt serve", "%s", perr.c_str());
@@ -144,9 +153,13 @@ bool QfnEngine::adapt_step(std::string& e) {
     if (ba_win % 2000 == 0 && ba_win > 0) {   // the swap rate and the hit rate over the last 2000 windows
         const int64_t h = drive.d.cache_hits, m = drive.d.multi_misses;
         basalt::log::info("basalt batch adapt", "window %lld: %lld swaps in %lld rounds, VRAM hits %.2f and CPU "
-                             "experts %.2f per layer-window, %lld windows a step's copies were still running", (long long) ba_win, (long long) (ba_swaps - ba_swaps_l),
+                             "experts %.2f per layer-window, %lld windows a step's copies were still running, "
+                             "peer tiers %lld swaps (%lld own rounds, %.2f ms each)", (long long) ba_win, (long long) (ba_swaps - ba_swaps_l),
                      (long long) (ba_rounds - ba_rounds_l), (double) (h - ba_h_l) / (2000.0 * g.n_layers),
-                     (double) (m - ba_m_l) / (2000.0 * g.n_layers), (long long) (ba_unlanded - ba_unlanded_l));
+                     (double) (m - ba_m_l) / (2000.0 * g.n_layers), (long long) (ba_unlanded - ba_unlanded_l),
+                     (long long) (peer_swaps() - pa_swaps_l), (long long) (pa_rounds - pa_rounds_l),
+                     (pa_ms - pa_ms_l) / (double) std::max<int64_t>(1, pa_rounds - pa_rounds_l));
+        pa_swaps_l = peer_swaps(); pa_rounds_l = pa_rounds; pa_ms_l = pa_ms;
         ba_unlanded_l = ba_unlanded; ba_swaps_l = ba_swaps; ba_rounds_l = ba_rounds; ba_h_l = h; ba_m_l = m;
     }
     return true;

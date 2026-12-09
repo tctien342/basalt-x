@@ -53,6 +53,10 @@ struct Options : CommonOptions {
     bool resident_soft = false;
     bool resident_cpu_explicit = false;   // --resident-cpu-experts given by itself (not only implied)
     int peer_adapt_swaps = -1;
+    /// --peer-adapt-every N (gpu-mode peer, batch windows): the peer tiers also run a swap round of their own at a window
+    /// boundary once N windows have passed since their last round and its copies have landed (each card refills over its
+    /// own link, paced by its own copies); 0 = only beside the main card's rounds.
+    int peer_adapt_every = 0;
     /// The peer's experts are held only on the peer, not also in the RAM complement (needs --resident-experts).
     bool peer_exclusive = false;
     /// --serve (opt-in): where to save what the adaptive tier learned, as a profile (the resident experts first,

@@ -426,6 +426,10 @@ private:
     std::vector<float> lh_buf{};
     bool batch_adapt{};
     int64_t ba_win{};
+    int64_t peer_win{};   // ba_win of the peer tiers' last round
+    int64_t pa_rounds{}, pa_rounds_l{}, pa_swaps_l{};   // the peer tiers' own rounds (--peer-adapt-every)
+    double pa_ms{}, pa_ms_l{};
+    int64_t bt_sw0{}, bt_sw1{};   // ba_swaps and peer_swaps() at the last 256-window report
     int64_t ba_swaps{};
     int64_t ba_rounds{};
     int64_t ba_swaps_l{};
@@ -465,6 +469,10 @@ private:
     bool fixed_experts(basalt::core::VerifyHits& h, int dev);
     void res_upload();
     bool adapt_peers(const std::vector<int32_t>& r0, std::string& perr);
+    std::vector<int32_t> main_view() const;
+    bool peer_landed() const;
+    bool peer_round(std::string& e);
+    int64_t peer_swaps() const;
     void apply_pending(bool wait, bool exchanges = true);
     void rank_swaps(std::vector<Swap>& swaps, bool across);
     void rank_once(std::vector<Swap>& swaps, size_t room);
