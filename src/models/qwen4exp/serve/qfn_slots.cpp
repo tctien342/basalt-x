@@ -497,9 +497,17 @@ std::string QfnEngine::kv_line(int b) {
 // indexer tails and cells are saved and restored with the main card's, or a restore leaves them holding the conversation
 // the slot served last.
 
+// The most a slot's saved state holds: the checkpoint blocks are sized from it at start (session_engine.cpp), and a slot that is not
+// looped now may take a seat later, so it counts the state of seat 0's loop sessions too (a loop session's GDN rows of the core and
+// the indexer tails of its QSA layers: on FN ~37 MiB + 4 tails over the real slot's ~113 MiB).
 size_t QfnEngine::running_bytes(int b) {
     size_t bytes = kHeadBytes;
-    for (const Shard& sh : slot_shards(b)) {   // (a loop session keeps no PLE history)
+    std::vector<Shard> shards = slot_shards(b);
+    if (o.loop_depth > 1 && !slot_looped(b))
+        for (int p = 1; p < o.loop_depth; ++p)
+            for (size_t k = 0; k < snapshot_stages(); ++k)
+                shards.push_back({k, &stage_slot_state(k, o.batch + (p - 1)), false});
+    for (const Shard& sh : shards) {   // (a loop session keeps no PLE history)
         const auto& u = *sh.s;
         basalt::core::ConversationStateSizes z;
         std::string err;

@@ -98,4 +98,11 @@ bool bf16_proj(Gemm& gm, const core::WeightRef* w, const uint16_t* X, float* Y, 
                std::string& err, int64_t ld = 0);
 extern double g_pinned_share;
 extern bool g_loop_scratch;   // Prefill::set_loop_scratch: layouts carve the loop ops' scratch
+extern int g_loop_semantics;  // ... of this loop file semantics (1 Looped-Qwen4, 2 Looped FN: kernels/loop.hpp)
+/// The most rows of one mixer's deltas a looped read holds (semantics 2: a chunk's mixers run over slabs of this many rows).
+constexpr int64_t kLoopDeltaRows = 256;
+/// The loop ops' scratch bytes for chunks of T rows: its first loop_ops_bytes(T) are the ops' scratch, semantics 2 then holds
+/// min(T, kLoopDeltaRows) rows of one mixer's delta ([rows][row_floats] floats).
+size_t loop_ops_bytes(int64_t T);
+size_t loop_scratch_total(int64_t T, int64_t row_floats);
 }  // namespace basalt::prefill::detail

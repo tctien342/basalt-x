@@ -347,6 +347,10 @@ public:
     /// Allocates this stage's anchor / s0 / s_prev rows, loop scratch and per-pass commit replay rows for its core layers.
     /// Call after init (and set_stage/set_next) and before init_slots, on every stage, with the same back buffer.
     bool set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, int64_t core_le, float* back, std::string& err);
+    /// Looped FN: the hidden LoRA adapters' bits (lora.hpp row-mask bits) a looped window's rows carry on top of the real slot's: pass_bits[p - 1]
+    /// on the rows of pass p's pieces (p = 1..passes - 1, null or 0 = none), coda_bit on the tail's.  Call after set_loop; the plain pieces and
+    /// plain windows are untouched.  A bit that no layer module of this stage uses changes no window class.
+    void set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32_t coda_bit);
     /// A looped window (call on stage 0; it drives every stage through next_, piece by piece - see loop_window.cpp): rows / lens / S /
     /// tokens / pos / pool / user / out as run_slot_segs.  The first S_loop (1..S) segments are the looped ones, the rest plain: every
     /// segment runs the pass-0 pieces and the tail on its real slot, only the looped prefix runs the passes >= 1;
@@ -509,7 +513,8 @@ private:
     // window, back before anything reads the whole state (wait_commit, a batch window); between windows only
     bool gs_move(bool to_peer, std::string& err);
     bool dm_sync(std::string& err);        ///< the residency tables to the devices, before a window
-    bool dm_begin(std::string& err, DecodeGaps* gm);   ///< the tail's window start (tables, flags, the peer window)
+    /// the tail's window start (tables, flags, the peer window); `steps` rings for the peer window (0: all of the stage's layers' rings)
+    bool dm_begin(std::string& err, DecodeGaps* gm, int64_t steps = 0);
     bool dm_stage_places(std::string& err);            ///< the staged share's RAM addresses, read again when they moved
     bool dm_end(std::string& err);         ///< the peer window's end
     void dm_free();
@@ -622,7 +627,8 @@ private:
                      const int* flag_slots = nullptr, const LoopPiece* pc = nullptr);
     /// The launch of a staged batch window's graph `ex` over layers [a, b) of this stage and the wait for it (the host serves the
     /// rings of those layers, with the device-planned tail's begin / end around it), the window checks and the counters.
-    bool batch_launch(cudaGraphExec_t ex, int64_t a, int64_t b, PoolMultiFn pool, void* user, std::string& err);
+    bool batch_launch(cudaGraphExec_t ex, int64_t a, int64_t b, PoolMultiFn pool, void* user, std::string& err,
+                      const LoopPiece* pc = nullptr);
 
     // ---- Looped-Qwen4 windows (loop_window.cpp): a window is a sequence of PIECES, each one captured batch graph on one stage
     // over a layer sub-range, whose rows are bound to the real slots or to the pass-p loop sessions.
@@ -631,7 +637,8 @@ private:
     struct LoopPiece {
         Verifier* v = nullptr;     ///< the stage that runs it
         int idx = 0;               ///< its number in the window's list (the graph key)
-        int64_t a = 0, b = 0;      ///< its layers [a, b) (physical ids; ring and plan indices stay l - lb_)
+        int64_t a = 0, b = 0;      ///< its layers [a, b) (physical ids)
+        int64_t ring0 = 0;         ///< the ring ordinal of layer a: layer l rings at ordinal ring0 + (l - a) (ring number + 1); a plain window: l - lb_
         int pass = 0;              ///< 0: the real slots' rows (the model's own layers, the tail); p >= 1: pass p's loop sessions
         bool tail = false;         ///< layers past the core, after the last pass
         LoopIn in = kLpEmbed;
@@ -643,7 +650,9 @@ private:
     float* loop_back_ = nullptr;          ///< the shared loop-back rows
     float *loop_anchor_ = nullptr, *loop_s0_ = nullptr, *loop_sp_ = nullptr;   ///< [max_t][hc][n] each (null where this stage has no use)
     void* loop_scratch_ = nullptr;
+    float* loop_deltas_ = nullptr;        ///< semantics 2: the pass's mixer deltas, loop_mix_deltas' [n_mix][T][hc*n] (null for semantics 1)
     void* loop_arena_ = nullptr;
+    uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
     std::vector<LoopRep> loop_rep_;       ///< pass p >= 1's replay rows of this stage's core GDN / QSA layers ([p - 1])
     int64_t loop_g0_ = 0, loop_ng_ = 0, loop_q0_ = 0, loop_nq_ = 0;   ///< those layers' first ordinals and counts
@@ -671,6 +680,24 @@ private:
     bool loop_commit(const int* n_keep, std::string& err);
     bool loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, std::string& err);
     void loop_release();
+    /// --exp loop_overlap=1 (off by default; loop_overlap_every=N sets the log period in looped windows, default 200): per core layer, how
+    /// much of a pass's routed experts a row shares with the previous pass's picks for the same token (host side, in batch_launch's
+    /// ring service), and per piece the CPU pool's entries and waits.  Logged every N looped windows and when the verifier is destroyed.
+    struct LoopOverlap {
+        static constexpr int kK = 16;   ///< picks per row kept (a looped window is never wide: K = the model's)
+        bool on = false;
+        int every = 200;
+        int64_t windows = 0;            ///< looped windows seen since the start
+        struct Acc { double n = 0, shared = 0, valid = 0, jac = 0, uni = 0; };
+        std::vector<Acc> layer;         ///< per core layer
+        std::vector<int32_t> prev;      ///< [core layer][max_t][kK]: the last pass's picks
+        std::vector<int> prev_rows;     ///< per core layer: the rows stored this window (0: none yet)
+        struct Piece { int64_t a = 0, b = 0; int pass = 0; bool tail = false; double steps = 0, cpu = 0, wait_ms = 0, pool_ms = 0; };
+        std::vector<Piece> piece;       ///< by piece index
+    } ov_;
+    void ov_window_begin();
+    void ov_step(const LoopPiece& pc, int64_t l, const int32_t* ids, int rows, int K, int n_cpu, double wait_ms, double pool_ms);
+    void ov_log(const char* why);
     /// A zero-doorbell batch window's PLE rows are gathered after its graph is launched (the graph reads them behind the hand-off's
     /// flag): stage_batch leaves their keys here and run_slot_segs gathers them before ar_handoff.
     std::vector<uint32_t> ple_defer_keys_;

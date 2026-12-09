@@ -140,6 +140,9 @@ int cache_size(Context& context) {
             std::string ce;
             if (basalt::core::conversation_state_sizes(g, zc, ce)) late_b += (int64_t) zc.gdn;
         }
+        // the loop's files (the .bsltloop and the hidden pass/coda adapters) upload after the cache is sized, and its replay rows, scratch and extra
+        // graphs are allocated then (Options::loop_late_bytes, finish_flags); its sessions were carved before, so they are not in the cache
+        if (o.serve && o.loop_depth > 1) late_b += o.loop_late_bytes;
         // the batch windows' rows: every slot's whole draft window when every expert still fits beside them, else the
         // most rows that leave them all resident (in steps of a slot's window), else the host-planned windows' rows
         {

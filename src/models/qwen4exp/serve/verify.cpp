@@ -236,7 +236,7 @@ int QfnEngine::init_verify() {
     }
     // each stage's verifier gets its stage's slot sessions (a K/V without batch kernels has none: the slots take turns)
     turns = o.batch > 0 && !cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
-    // Looped-Qwen4: the loop file on every stage's device and the loop sessions after the real slots (load/sessions.cpp)
+    // Looped Qwen4 / FN: the loop file on every stage's device and the loop sessions after the real slots (load/sessions.cpp)
     int n_loop = 0;
     if (o.loop_depth > 1) {
         n_loop = bslot_ss.empty() ? 0 : (int) bslot_ss[0].size() - o.batch;
@@ -255,9 +255,14 @@ int QfnEngine::init_verify() {
             for (auto& u : bslot_ss[k]) ptrs.push_back(u.get());
             basalt::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
             const basalt::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
-            if (n_loop > 0 && !vk.set_loop(loop_dev[k], kLoopCoreLb, kLoopCoreHi, loop_back_, err)) {
+            if (n_loop > 0 && !vk.set_loop(loop_dev[k], o.loop_core_lb, o.loop_core_hi, loop_back_, err)) {
                 basalt::log::error("basalt serve", "loop, stage %zu: %s", k + 1, err.c_str());
                 return 1;
+            }
+            if (n_loop > 0 && o.loop_lora_first >= 0) {   // Looped FN: the hidden adapters' mask bits the pass pieces and the tail carry
+                uint32_t pass_bits[8] = {};
+                for (int p = 1; p < o.loop_depth && p <= 8; ++p) pass_bits[p - 1] = 1u << lora_bit_of(loop_lora_name(p));
+                vk.set_loop_adapters(pass_bits, o.loop_depth - 1, 1u << lora_bit_of(loop_lora_name(0)));
             }
             if (!vk.init_slots(ptrs, err, n_loop)) {
                 basalt::log::error("basalt serve", "slots, stage %zu: %s", k + 1, err.c_str());
@@ -275,8 +280,9 @@ int QfnEngine::init_verify() {
     return 0;
 }
 
-// Looped-Qwen4: the loop file once per stage device (it must run the depth's passes), the loop-back rows every stage reads and writes
-// (mapped, portable, the hand-off's layout), the seat table, and what the conversations of this loop are tied to.
+// Looped Qwen4 / FN: the loop file once per stage device (it must run the depth's passes over the core flags.cpp read from its header),
+// the loop-back rows every stage reads and writes (mapped, portable, the hand-off's layout), the seat table, and what the
+// conversations of this loop are tied to.
 bool QfnEngine::loop_setup(std::string& e) {
     std::vector<uint8_t> file;
     {
@@ -296,6 +302,10 @@ bool QfnEngine::loop_setup(std::string& e) {
             e = "the loop file runs " + std::to_string(loop_devs_[k].passes) + " passes, not --loop-depth " + std::to_string(o.loop_depth);
             return false;
         }
+        if (loop_devs_[k].semantics != o.loop_version || loop_devs_[k].core_start != o.loop_core_lb || loop_devs_[k].core_end != o.loop_core_hi) {
+            e = "the loop file's header changed since the flags were read";
+            return false;
+        }
         loop_dev.push_back(&loop_devs_[k]);
         size_t fb = 0, tb = 0;
         basalt::core::gpu_mem_info(&fb, &tb);
@@ -309,7 +319,7 @@ bool QfnEngine::loop_setup(std::string& e) {
         while (k < split_at.size() && l >= split_at[k]) ++k;
         return k;
     };
-    float* back = link_rows(stage_device(stage_of(kLoopCoreHi - 1)), stage_device(stage_of(kLoopCoreLb)), bytes, loop_back_host_);
+    float* back = link_rows(stage_device(stage_of(o.loop_core_hi - 1)), stage_device(stage_of(o.loop_core_lb)), bytes, loop_back_host_);
     if (back == nullptr) {
         e = "the loop-back rows could not be allocated";
         return false;

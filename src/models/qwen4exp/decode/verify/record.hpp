@@ -42,6 +42,9 @@ struct Verifier::WindowRecorder {
     void stamp(int64_t l, int i) const {
         if (v_.prof_on_) kernels::gpu_stamp(v_.prof_, (int) (l * kProfPer + i), cs);
     }
+    /// layer l's ring ordinal (ring number - 1): its place in the window's rings, the rows of the host's service and the peer's
+    /// persistent window.  A piece numbers its own rings from pc_->ring0 (a plain window: from the stage's first layer).
+    int64_t rord(int64_t l) const { return pc_ != nullptr ? pc_->ring0 + (l - pc_->a) : l - v_.lb_; }
     bool lazy_layer(int64_t l) const { return lazy && l < v_.le_ && gdn_idx[(size_t) l] > gdn_first; }
 
     Verifier& v_;

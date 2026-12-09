@@ -270,6 +270,11 @@ if(BUILD_TESTING)
   target_include_directories(mtp_plan_bytes_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(mtp_plan_bytes_test PRIVATE model_qwen4exp warnings)
   basalt_cpu_test(NAME mtp_plan_bytes_test COMMAND mtp_plan_bytes_test)
+  # Looped FN's host arithmetic: a seat's VRAM, the shared pool's cells per looped token, the loop flags, the prompt path's loop scratch
+  add_executable(qwen4exp_loop_fn_test tests/models/qwen4exp/serve/loop_fn_test.cpp)
+  target_include_directories(qwen4exp_loop_fn_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
+  target_link_libraries(qwen4exp_loop_fn_test PRIVATE model_qwen4exp warnings)
+  basalt_cpu_test(NAME qwen4exp_loop_fn_test COMMAND qwen4exp_loop_fn_test)
 endif()
 endif()
 

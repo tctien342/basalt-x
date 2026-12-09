@@ -262,7 +262,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                               (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs);
     if (gs_ring) {
         if (!read_q8) native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);
-        const int64_t r = l - v_.lb_;
+        const int64_t r = rord(l);
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
@@ -298,9 +298,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if (!qsa(l, v, read_q8)) return false;
         }
         if (gs_split)   // the peer's key heads added after CUDA0's
-            dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
+            dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (rord(l) + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
         else if (gs_ring)
-            dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
+            dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (rord(l) + 1), cs);
         if (project) ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
     } catch (const std::exception& e) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
@@ -338,7 +338,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts
                     h.xq = v_.nat_xq_;
-                    h.pub_ctr = v_.dm_->pub + 4 * (l - v_.lb_);
+                    h.pub_ctr = v_.dm_->pub + 4 * rord(l);
                     h.next_early = true;
                 }
                 if (sh_read) {
@@ -436,7 +436,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + l * g.n_expert : nullptr;
         ra.cache_base = v_.hits_.cache_base; ra.slot_off = v_.dm_->slot_off; ra.blob = (long long) v_.hits_.blob;
         ra.plan = v_.dm_->plan; ra.xq = v_.nat_xq_;
-        const int64_t r = l - v_.lb_;
+        const int64_t r = rord(l);
         ra.ring_m = v_.dm_->m_ring + r; ra.x_m = v_.dm_->m_x + (size_t) r * v_.dm_->x_stride;
         ra.xq_m = v_.dm_->m_xq + (size_t) r * v_.dm_->xq_stride;
         ra.host_seq_m = v_.m_seq_; ra.peer_seq_m = v_.dm_->m_w;
@@ -493,7 +493,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                           v_.plan_, (long long) v_.max_t_ * k_plan(), v_.skip_,
-                          (uint32_t) (l - v_.lb_ + 1), cs);
+                          (uint32_t) (rord(l) + 1), cs);
         const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + l * g.n_expert) : nullptr;
         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,
                              v_.m_x_, v_.m_ids_, v_.m_seq_, cs);

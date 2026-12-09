@@ -52,7 +52,7 @@ bool Prefill::Run::loop_check() {
     if (entry && (lp.anchor == nullptr || lp.s_prev == nullptr)) return fail("the entry needs anchor and s_prev");
     if (!entry && mixers && lp.s_prev == nullptr) return fail("the mixers need s_prev");
     if (core_end && lp.write_sprev && lp.s_prev == nullptr) return fail("write_sprev needs s_prev");
-    if (core_end && lp.write_sprev && lp.pass == 0 && lp.s0 == nullptr) return fail("write_sprev in pass 0 needs s0");
+    if (lp.dev != nullptr && lp.dev->semantics == 2 && (lp.loop_cd || (lp.pass >= 1 && lp.dev->n_mix < 1))) return fail("semantics 2 has no LoopCD and needs its mixers");
     if (core_end && lp.loop_cd && lp.s0 == nullptr) return fail("loop_cd needs s0");
     return true;
 }
@@ -83,6 +83,23 @@ void Prefill::Run::Chunk::r_bf16() {
     r_wide = false;
 }
 
+// Semantics 2 (Looped FN): mixer `mi` of the pass on the chunk's rows: its delta over s_prev (the pass's m_prev) in slabs of
+// kLoopDeltaRows rows into the deltas the layout carved after the ops' scratch, then the elementwise apply.  The kernels take the
+// mixers as a batch (loop_mix_deltas: all n_mix of the pass); a chunk needs this one only, so they run on a copy of the loop
+// weights with the one mixer, whose pointers are the same device memory.
+static void mix_v2(const LoopPiece& lp, int mi, float* R, const float* inj, int64_t T, int64_t c0, int64_t D, void* scratch,
+            int64_t layout_T, cudaStream_t cs) {
+    kernels::LoopDev one = *lp.dev;
+    one.n_mix = 1;
+    one.mix[0] = lp.dev->mix[mi];
+    float* deltas = (float*) ((uint8_t*) scratch + loop_ops_bytes(layout_T));
+    for (int64_t t0 = 0; t0 < T; t0 += kLoopDeltaRows) {
+        const int rows = (int) std::min<int64_t>(kLoopDeltaRows, T - t0);
+        kernels::loop_mix_deltas(rows_at(lp.s_prev, c0 + t0, D), lp.pass, rows, one, deltas, scratch, cs);
+        kernels::loop_mix_apply(R + (size_t) t0 * D, nullptr, inj + (size_t) t0 * HC, deltas, 0, lp.pass, rows, one, cs);
+    }
+}
+
 // This chunk's rows of R to the run-wide host buffer `host` (R as FP32: r_f32 first).
 bool Prefill::Run::Chunk::rows_out(float* host) {
     if (cudaMemcpyAsync(rows_at(host, c0, D), m.R, (size_t) T * D * 4, cudaMemcpyDeviceToHost, m.cs) != cudaSuccess) {
@@ -111,7 +128,8 @@ bool Prefill::Run::Chunk::loop_before(int64_t l) {
         if (lp.pass >= 1 && lp.dev != nullptr && l >= lp.core_lb && l < lp.core_le) {
             if (const int mi = mixer_index(*lp.dev, l); mi >= 0) {
                 r_f32();
-                kernels::loop_mixer(m.R, nullptr, m.inj, rows_at(lp.s_prev, c0, D), mi, lp.pass, (int) T, *lp.dev, m.loop_scr, cs);
+                if (lp.dev->semantics == 2) mix_v2(lp, mi, m.R, m.inj, T, c0, D, m.loop_scr, m.T, cs);
+                else kernels::loop_mixer(m.R, nullptr, m.inj, rows_at(lp.s_prev, c0, D), mi, lp.pass, (int) T, *lp.dev, m.loop_scr, cs);
             }
         }
     } catch (const std::exception& e) {
@@ -124,7 +142,7 @@ bool Prefill::Run::Chunk::loop_before(int64_t l) {
 // The state after the core's last layer: it goes to s_prev (and s0 in pass 0), then loop_cd.
 bool Prefill::Run::Chunk::loop_core_end() {
     const LoopPiece& lp = run.lp;
-    if (lp.write_sprev && (!rows_out(lp.s_prev) || (lp.pass == 0 && !rows_out(lp.s0)))) return false;
+    if (lp.write_sprev && (!rows_out(lp.s_prev) || (lp.pass == 0 && lp.s0 != nullptr && !rows_out(lp.s0)))) return false;
     if (lp.loop_cd) kernels::loop_cd(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), (int) T, *lp.dev, m.loop_scr, cs);
     return true;
 }

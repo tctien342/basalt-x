@@ -42,6 +42,18 @@ int64_t g_stream_all_min = Prefill::kStreamAllMinDefault;
 int g_ring_depth = kPrefillRingDeep;
 double g_pinned_share = 1.0;
 bool g_loop_scratch = false;
+int g_loop_semantics = 1;
+// The loop ops' ops scratch (the first part of the allocation; semantics 2 adds one mixer's deltas after it, see loop_scratch_total).
+size_t loop_ops_bytes(int64_t T) {
+    if (g_loop_semantics != 2) return basalt::kernels::loop_scratch_bytes((int) T);
+    basalt::kernels::LoopDev one;   // the entry's scratch against one mixer's (a prompt chunk runs the mixers one at a time)
+    one.semantics = 2;
+    one.n_mix = 1;
+    return (basalt::kernels::loop_scratch_bytes((int) T, one) + 255) / 256 * 256;
+}
+size_t loop_scratch_total(int64_t T, int64_t row_floats) {
+    return loop_ops_bytes(T) + (g_loop_semantics == 2 ? (size_t) std::min<int64_t>(T, kLoopDeltaRows) * (size_t) row_floats * sizeof(float) : 0);
+}
 // Whether the fused experts' buffers apply: a streamed chunk of a pack the fused kernels cover.
 bool fused_ring() {
     if (!fused::enabled()) return false;
@@ -456,7 +468,7 @@ bool Prefill::carve(size_t T, void* alloc) {
     m.ple_norm = o.take<float>((size_t) basalt::kernels::ple_hc_dim(), ok);
     m.lora_scr = basalt::kernels::lora_kv_mask() != 0 ? o.take<float>((size_t) basalt::kernels::lora_scratch_floats((int) T), ok)
                                                        : nullptr;
-    m.loop_scr = g_loop_scratch ? o.take<uint8_t>(basalt::kernels::loop_scratch_bytes((int) T), ok) : nullptr;
+    m.loop_scr = g_loop_scratch ? o.take<uint8_t>(loop_scratch_total((int64_t) T, (int64_t) HC * N), ok) : nullptr;
     if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, m.stage, ok);
     m.T = (int64_t) T;
     return ok;
@@ -501,7 +513,10 @@ float* Prefill::Impl::mixed32(int64_t T, void* stream) {
 void Prefill::set_stream_all_min(int64_t tokens) { g_stream_all_min = tokens; }
 void Prefill::set_cpu_pool(kernels::cpu::ExpertPool* pool) { cpu_pool_ = pool; }
 void Prefill::set_cpu_share(double share) { impl_->cpu_share_now = std::max(0.0, std::min(share, 1.0)); }
-void Prefill::set_loop_scratch(bool on) { g_loop_scratch = on; }
+void Prefill::set_loop_scratch(bool on, int semantics) {
+    g_loop_scratch = on;
+    g_loop_semantics = semantics;
+}
 void Prefill::set_ring_depth(int slots) { g_ring_depth = std::max(STAGE + 1, std::min(slots, kPrefillRingDeep)); }
 int Prefill::ring_depth() const { return impl_->ring; }
 double Prefill::pinned_share() { return g_pinned_share; }
@@ -546,7 +561,7 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     f(T * N);
     f((size_t) basalt::kernels::ple_hc_dim());
     if (basalt::kernels::lora_kv_mask() != 0) f((size_t) basalt::kernels::lora_scratch_floats((int) T));
-    if (g_loop_scratch) o.take<uint8_t>(basalt::kernels::loop_scratch_bytes((int) T), ok);
+    if (g_loop_scratch) o.take<uint8_t>(loop_scratch_total((int64_t) T, (int64_t) HC * N), ok);
     basalt::kernels::KvHostPools stage;
     if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, stage, ok);
     return o.used + kSizingSlack;

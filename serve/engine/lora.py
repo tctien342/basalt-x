@@ -203,7 +203,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     it with. Before the engine reports its adapters, an adapter is taken as run (the engine refuses to start on one
     it cannot apply), and before it reports anything the loop runs at `loop_depth`; once it does, `:looped` needs its
     INFO loop=N with N of 2 or more. With RoPE context profiles each listed alias also comes as `NAME-512k`: the same
-    adapters on profile 1 (the plain alias is profile 0). They exist when the engine reports INFO
+    adapters on profile 1 (the plain alias is profile 0), and as `NAME-512k:looped` (profile 1 and the loop: the engine keys such a
+    conversation by both bits). They exist when the engine reports INFO
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
     without them has no such name."""
     order = [a.name for a in plan.loras]
@@ -235,6 +236,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                                             looped, depth, defaults=al.defaults)
             if rope_info(info) if info else rope_given:
                 out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
+                out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
+                                                       looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
     return out
 
 
