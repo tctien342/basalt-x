@@ -20,6 +20,8 @@ waits for a running one to end, and a running slot that cannot grow is preempted
 `--no-kv-pool` (config `"kv-pool": false`) gives each of `--max-running` slots (2 or more) its own KV for the whole `--max-context`,
 fixed at start: no slot waits for room or parks, at N times the KV.
 
+With `--max-running` above 1 and a streamed KV (`--kv-resident`) on one card, the slots past the first hold no VRAM while idle: after 20 s idle a slot's state goes to RAM and the expert cache grows into its place, and it is mapped again (a few hundred ms) when its conversation continues. The log has one `slot lend` line per lend and per wake. `--exp slot_lend=0` turns it off.
+
 GLM and ERNIE run one slot and take no slot flag. Every slot can reach the whole `--max-context`; a request longer than that is refused
 with a 400 that names the length.
 

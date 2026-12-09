@@ -68,6 +68,7 @@ cudaStream_t QfnSession::batch_stream() const { return e_.ver.stream(); }
 
 // the last window's commit lands before this window's rows are staged
 bool QfnSession::batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) {
+    if (!e_.slot_wake(b_, err)) return false;   // (a lent slot is backed in kv_back, before its windows)
     if (!e_.commit_settle(err) || !e_.shared_write(b_, r.pos, r.pos + r.n_tokens, err)) return false;
     return r.pos > 0 || e_.zero_slot(b_, err);
 }
@@ -95,6 +96,7 @@ const int32_t* QfnSession::batch_draw(const basalt::model::BatchView& v, int i, 
 Result QfnSession::decode_window(const basalt::model::DecodeRequest& r) {
     QfnSession* self = this;
     std::string err;
+    if (!e_.slot_wake(b_, err)) return {e_.kv_short ? Status::Refused : Status::Error, err};   // (a lent slot is backed in kv_back, before its windows)
     // a lone running slot takes the verifier's solo windows (captured graphs, no segment tables): faster than a batch window of one
     solo_win_ = e_.solo() || e_.solo_enter(b_, r.pos);
     if (solo_win_) return e_.solo_window(b_, r);
@@ -417,6 +419,15 @@ uint64_t QfnSession::prompt_room_wanted(int64_t tokens) { return e_.read_room_wa
 void QfnSession::kv_room_take() { e_.room_take(); }
 
 int64_t QfnSession::kv_ceiling() { return e_.kv_ceiling(); }
+
+bool QfnSession::kv_lendable() const { return e_.slot_lendable(b_); }
+
+bool QfnSession::kv_lend(int64_t positions) {
+    std::string err;
+    if (e_.slot_lend(b_, positions, err)) return true;
+    if (!err.empty()) basalt::log::warn("basalt serve", "slot %d is not lent: %s", b_, err.c_str());
+    return false;
+}
 
 size_t QfnSession::running_bytes() const { return e_.running_bytes(b_); }
 

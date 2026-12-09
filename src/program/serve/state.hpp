@@ -398,6 +398,7 @@ public:
         std::vector<int32_t> ids;
         bool cached = false;           ///< idle, and its sessions still hold `ids`
         double idle_busy = 0;          ///< the busy clock (busy_now) when it last became idle holding `ids`
+        Clock::time_point idle_at{};   ///< wall clock when it last became idle (slot lending, lend_idle_slots); unset: first seen idle by the next scan
         double park_noted = -1;        ///< the idle_busy whose stay in VRAM for want of RAM was logged
         uint32_t cvec = 1;             ///< the profile `ids` were read with (control vector / ucen, K/V adapters)
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
@@ -502,6 +503,10 @@ public:
     /// dropped. Only conversations leave VRAM when the pool is short (pool_back), so cells that nothing keeps would hold
     /// the pool for good, whichever way the request ended (finished, cancelled, refused, its restore failed).
     void release_unheld_slots();
+    /// Slot lending (slot_lend.hpp): an idle slot past the first that the model can lend gives its VRAM back to the expert cache after
+    /// kLendIdleS seconds of wall-clock idleness, with its conversation's state in RAM.  Between two rounds, and every second while the
+    /// engine idles (`idle`: then the cache also takes the VRAM at once).  True: a slot was lent or one waits for its time.
+    bool lend_idle_slots(bool idle);
     /// The decode expert cache hit rate line of a request's summary.
     static void log_expert_counts(int64_t hits, int64_t lookups, int64_t offloaded);
     // ---- idle conversations out of VRAM.  An idle conversation (a cached batch slot's, or the solo session's while

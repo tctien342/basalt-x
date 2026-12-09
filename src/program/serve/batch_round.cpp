@@ -3,6 +3,7 @@
 // accepted drafts, grammar, logprobs, tokens out and next drafts.
 #include "batch_plan.hpp"
 #include "logprobs.hpp"
+#include "slot_lend.hpp"
 #include "state.hpp"
 
 #include "basalt/core/diag.hpp"
@@ -517,6 +518,7 @@ void Runtime::end_slot(int b, const char* fin) {
         slot_session(b).kv_trim((int64_t) sl.ids.size());   // give back uncommitted tail room, not the saved prefix
     }
     sl.idle_busy = busy_now();
+    sl.idle_at = Clock::now();
     sl.guard.reset();
 }
 
@@ -527,6 +529,35 @@ void Runtime::drop_slot(int b) {
     sl.checks.clear();
     slot_session(b).kv_trim(0);
     if (b == 0 && slot0_solo()) clear_solo_book();
+}
+
+bool Runtime::lend_idle_slots(bool idle) {
+    if (bs.size() < 2) return false;
+    bool waiting = false;
+    const Clock::time_point now = Clock::now();
+    for (int b = 1; b < (int) bs.size(); ++b) {
+        BSlot& sl = bs[(size_t) b];
+        basalt::model::ModelSession& s = slot_session(b);
+        if (!s.kv_lendable()) continue;
+        if (sl.active) { sl.idle_at = {}; continue; }
+        if (sl.idle_at == Clock::time_point{}) sl.idle_at = now;
+        LendView v;
+        v.lendable = true;
+        v.active = sl.active;
+        v.partial = sl.partial;
+        v.keep = b == park_keep || b == admit_slot || b == solo_slot;   // (the request being admitted, or running solo, uses it)
+        v.idle_s = std::chrono::duration<double>(now - sl.idle_at).count();
+        if (!lend_candidate(b, v)) continue;
+        waiting = true;
+        if (!lend_due(b, v)) continue;
+        ckd_finish();   // (no deferred checkpoint copy still reads the slot's state)
+        if (s.kv_lend(sl.cached ? (int64_t) sl.ids.size() : 0)) {
+            if (idle) s.kv_room_take();
+            return true;   // one a call: the next scan lends the next
+        }
+        sl.idle_at = now - std::chrono::milliseconds((int64_t) ((kLendIdleS - 5.0) * 1000.0));   // refused: try again in 5 s
+    }
+    return waiting;
 }
 
 void Runtime::release_unheld_slots() {
@@ -725,6 +756,7 @@ bool Runtime::drain_split_pipeline() {
 // slot then finishes as above.  On a 2-card split model that supports stage0/stage1 pipelining, >= 2 active decoding slots
 // split into two balanced microbatches so card 0 (stage 0 + drafting) overlaps card 1 (stage 1) continuously across rounds.
 bool Runtime::batch_round() {
+    (void) lend_idle_slots(false);
     // the command thread's work between two rounds (decode_gaps.hpp): the span from the last round's end to here;
     // counted here rather than in dispatch(), so the prompt reads' next_batch_window rounds are counted too
     if (round_end_.time_since_epoch().count() != 0)

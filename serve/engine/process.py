@@ -2326,7 +2326,9 @@ class ProcessEngine:
             # checkpoint held elsewhere (a repeated question, the next turn of a chat) is read in a slot that can
             if (getattr(self, "info", None) or {}).get("slot0_solo") and meet[0] == 0 and any(meet[1:]) and len(pool) > 1:
                 pool = [b for b in pool if b != 0]
-            return min(pool, key=lambda b: (self.slot_held[b] > 0, self.slot_used[b]))
+            # slot lending (INFO slot_lend=1): an idle slot past the first holds no VRAM, so a new conversation takes slot 0 first
+            lend = bool((getattr(self, "info", None) or {}).get("slot_lend"))
+            return min(pool, key=lambda b: (self.slot_held[b] > 0, lend and b != 0, self.slot_used[b]))
 
         mine = [b for b in free if session is not None and self.slot_owner.get(b) == session]
         if getattr(self, "ucen_artifact", None) or self.loop_depth or self.rope_profiles:

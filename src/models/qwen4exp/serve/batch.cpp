@@ -62,7 +62,7 @@ bool QfnEngine::round_begin(int running, std::string& e) {
     }
     slots_running_ = running;
     kv_keep_routed = running > 1;   // a fit while slots decode keeps their routed experts
-    room_take();
+    room_take(slot_lend_on ? kLendRegrowBytes : -1);   // (lent slots' VRAM goes back to the cache a step a round, so no window waits for all of it)
     apply_pending(o.reproducible);   // --reproducible: swaps in flight take their next phase at each round, not when their copies happen to be done
     if (batch_adapt && !adapt_step(e)) return false;
     const double rb_ms = std::chrono::duration<double, std::milli>(Clock::now() - rb0).count();

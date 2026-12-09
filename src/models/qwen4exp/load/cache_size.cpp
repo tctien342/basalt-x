@@ -22,6 +22,7 @@ int cache_size(Context& context) {
     auto& wt = *context.wt;
     auto& ss = *context.ss;
     auto& kv_floor = *context.kv_floor;
+    const bool slot_lend_on = *context.slot_lend_on;
     auto& bslot_ss = *context.bslot_ss;
     auto& slot_kv_cuda0 = *context.slot_kv_cuda0;
     auto& slot0_is_solo = *context.slot0_is_solo;
@@ -320,9 +321,10 @@ int cache_size(Context& context) {
         }
     }
     // the elastic KV: what the sessions' unbacked cells would take is the cache's tail, lent back to them on demand,
-    // with the reserve and the window graphs' headroom a grow keeps free (what loads after the cache may take them)
+    // with the reserve and the window graphs' headroom a grow keeps free (what loads after the cache may take them).
+    // Slot lending: the same for the lazy slot ranges (`kv_floor` is 0 then, so a slot's unbacked bytes are its whole range)
     uint64_t kv_unbacked = 0;
-    if (kv_floor > 0) {
+    if (kv_floor > 0 || slot_lend_on) {
         auto add = [&](const basalt::core::SessionState& s) {
             kv_unbacked += basalt::core::session_kv_bytes_for(s, s.max_cells) - basalt::core::session_kv_bytes_for(s, kv_floor);
         };
@@ -414,7 +416,10 @@ int cache_size(Context& context) {
     const int64_t kv_part = std::min<int64_t>(xcache.elastic_bytes(), (int64_t) kv_unbacked / tail_gran * tail_gran);
     const int64_t kv_tail_slots = xcache.valid() && kv_part > 0
         ? xcache.full_slots() - xcache.slots_within(xcache.full_bytes() - kv_part) : 0;
-    if (kv_tail_slots > 0)
+    if (kv_tail_slots > 0 && slot_lend_on)
+        basalt::log::info("basalt generate", "slot lend: the other batch slots' %.2f GiB of state are the expert cache's last %lld slots "
+                             "until a slot holds a conversation in use", (double) kv_unbacked / 1073741824.0, (long long) kv_tail_slots);
+    else if (kv_tail_slots > 0)
         basalt::log::info("basalt generate", "elastic KV: %lld cells backed per session, the other %.2f GiB of KV are "
                              "the expert cache's last %lld slots until a request needs them",
                      (long long) kv_floor, (double) kv_unbacked / 1073741824.0, (long long) kv_tail_slots);
