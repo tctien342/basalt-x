@@ -14,6 +14,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "qfn_session.hpp"
+#include "vision_card.hpp"
 
 #include <cstring>
 
@@ -167,7 +168,9 @@ Result QfnEngine::slot_embeddings(int b, const float* rows, int n_rows, int64_t 
 // ---- the encoder
 
 // The encoder works in the last slots of the expert cache, as a prompt read's buffers do: the experts there are marked
-// missing meanwhile, and vis_detach gives each its expert back from RAM.
+// missing meanwhile, and vis_detach gives each its expert back from RAM.  With a tier card (vis_card != 0) it runs on
+// that card and works in the last slots of the tier instead (vis_attach_tier), through the same PeerExperts::lend /
+// give_back the prompt split uses; CUDA0's cache is not touched.
 // The cache that lends the encoder its tail: one GPU's prompt lend region, or on a layer split without prompt loans
 // (shared host KV) CUDA0's own cache, whose layers [0, split_at[0]) are served from RAM while the encoder holds it.
 QfnEngine::PfPart* QfnEngine::vis_lender() {
@@ -179,11 +182,12 @@ QfnEngine::PfPart* QfnEngine::vis_lender() {
 
 bool QfnEngine::vis_attach(int64_t tokens, std::string& e) {
     if (!o.vision_in_engine) { e = "this engine was started without --vision"; return false; }
-    PfPart* lender = vis_lender();
-    if (lender == nullptr) {
+    PfPart* lender = vis_card != 0 ? nullptr : vis_lender();
+    if (vis_card == 0 && lender == nullptr) {
         e = "the in-engine image encoder needs one GPU's prompt lend region or a layer split without prompt loans";
         return false;
     }
+    if (vis_card != 0 && !peer.valid()) { e = "the image encoder's tier card is not open"; return false; }
     if (vis_attached_tokens >= tokens) return true;
     if (vis_attached_tokens > 0) vis_detach();
     ba_join();
@@ -194,6 +198,7 @@ bool QfnEngine::vis_attach(int64_t tokens, std::string& e) {
         const basalt::core::OnDevice on(stage_device(k));
         if (cudaDeviceSynchronize() != cudaSuccess) { e = std::string("device: ") + cudaGetErrorString(cudaGetLastError()); return false; }
     }
+    if (vis_card != 0) return vis_attach_tier(tokens, e);
     PfPart& p = *lender;
     if (!p.lent.empty()) { e = "a prompt's loan is still out"; return false; }
     const int64_t k = serve_loans::cache_slots_for(*p.cache, vis_enc.arena_bytes(tokens));
@@ -235,8 +240,59 @@ bool QfnEngine::vis_attach(int64_t tokens, std::string& e) {
     return true;
 }
 
+// On the tier card: the tier's last slots, down to the first whose expert has no RAM copy to refill it, go to the encoder
+// (the experts there stop being resident on the tier), as a prompt split's stage takes them in read_split.  CUDA0's cache
+// and table stay as they are.
+bool QfnEngine::vis_attach_tier(int64_t tokens, std::string& e) {
+    if (peer.exclusive()) { e = "the tier's experts have no RAM copy to refill its slots from (--peer-exclusive)"; return false; }
+    if (!vis_lent_.empty()) { e = "the encoder's loan of the tier is still out"; return false; }
+    {
+        const basalt::core::OnDevice on(peer.device());
+        if (cudaDeviceSynchronize() != cudaSuccess) { e = std::string("device: ") + cudaGetErrorString(cudaGetLastError()); return false; }
+    }
+    peer.apply_pending(true);   // no swap may still write a slot that goes out
+    peer_landing = false;
+    const basalt::core::ExpertCache& pc = peer.cache();
+    const int64_t k = serve_loans::cache_slots_for(pc, vis_enc.arena_bytes(tokens));
+    const std::vector<int32_t>& res = peer.residency();
+    std::vector<uint8_t> in_ram;
+    if (srcp == &src && src.complement_ready()) {
+        in_ram.resize(res.size());
+        for (size_t i = 0; i < res.size(); ++i)
+            in_ram[i] = src.resident_blob((int64_t) i / g.n_expert, (int64_t) i % g.n_expert) != nullptr;
+    }
+    const int64_t floor = basalt::program::image_lend_floor(res, in_ram, pc.slots());
+    const int64_t first = vision_loan_first(pc.slots(), k, floor);
+    if (first < 0) {
+        e = "the image needs " + std::to_string((long long) k) + " expert-tier slots on CUDA" + std::to_string(peer.device()) + " and " +
+            std::to_string((long long) (pc.slots() - floor)) + " can be lent";
+        return false;
+    }
+    if (!peer.lend((int32_t) first, vis_lent_, e)) return false;
+    const uint64_t bytes = pc.slot_offsets() ? (uint64_t) (pc.bytes() - (int64_t) pc.slot_offsets()[first])
+                                             : (uint64_t) (pc.slots() - first) * (uint64_t) basalt::kernels::cpu::expert_layout().max_blob;
+    std::string eerr;
+    if (!vis_enc.attach(const_cast<uint8_t*>(pc.device_slot((int32_t) first)), bytes, (int) tokens, eerr)) {
+        e = eerr.empty() ? "the encoder could not be placed" : eerr;
+        vis_detach();
+        return false;
+    }
+    vis_attached_tokens = tokens;
+    return true;
+}
+
+// the tier's slots get their experts back from RAM, in the same slots (nothing is waiting for them: no window runs)
+void QfnEngine::vis_detach_tier() {
+    if (vis_attached_tokens > 0) vis_enc.detach();
+    vis_attached_tokens = 0;
+    std::string e;
+    if (!(peer.give_back(vis_lent_, e) && peer.give_back_wait(vis_lent_, e)))
+        basalt::log::error("basalt serve", "image encoder: refilling the tier's slots failed: %s", e.c_str());
+}
+
 // the lent slots get their experts back from RAM, in the same slots, then the table goes up again
 void QfnEngine::vis_detach() {
+    if (vis_card != 0) { vis_detach_tier(); return; }
     PfPart* lender = vis_lender();
     if (lender == nullptr) return;
     PfPart& p = *lender;

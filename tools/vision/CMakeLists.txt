@@ -92,6 +92,10 @@ if(BUILD_TESTING)
   target_link_libraries(vision_cuda_parity PRIVATE vision_cuda)
   # the parity program is outside src/vision and needs the private kernel header
   target_include_directories(vision_cuda_parity PRIVATE ${VISION_ROOT}/src/vision)
+  # the CUDA encoder on two cards: the same picture and video group give the same rows bit for bit (model path and cards on
+  # the command line; qwen4exp --vision runs it on a tier card)
+  add_executable(vision_device_parity ${VISION_ROOT}/tests/vision/device_parity.cpp)
+  target_link_libraries(vision_device_parity PRIVATE vision_cuda)
   # Hy4-flash's tower on random weights (the position table against torch, CUDA against the CPU encoder)
   add_executable(hy4_encoder_parity ${VISION_ROOT}/tests/vision/hy4_encoder_parity.cpp)
   target_link_libraries(hy4_encoder_parity PRIVATE vision_cuda)

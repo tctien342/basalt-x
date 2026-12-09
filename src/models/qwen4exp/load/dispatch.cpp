@@ -1,4 +1,5 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "context.hpp"
 #include "basalt/program/expert_spill.hpp"
 
@@ -32,6 +33,7 @@ int dispatch(Context& context) {
     auto& main_cs = *context.main_cs;
     auto& ple_table = *context.ple_table;
     auto& vis_enc = *context.vis_enc;
+    const int vis_card = *context.vis_card;
     auto& stages = *context.stages;
     auto& last_st = *context.last_st;
     auto& stage_of = context.stage_of;
@@ -144,6 +146,17 @@ int dispatch(Context& context) {
         const std::string line = basalt::model::gpu_parts_line(o.gpus, parts);
         if (!line.empty()) basalt::log::info("basalt", "%s", line.c_str());
     }
+    // --vision on a tier card: the loan a full-size picture takes from the tier's slots, against the slots it has
+    if (o.vision_in_engine && o.serve && vis_card != 0 && peer.valid()) {
+        const int64_t k = serve_loans::cache_slots_for(peer.cache(), vis_enc.arena_bytes(vision_geometry().max_tokens));
+        basalt::log::info("basalt serve", "image encoder on CUDA%d: a full-size picture borrows %lld of the tier's %lld slots (%.2f GiB)",
+                     vis_card, (long long) k, (long long) peer.cache().slots(),
+                     (double) vis_enc.arena_bytes(vision_geometry().max_tokens) / 1073741824.0);
+        if (k > peer.cache().slots())
+            basalt::log::warn("basalt generate", "the image encoder on CUDA%d needs %lld expert-tier slots and the tier has %lld: "
+                                 "full-size pictures are refused (--exp vision_main=1 keeps the encoder on CUDA0)",
+                         vis_card, (long long) k, (long long) peer.cache().slots());
+    }
     if (!o.serve && !g.dense()) report_expert_tiers();
     if (o.serve) {
         basalt::models::qwen4exp::serve::Context context{
@@ -174,6 +187,7 @@ int dispatch(Context& context) {
             .main_cs = main_cs,
             .ple_table = ple_table,
             .vis_enc = vis_enc,
+            .vis_card = vis_card,
             .stages = stages,
             .last_st = last_st,
             .stage_of = stage_of,
