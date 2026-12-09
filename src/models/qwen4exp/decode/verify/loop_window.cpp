@@ -406,15 +406,46 @@ bool Verifier::loop_run_piece(const LoopPiece& pc, const int* slot_ids, const in
 
 bool Verifier::loop_commit(const int* n_keep, std::string& err) {
     loop_commit_pending_ = false;
-    for (const LoopRun& r : loop_runs_) {
-        const LoopPiece& pc = loop_plan_[(size_t) r.piece];
-        if (!pc.v->loop_commit_piece(r, pc, n_keep, err)) return false;
+    // The commit graphs read the staging tables from host memory, so pieces whose tables are the same (pass 0 and the tail: every segment
+    // on its real slot) are launched back to back and the stream is waited for only before a different set of tables replaces them; the last
+    // group is left running beside the drafts, as a plain window's commit is, and commit_slots_end waits for it.  (The pieces' commits touch
+    // disjoint state, so their order does not matter.)
+    const auto same = [](const LoopRun& x, const LoopRun& y) {
+        return x.S == y.S && x.slots == y.slots && x.lens == y.lens && x.pos0 == y.pos0 && x.keep_of == y.keep_of;
+    };
+    const size_t n = loop_runs_.size();
+    std::vector<char> launched(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        if (launched[i]) continue;
+        Verifier* const v = loop_plan_[(size_t) loop_runs_[i].piece].v;
+        bool first = true;
+        for (size_t j = i; j < n; ++j) {
+            const LoopRun& r = loop_runs_[j];
+            if (launched[j] || loop_plan_[(size_t) r.piece].v != v || !same(loop_runs_[i], r)) continue;
+            launched[j] = 1;
+            if (!v->loop_commit_piece(r, loop_plan_[(size_t) r.piece], n_keep, first, err)) return false;
+            first = false;
+        }
     }
     loop_commit_done_ = true;
     return true;
 }
 
-bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, std::string& err) {
+bool Verifier::loop_commit_end(std::string& err) {
+    bool ok = true;
+    for (const LoopPiece& p : loop_plan_) {
+        Verifier* const v = p.v;
+        if (!v->loop_commit_open_) continue;
+        v->loop_commit_open_ = false;
+        const OnDevice on_device(v->device_);
+        const cudaError_t se = cudaStreamSynchronize(v->cs_);
+        v->ms_commit += ms_since(v->loop_commit_t0_);
+        if (se != cudaSuccess && ok) { err = std::string("verify: looped batch commit: ") + cudaGetErrorString(se); ok = false; }
+    }
+    return ok;
+}
+
+bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, bool restage, std::string& err) {
     using namespace basalt::kernels;
     const OnDevice on_device(device_);
     if (!commit_flush(err)) return false;
@@ -427,30 +458,37 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
     if (n_keep != nullptr)
         for (int sg = 0; sg < run.S; ++sg)
             if (kept(sg) < 1 || kept(sg) > run.lens[(size_t) sg]) { err = "verify: commit count out of range"; return false; }
-    for (int t = 0; t < kQsaSegMaxRows + kVerifyMaxT; ++t) h_qseg_[t] = QsaSeg{-1, 0, 0, 0};
-    for (int sg = 0, r0 = 0; sg < run.S; r0 += run.lens[(size_t) sg], ++sg) {
-        const int n = run.lens[(size_t) sg], k = n_keep != nullptr ? kept(sg) : n, slot = run.slots[(size_t) sg];
-        const SessionState& sx = *slots_[(size_t) slot];
-        h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slot, r0, n, 0};
-        int32_t* c = h_commitb_ + (size_t) slot * CB;
-        c[0] = k;
-        c[1] = k - 1;
-        for (int64_t j = 0; j < CB - 2; ++j) c[2 + j] = j < k ? (int32_t) (run.pos0[(size_t) sg] + j) : -1;
-        for (int j = 0; j < n; ++j) {
-            const int t = r0 + j;
-            h_qseg_[t] = QsaSeg{slot, r0, n, 0};
-            SegRow& e = h_segb_[t];
-            e.gdn = (float*) ((uintptr_t) sx.gdn_state - (uintptr_t) sx.gdn_ord0 * gdn_floats * sizeof(float));
-            e.row0 = r0; e.j = j; e.n = n; e.n_keep = k; e.slot = slot; e.pos = (int32_t) (run.pos0[(size_t) sg] + j);
-            e.tree_parent = nullptr;
+    if (restage) {   // (a different set of tables: the graphs launched with the previous set are done reading them first)
+        if (loop_commit_open_) {
+            const cudaError_t se = cudaStreamSynchronize(cs_);
+            if (se != cudaSuccess) { err = std::string("verify: looped batch commit: ") + cudaGetErrorString(se); return false; }
         }
-        h_segf_[sg] = h_segb_[r0];   // the segment's first row, as stage_batch leaves it (the commit graph's GDN launch reads these)
+        for (int t = 0; t < kQsaSegMaxRows + kVerifyMaxT; ++t) h_qseg_[t] = QsaSeg{-1, 0, 0, 0};
+        for (int sg = 0, r0 = 0; sg < run.S; r0 += run.lens[(size_t) sg], ++sg) {
+            const int n = run.lens[(size_t) sg], k = n_keep != nullptr ? kept(sg) : n, slot = run.slots[(size_t) sg];
+            const SessionState& sx = *slots_[(size_t) slot];
+            h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slot, r0, n, 0};
+            int32_t* c = h_commitb_ + (size_t) slot * CB;
+            c[0] = k;
+            c[1] = k - 1;
+            for (int64_t j = 0; j < CB - 2; ++j) c[2 + j] = j < k ? (int32_t) (run.pos0[(size_t) sg] + j) : -1;
+            for (int j = 0; j < n; ++j) {
+                const int t = r0 + j;
+                h_qseg_[t] = QsaSeg{slot, r0, n, 0};
+                SegRow& e = h_segb_[t];
+                e.gdn = (float*) ((uintptr_t) sx.gdn_state - (uintptr_t) sx.gdn_ord0 * gdn_floats * sizeof(float));
+                e.row0 = r0; e.j = j; e.n = n; e.n_keep = k; e.slot = slot; e.pos = (int32_t) (run.pos0[(size_t) sg] + j);
+                e.tree_parent = nullptr;
+            }
+            h_segf_[sg] = h_segb_[r0];   // the segment's first row, as stage_batch leaves it (the commit graph's GDN launch reads these)
+        }
+        for (int sg = run.S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     }
-    for (int sg = run.S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     std::atomic_thread_fence(std::memory_order_seq_cst);
     order_after_commit();
     cudaGraphExec_t cex = commit_lp_[lkey_of((uint64_t) run.R, pc.idx)];
     if (cex == nullptr) { err = "verify: a looped piece's commit graph is gone"; return false; }
+    if (!loop_commit_open_) { loop_commit_open_ = true; loop_commit_t0_ = t0; }
     const cudaError_t le = cudaGraphLaunch(cex, cs_);
     if (le != cudaSuccess) { err = std::string("verify: looped commit launch: ") + cudaGetErrorString(le); return false; }
     if (ple_stage() && pc.a <= 1 && 1 < pc.b)   // (the PLE history the commit leaves is known from the tokens: it advances now)
@@ -462,10 +500,7 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
                 sx.ple_prev[1] = run.tokens[(size_t) (r0 + j)];
             }
         }
-    const cudaError_t se = cudaStreamSynchronize(cs_);
-    if (se != cudaSuccess) { err = std::string("verify: looped batch commit: ") + cudaGetErrorString(se); return false; }
-    ms_commit += ms_since(t0);
-    return true;
+    return true;   // (the graph runs beside the caller: loop_commit_end waits for it)
 }
 
 // ================================ ROUTING OVERLAP (--exp loop_overlap=1) ================================
@@ -548,6 +583,14 @@ std::string Verifier::loop_report() {
         std::snprintf(b, sizeof b, "loop piece %d: layers [%lld, %lld) %s %.3f ms/window\n", p.idx, (long long) p.a, (long long) p.b,
                       p.tail ? "tail" : p.pass == 0 ? "pass 0" : ("pass " + std::to_string(p.pass)).c_str(), ms);
         out += b;
+        if ((size_t) p.idx < p.v->loop_bd_.size()) {   // the piece's boundary: dm_begin + places, launch, the wait after the last ring, dm_end
+            LoopBd& d = p.v->loop_bd_[(size_t) p.idx];
+            const double w = (double) loop_windows_;
+            std::snprintf(b, sizeof b, "loop piece %d boundary: dm_begin %.3f launch %.3f tail wait %.3f dm_end %.3f ms/window\n", p.idx,
+                          d.begin / w, d.launch / w, d.sync / w, d.end / w);
+            out += b;
+            d = LoopBd{};
+        }
         if ((size_t) p.idx < p.v->loop_ms_.size()) p.v->loop_ms_[(size_t) p.idx] = 0.0;
     }
     char b[96];

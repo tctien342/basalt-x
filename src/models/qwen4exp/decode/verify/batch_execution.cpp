@@ -218,6 +218,9 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     using namespace basalt::kernels;
     const int R = last_t_;   // the window's rows
     const bool dm = dm_ != nullptr && batch_dm_ && R <= dm_rows_;
+    LoopBd bd;   // (a looped piece's boundary clocks: only read when pc != nullptr)
+    Clock::time_point bt = pc != nullptr ? Clock::now() : Clock::time_point{};
+    const auto lap = [&](double& into) { if (pc != nullptr) { const Clock::time_point n = Clock::now(); into += std::chrono::duration<double, std::milli>(n - bt).count(); bt = n; } };
     // (a piece's rings are its own, numbered from pc->ring0, and the peer's persistent window serves exactly those)
     if (dm && !dm_begin(err, nullptr, pc != nullptr ? l1 - l0 : 0)) return false;
     if (dm && !dm_stage_places(err)) {
@@ -225,6 +228,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
         (void) peer_released();
         return false;
     }
+    lap(bd.begin);
     order_after_commit();
     set_head_keep(0);   // the slots sample with their own parameters: every row exact
     if (ar_on() && h_plan_err_ != nullptr) *(volatile uint32_t*) h_plan_err_ = 0;
@@ -234,6 +238,7 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
         err = std::string("verify: batch launch: ") + cudaGetErrorString(le);
         return false;
     }
+    lap(bd.launch);
     (void) cudaStreamQuery(cs_);
     volatile uint32_t* const seq = h_seq_;
     volatile uint32_t* const flag = h_flag_;
@@ -315,12 +320,20 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
     const bool tail_sample = l1 >= g_->n_layers;   // (a looped piece that ends before the head leaves its rows to the pieces after it)
     if (tail_sample && !sample_rows(R, err, false)) return false;
     progress_at("verify batch: waiting for the GPU to finish the window", R);
+    if (pc != nullptr) bt = Clock::now();   // (the clock for the wait after the last ring starts here)
     const cudaError_t se = cudaStreamSynchronize(cs_);
+    lap(bd.sync);
     const bool dm_ok = !dm || dm_end(err);
+    lap(bd.end);
+    if (pc != nullptr) {
+        if ((int) loop_bd_.size() <= pc->idx) loop_bd_.resize((size_t) pc->idx + 1);
+        LoopBd& t = loop_bd_[(size_t) pc->idx];
+        t.begin += bd.begin; t.launch += bd.launch; t.sync += bd.sync; t.end += bd.end;
+    }
     if (!window_intact(err) || !dm_ok) return false;
     if (se != cudaSuccess) { err = std::string("verify batch: ") + cudaGetErrorString(se); return false; }
     if (!ar_plan_intact(err)) return false;
-    if (prof_on_) collect_profile();
+    if (prof_on_) collect_profile(pc);
     ++windows;
     return true;
 }
@@ -368,7 +381,7 @@ bool Verifier::commit_slots_begin(const int* n_keep, std::string& err) {
 }
 
 bool Verifier::commit_slots_end(std::string& err) {
-    if (loop_commit_done_) { loop_commit_done_ = false; return true; }   // the looped window's pieces were all committed by begin
+    if (loop_commit_done_) { loop_commit_done_ = false; return loop_commit_end(err); }   // the looped window's pieces were launched by begin
     const OnDevice on_device(device_);
     const cudaError_t se = cudaStreamSynchronize(cs_);
     if (se != cudaSuccess) { err = std::string("verify: batch commit: ") + cudaGetErrorString(se); return false; }

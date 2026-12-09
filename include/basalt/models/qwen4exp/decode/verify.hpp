@@ -483,6 +483,8 @@ public:
         double s[2][kProfPer] = {};
         double gpu = 0;
         int runs = 0;
+        static constexpr int kPieces = 4;
+        double piece_gpu[kPieces] = {};   ///< looped windows: the first-to-last stamp span (ns) of each piece's run (gp<i> on the PW line)
     };
     PwStages pw_take() {
         PwStages r = pw_;
@@ -619,7 +621,7 @@ private:
     int64_t last_pos_b_[basalt::kernels::kVerifyMaxT] = {};
     struct LoopPiece;
     bool capture_batch(int R, std::string& err, const LoopPiece* pc = nullptr);
-    void collect_profile();   // --profile: add the last window's stamps to prof_sum_
+    void collect_profile(const LoopPiece* pc = nullptr);   // --profile: add the last run's stamps to prof_sum_ (a looped piece: its own layers only)
     bool capture_commit_batch(int R, std::string& err, const LoopPiece* pc = nullptr);
     /// `flag_slots` (looped pieces): the REAL slot of each segment, whose ucen / LoRA mask / max thinking / rope offset / sampling the
     /// rows carry while `slots` names the sessions (loop sessions) whose state the rows use; null: the same.
@@ -671,14 +673,19 @@ private:
     struct LoopRun { int piece = 0; int R = 0, S = 0; std::vector<int> slots, lens, keep_of; std::vector<int64_t> pos0; std::vector<int32_t> tokens; };
     std::vector<LoopRun> loop_runs_;
     bool loop_commit_pending_ = false;    ///< a looped window ran and is not committed
-    bool loop_commit_done_ = false;       ///< commit_slots_begin committed every piece: commit_slots_end has nothing left
+    bool loop_commit_done_ = false;       ///< commit_slots_begin launched every piece's commit: commit_slots_end waits for them (loop_commit_end)
+    bool loop_commit_open_ = false;       ///< this verifier has a looped commit graph in flight (the host tables it reads must stay as they are)
+    std::chrono::steady_clock::time_point loop_commit_t0_;   ///< its first launch
     std::vector<double> loop_ms_;         ///< per piece: host ms summed since loop_report
+    struct LoopBd { double begin = 0, launch = 0, sync = 0, end = 0; };   ///< host ms of a piece's boundary: dm_begin + places, launch, the wait after the last ring, dm_end
+    std::vector<LoopBd> loop_bd_;         ///< per piece, summed since loop_report
     int64_t loop_windows_ = 0;
     bool loop_plan(std::string& err);     ///< builds loop_plan_ from the chain (once)
     bool loop_run_piece(const LoopPiece& pc, const int* slot_ids, const int* flag_slots, const int* lens, int S,
                         const int32_t* tokens, const int64_t* pos0, PoolMultiFn pool, void* user, int32_t* out, std::string& err);
     bool loop_commit(const int* n_keep, std::string& err);
-    bool loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, std::string& err);
+    bool loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, bool restage, std::string& err);
+    bool loop_commit_end(std::string& err);   ///< waits for every verifier's looped commit graphs
     void loop_release();
     /// --exp loop_overlap=1 (off by default; loop_overlap_every=N sets the log period in looped windows, default 200): per core layer, how
     /// much of a pass's routed experts a row shares with the previous pass's picks for the same token (host side, in batch_launch's

@@ -249,10 +249,14 @@ std::string DecodeEvents::report() {
     return out;
 }
 
-void Verifier::collect_profile() {
+void Verifier::collect_profile(const LoopPiece* pc) {
     const ModelGeometry& g = *g_;
     basalt::core::device_copy(prof_h_.data(), prof_, prof_h_.size() * 8, cudaMemcpyDeviceToHost);
     const int64_t L = g.n_layers;
+    // a looped piece stamps only its own layers [l0, l1): the rows outside are the earlier runs' and are not added again; the head's
+    // stamps (row L) are this run's only when the piece reaches the head
+    const int64_t l0 = pc != nullptr ? pc->a : 0, l1 = pc != nullptr ? pc->b : L;
+    const bool head = l1 >= L;
     auto at = [&](int64_t l, int i) { return prof_h_[(size_t) (l * kProfPer + i)]; };
     double before[2][kProfPer];
     if (pw_on_) std::copy(&prof_sum_[0][0], &prof_sum_[0][0] + 2 * kProfPer, &before[0][0]);
@@ -261,7 +265,7 @@ void Verifier::collect_profile() {
     const auto gap = [](unsigned long long to, unsigned long long from) {
         return (from != 0 && to != 0 && to >= from) ? (double) (to - from) : 0.0;
     };
-    for (int64_t l = 0; l < L; ++l) {
+    for (int64_t l = l0; l < l1; ++l) {
         const int kind = is_qsa_layer(g, l) ? 1 : 0;
         unsigned long long prev = at(l, 0);
         for (int i = 1; i <= 24; ++i) {
@@ -270,7 +274,7 @@ void Verifier::collect_profile() {
             prof_sum_[kind][i] += (double) (x - prev);
             prev = x;
         }
-        if (l + 1 < L) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
+        if (l + 1 < l1) prof_sum_[kind][25] += gap(at(l + 1, 0), at(l, 24));
         // slot 30: the time CUDA1's done word was seen (device-planned tail), stamped by whichever launch polls it: the
         // TAG combine (production: inside stage 24) or dm_wait_kernel (--wait-stats: inside stage 23).  The CUDA1-bound
         // part of that stage moves to stage 30.
@@ -292,26 +296,28 @@ void Verifier::collect_profile() {
             prof_sum_[kind][1] -= gap(at(l, 1), at(l, 0));   // (hc-read0 shown split)
         }
     }
-    prof_sum_[0][26] += gap(at(L, 1), at(L, 0));
-    prof_graph0_ += gap(at(0, 0), at(L, 2));
+    if (head) prof_sum_[0][26] += gap(at(L, 1), at(L, 0));
+    if (pc == nullptr) prof_graph0_ += gap(at(0, 0), at(L, 2));
     if (pw_on_) {   // this run's share of the sums, for the window's PW line
         for (int k = 0; k < 2; ++k)
             for (int i = 0; i < kProfPer; ++i) pw_.s[k][i] += prof_sum_[k][i] - before[k][i];
-        pw_.gpu += gap(at(L, 1), at(0, 0));
+        const double span = gap(head ? at(L, 1) : at(l1 - 1, 24), at(l0, 0));   // (a piece that ends before the head: its last layer's combine)
+        pw_.gpu += span;
+        if (pc != nullptr && pc->idx < PwStages::kPieces) pw_.piece_gpu[pc->idx] += span;
         ++pw_.runs;
     }
     DecodeGaps& dg = decode_gaps();
-    if (dg.draft_end != 0 && at(0, 0) > dg.draft_end) {
-        dg.d2v += (double) (at(0, 0) - dg.draft_end);
+    if (dg.draft_end != 0 && at(l0, 0) > dg.draft_end) {
+        dg.d2v += (double) (at(l0, 0) - dg.draft_end);
         ++dg.n_d2v;
         dg.hms[28] += gap(at(L, 4), at(L, 3)) / 1e6;          // the commit's GPU span
         dg.hms[29] += gap(at(L, 4), dg.draft_end) / 1e6;      // the commit still running after the draft
         dg.hms[30] += gap(at(L, 3), dg.verify_prev_end) / 1e6;   // the window's end to the commit's start
     }
-    dg.verify_prev_end = at(L, 1);
+    if (head) dg.verify_prev_end = at(L, 1);
     dg.draft_end = 0;
-    dg.verify_end = at(L, 1);
-    ++prof_windows_;
+    if (head) dg.verify_end = at(L, 1);
+    if (head) ++prof_windows_;   // (a looped window counts once, at its tail)
 }
 
 }  // namespace basalt::core
