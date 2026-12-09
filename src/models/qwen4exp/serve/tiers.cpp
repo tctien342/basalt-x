@@ -158,9 +158,10 @@ int64_t QfnEngine::peer_swaps() const {
 }
 
 // --peer-adapt-every: the peer tiers' own swap round at a window boundary, once their last round's copies landed.  It runs
-// on the windows' thread at the same boundary (round_begin, after ba_join) as the round inside xq_round, so no window runs
-// and no adaptive copy job reads the tier meanwhile; the peer's refill copies run on its own refill stream over its own
-// link, and the residency reaches the next window through dm_sync as it does today.
+// on the windows' thread at the same boundary (round_begin, after ba_join) as the round inside xq_round, and adapt_step skips
+// it while the worker queues CUDA0's copies, so no window runs and no other thread reads the tier or the expert source
+// meanwhile; the peer's refill copies run on its own refill stream over its own link, and the residency reaches the next
+// window through dm_sync as it does today.
 bool QfnEngine::peer_round(std::string& e) {
     if (o.peer_adapt_every <= 0 || !peer.valid() || ba_win - peer_win < o.peer_adapt_every || !peer_landed()) return true;
     const Clock::time_point t0 = Clock::now();

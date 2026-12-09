@@ -126,7 +126,9 @@ bool QfnEngine::adapt_step(std::string& e) {
             acted = true;
         }
     }
-    if (ok && peer_win != ba_win) {   // --peer-adapt-every: the peer tiers' own round, once their copies landed
+    // --peer-adapt-every: the peer tiers' own round, once their copies landed; not beside the worker queuing CUDA0's copies
+    // (step 1 -> 2 just handed it the round), so nothing else reads the expert source or the round meanwhile
+    if (ok && peer_win != ba_win && !ba_job) {
         std::string perr;
         const int64_t pr0 = pa_rounds;
         if (!peer_round(perr)) { basalt::log::error("basalt serve", "%s", perr.c_str()); ok = false; }
