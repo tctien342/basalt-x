@@ -485,6 +485,9 @@ public:
         pw_ = PwStages{};
         return r;
     }
+    /// The host copy of the stamps (ns, `layer * kProfPer + stage`, n_layers * kProfPer + 8 words) of this verifier's LAST run:
+    /// `collect_profile` overwrites it after every run (the solo window, a batch window), so it is the last run's only.
+    const std::vector<unsigned long long>& prof_host() const { return prof_h_; }
 
 private:
     struct WindowRecorder;

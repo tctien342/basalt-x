@@ -125,6 +125,16 @@ struct ExpertDispatch {
     int64_t multi_misses = 0;      ///< distinct (layer, expert) pairs the CPU computed in verify windows
     int64_t multi_entries = 0;     ///< routed (token, expert) entries the CPU served in verify windows
     int64_t cpu_layers = 0;        ///< verify-window layers with any CPU job (the others need no CPU pool wait)
+    /// The LAST verify window's per-layer dispatch, indexed by the model layer (`layers` at the call; sized lazily to the
+    /// layer + 1, each entry overwritten by the next window's call of that layer): distinct CPU jobs, CPU entries, peer
+    /// entries, CUDA0 cache hits, and the layer's host span (us) from the end of the job build to the end of the peer's
+    /// finish (the pool run + CUDA1's wait).  `lw_calls` counts every such call (phase_log=2 checks it against the stamps).
+    std::vector<int16_t> lw_jobs, lw_cent, lw_peer, lw_vram;
+    std::vector<float> lw_run_us;
+    int64_t lw_calls = 0;
+    /// per verify-window layer: EMA (1/64 per window) of the layer having any CPU job; read by --tier-policy cost
+    /// (serve/tiers.cpp).  Sized lazily with 1.0; updated only in verify windows (where `cpu_layers` is counted).
+    std::vector<float> cpu_any;
     /// Multi-GPU: the second GPU's tier.  Its experts are computed there instead of on the CPU (kind 2).
     PeerExperts* peer = nullptr;
     int64_t peer_entries = 0;      ///< routed entries the peer served in verify windows

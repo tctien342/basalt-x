@@ -468,6 +468,9 @@ private:
     void apply_pending(bool wait, bool exchanges = true);
     void rank_swaps(std::vector<Swap>& swaps, bool across);
     void rank_once(std::vector<Swap>& swaps, size_t room);
+    const float* rank_usage();   // the counts the rounds rank by: drive.d.usage (--tier-policy hot) or the cost-weighted copy
+    std::vector<float> rank_u_{};
+    bool rank_u_ok_ = false;     // rank_u_ is this round's: cleared where a round starts
     bool adapt();
     void xq_settle();
     bool xq_round(std::vector<Swap>* ranked = nullptr);
@@ -711,6 +714,20 @@ private:
     void pw_begin(bool solo, int slots, int rows);
     void pw_run_done();
     void pw_emit(Clock::time_point now, const PwSnap& s1);
+    // --exp phase_log=2 (phase_log.cpp): per-layer `PL` lines, one set every 256 decode windows
+    struct PlLayer {
+        int64_t n = 0, any = 0, jobs = 0, cent = 0, peer = 0, vram = 0, n30 = 0, lp0 = 0, lp1 = 0, lpc = 0;
+        double run = 0, t20 = 0, t24 = 0, t30 = 0, t24c = 0, t24z = 0;   // us sums
+    };
+    struct PlBucket { int64_t n = 0; double tail = 0, run = 0; };   // layers by their CPU job count (8 = 8 or more)
+    int pl_level_ = -1;                 ///< --exp phase_log, read on the first window
+    std::vector<PlLayer> pl_layer_;
+    PlBucket pl_hist_[9];
+    int pl_win_ = 0;                    ///< windows joined since the last write
+    int64_t pl_skip_ = 0;               ///< windows left out (stamps and dispatch arrays not of one run) since the last write
+    int64_t pl_calls_ = 0;              ///< drive.d.lw_calls at the last join
+    void pl_window(const std::vector<unsigned long long>* const* src, int ns, bool bad);
+    void pl_flush();
     struct DispSnap { double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, run = 0; int64_t misses = 0, entries = 0, hits = 0, pcie = 0, peer = 0; } bt_ds{};   ///< the dispatch counters at the last window report
     int slots_running_ = 1;            ///< the slots of the last round
 

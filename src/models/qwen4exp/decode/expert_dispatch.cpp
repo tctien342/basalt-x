@@ -279,6 +279,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     }
     const auto c2 = std::chrono::steady_clock::now();
     int njobs = 0;
+    int lw_ent = 0, lw_pe = 0, lw_vr = 0;   // this layer's CPU entries, peer entries and CUDA0 hits (the lw_ arrays)
     for (int64_t t = 0; t < n_tok; ++t)
         for (int64_t j = 0; j < k; ++j) {
             const int64_t i = t * k + j;
@@ -297,9 +298,9 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             }
             d.map.note((int) d.layers, (int) e);
             if (kind[i] >= 0) {             // CUDA0, PCIe, or a peer result staged into this row below
-                if (kind[i] == 0) ++d.cache_hits;
+                if (kind[i] == 0) { ++d.cache_hits; ++lw_vr; }
                 else ++d.offload_entries;   // PCIe or another GPU
-                if (kind[i] == 2 && d.peer != nullptr) ++d.peer_entries;
+                if (kind[i] == 2 && d.peer != nullptr) { ++d.peer_entries; ++lw_pe; }
                 // multi-GPU: a direct peer launch is writing this row right now - zeroing it would race it;
                 // dec_batch: copy_rows_from_mapped_kernel already zeroes kind 0/1 rows on the GPU;
                 // ext: the GPU reads only the CPU rows
@@ -332,6 +333,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             jb.out[jb.nt] = row;
             ++jb.nt;
             ++d.multi_entries;
+            ++lw_ent;
         }
     const auto c3 = std::chrono::steady_clock::now();
     // the pool takes at most kMaxSplitMulti jobs a batch
@@ -361,6 +363,24 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     if (njobs > 0 && n_tok > 12 && !d.fixed_costs) d.cpu_us_expert += 0.02 * (1e3 * ms(c3, c4) / (double) njobs - d.cpu_us_expert);   // (what the pool took a job: a wide window's)
     d.multi_misses += njobs;
     if (njobs > 0) ++d.cpu_layers;
+    if (d.layers >= 0 && d.layers < 4096) {   // this layer's row of the last window's per-layer arrays, and its CPU-job EMA
+        const size_t li = (size_t) d.layers;
+        if (d.lw_jobs.size() <= li) {
+            d.lw_jobs.resize(li + 1, 0);
+            d.lw_cent.resize(li + 1, 0);
+            d.lw_peer.resize(li + 1, 0);
+            d.lw_vram.resize(li + 1, 0);
+            d.lw_run_us.resize(li + 1, 0.f);
+        }
+        if (d.cpu_any.size() <= li) d.cpu_any.resize(li + 1, 1.0f);
+        d.lw_jobs[li] = (int16_t) njobs;
+        d.lw_cent[li] = (int16_t) lw_ent;
+        d.lw_peer[li] = (int16_t) lw_pe;
+        d.lw_vram[li] = (int16_t) lw_vr;
+        d.lw_run_us[li] = (float) (1e3 * ms(c3, c4));
+        d.cpu_any[li] += ((njobs > 0 ? 1.f : 0.f) - d.cpu_any[li]) / 64.f;
+        ++d.lw_calls;
+    }
     ++d.layers;
     d.experts += n_tok * k;
 }
