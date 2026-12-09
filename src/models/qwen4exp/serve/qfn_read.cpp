@@ -20,11 +20,11 @@ constexpr int kFullRing = 1 << 20;
 
 // Looped Qwen4 / FN (see README): the most rows a looped read's chunk may have (the host buffers below hold that many).  The looped
 // core is the loop file's (Options::loop_core_lb / loop_core_hi; Verifier::set_loop gets the same).
-constexpr int64_t kLoopRows = 4096;
+constexpr int64_t kLoopRows = 4096;   // Looped Qwen4 (loop file v1); Looped FN takes the prompt path's own chunk (loop_chunk)
 // The chunks of a looped read whose pieces are in flight at once on a layer split (one host set each).
 constexpr int kLoopInFlight = 2;
 
-// The host rows one chunk's pieces pass on, each [kLoopRows][hc * n_embd] floats of mapped portable pinned memory (the
+// The host rows one chunk's pieces pass on, each [rows][hc * n_embd] floats of mapped portable pinned memory (the
 // loop ops and the pieces' copies address them directly from every card): X carries a piece's output to the next piece,
 // A the anchor (the state before the core), SP the previous pass's output, S0 pass 0's (LoopCD's reference: Looped Qwen4 only).  Chunk c of a read uses set
 // c % kLoopInFlight (set 0 alone on one card); a set is allocated by the first looped read that uses it, freed at exit.
@@ -33,22 +33,29 @@ struct LoopHost {
     float* a = nullptr;
     float* sp = nullptr;
     float* s0 = nullptr;
+    int64_t rows = 0;   // the rows each buffer holds
     ~LoopHost() {
         for (float* p : {x, a, sp, s0})
             if (p != nullptr) (void) cudaFreeHost(p);
     }
-    bool ensure(int64_t row_floats, bool with_s0, std::string& e) {
-        if (x != nullptr && (s0 != nullptr || !with_s0)) return true;
+    // `n` rows per buffer; a set that holds fewer is freed and allocated again (no read is in flight: the caller is between reads)
+    bool ensure(int64_t row_floats, int64_t n, bool with_s0, std::string& e) {
+        if (x != nullptr && rows >= n && (s0 != nullptr || !with_s0)) return true;
+        if (rows < n)
+            for (float** p : {&x, &a, &sp, &s0})
+                if (*p != nullptr) { (void) cudaFreeHost(*p); *p = nullptr; }
         for (float** p : {&x, &a, &sp, &s0})
-            if ((*p == nullptr && (p != &s0 || with_s0)) && basalt::core::host_alloc((void**) p, (size_t) (kLoopRows * row_floats) * sizeof(float),
+            if ((*p == nullptr && (p != &s0 || with_s0)) && basalt::core::host_alloc((void**) p, (size_t) (n * row_floats) * sizeof(float),
                                          cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
                 (void) cudaGetLastError();
-                e = "looped read: the host rows' buffers (" + std::string(with_s0 ? "4" : "3") + " x " + std::to_string(kLoopRows * row_floats * 4 >> 20) + " MiB of pinned memory)";
+                e = "looped read: the host rows' buffers (" + std::string(with_s0 ? "4" : "3") + " x " + std::to_string(n * row_floats * 4 >> 20) + " MiB of pinned memory)";
                 for (float* q : {x, a, sp, s0})
                     if (q != nullptr) (void) cudaFreeHost(q);
                 x = a = sp = s0 = nullptr;
+                rows = 0;
                 return false;
             }
+        rows = std::max(rows, n);
         return true;
     }
 };
@@ -375,10 +382,13 @@ bool QfnRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& p
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
     head.on_chunk = on_chunk;
     // a looped slot's part is read chunk by chunk through the looped sequence (read_looped), never across the tier cards
-    const int64_t lchunk = loop_slot_ >= 0 ? loop_chunk() : 0;
+    const int64_t lchunk = loop_slot_ >= 0 ? loop_chunk(b0 - a0) : 0;
     const SplitPlan split = lchunk > 0 ? SplitPlan{} :
         split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
-    bool ok = lend(b0 - a0, e, lchunk > 0 ? lchunk : split.chunk, lchunk > 0 ? 0 : split.head);
+    // Looped Qwen4 lends its fixed chunk; Looped FN lends what the part needs, as a plain read does (a layout that covers the part is kept: a fixed
+    // chunk would lend and refill the cache's slots again whenever the part's size changes), and read_looped takes the layout's chunk if smaller
+    const bool fixed_loan = lchunk > 0 && rt_.o.loop_version != 2;
+    bool ok = lend(b0 - a0, e, fixed_loan ? lchunk : lchunk > 0 ? 0 : split.chunk, lchunk > 0 ? 0 : split.head);
     bool ran = true;
     if (ok) {
         if (lchunk > 0) ok = read_looped(a0, b0, lchunk, e);
@@ -430,10 +440,18 @@ bool QfnRead::read_part(int64_t a0, int64_t b0, std::string& e) {
 // card, each taking the oldest chunk whose next piece is its own).  Piece i of chunk c starts after piece i of chunk c - 1,
 // so every session and layer sees its runs in chunk order; a chunk starts when the chunk kLoopInFlight before it is done,
 // which frees its host set.  On one card this is the serial order.
-int64_t QfnRead::loop_chunk() const {
-    int64_t c = std::min<int64_t>({kLoopRows, rt_.o.prefill_chunk, rt_.read_cap()});
-    if (c >= 256) c = c / 256 * 256;
-    return std::max<int64_t>(c, 1);
+// Looped Qwen4: a fixed chunk of at most kLoopRows.  Looped FN (one card, every layer's experts stream again for every chunk and every piece, so a
+// chunk's cost per row falls with its size): the plain read's chunking of the part (equal chunks on the 256 grid, at most the prompt path's
+// chunk cap), so a prompt below the cap is one chunk and a long one has the fewest.  `--exp loop_chunk=N` caps it (4096 = the first port's).
+int64_t QfnRead::loop_chunk(int64_t tokens) const {
+    if (rt_.o.loop_version != 2) {
+        int64_t c = std::min<int64_t>({kLoopRows, rt_.o.prefill_chunk, rt_.read_cap()});
+        if (c >= 256) c = c / 256 * 256;
+        return std::max<int64_t>(c, 1);
+    }
+    int64_t cap = std::min<int64_t>(rt_.o.prefill_chunk, rt_.read_cap());
+    if (const int64_t x = (int64_t) basalt::core::exp_flag("loop_chunk", 0); x > 0) cap = std::min(cap, x);
+    return std::max<int64_t>(serve_loans::one_card_chunks(tokens, cap, false, false).first, 1);
 }
 
 // a view of the solo session of `stage` carrying the slot's loop session of `pass` there: what a loop piece's prompt path
@@ -494,7 +512,7 @@ bool QfnRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e)
     const size_t F = stg.size() > 1 ? kLoopInFlight : 1;   // the chunks in flight, one host set each
     if (chunk < 1) return false;
     for (size_t f = 0; f < F; ++f)
-        if (!loop_host((int) f).ensure(row_floats, !fn, e)) return false;
+        if (!loop_host((int) f).ensure(row_floats, fn ? chunk : kLoopRows, !fn, e)) return false;
 
     // the pieces of one chunk, in order
     struct Piece {
