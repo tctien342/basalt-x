@@ -10,8 +10,9 @@
 //               B  out x rank  BF16, row-major
 //
 // The delta of a module on an input row x is  y += scale * B (A x).  A kind the engine does not run yet makes the
-// adapter not runnable (it is listed, a request for it is refused); an unknown kind, in_proj_a/b or a malformed file is
-// a load error.
+// adapter not runnable (it is listed, a request for it is refused); an unknown kind or a malformed file is a load error.
+// in_proj_a / in_proj_b (the GDN gates' inputs, one value per value head) and the router (mlp.gate, one logit per
+// expert) are modules like the others: their delta is added before the gate nonlinearity / the top-k reads the rows.
 #pragma once
 
 #include <cmath>
@@ -29,20 +30,20 @@ enum Kind : uint32_t {
     kQ = 1, kK = 2, kV = 3, kO = 4,                                // full-attention q/k/v/o_proj
     kGdnQkv = 5, kGdnZ = 6, kGdnA = 7, kGdnB = 8, kGdnOut = 9,     // linear attention in_proj_qkv/z/a/b, out_proj
     kShGate = 10, kShUp = 11, kShDown = 12,                        // shared_expert gate/up/down_proj
-    kKindCount = 13,
+    kRouter = 13,                                                  // mlp.gate: the router's expert logits
+    kKindCount = 14,
 };
 
 inline const char* kind_name(uint32_t k) {
     static const char* const names[kKindCount] = {"lm_head", "q_proj", "k_proj", "v_proj", "o_proj", "in_proj_qkv",
                                                   "in_proj_z", "in_proj_a", "in_proj_b", "out_proj",
                                                   "shared_expert.gate_proj", "shared_expert.up_proj",
-                                                  "shared_expert.down_proj"};
+                                                  "shared_expert.down_proj", "mlp.gate"};
     return k < kKindCount ? names[k] : "?";
 }
 
-/// The kinds this build applies: the head, full attention q/k/v/o, linear attention qkv/z/out, the shared expert.
-/// in_proj_a/b (the GDN gates' inputs, computed inside the gate kernels) are refused when the file is read.
-inline bool kind_runs(uint32_t k) { return k < kKindCount && k != kGdnA && k != kGdnB; }
+/// The kinds this build applies: every kind of the enum.
+inline bool kind_runs(uint32_t k) { return k < kKindCount; }
 
 constexpr int kMaxAdapters = 31;   // one bit each in a request's `lora=` mask (and in a conversation's profile, << 1)
 constexpr uint32_t kMaxRank = 64;
@@ -100,8 +101,6 @@ inline std::string parse(const std::string& name, const std::vector<char>& bytes
         const std::string where = "module " + std::to_string(i) + " (" + kind_name(m.kind) + ", layer " +
                                   std::to_string(m.layer) + "): ";
         if (m.kind >= kKindCount) return where + "unknown kind " + std::to_string(m.kind);
-        if (m.kind == kGdnA || m.kind == kGdnB)
-            return where + "in_proj_a/in_proj_b adapters are not supported (the GDN gate inputs)";
         if (m.rank < 1 || m.rank > kMaxRank) return where + "rank must be 1.." + std::to_string(kMaxRank);
         if (!std::isfinite(m.scale)) return where + "non-finite scale";
         if (m.kind == kHead) {

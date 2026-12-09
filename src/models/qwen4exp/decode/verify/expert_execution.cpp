@@ -15,7 +15,8 @@ namespace basalt::core {
 using namespace verify_detail;
 
 // The device-planned tail's window start: residency tables, the flag words, and the peer card's persistent window.
-bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
+bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
+    if (steps <= 0) steps = dm_->rings;
     if (!dm_sync(err)) return false;
     decode_events().stamp(4);
     if (gm) gm->mark(13);
@@ -40,7 +41,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
         pa.ptr = dm_->ptab; pa.lay = dm_->lay; pa.n_expert = (int) g_->n_expert; pa.k = (int) ss_->k;
         pa.k_wide = wide_win_ ? wide_k_ : 0; pa.first_wide = (int) wide_from_;
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
-        pa.steps = (int) dm_->rings; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
+        pa.steps = (int) steps; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
         pa.rq = dm_->rq; pa.rs = dm_->rs;
         if (gs_nk0_ > 0) {
             pa.mix = gs_mix_; pa.mseq_m = dm_->h_w + 48; pa.mdone_m = dm_->h_w + 52;
@@ -64,7 +65,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm) {
         pa.ptr = x.ptab; pa.lay = x.lay; pa.n_expert = (int) g_->n_expert; pa.k = (int) ss_->k;
         pa.k_wide = wide_win_ ? wide_k_ : 0; pa.first_wide = (int) wide_from_;
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
-        pa.steps = (int) dm_->rings; pa.scratch = x.pscr; pa.arrive = x.parr; pa.diag_m = x.h_w + 32;
+        pa.steps = (int) steps; pa.scratch = x.pscr; pa.arrive = x.parr; pa.diag_m = x.h_w + 32;
         pa.rq = x.rq; pa.rs = x.rs;
         if (!basalt::kernels::dec_moe_zero_words(x.parr, 16, x.ps) ||
             !basalt::kernels::dec_moe_peer_launch(pa, x.pblocks, x.ps, dm_->pq2)) {

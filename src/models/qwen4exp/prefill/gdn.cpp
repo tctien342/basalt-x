@@ -10,10 +10,10 @@ using namespace detail;
 
 // y (T rows) += the slot's LoRA modules of the current layer (one slot per chunk: its mask for every row); a decision's run takes
 // the row kernels at any T (the window kernels of a chunk of 64 rows or fewer sum in another order)
-bool Prefill::Run::Chunk::lora(int kind, const void* x, const float* x2, int input, float* y) {
+bool Prefill::Run::Chunk::lora(int kind, const void* x, const float* x2, int input, float* y, int ldy) {
     if (owner.lora_ == 0 || m.lora_scr == nullptr) return true;
     try {
-        basalt::kernels::lora_apply(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_);
+        basalt::kernels::lora_apply(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_, ldy);
     } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
     return true;
 }
@@ -60,6 +60,10 @@ bool Prefill::Run::Chunk::gdn(const core::LayerView& v) {
         if (!bf16_proj(m.gemm, wa, m.mixed_bf, m.ab, T, v.name("ssm_alpha.weight"), err, 2 * HV)) return false;
         if (!bf16_proj(m.gemm, wb, m.mixed_bf, m.ab + HV, T, v.name("ssm_beta.weight"), err, 2 * HV)) return false;
     }
+    // in_proj_a / in_proj_b adapters: onto the alpha | beta rows before the gates' softplus / sigmoid read them
+    if (!lora(lora::kGdnA, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.ab, 2 * (int) HV) ||
+        !lora(lora::kGdnB, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.ab + HV, 2 * (int) HV))
+        return false;
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;

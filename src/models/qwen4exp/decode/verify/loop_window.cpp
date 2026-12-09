@@ -17,6 +17,7 @@
 #include "common.hpp"
 #include "record.hpp"
 #include "expert_plan.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/progress.hpp"
 #include "basalt/kernels/elementwise.hpp"
@@ -69,8 +70,9 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     if (g_ == nullptr || ss_ == nullptr) { err = "verify: set_loop before init"; return false; }
     if (!slots_.empty()) { err = "verify: set_loop after init_slots"; return false; }
     const ModelGeometry& g = *g_;
-    if (dev == nullptr || back == nullptr || dev->passes < 2 || dev->passes > 3 || dev->hc != (int) g.hc || dev->n != (int) g.n_embd) {
-        err = "verify: set_loop needs the loop weights of 2 or 3 passes at the model's width and the loop-back rows";
+    if (dev == nullptr || back == nullptr || dev->passes < 2 || dev->passes > (dev->semantics == 2 ? 8 : 3) || dev->hc != (int) g.hc ||
+        dev->n != (int) g.n_embd) {
+        err = "verify: set_loop needs the loop weights of 2 or 3 passes (semantics 2: up to 8) at the model's width and the loop-back rows";
         return false;
     }
     if (core_lb < 1 || core_le <= core_lb || core_le >= g.n_layers) {
@@ -79,9 +81,9 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     }
     for (int m = 0; m < dev->n_mix; ++m)
         if (dev->mix_layer[m] < core_lb || dev->mix_layer[m] >= core_le) { err = "verify: set_loop: a mixer layer is outside the core"; return false; }
-    if (dm_ != nullptr && (dm_->pdev >= 0 || !dm_->xp.empty() || gs_nk0_ > 0)) {
-        // a piece serves only its own layers' rings: a peer card's persistent window of the whole stage would wait for the rest
-        err = "verify: looped windows do not run with a peer expert tier or the GDN mixer split";
+    if (dm_ != nullptr && gs_nk0_ > 0) {
+        // (a peer expert tier is fine: a piece launches the peer's persistent window for its own rings, see batch_launch)
+        err = "verify: looped windows do not run with the GDN mixer split";
         return false;
     }
     const OnDevice on_device(device_);
@@ -105,7 +107,8 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
         loop_anchor_ = holds_cl ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
         loop_s0_ = holds_last ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
         loop_sp_ = holds_cl || holds_last ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
-        loop_scratch_ = b.take<uint8_t>(loop_scratch_bytes((int) MT));
+        loop_scratch_ = b.take<uint8_t>(dev->semantics == 2 ? loop_scratch_bytes((int) MT, *dev) : loop_scratch_bytes((int) MT));
+        loop_deltas_ = dev->semantics == 2 ? b.take<float>(loop_deltas_bytes((int) MT) / sizeof(float)) : nullptr;
         for (int p = 1; p < passes; ++p) {
             LoopRep r;
             r.qkv = b.take<float>((uint64_t) (ng * MT * C)); r.h = b.take<float>((uint64_t) (ng * MT * C));
@@ -120,6 +123,7 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
         (void) cudaGetLastError();
         loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
         loop_scratch_ = nullptr;
+        loop_deltas_ = nullptr;
         err = "verify: the loop's device buffers (" + std::to_string(count.used >> 20) + " MiB) do not fit";
         return false;
     }
@@ -136,6 +140,14 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     loop_back_ = back;
     loop_g0_ = g0; loop_ng_ = ng; loop_q0_ = q0; loop_nq_ = nq;
     (void) row_bytes;
+    ov_ = LoopOverlap{};
+    ov_.on = exp_flag("loop_overlap", 0) != 0;
+    ov_.every = std::max(1, (int) exp_flag("loop_overlap_every", 200));
+    if (ov_.on) {
+        ov_.layer.assign((size_t) (core_le - core_lb), LoopOverlap::Acc{});
+        ov_.prev.assign((size_t) (core_le - core_lb) * (size_t) max_t_ * LoopOverlap::kK, -1);
+        ov_.prev_rows.assign((size_t) (core_le - core_lb), 0);
+    }
     basalt::log::info("basalt verify", "looped windows: %d passes over layers [%lld, %lld); this stage [%lld, %lld) holds %lld GDN and "
                       "%lld QSA core layers, %.1f MiB of loop buffers", passes, (long long) core_lb, (long long) core_le,
                       (long long) lb_, (long long) le_, (long long) ng, (long long) nq, (double) count.used / 1048576.0);
@@ -153,7 +165,13 @@ void Verifier::loop_release() {
     loop_arena_ = nullptr;
     loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
     loop_scratch_ = nullptr;
+    loop_deltas_ = nullptr;
     loop_rep_.clear();
+}
+
+void Verifier::set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32_t coda_bit) {
+    for (int p = 0; p < 8; ++p) loop_pass_bits_[p] = pass_bits != nullptr && p < n_passes ? pass_bits[p] : 0u;
+    loop_coda_bit_ = coda_bit;
 }
 
 // ================================ THE RECORDER'S HOOKS ================================
@@ -179,7 +197,12 @@ bool Verifier::WindowRecorder::loop_before(int64_t l) {
             loop_flush(v_.R_, v_.bo_, v_.inj2_, v_.loop_anchor_, T, D, cs);
         } else {
             if (entry) loop_entry(v_.R_, v_.bo_, v_.inj2_, v_.loop_anchor_, v_.loop_sp_, pass_, T, D, v_.loop_scratch_, cs);
-            if (mixer) loop_mixer(v_.R_, v_.bo_, v_.inj2_, v_.loop_sp_, mi, pass_, T, D, v_.loop_scratch_, cs);
+            if (D.semantics == 2) {   // the pass's mixer deltas all read the previous pass's output (= loop_sp_ after the entry): once, up front
+                if (entry) loop_mix_deltas(v_.loop_sp_, pass_, T, D, v_.loop_deltas_, v_.loop_scratch_, cs);
+                if (mixer) loop_mix_apply(v_.R_, v_.bo_, v_.inj2_, v_.loop_deltas_ + (size_t) mi * T * HC * N, mi, pass_, T, D, cs);
+            } else if (mixer) {
+                loop_mixer(v_.R_, v_.bo_, v_.inj2_, v_.loop_sp_, mi, pass_, T, D, v_.loop_scratch_, cs);
+            }
         }
     } catch (const std::exception& e) {
         err = std::string("verify loop op: ") + e.what();
@@ -194,6 +217,7 @@ bool Verifier::WindowRecorder::loop_after() {
     using namespace basalt::kernels;
     if (b_ != v_.loop_ch_) return true;
     const LoopDev& D = *v_.loop_dev_;
+    if (D.semantics == 2) { after_loop_op_ = false; return true; }   // no s0, no LoopCD: the next piece's entry reads the pending state
     if (cvec().covers(b_ - 1)) { err = "verify: looped windows do not run with a control vector on layer " + std::to_string(b_ - 1); return false; }
     try {
         if (pass_ == 0) {   // s0 = the model's own output of the core; the first pass's mixers read it as s_prev
@@ -327,6 +351,8 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     loop_commit_pending_ = false;
     loop_commit_done_ = false;
     loop_runs_.clear();
+    for (Verifier* v : st)
+        if (v->ov_.on) v->ov_window_begin();
     for (const LoopPiece& pc : loop_plan_) {
         // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots)
         const int* ids = pc.pass == 0 ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
@@ -346,6 +372,8 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     }
     ++loop_windows_;
     loop_commit_pending_ = true;
+    for (Verifier* v : st)
+        if (v->ov_.on && ++v->ov_.windows % v->ov_.every == 0) v->ov_log("periodic");
     return true;
 }
 
@@ -358,7 +386,7 @@ bool Verifier::loop_run_piece(const LoopPiece& pc, const int* slot_ids, const in
     const Clock::time_point t0 = Clock::now();
     if (!stage_batch(slot_ids, lens, S, tokens, pos0, err, flag_slots, &pc)) return false;
     const int R = last_t_;
-    if (!batch_launch(exec_lp_[lkey_of(bkey(R), pc.idx)], pc.a, pc.b, pool, user, err)) return false;
+    if (!batch_launch(exec_lp_[lkey_of(bkey(R), pc.idx)], pc.a, pc.b, pool, user, err, &pc)) return false;
     if (pc.out == kLpHead) {
         // (the rows were sampled behind the piece's graph, in batch_launch)
         for (int t = 0; t < R; ++t) out[t] = ((volatile int32_t*) h_out_)[t];
@@ -378,15 +406,46 @@ bool Verifier::loop_run_piece(const LoopPiece& pc, const int* slot_ids, const in
 
 bool Verifier::loop_commit(const int* n_keep, std::string& err) {
     loop_commit_pending_ = false;
-    for (const LoopRun& r : loop_runs_) {
-        const LoopPiece& pc = loop_plan_[(size_t) r.piece];
-        if (!pc.v->loop_commit_piece(r, pc, n_keep, err)) return false;
+    // The commit graphs read the staging tables from host memory, so pieces whose tables are the same (pass 0 and the tail: every segment
+    // on its real slot) are launched back to back and the stream is waited for only before a different set of tables replaces them; the last
+    // group is left running beside the drafts, as a plain window's commit is, and commit_slots_end waits for it.  (The pieces' commits touch
+    // disjoint state, so their order does not matter.)
+    const auto same = [](const LoopRun& x, const LoopRun& y) {
+        return x.S == y.S && x.slots == y.slots && x.lens == y.lens && x.pos0 == y.pos0 && x.keep_of == y.keep_of;
+    };
+    const size_t n = loop_runs_.size();
+    std::vector<char> launched(n, 0);
+    for (size_t i = 0; i < n; ++i) {
+        if (launched[i]) continue;
+        Verifier* const v = loop_plan_[(size_t) loop_runs_[i].piece].v;
+        bool first = true;
+        for (size_t j = i; j < n; ++j) {
+            const LoopRun& r = loop_runs_[j];
+            if (launched[j] || loop_plan_[(size_t) r.piece].v != v || !same(loop_runs_[i], r)) continue;
+            launched[j] = 1;
+            if (!v->loop_commit_piece(r, loop_plan_[(size_t) r.piece], n_keep, first, err)) return false;
+            first = false;
+        }
     }
     loop_commit_done_ = true;
     return true;
 }
 
-bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, std::string& err) {
+bool Verifier::loop_commit_end(std::string& err) {
+    bool ok = true;
+    for (const LoopPiece& p : loop_plan_) {
+        Verifier* const v = p.v;
+        if (!v->loop_commit_open_) continue;
+        v->loop_commit_open_ = false;
+        const OnDevice on_device(v->device_);
+        const cudaError_t se = cudaStreamSynchronize(v->cs_);
+        v->ms_commit += ms_since(v->loop_commit_t0_);
+        if (se != cudaSuccess && ok) { err = std::string("verify: looped batch commit: ") + cudaGetErrorString(se); ok = false; }
+    }
+    return ok;
+}
+
+bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, bool restage, std::string& err) {
     using namespace basalt::kernels;
     const OnDevice on_device(device_);
     if (!commit_flush(err)) return false;
@@ -399,30 +458,37 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
     if (n_keep != nullptr)
         for (int sg = 0; sg < run.S; ++sg)
             if (kept(sg) < 1 || kept(sg) > run.lens[(size_t) sg]) { err = "verify: commit count out of range"; return false; }
-    for (int t = 0; t < kQsaSegMaxRows + kVerifyMaxT; ++t) h_qseg_[t] = QsaSeg{-1, 0, 0, 0};
-    for (int sg = 0, r0 = 0; sg < run.S; r0 += run.lens[(size_t) sg], ++sg) {
-        const int n = run.lens[(size_t) sg], k = n_keep != nullptr ? kept(sg) : n, slot = run.slots[(size_t) sg];
-        const SessionState& sx = *slots_[(size_t) slot];
-        h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slot, r0, n, 0};
-        int32_t* c = h_commitb_ + (size_t) slot * CB;
-        c[0] = k;
-        c[1] = k - 1;
-        for (int64_t j = 0; j < CB - 2; ++j) c[2 + j] = j < k ? (int32_t) (run.pos0[(size_t) sg] + j) : -1;
-        for (int j = 0; j < n; ++j) {
-            const int t = r0 + j;
-            h_qseg_[t] = QsaSeg{slot, r0, n, 0};
-            SegRow& e = h_segb_[t];
-            e.gdn = (float*) ((uintptr_t) sx.gdn_state - (uintptr_t) sx.gdn_ord0 * gdn_floats * sizeof(float));
-            e.row0 = r0; e.j = j; e.n = n; e.n_keep = k; e.slot = slot; e.pos = (int32_t) (run.pos0[(size_t) sg] + j);
-            e.tree_parent = nullptr;
+    if (restage) {   // (a different set of tables: the graphs launched with the previous set are done reading them first)
+        if (loop_commit_open_) {
+            const cudaError_t se = cudaStreamSynchronize(cs_);
+            if (se != cudaSuccess) { err = std::string("verify: looped batch commit: ") + cudaGetErrorString(se); return false; }
         }
-        h_segf_[sg] = h_segb_[r0];   // the segment's first row, as stage_batch leaves it (the commit graph's GDN launch reads these)
+        for (int t = 0; t < kQsaSegMaxRows + kVerifyMaxT; ++t) h_qseg_[t] = QsaSeg{-1, 0, 0, 0};
+        for (int sg = 0, r0 = 0; sg < run.S; r0 += run.lens[(size_t) sg], ++sg) {
+            const int n = run.lens[(size_t) sg], k = n_keep != nullptr ? kept(sg) : n, slot = run.slots[(size_t) sg];
+            const SessionState& sx = *slots_[(size_t) slot];
+            h_qseg_[kQsaSegMaxRows + sg] = QsaSeg{slot, r0, n, 0};
+            int32_t* c = h_commitb_ + (size_t) slot * CB;
+            c[0] = k;
+            c[1] = k - 1;
+            for (int64_t j = 0; j < CB - 2; ++j) c[2 + j] = j < k ? (int32_t) (run.pos0[(size_t) sg] + j) : -1;
+            for (int j = 0; j < n; ++j) {
+                const int t = r0 + j;
+                h_qseg_[t] = QsaSeg{slot, r0, n, 0};
+                SegRow& e = h_segb_[t];
+                e.gdn = (float*) ((uintptr_t) sx.gdn_state - (uintptr_t) sx.gdn_ord0 * gdn_floats * sizeof(float));
+                e.row0 = r0; e.j = j; e.n = n; e.n_keep = k; e.slot = slot; e.pos = (int32_t) (run.pos0[(size_t) sg] + j);
+                e.tree_parent = nullptr;
+            }
+            h_segf_[sg] = h_segb_[r0];   // the segment's first row, as stage_batch leaves it (the commit graph's GDN launch reads these)
+        }
+        for (int sg = run.S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     }
-    for (int sg = run.S; sg < segf_cap_; ++sg) { h_segf_[sg] = SegRow{}; h_segf_[sg].j = 1; }   // no segment: its blocks exit
     std::atomic_thread_fence(std::memory_order_seq_cst);
     order_after_commit();
     cudaGraphExec_t cex = commit_lp_[lkey_of((uint64_t) run.R, pc.idx)];
     if (cex == nullptr) { err = "verify: a looped piece's commit graph is gone"; return false; }
+    if (!loop_commit_open_) { loop_commit_open_ = true; loop_commit_t0_ = t0; }
     const cudaError_t le = cudaGraphLaunch(cex, cs_);
     if (le != cudaSuccess) { err = std::string("verify: looped commit launch: ") + cudaGetErrorString(le); return false; }
     if (ple_stage() && pc.a <= 1 && 1 < pc.b)   // (the PLE history the commit leaves is known from the tokens: it advances now)
@@ -434,10 +500,74 @@ bool Verifier::loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const 
                 sx.ple_prev[1] = run.tokens[(size_t) (r0 + j)];
             }
         }
-    const cudaError_t se = cudaStreamSynchronize(cs_);
-    if (se != cudaSuccess) { err = std::string("verify: looped batch commit: ") + cudaGetErrorString(se); return false; }
-    ms_commit += ms_since(t0);
-    return true;
+    return true;   // (the graph runs beside the caller: loop_commit_end waits for it)
+}
+
+// ================================ ROUTING OVERLAP (--exp loop_overlap=1) ================================
+
+void Verifier::ov_window_begin() {
+    std::fill(ov_.prev_rows.begin(), ov_.prev_rows.end(), 0);
+}
+
+// One ring of a looped piece: `ids` are its rows' picks (row-major, K a row).  A core layer's pass-p picks are compared per row with
+// the stored pass-(p-1) picks of the same token (the looped rows are the window's first rows in every pass), then stored.
+void Verifier::ov_step(const LoopPiece& pc, int64_t l, const int32_t* ids, int rows, int K, int n_cpu, double wait_ms, double pool_ms) {
+    if ((size_t) pc.idx >= ov_.piece.size()) ov_.piece.resize((size_t) pc.idx + 1);
+    LoopOverlap::Piece& p = ov_.piece[(size_t) pc.idx];
+    p.a = pc.a; p.b = pc.b; p.pass = pc.pass; p.tail = pc.tail;
+    p.steps += 1; p.cpu += n_cpu; p.wait_ms += wait_ms; p.pool_ms += pool_ms;
+    constexpr int KK = LoopOverlap::kK;
+    if (pc.tail || l < loop_cl_ || l >= loop_ch_ || K < 1 || K > KK || rows < 1 || rows > max_t_) return;
+    const size_t c = (size_t) (l - loop_cl_);
+    int32_t* const prev = ov_.prev.data() + c * (size_t) max_t_ * KK;
+    const int have = ov_.prev_rows[c];
+    if (pc.pass >= 1 && have > 0) {
+        LoopOverlap::Acc& a = ov_.layer[c];
+        for (int t = 0; t < std::min(rows, have); ++t) {
+            const int32_t* x = ids + (size_t) t * K;
+            const int32_t* y = prev + (size_t) t * KK;
+            int vx = 0, vy = 0, sh = 0;
+            for (int i = 0; i < K; ++i) {
+                if (x[i] < 0) continue;
+                ++vx;
+                for (int j = 0; j < KK; ++j) sh += y[j] == x[i];
+            }
+            for (int j = 0; j < KK; ++j) vy += y[j] >= 0;
+            const int un = vx + vy - sh;
+            a.n += 1; a.shared += sh; a.valid += vx; a.uni += un; a.jac += un > 0 ? (double) sh / un : 1.0;
+        }
+    }
+    for (int t = 0; t < rows; ++t)
+        for (int i = 0; i < KK; ++i) prev[(size_t) t * KK + i] = i < K ? ids[(size_t) t * K + i] : -1;
+    ov_.prev_rows[c] = rows;
+}
+
+void Verifier::ov_log(const char* why) {
+    if (!ov_.on || ov_.windows <= 0) return;
+    LoopOverlap::Acc tot;
+    std::string s;
+    for (size_t c = 0; c < ov_.layer.size(); ++c) {
+        const LoopOverlap::Acc& a = ov_.layer[c];
+        tot.n += a.n; tot.shared += a.shared; tot.valid += a.valid; tot.jac += a.jac; tot.uni += a.uni;
+        if (a.n <= 0) continue;
+        char b[64];
+        std::snprintf(b, sizeof b, " %lld:%.2f/%.2f/%.1f", (long long) loop_cl_ + (long long) c, a.shared / a.valid, a.jac / a.n, a.uni / a.n);
+        s += b;
+    }
+    if (tot.n > 0) {
+        basalt::log::info("basalt verify", "loop overlap (%s) after %lld looped windows, %.0f row-pairs: mean shared/K %.3f, Jaccard %.3f, union %.1f",
+                          why, (long long) ov_.windows, tot.n, tot.shared / tot.valid, tot.jac / tot.n, tot.uni / tot.n);
+        basalt::log::info("basalt verify", "loop overlap per layer (layer:shared/K:jaccard:union):%s", s.c_str());
+    } else {
+        basalt::log::info("basalt verify", "loop overlap (%s) after %lld looped windows: no pass >= 1 pairs yet", why, (long long) ov_.windows);
+    }
+    for (size_t i = 0; i < ov_.piece.size(); ++i) {
+        const LoopOverlap::Piece& p = ov_.piece[i];
+        if (p.steps <= 0) continue;
+        basalt::log::info("basalt verify", "loop overlap piece %zu [%lld,%lld) %s: per window %.1f CPU-pool entries, host wait %.3f ms, pool %.3f ms (%.1f layers)",
+                          i, (long long) p.a, (long long) p.b, p.tail ? "tail" : p.pass == 0 ? "pass 0" : ("pass " + std::to_string(p.pass)).c_str(),
+                          p.cpu / (double) ov_.windows, p.wait_ms / (double) ov_.windows, p.pool_ms / (double) ov_.windows, p.steps / (double) ov_.windows);
+    }
 }
 
 // ================================ PROFILE ================================
@@ -453,6 +583,14 @@ std::string Verifier::loop_report() {
         std::snprintf(b, sizeof b, "loop piece %d: layers [%lld, %lld) %s %.3f ms/window\n", p.idx, (long long) p.a, (long long) p.b,
                       p.tail ? "tail" : p.pass == 0 ? "pass 0" : ("pass " + std::to_string(p.pass)).c_str(), ms);
         out += b;
+        if ((size_t) p.idx < p.v->loop_bd_.size()) {   // the piece's boundary: dm_begin + places, launch, the wait after the last ring, dm_end
+            LoopBd& d = p.v->loop_bd_[(size_t) p.idx];
+            const double w = (double) loop_windows_;
+            std::snprintf(b, sizeof b, "loop piece %d boundary: dm_begin %.3f launch %.3f tail wait %.3f dm_end %.3f ms/window\n", p.idx,
+                          d.begin / w, d.launch / w, d.sync / w, d.end / w);
+            out += b;
+            d = LoopBd{};
+        }
         if ((size_t) p.idx < p.v->loop_ms_.size()) p.v->loop_ms_[(size_t) p.idx] = 0.0;
     }
     char b[96];

@@ -181,6 +181,10 @@ bool Prefill::Run::Chunk::gdn_multi(const core::LayerView& v) {
         if (!bf16_proj(m.gemm, wa, m.mixed_bf, m.ab, T, v.name("ssm_alpha.weight"), err, 2 * HV)) return false;
         if (!bf16_proj(m.gemm, wb, m.mixed_bf, m.ab + HV, T, v.name("ssm_beta.weight"), err, 2 * HV)) return false;
     }
+    // in_proj_a / in_proj_b adapters: onto the alpha | beta rows before the gates' softplus / sigmoid read them
+    if (!lora(lora::kGdnA, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.ab, 2 * (int) HV) ||
+        !lora(lora::kGdnB, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.ab + HV, 2 * (int) HV))
+        return false;
     gdn_gates(m.ab, (const float*) wdt->data, (const float*) wsa->data, m.gate, m.beta, T, m.cs, (int) HV);
     const basalt::kernels::GdnGate act = g.gdn_gate_silu ? basalt::kernels::GdnGate::Silu : basalt::kernels::GdnGate::Sigmoid;
     const int64_t K = HV * g.ssm_state_size;

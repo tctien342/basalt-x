@@ -3,12 +3,24 @@
 
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/program/options.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
+
+#include <string>
+#include <vector>
 
 namespace basalt::models::qwen4exp {
 
-/// Looped-Qwen4's core: the layers [12, 28) a looped request runs again (the .bsltloop's core_start / core_end).
-inline constexpr int64_t kLoopCoreLb = 12, kLoopCoreHi = 28;
+/// The hidden loop adapters' names in --lora order: pass 1 .. depth-1, then the coda (pass 0).
+inline std::string loop_lora_name(int pass) { return pass > 0 ? "loop-pass" + std::to_string(pass) : std::string("loop-coda"); }
+/// The mask bit a registered adapter has (its position in --lora order), -1 when none: the hidden loop adapters' bits are
+/// `lora_bit_of(loop_lora_name(p))`.  Valid once the adapters are registered (load/weights.cpp).
+inline int lora_bit_of(const std::string& name) {
+    const std::vector<std::string>& n = kernels::lora_names();
+    for (size_t i = 0; i < n.size(); ++i)
+        if (n[i] == name) return (int) i;
+    return -1;
+}
 
 struct Options : CommonOptions {
     /// The forms the pack's weights are in, from its sections (qfn_run): the prompt path's readers and buffers follow them.
@@ -156,6 +168,22 @@ struct Options : CommonOptions {
     /// is off, 2 or 3 runs a request with `loop=1` through the core layers that many times and needs FILE's passes to equal N.
     std::string loop_file;
     int loop_depth = 1;
+    /// --loop-seats N: the loop seats (looped conversations whose extra passes are in VRAM at once); 0 = by the file: version 1
+    /// (Looped-Qwen4) 4 seats at depth 2 and 2 at depth 3, version 2 (Looped FN) 1 (a seat is ~250 MiB there).
+    int loop_seats = 0;
+    /// What finish_flags reads from the loop file's header: its version and the core [lb, hi) the looped request runs again
+    /// (Qwen4 12..28, FN 16..32), and the bytes that load after the expert cache is sized (the file, the hidden adapters,
+    /// the replay rows, scratch and graphs; cache_size.cpp adds them to its reserve).
+    int loop_version = 1;
+    int64_t loop_core_lb = 12, loop_core_hi = 28;
+    int64_t loop_late_bytes = 0;
+    /// --loop-lora pass<p>=FILE (p = 1 .. depth-1) and coda=FILE (repeatable): the hidden adapters of a version 2 loop file (BSLTLORA
+    /// files written beside it by serve/engine/loop.py); a version 1 file has none.  finish_flags appends them to lora_files after
+    /// the user's under loop_lora_name(p) ("loop-pass1" .. , "loop-coda"): their mask bits are never requestable (lora_runnable), the
+    /// engine ORs them into the rows of the pass or of the coda, and a request's profile never holds them.  First index in
+    /// lora_files, -1: none.
+    std::vector<std::pair<std::string, std::string>> loop_lora_files;
+    int loop_lora_first = -1;
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere

@@ -62,8 +62,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     auto& main_cs = *context.main_cs;
     auto& ple_table = *context.ple_table;
 
-    // Looped-Qwen4: every prefill layout (here and later: the loans' sizing, the stages') carves the loop ops' scratch
-    if (o.loop_depth > 1) basalt::prefill::Prefill::set_loop_scratch(true);
+    // Looped Qwen4 / FN: every prefill layout (here and later: the loans' sizing, the stages') carves the loop ops' scratch
+    if (o.loop_depth > 1) basalt::prefill::Prefill::set_loop_scratch(true, o.loop_version);
 
     using basalt::core::SharedKvPages;
     using basalt::kernels::KvHostPools;
@@ -497,29 +497,33 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         }
     }
 
-    // ---- Looped-Qwen4 (--loop-depth 2 or 3): the loop seats' sessions.  A looped slot's extra passes 1 .. depth-1 each keep their own GDN
-    // rows and QSA K/V over the core layers [12, 28) of every stage (its part: [max(lo, 12), min(hi, 28))), sessions of the slots'
-    // kind appended after the o.batch real ones on every stage: engine slot index o.batch + seat * (depth - 1) + (pass - 1), the
-    // same on every stage (QfnEngine::loop_index).  Depth 3 has two seats, depth 2 four.  The stage holding layer 12 gives them
-    // their host leases (the pass's K/V pages, from the same pool as the slots'); the later stages' tables follow.  What they take
-    // is logged per device; one that does not fit is a start error (nothing else shrinks for it).
+    // ---- Looped Qwen4 / FN (--loop-depth 2 or 3): the loop seats' sessions.  A looped slot's extra passes 1 .. depth-1 each keep their own GDN
+    // rows and QSA K/V over the core layers [core_lb, core_hi) of the loop file (Qwen4 12..28, FN 16..32) of every stage (its part:
+    // [max(lo, core_lb), min(hi, core_hi))), sessions of the slots' kind appended after the o.batch real ones on every stage: engine slot
+    // index o.batch + seat * (depth - 1) + (pass - 1), the same on every stage (QfnEngine::loop_index).  --loop-seats sets the seats; by
+    // the file: Qwen4 two at depth 3 and four at depth 2, FN one (a seat is ~250 MiB there: 12 GDN + 4 QSA layers of a 512K slot).  The
+    // stage holding the core's first layer gives them their host leases (the pass's K/V pages, from the same pool as the slots'; a
+    // looped token takes `depth` cells of that pool, the real session's and one per extra pass); the later stages' tables follow.
+    // What they take is logged per device; one that does not fit is a start error (nothing else shrinks for it).  They are carved before
+    // the expert cache is sized, so their VRAM is the cache's.
     if (o.loop_depth > 1) {
         if (o.batch < 1 || bslot_ss.empty())
             return fatal_start_error("--loop-depth " + std::to_string(o.loop_depth) + " needs the batch slots, and they are off");
         const int passes = o.loop_depth;
-        const int seats = passes == 3 ? 2 : 4;   // four loop sessions per stage (measured fit with f16 indexer keys, 512K)
+        const int64_t core_lb = o.loop_core_lb, core_hi = o.loop_core_hi;
+        const int seats = o.loop_seats > 0 ? o.loop_seats : o.loop_version == 2 ? 1 : passes == 3 ? 2 : 4;   // (Qwen4: four loop sessions per stage, measured fit with f16 indexer keys, 512K)
         const size_t n_loop = (size_t) seats * (size_t) (passes - 1);
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
             const int64_t hi = k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le;
-            if (std::max(lo, kLoopCoreLb) >= std::min(hi, kLoopCoreHi))
+            if (std::max(lo, core_lb) >= std::min(hi, core_hi))
                 return fatal_start_error("--loop-depth: stage " + std::to_string(k) + " [" + std::to_string(lo) + ", " + std::to_string(hi) +
-                                         ") holds none of the loop's core layers [" + std::to_string(kLoopCoreLb) + ", " + std::to_string(kLoopCoreHi) + ")");
+                                         ") holds none of the loop's core layers [" + std::to_string(core_lb) + ", " + std::to_string(core_hi) + ")");
         }
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;
-            const int64_t lo = std::max<int64_t>(k == 0 ? 0 : stages[k - 1]->lb, kLoopCoreLb);
-            const int64_t hi = std::min<int64_t>(k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le, kLoopCoreHi);
+            const int64_t lo = std::max<int64_t>(k == 0 ? 0 : stages[k - 1]->lb, core_lb);
+            const int64_t hi = std::min<int64_t>(k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le, core_hi);
             const basalt::core::OnDevice on_k(dev);
             const int64_t cap = slot_cap[0];
             const uint64_t bytes = basalt::core::slot_state_bytes(g, cap, lo, hi);
@@ -562,9 +566,12 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 return fatal_start_error("--loop-depth: the loop sessions' initialization on CUDA" + std::to_string(dev) + " did not complete");
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
-            basalt::log::info("basalt generate", "loop: %zu loop sessions (%d seat%s, depth %d) on CUDA%d, layers [%lld, %lld): %.2f GiB (%.2f GiB each); "
+            basalt::log::info("basalt generate", "loop: %zu loop sessions (%d seat%s, depth %d) on CUDA%d, layers [%lld, %lld): %.1f MiB (%.1f MiB each); "
                               "%.2f GiB free", n_loop, seats, seats == 1 ? "" : "s", passes, dev, (long long) lo, (long long) hi,
-                              (double) (bytes * n_loop) / 1073741824.0, (double) bytes / 1073741824.0, (double) fb / 1073741824.0);
+                              (double) (bytes * n_loop) / 1048576.0, (double) bytes / 1048576.0, (double) fb / 1073741824.0);
+            if (k == 0 && shared_pages != nullptr)
+                basalt::log::info("basalt generate", "loop: a looped token takes %d cells of the shared KV pool (the slot's and one per extra pass; "
+                                  "the loop sessions' layers share the cell's page ids, no second pool)", passes);
             if (k == 0) slot_kv_cuda0 += bytes * n_loop;
         }
     }

@@ -126,6 +126,7 @@ void QfnEngine::pw_emit(Clock::time_point now, const PwSnap& s1) {
                 for (int i = 0; i < basalt::core::Verifier::kProfPer; ++i) st.s[k][i] += x.s[k][i];
             st.gpu += x.gpu;
             st.runs += x.runs;
+            for (int k = 0; k < basalt::core::Verifier::PwStages::kPieces; ++k) st.piece_gpu[k] += x.piece_gpu[k];
             return true;
         };
         for (basalt::core::Verifier* v = &ver; v != nullptr && take(v); v = v->next_stage()) {}
@@ -153,6 +154,8 @@ void QfnEngine::pw_emit(Clock::time_point now, const PwSnap& s1) {
     putd("cycle", cycle);
     putd("run", pw_.run);
     putd("gpu", st.gpu / 1e6);
+    for (int k = 0; k < basalt::core::Verifier::PwStages::kPieces; ++k)   // looped windows: each piece's GPU span
+        if (st.piece_gpu[k] > 0) putd(("gp" + std::to_string(k)).c_str(), st.piece_gpu[k] / 1e6);
     putd("draft_h", pw_.draft);
     putd("draft_g", dd(s1.dgpu, s0.dgpu));
     putd("commit_h", pw_.commit);

@@ -57,12 +57,12 @@ struct LoopPiece {
     const kernels::LoopDev* dev = nullptr;   ///< this device's loop weights (needed by pass >= 1 and loop_cd)
     int64_t lb = 0, le = 0;                  ///< the layers this run reads, inside the stage's range
     int pass = 0;                            ///< 0: a pass-0 piece (anchor tap / s0); 1..P-1: entry and mixers of that pass
-    int64_t core_lb = 12, core_le = 28;      ///< the looped core [core_lb, core_le)
+    int64_t core_lb = 12, core_le = 28;      ///< the looped core [core_lb, core_le) (the loop file's: Qwen4 12..28, FN 16..32)
     const float* in = nullptr;    ///< rows the piece starts from (null: the tokens' embeddings / image rows; needs lb == 0)
     float* out = nullptr;         ///< the rows after layer le - 1 are copied here (null: none)
     float* anchor = nullptr;      ///< pass 0, lb <= core_lb < le: the rows before layer core_lb go here; pass >= 1 entry reads it
     float* s_prev = nullptr;      ///< pass >= 1: entry (lb == core_lb) writes the rows it started from here, mixers read it; at core_le written when write_sprev
-    float* s0 = nullptr;          ///< pass 0: written at core_le when write_sprev; loop_cd reads it
+    float* s0 = nullptr;          ///< pass 0: written at core_le when write_sprev and s0 is set; loop_cd reads it (semantics 2 has no LoopCD: null)
     bool write_sprev = false;     ///< at core_le (the piece contains layer core_le - 1): rows -> s_prev (pass 0: also s0)
     bool loop_cd = false;         ///< at core_le, after write_sprev: rows <- loop_cd(rows, s0)
     bool last = false;            ///< the piece ends at the model's last layer (needs le == n_layers and no successor stage):
@@ -135,8 +135,9 @@ public:
     }
     /// Layouts made from now on (`init`, `relayout`, `bytes_needed`, `layout_fits`) carve the loop ops' scratch
     /// (`kernels::loop_scratch_bytes(chunk)`) after their buffers; off (the default): layouts and byte counts are unchanged.
-    /// Call once before sizing/init.  Needed by any prefill that runs a piece with loop ops (pass >= 1, loop_cd).
-    static void set_loop_scratch(bool on);
+    /// Call once before sizing/init.  Needed by any prefill that runs a piece with loop ops (pass >= 1, loop_cd).  `semantics`
+    /// is the loop file's (1 Looped-Qwen4, 2 Looped FN): semantics 2 also carves the rows of one mixer's deltas.
+    static void set_loop_scratch(bool on, int semantics = 1);
 
     /// The share of the streamed experts' bytes DMA-able straight from pinned RAM (1 = all); sizes the prompt path's
     /// lend cap.

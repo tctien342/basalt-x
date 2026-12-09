@@ -372,7 +372,13 @@ void QfnSession::set_rope_profile(int profile) {
     if (e_.mtp_on) e_.mtp.set_rope_profile(b_, p);
 }
 
-uint32_t QfnSession::lora_runnable() const { return basalt::kernels::lora_runnable_mask(); }
+// (a Looped FN loop file's hidden adapters, the last bits, are the engine's: a request never names them)
+uint32_t QfnSession::lora_runnable() const {
+    uint32_t hidden = 0;
+    if (e_.o.loop_lora_first >= 0)
+        for (int p = 0; p < e_.o.loop_depth; ++p) hidden |= 1u << (e_.o.loop_lora_first + p);
+    return basalt::kernels::lora_runnable_mask() & ~hidden;
+}
 
 void QfnSession::set_lora(uint32_t mask) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_slot_state(k, b_).lora = mask;

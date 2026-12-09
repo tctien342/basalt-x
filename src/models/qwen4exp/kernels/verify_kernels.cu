@@ -102,7 +102,8 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
                                                           const uint16_t* __restrict__ wb,
                                                           const float* __restrict__ dt,
                                                           const float* __restrict__ ssm_a, float* __restrict__ gate,
-                                                          float* __restrict__ beta, int n, int h_v, int T) {
+                                                          float* __restrict__ beta, int n, int h_v, int T,
+                                                          const float* __restrict__ da, const float* __restrict__ db) {
     pdl_wait();
     const int row = blockIdx.x * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     if (row >= 2 * h_v) return;
@@ -135,8 +136,10 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_kernel(const float* __restric
         for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
         if (lane != 0) continue;
         if (is_beta) {
+            if (db != nullptr) a += db[(size_t) t * h_v + r];   // (in_proj_b adapter deltas)
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
         } else {
+            if (da != nullptr) a += da[(size_t) t * h_v + r];   // (in_proj_a)
             const float v = a + dt[r];
             const float sp = v > 20.0f ? v : log1pf(__expf(v));
             gate[(size_t) t * h_v + r] = sp * ssm_a[r];
@@ -151,7 +154,8 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
                                                                    const uint16_t* __restrict__ wb,
                                                                    const float* __restrict__ dt,
                                                                    const float* __restrict__ ssm_a, float* __restrict__ gate,
-                                                                   float* __restrict__ beta, int n, int h_v, int T) {
+                                                                   float* __restrict__ beta, int n, int h_v, int T,
+                                                          const float* __restrict__ da, const float* __restrict__ db) {
     const int row = blockIdx.x * 2 + (threadIdx.x >> 5), lane = threadIdx.x & 31;
     const bool valid = row < 2 * h_v;
     const bool is_beta = row >= h_v;
@@ -190,8 +194,10 @@ __global__ void __launch_bounds__(64) gdn_ab_multi_unrolled_kernel(const float* 
         for (int o = 16; o > 0; o >>= 1) a += __shfl_xor_sync(0xffffffffu, a, o);
         if (lane != 0) continue;
         if (is_beta) {
+            if (db != nullptr) a += db[(size_t) t * h_v + r];   // (in_proj_b adapter deltas)
             beta[(size_t) t * h_v + r] = 1.0f / (1.0f + __expf(-a));
         } else {
+            if (da != nullptr) a += da[(size_t) t * h_v + r];   // (in_proj_a)
             const float v = a + dt[r];
             const float sp = v > 20.0f ? v : log1pf(__expf(v));
             gate[(size_t) t * h_v + r] = sp * ssm_a[r];
@@ -1045,24 +1051,25 @@ bool gdn_commit_lazy_none(CommitCtl* ctl) {
 
 
 static void gdn_ab_multi_tile(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
-                              float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
+                              float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream, const float* da,
+                              const float* db) {
     const unsigned blocks = (unsigned) ((2 * h_v + 1) / 2);
     if (n_embd == 32 * 8 * 10) {   // rows of 2560 take the unrolled kernel (the same bits)
         if (n_tok <= 4)
             launch_pdl(gdn_ab_multi_unrolled_kernel<4, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
-                       x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
+                       x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok, da, db);
         else if (n_tok <= 6)
             launch_pdl(gdn_ab_multi_unrolled_kernel<6, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
-                       x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
+                       x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok, da, db);
         else
             launch_pdl(gdn_ab_multi_unrolled_kernel<kVerifySegMaxT, 10>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
-                       x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
+                       x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok, da, db);
     } else if (n_tok <= 4) {
         launch_pdl(gdn_ab_multi_kernel<4>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
-                   x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
+                   x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok, da, db);
     } else {
         launch_pdl(gdn_ab_multi_kernel<kVerifySegMaxT>, dim3(blocks), dim3(64), 0, (cudaStream_t) stream,
-                   x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok);
+                   x, w_alpha, w_beta, dt, ssm_a, gate, beta, n_embd, h_v, n_tok, da, db);
     }
     check("gdn_ab_multi");
 }
@@ -1070,14 +1077,15 @@ static void gdn_ab_multi_tile(const float* x, const uint16_t* w_alpha, const uin
 // A window of more rows than a segment takes runs in tiles of kVerifySegMaxT rows (each row's dots are its own, so a
 // row's bits do not depend on the tile).
 void gdn_ab_multi(const float* x, const uint16_t* w_alpha, const uint16_t* w_beta, const float* dt, const float* ssm_a,
-                  float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream) {
+                  float* gate, float* beta, int n_embd, int h_v, int n_tok, void* stream, const float* da, const float* db) {
     if (n_embd % 8 != 0 || n_tok < 1 || n_tok > kVerifyMaxT) {
         basalt::log::error("basalt", "gdn_ab_multi: invalid arguments");
         std::exit(1);
     }
     for (int t0 = 0; t0 < n_tok; t0 += kVerifySegMaxT)
         gdn_ab_multi_tile(x + (size_t) t0 * n_embd, w_alpha, w_beta, dt, ssm_a, gate + (size_t) t0 * h_v,
-                          beta + (size_t) t0 * h_v, n_embd, h_v, std::min(kVerifySegMaxT, n_tok - t0), stream);
+                          beta + (size_t) t0 * h_v, n_embd, h_v, std::min(kVerifySegMaxT, n_tok - t0), stream,
+                          da != nullptr ? da + (size_t) t0 * h_v : nullptr, db != nullptr ? db + (size_t) t0 * h_v : nullptr);
 }
 
 void gdn_step_norm_multi(float* state, const float* h, int conv_channels, const float* gate, const float* beta,

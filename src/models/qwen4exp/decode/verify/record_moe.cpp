@@ -31,7 +31,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     using namespace basalt::kernels;
     if (g.dense()) return layer_tail(l);   // the feed-forward ran in `pre`
     const int n = T;
-    const uint32_t ring = (uint32_t) (l - v_.lb_ + 1);
+    const uint32_t ring = (uint32_t) (rord(l) + 1);
     const int64_t K = k_at(l);   // this layer's picks per row (the wide stride past the max-thinking boundary)
     const int64_t cap = (int64_t) n * K, capx = (int64_t) v_.max_t_ * k_plan();
     int32_t* pl = v_.plan_;

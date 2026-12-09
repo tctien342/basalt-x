@@ -8,7 +8,7 @@ import unittest
 import urllib.error
 import urllib.request
 from pathlib import Path
-from types import ModuleType
+from types import ModuleType, SimpleNamespace
 from unittest.mock import patch
 
 from serve.config import build_parser, load_config_file
@@ -61,6 +61,48 @@ class Variants(unittest.TestCase):
         self.assertEqual([lora.loop_info(i) for i in ({}, {"loop": 1}, {"loop": "x"}, {"loop": True})], [0, 0, 0, 0])
 
 
+# Looped FN: the shape of the production entry (adapters "multi" and "cyber", dict aliases with sampling `defaults`), the engine that
+# lists its hidden loop adapters after them, and a rope profile engine
+CYBER = {"temperature": 0.7, "top_p": 0.8, "top_k": 20, "presence_penalty": 1.5, "reasoning_effort": "none"}
+FN_PLAN = lora.parse_plan(
+    {"multi": {"kind": "lora", "path": "m"}, "cyber": {"kind": "lora", "path": "c"}},
+    {"fn": [], "fn-multi": ["multi"], "fn-cyber": {"adapters": ["cyber"], "defaults": CYBER}, "fn-hidden": {"adapters": [], "hidden": True}})
+FN_INFO = {"loop": 2, "lora": "multi:r,cyber:r,loop-pass1:r,loop-coda:r", "lora_kv": 15, "rope_context_profiles": 1}
+
+
+class FnVariants(unittest.TestCase):
+    def test_every_alias_has_a_looped_variant_with_its_defaults_and_hidden_adapters_are_nobody_s(self):
+        v = lora.variants(FN_PLAN, FN_INFO, {"multi": True, "cyber": True}, False, 2, True)
+        for name in ("fn", "fn-multi", "fn-cyber"):
+            plain, looped = v[name], v[name + ":looped"]
+            self.assertIsNone(looped.refused)
+            self.assertEqual((plain.loop, looped.loop), (0, 2))
+            self.assertEqual((looped.adapters, looped.lora, looped.kv, looped.defaults), (plain.adapters, plain.lora, plain.kv, plain.defaults))
+            self.assertLess(looped.lora, 1 << 2)                       # bits 0 and 1 are the user's; 2 and 3 are the engine's
+        self.assertEqual(dict(v["fn-cyber:looped"].defaults), CYBER)    # cyber keeps its sampling on the looped variant
+        self.assertNotIn("fn-hidden:looped", v)
+
+    def test_the_engine_never_offers_its_hidden_adapters_to_a_request(self):
+        engine = SimpleNamespace(info=FN_INFO)
+        self.assertEqual(ProcessEngine.lora_runnable(engine), 0b11)     # multi, cyber; not loop-pass1 / loop-coda
+        self.assertEqual(ProcessEngine.lora_runnable(SimpleNamespace(info={"lora": "multi:r,cyber:-"})), 0b01)
+        self.assertEqual(ProcessEngine.lora_runnable(SimpleNamespace(info={})), 0)
+
+    def test_the_512k_aliases_have_a_looped_variant(self):
+        v = lora.variants(FN_PLAN, FN_INFO, {"multi": True, "cyber": True}, False, 2, True)
+        for name in ("fn", "fn-multi", "fn-cyber"):
+            long_loop = v[name + "-512k:looped"]
+            self.assertIsNone(long_loop.refused)
+            self.assertEqual((long_loop.loop, long_loop.rope), (2, 1))
+            self.assertEqual((long_loop.adapters, long_loop.lora, long_loop.defaults),
+                             (v[name].adapters, v[name].lora, v[name].defaults))
+        self.assertEqual((v["fn-multi-512k"].loop, v["fn-multi-512k"].rope, v["fn-multi:looped"].rope), (0, 1, 0))
+        self.assertNotIn("fn-hidden-512k:looped", v)
+        v = lora.variants(FN_PLAN, {**FN_INFO, "rope_context_profiles": 0}, {"multi": True, "cyber": True}, False, 2, True)
+        self.assertNotIn("fn-multi-512k:looped", v)                     # no rope profiles: no such name
+        self.assertIn("fn-multi:looped", v)
+
+
 class Config(unittest.TestCase):
     def load(self, entry, shared=None):
         tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
@@ -77,6 +119,12 @@ class Config(unittest.TestCase):
         self.assertEqual((e.loop, e.loop_depth), ("/abs/loops", 1))             # the entry wins
         _, e = self.load({})
         self.assertEqual((e.loop, e.loop_depth), (None, None))
+
+    def test_a_looped_fn_entry_is_a_checkpoint_file_and_the_seats_an_engine_word(self):
+        tmp, e = self.load({"loop": "ckpt_final.safetensors", "loop-depth": 2, "loop-seats": 1})
+        self.assertEqual((e.loop, e.loop_depth, e.own_words), (str(tmp.resolve() / "ckpt_final.safetensors"), 2, ["--loop-seats", "1"]))
+        _, e = self.load({"loop": "ckpt_final.safetensors"}, {"loop-seats": 2})
+        self.assertEqual((e.loop_depth, e.shared_words), (None, ["--loop-seats", "2"]))
 
     def test_refusals(self):
         for entry, shared, why in (({"loop": "l", "loop-depth": 4}, {}, r"models\[0\]\.loop-depth: .*1 \(off\), 2 or 3"),
@@ -146,6 +194,63 @@ class EngineWords(unittest.TestCase):
         bad.engine_file = lambda *a: (_ for _ in ()).throw(ValueError("bad adapter file"))
         with self.assertRaisesRegex(ModelError, "loop: bad adapter file"):
             self.words(loops, 3, module=bad)
+
+
+def fake_fn_module(calls):
+    mod = fake_loop_module(calls)
+
+    def fn_files(ckpt, passes, geo, cache_dir):
+        calls.append((ckpt, passes, geo, cache_dir))
+        base = f"{cache_dir}/loop/"
+        return base + f"loop-fn-t{passes}.bsltloop", {**{f"pass{p}": base + f"lora-pass{p}.bsltlora" for p in range(1, passes)},
+                                                          "coda": base + "lora-coda.bsltlora"}
+    mod.fn_files = fn_files
+    return mod
+
+
+class FnEngineWords(unittest.TestCase):
+    """loop_words for a Looped FN checkpoint file: the loop file and the hidden adapters' flags, T = 2 unless set."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.ckpt = self.tmp / "ckpt_final.safetensors"
+        self.ckpt.write_bytes(b"x")
+        self.calls = []
+
+    def words(self, depth, loop_dir=None, module=None, geometry="geo"):
+        a = argparse.Namespace(loop_dir=loop_dir or str(self.ckpt), loop_depth=depth, mock_engine=False, model="m.basalt")
+        cfg = {"args": ["--model", "m"], "log": str(self.tmp / "engine.log")}
+        with patch("serve.engine.loop", module or fake_fn_module(self.calls), create=True), \
+                patch("serve.server.model_geometry", lambda _a: geometry):
+            loop_words(a, cfg)
+        return cfg
+
+    def test_depth_two_is_the_default_and_the_adapters_are_named(self):
+        c = str(self.tmp)
+        for depth, passes in ((None, 2), (2, 2), (3, 3)):
+            with self.subTest(depth=depth):
+                self.calls.clear()
+                cfg = self.words(depth)
+                want = ["--model", "m", "--loop", f"{c}/loop/loop-fn-t{passes}.bsltloop", "--loop-depth", str(passes)]
+                want += [w for p in range(1, passes) for w in ("--loop-lora", f"pass{p}={c}/loop/lora-pass{p}.bsltlora")]
+                want += ["--loop-lora", f"coda={c}/loop/lora-coda.bsltlora"]
+                self.assertEqual((cfg["args"], cfg["loop_depth"]), (want, passes))
+                self.assertEqual(self.calls, [(str(self.ckpt), passes, "geo", c)])
+
+    def test_depth_one_converts_nothing_and_errors_are_named(self):
+        self.assertEqual(self.words(1)["args"], ["--model", "m"])
+        self.assertEqual(self.calls, [])
+        bad = fake_fn_module([])
+        bad.fn_files = lambda *a: (_ for _ in ()).throw(ValueError("loop checkpoint ckpt_final.json: gone"))
+        with self.assertRaisesRegex(ModelError, "loop: loop checkpoint ckpt_final.json: gone"):
+            self.words(2, module=bad)
+
+    def test_a_folder_stays_looped_qwen4(self):
+        (self.tmp / "loops" / "default_t3").mkdir(parents=True)
+        calls = []
+        cfg = self.words(None, loop_dir=str(self.tmp / "loops"), module=fake_loop_module(calls))
+        self.assertEqual((cfg["loop_depth"], len(calls)), (3, 1))
+        self.assertNotIn("--loop-lora", cfg["args"])
 
 
 # the stock pipe fixture, a worker that reports INFO loop=3 and the adapters, logs every GEN-family command's keys and

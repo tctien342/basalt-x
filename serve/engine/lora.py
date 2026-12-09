@@ -42,6 +42,9 @@ HEADER_MAX = 64 << 20           # a safetensors header larger than this is refus
 KIND = {"lm_head": 0, "q_proj": 1, "k_proj": 2, "v_proj": 3, "o_proj": 4, "in_proj_qkv": 5, "in_proj_z": 6,
         "in_proj_a": 7, "in_proj_b": 8, "out_proj": 9, "shared_expert.gate_proj": 10, "shared_expert.up_proj": 11,
         "shared_expert.down_proj": 12}
+# the loop adapters (serve/engine/loop.py) also write the MoE router `mlp.gate` (kind 13, lora_file.hpp kRouter); a PEFT adapter
+# never does (KIND is what a PEFT adapter may name)
+LOOP_KIND = {**KIND, "router": 13}
 ATTN_KINDS = {"q_proj", "k_proj", "v_proj", "o_proj"}
 GDN_KINDS = {"in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"}
 TARGET = re.compile(r"base_model\.model\.(?:model\.)?(?:language_model\.)?(?:"
@@ -200,7 +203,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     it with. Before the engine reports its adapters, an adapter is taken as run (the engine refuses to start on one
     it cannot apply), and before it reports anything the loop runs at `loop_depth`; once it does, `:looped` needs its
     INFO loop=N with N of 2 or more. With RoPE context profiles each listed alias also comes as `NAME-512k`: the same
-    adapters on profile 1 (the plain alias is profile 0). They exist when the engine reports INFO
+    adapters on profile 1 (the plain alias is profile 0), and as `NAME-512k:looped` (profile 1 and the loop: the engine keys such a
+    conversation by both bits). They exist when the engine reports INFO
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
     without them has no such name."""
     order = [a.name for a in plan.loras]
@@ -232,6 +236,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                                             looped, depth, defaults=al.defaults)
             if rope_info(info) if info else rope_given:
                 out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
+                out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
+                                                       looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
     return out
 
 
@@ -280,6 +286,29 @@ def gdn_index(n: int, first: int, g: Geometry, head: int | None = None) -> np.nd
     blocks = (n - first) // head
     idx[first:] = first + (gdn_block_source(g.v_heads, g.k_heads)[:blocks, None] * head + np.arange(head)).reshape(-1)
     return idx
+
+
+def gdn_permute(kind: str, a: np.ndarray, b: np.ndarray, g: Geometry) -> tuple[np.ndarray, np.ndarray]:
+    """A GDN module's A (rank x in) and B (out x rank) in the pack's value-head order: the rows of B for in_proj_qkv's V block, in_proj_z,
+    in_proj_a and in_proj_b (one row per head), the input columns of A for out_proj. AdapterError for a width that is not the geometry's."""
+    qk = 2 * g.k_heads * g.head                   # GDN qkv: q and k rows, then the value heads
+    if kind == "in_proj_qkv":
+        if b.shape[0] != qk + g.v_heads * g.head:
+            raise AdapterError(f"{b.shape[0]} rows")
+        b = b[gdn_index(b.shape[0], qk, g)]
+    elif kind == "in_proj_z":
+        if b.shape[0] != g.v_heads * g.head:
+            raise AdapterError(f"{b.shape[0]} rows")
+        b = b[gdn_index(b.shape[0], 0, g)]
+    elif kind in ("in_proj_a", "in_proj_b"):
+        if b.shape[0] != g.v_heads:
+            raise AdapterError(f"{b.shape[0]} rows")
+        b = b[gdn_index(b.shape[0], 0, g, head=1)]
+    elif kind == "out_proj":
+        if a.shape[1] != g.v_heads * g.head:
+            raise AdapterError(f"{a.shape[1]} columns")
+        a = a[:, gdn_index(a.shape[1], 0, g)]
+    return a, b
 
 
 def read_safetensors(path: Path) -> dict[str, np.ndarray]:
@@ -383,19 +412,10 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
             raise AdapterError(f"{where}: in_proj_a/in_proj_b adapters are not supported (the GDN gate inputs)")
         if mod == "lm_head" and (a.shape[1] != g.n_embd or b.shape[0] != g.n_vocab):
             raise AdapterError(f"{where}: {b.shape[0]} x {a.shape[1]}, the head is {g.n_vocab} x {g.n_embd}")
-        qk = 2 * g.k_heads * g.head                   # GDN qkv: q and k rows, then the value heads
-        if mod == "in_proj_qkv":
-            if b.shape[0] != qk + g.v_heads * g.head:
-                raise AdapterError(f"{where}: {b.shape[0]} rows")
-            b = b[gdn_index(b.shape[0], qk, g)]
-        elif mod == "in_proj_z":
-            if b.shape[0] != g.v_heads * g.head:
-                raise AdapterError(f"{where}: {b.shape[0]} rows")
-            b = b[gdn_index(b.shape[0], 0, g)]
-        elif mod == "out_proj":
-            if a.shape[1] != g.v_heads * g.head:
-                raise AdapterError(f"{where}: {a.shape[1]} columns")
-            a = a[:, gdn_index(a.shape[1], 0, g)]
+        try:
+            a, b = gdn_permute(mod, a, b, g)
+        except AdapterError as e:
+            raise AdapterError(f"{where}: {e}") from None
         out.append(Module(mod, layer, scale, a, b))
     return out
 
@@ -405,7 +425,7 @@ def lora_bytes(modules: list[Module]) -> bytes:
     parts = [b"BSLTLORA", struct.pack("<II", FORMAT_VERSION, len(modules))]
     for m in modules:
         rank, n_in = m.a.shape
-        parts.append(struct.pack("<IiIIIf", KIND[m.kind], m.layer, rank, n_in, m.b.shape[0], m.scale))
+        parts.append(struct.pack("<IiIIIf", LOOP_KIND[m.kind], m.layer, rank, n_in, m.b.shape[0], m.scale))
         parts.append(to_bf16(m.a).tobytes())
         parts.append(to_bf16(m.b).tobytes())
     return b"".join(parts)

@@ -18,6 +18,7 @@ constexpr int kDevices = 64;
 constexpr int THREADS = 256;
 constexpr int UP_ROWS = 16;      // rows per up-kernel block (a prefill chunk's rows in tiles)
 constexpr int kHeadKind = 0;
+constexpr int kGdnAKind = 7, kGdnBKind = 8;   // lora_file.hpp's in_proj_a / in_proj_b
 // the window kernels (T <= kWinMaxT): one warp per A row, every row of a tile at once, 16-byte loads
 // (the limit is lora.hpp's kLoraWindowMaxT = verify_kernels.hpp's kVerifyMaxT; a longer prefill chunk takes the row kernels)
 constexpr int DW = 4;            // warps per down block
@@ -33,6 +34,7 @@ struct ModParams {
     uint32_t mask = 0;
     int R = 0;            // the packed width: every adapter's rank
     int N = 0, V = 0;     // in, out
+    int ldy = 0;          // y's row stride (0: V); set per call
 };
 
 // modules that read one input, in one launch pair (lora_apply_pair): their u columns side by side, their outputs
@@ -53,6 +55,7 @@ std::map<int, std::vector<LoraModuleHost>> g_host;   // per module, its adapters
 std::map<int, ModParams> g_layout;                   // per module: the layout (device pointers empty)
 int g_head_n = 0, g_head_v = 0;
 int g_max_r = 0;
+int g_ab_v = 0;                                      // the widest in_proj_a/b module's out (the delta rows' width)
 std::mutex g_mu;                                     // replicate runs from each stage's thread
 std::map<int, ModParams> g_dev[kDevices];            // process lifetime; never changed after a capture reads it
 
@@ -128,7 +131,7 @@ __global__ void lora_up(ModParams p, float* y, const float* scratch, int T) {
             const float* ut = u + (size_t) t * p.R + p.off[i];
             for (int j = 0; j < p.rank[i]; ++j) acc += bf16f(b[j]) * ut[j];
         }
-        store_y<Y16>(y, (size_t) t * p.V + v, acc);
+        store_y<Y16>(y, (size_t) t * (p.ldy ? p.ldy : p.V) + v, acc);
     }
 }
 
@@ -268,7 +271,7 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
     float* y = p.y[mi];
 #pragma unroll
     for (int r = 0; r < UP_ROWS; ++r)
-        if (mr[r] != 0) store_y<Y16>(y, (size_t) (t0 + r) * P.V + v, acc[r]);
+        if (mr[r] != 0) store_y<Y16>(y, (size_t) (t0 + r) * (P.ldy ? P.ldy : P.V) + v, acc[r]);
 }
 
 bool add_module(LoraModuleHost m, std::string& err) {
@@ -288,6 +291,7 @@ bool add_module(LoraModuleHost m, std::string& err) {
     p.scale[m.bit] = m.scale;
     p.R += m.rank;
     g_max_r = std::max(g_max_r, p.R);
+    if (m.kind == kGdnAKind || m.kind == kGdnBKind) g_ab_v = std::max(g_ab_v, m.out);
     g_host[k].push_back(std::move(m));
     return true;
 }
@@ -382,6 +386,7 @@ int partner_of(int kind) {
     switch (kind) {
     case 2: return 3; case 3: return 2;      // k, v
     case 5: return 6; case 6: return 5;      // gdn qkv, z
+    case 7: return 8; case 8: return 7;      // gdn a, b
     case 10: return 11; case 11: return 10;  // shared gate, up
     default: return -1;
     }
@@ -450,15 +455,20 @@ bool lora_head_replicate(int64_t n_embd, int64_t n_vocab, std::string& err) {
     return upload(d, {key_of(kHeadKind, -1)}, err, nullptr);
 }
 
-int64_t lora_head_scratch_floats(int T) {
-    int r = g_max_r;   // the widest module, or the widest pair of one input
+// the widest module's packed rank, or the widest pair's of one input
+static int widest_r() {
+    int r = g_max_r;
     for (const auto& kv : g_layout) {
         const int p = partner_of(kv.first / 4096);
         const auto it = p < 0 ? g_layout.end() : g_layout.find(key_of(p, kv.first % 4096 - 1));
         if (it != g_layout.end()) r = std::max(r, kv.second.R + it->second.R);
     }
-    return (int64_t) T * (r + 1);
+    return r;
 }
+
+int64_t lora_head_scratch_floats(int T) { return (int64_t) T * (widest_r() + 1) + (int64_t) 2 * T * g_ab_v; }
+
+float* lora_ab_delta(float* scratch, int T) { return scratch + (size_t) T * (widest_r() + 1); }
 
 void lora_head_apply(float* logits, const float* h, int T, const uint32_t* row_masks, float* scratch,
                      cudaStream_t stream) {
@@ -506,10 +516,15 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
 int64_t lora_scratch_floats(int T) { return lora_kv_mask() == 0 ? 0 : (int64_t) T * (g_max_r + 1); }
 
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
-                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only) {
+                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only, int ldy) {
     if (T < 1) return;
     const ModParams* m = module_of(kind, layer, row_masks, uniform);
-    if (m != nullptr) launch_group(&m, &y, 1, x, x2, input, T, row_masks, uniform, scratch, stream, false, rows_only);
+    if (m == nullptr) return;
+    if (ldy != 0 && ldy < m->V) throw std::runtime_error("lora: y's row stride is below the module's width");
+    ModParams q = *m;
+    q.ldy = ldy;
+    const ModParams* qp = &q;
+    launch_group(&qp, &y, 1, x, x2, input, T, row_masks, uniform, scratch, stream, false, rows_only);
 }
 
 void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
@@ -521,13 +536,20 @@ void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, in
 }
 
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream) {
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy) {
     if (T < 1) return;
     const ModParams* ms[2];
+    ModParams own[2];   // (the call's row stride, set on a copy: the tables are shared)
     float* ys[2];
     int nm = 0;
     if ((ms[nm] = module_of(kind0, layer, row_masks, uniform)) != nullptr) ys[nm++] = y0;
     if ((ms[nm] = module_of(kind1, layer, row_masks, uniform)) != nullptr) ys[nm++] = y1;
+    for (int i = 0; i < nm; ++i) {
+        if (ldy != 0 && ldy < ms[i]->V) throw std::runtime_error("lora: y's row stride is below the module's width");
+        own[i] = *ms[i];
+        own[i].ldy = ldy;
+        ms[i] = &own[i];
+    }
     if (nm > 0) launch_group(ms, ys, nm, x, nullptr, kLoraInF32, T, row_masks, uniform, scratch, stream);
 }
 

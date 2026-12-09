@@ -107,7 +107,7 @@ class ModelEntry:
     shared_words: list[str] = field(default_factory=list)
     own_words: list[str] = field(default_factory=list)
     lora: object = None         # its "adapters" and "aliases" (serve.engine.lora.Plan), None without
-    loop: str | None = None     # its "loop": the folder of the loop adapters (default_t2/, default_t3/), None without
+    loop: str | None = None     # its "loop": the folder of the Qwen4 loop adapters (default_t2/, default_t3/) or the Looped FN checkpoint file, None without
     loop_depth: int | None = None   # "loop-depth" (its own, else the top-level engine's): 1 (off), 2 or 3; None: unset
     decisions: object = None    # its "decisions" (serve.api.systemone.Decisions), None without
 
@@ -319,7 +319,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser) -> ConfigFile:
                 continue
             if name == "loop":
                 if not isinstance(value, str) or not value.strip():
-                    raise ValueError(f'{where}.{key}: the folder that holds default_t2/ and default_t3/')
+                    raise ValueError(f'{where}.{key}: the folder that holds default_t2/ and default_t3/ (Looped Qwen4), or the Looped FN checkpoint file (.safetensors)')
                 loop = str(here / os.path.expanduser(value))
                 continue
             if name == "loop-depth":

@@ -287,28 +287,46 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
     return cfg
 
 
+def model_geometry(a):
+    """The model's geometry for the adapter and loop conversions: its pack's meta."""
+    from serve.engine import lora
+    from serve.engine.modelfile import ModelFile
+    return lora.Geometry.from_meta(json.loads(ModelFile(a.model).read("meta")))
+
+
 def loop_words(a, cfg: dict) -> None:
-    """A model's loop (serve.engine.loop): the folder of its depth converted (cached) and given to the engine as
-    `--loop FILE --loop-depth N`; nothing at depth 1 or without a "loop" folder. ModelError for what cannot be."""
+    """A model's loop (serve.engine.loop), given to the engine as `--loop FILE --loop-depth N`; nothing at depth 1 or without a
+    "loop". Looped Qwen4: "loop" is the folder of the MLX sidecars, the depth's converted (cached), depth 3 unless set. Looped FN:
+    "loop" is the checkpoint file (`ckpt_final.safetensors`, its json beside it): the version 2 loop file and the hidden pass and
+    coda adapters (one `--loop-lora pass<p>=FILE` per pass, `coda=FILE`) converted (cached), depth 2 unless set. ModelError for
+    what cannot be."""
     cfg["loop_depth"] = 0
     if a.loop_dir is None:
         if a.loop_depth not in (None, 1):
             raise ModelError(f'loop-depth {a.loop_depth} needs the model\'s "loop" folder')
         return
-    depth = a.loop_depth or 3
+    fn = Path(a.loop_dir).is_file()
+    depth = a.loop_depth or (2 if fn else 3)
     if depth == 1:
         return
     if a.mock_engine:
         raise ModelError("loop needs the engine, not --mock-engine")
-    src = Path(a.loop_dir) / f"default_t{depth}"
-    if not src.is_dir():
-        raise ModelError(f"loop: no folder {src} for loop-depth {depth}")
-    from serve.engine import loop
+    from serve.engine import loop, lora
+    cache = str(Path(cfg["log"]).parent / "loop")
+    extra: list[str] = []
     try:
-        path = loop.engine_file(str(src), depth, str(Path(cfg["log"]).parent / "loop"))
-    except (OSError, ValueError) as e:
+        if fn:
+            path, hidden = loop.fn_files(a.loop_dir, depth, model_geometry(a), str(Path(cfg["log"]).parent))
+            for name, file in hidden.items():
+                extra += ["--loop-lora", f"{name}={file}"]
+        else:
+            src = Path(a.loop_dir) / f"default_t{depth}"
+            if not src.is_dir():
+                raise ModelError(f"loop: no folder {src} for loop-depth {depth}")
+            path = loop.engine_file(str(src), depth, cache)
+    except (OSError, ValueError, lora.AdapterError) as e:
         raise ModelError(f"loop: {e}") from None
-    cfg["args"] += ["--loop", path, "--loop-depth", str(depth)]
+    cfg["args"] += ["--loop", path, "--loop-depth", str(depth), *extra]
     cfg["loop_depth"] = depth
 
 
@@ -316,7 +334,6 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
     """A model's adapters and aliases (serve.engine.lora): each lora adapter converted (cached) and given to the engine
     as --lora NAME=FILE in declared order, the ucen adapter's file as --ucen-artifact; ModelError for what cannot be."""
     from serve.engine import lora
-    from serve.engine.modelfile import ModelFile
     plan = a.lora_plan
     base = plan.aliases.get(cfg["model_name"])
     if base is None or base.adapters:
@@ -337,7 +354,7 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
         if a.mock_engine:
             raise ModelError("lora adapters need the engine, not --mock-engine")
         try:
-            geo = lora.Geometry.from_meta(json.loads(ModelFile(a.model).read("meta")))
+            geo = model_geometry(a)
             cache = Path(cfg["log"]).parent / "lora"
             for ad in plan.loras:
                 path, kv[ad.name] = lora.converted(ad, geo, cache)

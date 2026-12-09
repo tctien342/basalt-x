@@ -5,7 +5,8 @@ Protocol (one line each):
     An engine launched with `--ucen-artifact` must report `INFO ucen=1` before READY. `ucen=1` on a GEN-family
     command or `PMATCH <handle> ucen=1` selects that immutable projection; absence selects base. An engine given
     `--lora NAME=FILE` reports `INFO lora=NAME:r|-,...`. A GEN-family `lora=<hex>` key selects those adapters by
-    position (`r`: runnable). An engine started with `--loop FILE --loop-depth N` reports `INFO loop=N`; `loop=1` on a
+    position (`r`: runnable); a Looped FN engine (`--loop-lora`) lists its hidden adapters `loop-pass<p>`, `loop-coda` after them, which no
+    request names (lora_runnable leaves them out). An engine started with `--loop FILE --loop-depth N` reports `INFO loop=N`; `loop=1` on a
     GEN-family command or `PMATCH <handle> loop=1` (after any `lora=`) selects the looped run and its own conversations.
     An engine started with `--exp rope_context_profiles=1` reports `INFO rope_context_profiles=1 rope_ctx=C0,C1` (the cells of
     RoPE profile 0 and 1); `rope_profile=1` on a GEN-family command or `PMATCH` selects profile 1 (the run's YaRN scaling), its own
@@ -88,6 +89,8 @@ from serve.util.console import tagged
 from serve.util.loglevel import STAMP_FORMAT, unstamp
 from serve.engine.progress import narrate_start, server_line, start_errors, start_failure_hint, start_last_line
 
+
+HIDDEN_LORA = "loop-"    # the INFO `lora=` names of the engine's hidden loop adapters (loop-pass<p>, loop-coda): its own, never requested
 
 # A running request whose engine prints nothing for this long is out of step: the engine is ended and the request
 # fails. ProcessEngine.silence_s overrides it (0: wait forever).
@@ -1632,7 +1635,7 @@ class ProcessEngine:
     def lora_runnable(self) -> int:
         """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""
         from serve.engine.lora import lora_info
-        return sum(1 << i for i, on in enumerate(lora_info(self.info).values()) if on)
+        return sum(1 << i for i, (name, on) in enumerate(lora_info(self.info).items()) if on and not name.startswith(HIDDEN_LORA))
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
                          pin_session=False, *, ucen=False, lora=0, loop=False, rope=False):

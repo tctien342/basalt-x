@@ -272,6 +272,8 @@ int weights(Context& context) {
                         case lora::kGdnQkv: if (!qsa) { wi = N; wo = C; } break;
                         case lora::kGdnZ: if (!qsa) { wi = N; wo = ZV; } break;
                         case lora::kGdnOut: if (!qsa) { wi = ZV; wo = N; } break;
+                        case lora::kGdnA: case lora::kGdnB: if (!qsa) { wi = N; wo = g.ssm_v_heads; } break;   // one value per value head
+                        case lora::kRouter: wi = N; wo = g.n_expert; break;
                         case lora::kShGate: case lora::kShUp: wi = N; wo = FF; break;
                         case lora::kShDown: wi = FF; wo = N; break;
                         default: break;
@@ -305,7 +307,11 @@ int weights(Context& context) {
         if (!heads.empty() && !basalt::kernels::lora_head_set(std::move(heads), g.n_embd, head_vocab, err))
             return fatal_start_error(err);
         if (!layers.empty() && !basalt::kernels::lora_layer_set(std::move(layers), err)) return fatal_start_error(err);
-        basalt::kernels::lora_register(names, runnable);
+        // a Looped FN loop file's hidden adapters (the last bits, Options::loop_lora_first) are the engine's: listed, never requestable
+        uint32_t hidden = 0;
+        if (o.loop_lora_first >= 0)
+            for (int p = 0; p < o.loop_depth; ++p) hidden |= 1u << (o.loop_lora_first + p);
+        basalt::kernels::lora_register(names, runnable & ~hidden);
     }
     std::string cvec_summary = "0";
     if (!o.cvec_files.empty()) {

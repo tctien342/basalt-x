@@ -159,7 +159,12 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
     const bool read_q8 = dec_hc && hc_fused_q8_rows_ok();
     const WeightRef* w_router = v.get("ffn_gate_inp.weight");
     const bool router_multi = w_router != nullptr && native_router_supported(NE, K);
-    const bool router_hc = router_multi && NE == 512 && K == 10 && !wide_at(l);   // the fused hc read's router is built for 512 experts, 10 picks (a wide layer routes more)
+    // a router adapter (mlp.gate): its delta joins the logits before the top-k, which the fused hc read's router would pick from
+    // the base logits: an adapter window routes with the GEMV and the router kernels
+    const bool router_lora = (v_.lora_win_ & Verifier::kLwShared) != 0 &&
+                             basalt::kernels::lora_module_on(basalt::models::qwen4exp::lora::kRouter, l);
+    if (router_lora && !router_multi) { err = "verify layer " + std::to_string(l) + ": a router adapter needs the batched router"; return false; }
+    const bool router_hc = router_multi && NE == 512 && K == 10 && !wide_at(l) && !router_lora;   // the fused hc read's router is built for 512 experts, 10 picks (a wide layer routes more)
     // the GDN mixer split by key head: the layer's q8_1 rows and a doorbell for the peer's key heads; in a batch
     // window CUDA0 runs the whole layer and the doorbell only passes
     const bool gs_ring = dm && v_.gs_nk0_ > 0 && !is_qsa_layer(g, l);
@@ -257,7 +262,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                               (size_t) N * sizeof(float), (size_t) n, cudaMemcpyDeviceToDevice, cs);
     if (gs_ring) {
         if (!read_q8) native_quantize_q8_1(v_.mixed_, v_.xq_, (int) N, n, cs);
-        const int64_t r = l - v_.lb_;
+        const int64_t r = rord(l);
         dec_moe_mix_publish(v_.xq_, v_.mixed_, n, (int) N, v_.gs_m_xq_ + (size_t) r * v_.dm_->xq_stride,
                             v_.gs_m_x_ + (size_t) r * v_.dm_->x_stride, v_.dm_->m_w + 48, (uint32_t) (r + 1), gs_split, cs);
     }
@@ -293,9 +298,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             if (!qsa(l, v, read_q8)) return false;
         }
         if (gs_split)   // the peer's key heads added after CUDA0's
-            dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
+            dec_moe_mix_combine(v_.dm_->m_w + 52, (uint32_t) (rord(l) + 1), v_.gs_m_part_, v_.bo_, n * (int) N, cs);
         else if (gs_ring)
-            dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (l - v_.lb_ + 1), cs);
+            dec_moe_mix_wait(v_.dm_->m_w + 52, (uint32_t) (rord(l) + 1), cs);
         if (project) ucen_project(v_.bo_, l, n, v_.ucen_rows_d_, cs);
     } catch (const std::exception& e) {
         err = "verify layer " + std::to_string(l) + ": " + e.what();
@@ -333,7 +338,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 h.logits = v_.logits_; h.ids = v_.ids_; h.weights = v_.w_;
                 if (glue_on) {   // the ring's block starts with the read and follows its counts
                     h.xq = v_.nat_xq_;
-                    h.pub_ctr = v_.dm_->pub + 4 * (l - v_.lb_);
+                    h.pub_ctr = v_.dm_->pub + 4 * rord(l);
                     h.next_early = true;
                 }
                 if (sh_read) {
@@ -387,6 +392,9 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
                 bf16_gemv_fp32_mmvf_multi(v_.mixed_, N, (const uint16_t*) w_router->data, v_.logits_, NE, N,
                                           NE, n, cs);
             }
+            // an adapter window: the router adapters' delta on the logits, before the top-k reads them
+            if (router_lora)
+                v_.lora_layer(basalt::models::qwen4exp::lora::kRouter, l, v_.mixed_, nullptr, kLoraInF32, v_.logits_, n, cs);
             if (wide_at(l)) {
                 native_router_wide(v_.logits_, v_.ids_, v_.w_, n, (int) NE, (int) K, v_.wide_k_, v_.wide_rows_d_, cs,
                                    g.norm_topk);
@@ -428,7 +436,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         ra.res1 = v_.dm_->pdev >= 0 ? v_.dm_->res1 + l * g.n_expert : nullptr;
         ra.cache_base = v_.hits_.cache_base; ra.slot_off = v_.dm_->slot_off; ra.blob = (long long) v_.hits_.blob;
         ra.plan = v_.dm_->plan; ra.xq = v_.nat_xq_;
-        const int64_t r = l - v_.lb_;
+        const int64_t r = rord(l);
         ra.ring_m = v_.dm_->m_ring + r; ra.x_m = v_.dm_->m_x + (size_t) r * v_.dm_->x_stride;
         ra.xq_m = v_.dm_->m_xq + (size_t) r * v_.dm_->xq_stride;
         ra.host_seq_m = v_.m_seq_; ra.peer_seq_m = v_.dm_->m_w;
@@ -485,7 +493,7 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
             resident_plan(v_.ids_, n * (int) K, (int) K, v_.hits_.d_res + l * g.n_expert, (int) g.n_expert,
                           v_.hits_.cache_base, v_.slot_off_d_, (long long) v_.hits_.blob,
                           v_.plan_, (long long) v_.max_t_ * k_plan(), v_.skip_,
-                          (uint32_t) (l - v_.lb_ + 1), cs);
+                          (uint32_t) (rord(l) + 1), cs);
         const int32_t* layer_res = v_.hits_.d_res != nullptr ? (v_.hits_.d_res + l * g.n_expert) : nullptr;
         doorbell_publish_res(xm, v_.ids_, layer_res, (int) g.n_expert, (int64_t) n * N, (int64_t) n * K,
                              v_.m_x_, v_.m_ids_, v_.m_seq_, cs);

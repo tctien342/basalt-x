@@ -6,7 +6,8 @@
 //
 // A module (kind, layer) of adapter i adds to a projection's output rows
 //   y[t] += scale_i * B_i (A_i x_t)        x_t the projection's input row, A_i, B_i BF16, FP32 accumulation,
-// after the projection and before anything reads y.  The head (lm_head) is the module (kHead, -1); its rows take the
+// after the projection and before anything reads y (for in_proj_a/b: before softplus / sigmoid, for the router: before the
+// top-k and the routing softmax).  The head (lm_head) is the module (kHead, -1); its rows take the
 // exact head (Verifier::head_keep).  Layer modules run only in "adapter windows" (a separate set of captured graphs
 // with the fused paths off, verify.hpp) and in prefill chunks of a slot with them.
 #pragma once
@@ -51,8 +52,13 @@ uint32_t lora_head_mask();
 /// Upload the head tables on the current device (the head's, n_embd x n_vocab); false when the adapters' head is of
 /// another width.
 bool lora_head_replicate(int64_t n_embd, int64_t n_vocab, std::string& err);
-/// Scratch floats a head or layer hook needs for T rows (the widest module's, or pair's: lora_apply_pair).
+/// Scratch floats a head or layer hook needs for T rows (the widest module's, or pair's: lora_apply_pair), then the
+/// in_proj_a/b deltas' 2 x T x out floats (lora_ab_delta).
 int64_t lora_head_scratch_floats(int T);
+/// The in_proj_a/b deltas' floats inside a lora_head_scratch_floats(T) scratch: alpha's [T][out], then beta's [T][out]
+/// (the GDN gate kernels' `ab_da` / `ab_db`).  The hook zeroes them, adds the modules (lora_apply_pair) and a gate kernel
+/// adds them before the nonlinearity; a row without the adapter's bit stays zero.
+float* lora_ab_delta(float* scratch, int T);
 /// logits (T x n_vocab) += the head adapters of each row's mask (row_masks: T u32, GPU-visible), on `stream`.
 void lora_head_apply(float* logits, const float* h, int T, const uint32_t* row_masks, float* scratch,
                      cudaStream_t stream);
@@ -89,16 +95,18 @@ inline bool lora_window_path(int T, bool rows_only) { return !rows_only && T <= 
 
 /// y (T x out) += the module's adapters on each row: row_masks (T u32, GPU-visible) or, when null, `uniform` for every
 /// row (a prefill chunk is one slot).  No-op for a module no adapter has; throws when its tables are not on the device.
-/// `rows_only`: the row kernels whatever T (lora_window_path).
+/// `rows_only`: the row kernels whatever T (lora_window_path).  `ldy`: y's row stride in floats (0: the module's width; the
+/// prompt path adds in_proj_a/b onto its [T][2 x value heads] alpha|beta rows).
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
-                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false);
+                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false,
+                int ldy = 0);
 /// lora_apply onto BF16 rows y (the prompt path's projection outputs): each element is read, added to and rounded back to BF16.
 void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
                      const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false);
-/// lora_apply of two modules that read the same FP32 rows x (k + v, GDN qkv + z, shared gate + up) in one launch pair
+/// lora_apply of two modules that read the same FP32 rows x (k + v, GDN qkv + z, GDN a + b, shared gate + up) in one launch pair
 /// (scratch: lora_head_scratch_floats).  A window of at most 64 rows takes one warp per A row over tiles of rows;
 /// a longer chunk, each module's row kernels.
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream);
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy = 0);
 
 }  // namespace basalt::kernels

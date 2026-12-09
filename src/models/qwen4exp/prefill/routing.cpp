@@ -48,6 +48,8 @@ bool Prefill::Run::Chunk::moe(int64_t l, const core::LayerView& v) {
     } else if (!bf16_proj(m.gemm, wr, m.mixed_bf, m.logits, T, v.name("ffn_gate_inp.weight"), err)) {
         return false;
     }
+    // a router adapter (mlp.gate): onto the logits before the top-k and the routing softmax
+    if (!lora(lora::kRouter, m.mixed_h, nullptr, basalt::kernels::kLoraInF16, m.logits)) return false;
     route(m.logits, m.ids, m.w, T, m.g->n_expert, K, m.cs, m.g->norm_topk);
     if (m.hist_on) route_count(m.ids, T * K, m.hist + l * m.g->n_expert, (int) m.g->n_expert, m.cs);
     if (!publish_route(l)) return false;

@@ -115,7 +115,7 @@ struct RecSmem<NJ, M, true> : RecSmemCore<M> {
 // alpha and beta of `head` for token t: gdn_ab_multi_unrolled_kernel's two sums, one warp, side by side over one read
 // of the token's activations (80 per lane).  The rows' weights are in shared memory.
 template<int NJ>
-__device__ __forceinline__ void ab_pair(const DecRecArgs& a, const uint4 (&w_sm)[2][32 * NJ], int t, int lane, float dt,
+__device__ __forceinline__ void ab_pair(const DecRecArgs& a, const uint4 (&w_sm)[2][32 * NJ], int t, int gh, int lane, float dt,
                                         float sa, float& alpha, float& beta) {
     const float4* xt = reinterpret_cast<const float4*>(a.x + (size_t) t * a.n_embd);
     float u = 0.0f, v = 0.0f;
@@ -136,6 +136,10 @@ __device__ __forceinline__ void ab_pair(const DecRecArgs& a, const uint4 (&w_sm)
     for (int o = 16; o > 0; o >>= 1) {
         u += __shfl_xor_sync(0xffffffffu, u, o);
         v += __shfl_xor_sync(0xffffffffu, v, o);
+    }
+    if (a.ab_da != nullptr) {   // in_proj_a / in_proj_b adapters: the deltas join the sums before the nonlinearities
+        u += a.ab_da[(size_t) t * a.h_v + gh];
+        v += a.ab_db[(size_t) t * a.h_v + gh];
     }
     beta = 1.0f / (1.0f + __expf(-v));
     const float g = u + dt;
@@ -252,7 +256,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
         if constexpr (SPLIT) {   // a token per warp
             for (int t = rg; t < T; t += RG) {
                 float al, be;
-                ab_pair<NJ>(a, sm.wab, t, lane, dt, sa, al, be);
+                ab_pair<NJ>(a, sm.wab, t, gh, lane, dt, sa, al, be);
                 if (lane == 0) { sm.g[t] = al; sm.b[t] = be; }
             }
 #if !DM_REC_NO_CLUSTERS
@@ -261,7 +265,7 @@ __device__ __forceinline__ void rec_block(const DecRecArgs& a, int T, int head, 
             asm volatile("barrier.cluster.wait.aligned;" ::: "memory");
             for (int t = rank * RG + rg; t < T; t += 4 * RG) {
                 float al, be;
-                ab_pair<NJ>(a, sm.wab, t, lane, dt, sa, al, be);
+                ab_pair<NJ>(a, sm.wab, t, gh, lane, dt, sa, al, be);
                 if (lane < 4) {
                     *cluster->map_shared_rank(&sm.g[t], lane) = al;
                     *cluster->map_shared_rank(&sm.b[t], lane) = be;
@@ -519,6 +523,7 @@ __device__ __forceinline__ DecRecArgs seg_args(const DecRecArgs& a0, const SegRo
     a.state = r.gdn + state_off;
     a.tree_parent = r.tree_parent;
     a.qkv += r0 * a.C; a.x += r0 * a.n_embd; a.z += r0 * vd;
+    if (a.ab_da != nullptr) { a.ab_da += r0 * a.h_v; a.ab_db += r0 * a.h_v; }
     if (!dst) {
         a.h += r0 * a.C;
         a.gate += r0 * a.h_v; a.beta += r0 * a.h_v;
@@ -798,7 +803,7 @@ __global__ void __launch_bounds__(128) gates_kernel(const DecRecArgs a, int n_to
     __syncthreads();
     if (t >= n_tok) return;
     float al, be;
-    ab_pair<NJ>(a, wab, t, lane, dt, sa, al, be);
+    ab_pair<NJ>(a, wab, t, gh, lane, dt, sa, al, be);
     if (lane == 0) { gates[(size_t) t * a.h_v + gh] = al; gates[((size_t) n_tok + t) * a.h_v + gh] = be; }
 }
 #endif  // !DM_REC_NO_CLUSTERS

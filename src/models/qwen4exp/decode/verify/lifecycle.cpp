@@ -38,6 +38,7 @@ namespace basalt::core {
 using namespace verify_detail;
 
 Verifier::~Verifier() {
+    ov_log("shutdown");
     const Verifier* self = this;
     g_diag_verifier.compare_exchange_strong(self, nullptr);
     for (auto& slot : g_live) {
@@ -230,10 +231,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     lora_layers_ = basalt::kernels::lora_layer_mask(lb_, le_);
     lora_win_ = 0;
     {
-        static const int gdn[] = {5, 6, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12};   // (lora_file.hpp's kinds)
-        lora_cls_[0] = basalt::kernels::lora_kind_mask(gdn, 3, lb_, le_);
+        // (lora_file.hpp's kinds; the router, kind 13, is of the feed-forward's class with the shared expert)
+        static const int gdn[] = {5, 6, 7, 8, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12, 13};
+        lora_cls_[0] = basalt::kernels::lora_kind_mask(gdn, 5, lb_, le_);
         lora_cls_[1] = basalt::kernels::lora_kind_mask(qsa, 4, lb_, le_);
-        lora_cls_[2] = basalt::kernels::lora_kind_mask(sh, 3, lb_, le_);
+        lora_cls_[2] = basalt::kernels::lora_kind_mask(sh, 4, lb_, le_);
     }
     if (lora_head_on_ && !basalt::kernels::lora_head_replicate(g.n_embd, n_vocab_, err)) return false;
     if (lora_layers_ != 0) {
