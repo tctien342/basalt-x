@@ -53,6 +53,9 @@ struct Options : CommonOptions {
     bool resident_soft = false;
     bool resident_cpu_explicit = false;   // --resident-cpu-experts given by itself (not only implied)
     int peer_adapt_swaps = -1;
+    /// `--tier-policy hot|cost` (default `hot` = false): `cost` weights each layer's routing counts by how rarely the layer has a
+    /// CPU job before the adaptive rounds rank them (serve/tier_policy.hpp).  `hot` ranks by the raw counts, exactly as before.
+    bool tier_cost = false;
     /// The peer's experts are held only on the peer, not also in the RAM complement (needs --resident-experts).
     bool peer_exclusive = false;
     /// --serve (opt-in): where to save what the adaptive tier learned, as a profile (the resident experts first,

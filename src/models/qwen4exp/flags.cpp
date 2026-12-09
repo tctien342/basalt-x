@@ -145,6 +145,12 @@ bool parse_flag(const std::string& a, model::FlagArgs& args, Options& o, int& co
     else if (a == "--adapt-swaps") o.adapt_swaps = std::atoi(args.next("--adapt-swaps"));
     else if (a == "--peer-exclusive") { o.peer_exclusive = true; o.peer_exclusive_given = true; }
     else if (a == "--peer-adapt-swaps") o.peer_adapt_swaps = std::atoi(args.next("--peer-adapt-swaps"));
+    else if (a == "--tier-policy") {
+        const std::string v = args.next("--tier-policy");
+        if (v == "hot") o.tier_cost = false;
+        else if (v == "cost") o.tier_cost = true;
+        else { basalt::log::error("basalt", "--tier-policy: hot or cost, got '%s'", v.c_str()); { code = 2; return true; } }
+    }
     else if (a == "--expert-profile-save") o.expert_profile_save = args.next("--expert-profile-save");
     else if (a == "--expert-profile-save-every")
         o.expert_profile_save_min = std::atof(args.next("--expert-profile-save-every"));

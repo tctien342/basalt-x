@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/tiers.cpp - tiers operations for the persistent engine.
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_engine.hpp"
+#include "tier_policy.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -113,7 +114,7 @@ void QfnEngine::res_upload() {
 // holds or takes in this round; with one tier r0 is its whole view
 bool QfnEngine::adapt_peers(const std::vector<int32_t>& r0, std::string& perr) {
     const int swaps_each = o.peer_adapt_swaps >= 0 ? o.peer_adapt_swaps : o.adapt_swaps;
-    if (xpeers.empty()) return peer.adapt(drive.d.usage.data(), r0.data(), swaps_each, perr);
+    if (xpeers.empty()) return peer.adapt(rank_usage(), r0.data(), swaps_each, perr);
     const size_t nt = 1 + xpeers.size();
     auto tier = [&](size_t i) -> basalt::core::PeerExperts& { return i == 0 ? peer : *xpeers[i - 1]; };
     for (size_t t = 0; t < nt; ++t) {
@@ -127,7 +128,7 @@ bool QfnEngine::adapt_peers(const std::vector<int32_t>& r0, std::string& perr) {
             for (size_t i : tier(u).incoming())
                 if (i < seen.size()) seen[i] = 0;
         }
-        if (!tier(t).adapt(drive.d.usage.data(), seen.data(), swaps_each, perr)) return false;
+        if (!tier(t).adapt(rank_usage(), seen.data(), swaps_each, perr)) return false;
     }
     return true;
 }
@@ -174,8 +175,22 @@ void QfnEngine::apply_pending(bool wait, bool exchanges) {
     promoted.clear();
 }
 
+// The counts the rounds rank by.  `hot`: the raw routing counts, no copy.  `cost`: a copy weighted per layer by how rarely
+// the layer has a CPU job (tier_policy.hpp), made once per round (rank_u_ok_ is cleared where a round starts).  The decay,
+// `heat` and the other users of the counts keep the raw ones.
+const float* QfnEngine::rank_usage() {
+    if (!o.tier_cost) return drive.d.usage.data();
+    if (!rank_u_ok_) {
+        const std::vector<float>& any = drive.d.cpu_any;   // may be empty or short: such a layer weighs 1
+        cost_weighted_usage(drive.d.usage.data(), any.data(), any.size(), g.n_layers, g.n_expert, kCostAlpha, rank_u_);
+        rank_u_ok_ = true;
+    }
+    return rank_u_.data();
+}
+
 void QfnEngine::rank_swaps(std::vector<Swap>& swaps, bool across) {
     swaps.clear();
+    const float* ru = rank_usage();
     if (across) {
         // one ranking over every layer: a layer that routes more experts than its slots hold takes the slots of
         // the least-routed experts of any layer, so the slots follow the request's layers; with every layer's
@@ -185,7 +200,7 @@ void QfnEngine::rank_swaps(std::vector<Swap>& swaps, bool across) {
         struct Ent { float u; int32_t rank, layer, e; };
         std::vector<Ent> cand, vict;
         for (int64_t l = 0; l < g.n_layers; ++l) {
-            const float* u = drive.d.usage.data() + l * g.n_expert;
+            const float* u = ru + l * g.n_expert;
             const int32_t* r = host_res.data() + l * g.n_expert;
             for (int32_t e = 0; e < (int32_t) g.n_expert; ++e) {
                 const int32_t rk = prof_rank[(size_t) (l * g.n_expert + e)];
@@ -214,7 +229,7 @@ void QfnEngine::rank_swaps(std::vector<Swap>& swaps, bool across) {
     for (int64_t l = 0; l < g.n_layers; ++l) {
         cand.clear();
         vict.clear();
-        const float* u = drive.d.usage.data() + l * g.n_expert;
+        const float* u = ru + l * g.n_expert;
         const int32_t* r = host_res.data() + l * g.n_expert;
         float margin = promote_margin;
         if (promote_load > 0.0f && peer.valid()) {
@@ -249,12 +264,13 @@ void QfnEngine::rank_swaps(std::vector<Swap>& swaps, bool across) {
 // Up to `room` more swaps over every layer: CPU-tier experts routed about once lately (a count from once_bar up to the
 // main ranking's floor), each against a resident expert at least once_bar below it that no swap of the round takes
 void QfnEngine::rank_once(std::vector<Swap>& swaps, size_t room) {
+    const float* ru = rank_usage();
     struct Ent { float u; int32_t rank, layer, e; };
     std::vector<Ent> cand, vict;
     std::vector<uint8_t> taken(host_res.size(), 0);
     for (const Swap& s : swaps) taken[(size_t) s.lout * g.n_expert + s.out] = 1;
     for (int64_t l = 0; l < g.n_layers; ++l) {
-        const float* u = drive.d.usage.data() + l * g.n_expert;
+        const float* u = ru + l * g.n_expert;
         const int32_t* r = host_res.data() + l * g.n_expert;
         for (int32_t e = 0; e < (int32_t) g.n_expert; ++e) {
             const size_t i = (size_t) (l * g.n_expert + e);
@@ -282,6 +298,7 @@ void QfnEngine::rank_once(std::vector<Swap>& swaps, size_t room) {
 
 bool QfnEngine::adapt() {
     if (!pending.empty()) return true;   // the previous swaps are still in flight
+    rank_u_ok_ = false;
     std::vector<Swap> swaps;
     rank_swaps(swaps, false);
     if ((int) swaps.size() > o.adapt_swaps) swaps.resize((size_t) o.adapt_swaps);
@@ -379,7 +396,7 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
     xq_settle();
     std::vector<Swap> swaps;
     if (ranked != nullptr) swaps.swap(*ranked);
-    else rank_swaps(swaps, xq_across);
+    else { rank_u_ok_ = false; rank_swaps(swaps, xq_across); }
     const size_t n_ranked = swaps.size();
     // the base share goes first, then the peer takes its own from the rest, then a saturated pipeline's extra
     // swaps take what the peer left: a large round never takes the peer's candidates
@@ -400,7 +417,7 @@ bool QfnEngine::xq_round(std::vector<Swap>* ranked) {
         if (p2p && src.has_resident(s.layer, s.out)) {
             // a lent slot's expert keeps its RAM place, which the incoming one would not have: the layer's
             // least-routed expert without one goes instead, if that is still a gain
-            const float* u = drive.d.usage.data() + (size_t) s.layer * g.n_expert;
+            const float* u = rank_usage() + (size_t) s.layer * g.n_expert;
             int32_t best = -1;
             for (int32_t e = 0; e < (int32_t) g.n_expert; ++e) {
                 const size_t k = (size_t) s.layer * g.n_expert + e;
@@ -653,6 +670,7 @@ int QfnEngine::init_tiers() {
         std::all_of(host_res.begin(), host_res.end(), [](int32_t r) { return r >= 0; });
     if (o.adapt_every > 0 && o.adapt_swaps > 0 && !all_experts_resident)
         drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
+    if (o.tier_cost && !drive.d.usage.empty()) basalt::log::info("basalt serve", "tier policy: cost (alpha %.2f)", (double) kCostAlpha);
 
     if (!o.expert_profile_save.empty() && !all_experts_resident) {
         if (drive.d.usage.empty() || host_res.empty())
