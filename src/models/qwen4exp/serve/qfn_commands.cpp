@@ -237,7 +237,9 @@ std::string QfnEngine::info_words() {
            // EMB is on: <texts per call>,<tokens per text>,<dim>,<layers>,<pack tag>
            (emb_gdn0_ != nullptr ? "embed=" + std::to_string(o.embed_batch) + "," + std::to_string(std::min<int64_t>(o.embed_cap, dec_->cap)) + "," +
                                    std::to_string(g.n_embd) + "," + std::to_string(g.n_layers) + "," + emb_tag_ + " " : "") +
-           (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ");
+           (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ") +
+           // slot lending: the slots past the first hold no VRAM while idle (a new conversation prefers slot 0)
+           (slot_lend_on ? "slot_lend=1 " : "");
 }
 
 // The engine's start: what loaded stays where it is; the verifier, the prompt path, the tiers and the slots' sessions are made

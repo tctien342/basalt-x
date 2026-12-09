@@ -511,6 +511,12 @@ public:
     virtual int64_t kv_ceiling() { return -1; }
     /// True when an elastic-KV session backs cells past its start base.
     virtual bool kv_above_base() const { return false; }
+    /// Slot lending (qwen4exp, --exp slot_lend): an idle batch slot gives its VRAM state back to the expert cache.  `kv_lendable`: it can
+    /// now (lending is on for this slot and the slot is backed); `kv_lend(positions)`: its state for the conversation of `positions` tokens
+    /// (0: it keeps none) goes to RAM and its VRAM to the cache; false leaves it as it was.  The slot is backed again by the next kv_back (or
+    /// any use of its state), so a continuing conversation resumes where it was.
+    virtual bool kv_lendable() const { return false; }
+    virtual bool kv_lend(int64_t positions) { (void) positions; return false; }
     /// Trim an elastic KV down to at least `keep` positions (0: down to its start base) and return freed VRAM to the expert
     /// tier. Returns the positions given back (0 without an elastic KV or when already at or below the target).
     virtual int64_t trim_kv(int64_t keep) { (void) keep; return 0; }

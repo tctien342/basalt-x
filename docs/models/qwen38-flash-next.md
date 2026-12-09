@@ -77,6 +77,8 @@ holds (its running state and as many cells again as it has, from the expert cach
 a slot needs its room, and the slots share one set of single-stream window graphs. Rounds of
 several slots draft only where the rounds measured more tokens a second that way (continuous batching's `SpecPolicy`).
 
+With `--kv-resident` streaming, parallel slots and one card, the slots past the first are lent while they idle (`--exp slot_lend=0` turns it off): a slot that has been idle for 20 s gives its VRAM state (about 750 MiB at the context of a start) to the expert cache after shelving its running state in RAM, and takes it back when its conversation continues (the wake costs the map plus a copy of the shelf, logged as `slot lend: slot N woken`). A new conversation prefers slot 0, which is never lent. The cache holds the VRAM in a segmented tail meanwhile.
+
 ## Images and video
 
 `--vision dynamic`, a GPU number or `cpu` ([vision](../running.md#vision---vision)). Video works with images on and FFmpeg on the

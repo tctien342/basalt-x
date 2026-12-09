@@ -212,7 +212,8 @@ Flow Runtime::dispatch() {
             if (got) break;
             if (parking) {
                 const BusyScope busy_scope("park idle");
-                parking = park_idle_engine(pe);
+                const bool lend = lend_idle_slots(true);   // (a slot lent, or one waiting for its 20 s)
+                parking = park_idle_engine(pe) || lend;
             }
             if (!pe.empty()) { std::printf("ERR %s\n", pe.c_str()); return Flow::error; }
             if (!parking) break;

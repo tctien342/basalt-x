@@ -512,7 +512,7 @@ private:
     /// first request pays no lazy module load or cuBLAS algorithm pick at its chunks' shapes.  The slot, its cells and the
     /// loan end as after any request.
     void warm_prompt_path(QfnSession& s);
-    bool cache_regrow(std::string& e);
+    bool cache_regrow(std::string& e, int64_t max_bytes = -1);   ///< `max_bytes` >= 0: map at most that many more
     bool peer_take(const std::vector<int32_t>& off, std::string& e);
     void peer_due_lent(std::vector<std::pair<int32_t, int32_t>>& lent);
     bool peer_due_apply(std::string& e);
@@ -605,7 +605,7 @@ private:
     basalt::model::Result slot_kv_back_one(int b, int64_t positions);
     void slot_kv_trim(int b, int64_t positions);
     void slot_kv_trim_one(int b, int64_t positions);
-    void room_take();
+    void room_take(int64_t step = -1);
     uint64_t slot_room_wanted(int b, int64_t positions);
     uint64_t read_room_wanted(int64_t tokens);   ///< qfn_read.cpp: what a read of `tokens` lacks for buffers of its own
     int64_t room_above_reserve() const;   ///< free device memory past the reserve and the window graphs' room
@@ -684,6 +684,43 @@ private:
     std::vector<int64_t> read_ids_{};   ///< the prompt being read (the PLE warm-up thread reads it)
     std::set<int> reading_{};          ///< the slots whose prompt read is open
     bool regrow_due_ = false;          ///< the cells gave room back that the expert cache has not mapped again
+    // ---- slot lending (--exp slot_lend=1, the live streamed config; load/sessions.cpp): a batch slot past the first is one lazy range that is
+    // unmapped while its conversation is idle, and the expert cache holds the VRAM.  The slot's K/V is in the shared host pool and its lease
+    // stays; the part of its VRAM state that is authoritative waits in a `Shelf` of page-locked RAM (qfn_slots.cpp).
+    static constexpr int64_t kLendRegrowBytes = 32ll << 20;   ///< the most a round maps back into the cache after a lend while a slot decodes
+    /// Slot lending: the free VRAM the engine as started keeps with every slot lent, read once at the first wake (before anything maps).  In the
+    /// live config the reserve is spent by the allocations after the cache, so the reserve and the graphs' headroom are not free; a wake, a regrow
+    /// and room_above_reserve keep this much free instead.  -1: not read yet (the reserve and the headroom, as the elastic KV).
+    int64_t lend_free_ = -1;
+    /// The free VRAM a KV grow or the cache's regrow keeps: the reserve and the graphs' headroom, or in slot-lend mode what the start left.
+    int64_t free_kept() const { return slot_lend_on && lend_free_ >= 0 ? lend_free_ : ((int64_t) o.vram_reserve_mib << 20) + pool_headroom(); }
+    /// The VRAM comes from and goes back to the expert cache's tail: the elastic KV, or lent slots (the solo session never is).
+    bool slot_lent(int b);                       ///< slot b's range is unmapped (with a shelf, or a slot that keeps nothing)
+    bool slot_lendable(int b);                   ///< slot b can be lent now: lending is on, it is backed, it holds no loop seat
+    bool slot_lend(int b, int64_t positions, std::string& e);   ///< shelf (when `positions` > 0), unmap, the cache regrows; false: stays backed
+    bool slot_wake(int b, std::string& e);       ///< maps the range (kv_fit) and restores the shelf; a no-op unless lent
+    bool slot_shelve(int b, int64_t positions, std::string& e);
+    bool slot_unshelve(int b, std::string& e);
+    bool restore_spare_row(int b, int64_t pos, std::string& e);   ///< the indexer's spare pooled row is a copy of the partial block's dead keys
+    bool running_regions(int b, basalt::core::RunningState& s, std::string& e);   ///< slot_running_state's regions
+    void slot_trimmed(int b, int64_t positions);
+    struct Shelf {
+        basalt::core::CheckpointBytes bytes;   ///< the running state (head, regions as slot_running_state lists them), then each QSA layer's pooled rows
+        size_t running = 0;                    ///< the first part's size
+        int64_t pos = 0;
+        bool pinned = false;
+        bool held() const { return !bytes.empty(); }
+        void release() {
+            if (pinned) (void) cudaHostUnregister(bytes.data());
+            pinned = false;
+            basalt::core::CheckpointBytes().swap(bytes);
+        }
+        Shelf() = default;
+        Shelf(const Shelf&) = delete;
+        Shelf& operator=(const Shelf&) = delete;
+        ~Shelf() { release(); }
+    };
+    std::unique_ptr<Shelf[]> shelves_;           ///< per slot
     Clock::time_point last_window_end_{};
     double bt_gap{}, bt_up{};
     // --exp phase_log=1 (phase_log.cpp): one `PW` line per decode window, written when the next window begins

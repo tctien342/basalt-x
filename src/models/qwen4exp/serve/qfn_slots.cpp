@@ -7,7 +7,9 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "qfn_read.hpp"
 #include "qfn_session.hpp"
+#include "slot_lend.hpp"
 #include "slot_read.hpp"
+#include "basalt/core/checkpoint_transfer.hpp"
 
 #include <array>
 #include <cstdlib>
@@ -124,6 +126,7 @@ void QfnEngine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
 
 // a request that starts at position 0 finds the slot's state as a new sequence's: zeroed, on every stage
 bool QfnEngine::zero_slot(int b, std::string& e) {
+    if (!slot_wake(b, e)) return false;
     // the windows' deferred commit lands before the slot is zeroed: a bound slot's, or the main session's without slot sessions
     if ((solo_b_ == b || solo()) && !ver.wait_commit(e)) return false;
     if (!mrope_host.empty() && !vis_set(b, {}, false, e)) return false;
@@ -182,7 +185,8 @@ bool QfnEngine::update_shared_table(size_t k, int b, size_t offset, size_t count
     if (!shard.host_pages) return false;
     // These residency maps are logical and private to the recipient. The donor
     // may still own the old physical host page, which is not a residency key here.
-    if (invalidate)
+    // (A lent slot's maps are in its unmapped range: slot_wake resets them.)
+    if (invalidate && !slot_lent(b))
         for (int64_t j = 0; j < shard.qsa_alloc; ++j)
             basalt::kernels::kv_stream_reset(shard.qsa_states[shard.qsa_ord0 + j].map, nullptr);
     auto* dest = shard.host_pages + offset;
@@ -310,6 +314,7 @@ Result QfnEngine::fork_shared_core(int b, int donor, int64_t cells, int64_t comm
     const auto backed = slot_kv_back(b, cells);
     if (!backed.ok()) return backed;
     std::string e;
+    if (!slot_wake(donor, e)) return {kv_short ? Status::Refused : Status::Error, e};   // (its pooled keys are read below)
     if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return {Status::Error, e};
     if (real && mtp_on && (!batch_spec || !mtp.fork_store(donor, b, cells, committed, e)))
         return {Status::Refused, e.empty() ? "shared host KV: private draft store unavailable" : e};
@@ -359,6 +364,8 @@ Result QfnEngine::slot_kv_back_one(int b, int64_t positions) {
     basalt::core::SessionState& u = slot_state(b);
     if (u.host_lease) {
         using basalt::core::SharedKvPages;
+        // a lent slot (slot lending) is backed again when its conversation continues, before its first window
+        if (std::string we; !slot_wake(b, we)) return {kv_short ? Status::Refused : Status::Error, we};
         if (positions < 0 || positions > u.max_cells) return {Status::Error, "shared host KV: invalid extent"};
         auto& lease = *u.host_lease;
         using basalt::core::SharedKvPublish;
@@ -404,7 +411,7 @@ void QfnEngine::slot_kv_trim_one(int b, int64_t positions) {
         auto& lease = *u.host_lease;
         const size_t old = lease.pages().size();
         const size_t keep = SharedKvPages::pages_for((uint32_t) std::clamp<int64_t>(positions, 0, u.max_cells));
-        if (keep >= old) return;
+        if (keep >= old) { slot_trimmed(b, positions); return; }
         // Complete deferred commits before the fence, which drains GPU users before retiring IDs.
         std::string err;
         if (!commit_settle(err)) {
@@ -428,6 +435,7 @@ void QfnEngine::slot_kv_trim_one(int b, int64_t positions) {
             basalt::log::info("basalt serve", "shared host KV: released slot %d, %zu cells free of %u; trim GPU fence %.3f ms",
                               b, lease.pool.available() * SharedKvPages::cells_per_page,
                               lease.pool.capacity() * SharedKvPages::cells_per_page, fence_ms);
+        slot_trimmed(b, positions);
         return;
     }
     if (kv_floor <= 0) return;
@@ -437,11 +445,149 @@ void QfnEngine::slot_kv_trim_one(int b, int64_t positions) {
     regrow_due_ = true;
 }
 
+// ---- slot lending (--exp slot_lend, load/sessions.cpp).  With KV streaming over the shared host pool a batch slot past the first is one lazy range
+// of VRAM (its state: the GDN rows, the PLE history, each QSA layer's indexer, the pools' VRAM pages and residency maps).  An idle slot gives
+// the range back to the expert cache (slot_lend) and takes it again when its conversation continues (slot_wake).  What is authoritative waits
+// in a shelf of page-locked RAM: the running state's regions (the set a checkpoint saves) and each layer's pooled indexer rows up to the
+// conversation's position.  The K/V is in the host pool and the slot keeps its lease, so nothing else moves; the VRAM pages and the maps are
+// caches (reset, refilled by the first windows).  The range's addresses never move (KvArena), so no graph is captured again.
+
+// slot b is one lazy range with nothing mapped: it is lent (or never used)
+bool QfnEngine::slot_lent(int b) {
+    if (!slot_lend_on || b < 1 || b >= o.batch) return false;
+    const basalt::core::SessionState& u = slot_state(b);
+    return u.kv_extra.size() == 1 && basalt::core::session_kv_cells(u) == 0;
+}
+
+bool QfnEngine::slot_lendable(int b) {
+    if (!slot_lend_on || b < 1 || b >= o.batch || slot_looped(b)) return false;
+    const basalt::core::SessionState& u = slot_state(b);
+    return u.kv_extra.size() == 1 && basalt::core::session_kv_cells(u) > 0;
+}
+
+// The shelf of slot b for a conversation of `pos` positions.  False (nothing kept) when the RAM or the copy fails.
+bool QfnEngine::slot_shelve(int b, int64_t pos, std::string& e) {
+    if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
+    basalt::core::RunningState rs;
+    rs.head.assign(kHeadBytes, 0);   // (the head's words are the slot's host fields: they stay)
+    if (!running_regions(b, rs, e)) return false;
+    const basalt::core::SessionState& u = slot_state(b);
+    basalt::core::ConversationStateSizes z;
+    if (!basalt::core::conversation_session_sizes(g, u, z, e)) return false;
+    const int64_t max_rows = u.qsa_states[u.qsa_ord0].idx_pooled_rows;
+    const int64_t rows = shelf_pooled_rows(pos, g.idx_block, max_rows);
+    Shelf& sh = shelves_[(size_t) b];
+    try {
+        sh.bytes.resize(shelf_bytes(rs.bytes(), u.qsa_alloc, z.dead, pos, g.idx_block, max_rows));
+    } catch (const std::bad_alloc&) {
+        e = "slot lend: no RAM for the shelf";
+        sh.release();
+        return false;
+    }
+    sh.running = rs.bytes();
+    sh.pos = pos;
+    sh.pinned = cudaHostRegister(sh.bytes.data(), sh.bytes.size(), cudaHostRegisterPortable) == cudaSuccess;
+    if (!sh.pinned) (void) cudaGetLastError();
+    uint8_t* at = sh.bytes.data() + sh.running;
+    bool ok = basalt::core::running_copy_out(rs, sh.bytes.data(), e);
+    for (int64_t j = 0; ok && j < u.qsa_alloc; ++j, at += (size_t) rows * z.dead) {
+        const auto& st = u.qsa_states[u.qsa_ord0 + j];
+        ok = cudaMemcpy2D(at, z.dead, st.idx_pooled, (size_t) st.idx_pooled_stride * sizeof(uint16_t), z.dead, (size_t) rows,
+                          cudaMemcpyDeviceToHost) == cudaSuccess;
+        if (!ok) e = "slot lend: copying the pooled keys to the shelf failed";
+    }
+    if (!ok) sh.release();
+    return ok;
+}
+
+// The shelf back into the mapped range, then the spare pooled row; the shelf goes.
+bool QfnEngine::slot_unshelve(int b, std::string& e) {
+    Shelf& sh = shelves_[(size_t) b];
+    basalt::core::RunningState rs;
+    rs.head.assign(kHeadBytes, 0);
+    if (!running_regions(b, rs, e) || rs.bytes() != sh.running) { if (e.empty()) e = "slot wake: the shelf is of another layout"; return false; }
+    if (!basalt::core::running_copy_in(rs, sh.bytes.data(), e)) return false;
+    const basalt::core::SessionState& u = slot_state(b);
+    basalt::core::ConversationStateSizes z;
+    if (!basalt::core::conversation_session_sizes(g, u, z, e)) return false;
+    const int64_t rows = shelf_pooled_rows(sh.pos, g.idx_block, u.qsa_states[u.qsa_ord0].idx_pooled_rows);
+    const uint8_t* at = sh.bytes.data() + sh.running;
+    for (int64_t j = 0; j < u.qsa_alloc; ++j, at += (size_t) rows * z.dead) {
+        const auto& st = u.qsa_states[u.qsa_ord0 + j];
+        if (cudaMemcpy2D(st.idx_pooled, (size_t) st.idx_pooled_stride * sizeof(uint16_t), at, z.dead, z.dead, (size_t) rows,
+                         cudaMemcpyHostToDevice) != cudaSuccess) {
+            e = "slot wake: copying the pooled keys back failed";
+            return false;
+        }
+    }
+    if (!restore_spare_row(b, sh.pos, e)) return false;
+    sh.release();
+    return true;
+}
+
+// Slot b gives its range back to the expert cache.  `positions`: the tokens of the conversation it keeps (0: none, no shelf).  False, nothing
+// changed, when it cannot now (a prompt read or a loan is out, the shelf has no RAM): it stays backed.
+bool QfnEngine::slot_lend(int b, int64_t positions, std::string& e) {
+    if (!slot_lendable(b) || reading_.count(b) != 0 || solo_b_ == b) return false;
+    for (const PfPart& p : pf_parts)
+        if (!p.lent.empty()) return false;   // (kv_drain would refuse)
+    if (!shelves_) shelves_ = std::make_unique<Shelf[]>(bslot_ss[0].size());
+    const auto t0 = Clock::now();
+    basalt::core::SessionState& u = slot_state(b);
+    const int64_t before = xcache.slots();
+    const double mib = (double) basalt::core::session_kv_mapped_bytes(u) / 1048576.0;
+    if (positions > 0 && !slot_shelve(b, positions, e)) return false;
+    const size_t shelf = shelves_[(size_t) b].bytes.size();
+    if (!kv_release(u, 0, e, false, true)) {
+        shelves_[(size_t) b].release();
+        return false;
+    }
+    regrow_due_ = true;   // the cache maps the range's VRAM again, a bounded step a round (room_take)
+    basalt::log::info("basalt serve", "slot lend: slot %d lent %.0f MiB (shelf %.0f MiB, %lld tokens) in %.1f ms, the expert cache %lld -> %lld slots",
+                      b, mib, (double) shelf / 1048576.0, (long long) positions,
+                      std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), (long long) before, (long long) xcache.slots());
+    return true;
+}
+
+// Slot b's range is mapped again (kv_fit: the cache's tail shrinks, the experts there move or go back to RAM) and its state restored: from the
+// shelf, or as a new sequence's.  A no-op unless lent.  kv_short is set when there is no room for it.
+bool QfnEngine::slot_wake(int b, std::string& e) {
+    if (!slot_lent(b)) return true;
+    const auto t0 = Clock::now();
+    basalt::core::SessionState& u = slot_state(b);
+    const int64_t before = xcache.slots();
+    if (!kv_fit(u, u.max_cells, e, true, 0)) return false;
+    const double mib = (double) basalt::core::session_kv_mapped_bytes(u) / 1048576.0;
+    // the range is back, zeroed: the residency maps start empty and the pages refill from the host pool, as after any resume
+    for (int64_t j = 0; j < u.qsa_alloc; ++j) basalt::kernels::kv_stream_reset(u.qsa_states[u.qsa_ord0 + j].map, nullptr);
+    const bool kept = shelves_ && shelves_[(size_t) b].held();
+    const size_t shelf = kept ? shelves_[(size_t) b].bytes.size() : 0;
+    if (kept) {
+        if (!slot_unshelve(b, e)) return false;
+    } else {
+        basalt::core::slot_state_remap(u);
+    }
+    if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "slot wake: the restore failed"; return false; }
+    basalt::log::info("basalt serve", "slot lend: slot %d woke %.0f MiB (shelf %.0f MiB) in %.1f ms, the expert cache %lld -> %lld slots",
+                      b, mib, (double) shelf / 1048576.0, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
+                      (long long) before, (long long) xcache.slots());
+    return true;
+}
+
+// A conversation left slot b (its cells trimmed to 0): a backed slot is lent at once with nothing to keep; a lent one drops its shelf.
+void QfnEngine::slot_trimmed(int b, int64_t positions) {
+    if (positions > 0 || !slot_lend_on || b < 1 || b >= o.batch) return;
+    if (shelves_) shelves_[(size_t) b].release();
+    if (std::string e; !slot_lend(b, 0, e) && !e.empty()) basalt::log::warn("basalt serve", "%s", e.c_str());
+}
+
 // the cache maps its tail again where the cells left room
-void QfnEngine::room_take() {
+// `step` >= 0 (between two windows): at most that many bytes, the rest at the next round
+void QfnEngine::room_take(int64_t step) {
     std::string e;
-    if (regrow_due_ && !cache_regrow(e)) basalt::log::warn("basalt serve", "%s", e.c_str());
-    regrow_due_ = false;
+    const int64_t before = xcache.mapped_bytes();
+    if (regrow_due_ && !cache_regrow(e, step)) basalt::log::warn("basalt serve", "%s", e.c_str());
+    regrow_due_ = step >= 0 && xcache.mapped_bytes() > before && xcache.segmented() && xcache.mapped_bytes() < xcache.full_bytes();
 }
 
 uint64_t QfnEngine::slot_room_wanted(int b, int64_t positions) {
@@ -462,7 +608,7 @@ uint64_t QfnEngine::slot_room_wanted(int b, int64_t positions) {
 int64_t QfnEngine::room_above_reserve() const {
     size_t free_b = 0, total_b = 0;
     basalt::core::gpu_mem_info(&free_b, &total_b);
-    return std::max<int64_t>(0, (int64_t) free_b - ((int64_t) o.vram_reserve_mib << 20) - pool_headroom());
+    return std::max<int64_t>(0, (int64_t) free_b - free_kept());
 }
 
 int64_t QfnEngine::slot_kv_bytes(int b) {
@@ -519,6 +665,7 @@ size_t QfnEngine::running_bytes(int b) {
 
 // the head holds the PLE hash's last two tokens; the regions: the GDN rows, the PLE's history, each layer's indexer tail
 bool QfnEngine::slot_running_state(int b, int64_t pos, bool save, basalt::core::RunningState& s, std::string& e) {
+    if (!slot_wake(b, e)) return false;
     solo_leave(e);
     basalt::core::SessionState& u = slot_state(b);
     if (save && (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e))) return false;
@@ -532,6 +679,11 @@ bool QfnEngine::slot_running_state(int b, int64_t pos, bool save, basalt::core::
         std::memcpy(s.head.data() + 2 * sizeof(int32_t), &n, sizeof n);
         if (n > 0) std::memcpy(s.head.data() + 3 * sizeof(int32_t), imgs.data(), (size_t) n * sizeof(VisImg));
     }
+    return running_regions(b, s, e);
+}
+
+// the regions of the slot's running state on each stage (the slot's, then each loop session's)
+bool QfnEngine::running_regions(int b, basalt::core::RunningState& s, std::string& e) {
     s.regions.clear();
     s.stream = nullptr;
     s.peer_regions.clear();
@@ -559,6 +711,7 @@ bool QfnEngine::slot_running_state(int b, int64_t pos, bool save, basalt::core::
 }
 
 bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, std::string& e) {
+    if (!slot_wake(b, e)) return false;
     solo_leave(e);
     basalt::core::SessionState& u = slot_state(b);
     std::memcpy(u.ple_prev, head, 2 * sizeof(int32_t));
@@ -571,7 +724,11 @@ bool QfnEngine::slot_running_restored(int b, int64_t pos, const uint8_t* head, s
         const bool rows = std::any_of(imgs.begin(), imgs.end(), [&](const VisImg& im) { return im.start + im.n > pos; });
         if (!vis_set(b, std::move(imgs), rows, e)) return false;
     }
-    // The indexer's spare pooled row is a copy of the partial block's dead keys.
+    return restore_spare_row(b, pos, e);
+}
+
+// The indexer's spare pooled row is a copy of the partial block's dead keys.
+bool QfnEngine::restore_spare_row(int b, int64_t pos, std::string& e) {
     const size_t row = (size_t) pos / (size_t) basalt::kernels::qsa_real_shapes().idx_block;
     for (const Shard& sh : slot_shards(b)) {   // (a looped slot's loop sessions too)
         const size_t k = sh.k;
@@ -605,6 +762,7 @@ size_t QfnEngine::slot_cells_bytes(int b, int64_t positions) {
 }
 
 bool QfnEngine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e) {
+    if (!slot_wake(b, e)) return false;   // (the pooled keys are in the slot's range)
     solo_leave(e);
     if (!commit_settle(e) || !ver.wait_commit(e) || !fence_slot_devices(e)) return false;
     kv.clear();
@@ -628,6 +786,7 @@ bool QfnEngine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>
 }
 
 bool QfnEngine::slot_restore_cells(int b, const std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e) {
+    if (!slot_wake(b, e)) return false;
     solo_leave(e);
     size_t count = draft_cells() ? 1 : 0;
     const std::vector<Shard> shards = slot_shards(b);   // the slot's layers, then each loop session's
@@ -680,6 +839,7 @@ void QfnEngine::slot_set_history(int b, const int32_t* tokens, int64_t n) {
 // Positions [r.pos, r.pos + r.n_tokens) of the slot's prompt.  `r.tokens - r.pos` is the prompt from its first token (the
 // engine reads parts of one vector).  0: read; else an error in `e` (or a stop the caller found).
 int64_t QfnEngine::slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, QfnSession* self) {
+    if (!slot_wake(b, e)) return 1;
     solo_leave(e);
     if (const cudaError_t pending = cudaGetLastError(); pending != cudaSuccess)
         basalt::log::warn("basalt serve", "a CUDA error was pending before slot %d's read: %s", b, cudaGetErrorString(pending));
@@ -858,6 +1018,7 @@ bool QfnEngine::multi_read_setup(int b, const basalt::model::PrefillRequest& r, 
             return false;
         }
         if (vis_rope_offset(x.slot) != 0 || slot_looped(x.slot)) { e = "several sequences in one read: a slot with pictures or a loop seat"; return false; }
+        if (!slot_wake(x.slot, e)) return false;   // (a lent slot backs again before it is read into)
         if (x.pos == 0 && !zero_slot(x.slot, e)) return false;   // (a new sequence's state, as QfnSession::prefill_chunk does for the first)
         if (!shared_write(x.slot, x.pos, x.pos + x.n_tokens, e)) return false;
         make_view(rviews[(size_t) x.slot], x.slot);

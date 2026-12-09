@@ -1,3 +1,4 @@
+#include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -292,6 +293,11 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     const int64_t kv_floor = o.serve && !multi_gpu && !g.dense() && o.kv_resident == 0 && !o.vram_elastic &&
                              o.max_context > kv_base ? kv_base : 0;
     basalt::core::qsa_set_kv_elastic(kv_floor);
+    // ---- SLOT LENDING.  With KV streaming over the shared host pool (the live config) a slot's VRAM state is small and mostly rebuilt: the K/V is
+    // in the host pool, and the VRAM pages are a cache.  A slot past the first is then ONE lazy range (its whole state, nothing backed while it
+    // is idle), and the expert cache keeps the VRAM those ranges would take as a segmented tail the engine lends back (QfnEngine::slot_lend / slot_wake).
+    // --exp slot_lend=0 keeps the plain allocations.
+    bool slot_lend_on = false;
     struct KvElasticGuard {
         bool active = true;
         void reset() { if (active) { basalt::core::qsa_set_kv_elastic(0); active = false; } }
@@ -392,6 +398,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         bslot_ss.resize(1 + stages.size());
         slot_cap.assign((size_t) o.batch, o.max_context);
         slot0_is_solo = stages.empty() || shared_pages != nullptr;   // CUDA0 can use the scratch-bearing state as slot 0
+        slot_lend_on = basalt::core::exp_flag("slot_lend", 1) != 0 && o.serve && !multi_gpu && !g.dense() && o.batch > 1 &&
+                       kv_floor == 0 && o.kv_resident > 0 && shared_pages != nullptr;
         int fit = o.batch;   // the slots every stage could carve
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int dev = k == 0 ? 0 : stages[k - 1]->dev;
@@ -415,10 +423,12 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                 // with the elastic KV a slot past the first costs nothing until it holds a position: its state and its
                 // first cells are ranges the first kv_back maps (and the last kv_trim gives back)
                 basalt::core::KvArena* lazy = nullptr;
-                if (kv_floor > 0 && k == 0) {
+                const bool lent = slot_lend_on && k == 0;   // (b >= 1 here: slot 0 is the solo session)
+                if ((kv_floor > 0 || lent) && k == 0) {
                     lazy = new basalt::core::KvArena();
                     std::string ae;
-                    if (!lazy->open({bytes}, 1, slot_cap[(size_t) b], ae)) { delete lazy; lazy = nullptr; }
+                    // a lent slot's state is initialized in place (the streamed layers' residency maps), so its range is backed for the init
+                    if (!lazy->open({bytes}, 1, slot_cap[(size_t) b], ae) || (lent && !lazy->map(1, ae))) { delete lazy; lazy = nullptr; }
                     else buf = lazy->array(0);
                 }
                 basalt::core::qsa_set_kv_lazy(lazy != nullptr);
@@ -444,6 +454,9 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                     u.get_deleter().arena = lazy;
                     u->kv_extra.push_back(lazy);
                     u->ple_prev[0] = u->ple_prev[1] = u->ple_token = -1;
+                    std::string ue;
+                    if (lent && !lazy->unmap(0, ue))   // lent from the start: the expert cache takes the VRAM
+                        return fatal_start_error("slot lend: cannot give back slot " + std::to_string(b) + "'s range: " + ue);
                 } else {
                     u.get_deleter().buf = buf;
                     basalt::core::slot_state_zero(*u, g, nullptr);
@@ -487,13 +500,16 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             uint64_t kept = 0;
             for (int b = slot0_is_solo ? 1 : 0; b < o.batch; ++b)
                 kept += basalt::core::slot_state_bytes(g, slot_cap[(size_t) b], 0, multi_gpu ? split_at[0] : -1);
-            slot_kv_cuda0 = kept;
+            slot_kv_cuda0 = slot_lend_on ? 0 : kept;   // (lent slots take no VRAM until a conversation uses them)
             const uint64_t per_slot = basalt::core::slot_state_bytes(g, slot_cap[0], 0, multi_gpu ? split_at[0] : -1);
             basalt::log::info("basalt generate", "%d slots: %.2f GiB of KV cache and state per slot (%lld tokens), "
                                  "%.2f GiB in all; the slots beyond the solo one take %.2f GiB of VRAM on CUDA0 that "
                                  "the expert cache would otherwise hold", o.batch, (double) per_slot / 1073741824.0,
                          (long long) slot_cap[0], (double) (per_slot * (uint64_t) o.batch) / 1073741824.0,
                          (double) kept / 1073741824.0);
+            if (slot_lend_on)
+                basalt::log::info("basalt generate", "slot lend: the slots beyond the solo one start unbacked (%.2f GiB of CUDA0 for the expert cache); "
+                                     "a slot is backed while its conversation is in use and lent again when it idles", (double) kept / 1073741824.0);
         }
     }
 
@@ -701,6 +717,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     context.stage_of = stage_of;
     context.profile_all = &profile_all;
     context.kv_floor = &kv_floor;
+    context.slot_lend_on = &slot_lend_on;
     context.bslot_ss = &bslot_ss;
     context.slot_cap = &slot_cap;
     context.slot_kv_cuda0 = &slot_kv_cuda0;

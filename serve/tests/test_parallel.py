@@ -386,6 +386,19 @@ class PickSlot(unittest.TestCase):
         e.info = {}
         self.assertEqual(e.pick_slot([0, 0, 0, 692], 696), 0)       # no solo session in slot 0: oldest first
 
+    def test_a_new_conversation_takes_the_backed_slot_when_slots_are_lent(self):
+        e = self.engine(3)
+        e.slot_held = [0, 0, 0]                     # every slot is empty
+        e.slot_used = [5.0, 1.0, 2.0]               # slot 1 is the oldest
+        self.assertEqual(e.pick_slot([0, 0, 0], 40), 1)             # oldest first without lending
+        e.info = {"slot_lend": 1}                   # the slots past the first are lent while they idle: slot 0 is always backed
+        self.assertEqual(e.pick_slot([0, 0, 0], 40), 0)
+        e.slot_held = [900, 0, 0]                   # a chat in slot 0 is not evicted for it
+        self.assertEqual(e.pick_slot([0, 0, 0], 40), 1)
+        e.slot_held = [900, 900, 900]
+        self.assertEqual(e.pick_slot([0, 0, 0], 40), 0)             # all hold chats: slot 0 first, as nothing is cheaper to wake
+        self.assertEqual(e.pick_slot([0, 900, 0], 1000), 1)         # a held prefix still outranks it
+
 
 class ParallelService(unittest.TestCase):
     """The real ProcessEngine and Service over HTTP, the fake engine behind them."""
