@@ -133,7 +133,7 @@ bool QfnEngine::cache_regrow(std::string& e, int64_t max_bytes) {
     if (!xcache.segmented() || xcache.mapped_bytes() >= xcache.full_bytes()) return true;
     size_t free_b = 0, total_b = 0;
     basalt::core::gpu_mem_info(&free_b, &total_b);
-    const int64_t room = (int64_t) free_b - ((int64_t) o.vram_reserve_mib << 20) - pool_headroom();   // (the graphs' room stays free)
+    const int64_t room = (int64_t) free_b - free_kept();   // (the graphs' room stays free)
     if (room <= 0) return true;
     std::string gerr;
     (void) xcache.grow(xcache.mapped_bytes() + (max_bytes >= 0 ? std::min<int64_t>(room, max_bytes) : room), gerr);   // what it could not map stays with the driver
@@ -278,8 +278,13 @@ bool QfnEngine::kv_fit(basalt::core::SessionState& s, int64_t cells, std::string
     const uint64_t kv_before = basalt::core::session_kv_mapped_bytes(s);
     // a pool of slots needs window graphs (up to a few row counts at once) beyond the reserve: a slot is admitted only with
     // room left for them, so the requests past what memory admits wait instead of starving the windows
-    const int64_t headroom = pool_headroom();
-    const int64_t reserve_b = ((int64_t) o.vram_reserve_mib << 20) + headroom;
+    if (slot_lend_on && lend_free_ < 0) {   // the first wake: every slot is still lent, so this is what the start left free
+        size_t free_b = 0, total_b = 0;
+        basalt::core::gpu_mem_info(&free_b, &total_b);
+        lend_free_ = (int64_t) free_b;
+        basalt::log::info("basalt serve", "slot lend: %lld MiB of VRAM stay free above the expert cache (what the start left)", (long long) (lend_free_ >> 20));
+    }
+    const int64_t reserve_b = free_kept();
     auto read_room = [&] {
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
@@ -443,7 +448,7 @@ int QfnEngine::resident_peers(const basalt::core::SessionState& self) {
 // as for a KV grow, so the graphs are counted in the same budget
 bool QfnEngine::graph_room(uint64_t bytes, std::string& e, const char* what, const basalt::core::SessionState* self) {
     kv_short = false;
-    if (!elastic_tail_on()) return true;
+    if (kv_floor <= 0) return true;
     size_t free_b = 0, total_b = 0;
     // a failed query is an error, not a measurement of no room
     if (const cudaError_t me = basalt::core::gpu_mem_info(&free_b, &total_b); me != cudaSuccess) {

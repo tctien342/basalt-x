@@ -42,7 +42,7 @@ bool QfnEngine::solo_enter(int b, int64_t pos) {
         if (fresh) {
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
-            fresh = (elastic_tail_on() || (int64_t) fb >= ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20)) &&
+            fresh = (kv_floor > 0 || (int64_t) fb >= ((int64_t) o.vram_reserve_mib << 20) + (int64_t) kSoloGraphBytes + (208ll << 20)) &&
                     graph_room(kSoloGraphBytes, e);
         }
         if ((!fresh && sets == 0) || !ver.warm_session(view, e, fresh)) {

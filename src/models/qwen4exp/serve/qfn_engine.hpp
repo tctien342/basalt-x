@@ -684,9 +684,14 @@ private:
     // ---- slot lending (--exp slot_lend=1, the live streamed config; load/sessions.cpp): a batch slot past the first is one lazy range that is
     // unmapped while its conversation is idle, and the expert cache holds the VRAM.  The slot's K/V is in the shared host pool and its lease
     // stays; the part of its VRAM state that is authoritative waits in a `Shelf` of page-locked RAM (qfn_slots.cpp).
-    static constexpr int64_t kLendRegrowBytes = 256ll << 20;   ///< the most a round maps back into the cache after a lend
+    static constexpr int64_t kLendRegrowBytes = 32ll << 20;   ///< the most a round maps back into the cache after a lend while a slot decodes
+    /// Slot lending: the free VRAM the engine as started keeps with every slot lent, read once at the first wake (before anything maps).  In the
+    /// live config the reserve is spent by the allocations after the cache, so the reserve and the graphs' headroom are not free; a wake, a regrow
+    /// and room_above_reserve keep this much free instead.  -1: not read yet (the reserve and the headroom, as the elastic KV).
+    int64_t lend_free_ = -1;
+    /// The free VRAM a KV grow or the cache's regrow keeps: the reserve and the graphs' headroom, or in slot-lend mode what the start left.
+    int64_t free_kept() const { return slot_lend_on && lend_free_ >= 0 ? lend_free_ : ((int64_t) o.vram_reserve_mib << 20) + pool_headroom(); }
     /// The VRAM comes from and goes back to the expert cache's tail: the elastic KV, or lent slots (the solo session never is).
-    bool elastic_tail_on() const { return kv_floor > 0 || slot_lend_on; }
     bool slot_lent(int b);                       ///< slot b's range is unmapped (with a shelf, or a slot that keeps nothing)
     bool slot_lendable(int b);                   ///< slot b can be lent now: lending is on, it is backed, it holds no loop seat
     bool slot_lend(int b, int64_t positions, std::string& e);   ///< shelf (when `positions` > 0), unmap, the cache regrows; false: stays backed
