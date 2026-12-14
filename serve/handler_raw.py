@@ -132,8 +132,13 @@ class RawRoutes:
         unset = max_new <= 0
         if unset:
             max_new = max(0, ctx - CTX_SLACK) if ctx else 4096
+        # q4-clef diagnostic (branch q4-clef-probe only): `cuts`, character offsets of the prompt where tokenizing starts afresh
+        # (an encoder that tokenizes its pieces one by one, e.g. the Clef-2 record encoder)
+        cuts = req.get("cuts") or ()
+        if not isinstance(cuts, list) or not all(isinstance(c, int) and 0 < c < len(prompt) for c in cuts) or suffix:
+            raise ValueError("cuts: a list of character offsets inside the prompt (no suffix)")
         prompt_text = PromptText(self.svc.tok, prompt + suffix if suffix else prompt, (), tail=suffix or "",
-                                 clip=unset or self.svc.fit_max_tokens)
+                                 clip=unset or self.svc.fit_max_tokens, cuts=sorted(set(cuts)))
         prompt_text.max_new = max_new
         cancel = self._client_cancel()
         stream = bool(req.get("stream"))

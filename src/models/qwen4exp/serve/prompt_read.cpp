@@ -7,6 +7,8 @@
 #include <mutex>
 
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/on_device.hpp"
+#include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/core/host_plan.hpp"
 #include "basalt/models/qwen4exp/kernels/loop.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
@@ -14,6 +16,11 @@
 #include "slot_read.hpp"
 
 #include <system_error>
+#include <cstdio>
+#include <cstdlib>
+#include <string>
+#include <unistd.h>
+#include <vector>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -566,6 +573,41 @@ bool PromptRead::draft_prefill(const float* rows, const int32_t* next, int64_t n
                             : rt_.mtp.prefill(rows, next, n, pos, e);
 }
 
+// q4-clef diagnostic, not a production feature: with BASALT_DIAG_FINAL_ROWS=<dir> set and <dir>/ON present, every prompt-path chunk
+// appends the output mix of each of its rows (lm_head_mix: the hyper-connection streams to n_embd, the final norm - what the head reads)
+// to <dir>/rows.bin as int64 p0, int64 T, int64 n_embd, then T x n_embd float32.  One row at a time on the head's card through that
+// card's block buffers: only for a window with one request at a time (no decode beside the read).
+// The caller (a PromptRead member, Engine's friend) picks the head card's state: hs/hwt/stream/dev.
+static bool diag_final_rows_on() {
+    static const char* const dir = std::getenv("BASALT_DIAG_FINAL_ROWS");
+    return dir != nullptr && access((std::string(dir) + "/ON").c_str(), F_OK) == 0;
+}
+
+static bool diag_final_rows(const basalt::core::ModelGeometry& g, basalt::core::SessionState& hs, const basalt::core::WeightTable& hwt,
+                            void* stream, int dev, const float* R, int64_t T, int64_t p0, std::string& e) {
+    if (T <= 0) return true;
+    const std::string d(std::getenv("BASALT_DIAG_FINAL_ROWS"));
+    const basalt::core::OnDevice on(dev);
+    const int64_t n = g.n_embd, row_floats = g.hc * n;
+    std::vector<float> host((size_t) (T * n));
+    for (int64_t r = 0; r < T; ++r) {
+        basalt::core::BlockBuffers bb = hs.block;
+        bb.R = const_cast<float*>(R) + r * row_floats;
+        if (!basalt::core::lm_head_mix(hwt, g, bb, stream, e)) return false;
+        if (cudaMemcpyAsync(host.data() + r * n, bb.mixed, (size_t) n * 4, cudaMemcpyDeviceToHost, (cudaStream_t) stream) != cudaSuccess ||
+            cudaStreamSynchronize((cudaStream_t) stream) != cudaSuccess) {
+            e = std::string("diag rows: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+    }
+    FILE* f = std::fopen((d + "/rows.bin").c_str(), "ab");
+    if (f == nullptr) { e = "diag rows: cannot open " + d + "/rows.bin"; return false; }
+    const int64_t hdr[3] = {p0, T, n};
+    const bool ok = std::fwrite(hdr, sizeof hdr, 1, f) == 1 && std::fwrite(host.data(), 4, host.size(), f) == host.size();
+    if (std::fclose(f) != 0 || !ok) { e = "diag rows: write failed"; return false; }
+    return true;
+}
+
 bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e) {
     progress_ = progress;
     const auto started = std::chrono::steady_clock::now();
@@ -573,6 +615,13 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     // the drafter's K/V of each chunk's rows, which the prompt path hands over after the chunk
     const auto on_chunk = [this, started, stage_probe](const float* R_rows_in, int64_t T, int64_t p0, std::string& ce) -> bool {
         const float* R_rows = R_rows_in;
+        if (diag_final_rows_on()) {
+            const bool split = rt_.multi_gpu && !rt_.stages.empty();
+            if (!(split ? diag_final_rows(rt_.g, rt_.stages.back()->ss, rt_.stages.back()->wt, (void*) rt_.stages.back()->stream,
+                                          rt_.stages.back()->dev, R_rows_in, T, p0, ce)
+                        : diag_final_rows(rt_.g, rt_.ss, rt_.wt, (void*) rt_.main_stream, -1, R_rows_in, T, p0, ce)))
+                return false;
+        }
         std::vector<int32_t> nxt((size_t) T);
         for (int64_t t = 0; t < T; ++t) nxt[(size_t) t] = ids[(size_t) (p0 + t + 1)];
         // a layer split's rows sit on the last stage's card, maybe in its cache's elastic tail: VMM memory only that
