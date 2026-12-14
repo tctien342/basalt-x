@@ -714,8 +714,11 @@ Result Session::restore_cells(const std::vector<basalt::core::ConversationKv>& k
     return {};
 }
 
+// A slot whose K/V is in the shared host pool (host_lease) copies no cells device to device (conversation_kv_copy refuses mapped host
+// pages): another slot continues its conversation by a prefix fork (supports_prefix_fork) or from the RAM tier, where an idle one is
+// parked at the next read (SessionRuntime::pool_yield_read, with no grace for a model that cannot copy).
 bool Session::copies_cells() const {
-    return e_.o.batch > 1 && (!e_.draft_cells() || e_.batch_spec);
+    return e_.o.batch > 1 && !e_.slot_state(b_).host_lease && (!e_.draft_cells() || e_.batch_spec);
 }
 
 bool Session::can_copy_cells_from(const basalt::model::ModelSession& from, int64_t positions) const {
