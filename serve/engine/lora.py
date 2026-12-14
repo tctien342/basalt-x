@@ -8,7 +8,7 @@ A model entry declares each adapter once and each alias as a list of them (docs:
 
 A `lora` adapter is a PEFT directory: only `adapter_config.json` and `adapter_model.safetensors` are read, as data (no
 code, tokenizer or template of the repo is used). It is converted once into the engine's file (`--lora NAME=FILE`,
-include/basalt/models/qwen4exp/lora_file.hpp): each module in the pack's tensor order, alpha / r x strength folded
+the engine's own LoRA file format): each module in the pack's tensor order, alpha / r x strength folded
 into its scale, A and B as BF16. The file is cached by the hash of its inputs. A `ucen` adapter is the engine's
 `--ucen-artifact` (its `path`, else the one the command line gives).
 

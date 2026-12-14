@@ -5,7 +5,7 @@
 // stage's chunk hook reads each used row through the output mix (`lm_head_mix`: the hyper-connection streams to n_embd, the final norm), and the host
 // pools (the last row or the mean) and L2-normalizes (embed_pool.hpp).  `layer` L < n_layers cuts the chain after layer L - 1 (Prefill::set_stage) and reads
 // the same way.  Wire form: program/serve/embed_line.hpp; the contract is documented in serve/README.md.
-#include "qfn_engine.hpp"
+#include "engine.hpp"
 #include "qfn_decision.hpp"
 #include "embed_pool.hpp"
 
@@ -23,12 +23,12 @@
 namespace basalt::models::qwen4exp::serve {
 
 // EMB needs the pockets (decision_init), the one-card chain (a cut pass has no later stage to hand to) and zero GDN rows for an empty sequence
-bool QfnEngine::embed_init(std::string& e) {
+bool Engine::embed_init(std::string& e) {
     if (o.embed_batch <= 0) return true;
     if (dec_ == nullptr) { e = "EMB: the pockets are not made"; return false; }
     if (multi_gpu || !stages.empty()) { e = "EMB: not with a layer split"; return false; }
     basalt::core::ConversationStateSizes z;
-    if (!basalt::core::conversation_session_sizes(g, stage_slot_state(0, 0), z, e)) return false;
+    if (!basalt::core::conversation_session_sizes(g, stage_state(0, 0), z, e)) return false;
     if (z.gdn == 0 || cudaHostAlloc((void**) &emb_gdn0_, z.gdn, cudaHostAllocPortable) != cudaSuccess) {
         e = "EMB: the empty sequence's GDN rows";
         (void) cudaGetLastError();
@@ -46,14 +46,14 @@ bool QfnEngine::embed_init(std::string& e) {
 }
 
 // Pocket i of stage k to an empty sequence: what a slot's zeroing does to its cells, indexer and PLE history, the GDN rows come from emb_gdn0_.
-bool QfnEngine::decision_zero(size_t k, int i, std::string& e) {
+bool Engine::decision_zero(size_t k, int i, std::string& e) {
     DecisionKit::Stage& sk = dec_->stage[k];
     const basalt::core::OnDevice on(sk.dev);
     basalt::core::SessionState& p = sk.pocket[(size_t) i];
     for (int64_t j = 0; j < p.qsa_alloc; ++j) basalt::core::qsa_state_zero(p.qsa_states[p.qsa_ord0 + j], g, nullptr);
     if (p.ple_hist != nullptr) {
         basalt::core::ConversationStateSizes z;
-        if (!basalt::core::conversation_session_sizes(g, stage_slot_state(0, 0), z, e)) return false;
+        if (!basalt::core::conversation_session_sizes(g, stage_state(0, 0), z, e)) return false;
         if (cudaMemsetAsync(p.ple_hist, 0, z.ple, nullptr) != cudaSuccess) { e = "EMB pocket: the PLE history"; return false; }
     }
     if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = std::string("EMB pocket: ") + cudaGetErrorString(cudaGetLastError()); return false; }
@@ -62,7 +62,7 @@ bool QfnEngine::decision_zero(size_t k, int i, std::string& e) {
 
 // The last stage's chunk hook: the output mix of each used row (a text's last row, or all of them for the mean), into the head's rows buffer in
 // text order; `used[i]` is how many rows text i took.  Then one copy to pinned host memory.
-bool QfnEngine::embed_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, bool mean, std::vector<int64_t>& used,
+bool Engine::embed_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, bool mean, std::vector<int64_t>& used,
                            std::string& err) {
     DecisionKit::Head& h = dec_->head;
     const basalt::core::OnDevice on(h.dev);
@@ -93,7 +93,7 @@ bool QfnEngine::embed_head(const float* R, int64_t T, const std::vector<basalt::
     return true;
 }
 
-bool QfnEngine::embed_read(const std::vector<std::vector<int32_t>>& texts, int64_t layer, bool mean, const std::function<bool()>& stop,
+bool Engine::embed_read(const std::vector<std::vector<int32_t>>& texts, int64_t layer, bool mean, const std::function<bool()>& stop,
                            std::vector<float>& out, std::string& e) {
     if (o.embed_batch <= 0 || emb_gdn0_ == nullptr || dec_ == nullptr) { e = "EMB is off"; return false; }
     std::vector<int64_t> lens;

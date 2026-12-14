@@ -1,0 +1,61 @@
+// src/models/qwen4exp/serve/prompt_read.hpp - one prompt part's read: the prompt path's buffers lent from the expert cache (or
+// the stages' tiers), the read on the main card or across the cards, and the buffers given back.
+#pragma once
+
+#include "engine.hpp"
+
+namespace basalt::models::qwen4exp::serve {
+
+class PromptRead {
+public:
+    using PfPart = Engine::PfPart;
+    /// `ids`: the prompt's tokens indexed by position (valid from the part's first), `view`: the session state the part is
+    /// read into, `last`: the position of the prompt's last token (the one its first window feeds), `loop_slot`: the
+    /// slot whose looped state the part is read into (Looped-Qwen4: `slot_looped`), else -1.
+    PromptRead(Engine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last, int draft_slot = -1,
+            int loop_slot = -1)
+        : rt_(rt), view(view), ids(ids), last(last), draft_slot_(draft_slot), loop_slot_(loop_slot) {}
+
+    /// Positions [a0, b0) read into the session (across the cards when the part is long enough and they are idle).
+    bool read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e);
+    /// The rows of several sequences (the sessions the prompt paths hold segments for: Prefill::set_segments) in one run on the
+    /// main card's chain, `tokens` laid out one sequence after the other, the first at `pos0`: no split across cards, no
+    /// drafter rows.  The caller has set the segments and clears them.
+    /// `on_rows`: the last stage's chunk hook (the final rows of the pass: the decisions' head); none: no rows are kept.
+    bool read_many(const int64_t* tokens, int64_t total, int64_t pos0, std::string& e,
+                   const decltype(basalt::prefill::Prefill::on_chunk)& on_rows = nullptr);
+    /// Return the prompt's loan and, with `release_own`, its own buffers (a read paused between chunks keeps them).
+    bool finish(const std::vector<uint32_t>& hist, std::string& e, bool release_own = true);
+
+    struct SplitPlan { int64_t chunk = 0, head = 0; int stages = 0; std::vector<int> cuts; };
+
+    friend class Engine;
+
+private:
+    bool draft_prefill(const float* rows, const int32_t* next, int64_t n, int64_t pos, std::string& e);
+    bool refill_issue(PfPart& p, std::string& e, bool assign = true);
+    bool refill_wait(PfPart& p, std::string& e);
+    bool refill_one(PfPart& p, std::string& e);
+    void free_own(PfPart& p);
+    bool refill(std::string& e);
+    bool read_part(int64_t a0, int64_t b0, std::string& e);
+    bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0);
+    SplitPlan split_plan(int64_t a0, int64_t b0, const char* no_split);
+    bool read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool& ran, std::string& e);
+    int64_t loop_chunk(int64_t tokens) const;
+    bool read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e);
+    void make_loop_view(basalt::core::SessionState& v, size_t stage, int pass) const;
+
+    Engine& rt_;
+    basalt::core::SessionState* view;
+    const int64_t* ids;
+    int64_t last;
+    int draft_slot_;
+    int loop_slot_;
+    std::function<void(int64_t)> progress_;
+    bool ov_copied = false;
+    bool beside_ = false;
+    int64_t resumed_chunk = 0;
+};
+
+}  // namespace basalt::models::qwen4exp::serve

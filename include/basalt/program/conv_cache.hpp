@@ -88,18 +88,22 @@ size_t chain_victim(const Checkpoints& checks, int64_t prompt_cache) {
     return eviction_victim(stamps.data(), stamps.size(), prompt_cache);
 }
 
-/// The most checkpoints the chains can hold together: `prompt_cache` in every batch slot and in the chain a request builds
-/// before it is admitted (`slots` 0: the solo chain alone).  Below 4 a slot keeps kSlotCheckpoints.
+/// The most checkpoints the chains can hold together.  `slots` 0: the solo chain alone, `prompt_cache`.  One slot: the
+/// solo chain and slot 0's kSlotCheckpoints (slot 0 is the solo session: no request sets the solo chain aside).  More
+/// slots: `prompt_cache` in the solo chain and in the chain of a request working in another slot, kSlotCheckpoints in
+/// every slot.
+/// From `prompt_cache` 4 every chain keeps `prompt_cache` (the coverage chain): `prompt_cache` * (`slots` + 1).
+inline size_t pool_most(int64_t prompt_cache, int64_t slots) {
+    if (prompt_cache <= 0) return 0;
+    if (slots <= 0) return (size_t) prompt_cache;
+    if (prompt_cache >= 4) return (size_t) ((uint64_t) prompt_cache * ((uint64_t) slots + 1));
+    if (slots == 1) return (size_t) prompt_cache + kSlotCheckpoints;
+    return (size_t) (2 * (uint64_t) prompt_cache + kSlotCheckpoints * (uint64_t) slots);
+}
 /// The checkpoints every chain of a server holds together (the solo session's and every batch slot's) under a pool of
 /// `pool_bytes`: as many as it fits past the one a save fills before the least recently used leaves, and no more than
 /// the chains can hold (pool_most).  A checkpoint with no bytes takes nothing from the pool.  0: the pool fits fewer
 /// than two.
-inline size_t pool_most(int64_t prompt_cache, int64_t slots) {
-    if (prompt_cache <= 0) return 0;
-    if (slots <= 0) return (size_t) prompt_cache;
-    if (prompt_cache < 4) return (size_t) (2 * (uint64_t) prompt_cache + kSlotCheckpoints * (uint64_t) slots);
-    return (size_t) ((uint64_t) prompt_cache * ((uint64_t) slots + 1));
-}
 inline size_t pool_checkpoints(uint64_t pool_bytes, uint64_t checkpoint_bytes, int64_t prompt_cache, int64_t slots) {
     if (prompt_cache <= 0) return 0;
     const uint64_t most = pool_most(prompt_cache, slots);

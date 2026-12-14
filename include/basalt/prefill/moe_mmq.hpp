@@ -77,7 +77,7 @@ inline int stream_k_blocks(int ntiles, int nsm, bool tiling) {
     return tiling || efficiency_percent >= 90 ? ntiles : nsm;
 }
 
-/// A chunk of fewer rows than this runs every expert through MMQ (the qwen4exp prompt path moves to NVFP4 tensor cores at
+/// A chunk of fewer rows than this runs every expert through MMQ (a model's prompt path moves to NVFP4 tensor cores at
 /// 1024 rows: another kernel family, other bits).  A decision pass keeps to it so that it computes what the serial read does.
 inline constexpr int64_t kMmqOnlyRows = 1023;
 

@@ -186,6 +186,11 @@ Flow Request::complete() {
             sl.drawn0 = reply_drawn();
             sl.max_new = runtime_.admit_max_new;
             sl.t0 = Clock::now();
+            if (basalt::core::diagnostics().decode_timing) {
+                sl.decode_timing.emplace();
+                sl.decode_timing->adapt0 = runtime_.slot_session(runtime_.admit_slot).decode_adapt_stats();
+                sl.decode_timing->first_tokens = sl.produced;
+            }
             sl.sum_prompt = prompt_txt;
             sl.sum_ms = decode_ms;
             sl.sum_drafts_accepted = draft_accepted;
@@ -200,6 +205,8 @@ Flow Request::complete() {
             sl.lp_top = req_logprobs;
             sl.lp_ids = req_lpids;
                             sl.guard = std::move(gguard);   // the request's grammar, already past the tokens the request decoded here
+                            sl.script_guard = script_guard;
+                            sl.bias = req_bias_present ? req_bias : std::vector<float>{};
             // the slot keeps its conversation's chain: the deepest checkpoints (its next turn, earlier turns' ends) and
             // its shortest (the system prompt, which other requests may share); below --prompt-cache 4, its shortest and
             // its longest ones (its next turn, and the turn before it for a turn after a side request)
@@ -207,7 +214,9 @@ Flow Request::complete() {
                                     [](const int32_t* a, size_t n_ids, const int32_t* b) {
                                         return basalt::core::conversation_ids_equal(a, n_ids, b);
                                     },
-                                    sl.checks, runtime_.o.prompt_cache);
+                                    sl.checks, runtime_.req_imgs.size() > 1 ? runtime_.req_imgs.back().start : -1,
+                                    media_end_boundary(runtime_.req_imgs, ids, runtime_.o.image_pad_id, runtime_.o.video_pad_id),
+                                    runtime_.o.prompt_cache);
             basalt::log::info("basalt batch", "slot %d takes %lld tokens (copied in %.1f ms)", runtime_.admit_slot,
                          (long long) runtime_.live.size(), std::chrono::duration<double, std::milli>(Clock::now() - tc0).count());
         }

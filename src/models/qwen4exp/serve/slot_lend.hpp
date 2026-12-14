@@ -1,4 +1,4 @@
-// src/models/qwen4exp/serve/slot_lend.hpp - the shelf of a lent slot (slot lending, QfnEngine::slot_lend): pinned RAM that holds the part of a
+// src/models/qwen4exp/serve/slot_lend.hpp - the shelf of a lent slot (slot lending, Engine::slot_lend): pinned RAM that holds the part of a
 // slot's VRAM state that is authoritative while its range is unmapped.  Pure arithmetic.
 #pragma once
 

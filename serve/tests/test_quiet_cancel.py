@@ -186,6 +186,7 @@ class QuietWaitPolicy(unittest.TestCase):
         engine.proc.stdin = io.StringIO()
         engine.lines = mock.Mock()
         engine.can_stop, engine.silence_s, engine.log_path = True, 10, None
+        engine.slot_cv, engine.dispatch = threading.RLock(), {}      # the dispatch record of a request (process_slots)
         now = [0.0]
 
         def clock():
@@ -213,6 +214,7 @@ class QuietWaitPolicy(unittest.TestCase):
                 engine.proc.stdin = io.StringIO()
                 engine.lines = mock.Mock()
                 engine.can_stop, engine.silence_s = True, 0
+                engine.slot_cv, engine.dispatch = threading.RLock(), {}      # the dispatch record of a request (process_slots)
                 engine._ctl_mode = 'solo'
                 engine._send = mock.Mock()
                 now = [0.0]

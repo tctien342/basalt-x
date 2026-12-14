@@ -94,7 +94,7 @@ int main(int argc, char** argv) {
             cpu::native_quant_act(f, x.data(), nact.data() + (size_t) t * cpu::kNativeActBytes);
         }
     }
-    const int W = given > 0 ? given : cpu::start_pool_workers(0, false, cpu::PoolAffinity::All);
+    const int W = given > 0 ? given : cpu::start_pool_workers(0, false, cpu::PoolAffinity::All).workers;
     std::vector<std::vector<float>> out((size_t) 16 * MAXT, std::vector<float>(H));
 
     // pages of the arena on group 1's node (as the live engine's LXC prefers), floating workers: the

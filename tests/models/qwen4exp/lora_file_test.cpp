@@ -70,8 +70,11 @@ int main() {
     { File f; f.header(1).module(lora::kQ, (int32_t) L, 2, N, 16, 1.0f); refused(f, "refused: a layer past the model"); }
     { File f; f.header(1).module(lora::kHead, -1, 2, N, V, std::nanf("")); refused(f, "refused: a NaN scale"); }
     { File f; f.header(1).module(lora::kHead, -1, 2, N, V, 1.0f, 0x7FC0); refused(f, "refused: a NaN weight"); }
-    { File f; f.header(1).module(lora::kGdnA, 0, 2, N, 32, 1.0f); refused(f, "refused: in_proj_a"); }
-    { File f; f.header(1).module(lora::kGdnB, 0, 2, N, 32, 1.0f); refused(f, "refused: in_proj_b"); }
+    {   // in_proj_a / in_proj_b are runnable modules since cd2d8901c (the delta enters the GDN gate kernels)
+        File f;
+        f.header(2).module(lora::kGdnA, 0, 2, N, 32, 1.0f).module(lora::kGdnB, 0, 2, N, 32, 1.0f);
+        check(lora::parse("ab", f.b, N, V, L, a).empty() && a.runnable(), "in_proj_a / in_proj_b modules load and run");
+    }
     { File f; f.header(1).module(lora::kHead, -1, 2, N, V, 1.0f, 0x7F80); refused(f, "refused: an infinite weight"); }
     {
         File f;
