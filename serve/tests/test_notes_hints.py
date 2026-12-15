@@ -5,6 +5,7 @@ sent, and the cache rules (the hint is rendered again at the same place for a cl
 The Flash-Next chat template, a mock engine; no GPU."""
 from __future__ import annotations
 
+import json
 import math
 import threading
 import time
@@ -17,6 +18,7 @@ from serve.api.logprobs import token as logprob_token
 from serve.config import mini_notes
 from serve.engine.errors import EngineError
 from serve.engine.mock import MockEngine
+from serve.frontend import OutputParser
 from serve.models.qwen import Qwen
 from serve.prompt import PromptText
 from serve.service import HINT_GEN, Service, conversation_keys, last_user_text
@@ -87,10 +89,10 @@ class CheckEngine(MockEngine):
         return [(self.tok.decode(p), s) for p, s in self.requests if s.get("_lpids")]
 
 
-def setup(hints="nudge", embed=None, **kw):
+def setup(hints="nudge", embed=None, scripts=None, **kw):
     """(service, engine, store): the Flash-Next dialect with notes on."""
     tok, dialect = Tok(), Qwen()
-    engine = CheckEngine(tok)
+    engine = CheckEngine(tok) if scripts is None else MockEngine(tok, scripts, max_context=16384)
     svc = Service(engine, tok, dialect.template(TEMPLATE.read_text()), dialect=dialect)
     svc.mini_tools_helper, svc.answer_room = True, 0
     s = store(embed or Embed(), fusion="sum", weight=0.7, count_tokens=lambda t: len(t) // 3 + 1, **kw)
@@ -106,15 +108,15 @@ def assistant(text, **kw):
     return {"role": "assistant", "content": text, **kw}
 
 
-def prepare(svc, messages):
+def prepare(svc, messages, cap=256):
     """(ids, the plan prepare made or None)."""
-    ids, thinking, cap = svc.prepare(messages, None, dict(HIGH), 256, mini=svc.mini_tools_on(None, None, HIGH))
+    ids, thinking, cap = svc.prepare(messages, None, dict(HIGH), cap, mini=svc.mini_tools_on(None, None, HIGH))
     return (ids, thinking, cap), svc.request_ctx.prepared.get("hint")
 
 
-def reply(svc, messages):
+def reply(svc, messages, cap=256):
     """Prepare and run one request: (the prompt the engine got first of the reply's passes, events, plan, history row)."""
-    (ids, thinking, cap), plan = prepare(svc, messages)
+    (ids, thinking, cap), plan = prepare(svc, messages, cap)
     before = len(svc.engine.requests)
     out = list(svc.run(ids, thinking, None, cap, {}, threading.Event()))
     events = [x for kind, x in out if kind == "event"]
@@ -696,5 +698,102 @@ class BlockMark(unittest.TestCase):
         self.assertIsNone(svc._block_mark(prompt, "no such block text", messages, None, dict(HIGH)))
 
 
+def mini_batch_call():
+    return ("<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n"
+            + json.dumps([{"id": "a", "tool": "calculate", "expr": "1+1"}]) + "\n</parameter>\n</function>\n</tool_call>")
+
+
+def native(name, **params):
+    """A call the model writes for an item name as a call of its own."""
+    body = "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in params.items())
+    return f"<tool_call>\n<function={name}>\n{body}</function>\n</tool_call>"
+
+
+def feed(text, width, tools=(), items=("calculate", "datetime", "regex", "take_notes", "get_note")):
+    p = OutputParser(thinking=True, tools=[{"name": t} for t in tools], stream_tools=True)
+    p.mini, p.mini_items = True, tuple(items)
+    evs = []
+    for i in range(0, len(text), width):
+        evs += p.feed(text[i:i + width])
+    return p, evs + p.finish()
+
+
+class NativeItem(unittest.TestCase):
+    """A call written for an item's own name (`<function=get_note>`) is the private call, unless a client tool has the name."""
+
+    CALL = native("get_note", queries='["apple pie"]', category="quizlm")
+
+    def test_in_the_thinking_at_every_split_it_is_a_private_batch_of_one_item(self):
+        text = "Let me look.\n" + self.CALL
+        for width in (1, 2, 3, 7, 1000):
+            with self.subTest(width=width):
+                p, evs = feed(text, width)
+                self.assertEqual([e.kind for e in evs if e.kind != "reasoning"], ["mini_batch"])
+                batch = next(e for e in evs if e.kind == "mini_batch")
+                self.assertEqual(json.loads(batch.text), {"calls": [{"id": "n1", "tool": "get_note", "queries": ["apple pie"],
+                                                                     "category": "quizlm"}]})
+                self.assertEqual(batch.call.name, "get_note")
+                self.assertEqual("".join(e.text for e in evs if e.kind == "reasoning"), "Let me look.\n")
+                self.assertEqual(p.mini_from, "reasoning")
+
+    def test_before_the_first_client_call_in_the_answer_too_and_typed_by_the_item_schema(self):
+        text = "Done.</think>\n\n" + native("datetime", operation="add", value="2026-01-31", amount="1", unit="months")
+        for width in (1, 5, 1000):
+            p, evs = feed(text, width)
+            batch = next(e for e in evs if e.kind == "mini_batch")
+            self.assertEqual(json.loads(batch.text)["calls"][0], {"id": "n1", "tool": "datetime", "operation": "add",
+                                                                  "value": "2026-01-31", "amount": 1, "unit": "months"})
+            self.assertFalse(any(e.kind in ("tool_call", "tool_start") for e in evs))
+
+    def test_the_real_helper_call_is_unchanged(self):
+        text = "x\n" + mini_batch_call()
+        _, evs = feed(text, 3)
+        batch = next(e for e in evs if e.kind == "mini_batch")
+        self.assertIsNone(batch.call)
+        self.assertEqual(json.loads(batch.text), {"calls": [{"id": "a", "tool": "calculate", "expr": "1+1"}]})
+
+    def test_a_client_tool_with_that_name_is_still_a_client_call(self):
+        for width in (1, 4, 1000):
+            _, evs = feed("Plan.\n" + self.CALL, width, tools=("get_note",))
+            self.assertFalse(any(e.kind == "mini_batch" for e in evs))
+            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["get_note"])
+
+    def test_a_name_that_is_not_an_offered_item_is_a_client_call(self):
+        for width in (1, 1000):
+            _, evs = feed("Plan.\n" + native("python", code="print(1)"), width, items=("calculate", "datetime", "regex"))
+            self.assertFalse(any(e.kind == "mini_batch" for e in evs))
+            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["python"])
+            _, evs = feed("Plan.\n" + native("get_note", ids="[1]"), width, items=("calculate", "datetime", "regex"))
+            self.assertFalse(any(e.kind == "mini_batch" for e in evs))
+        _, evs = feed("Plan.\n" + native("python", code="print(1)"), 3, items=("calculate", "python"))
+        self.assertTrue(any(e.kind == "mini_batch" for e in evs))
+
+    def test_after_a_client_call_it_is_dropped(self):
+        text = "Plan.</think>\n\n" + native("read_file", path="a") + "\n" + self.CALL
+        _, evs = feed(text, 3, tools=("read_file",))
+        self.assertFalse(any(e.kind == "mini_batch" for e in evs))
+        self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["read_file"])
+
+    def test_the_service_runs_it_as_a_batch_and_the_reply_goes_on(self):
+        svc, engine, s = setup(hints=None, scripts=["Check my notes.\n" + native("get_note", queries='["apple pie recipe"]'), REPLY])
+        put_notes(s)
+        with mock.patch("builtins.print") as shown:
+            text, events, plan, row, requests = reply(svc, [user("how do I make an apple pie")], cap=8192)
+        self.assertEqual(len(requests), 2)
+        self.assertFalse(any(e.kind in ("tool_call", "tool_start") for e in events))
+        self.assertEqual(content(events), "Answer one.")
+        self.assertIn("quizlm#1", svc.tok.decode(requests[1][0]))                  # the result turn holds the note found
+        lines = [str(c.args[0]) for c in shown.call_args_list if c.args]
+        self.assertEqual([x for x in lines if "native" in x], ["[server] mini batch: native get_note call read as a helper item"])
+        self.assertEqual(s.conv_get(conversation_keys([user("how do I make an apple pie")]))["seen"] >= {1}, True)
+
+    def test_the_header_points_to_the_helper(self):
+        self.assertIn("engine_mini_batch get_note item", notes.HEADER)
+        svc, engine, s = setup(hints=None)
+        put_notes(s)
+        self.assertIn("engine_mini_batch get_note item", s.global_text())
+
+
 if __name__ == "__main__":
     unittest.main()
+

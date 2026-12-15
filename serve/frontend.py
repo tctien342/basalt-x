@@ -1489,10 +1489,14 @@ class OutputParser(CodeTracker):
     # read silently, in the thinking or before the reply's first client call, and ends in a "mini_batch" event (text:
     # its arguments as JSON, None for a call too long to read). mini_ok: no client call yet; mini_from: the state the
     # call was written in.
+    # `mini_items`: the helper's item names this request offers (calculate, take_notes, ...). The model sometimes writes
+    # one as a call of its own, `<function=get_note>`: unless a client tool has that name, it is read as the private call
+    # with that one item (its parameters typed by the item's schema).
     mini = False
     mini_ok = True
     mini_from = ""
     mini_over = False
+    mini_items: tuple = ()
     think_close, call_open, call_close = THINK_END, CALL_START, CALL_END   # the tags as the fed text spells them
     # by_id: the tags are the Detokenizer's marks of control tokens, so each one is the model's token and text that
     # spells a tag is text: no tag is a mention (quoted or in code), a call opens on its tag and ends on the next close
@@ -1866,14 +1870,21 @@ class OutputParser(CodeTracker):
                 if not self.mini_ok:            # after a client call: dropped, neither run nor shown
                     self.lead = self.state == "content"
                     continue
-                args = None
+                args, native = None, None
                 if not self.mini_over:
+                    name = body.strip()[len("<function="):].split(">", 1)[0]
                     try:
-                        args = json.dumps(parse_tool_call(body, mini_batch.TOOL).arguments)
+                        if name == mini_batch.TOOL_NAME:
+                            args = json.dumps(parse_tool_call(body, mini_batch.TOOL).arguments)
+                        else:
+                            native = ToolCall(name=name, arguments={})
+                            fields = mini_batch.TOOL_PYTHON_NOTES["parameters"]["properties"]["calls"]["items"]
+                            params = parse_tool_call(body, {"parameters": fields}).arguments
+                            args = json.dumps({"calls": [{"id": "n1", "tool": name, **params}]})
                     except ValueError:          # the batch's own check names what is wrong with the text
                         args = json.dumps({"calls": body})
                 self.buf = ""
-                out.append(Event("mini_batch", args))
+                out.append(Event("mini_batch", args, call=native))
                 return out
             if self.state == "reasoning" or (self.state == "content" and self.think_open):
                 if self.lead:                                   # newlines after the call
@@ -1896,9 +1907,10 @@ class OutputParser(CodeTracker):
                     if opens and len(rest) < len(FUNC_START) and FUNC_START.startswith(rest):
                         return out                  # the name has not arrived: hold until it does
                     if opens and self.mini and rest.startswith(FUNC_START):
-                        if len(rest) < len(MINI_HEAD) and MINI_HEAD.startswith(rest):
+                        private = self._private(rest)
+                        if private == "":
                             return out              # hold until the name tells the private call from another
-                        if rest.startswith(MINI_HEAD):
+                        if private:
                             if c:
                                 out.append(self._reasoning(self.buf[:c]))
                             self.buf = self.buf[c + len(self.call_open):]
@@ -1980,10 +1992,10 @@ class OutputParser(CodeTracker):
                         continue
                 mini = False
                 if self.mini:
-                    rest = self.buf[i + len(self.call_open):].lstrip()
-                    if len(rest) < len(MINI_HEAD) and MINI_HEAD.startswith(rest):
+                    private = self._private(self.buf[i + len(self.call_open):].lstrip())
+                    if private == "":
                         return out                  # hold until the name tells the private call from a client's
-                    mini = rest.startswith(MINI_HEAD)
+                    mini = bool(private)
                 if i and (self.buf[:i].strip() or not self.trim_newlines):
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n") if self.trim_newlines else self.buf[:i])))
                 if mini:
@@ -2026,6 +2038,17 @@ class OutputParser(CodeTracker):
                 self._reset_scan()
                 self.state, self.lead = "content", True
                 self.mini_ok = False            # a private call after a client call is dropped
+
+    def _private(self, rest: str) -> str | None:
+        """For the text after a call's opening tag: the name of the private call it starts (engine_mini_batch, or a helper
+        item the request offers and no client tool has), "" when it may still become one (hold), None when it is not."""
+        wait = False
+        for name in (mini_batch.TOOL_NAME, *(n for n in self.mini_items if n not in self.schemas)):
+            head = FUNC_START + name + ">"
+            if rest.startswith(head):
+                return name
+            wait = wait or head.startswith(rest)
+        return "" if wait else None
 
     def finish(self) -> list[Event]:
         """End of generation: flush what is held (an unterminated call becomes content; an announced one is left

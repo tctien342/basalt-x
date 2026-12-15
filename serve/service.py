@@ -2116,6 +2116,9 @@ class Service:
         if mini_notes is not None and prepared.get("notes_conv"):
             mini_notes = mini_batch.Tracked(mini_notes, *prepared["notes_conv"])
         parser.mini = mini_input is not None
+        if parser.mini:                                 # a call named like one of this request's items is the private call too
+            parser.mini_items = ("calculate", "datetime", "regex", *(("python",) if mini_python else ()),
+                                 *(mini_batch.NOTE_TOOLS if mini_notes is not None else ()))
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         block_mark = prepared.get("block_mark") if thinking else None   # where the global notes block starts (the engine's mark)
         block_text = isinstance(ids, PromptText)
@@ -2582,6 +2585,8 @@ class Service:
                             # The private call ends the model's turn: the results follow as a tool turn and a new
                             # assistant turn that thinks, appended to exactly what the engine holds.
                             batches += 1
+                            if mini_call.call is not None:
+                                print(f"[server] mini batch: native {mini_call.call.name} call read as a helper item", flush=True)
                             if batches > mini_batch.MAX_BATCHES + 1:
                                 finish = "stop"
                                 break
