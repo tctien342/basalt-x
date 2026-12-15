@@ -380,9 +380,10 @@ class Convs(unittest.TestCase):
         s.conv_put("b", 2, hint="[notes: x#1 t]", seen={3, 1}, cat="ops", hint_tokens=9)
         s.conv_put("c", 3)
         self.assertEqual(s.conv_get(["a", "b", "zz"]), {"key": "b", "rev": 2, "hint": "[notes: x#1 t]", "seen": {1, 3},
-                                                       "cat": "ops", "hint_tokens": 9})
+                                                       "cat": "ops", "hint_tokens": 9, "uvec": None, "last_check": 0})
         self.assertEqual(s.conv_get(["zz", "a"])["key"], "a")
-        self.assertEqual(s.conv_get(["a"]), {"key": "a", "rev": 1, "hint": None, "seen": set(), "cat": None, "hint_tokens": 0})
+        self.assertEqual(s.conv_get(["a"]), {"key": "a", "rev": 1, "hint": None, "seen": set(), "cat": None, "hint_tokens": 0,
+                                             "uvec": None, "last_check": 0})
         s.conv_put("b", 5)
         self.assertEqual(s.conv_get(["b"])["rev"], 5)
         self.assertEqual(s.conv_get(["b"])["hint"], None)

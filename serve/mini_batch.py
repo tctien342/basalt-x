@@ -591,11 +591,35 @@ class Tracked:
         used = category if isinstance(category, str) else shown[-1].partition("#")[0] if shown else None
         try:
             used = notes.slug(used) if used else None
-            row = store.conv_get([self.key]) or {"rev": self.rev, "hint": None, "seen": set(), "cat": None, "hint_tokens": 0}
+            row = store.conv_get([self.key]) or {"rev": self.rev, "hint": None, "seen": set(), "cat": None, "hint_tokens": 0,
+                                                 "uvec": None, "last_check": 0}
             store.conv_put(self.key, row["rev"], row["hint"], row["seen"] | {notes.parse_id(i) for i in shown},
-                           used if used not in notes.RESERVED and used else row["cat"], row["hint_tokens"])
+                           used if used not in notes.RESERVED and used else row["cat"], row["hint_tokens"],
+                           row["uvec"], row["last_check"])
         except (ValueError, sqlite3.Error):
             pass
+
+
+def found_block(found: list[dict], count_tokens, cap: int | None = None) -> str:
+    """The block arm "check" of the note hints shows: serve.notes.FOUND_HEAD, a line `- id title: text` per note (the
+    text cut so the block stays within `cap` tokens, a note that does not fit left out), then `]`; "" when none fits.
+    Note text is untrusted: one line each, nothing a client or the template could read as a tag."""
+    from serve import notes
+    cap = notes.FOUND_CAP if cap is None else cap
+    lines = []
+    for n in found:
+        head = f"- {n['id']} {' '.join(_clean(n['title']).split())}: "
+        text = " ".join(_clean(n["text"]).split())
+        while text:
+            block = "\n".join([notes.FOUND_HEAD, *lines, head + text]) + "]"
+            if count_tokens(block) <= cap:
+                lines.append(head + text)
+                break
+            text = text[:int(len(text) * 0.8)].rstrip()
+            text = text[:-1].rstrip() + "…" if len(text) > 8 else ""
+        else:
+            break
+    return "\n".join([notes.FOUND_HEAD, *lines]) + "]" if lines else ""
 
 
 def execute(body, source, batch_number, sandbox=None, notes=None):
