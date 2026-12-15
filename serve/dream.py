@@ -95,7 +95,7 @@ class Dream:
         self.store, self.ask, self.busy, self.idle_min, self.clock = store, ask, busy, idle_min, clock
         self.zone = ZoneInfo(tz)
         start, _, end = window.partition("-")
-        self.start, self.end = (dt.time.fromisoformat(x.strip()) for x in (start, end))
+        self.begin, self.until = (dt.time.fromisoformat(x.strip()) for x in (start, end))
         self.count = 0                    # generation requests the bridge has seen
         self.last = clock()               # when the last request that was not the dream's own arrived
         self.active = False               # a run is in progress
@@ -121,10 +121,10 @@ class Dream:
     def night(self, now: float | None = None) -> str | None:
         """The date of the night `now` is in (a window across midnight belongs to the date it began on), None outside it."""
         local = dt.datetime.fromtimestamp(self.clock() if now is None else now, self.zone)
-        t, wrap = local.time(), self.start > self.end
-        if not (t >= self.start or t < self.end if wrap else self.start <= t < self.end):
+        t, wrap = local.time(), self.begin > self.until
+        if not (t >= self.begin or t < self.until if wrap else self.begin <= t < self.until):
             return None
-        return (local.date() - dt.timedelta(days=1) if wrap and t < self.end else local.date()).isoformat()
+        return (local.date() - dt.timedelta(days=1) if wrap and t < self.until else local.date()).isoformat()
 
     def meta(self, key: str, value: str | None = None) -> str | None:
         with self.store.lock, closing(self.store._db()) as db, db:

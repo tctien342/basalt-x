@@ -68,6 +68,18 @@ def ids_of(messages) -> list[str]:
     return [json.loads(line)["id"] for line in messages[1]["content"].split("\n")[1:]]
 
 
+
+class StartThread(unittest.TestCase):
+    def test_start_runs_the_scheduler_thread(self):
+        """The window's times must not shadow the start() method (window 1 crashed on 'datetime.time' not callable)."""
+        import tempfile, os
+        from serve import notes as notes_mod
+        st = notes_mod.Notes(os.path.join(tempfile.mkdtemp(), "n.sqlite"), lambda texts: ([[1.0, 0.0]] * len(texts), "m"))
+        self.assertIsNone(st.problem())
+        d = dream.Dream(st, lambda *a: "{}", window="01:00-02:00", tz="UTC", idle_min=1, busy=lambda force=False: "busy")
+        thread = d.start()
+        self.assertTrue(thread.is_alive() and thread.daemon)
+
 class Fake:
     """`ask`: answers by `reply(goal, messages)` (a dict of ops, a str, or an exception to raise); like the bridge, every
     call counts as an arrival through `self.dream.arrived()`."""
