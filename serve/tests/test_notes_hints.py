@@ -575,8 +575,11 @@ class Store(unittest.TestCase):
         ids = put_notes(s)
         self.assertEqual([n["id"] for n in s.hint_search("apple pie recipe")], ["quizlm#1"])      # global#3 left out
         self.assertEqual(s.hint_search("apple pie recipe", seen={1}), [])
-        with mock.patch.object(notes, "FOUND_MIN", 1.01):                                           # the score floor
+        self.assertEqual(s.hint_search("zzzz qqqq"), [])                                            # raw cosine 0: under FOUND_COS
+        with mock.patch.object(notes, "FOUND_COS", 1.01):                                           # the cosine floor
             self.assertEqual(s.hint_search("apple pie recipe"), [])
+        s.embed.fail = True                                                                          # no vector for the query: none shown
+        self.assertEqual(s.hint_search("apple pie recipe"), [])
 
     def test_cosine(self):
         self.assertAlmostEqual(notes.cosine([2.0, 0.0], [1.0, 0.0]), 1.0)

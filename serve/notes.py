@@ -47,13 +47,13 @@ CONV_DAYS = 30              # a conversation row not touched for this long is pr
 # note hints (--mini-tools-notes "hints": serve/service.py `_with_notes`, `_hint_pass`)
 CHECK_EVERY = 5             # user turns after which a conversation is checked again
 SHIFT_COS = 0.55            # a new user message whose vector is below this cosine of the previous one is a topic shift
-EMBED_DEADLINE = 0.3        # seconds a request waits for the new message's vector (late: no shift decision this turn)
+EMBED_DEADLINE = 0.5        # seconds a request waits for the new message's vector (late: no shift decision this turn)
 EMBED_CHARS = 1200          # the last characters of the user message that are embedded
 HINT_BUDGET = 400           # tokens of hints a conversation gets in all; at or over it, no more
 CHECK_P = 0.5               # arm "check": p(true) from which the notes are searched
 CHECK_TIMEOUT = 3.0         # seconds one engine call of the check may take
 QUERY_TOKENS = 32           # arm "check": tokens of the search query
-FOUND_MIN = 0.3             # arm "check": fused score a found note needs
+FOUND_COS = 0.55            # arm "check": raw cosine of the query and a note from which it is shown
 FOUND_MAX = 3               # arm "check": notes shown
 FOUND_CAP = 150             # arm "check": tokens of the block shown
 NUDGE = "[note check: if saved notes could help with this message, call get_note first]"
@@ -710,7 +710,11 @@ class Notes:
         return vectors
 
     def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None) -> dict:
-        """The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
+        return self._get(queries, ids, category, k, fusion, weight)
+
+    def _get(self, queries, ids, category, k, fusion, weight, cosines=None) -> dict:
+        """`get`; `cosines`, a dict, is filled with note number -> the raw cosine of the query and the note (only notes
+        with a vector of the current model have one). The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
         omitted). `ids`: 1-16 note ids; `queries`: 1-4 strings, per query the top 5 live notes by BM25 + cosine, within
         `category` when given. Every returned note counts a hit."""
         if queries is None and ids is None:
@@ -765,6 +769,8 @@ class Notes:
                         found.append({"id": display_id(c, i), "title": title, "kind": kind, "text": text,
                                       "score": round(score, 3), "updated": _day(updated)})
                         seen.add(i)
+                        if cosines is not None and i in cos:
+                            cosines[i] = cos[i]
                     results.append({"query": q, "notes": found})
         if seen:
             with self._txn() as db:
@@ -826,10 +832,12 @@ class Notes:
         return vectors[0] if vectors else None
 
     def hint_search(self, query: str, seen=()) -> list[dict]:
-        """Arm "check": the notes `get` finds for `query` with a fused score of FOUND_MIN or more, without the global
-        notes and the note numbers in `seen`; at most FOUND_MAX, best first."""
-        found = self.get(queries=[query[:MAX_QUERY]])["results"][0]["notes"]
-        return [n for n in found if n["score"] >= FOUND_MIN and not n["id"].startswith(_GLOBAL + "#")
+        """Arm "check": the notes `get` finds for `query` whose raw cosine with it is FOUND_COS or more (a note with no
+        vector of the current model is not shown), without the global notes and the note numbers in `seen`; at most
+        FOUND_MAX, best first."""
+        cosines = {}
+        found = self._get([query[:MAX_QUERY]], None, None, TOP_K, None, None, cosines)["results"][0]["notes"]
+        return [n for n in found if cosines.get(parse_id(n["id"]), 0.0) >= FOUND_COS and not n["id"].startswith(_GLOBAL + "#")
                 and parse_id(n["id"]) not in seen][:FOUND_MAX]
 
     def conv_hints(self, keys: list[str]) -> dict[str, str]:
