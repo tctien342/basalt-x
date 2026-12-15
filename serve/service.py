@@ -4,7 +4,10 @@ from __future__ import annotations
 import collections
 import contextlib
 import ctypes
+import hashlib
 import inspect
+import json
+import sqlite3
 import subprocess
 import threading
 import time
@@ -1537,6 +1540,26 @@ class Service:
         if not state.startswith("on"):
             _refuse_images("this server cannot read video: " + state[4:].strip())
 
+    def _with_notes(self, messages, prepared):
+        """The client's messages with the saved notes' global block after their leading system messages (the end of the
+        merged system turn, so a changed block re-reads only from there). A conversation keeps the block it started with
+        (its row in the note store, found by the fingerprint of its messages); a new one gets the current block. The
+        row of this request's messages is written for the next request, whose fingerprints extend these."""
+        keys = conversation_keys(messages)
+        try:
+            row = self.notes.conv_get(keys) if keys else None
+            rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
+            if keys:
+                self.notes.conv_put(keys[-1], rev, *((row["hint"], row["seen"], row["cat"], row["hint_tokens"]) if row else ()))
+                prepared["notes_conv"] = (keys[-1], rev)
+        except sqlite3.Error as exc:
+            print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
+            return messages
+        if not block:
+            return messages
+        lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
+        return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
@@ -1553,6 +1576,8 @@ class Service:
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"
             prepared["mini_notes"] = self.notes is not None
+            if self.notes is not None:
+                messages = self._with_notes(messages, prepared)
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
             instructions, tool = mini_batch.helper(mini == "python", self.notes is not None)
             messages = [{"role": "system", "content": instructions}, *messages]
@@ -1854,6 +1879,8 @@ class Service:
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
         mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
+        if mini_notes is not None and prepared.get("notes_conv"):
+            mini_notes = mini_batch.Tracked(mini_notes, *prepared["notes_conv"])
         parser.mini = mini_input is not None
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
@@ -3052,6 +3079,18 @@ class Service:
                 st["first_token"] = now
             if par:
                 rate.append((now, n))
+
+
+def conversation_keys(messages) -> list[str]:
+    """One fingerprint per message of a conversation: a rolling SHA-256 over the messages so far (role, content, tool
+    calls, tool call id, name; not the reasoning), 32 hex digits, so the keys of a longer conversation that continues
+    this one start with these."""
+    digest, keys = b"notes-conv-v1", []
+    for m in messages:
+        part = {k: m[k] for k in ("role", "content", "tool_calls", "tool_call_id", "name") if k in m}
+        digest = hashlib.sha256(digest + json.dumps(part, sort_keys=True, ensure_ascii=False, default=str).encode("utf-8", "replace")).digest()
+        keys.append(digest.hex()[:32])
+    return keys
 
 
 def prompt_tokens_seen(prompt_tokens: int, last: dict) -> int:
