@@ -340,7 +340,7 @@ class Check(unittest.TestCase):
         self.assertEqual((sampling["temperature"], sampling["_keep"], sampling["_turn"], sampling["_wread"]), (0.0, 0, 0, 0))
         mark = sampling["_mark"]
         self.assertEqual(svc.tok.decode(engine.requests[0][0][:mark]), head)       # the end of the user turn
-        self.assertEqual(engine.checkpoints, [tuple(engine.requests[0][0][:mark])])
+        self.assertIn(tuple(engine.requests[0][0][:mark]), engine.checkpoints)       # (the global block's mark is another)
 
     def test_the_reply_reuses_up_to_the_mark_and_not_the_question(self):
         svc, engine, s, (text, events, plan, row, requests) = self.run_check(p=0.1)
@@ -614,6 +614,61 @@ class TextPrompt(unittest.TestCase):
         self.assertIsNone(svc._hint_cut(forced))
         other = PromptText(svc.tok, text.replace("<think>\n", "<think>"), plain, "", clip=True)
         self.assertIsNone(svc._hint_cut(other))
+
+
+class BlockMark(unittest.TestCase):
+    """The engine's mark at the start of the global notes block: a changed block still reads from there."""
+
+    def marks(self, engine):
+        return [s.get("_mark") for _, s in engine.requests if not s.get("_lpids")]
+
+    def test_a_request_with_a_block_sends_the_mark_and_one_without_sends_none(self):
+        svc, engine, s = setup(hints=None)
+        reply(svc, [user("hello")])
+        self.assertEqual(self.marks(engine), [None])
+        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        text, *_ = reply(svc, [user("a new conversation")])
+        mark = self.marks(engine)[-1]
+        self.assertIsInstance(mark, int)
+        self.assertTrue(svc.tok.decode(engine.requests[-1][0][:mark]).endswith("\n"))
+        self.assertTrue(svc.tok.decode(engine.requests[-1][0][mark:]).startswith("Saved notes: data written"))
+
+    def test_the_offset_is_the_same_across_the_turns_of_a_conversation_and_with_hints(self):
+        for hints in (None, "nudge"):
+            svc, engine, s = setup(hints=hints)
+            s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+            msgs, seen = [], []
+            for n in range(3):
+                msgs.append(user(f"question {n}"))
+                text, events, *_ = reply(svc, msgs)
+                seen.append(self.marks(engine)[-1])
+                msgs.append(assistant(content(events), reasoning_content=reasoning(events)))
+            self.assertEqual(len(set(seen)), 1, (hints, seen))
+            self.assertIsNotNone(seen[0])
+
+    def test_a_new_conversation_after_a_global_change_reuses_up_to_the_mark(self):
+        svc, engine, s = setup(hints=None)
+        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        reply(svc, [user("first conversation")])
+        mark = self.marks(engine)[0]
+        s.take([{"category": "global", "title": "style", "text": "Keep apple answers short", "kind": "pref"}])
+        text, *_ = reply(svc, [user("another conversation")])
+        self.assertEqual(self.marks(engine)[-1], mark)
+        self.assertIn("Keep apple answers short", text)
+        self.assertEqual(engine.reused[-1], mark)
+
+    def test_a_text_prompt_gets_a_cut_and_a_byte_offset(self):
+        svc, engine, s = setup(hints=None)
+        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        block = s.global_text()
+        messages = svc._with_notes([user("hé")], {})
+        text, plain, cuts = svc.render_text(messages, None, dict(HIGH))
+        prompt = PromptText(svc.tok, text, plain, "", clip=True, cuts=cuts)
+        mark = svc._block_mark(prompt, block, messages, None, dict(HIGH))
+        i = text.index(block.strip())
+        self.assertEqual(mark, len(text[:i].encode("utf-8")))
+        self.assertIn(i, prompt.cuts)
+        self.assertIsNone(svc._block_mark(prompt, "no such block text", messages, None, dict(HIGH)))
 
 
 if __name__ == "__main__":

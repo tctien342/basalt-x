@@ -1571,6 +1571,7 @@ class Service:
                 written.set()
         if not block:
             return messages
+        prepared["notes_block"] = block
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
         return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
 
@@ -1624,6 +1625,29 @@ class Service:
         if fire:
             prepared["hint"] = {"mode": self.hints, "key": keys[-1], "seen": set(row["seen"]) if row else set()}
         return out, {"uvec": vec if vec is not None else old, "last_check": turns if fire else checked}, written
+
+    def _block_mark(self, prompt, block: str, messages, tools, kwargs) -> int | None:
+        """Where the global notes block starts in the prompt, for the engine's `mark=` (the state up to it is kept, so a
+        changed block, which sits at the end of the merged system turn, still reads from there and not from the root): a
+        byte offset of a text prompt, made a cut of it so the text before is tokenized on its own, or the token index of an
+        id prompt when that text alone tokenizes to the prompt's first tokens; None when it cannot be told."""
+        block = block.strip()
+        if isinstance(prompt, PromptText):
+            i = prompt.body.find(block)
+            if i <= 0:
+                return None
+            if i not in prompt.cuts:
+                prompt.cuts.append(i)
+            return len(prompt.body[:i].encode("utf-8"))
+        text, plain, cuts = self.render_text(messages, tools, kwargs)
+        i = text.find(block)
+        if i <= 0:
+            return None
+        spans, before = [(a, b) for a, b in plain if b <= i], [c for c in cuts if c < i]
+        head = self.tok.encode(text[:i], parse_special=True, plain=spans, cuts=before) if spans or before \
+            else self.tok.encode(text[:i], parse_special=True)
+        n = len(head)
+        return n if 0 < n < len(prompt) and list(prompt[:n]) == list(head) else None
 
     def _hint_pass(self, ids, plan, session, cancel):
         """The start of this reply's thinking under note hints (`_hints_for` made the plan): "nudge" is a fixed line, "check"
@@ -1792,6 +1816,11 @@ class Service:
         try:
             result = self._prepare(messages, tools, kwargs, max_new, force, image_access or self.image_sources,
                                    max_thinking=max_thinking, report=prepared)
+            block = prepared.pop("notes_block", None)
+            if block and not self.embeddings.path:         # a prompt with pictures takes no mark
+                mark = self._block_mark(result[0], block, messages, tools, kwargs)
+                if mark:
+                    prepared["block_mark"] = mark
             self.request_ctx.prepared = prepared
             return result
         except BaseException:
@@ -2087,6 +2116,8 @@ class Service:
             mini_notes = mini_batch.Tracked(mini_notes, *prepared["notes_conv"])
         parser.mini = mini_input is not None
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
+        block_mark = prepared.get("block_mark") if thinking else None   # where the global notes block starts (the engine's mark)
+        block_text = isinstance(ids, PromptText)
         hint_rec = None                                 # the note hint's record (mode, p, query, found, ms), for the history
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
@@ -2294,8 +2325,10 @@ class Service:
                         if capped:
                             cap = max(1, budget - thought)
                         pass_sampling = sampling
+                        if block_mark and isinstance(prompt, PromptText) == block_text:    # a byte offset for text, an index for ids
+                            pass_sampling = {**(sampling or {}), "_mark": block_mark}
                         if guard_markers is not None and not (sampling or {}).get(GRAMMAR_KEY) and not force:
-                            pass_sampling = {**(sampling or {}), "_loop_guard_wire": (
+                            pass_sampling = {**(pass_sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
                         if think_wide is not None and thinking and may_think:
                             pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
