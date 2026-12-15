@@ -51,7 +51,7 @@ Reply with one JSON object {"ops": [...]} and nothing else: at most 40 ops, {"op
 Op shapes (ids exactly as given, like "quizlm#4"):
 - {"op":"merge","ids":["a#1","a#2"],"category":"a","title":"...","text":"...","kind":"fact"}: one new note replaces 2 or more notes; it keeps every unique fact of its sources.
 - {"op":"edit","id":"a#1","title":"...","text":"..."}: shorten or clarify one note (title and text optional); never lose a unique fact.
-- {"op":"delete","id":"a#1","why":"duplicate|stale|junk"}: only a note that is a duplicate, plainly stale, or meaningless.
+- {"op":"delete","id":"a#1","why":"duplicate|stale|junk"}: only a note that is a duplicate, plainly stale, or meaningless (test or benchmark filler that states no real fact: delete each one, never merge them).
 - {"op":"move","id":"a#1","category":"global"}: move a note to another category.
 - {"op":"add","category":"mistakes","title":"...","text":"...","kind":"mistake"}: a new note.
 - {"op":"describe","category":"a","about":"one line, at most 120 characters, saying what the category holds"}
