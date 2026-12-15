@@ -455,14 +455,13 @@ def notes_of(a, svc):
     from serve.notes import Notes
     cfg = a.mini_tools_notes
     svc.notes_embed_layer, svc.notes_embed_pool = cfg["layer"], cfg["pool"]
-    svc.hints = None if cfg["hints"] == "off" else cfg["hints"]
     store = Notes(cfg["path"], svc.notes_embed, cfg["fusion"], cfg["weight"], cfg["max_notes"],
                   count_tokens=lambda text: len(svc.tok.encode(text, parse_special=False)))
     problem = store.problem()
     if problem:
         print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)
         return None
-    print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']}, hints {cfg['hints']})"), flush=True)
+    print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
     if cfg["dream"]:
         from serve import dream
         host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host

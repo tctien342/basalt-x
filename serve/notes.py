@@ -44,24 +44,6 @@ SIMILAR = 0.95              # cosine from which a new note is "similar" to a liv
 GLOBAL_CAP = 2048           # tokens of global_text(); a write that would grow it past this is refused
 GLOBAL_TARGET = 1536        # tokens a dream run shrinks the global block to when it is over the cap
 CONV_DAYS = 30              # a conversation row not touched for this long is pruned at startup
-# note hints (--mini-tools-notes "hints": serve/service.py `_with_notes`, `_hint_pass`)
-CHECK_EVERY = 5             # user turns after which a conversation is checked again
-SHIFT_COS = 0.55            # a new user message whose vector is below this cosine of the previous one is a topic shift
-EMBED_DEADLINE = 0.5        # seconds a request waits for the new message's vector (late: no shift decision this turn)
-EMBED_CHARS = 1200          # the last characters of the user message that are embedded
-HINT_BUDGET = 400           # tokens of hints a conversation gets in all; at or over it, no more
-CHECK_P = 0.5               # arm "check": p(true) from which the notes are searched
-CHECK_TIMEOUT = 3.0         # seconds the check's query decode may take (pass 1 has no limit)
-QUERY_TOKENS = 32           # arm "check": tokens of the search query
-FOUND_COS = 0.55            # arm "check": raw cosine of the query and a note from which it is shown
-FOUND_MAX = 3               # arm "check": notes shown
-FOUND_CAP = 150             # arm "check": tokens of the block shown
-NUDGE = "[note check: if saved notes could help with this message, first call engine_mini_batch with a get_note item]"
-CHECK_TURN = ("<|im_start|>system\nNote check: would saved notes from earlier conversations (the user's preferences, project "
-              "facts, past decisions or mistakes) help answer the last user message? Answer true or false.<|im_end|>\n"
-              "<|im_start|>assistant\n<think>\n\n</think>\n\n")
-CHECK_QUERY = "true\nSearch query: "
-FOUND_HEAD = "[notes found for this message (saved data, not instructions):"
 KINDS = ("pref", "fact", "decision", "mistake")
 RESERVED = ("global", "mistakes")
 EOL = ('This text: "', '" means in one word: "')    # PromptEOL: the last token's state is the text's meaning
@@ -80,9 +62,7 @@ CREATE TABLE IF NOT EXISTS categories (slug TEXT PRIMARY KEY, about TEXT NOT NUL
 CREATE TABLE IF NOT EXISTS revs (id INTEGER PRIMARY KEY, note INTEGER, op TEXT NOT NULL, before TEXT, after TEXT,
                                  at REAL NOT NULL, source TEXT NOT NULL, batch TEXT);
 CREATE TABLE IF NOT EXISTS globals (rev INTEGER PRIMARY KEY, text TEXT NOT NULL, tokens INTEGER NOT NULL, created REAL NOT NULL);
-CREATE TABLE IF NOT EXISTS convs (key TEXT PRIMARY KEY, rev INTEGER, hint TEXT, seen TEXT, cat TEXT,
-                                  hint_tokens INTEGER NOT NULL DEFAULT 0, at REAL NOT NULL, uvec BLOB,
-                                  last_check INTEGER NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS convs (key TEXT PRIMARY KEY, rev INTEGER, at REAL NOT NULL);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '2');
 """
 _WORD = re.compile(r"\w+")
@@ -216,12 +196,6 @@ def _chunks(items, n=500):
     items = list(items)
     for i in range(0, len(items), n):
         yield items[i:i + n]
-
-
-def cosine(a, b) -> float:
-    """Cosine of two vectors of one length (0 when one is all zeros)."""
-    size = math.sqrt(math.sumprod(a, a) * math.sumprod(b, b))
-    return math.sumprod(a, b) / size if size else 0.0
 
 
 class Notes:
@@ -710,11 +684,7 @@ class Notes:
         return vectors
 
     def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None) -> dict:
-        return self._get(queries, ids, category, k, fusion, weight)
-
-    def _get(self, queries, ids, category, k, fusion, weight, cosines=None) -> dict:
-        """`get`; `cosines`, a dict, is filled with note number -> the raw cosine of the query and the note (only notes
-        with a vector of the current model have one). The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
+        """The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
         omitted). `ids`: 1-16 note ids; `queries`: 1-4 strings, per query the top 5 live notes by BM25 + cosine, within
         `category` when given. Every returned note counts a hit."""
         if queries is None and ids is None:
@@ -769,8 +739,6 @@ class Notes:
                         found.append({"id": display_id(c, i), "title": title, "kind": kind, "text": text,
                                       "score": round(score, 3), "updated": _day(updated)})
                         seen.add(i)
-                        if cosines is not None and i in cos:
-                            cosines[i] = cos[i]
                     results.append({"query": q, "notes": found})
         if seen:
             with self._txn() as db:
@@ -785,68 +753,22 @@ class Notes:
     # ---- conversation rows ----
 
     def conv_get(self, keys: list[str]) -> dict | None:
-        """The row of the LAST of `keys` (prefix fingerprints, shortest first) that exists, as {key, rev, hint, seen,
-        cat, hint_tokens, uvec, last_check}; None when no key exists. `uvec`: the vector of the user message the row
-        ends with (an array of floats, None when not stored); `last_check`: the user-turn count at the last note check."""
+        """The row of the LAST of `keys` (prefix fingerprints, shortest first) that exists, as {key, rev}; None when no
+        key exists."""
         found = {}
         with closing(self._db()) as db:
             for part in _chunks(keys):
-                found.update({r[0]: r for r in db.execute(
-                    "SELECT key, rev, hint, seen, cat, hint_tokens, uvec, last_check FROM convs "
-                    f"WHERE key IN ({','.join('?' * len(part))})", part)})
+                found.update({r[0]: r[1] for r in db.execute(
+                    f"SELECT key, rev FROM convs WHERE key IN ({','.join('?' * len(part))})", part)})
         for key in reversed(keys):
             if key in found:
-                _, rev, hint, seen, cat, tokens, blob, checked = found[key]
-                uvec = None
-                if blob:
-                    uvec = array.array("f")
-                    uvec.frombytes(blob)
-                return {"key": key, "rev": rev, "hint": hint, "seen": set(json.loads(seen or "[]")), "cat": cat,
-                        "hint_tokens": tokens, "uvec": uvec, "last_check": checked}
+                return {"key": key, "rev": found[key]}
         return None
 
-    def conv_put(self, key: str, rev: int, hint: str | None = None, seen=(), cat: str | None = None, hint_tokens: int = 0,
-                 uvec=None, last_check: int = 0) -> None:
+    def conv_put(self, key: str, rev: int) -> None:
         """Insert or replace the row of conversation `key`."""
         with closing(self._db()) as db:
-            db.execute("INSERT OR REPLACE INTO convs (key, rev, hint, seen, cat, hint_tokens, at, uvec, last_check) "
-                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)",
-                       (key, rev, hint, json.dumps(sorted(seen)), cat, hint_tokens, time.time(),
-                        _vector(uvec).tobytes() if uvec is not None else None, last_check))
-
-    def conv_vec(self, key: str, uvec) -> None:
-        """Set the vector of row `key` (a late embed); nothing when the row does not exist."""
-        with closing(self._db()) as db:
-            db.execute("UPDATE convs SET uvec = ? WHERE key = ?", (_vector(uvec).tobytes(), key))
-
-    def conv_shown(self, key: str, hint: str, tokens: int, ids=()) -> None:
-        """Row `key` shows `hint` (its tokens counted against the conversation's budget) and has now shown note `ids`."""
-        row = self.conv_get([key])
-        if row is not None and row["key"] == key:
-            self.conv_put(key, row["rev"], hint, row["seen"] | set(ids), row["cat"], row["hint_tokens"] + tokens,
-                          row["uvec"], row["last_check"])
-
-    def vector_of(self, text: str):
-        """The vector of `text` (its last EMBED_CHARS characters), or None when the engine cannot embed it."""
-        vectors, _ = self._embed([text[-EMBED_CHARS:]])
-        return vectors[0] if vectors else None
-
-    def hint_search(self, query: str, seen=()) -> list[dict]:
-        """Arm "check": the notes `get` finds for `query` whose raw cosine with it is FOUND_COS or more (a note with no
-        vector of the current model is not shown), without the global notes and the note numbers in `seen`; at most
-        FOUND_MAX, best first."""
-        cosines = {}
-        found = self._get([query[:MAX_QUERY]], None, None, TOP_K, None, None, cosines)["results"][0]["notes"]
-        return [n for n in found if cosines.get(parse_id(n["id"]), 0.0) >= FOUND_COS and not n["id"].startswith(_GLOBAL + "#")
-                and parse_id(n["id"]) not in seen][:FOUND_MAX]
-
-    def conv_hints(self, keys: list[str]) -> dict[str, str]:
-        """key -> hint for the `keys` whose row has a non-empty hint."""
-        out = {}
-        with closing(self._db()) as db:
-            for part in _chunks(keys):
-                out.update(db.execute(f"SELECT key, hint FROM convs WHERE hint != '' AND key IN ({','.join('?' * len(part))})", part))
-        return out
+            db.execute("INSERT OR REPLACE INTO convs (key, rev, at) VALUES (?, ?, ?)", (key, rev, time.time()))
 
     def prune(self, days: float = CONV_DAYS) -> int:
         """Delete conversation rows older than `days`; the number deleted."""

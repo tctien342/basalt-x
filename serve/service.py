@@ -7,7 +7,6 @@ import ctypes
 import hashlib
 import inspect
 import json
-import math
 import sqlite3
 import subprocess
 import threading
@@ -62,8 +61,6 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
                       "conclusion without unnecessary elaboration.",
                "medium": "Reasoning effort is set to medium. Think as much as the task needs, without unnecessary "
                          "elaboration."}
-# the generation prompt of the Qwen chat template (serve/chat_template.jinja) with thinking on: note hints go after it
-HINT_GEN = "<|im_start|>assistant\n<think>\n"
 # the Qwen dialect's closer of thinking; other dialects carry their own
 REASONING_CLOSE = "\n</think>\n\n"
 REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
@@ -107,7 +104,6 @@ class Service:
     external_sleep = False                              # only an explicit wake may take the GPU back
     boot_error = None                                   # the start-up load's failure, for the requests queued behind it
     start_tries = None                                  # tries of a load other than the start-up's (None: the engine's)
-    hints = None                                        # --mini-tools-notes "hints": "nudge" or "check", None for off
     decisions = None                                    # the model entry's "decisions" (serve.api.systemone.Decisions), None without
 
     def model_entry(self) -> dict:
@@ -1548,83 +1544,21 @@ class Service:
         """The client's messages with the saved notes' global block after their leading system messages (the end of the
         merged system turn, so a changed block re-reads only from there). A conversation keeps the block it started with
         (its row in the note store, found by the fingerprint of its messages); a new one gets the current block. The
-        row of this request's messages is written for the next request, whose fingerprints extend these. With note
-        hints on, the hints shown earlier come back into the reasoning the client echoes, and a check of the notes is
-        planned for this request (`_hints_for`)."""
+        row of this request's messages is written for the next request, whose fingerprints extend these."""
         keys = conversation_keys(messages)
-        written = None
         try:
             row = self.notes.conv_get(keys) if keys else None
             rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
             if keys:
-                fields = {"uvec": row["uvec"], "last_check": row["last_check"]} if row else {}
-                if self.hints:
-                    messages, fields, written = self._hints_for(messages, keys, row, prepared)
-                carry = (row["hint"] if row["key"] == keys[-1] else None, row["seen"], row["cat"], row["hint_tokens"]) if row else ()
-                self.notes.conv_put(keys[-1], rev, *carry, **fields)
-                prepared["notes_conv"] = (keys[-1], rev)
+                self.notes.conv_put(keys[-1], rev)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             return messages
-        finally:
-            if written is not None:
-                written.set()
         if not block:
             return messages
         prepared["notes_block"] = block
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
         return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
-
-    def _hints_for(self, messages, keys, row, prepared):
-        """Note hints (--mini-tools-notes "hints"), the part that needs only the store. Returns (messages, the conversation
-        row's `uvec` and `last_check`, an Event to set once the row is written). The hint a user turn got is part of
-        the reasoning of the reply to it: a client that sends that reasoning back gets the hint put in front of it again
-        when it is missing, so the template renders what the model read; no reasoning sent, nothing to put back. A
-        request whose last message is a user message is checked (`prepared["hint"]`, run() does it) on the
-        conversation's first user turn, every CHECK_EVERY user turns, and when the message's vector is under SHIFT_COS
-        from the previous one's; never twice for the same messages (a regenerate keeps the hint it had) and not past the
-        conversation's HINT_BUDGET."""
-        from serve import notes as store
-        out = list(messages)
-        hints = self.notes.conv_hints(keys)
-        for i in range(len(messages) - 1):
-            hint, nxt = hints.get(keys[i]), messages[i + 1]
-            if hint and messages[i].get("role") == "user" and nxt.get("role") == "assistant":
-                reasoning = nxt.get("reasoning_content")
-                if isinstance(reasoning, str) and reasoning.strip() and not reasoning.lstrip().startswith(hint):
-                    out[i + 1] = {**nxt, "reasoning_content": hint + "\n" + reasoning}
-        fields = {"uvec": row["uvec"], "last_check": row["last_check"]} if row else {}
-        if messages[-1].get("role") != "user":
-            return out, fields, None
-        if row is not None and row["key"] == keys[-1]:
-            if row["hint"]:
-                prepared["hint"] = {"mode": self.hints, "key": keys[-1], "stored": row["hint"]}
-            return out, fields, None
-        if row is not None and row["hint_tokens"] >= store.HINT_BUDGET:
-            return out, fields, None
-        turns = sum(m.get("role") == "user" for m in messages)
-        old, checked = (row["uvec"], row["last_check"]) if row else (None, 0)
-        fire = turns == 1 or turns - checked >= store.CHECK_EVERY
-        box, written, text = {}, threading.Event(), last_user_text(messages[-1])
-
-        def embed():
-            try:
-                box["vec"] = self.notes.vector_of(text)
-                if box["vec"] is not None:          # a late vector is stored on the row once it is written
-                    written.wait(10)
-                    self.notes.conv_vec(keys[-1], box["vec"])
-            except Exception as exc:
-                print(f"[server] notes: message vector failed: {str(exc)[:160]}", flush=True)
-        worker = threading.Thread(target=embed, daemon=True)
-        worker.start()
-        if not fire and old is not None:
-            worker.join(store.EMBED_DEADLINE)
-            vec = box.get("vec")
-            fire = vec is not None and len(vec) == len(old) and store.cosine(vec, old) < store.SHIFT_COS
-        vec = box.get("vec")
-        if fire:
-            prepared["hint"] = {"mode": self.hints, "key": keys[-1], "seen": set(row["seen"]) if row else set()}
-        return out, {"uvec": vec if vec is not None else old, "last_check": turns if fire else checked}, written
 
     def _block_mark(self, prompt, block: str, messages, tools, kwargs) -> int | None:
         """Where the global notes block starts in the prompt, for the engine's `mark=` (the state up to it is kept, so a
@@ -1648,146 +1582,6 @@ class Service:
             else self.tok.encode(text[:i], parse_special=True)
         n = len(head)
         return n if 0 < n < len(prompt) and list(prompt[:n]) == list(head) else None
-
-    def _hint_pass(self, ids, plan, session, cancel):
-        """The start of this reply's thinking under note hints (`_hints_for` made the plan): "nudge" is a fixed line, "check"
-        asks the model first (`_check_notes`) and shows the notes it found; a regenerate shows the hint it had. Returns
-        (the prompt with the text after its `<think>`, the text or None, a record for the history). Never fails the
-        request: whatever goes wrong, the prompt is unchanged."""
-        from serve import notes as store
-        record, found = {"mode": plan["mode"]}, []
-        text = plan.get("stored")
-        if text is None:
-            if plan["mode"] == "nudge":
-                text = store.NUDGE
-            else:
-                text, found = self._check_notes(ids, plan, session, cancel, record)
-        if not text:
-            return ids, None, record
-        cut = self._hint_cut(ids)
-        if cut is None:
-            print("[server] notes hint: the prompt does not end in the generation prompt; none added", flush=True)
-            return ids, None, record
-        record["tokens"] = tokens = self.notes.count_tokens(text + "\n")
-        if plan.get("stored") is None:
-            try:
-                self.notes.conv_shown(plan["key"], text, tokens, [store.parse_id(n["id"]) for n in found])
-            except sqlite3.Error as exc:
-                print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
-        return self._hint_append(ids, text + "\n", cut), text, record
-
-    def _hint_cut(self, ids) -> int | None:
-        """Where the generation prompt (HINT_GEN) starts in a prompt: a character offset of a text prompt, a token index of
-        ids; None when the prompt does not end with it (another template, a forced call)."""
-        if isinstance(ids, PromptText):
-            return len(ids.body) - len(HINT_GEN) if not ids.tail and ids.body.endswith(HINT_GEN) else None
-        gen = self.tok.encode(HINT_GEN, parse_special=True)
-        return len(ids) - len(gen) if len(ids) > len(gen) and list(ids[-len(gen):]) == list(gen) else None
-
-    def _hint_append(self, ids, text: str, cut: int):
-        """The prompt with `text` after its generation prompt, as plain text: note text never becomes a control token."""
-        if isinstance(ids, PromptText):
-            size = len(ids.body)
-            more = type(ids)(self.tok, ids.body + text, plain=[*ids.plain, (size, size + len(text))], clip=ids.clip, cuts=ids.cuts)
-            more.max_new = ids.max_new
-            return more
-        return type(ids)([*ids, *self.tok.encode(text, parse_special=False)])
-
-    def _hint_head(self, ids, cut: int, extra: str):
-        """The prompt up to its generation prompt (cut there, so the engine can keep the state at that point) and `extra`."""
-        if isinstance(ids, PromptText):
-            return type(ids)(self.tok, ids.body[:cut] + extra, plain=[p for p in ids.plain if p[1] <= cut], clip=ids.clip,
-                             cuts=[*(c for c in ids.cuts if c < cut), cut])
-        return type(ids)([*ids[:cut], *self.tok.encode(extra, parse_special=True)])
-
-    def _hint_ask(self, prompt, max_new, sampling, session, cancel, line=False) -> list:
-        """One engine call of the note check: its tokens, ending at the first newline when `line` (the query's decode,
-        which also gets TimeoutError after CHECK_TIMEOUT s; the read of pass 1 has no limit, it is the prompt read the reply
-        needs anyway). A request cancelled meanwhile ends the call early (the reply notices it)."""
-        from serve import notes as store
-        stop, end, late = threading.Event(), threading.Event(), []
-
-        def watch():
-            limit = time.monotonic() + store.CHECK_TIMEOUT if line else math.inf
-            while not end.is_set():
-                if cancel.is_set() or time.monotonic() >= limit:
-                    late.append(not cancel.is_set())
-                    stop.set()
-                    return
-                end.wait(0.02)
-        threading.Thread(target=watch, daemon=True).start()
-        out = []
-        try:
-            gen = self.engine.generate(prompt, max_new, sampling, stop, session=session, **self.request_adapter())
-            try:
-                for t in gen:
-                    if t is None:
-                        continue
-                    out.append(t)
-                    if line and (t in self.stop_ids or "\n" in self.tok.decode(out)):
-                        break
-            finally:
-                gen.close()
-        finally:
-            end.set()
-        if late and late[0]:
-            raise TimeoutError(f"no answer in {store.CHECK_TIMEOUT:g} s")
-        return out
-
-    def _check_notes(self, ids, plan, session, cancel, record):
-        """Arm "check": one engine read of the prompt up to the new user message plus the question CHECK_TURN, whose
-        answer is the next token's probability of true against false (as /v1/systemone reads a label; nothing is
-        decoded). Only on true, the model writes a search query (a line of at most QUERY_TOKENS tokens) and the store's
-        search gives the notes shown. The engine keeps the prompt's state up to the user message (`_mark`) and the
-        reply reads on from it; the question's own state is not kept (`_keep` 0). Returns (text or None, notes shown)."""
-        from serve import notes as store
-        began = time.monotonic()
-        ms = lambda a: int((time.monotonic() - a) * 1000)   # noqa: E731
-        cut = self._hint_cut(ids)
-        if cut is None or getattr(self.embeddings, "path", None):
-            return None, []
-        try:
-            if getattr(self, "_hint_labels", None) is None:
-                labels = systemone.Tokens(self.tok)
-                self._hint_labels = (labels.label(("true",)), labels.label(("false",)))
-            yes, no = self._hint_labels
-            head = self._hint_head(ids, cut, store.CHECK_TURN)
-            mark = len(ids.body[:cut].encode("utf-8")) if isinstance(ids, PromptText) else cut
-            sampling = {"temperature": 0.0, "_lpids": [*yes, *no], "_wread": 0, "_turn": 0, "_keep": 0, "_mark": mark}
-            pick = next(iter(self._hint_ask(head, 1, sampling, session, cancel)), None)
-            lp = getattr(pick, "lp", None)
-            if lp is None:
-                raise EngineError("the engine sent no log probabilities")
-            table = dict(lp[1])
-            logit = lambda labels: systemone.logsumexp([                                   # noqa: E731
-                v if math.isfinite(v := table.get(i, systemone.FLOOR_LOGPROB)) else systemone.FLOOR_LOGPROB for i in labels])
-            p = systemone.softmax([logit(yes), logit(no)], 1.0)[0]
-            record.update(p_true=round(p, 3), decision=p >= store.CHECK_P, pass1_ms=ms(began))
-            if p < store.CHECK_P:
-                print(f"[server] notes check: p={p:.2f} false ({ms(began)} ms)", flush=True)
-                return None, []
-            asked = time.monotonic()
-            ask = self._hint_head(ids, cut, store.CHECK_TURN + store.CHECK_QUERY)
-            words = self._hint_ask(ask, store.QUERY_TOKENS, {k: v for k, v in sampling.items() if k != "_lpids"},
-                                   session, cancel, line=True)
-            query = self.tok.decode(words).split("\n")[0].strip()[:store.MAX_QUERY]
-            record.update(query=query, query_ms=ms(asked))
-            if not query:
-                print(f"[server] notes check: p={p:.2f} true, no query ({ms(began)} ms)", flush=True)
-                return None, []
-            searched = time.monotonic()
-            found = self.notes.hint_search(query, plan["seen"])
-            record["search_ms"] = ms(searched)
-            text = mini_batch.found_block(found, self.notes.count_tokens)
-            found = [n for n in found if f"- {n['id']} " in text]
-            record["found"] = [n["id"] for n in found]
-            print(f"[server] notes check: p={p:.2f} true q={json.dumps(query[:80], ensure_ascii=False)} found {len(found)} "
-                  f"({ms(began)} ms)", flush=True)
-            return text or None, found
-        except Exception as exc:        # the check never fails the request
-            record["error"] = f"{type(exc).__name__}: {str(exc)[:120]}"
-            print(f"[server] notes check failed after {ms(began)} ms: {record['error']}", flush=True)
-            return None, []
 
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
@@ -2113,8 +1907,6 @@ class Service:
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
         mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
-        if mini_notes is not None and prepared.get("notes_conv"):
-            mini_notes = mini_batch.Tracked(mini_notes, *prepared["notes_conv"])
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
             parser.mini_items = ("calculate", "datetime", "regex", *(("python",) if mini_python else ()),
@@ -2122,7 +1914,6 @@ class Service:
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         block_mark = prepared.get("block_mark") if thinking else None   # where the global notes block starts (the engine's mark)
         block_text = isinstance(ids, PromptText)
-        hint_rec = None                                 # the note hint's record (mode, p, query, found, ms), for the history
         detok, n, finish = Detokenizer(self.tok, self.marks), 0, "length"
         lp_channels = LogprobChannels(thinking) if (sampling or {}).get(LOGPROBS_KEY) is not None else None
         thinking_n = 0                                 # tokens written while thinking
@@ -2282,12 +2073,6 @@ class Service:
                         with self.status_lock:
                             st["busy"] = False
                         raise
-                    if thinking and prepared.get("hint") and not emb:
-                        # note hints: the reply's thinking starts with the nudge or the notes found. It is sent as the
-                        # first reasoning event, as written, so a client that echoes its reasoning sends it back
-                        ids, hint_text, hint_rec = self._hint_pass(ids, prepared["hint"], session, cancel)
-                        if hint_text:
-                            opening = [*opening, Event("reasoning", hint_text + "\n")]
                     with self.status_lock:
                         started = time.time()
                         st.update(prompt_tokens=len(ids), max_tokens=max_new, started=started)
@@ -2827,8 +2612,7 @@ class Service:
                                 "drafts_offered": last.get("drafts_offered"),
                                 "drafts_accepted": last.get("drafts_accepted"),
                                 "ttft_s": round(ttft, 2) if ttft is not None else None,
-                                "draft_len": round(dl, 2) if dl is not None else None,
-                                **({"notes_check": hint_rec} if hint_rec else {})})
+                                "draft_len": round(dl, 2) if dl is not None else None})
                             self._note_best(self.history[-1])
                             fresh = getattr(self.engine, "last", None)
                             if fresh is not None and fresh is not before:      # a DONE line arrived for this request
@@ -3330,14 +3114,6 @@ class Service:
                 st["first_token"] = now
             if par:
                 rate.append((now, n))
-
-
-def last_user_text(message) -> str:
-    """The text of one user message (a string, or the text parts of a list)."""
-    content = message.get("content")
-    if isinstance(content, str):
-        return content
-    return "\n".join(p["text"] for p in content or () if isinstance(p, dict) and isinstance(p.get("text"), str))
 
 
 def conversation_keys(messages) -> list[str]:

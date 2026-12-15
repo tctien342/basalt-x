@@ -1,6 +1,6 @@
 """The agent notes (serve/notes.py store v2, serve/mini_batch.py items, --mini-tools-notes): the SQLite + FTS5 store with a
 fake embed: categories, ids, take (duplicate / similar / replaces / per-item errors), get, the global block and its
-revisions, conversation rows, hints, dream ops and undo, the v1 store moved aside; the fusion, the items inside a batch
+revisions, conversation rows, dream ops and undo, the v1 store moved aside; the fusion, the items inside a batch
 and a full reply through the Service. No engine, no pack."""
 from __future__ import annotations
 
@@ -377,31 +377,24 @@ class Convs(unittest.TestCase):
         self.assertIsNone(s.conv_get(["a", "b"]))
         self.assertIsNone(s.conv_get([]))
         s.conv_put("a", 1)
-        s.conv_put("b", 2, hint="[notes: x#1 t]", seen={3, 1}, cat="ops", hint_tokens=9)
+        s.conv_put("b", 2)
         s.conv_put("c", 3)
-        self.assertEqual(s.conv_get(["a", "b", "zz"]), {"key": "b", "rev": 2, "hint": "[notes: x#1 t]", "seen": {1, 3},
-                                                       "cat": "ops", "hint_tokens": 9, "uvec": None, "last_check": 0})
-        self.assertEqual(s.conv_get(["zz", "a"])["key"], "a")
-        self.assertEqual(s.conv_get(["a"]), {"key": "a", "rev": 1, "hint": None, "seen": set(), "cat": None, "hint_tokens": 0,
-                                             "uvec": None, "last_check": 0})
+        self.assertEqual(s.conv_get(["a", "b", "zz"]), {"key": "b", "rev": 2})
+        self.assertEqual(s.conv_get(["zz", "a"]), {"key": "a", "rev": 1})
         s.conv_put("b", 5)
         self.assertEqual(s.conv_get(["b"])["rev"], 5)
-        self.assertEqual(s.conv_get(["b"])["hint"], None)
 
-    def test_hints_chunking_and_prune(self):
+    def test_chunking_and_prune(self):
         s = store()
-        s.conv_put("a", 1, hint="h1")
-        s.conv_put("b", 1, hint="")
-        s.conv_put("c", 1)
-        s.conv_put("d", 1, hint="h4")
-        self.assertEqual(s.conv_hints(["a", "b", "c", "x"]), {"a": "h1"})
+        for key in ("a", "b", "c", "d"):
+            s.conv_put(key, 1)
         keys = [f"k{i}" for i in range(1200)] + ["d"]
-        self.assertEqual(s.conv_hints(keys), {"d": "h4"})
         self.assertEqual(s.conv_get(keys)["key"], "d")
         with sqlite3.connect(s.path) as db:
             db.execute("UPDATE convs SET at = ? WHERE key IN ('a', 'b')", (time.time() - 31 * 86400,))
         self.assertEqual(s.prune(), 2)
-        self.assertEqual(s.conv_hints(["a", "d"]), {"d": "h4"})
+        self.assertIsNone(s.conv_get(["a", "b"]))
+        self.assertEqual(s.conv_get(["a", "d"])["key"], "d")
         with sqlite3.connect(s.path) as db:
             db.execute("UPDATE convs SET at = ?", (time.time() - 40 * 86400,))
         self.assertIsNone(s.problem())                              # startup prunes

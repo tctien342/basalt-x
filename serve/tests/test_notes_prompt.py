@@ -1,8 +1,7 @@
 """Saved notes in the prompt (serve/service.py `_with_notes`, `conversation_keys`): the global block after the client's
-system messages, the block a conversation keeps, the conversation row the next request finds, and its bookkeeping."""
+system messages, the block a conversation keeps, and the conversation row the next request finds."""
 from __future__ import annotations
 
-import sqlite3
 import unittest
 from pathlib import Path
 
@@ -10,7 +9,7 @@ from serve import mini_batch
 from serve.frontend import ChatTemplate
 from serve.service import conversation_keys
 from serve.tests.test_notes import note, store
-from serve.tests.test_thinking_batch import frame, run, service
+from serve.tests.test_thinking_batch import service
 
 HIGH = {"reasoning_effort": "high"}
 SYSTEM = {"role": "system", "content": "Be brief and polite."}
@@ -169,70 +168,11 @@ class Freezing(unittest.TestCase):
         msgs = [SYSTEM, user("first question")]
         prompt(svc, msgs)
         row = s.conv_get(conversation_keys(msgs))
-        self.assertEqual((row["rev"], row["seen"], row["cat"]), (1, set(), None))
+        self.assertEqual(row["rev"], 1)
         longer = [*msgs, assistant("a"), user("b")]
         prompt(svc, longer)
         self.assertEqual(s.conv_get(conversation_keys(longer))["rev"], 1)
         self.assertEqual(s.conv_get(conversation_keys(longer))["key"], conversation_keys(longer)[-1])
-
-
-class Bookkeeping(unittest.TestCase):
-    def test_take_and_get_add_the_seen_ids_and_the_category(self):
-        s = store()
-        msgs = [SYSTEM, user("remember my cat")]
-        svc, engine = service(["Saving.\n" + frame({"id": "t", "tool": "take_notes", "notes": [
-            note("The cat is called Miso", "pets"), note("Answer briefly", "global", kind="pref")]}),
-            "Reading.\n" + frame({"id": "g", "tool": "get_note", "queries": ["cat name"], "category": "pets"}),
-            "Done.</think>Miso"])
-        svc.notes = s
-        run(svc, msgs, HIGH)
-        row = s.conv_get(conversation_keys(msgs))
-        self.assertEqual(row["seen"], {1, 2})
-        self.assertEqual(row["cat"], "pets")
-        self.assertEqual(row["rev"], 0)
-
-    def test_a_global_or_mistakes_take_does_not_set_the_category(self):
-        s = store()
-        msgs = [user("hi")]
-        svc, engine = service(["Saving.\n" + frame({"id": "t", "tool": "take_notes", "notes": [note("Short answers", "global")]}),
-                               "Done.</think>ok"])
-        svc.notes = s
-        run(svc, msgs, HIGH)
-        row = s.conv_get(conversation_keys(msgs))
-        self.assertEqual((row["seen"], row["cat"]), ({1}, None))
-
-    def test_a_refused_item_adds_nothing_and_the_rev_is_kept(self):
-        s = store()
-        add_global(s, "Rule one is kept")
-        msgs = [user("hi")]
-        svc, engine = service(["Saving.\n" + frame({"id": "t", "tool": "take_notes", "notes": [{"category": "Bad Slug!", "text": "x"}]}),
-                               "Done.</think>ok"])
-        svc.notes = s
-        run(svc, msgs, HIGH)
-        row = s.conv_get(conversation_keys(msgs))
-        self.assertEqual((row["rev"], row["seen"], row["cat"]), (1, set(), None))
-
-    def test_the_conversation_row_survives_a_store_that_fails(self):
-        s = store()
-        svc, engine = service(["Saving.\n" + frame({"id": "t", "tool": "take_notes", "notes": [note("A fact", "pets")]}),
-                               "Done.</think>ok"])
-        svc.notes = s
-        real = s.conv_put
-
-        def broken(*a, **k):
-            if broken.armed:
-                raise sqlite3.OperationalError("database is locked")
-            return real(*a, **k)
-        broken.armed = False
-        s.conv_put = broken
-        orig = s.take
-
-        def take(*a, **k):
-            broken.armed = True      # the bookkeeping after the take fails; the reply still finishes
-            return orig(*a, **k)
-        s.take = take
-        _, evs, _ = run(svc, [user("hi")], HIGH)
-        self.assertTrue(any(e.kind == "content" for e in evs))
 
 
 if __name__ == "__main__":

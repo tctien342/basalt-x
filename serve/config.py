@@ -151,9 +151,9 @@ def mini_python(text: str) -> dict:
     return {k.replace("-", "_"): v for k, v in {**MINI_PYTHON_DEFAULTS, **value}.items()}
 
 
-MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "dream": dict, "hints": str}
+MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "dream": dict}
 MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 32, "pool": "mean", "fusion": "sum",
-                       "weight": 0.7, "max-notes": 5000, "dream": None, "hints": "off"}   # the retrieval eval's pick (gates/notes_eval.py): mean pool at layer 32, sum fusion, vector share 0.7
+                       "weight": 0.7, "max-notes": 5000, "dream": None}   # the retrieval eval's pick (gates/notes_eval.py): mean pool at layer 32, sum fusion, vector share 0.7
 
 
 DREAM_DEFAULTS = {"window": "01:00-06:00", "tz": "Asia/Ho_Chi_Minh", "idle-min": 20}
@@ -204,9 +204,6 @@ def mini_notes(text: str) -> dict:
     if value.get("layer", 0) < 0 or value.get("max-notes", 1) < 1 or not 0 <= value.get("weight", 0.5) <= 1 \
             or not value.get("path", "x").strip():
         raise argparse.ArgumentTypeError('"layer" >= 0, "max-notes" >= 1, "weight" 0-1, "path" not empty')
-    if value.get("hints", "off") not in ("off", "nudge", "check"):
-        raise argparse.ArgumentTypeError('"hints": off (default), nudge (a fixed line at the start of the thinking) or check '
-                                         '(the model is asked first whether notes help, then the notes found are shown)')
     if value.get("dream") is not None:
         value["dream"] = dream_config(value["dream"])
     return {k.replace("-", "_"): v for k, v in {**MINI_NOTES_DEFAULTS, **value}.items()}
