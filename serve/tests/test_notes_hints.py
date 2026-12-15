@@ -276,6 +276,13 @@ class Trigger(unittest.TestCase):
 
 
 class Nudge(unittest.TestCase):
+    def test_the_line_names_the_real_tool_and_stays_one_short_line(self):
+        self.assertIn(mini_batch.TOOL_NAME, notes.NUDGE)
+        self.assertEqual(mini_batch.TOOL_NAME, "engine_mini_batch")
+        self.assertIn("get_note", notes.NUDGE)
+        self.assertNotIn("\n", notes.NUDGE)
+        self.assertLess(len(notes.NUDGE), 120)
+
     def test_the_line_follows_the_think_tag_and_is_the_first_reasoning_event(self):
         svc, engine, s = setup()
         msgs = [user("hello")]

@@ -56,7 +56,7 @@ QUERY_TOKENS = 32           # arm "check": tokens of the search query
 FOUND_COS = 0.55            # arm "check": raw cosine of the query and a note from which it is shown
 FOUND_MAX = 3               # arm "check": notes shown
 FOUND_CAP = 150             # arm "check": tokens of the block shown
-NUDGE = "[note check: if saved notes could help with this message, call get_note first]"
+NUDGE = "[note check: if saved notes could help with this message, first call engine_mini_batch with a get_note item]"
 CHECK_TURN = ("<|im_start|>system\nNote check: would saved notes from earlier conversations (the user's preferences, project "
               "facts, past decisions or mistakes) help answer the last user message? Answer true or false.<|im_end|>\n"
               "<|im_start|>assistant\n<think>\n\n</think>\n\n")
