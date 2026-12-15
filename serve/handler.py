@@ -50,7 +50,7 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 # editor or an HTTP tool) rather than a path that does not exist, so it is told the method, not "not found" (#1220).
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
-    "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount", "/notes/embed",
+    "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount", "/notes/embed", "/notes/dream",
 })
 # OpenAI families this server has no route of at all: any path in one - the family or anything under it - is refused
 # as not implemented (501), the same way, rather than as an unknown URL. A family it partly serves is not here
@@ -83,6 +83,7 @@ OWN_PAGE_ROUTES = {
     "/api/totals-reset": "totals can be reset",
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trace": "a trace dump can be written",
+    "/notes/dream": "a note dream can be run",
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
@@ -625,7 +626,7 @@ def make_handler(target: Service | Router):
             own_what = OWN_PAGE_ROUTES.get(path)
             if own_what is not None and not self._own_page(own_what):
                 return
-            if path in ("/unload", "/load", "/api/monitor/clear") and not self._control_body():
+            if path in ("/unload", "/load", "/api/monitor/clear", "/notes/dream") and not self._control_body():
                 return
             if path == "/api/monitor/clear":
                 return self._json(200, clear_monitor(router.services))
@@ -637,6 +638,11 @@ def make_handler(target: Service | Router):
                     return
                 self._json(409 if r == "busy" else 200, {"status": r})
                 return
+            if path == "/notes/dream":                       # one dream now, for the gates: it waits for the run
+                dream = getattr(router.shown(), "dream", None)
+                if dream is None:
+                    return self._json(404, {"error": {"message": "this model has no notes dream (--mini-tools-notes dream)"}})
+                return self._json(200, dream.run(force=True))
             if path == "/load":                              # load ahead of a request
                 self.svc = router.shown()
                 try:

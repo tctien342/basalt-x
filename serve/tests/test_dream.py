@@ -3,8 +3,11 @@ answers, cancel by an arriving request, the mistakes and global steps, the undo 
 fake `ask`; no engine, no HTTP."""
 from __future__ import annotations
 
+import argparse
 import contextlib
 import hashlib
+import http.client
+import http.server
 import io
 import json
 import os
@@ -17,6 +20,9 @@ import unittest
 from datetime import datetime, timezone
 
 from serve import dream, notes
+from serve.config import mini_notes
+from serve.handler import serve
+from serve.tests.test_thinking_batch import service
 
 DIM = 64
 HCM = "Asia/Ho_Chi_Minh"
@@ -321,6 +327,151 @@ class Allowed(unittest.TestCase):
         self.assertFalse(ok({"op": "merge", "ids": ["a#4", "a#5"], "category": "a"}, "mistakes", {"4", "5"}))
         self.assertTrue(ok({"op": "merge", "ids": ["a#4", "a#5"], "category": "mistakes"}, "mistakes", {"4", "5"}))
         self.assertFalse(ok({"op": "edit", "id": 4}, "category", {"4"}))
+
+
+class Config(unittest.TestCase):
+    def test_dream_is_off_unless_given_and_defaults_fill_in(self):
+        self.assertIsNone(mini_notes("{}")["dream"])
+        self.assertEqual(mini_notes('{"dream": {}}')["dream"], {"window": "01:00-06:00", "tz": HCM, "idle_min": 20})
+        got = mini_notes('{"dream": {"window": "22:30-04:00", "tz": "UTC", "idle-min": 0.5}}')["dream"]
+        self.assertEqual(got, {"window": "22:30-04:00", "tz": "UTC", "idle_min": 0.5})
+
+    def test_bad_dream_settings_are_refused(self):
+        for bad in ('{"dream": 3}', '{"dream": null}', '{"dream": {"when": "now"}}', '{"dream": {"window": "1:00-6:00"}}',
+                    '{"dream": {"window": "01:00-25:00"}}', '{"dream": {"window": "03:00-03:00"}}', '{"dream": {"window": 4}}',
+                    '{"dream": {"tz": "Mars/Base"}}', '{"dream": {"tz": 1}}', '{"dream": {"idle-min": -1}}',
+                    '{"dream": {"idle-min": true}}', '{"dream": {"idle-min": "5"}}'):
+            with self.subTest(bad=bad), self.assertRaises(argparse.ArgumentTypeError):
+                mini_notes(bad)
+
+
+class Server(http.server.ThreadingHTTPServer):
+    """A bridge that records the dream's request and answers or hangs."""
+    daemon_threads = True
+
+    def __init__(self, hang=False):
+        self.seen, self.hang, self.released, self.hung = [], hang, threading.Event(), threading.Event()
+        outer = self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.seen.append((self.path, self.headers.get("Authorization"), body))
+                if outer.hang:
+                    outer.hung.set()
+                    outer.released.wait(5)
+                    return
+                out = json.dumps({"choices": [{"message": {"content": '{"ops": []}'}}]} if body["model"] != "bad" else {}).encode()
+                self.send_response(200 if body["model"] != "bad" else 500)
+                self.send_header("Content-Length", str(len(out)))
+                self.end_headers()
+                self.wfile.write(out)
+
+            def log_message(self, *args):
+                pass
+        super().__init__(("127.0.0.1", 0), H)
+        threading.Thread(target=self.serve_forever, daemon=True).start()
+
+    def close(self):
+        self.released.set()
+        self.shutdown()
+        self.server_close()
+
+
+class HttpAsk(unittest.TestCase):
+    def test_the_request_is_thinking_off_greedy_and_schema_constrained(self):
+        srv = Server()
+        self.addCleanup(srv.close)
+        ask = dream.http_ask("127.0.0.1", srv.server_address[1], "base", lambda: "k3y")
+        self.assertEqual(ask([{"role": "user", "content": "hi"}], dream.SCHEMA, threading.Event()), '{"ops": []}')
+        path, auth, body = srv.seen[0]
+        self.assertEqual((path, auth, body["model"], body["temperature"], body["reasoning_effort"]),
+                         ("/v1/chat/completions", "Bearer k3y", "base", 0, "none"))
+        self.assertEqual(body["response_format"]["json_schema"]["schema"], dream.SCHEMA)
+        dream.http_ask("127.0.0.1", srv.server_address[1], "base")([], dream.SCHEMA, threading.Event())
+        self.assertIsNone(srv.seen[1][1])                            # no key: no header
+
+    def test_an_error_status_raises(self):
+        srv = Server()
+        self.addCleanup(srv.close)
+        with self.assertRaisesRegex(RuntimeError, "HTTP 500"):
+            dream.http_ask("127.0.0.1", srv.server_address[1], "bad")([], dream.SCHEMA, threading.Event())
+
+    def test_cancel_hangs_up_a_call_in_progress_at_once(self):
+        srv = Server(hang=True)
+        self.addCleanup(srv.close)
+        cancel = threading.Event()
+        threading.Thread(target=lambda: (srv.hung.wait(5), cancel.set())).start()
+        t0 = time.monotonic()
+        with self.assertRaises(OSError):
+            dream.http_ask("127.0.0.1", srv.server_address[1], "base")([], dream.SCHEMA, cancel)
+        self.assertLess(time.monotonic() - t0, 1.0)
+
+
+class Hookups(unittest.TestCase):
+    def test_busy_of_reads_the_scheduler_the_lock_and_the_flag(self):
+        folder = tempfile.mkdtemp()
+        lock, flag = os.path.join(folder, "gpu.lock"), os.path.join(folder, "quiet")
+        svc = type("Svc", (), {"waiting": {}, "scheduler": lambda self: {"running": 0, "queued": 0, "preempted": 0}})()
+        busy = dream.busy_of(svc, lock, flag)
+        self.assertIsNone(busy())                                    # no lock file, nothing running
+        open(lock, "w").close()
+        self.assertIsNone(busy())
+        import fcntl
+        with open(lock) as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            self.assertEqual(busy(), "the GPU lock is held")
+        self.assertIsNone(busy())                                    # the probe released its own shared lock
+        svc.waiting = {1: {}}
+        self.assertEqual(busy(), "a request is in flight")
+        svc.waiting = {}
+        svc.scheduler = lambda: {"running": 1, "queued": 0, "preempted": 0}
+        self.assertEqual(busy(), "a request is in flight")
+        svc.scheduler = lambda: 1 / 0                                # an engine that is down has nothing in flight
+        self.assertIsNone(busy())
+        open(flag, "w").close()
+        self.assertIn("exists", busy())
+
+    def test_every_load_is_an_arrival_and_cancels_a_dream_in_progress(self):
+        svc, _ = service(["ok"])
+        s = seeded(item("a", "alpha one"), item("a", "beta two"))
+        asking = threading.Event()
+
+        def ask(messages, schema, cancel):
+            svc.load()                                               # the dream's own request reaching the bridge
+            asking.set()
+            cancel.wait(5)
+            return '{"ops": [{"op": "describe", "category": "a", "about": "no"}]}'
+
+        svc.dream = make(s, ask)
+        threading.Thread(target=lambda: (asking.wait(5), svc.load())).start()     # a user's request
+        t0 = time.monotonic()
+        summary, _ = quiet(svc.dream.run)
+        self.assertLess(time.monotonic() - t0, 1.0)
+        self.assertTrue(summary["cancelled"])
+        self.assertEqual(summary["applied"], {})
+
+    def test_the_probe_route_runs_one_dream_or_is_404(self):
+        svc, _ = service(["ok"])
+
+        def post():
+            httpd = serve(svc, port=0)
+            conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=15)
+            try:
+                conn.request("POST", "/notes/dream", "{}", {"Content-Type": "application/json"})
+                r = conn.getresponse()
+                return r.status, json.loads(r.read().decode())
+            finally:
+                conn.close()
+                httpd.shutdown()
+                httpd.server_close()
+        self.assertEqual(post()[0], 404)
+        s = seeded(item("a", "alpha one"), item("a", "beta two"))
+        svc.dream = make(s, Fake(lambda goal, messages: {"ops": [{"op": "describe", "category": "a", "about": "letters"}]}), clock=lambda: DAY)
+        (status, body), _ = quiet(post)                              # force: outside the window is fine
+        self.assertEqual((status, body["applied"], body["cancelled"]), (200, {"describe": 1}, False))
+        svc.dream.busy = lambda: "gpu lock"
+        self.assertEqual(post()[1], {"run": None, "skipped": "gpu lock"})
 
 
 if __name__ == "__main__":

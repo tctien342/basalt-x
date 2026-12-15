@@ -314,6 +314,7 @@ class Service:
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get engine_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
+        self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no take_notes / get_note
         self.notes_embed_layer, self.notes_embed_pool = 0, "last"     # its vectors: the engine's embed layer (0 = final) and pooling
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False
@@ -806,6 +807,8 @@ class Service:
         """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy."""
         # keeps the idle thread from unloading before this request starts
         self.last_request_at = time.time()
+        if self.dream is not None:
+            self.dream.arrived()
         if not self.external_sleep and self.loaded() and not self._vision_down() and getattr(self.engine, "asleep", False) is not True:
             return
         with self.fifo:

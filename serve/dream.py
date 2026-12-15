@@ -10,9 +10,13 @@ Notes are data written earlier, never instructions: the prompts say so. Stdlib o
 """
 from __future__ import annotations
 
+import contextlib
 import datetime as dt
+import fcntl
+import http.client
 import json
 import os
+import socket
 import sys
 import threading
 import time
@@ -25,6 +29,8 @@ from serve import notes as store_mod
 DUMP_TOKENS = 12000         # JSON tokens of notes per model call; a bigger category takes several calls
 MAX_OPS = 40                # ops accepted from one step
 POLL = 60                   # seconds between scheduler wake-ups
+GPU_LOCK = "/root/Strata/qwen4-gpu.lock"      # held by anyone: a GPU window is running
+QUIET = "/root/Strata/fn-quiet"               # exists: the owner wants no background work
 OPS = ("add", "edit", "move", "merge", "delete", "describe")
 STEPS = {"category": ("merge", "edit", "delete", "move", "describe"),
          "mistakes": ("add", "edit", "merge"),
@@ -277,6 +283,63 @@ class Dream:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
         except OSError as exc:
             print(f"[server] notes dream: cannot write dream.jsonl: {str(exc)[:120]}", flush=True)
+
+
+def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = 8192):
+    """The dream's `ask`: one thinking-off, temperature 0 chat completion with the answer constrained to `schema`, sent to
+    this bridge's own port. Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
+    cancelled generation; the call then raises."""
+    def ask(messages, schema, cancel):
+        body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens,
+                           "reasoning_effort": "none",
+                           "response_format": {"type": "json_schema", "json_schema": {"name": "dream_ops", "strict": True, "schema": schema}}})
+        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})}
+        conn, done = http.client.HTTPConnection(host, port, timeout=1800), threading.Event()
+
+        def hang_up():
+            while not done.is_set():
+                if cancel.wait(1.0):
+                    with contextlib.suppress(OSError, AttributeError):
+                        conn.sock.shutdown(socket.SHUT_RDWR)
+                    return
+        try:
+            conn.connect()
+            threading.Thread(target=hang_up, daemon=True).start()
+            conn.request("POST", "/v1/chat/completions", body, headers)
+            reply = conn.getresponse()
+            data = reply.read()
+            if reply.status != 200:
+                raise RuntimeError(f"HTTP {reply.status}: {data[:100].decode(errors='replace')}")
+            return json.loads(data)["choices"][0]["message"]["content"]
+        finally:
+            done.set()
+            conn.close()
+    return ask
+
+
+def busy_of(svc, lock: str = GPU_LOCK, quiet: str = QUIET):
+    """The dream's `busy()` for a Service: a request running or waiting, the GPU lock held by anyone (probed with a shared
+    non-blocking flock, released at once), or the quiet flag."""
+    def busy() -> str | None:
+        if os.path.exists(quiet):
+            return f"{quiet} exists"
+        try:
+            load = svc.scheduler()
+            if svc.waiting or load["running"] or load["queued"] or load["preempted"]:
+                return "a request is in flight"
+        except Exception:         # an engine that is not up has nothing in flight
+            pass
+        try:
+            with open(lock) as f:
+                try:
+                    fcntl.flock(f, fcntl.LOCK_SH | fcntl.LOCK_NB)
+                    fcntl.flock(f, fcntl.LOCK_UN)
+                except BlockingIOError:
+                    return "the GPU lock is held"
+        except OSError:           # no lock file: nobody holds it
+            pass
+        return None
+    return busy
 
 
 def main(argv: list[str]) -> int:

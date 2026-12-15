@@ -8,7 +8,9 @@ import os
 import re
 import subprocess
 from dataclasses import dataclass, field
+from datetime import time as clock_time
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 from serve import ROOT
 from serve.engine.image_source import parse_url_host
@@ -149,9 +151,36 @@ def mini_python(text: str) -> dict:
     return {k.replace("-", "_"): v for k, v in {**MINI_PYTHON_DEFAULTS, **value}.items()}
 
 
-MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int}
+MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "dream": dict}
 MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 32, "pool": "mean", "fusion": "sum",
-                       "weight": 0.7, "max-notes": 5000}   # the retrieval eval's pick (gates/notes_eval.py): mean pool at layer 32, sum fusion, vector share 0.7
+                       "weight": 0.7, "max-notes": 5000, "dream": None}   # the retrieval eval's pick (gates/notes_eval.py): mean pool at layer 32, sum fusion, vector share 0.7
+
+
+DREAM_DEFAULTS = {"window": "01:00-06:00", "tz": "Asia/Ho_Chi_Minh", "idle-min": 20}
+
+
+def dream_config(value: dict) -> dict:
+    """The "dream" object of --mini-tools-notes (the nightly note tidy-up, serve/dream.py), defaults filled in: `window`
+    "HH:MM-HH:MM" (may cross midnight) in the IANA zone `tz`, started after `idle-min` minutes without a request."""
+    value = {config_name(k): v for k, v in value.items()}
+    if set(value) - set(DREAM_DEFAULTS):
+        raise argparse.ArgumentTypeError(f'"dream": unknown key {", ".join(sorted(set(value) - set(DREAM_DEFAULTS)))}; '
+                                         f"known: {', '.join(DREAM_DEFAULTS)}")
+    value = {**DREAM_DEFAULTS, **value}
+    window, zone, idle = value["window"], value["tz"], value["idle-min"]
+    try:
+        if not (isinstance(window, str) and re.fullmatch(r"\d\d:\d\d-\d\d:\d\d", window)
+                and len({clock_time.fromisoformat(x) for x in window.split("-")}) == 2):
+            raise ValueError
+        if not isinstance(zone, str):
+            raise ValueError
+        ZoneInfo(zone)
+    except (ValueError, KeyError):
+        raise argparse.ArgumentTypeError('"dream": "window" like "01:00-06:00" (two different times), "tz" an IANA zone like '
+                                         '"Asia/Ho_Chi_Minh"') from None
+    if type(idle) not in (int, float) or idle < 0:
+        raise argparse.ArgumentTypeError('"dream": "idle-min" is a number of minutes, 0 or more')
+    return {"window": window, "tz": zone, "idle_min": idle}
 
 
 def mini_notes(text: str) -> dict:
@@ -175,6 +204,8 @@ def mini_notes(text: str) -> dict:
     if value.get("layer", 0) < 0 or value.get("max-notes", 1) < 1 or not 0 <= value.get("weight", 0.5) <= 1 \
             or not value.get("path", "x").strip():
         raise argparse.ArgumentTypeError('"layer" >= 0, "max-notes" >= 1, "weight" 0-1, "path" not empty')
+    if value.get("dream") is not None:
+        value["dream"] = dream_config(value["dream"])
     return {k.replace("-", "_"): v for k, v in {**MINI_NOTES_DEFAULTS, **value}.items()}
 
 

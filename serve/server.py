@@ -461,6 +461,12 @@ def notes_of(a, svc):
         print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)
         return None
     print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
+    if cfg["dream"]:
+        from serve import dream
+        host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
+        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key), busy=dream.busy_of(svc), **cfg["dream"])
+        svc.dream.start()
+        print(tagged("engine", f"mini tools: notes dream on ({cfg['dream']['window']} {cfg['dream']['tz']}, idle {cfg['dream']['idle_min']:g} min)"), flush=True)
     return store
 
 
