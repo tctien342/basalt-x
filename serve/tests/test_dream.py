@@ -87,7 +87,7 @@ class Fake:
 
 def make(store, ask=None, clock=None, busy=None, idle_min=0, window="01:00-06:00", tz=HCM):
     ask = ask or Fake()
-    d = dream.Dream(store, ask, window=window, tz=tz, idle_min=idle_min, busy=busy or (lambda: None),
+    d = dream.Dream(store, ask, window=window, tz=tz, idle_min=idle_min, busy=busy or (lambda force=False: None),
                     clock=clock or (lambda: NIGHT))
     if isinstance(ask, Fake):
         ask.dream = d
@@ -139,9 +139,9 @@ class Schedule(unittest.TestCase):
     def test_busy_blocks_even_a_forced_run(self):
         s = seeded(item("a", "alpha one"), item("a", "beta two"))
         ask = Fake()
-        d = make(s, ask, busy=lambda: "GPU lock held")
+        d = make(s, ask, busy=lambda force=False: "a request is in flight" if force else "GPU lock held")
         self.assertEqual(d.run()["skipped"], "GPU lock held")
-        self.assertEqual(d.run(force=True)["skipped"], "GPU lock held")
+        self.assertEqual(d.run(force=True)["skipped"], "a request is in flight")      # busy decides what a probe still honours
         self.assertEqual(ask.calls, [])
 
     def test_idle_wait_counts_only_requests_that_are_not_the_dreams(self):
@@ -422,11 +422,18 @@ class Hookups(unittest.TestCase):
             fcntl.flock(held, fcntl.LOCK_EX)
             self.assertEqual(busy(), "the GPU lock is held")
         self.assertIsNone(busy())                                    # the probe released its own shared lock
+        with open(lock) as held:                                     # a GPU window: lock held and quiet flag set
+            fcntl.flock(held, fcntl.LOCK_EX)
+            open(flag, "w").close()
+            self.assertIsNone(busy(force=True))                      # the gates' probe runs inside it
+            self.assertIn("exists", busy())
+            os.remove(flag)
         svc.waiting = {1: {}}
         self.assertEqual(busy(), "a request is in flight")
         svc.waiting = {}
         svc.scheduler = lambda: {"running": 1, "queued": 0, "preempted": 0}
         self.assertEqual(busy(), "a request is in flight")
+        self.assertEqual(busy(force=True), "a request is in flight")     # a probe still waits for requests
         svc.scheduler = lambda: 1 / 0                                # an engine that is down has nothing in flight
         self.assertIsNone(busy())
         open(flag, "w").close()
@@ -470,8 +477,8 @@ class Hookups(unittest.TestCase):
         svc.dream = make(s, Fake(lambda goal, messages: {"ops": [{"op": "describe", "category": "a", "about": "letters"}]}), clock=lambda: DAY)
         (status, body), _ = quiet(post)                              # force: outside the window is fine
         self.assertEqual((status, body["applied"], body["cancelled"]), (200, {"describe": 1}, False))
-        svc.dream.busy = lambda: "gpu lock"
-        self.assertEqual(post()[1], {"run": None, "skipped": "gpu lock"})
+        svc.dream.busy = lambda force=False: "a request is in flight"
+        self.assertEqual(post()[1], {"run": None, "skipped": "a request is in flight"})
 
 
 if __name__ == "__main__":

@@ -87,7 +87,8 @@ class Cancelled(Exception):
 
 class Dream:
     """`ask(messages, schema, cancel) -> str` runs one model call; it must return or raise soon after `cancel` is set.
-    `busy() -> str | None` says why not now (a request in flight, the GPU lock, a quiet flag). The dream also waits
+    `busy(force=False) -> str | None` says why not now (a request in flight, the GPU lock, a quiet flag; a forced run
+    is called with force=True and may ignore the lock and the flag). The dream also waits
     `idle_min` minutes after the last request that was not its own. `clock` is time.time (injectable)."""
 
     def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time):
@@ -133,11 +134,11 @@ class Dream:
             row = db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
             return row[0] if row else None
 
-    def why_not(self) -> str | None:
+    def why_not(self, force: bool = False) -> str | None:
         idle = self.clock() - self.last
         if idle < self.idle_min * 60:
             return f"a request arrived {idle:.0f}s ago (idle {self.idle_min:g} min needed)"
-        return self.busy()
+        return self.busy(force=True) if force else self.busy()
 
     def start(self) -> threading.Thread:
         """The scheduler: wakes every POLL seconds and runs the dream when it is due."""
@@ -153,7 +154,7 @@ class Dream:
 
     def run(self, force: bool = False) -> dict:
         """One dream when due: inside the window, not yet done tonight, idle and not busy. `force` ignores the window and
-        the once-per-night rule (not busy). Only a run that was not cancelled marks the night done. Returns the summary
+        the once-per-night rule, and the GPU lock and quiet flag of `busy` (a request in flight still stops it). Only a run that was not cancelled marks the night done. Returns the summary
         of the run, or {"run": None, "skipped": why}."""
         night = self.night()
         if not force:
@@ -161,7 +162,7 @@ class Dream:
                 return {"run": None, "skipped": "outside the window"}
             if self.meta("dream_last") == night:
                 return {"run": None, "skipped": "done tonight"}
-        why = self.why_not()
+        why = self.why_not(force)
         if why:
             return {"run": None, "skipped": why}
         if not self.running.acquire(blocking=False):
@@ -319,16 +320,19 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
 
 def busy_of(svc, lock: str = GPU_LOCK, quiet: str = QUIET):
     """The dream's `busy()` for a Service: a request running or waiting, the GPU lock held by anyone (probed with a shared
-    non-blocking flock, released at once), or the quiet flag."""
-    def busy() -> str | None:
-        if os.path.exists(quiet):
-            return f"{quiet} exists"
+    non-blocking flock, released at once), or the quiet flag. `busy(force=True)`, for a probe run inside a GPU window,
+    checks only the requests."""
+    def busy(force: bool = False) -> str | None:
         try:
             load = svc.scheduler()
             if svc.waiting or load["running"] or load["queued"] or load["preempted"]:
                 return "a request is in flight"
         except Exception:         # an engine that is not up has nothing in flight
             pass
+        if force:
+            return None
+        if os.path.exists(quiet):
+            return f"{quiet} exists"
         try:
             with open(lock) as f:
                 try:
