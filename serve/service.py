@@ -1701,13 +1701,14 @@ class Service:
         return type(ids)([*ids[:cut], *self.tok.encode(extra, parse_special=True)])
 
     def _hint_ask(self, prompt, max_new, sampling, session, cancel, line=False) -> list:
-        """One engine call of the note check: its tokens, ending at the first newline when `line`. TimeoutError after
-        CHECK_TIMEOUT s; a request cancelled meanwhile ends the call early (the reply notices it)."""
+        """One engine call of the note check: its tokens, ending at the first newline when `line` (the query's decode,
+        which also gets TimeoutError after CHECK_TIMEOUT s; the read of pass 1 has no limit, it is the prompt read the reply
+        needs anyway). A request cancelled meanwhile ends the call early (the reply notices it)."""
         from serve import notes as store
         stop, end, late = threading.Event(), threading.Event(), []
 
         def watch():
-            limit = time.monotonic() + store.CHECK_TIMEOUT
+            limit = time.monotonic() + store.CHECK_TIMEOUT if line else math.inf
             while not end.is_set():
                 if cancel.is_set() or time.monotonic() >= limit:
                     late.append(not cancel.is_set())

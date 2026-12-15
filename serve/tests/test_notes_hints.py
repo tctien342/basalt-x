@@ -450,7 +450,25 @@ class Check(unittest.TestCase):
         self.assertIn("EngineError", row["notes_check"]["error"])
         self.assertEqual(s.conv_get(conversation_keys(msgs))["hint"], None)
 
-    def test_a_pass_one_that_takes_too_long_leaves_the_request_unchanged(self):
+    def test_a_slow_pass_one_still_decides_and_the_reply_reuses_up_to_the_mark(self):
+        svc, engine, s = setup(hints="check")
+        put_notes(s)
+        real = engine.generate
+
+        def slow(ids, max_new, sampling, cancel, embeddings=None, session=None):
+            if (sampling or {}).get("_lpids"):
+                time.sleep(0.4)                                    # over CHECK_TIMEOUT
+            yield from real(ids, max_new, sampling, cancel, embeddings, session)
+        engine.generate = slow
+        with mock.patch.object(notes, "CHECK_TIMEOUT", 0.1):
+            text, events, plan, row, _ = reply(svc, [user("how do I make an apple pie")])
+        self.assertNotIn("error", row["notes_check"])
+        self.assertTrue(row["notes_check"]["decision"])
+        self.assertEqual(row["notes_check"]["found"], ["quizlm#1"])
+        self.assertGreaterEqual(row["notes_check"]["pass1_ms"], 400)
+        self.assertEqual(engine.reused[-1], engine.checks()[0][1]["_mark"])
+
+    def test_a_query_that_takes_too_long_leaves_the_request_unchanged(self):
         svc, engine, s = setup(hints="check")
         put_notes(s)
         engine.delay = 0.3
