@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>BASALT-X notes</title>
+<link rel="icon" type="image/svg+xml" href="web/favicon.svg">
+<link rel="icon" type="image/png" sizes="32x32" href="web/favicon-32.png">
+<link rel="apple-touch-icon" href="web/apple-touch-icon.png">
+<link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="web/basalt-x.css">
+<link rel="stylesheet" href="web/notes.css">
+<script defer src="web/notes.js"></script>
+</head>
+<body>
+
+<header class="bar nt-bar">
+  <div class="brand"><img src="web/mark.svg" alt=""><span class="wordmark">BASALT<span class="brand-x">-X</span></span></div>
+  <div class="crumb"><span class="model">Notes</span></div>
+  <span class="grow"></span>
+  <span class="nt-status" id="nt-status" role="status"></span>
+  <nav class="nt-nav" aria-label="Pages">
+    <a class="nt-link" href="/">Console</a>
+    <a class="nt-link" href="api-monitor">API monitor</a>
+  </nav>
+</header>
+
+<form class="auth" id="auth" hidden>
+  <label for="key">API key</label>
+  <input id="key" type="password" autocomplete="off" placeholder="Required by this server">
+  <button>Connect</button>
+</form>
+
+<main class="nt-lay" id="notes-root">
+  <section class="card nt-ov" aria-label="Overview">
+    <div class="hd"><b>Overview</b><span id="ov-note"></span></div>
+    <div class="nt-ov-body" id="ov"></div>
+  </section>
+
+  <section class="card nt-list" aria-label="Notes">
+    <div class="hd"><b>Notes</b><span id="list-count"></span></div>
+    <div class="nt-filters">
+      <select id="f-cat" aria-label="Category"></select>
+      <input id="f-q" type="search" placeholder="Search notes" aria-label="Search notes" maxlength="300">
+      <label class="nt-check"><input id="f-del" type="checkbox"> Deleted</label>
+      <button type="button" class="nt-btn" id="new-note">New note</button>
+    </div>
+    <div class="nt-rows" id="rows"></div>
+    <div class="nt-pager" id="pager"></div>
+  </section>
+
+  <section class="card nt-detail" aria-label="Note detail">
+    <div class="hd"><b id="detail-title">Note</b><span id="detail-sub"></span></div>
+    <div class="nt-toast" id="toast" role="status" hidden></div>
+    <div class="nt-toast" id="stale" role="status" hidden></div>
+    <div class="nt-body" id="detail"></div>
+  </section>
+
+  <section class="card nt-glob" aria-label="Global block">
+    <div class="hd"><b>Global block</b><span id="glob-sub"></span></div>
+    <div class="nt-body" id="glob"></div>
+  </section>
+
+  <section class="card nt-dream" aria-label="Dream">
+    <div class="hd"><b>Dream</b><span id="dream-sub"></span></div>
+    <div class="nt-body" id="dream"></div>
+  </section>
+</main>
+
+</body>
+</html>
