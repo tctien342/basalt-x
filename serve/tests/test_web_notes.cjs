@@ -73,7 +73,7 @@ api.renderOverview(ovBox, ov, run, () => {}, "");
 assert.ok(!hasTag(ovBox, "img"));
 const ovText = ovBox.textContent;
 assert.ok(ovText.includes("20.0 KiB") && ovText.includes("1700 / 2048") && ovText.includes(EVIL) && ovText.includes("notes 40 → 35") && ovText.includes("global 1800 → 1500") && ovText.includes("cancelled"));
-assert.ok(all(ovBox).some(e => e.className === "nt-gbar" && e.children[1].style.left === "75%"), "dream target marked at 1536 / 2048");
+assert.ok(all(ovBox).some(e => e.className.split(" ").includes("nt-gbar") && e.children[1].style.left === "75%"), "dream target marked at 1536 / 2048");
 api.renderOverview(ovBox, { stats: {}, global: {}, dream: null }, null);
 assert.ok(ovBox.textContent.includes("No dream run yet."));
 
@@ -135,7 +135,7 @@ assert.equal(api.runTime(EVIL), EVIL);
   await settle(); await settle();
   assert.equal(count("notes/stamp"), 1);
   assert.equal(count("notes/overview"), 1);
-  assert.ok(q("#rows").textContent.includes(EVIL) && !hasTag(q("#rows"), "img"), "boot renders the list as text");
+  assert.ok(q("#nt-rows").textContent.includes(EVIL) && !hasTag(q("#nt-rows"), "img"), "boot renders the list as text");
   const tick = async () => { timers.shift()(); await settle(); await settle(); await settle(); };
   await tick();
   assert.equal(count("notes/stamp"), 2); assert.equal(count("notes/overview"), 1, "same stamp: nothing refetched");
@@ -143,7 +143,7 @@ assert.equal(api.runTime(EVIL), EVIL);
   stamp = 2; await tick();
   assert.equal(count("notes/overview"), 2); assert.equal(count("notes/list"), lists + 1);
   // open a note, edit the form, then the note changes elsewhere: banner instead of overwriting
-  q("#rows").children[0].onclick(); await settle(); await settle(); await settle();
+  q("#nt-rows").children[0].onclick(); await settle(); await settle(); await settle();
   const title = all(q("#detail")).find(e => e.tagName === "INPUT");
   title.value = "my edit"; title.oninput();
   stamp = 3; noteRevs = 2; await tick();

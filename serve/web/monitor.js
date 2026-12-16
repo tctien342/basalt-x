@@ -17,7 +17,8 @@ const clock = t => new Date(t * 1000).toLocaleTimeString([], { hour: "2-digit", 
 const wall = r => r.wallclock_s ?? Date.now() / 1000 - r.started_at;
 const set = (el, html) => { if (el._h !== html) { el.innerHTML = html; el._h = html; } };
 const headers = () => apiKey ? { Authorization: `Bearer ${apiKey}` } : {};
-const phone = () => matchMedia("(max-width: 760px)").matches;
+const phone = () => matchMedia("(max-width: 720px)").matches;
+const shown_ = () => window.basaltTab?.() === "monitor" && !document.hidden;   // the tab is on screen: poll fast, draw
 
 /* token counts under either API's names */
 function counts(r) {
@@ -52,7 +53,7 @@ function drawList() {
   $("#n-all").textContent = records.length || "";
   $("#n-active").textContent = records.filter(live).length || "";
   $("#n-error").textContent = records.filter(r => r.state === "error").length || "";
-  const rows = $("#rows"), list = shown();
+  const rows = $("#m-rows"), list = shown();
   if (!list.length) {
     set(rows, `<p class="mon-none">${records.length ? "No request matches." : "No requests yet. Calls to the API show up here as they happen."}</p>`);
     return;
@@ -115,10 +116,18 @@ function turns(d) {
   return out.filter(([, text]) => text);
 }
 
+/* escaped prose; a ``` fenced part becomes a code block (split keeps the fenced bodies at odd positions) */
+function prose(text) {
+  const parts = text.split(/```[^\n]*\n([\s\S]*?)(?:```|$)/);
+  if (parts.length === 1) return esc(text);
+  return parts.map((s, i) => i % 2 ? `<code class="code">${esc(s.replace(/\n$/, ""))}</code>`
+    : esc(s.replace(i ? /^\n/ : /^/, "").replace(i < parts.length - 1 ? /\n$/ : /$/, ""))).join("");
+}
+
 function turn(role, text, key, opts = {}) {
   const fold = !opts.keep && text.length > FOLD && !unfolded.has(key);
-  return `<div class="mon-turn"><div class="role${opts.cls ? " " + opts.cls : ""}">${esc(role)}${opts.sub ? `<small>${esc(opts.sub)}</small>` : ""}</div>
-    <div><div class="txt${fold ? " fold" : ""}">${esc(text)}${opts.caret ? '<span class="mon-caret"></span>' : ""}</div>
+  return `<div class="mon-turn" data-r="${esc(role)}"><div class="role${opts.cls ? " " + opts.cls : ""}">${esc(role)}${opts.sub ? `<small>${esc(opts.sub)}</small>` : ""}</div>
+    <div><div class="txt${fold ? " fold" : ""}${opts.code ? " code" : ""}">${opts.code ? esc(text) : prose(text)}${opts.caret ? '<span class="mon-caret"></span>' : ""}</div>
     ${fold ? `<button type="button" class="more" data-open="${key}">Show all ${int(text.length)} characters</button>` : ""}</div></div>`;
 }
 
@@ -128,7 +137,7 @@ function readView(d) {
   if (!t) h += `<p class="mon-note">The request body was cut short, so it can't be read as a conversation; see Request.</p>`;
   else {
     const lastAsk = t.length - 1;
-    t.forEach(([role, text, asked, kind], i) => { h += turn(role, text, `${d.id}:${i}`, { keep: i === lastAsk, cls: kind === "tool" ? "tool" : "" }); });
+    t.forEach(([role, text, asked, kind], i) => { h += turn(role, text, `${d.id}:${i}`, { keep: i === lastAsk, cls: kind === "tool" ? "tool" : "", code: kind === "tool" }); });
   }
   if (d.error) h += turn("error", d.error.message, `${d.id}:err`, { cls: "err", keep: true });
   const answering = generating && !!d.output;
@@ -136,13 +145,14 @@ function readView(d) {
     sub: c.thinking ? `${int(c.thinking)} tok` : "" });
   if (d.output) {
     let out = d.output;
-    if (!generating) { try { out = JSON.stringify(JSON.parse(out), null, 2); } catch (err) { /* plain text */ } }
-    h += turn("answer", out, `${d.id}:out`, { cls: answering ? "hot" : "", caret: answering, keep: true });
+    let json = false;
+    if (!generating) { try { const v = JSON.parse(out); out = JSON.stringify(v, null, 2); json = typeof v === "object" && v !== null; } catch (err) { /* plain text */ } }
+    h += turn("answer", out, `${d.id}:out`, { cls: answering ? "hot" : "", caret: answering, keep: true, code: json });
   }
   const calls = d.tool_calls || [];
   calls.forEach((c, i) => {
     const last = i === calls.length - 1 && generating && !d.output;
-    h += turn("Tool call", call(c.name, c.arguments), `${d.id}:call${i}`, { cls: "tool" + (last ? " hot" : ""), caret: last, keep: last, sub: c.id });
+    h += turn("Tool call", call(c.name, c.arguments), `${d.id}:call${i}`, { cls: "tool" + (last ? " hot" : ""), caret: last, keep: last, sub: c.id, code: true });
   });
   if (!d.output && !calls.length && live(d) && !d.reasoning) h += `<div class="mon-turn"><div class="role hot">${d.state}</div><p class="mon-note">Waiting for the first token.</p></div>`;
   else if (!d.output && !calls.length && !live(d) && !d.error) h += `<div class="mon-turn"><div class="role">answer</div><p class="mon-note">No text recorded.</p></div>`;
@@ -177,7 +187,7 @@ function colophon(d) {
 }
 
 function side(d) {
-  const c = counts(d), row = (k, v, cls = "") => `<div><dt>${k}</dt><dd class="${cls}">${v ?? "–"}</dd></div>`;
+  const c = counts(d), row = (k, v, cls = "", tip = "") => `<div><dt>${k}</dt><dd class="${cls}"${tip ? ` title="${esc(tip)}"` : ""}>${v ?? "–"}</dd></div>`;
   return row("First token", esc(ms(d.first_token_s) ?? "–"))
     + row("Decode", c.rate ? `${Math.round(c.rate)}<small>tok/s</small>` : "–", live(d) && c.rate ? "hot" : "")
     + row("Prompt", c.prompt != null ? `${int(c.prompt)}${c.cached ? `<small>${int(c.cached)} cached</small>` : ""}` : "–")
@@ -185,7 +195,7 @@ function side(d) {
     + row("Wall clock", esc(sec(wall(d))))
     + row("Status", d.http_status ?? (live(d) ? "pending" : "–"), d.state === "error" ? "err" : "")
     + row("Format", esc(d.response_format || "text"))
-    + (d.tools?.length ? row("Tools", `${esc(d.tools.map(t => t.name).join(", "))} (${d.tools.length})`) : "")
+    + (d.tools?.length ? row("Tools", d.tools.length, "", d.tools.map(t => t.name).join(", ")) : "")
     + row("Request", esc(d.id));
 }
 
@@ -204,7 +214,8 @@ function drawDetail() {
 }
 
 function drawFoot(err) {
-  $("#foot").textContent = err ? err.message : `${records.length} of ${capacity} kept in memory until the server restarts${inFlight ? ` · ${inFlight} in flight` : ""}`;
+  $("#foot").textContent = err ? err.message : `${records.length} of ${capacity} kept${inFlight ? ` · ${inFlight} in flight` : ""}`;
+  $("#foot").title = err ? "" : "Requests are kept in memory until the server restarts";
 }
 
 /* ---------- data ---------- */
@@ -214,18 +225,26 @@ async function pull(id) {
   drawDetail(); drawList();
 }
 
-let timer = 0;
+let timer = 0, busy = false, again = false;
 async function refresh() {
   clearTimeout(timer);
+  if (busy) { again = true; return; }                  // one request chain at a time; run once more when it ends
+  busy = true;
+  const vis = shown_();
   try {
     const m = await get("api/monitor");
     records = m.requests; capacity = m.capacity; inFlight = m.in_flight;
+    $("#tab-count-monitor").textContent = inFlight || "";
     if (selected && !records.some(r => r.id === selected)) { selected = null; detail = null; }
     if (!picked && records.length) { picked = true; if (!phone()) selected = records[0].id; }
-    drawList(); drawFoot();
-    if (selected && (!detail || live(detail))) await pull(selected); else drawDetail();
-  } catch (err) { drawFoot(err); }
-  timer = setTimeout(refresh, records.some(live) ? 700 : 2000);
+    if (vis) {
+      drawList(); drawFoot();
+      if (selected && (!detail || live(detail))) await pull(selected); else drawDetail();
+    }
+  } catch (err) { if (vis) drawFoot(err); }
+  busy = false;
+  if (again) { again = false; refresh(); return; }
+  timer = setTimeout(refresh, shown_() ? (records.some(live) ? 700 : 2000) : 10000);
 }
 
 function select(id, open) {
@@ -252,7 +271,7 @@ async function copy(b, text) {
   setTimeout(() => { b.textContent = "Copy"; }, 1500);
 }
 
-$("#rows").addEventListener("click", e => { const b = e.target.closest(".mon-row"); if (b) select(b.dataset.id, true); });
+$("#m-rows").addEventListener("click", e => { const b = e.target.closest(".mon-row"); if (b) select(b.dataset.id, true); });
 $("#mtabs").addEventListener("click", e => { const b = e.target.closest("button[data-t]"); if (b) { view = b.dataset.t; drawDetail(); } });
 $("#d-body").addEventListener("click", e => { const b = e.target.closest("[data-open]"); if (b) { unfolded.add(b.dataset.open); drawDetail(); } });
 $("#mfilter").addEventListener("click", e => {
@@ -278,8 +297,10 @@ $("#back").addEventListener("click", () => $("#read").classList.remove("open"));
 $("#auth").addEventListener("submit", e => {
   e.preventDefault(); apiKey = $("#key").value.trim(); sessionStorage.setItem("basalt.key", apiKey); refresh();
 });
+const typing = t => !!t && (t.isContentEditable || (t.matches && t.matches("input, textarea, select, [contenteditable]")));
 document.addEventListener("keydown", e => {
-  if (e.target.matches("input")) { if (e.key === "Escape") e.target.blur(); return; }
+  if (window.basaltTab?.() !== "monitor") return;
+  if (typing(e.target)) { if (e.key === "Escape" && e.target.matches("input")) e.target.blur(); return; }
   if (e.metaKey || e.ctrlKey || e.altKey) return;
   if (e.key === "j" || e.key === "ArrowDown") { e.preventDefault(); move(1); }
   else if (e.key === "k" || e.key === "ArrowUp") { e.preventDefault(); move(-1); }
@@ -288,7 +309,8 @@ document.addEventListener("keydown", e => {
   else if (e.key === "/") { e.preventDefault(); $("#search").focus(); }
   else if (e.key === "Escape") $("#read").classList.remove("open");
 });
+window.addEventListener("basalt:tab", e => { if (e.detail === "monitor") refresh(); });
+document.addEventListener("visibilitychange", () => { if (!document.hidden && shown_()) refresh(); });
 
-$("#host").textContent = location.host;
 drawDetail();
 refresh();

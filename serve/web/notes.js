@@ -12,7 +12,7 @@ function el(tag, cls, text) {
   return e;
 }
 function btn(label, cls, onclick) {
-  const b = el("button", "nt-btn" + (cls ? " " + cls : ""), label);
+  const b = el("button", "btn" + (cls ? " " + cls : ""), label);
   b.type = "button";
   if (onclick) b.onclick = onclick;
   return b;
@@ -54,7 +54,8 @@ function resultLine(res) {
 
 /* ---- render functions ---- */
 function gbar(tokens, cap, target) {
-  const bar = el("div", "nt-gbar"), fill = el("i", tokens > cap ? "over" : ""), mark = el("b");
+  const bar = el("div", "meter nt-gbar"), fill = el("i"), mark = el("b");
+  if (tokens > cap) bar.dataset.level = "warn";
   fill.style.width = `${cap > 0 ? Math.min(100, tokens / cap * 100) : 0}%`;
   mark.style.left = `${cap > 0 ? Math.min(100, target / cap * 100) : 0}%`;
   mark.title = `dream target ${target}`;
@@ -75,16 +76,19 @@ function renderOverview(box, ov, last, pickCat, activeCat) {
   gl.append(el("span", "k", "Global block tokens"), el("span", "v", `${g.tokens ?? "-"} / ${g.cap ?? "-"}`));
   if (num(g.tokens) && num(g.cap)) gl.append(gbar(g.tokens, g.cap, g.target));
   kids.push(gl);
-  const cats = el("div", "nt-cats");
-  for (const c of st.categories || []) {
-    const b = el("button", "nt-cat", c.slug);
-    b.type = "button"; b.title = c.about || "";
-    b.setAttribute("aria-pressed", String(c.slug === activeCat));
-    b.append(el("i", "", c.deleted ? `${c.live} +${c.deleted}` : String(c.live)));
-    if (pickCat) b.onclick = () => pickCat(c.slug);
-    cats.append(b);
+  if ((st.categories || []).length) {
+    const cats = el("div", "seg nt-cats");
+    cats.setAttribute("role", "group"); cats.setAttribute("aria-label", "Filter by category");
+    for (const c of st.categories) {
+      const b = el("button", "", c.slug);
+      b.type = "button"; b.title = c.about || "";
+      b.setAttribute("aria-pressed", String(c.slug === activeCat));
+      b.append(el("em", "", c.deleted ? `${c.live} +${c.deleted}` : String(c.live)));
+      if (pickCat) b.onclick = () => pickCat(c.slug);
+      cats.append(b);
+    }
+    kids.push(cats);
   }
-  kids.push(cats);
   const d = ov && ov.dream;
   kids.push(el("div", "nt-last", last ? `Last dream: ${runLine(last)}` : d && d.last_night ? `Last dream night: ${d.last_night}` : "No dream run yet."));
   box.replaceChildren(...kids);
@@ -95,10 +99,10 @@ function renderNoteRow(n, selected, pick) {
   row.type = "button";
   row.setAttribute("aria-current", String(!!selected));
   const head = el("div", "nt-rh");
-  head.append(el("span", "nt-id", n.id), el("span", "nt-title", n.title), el("span", "nt-badge", n.kind));
-  if (n.deleted) head.append(el("span", "nt-badge bad", n.replaced_by ? `replaced by ${n.replaced_by}` : "deleted"));
+  head.append(el("span", "nt-title", n.title), el("span", "badge" + (n.kind === "mistake" ? " warn" : ""), `${n.category} · ${n.kind}`));
+  if (n.deleted) head.append(el("span", "badge err", n.replaced_by ? `replaced by ${n.replaced_by}` : "deleted"));
   row.append(head, el("div", "nt-text", n.text),
-    el("div", "nt-meta", `${n.category} · updated ${when(n.updated)} · ${n.hits ?? 0} hits · ${n.revs ?? 0} rev`));
+    el("div", "nt-meta", `${n.id} · updated ${when(n.updated)} · ${n.hits ?? 0} hits · ${n.revs ?? 0} rev`));
   if (pick) row.onclick = () => pick(n.id);
   return row;
 }
@@ -115,7 +119,7 @@ function renderPager(box, totalN, offset, limit, go) {
 
 function revItem(h, revert) {
   const r = el("div", "nt-rev"), head = el("div", "nt-rh");
-  head.append(el("span", "nt-id", `rev ${h.rev}`), el("span", "nt-badge", h.op), el("span", "nt-meta", `${h.source ?? ""} · ${when(h.at)} · ${h.batch ?? ""}`));
+  head.append(el("span", "nt-id", `rev ${h.rev}`), el("span", "badge", h.op), el("span", "nt-meta", `${h.source ?? ""} · ${when(h.at)} · ${h.batch ?? ""}`));
   r.append(head);
   if (h.before != null) r.append(el("div", "nt-meta", `before: ${json(h.before)}`));
   if (h.after != null) r.append(el("div", "nt-meta", `after: ${json(h.after)}`));
@@ -141,14 +145,14 @@ function renderDetail(box, note, h) {
   const acts = el("div", "nt-actions"), read = () => ({ title: title.value.trim(), text: text.value, category: cat.value.trim(), kind: kind.value });
   kids.push(acts);
   if (!note) {
-    acts.append(btn("Create", "pri", () => h.create(read(), msg)));
+    acts.append(btn("Create", "primary", () => h.create(read(), msg)));
   } else if (gone) {
-    acts.append(btn("Restore", "pri", () => h.restore(msg)));
+    acts.append(btn("Restore", "primary", () => h.restore(msg)));
   } else {
     const why = el("input"), ask = el("div", "nt-actions");
     why.placeholder = "Why delete?"; why.maxLength = 200; ask.hidden = true;
-    ask.append(why, btn("Confirm delete", "bad", () => h.del(why.value.trim(), msg)), btn("Cancel", "", () => { ask.hidden = true; }));
-    acts.append(btn("Save", "pri", () => h.save(read(), msg)), btn("Delete", "bad", () => { ask.hidden = false; }));
+    ask.append(why, btn("Confirm delete", "danger", () => h.del(why.value.trim(), msg)), btn("Cancel", "", () => { ask.hidden = true; }));
+    acts.append(btn("Save", "primary", () => h.save(read(), msg)), btn("Delete", "danger", () => { ask.hidden = false; }));
     kids.push(ask);
   }
   kids.push(msg);
@@ -181,7 +185,7 @@ function dreamLabel(d) {
   return `running${d.step ? ` · ${d.step}` : ""}${num(d.started) ? ` · since ${when(d.started)}` : ""}`;
 }
 function renderDream(box, d, h) {
-  const run = btn("Run now", "pri", () => h.run(msg)), cancel = btn("Cancel", "bad", () => h.cancel(msg));
+  const run = btn("Run now", "primary", () => h.run(msg)), cancel = btn("Cancel", "danger", () => h.cancel(msg));
   const msg = el("div", "nt-msg"), acts = el("div", "nt-actions");
   run.disabled = !d || d.active; cancel.disabled = !d || !d.active;
   acts.append(run, cancel);
@@ -195,7 +199,7 @@ function renderDreamLog(log, runs, h) {
   for (const r of runs || []) {
     const row = el("div", "nt-run"), slot = el("div", "nt-ops");
     row.append(el("div", "nt-meta", runLine(r)));
-    const acts = el("div", "nt-actions"), undo = btn("Undo run", "bad", () => h.undo(r.run, slot));
+    const acts = el("div", "nt-actions"), undo = btn("Undo run", "danger", () => h.undo(r.run, slot));
     undo.disabled = !!r.undone;
     acts.append(btn("Ops", "", () => h.ops(r.run, slot)), undo);
     row.append(acts, slot);
@@ -215,8 +219,10 @@ function renderBatch(slot, b) {
 /* ---- page ---- */
 function boot() {
   const S = { cat: "", del: false, q: "", offset: 0, limit: 50, sel: null, cats: [], last: null, ov: null, glob: null, dreamActive: false, rev: null, stamp: null, dirty: false, dsig: null, runs: [], note: null };
-  let apiKey = "", timer = 0, qTimer = 0;
+  let apiKey = "", timer = 0, qTimer = 0, ticking = false;
   try { apiKey = sessionStorage.getItem("basalt.key") || ""; } catch (e) { /* restricted storage */ }
+  // the stamp poll runs only while the Notes tab is on screen (no shell = always)
+  const shown = () => !document.hidden && !(typeof window !== "undefined" && window.basaltTab && window.basaltTab() !== "notes");
   const status = (t, bad) => { $("#nt-status").textContent = t; $("#nt-status").dataset.s = bad ? "err" : ""; };
 
   async function call(path, body) {
@@ -263,6 +269,8 @@ function boot() {
       S.ov = await get("notes/overview");
       status("");
       S.cats = ((S.ov.stats || {}).categories || []).map(c => c.slug);
+      const live = (S.ov.stats || {}).live;
+      $("#tab-count-notes").textContent = num(live) ? String(live) : "";
       drawCats(); drawOverview();
       const d = S.ov.dream, was = S.dreamActive;
       S.dreamActive = !!(d && d.active);
@@ -276,7 +284,8 @@ function boot() {
   // /notes/stamp every 3 s (2 s while a dream runs); the rest is fetched only when it moved
   async function tick() {
     clearTimeout(timer);
-    if (document.hidden) return;
+    if (!shown() || ticking) return;
+    ticking = true;
     try {
       const st = await get("notes/stamp");
       status("");
@@ -287,8 +296,9 @@ function boot() {
         if (!first) { loadList(); loadGlobal(); loadDreamLog(); refreshDetail(); }
       } else if (S.dreamActive) await loadOverview();
     } catch (e) { if (!e.locked) status(`Offline · ${e.message}`, true); }
+    ticking = false;
     clearTimeout(timer);
-    timer = setTimeout(tick, S.dreamActive ? 2000 : 3000);
+    if (shown()) timer = setTimeout(tick, S.dreamActive ? 2000 : 3000);
   }
   // the open note changed under the user: reload it, or when the form was edited say so
   async function refreshDetail() {
@@ -312,7 +322,7 @@ function boot() {
     if (S.q) q.set("q", S.q);
     try {
       const d = await get(`notes/list?${q}`);
-      renderList($("#rows"), d, S.sel, openNote);
+      renderList($("#nt-rows"), d, S.sel, id => openNote(id, true));
       $("#list-count").textContent = S.q ? `${d.notes.length} of ${d.total} match` : `${d.total} note${d.total === 1 ? "" : "s"}`;
       renderPager($("#pager"), S.q ? 0 : d.total, S.offset, S.limit, o => { S.offset = o; loadList(); });
     } catch (e) { if (!e.locked) $("#list-count").textContent = e.message; }
@@ -358,7 +368,9 @@ function boot() {
     },
   });
   function toastText(t) { const x = $("#toast"); x.replaceChildren(el("span", "", t)); x.hidden = false; }
-  async function openNote(id) {
+  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 860px)").matches;
+  const toDetail = () => { if (narrow()) { const d = $("#nt-detail"); if (d && d.scrollIntoView) d.scrollIntoView({ block: "start", behavior: "smooth" }); } };
+  async function openNote(id, scroll) {
     S.sel = id;
     try {
       S.note = await get(`notes/note?id=${encodeURIComponent(id)}`);
@@ -367,13 +379,15 @@ function boot() {
       $("#detail-sub").textContent = S.note.id;
       renderDetail($("#detail"), S.note, handlers());
       loadList();
+      if (scroll) toDetail();
     } catch (e) { if (!e.locked) toastText(e.message); }
   }
-  function newNote() {
+  function newNote(scroll) {
     S.sel = null; S.note = null; S.dirty = false; $("#stale").hidden = true;
     $("#detail-title").textContent = "New note"; $("#detail-sub").textContent = "";
     renderDetail($("#detail"), null, handlers());
     loadList();
+    if (scroll) toDetail();
   }
 
   /* global block and dream */
@@ -427,9 +441,10 @@ function boot() {
   $("#f-cat").onchange = () => { S.cat = $("#f-cat").value; S.offset = 0; loadList(); drawOverview(); };
   $("#f-del").onchange = () => { S.del = $("#f-del").checked; S.offset = 0; loadList(); };
   $("#f-q").oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.q = $("#f-q").value.trim(); S.offset = 0; loadList(); }, 300); };
-  $("#new-note").onclick = newNote;
+  $("#new-note").onclick = () => newNote(true);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); else clearTimeout(timer); });
-  function start() { S.stamp = null; tick(); loadList(); loadGlobal(); loadDreamLog(); newNote(); }
+  if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("basalt:tab", e => { if (e.detail === "notes") tick(); else clearTimeout(timer); });
+  function start() { S.stamp = null; tick(); loadList(); loadGlobal(); loadDreamLog(); newNote(); if (!shown()) loadOverview(); }
   start();
 }
 
