@@ -93,12 +93,13 @@ class Dream:
 
     def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time):
         self.store, self.ask, self.busy, self.idle_min, self.clock = store, ask, busy, idle_min, clock
-        self.zone = ZoneInfo(tz)
+        self.zone, self.window, self.tz = ZoneInfo(tz), window, tz
         start, _, end = window.partition("-")
         self.begin, self.until = (dt.time.fromisoformat(x.strip()) for x in (start, end))
         self.count = 0                    # generation requests the bridge has seen
         self.last = clock()               # when the last request that was not the dream's own arrived
         self.active = False               # a run is in progress
+        self.current = None               # (run id, step name or None, started) of the run in progress
         self.asking = None                # the counter before the model call in flight; None between calls
         self.cancel = threading.Event()
         self.t_cancel = None
@@ -134,9 +135,9 @@ class Dream:
             row = db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
             return row[0] if row else None
 
-    def why_not(self, force: bool = False) -> str | None:
+    def why_not(self, force: bool = False, now: bool = False) -> str | None:
         idle = self.clock() - self.last
-        if idle < self.idle_min * 60:
+        if idle < self.idle_min * 60 and not now:
             return f"a request arrived {idle:.0f}s ago (idle {self.idle_min:g} min needed)"
         return self.busy(force=True) if force else self.busy()
 
@@ -152,17 +153,19 @@ class Dream:
         thread.start()
         return thread
 
-    def run(self, force: bool = False) -> dict:
+    def run(self, force: bool = False, now: bool = False) -> dict:
         """One dream when due: inside the window, not yet done tonight, idle and not busy. `force` ignores the window and
-        the once-per-night rule, and the GPU lock and quiet flag of `busy` (a request in flight still stops it). Only a run that was not cancelled marks the night done. Returns the summary
-        of the run, or {"run": None, "skipped": why}."""
+        the once-per-night rule, and the GPU lock and quiet flag of `busy` (a request in flight still stops it). `now` (the
+        notes page's "Run now") ignores the window, the once-per-night rule and the idle wait, but not `busy` (a request
+        in flight, the GPU lock, the quiet flag). Only a scheduled run that was not cancelled marks the night done. Returns
+        the summary of the run, or {"run": None, "skipped": why}."""
         night = self.night()
-        if not force:
+        if not force and not now:
             if night is None:
                 return {"run": None, "skipped": "outside the window"}
             if self.meta("dream_last") == night:
                 return {"run": None, "skipped": "done tonight"}
-        why = self.why_not(force)
+        why = self.why_not(force, now)
         if why:
             return {"run": None, "skipped": why}
         if not self.running.acquire(blocking=False):
@@ -171,12 +174,67 @@ class Dream:
             summary = self.dream()
         finally:
             with self.lock:
-                self.active = False
+                self.active, self.current = False, None
             self.running.release()
-        if not force and not summary["cancelled"]:
+        if not force and not now and not summary["cancelled"]:
             self.meta("dream_last", night)
         self.log(summary)
         return summary
+
+    def start_now(self) -> dict:
+        """Run one dream now (`run(now=True)`) in a daemon thread: {"started": True}, or {"started": False, "skipped":
+        why} (busy, or already running), decided before this returns."""
+        why = "a dream is already running" if self.running.locked() else self.why_not(now=True)
+        if why:
+            return {"started": False, "skipped": why}
+
+        def go():
+            try:
+                self.run(now=True)
+            except Exception as exc:
+                print(f"[server] notes dream: error: {str(exc)[:160]}", flush=True)
+        threading.Thread(target=go, name="notes-dream-now", daemon=True).start()
+        return {"started": True}
+
+    def cancel_now(self) -> dict:
+        """Cancel the run in progress, as an arriving request does: {"cancelled": bool}."""
+        with self.lock:
+            if not self.active or self.cancel.is_set():
+                return {"cancelled": False}
+            self.t_cancel = time.monotonic()
+            self.cancel.set()
+            return {"cancelled": True}
+
+    def state(self) -> dict:
+        """What the notes page shows: the run in progress (id, step, start time) and the schedule."""
+        with self.lock:
+            active, (run, step, started) = self.active, self.current or (None, None, None)
+        return {"active": active, "run": run, "step": step, "started": started, "window": self.window, "tz": self.tz,
+                "idle_min": self.idle_min, "last_night": self.meta("dream_last")}
+
+    def history(self, limit: int = 20) -> list[dict]:
+        """The last `limit` (1-100) run summaries of `dream.jsonl`, newest first, each with `undone` (the store holds an
+        undo of its batch). A missing file or a bad line is skipped."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= 100:
+            raise ValueError("limit is a whole number of 1-100")
+        runs = []
+        try:
+            with open(os.path.join(os.path.dirname(os.path.abspath(self.store.path)), "dream.jsonl")) as f:
+                for line in f:
+                    try:
+                        run = json.loads(line)
+                    except ValueError:
+                        continue
+                    if isinstance(run, dict) and isinstance(run.get("run"), str):
+                        runs.append(run)
+        except OSError:
+            return []
+        runs = runs[-limit:][::-1]
+        with closing(self.store._db()) as db:
+            undone = {r[0] for r in db.execute(
+                f"SELECT DISTINCT batch FROM revs WHERE op = 'undo' AND batch IN ({','.join('?' * len(runs))})",
+                [r["run"] for r in runs])}
+        return [{**r, "undone": r["run"] in undone} for r in runs]
 
     def tokens(self, text: str) -> int:
         return (getattr(self.store, "count_tokens", None) or (lambda t: (len(t) + 2) // 3))(text)
@@ -190,6 +248,7 @@ class Dream:
             self.cancel.clear()
             self.t_cancel = None
             self.active = True
+            self.current = (run_id, None, self.clock())
         try:
             for cat in self.categories():
                 for chunk in self.chunks(self.store.dump(cat)):
@@ -234,6 +293,8 @@ class Dream:
         """One ask + apply. Raises Cancelled, with nothing of this step applied, when a request arrived."""
         if self.cancel.is_set():
             raise Cancelled
+        with self.lock:
+            self.current = (run_id, name, self.current[2]) if self.current else None
         goal = GOALS[kind].format(cat=cat, tokens=self.tokens(self.store.global_text()), target=store_mod.GLOBAL_TARGET)
         data = "\n".join(json.dumps(view(n), ensure_ascii=False) for n in notes)
         messages = [{"role": "system", "content": RULES}, {"role": "user", "content": f"{goal}\n{data}"}]

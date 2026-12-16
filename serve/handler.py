@@ -19,7 +19,7 @@ from urllib.parse import parse_qs, unquote, urlsplit
 from serve.api import responses as responses_api
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT
+from serve import ROOT, notes_api
 from serve.api.anthropic import anthropic_collect, anthropic_events
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
@@ -51,7 +51,7 @@ HOSTED_TOOLS_NOTED_MAX = 64                 # cap tracked unknown hosted-tool na
 POST_ONLY_PATHS = frozenset({
     "/v1/chat/completions", "/v1/completions", "/v1/messages", "/v1/messages/count_tokens", "/v1/responses",
     "/tokenize", "/detokenize", "/api/v1/generate", "/api/extra/generate/stream", "/api/extra/tokencount", "/notes/embed", "/notes/dream",
-})
+}) | notes_api.POST
 # OpenAI families this server has no route of at all: any path in one - the family or anything under it - is refused
 # as not implemented (501), the same way, rather than as an unknown URL. A family it partly serves is not here
 # (/v1/chat/completions, /v1/completions, /v1/responses, /v1/messages, /v1/models); their unserved subpaths, like
@@ -84,6 +84,7 @@ OWN_PAGE_ROUTES = {
     "/v1/vram": "the VRAM reserve can be changed",
     "/v1/trace": "a trace dump can be written",
     "/notes/dream": "a note dream can be run",
+    **dict.fromkeys(notes_api.POST, "the notes can be changed and the dream run"),
 }
 _CORS_HEADER_RE = re.compile(r"[!#$%&'*+\-.^_`|~0-9A-Za-z, ]+")
 # What this server offers beyond the OpenAI, Anthropic and llama.cpp APIs, listed under /props "basalt"
@@ -495,13 +496,17 @@ def make_handler(target: Service | Router):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if path == "/api-monitor":                      # the page is inert without the data, so it needs no key
-                body = (ROOT / "serve" / "web" / "monitor.html").read_bytes()
+            if path in ("/api-monitor", "/notes"):          # the pages are inert without the data, so they need no key
+                body = (ROOT / "serve" / "web" / ("monitor.html" if path == "/api-monitor" else "notes.html")).read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))
                 self.end_headers()
                 self.wfile.write(body)
+                return
+            if path in notes_api.GET:                       # notes are private: a key is needed
+                if self._authorized():
+                    self._json(*notes_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
             if path == "/api/monitor":
                 if not self._authorized():
@@ -661,6 +666,8 @@ def make_handler(target: Service | Router):
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
+                if path in notes_api.POST:
+                    return self._json(*notes_api.post(router.shown(), path, req))
                 if path in ("/sleep", "/wake"):
                     if req:
                         raise ValueError("send an empty JSON object")

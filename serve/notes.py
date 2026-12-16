@@ -22,6 +22,7 @@ import json
 import math
 import os
 import re
+import secrets
 import sqlite3
 import threading
 import time
@@ -38,6 +39,8 @@ MAX_QUERIES = 4             # queries per get_note item
 MAX_IDS = 16                # ids per get_note item
 MAX_NOTES = 5000            # live notes in the store
 TOP_K = 5                   # notes returned per query
+MAX_SEARCH = 20             # notes returned per query to the notes page
+MAX_LIST = 100              # notes per page of the notes page's list
 CANDIDATES = 50             # keyword hits and vector neighbours kept per query before fusing
 REEMBED = 8                 # stale notes re-embedded per search
 SIMILAR = 0.95              # cosine from which a new note is "similar" to a live note of its category: not saved
@@ -45,6 +48,7 @@ GLOBAL_CAP = 2048           # tokens of global_text(); a write that would grow i
 GLOBAL_TARGET = 1536        # tokens a dream run shrinks the global block to when it is over the cap
 CONV_DAYS = 30              # a conversation row not touched for this long is pruned at startup
 KINDS = ("pref", "fact", "decision", "mistake")
+SOURCES = ("model", "dream", "ui")
 RESERVED = ("global", "mistakes")
 EOL = ('This text: "', '" means in one word: "')    # PromptEOL: the last token's state is the text's meaning
 TEMPLATE_TAG = {"last": "eol1", "mean": "raw1"}     # part of the stored model id: another template re-embeds
@@ -142,6 +146,11 @@ def parse_id(value) -> int | None:
 
 def display_id(category: str, note: int) -> str:
     return f"{category}#{note}"
+
+
+def ui_batch() -> str:
+    """A batch id for one write of the notes page: ui-YYYYMMDDTHHMMSSZ-xxxx."""
+    return f"ui-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(2)}"
 
 
 def _title(title, text: str) -> str:
@@ -489,8 +498,8 @@ class Notes:
                 other = display_id(cat, near[0])
                 return {"status": "similar", "similar": other, "title": near[2],
                         "hint": f'nothing saved; to update it pass replaces: "{other}"'}
-        if old is None and db.execute("SELECT COUNT(*) FROM notes WHERE deleted IS NULL").fetchone()[0] >= self.max_notes:
-            raise _Refuse(f"the note store is full ({self.max_notes} notes); nothing more is saved")
+        if old is None:
+            self._room(db)
         before = self._gtok(db) if cat == _GLOBAL else 0
         nid = self._insert(db, c, source, batch, alias, conv, vec, model)
         out = {"id": display_id(cat, nid), "status": "saved"}
@@ -518,8 +527,8 @@ class Notes:
     def apply(self, ops: list, source: str = "dream", batch: str | None = None) -> list[dict]:
         """Apply dream ops, one result per op: add, edit, move, merge, delete, describe (see README). An invalid op is
         `{"error"}` and changes nothing; the valid ones apply. Edited and merged notes are re-embedded in one call."""
-        if source not in ("model", "dream") or not batch or not isinstance(ops, list):
-            raise ValueError("apply needs a list of ops, a source (model or dream) and a batch id")
+        if source not in SOURCES or not batch or not isinstance(ops, list):
+            raise ValueError("apply needs a list of ops, a source (model, dream or ui) and a batch id")
         adds = [o if isinstance(o, dict) and o.get("op") == "add" else None for o in ops]
         cleaned, vectors, model = self._clean_items(adds)
         touched, results = set(), []
@@ -630,27 +639,100 @@ class Notes:
             self._log(db, None, "describe", {"slug": cat, "about": old}, {"slug": cat, "about": about.strip()}, source, batch)
         return {"id": cat, "status": "described"}
 
-    def undo(self, batch: str) -> int:
+    def _revert(self, db, note, op, before, source, batch, touched) -> None:
+        """Put one revision's note back to its `before` state (a description its old text), logged as `op`: a note the
+        revision created (no before) is soft-deleted, any other gets its before-state back."""
+        state = json.loads(before) if before else None
+        if note is None:
+            now = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
+            db.execute("UPDATE categories SET about = ? WHERE slug = ?", (state["about"], state["slug"]))
+            self._log(db, None, op, {"slug": state["slug"], "about": now[0] if now else ""}, state, source, batch)
+        elif state is None:
+            self._put(db, note, op, source, batch, deleted=time.time())
+        else:
+            self._put(db, note, op, source, batch, touched, **{k: state[k] for k in _FIELDS})
+
+    def undo(self, batch: str, source: str = "dream") -> int:
         """Revert every revision of `batch`, newest first: a note the batch created is soft-deleted, any other note gets
-        its before-state back (and FTS follows), a description its old text. Each revert is logged as op `undo`. Returns
-        the number reverted; a batch already undone reverts nothing."""
+        its before-state back (and FTS follows), a description its old text. Each revert is logged as op `undo` with
+        `source`. Returns the number reverted; a batch already undone reverts nothing."""
+        if source not in SOURCES:
+            raise ValueError("source is model, dream or ui")
         with self._txn() as db:
             if db.execute("SELECT 1 FROM revs WHERE batch = ? AND op = 'undo'", (batch,)).fetchone():
                 return 0
             revs = db.execute("SELECT id, note, op, before FROM revs WHERE batch = ? ORDER BY id DESC", (batch,)).fetchall()
             touched = set()
             for _, note, op, before in revs:
-                state = json.loads(before) if before else None
-                if note is None:
-                    now = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
-                    db.execute("UPDATE categories SET about = ? WHERE slug = ?", (state["about"], state["slug"]))
-                    self._log(db, None, "undo", {"slug": state["slug"], "about": now[0] if now else ""}, state, "dream", batch)
-                elif state is None:
-                    self._put(db, note, "undo", "dream", batch, deleted=time.time())
-                else:
-                    self._put(db, note, "undo", "dream", batch, touched, **{k: state[k] for k in _FIELDS})
+                self._revert(db, note, "undo", before, source, batch, touched)
             self._embed_notes(db, touched)
         return len(revs)
+
+    def revert(self, rev: int, source: str = "ui", batch: str | None = None) -> dict:
+        """Put ONE revision's note back to that revision's `before` state, logged as op `revert` in `batch`:
+        `{"id", "status": "reverted"}` or `{"error"}` (no such revision, nothing to revert, global over its cap)."""
+        if source not in SOURCES or not batch or not isinstance(rev, int) or isinstance(rev, bool):
+            raise ValueError("revert needs a revision number, a source (model, dream or ui) and a batch id")
+        touched = set()
+        with self._txn() as db:
+            out = self._guarded(db, lambda: self._revert_one(db, rev, source, batch, touched))
+            self._embed_notes(db, touched)
+        return out
+
+    def _revert_one(self, db, rev, source, batch, touched) -> dict:
+        row = db.execute("SELECT note, before FROM revs WHERE id = ?", (rev,)).fetchone()
+        if row is None:
+            raise _Refuse(f"no revision {rev}")
+        note, before = row
+        state = json.loads(before) if before else None
+        if note is None:
+            cur = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
+            if cur and cur[0] == state["about"]:
+                raise _Refuse("the description is already that")
+            self._revert(db, note, "revert", before, source, batch, touched)
+            return {"id": state["slug"], "status": "reverted"}
+        cur = self._snap(db, note)
+        if (cur["deleted"] is not None) if state is None else all(cur[k] == state[k] for k in _FIELDS):
+            raise _Refuse("the note is already in that state")
+        if state is not None and state["deleted"] is None and cur["deleted"] is not None:
+            self._room(db)
+        grown = self._gtok(db)
+        self._revert(db, note, "revert", before, source, batch, touched)
+        now = self._snap(db, note)
+        if now["category"] == _GLOBAL and now["deleted"] is None:
+            self._grow(db, grown)
+        return {"id": display_id(now["category"], note), "status": "reverted"}
+
+    def restore(self, ident, source: str = "ui", batch: str | None = None) -> dict:
+        """Undelete a soft-deleted note (`deleted` and `replaced_by` cleared, FTS back, re-embedded): `{"id", "status":
+        "restored"}`, or `{"error"}` for a live note, a full store or a global over its cap. Unknown id: ValueError."""
+        if source not in SOURCES or not batch:
+            raise ValueError("restore needs a source (model, dream or ui) and a batch id")
+        note, touched = parse_id(ident), set()
+        if note is None:
+            raise ValueError('id is a note id like "quizlm#4"')
+        with self._txn() as db:
+            if self._snap(db, note) is None:
+                raise ValueError(f"no note {note}")
+            out = self._guarded(db, lambda: self._restore(db, note, source, batch, touched))
+            self._embed_notes(db, touched)
+        return out
+
+    def _restore(self, db, note, source, batch, touched) -> dict:
+        cur = self._snap(db, note)
+        if cur["deleted"] is None:
+            raise _Refuse(f"note {note} is not deleted")
+        self._room(db)
+        grown = self._gtok(db)
+        self._put(db, note, "restore", source, batch, touched, deleted=None, replaced_by=None)
+        touched.add(note)
+        if cur["category"] == _GLOBAL:
+            self._grow(db, grown)
+        return {"id": display_id(cur["category"], note), "status": "restored"}
+
+    def _room(self, db) -> None:
+        if db.execute("SELECT COUNT(*) FROM notes WHERE deleted IS NULL").fetchone()[0] >= self.max_notes:
+            raise _Refuse(f"the note store is full ({self.max_notes} notes); nothing more is saved")
 
     # ---- reads: get, dump ----
 
@@ -683,12 +765,15 @@ class Notes:
             vectors[i].frombytes(blob)
         return vectors
 
-    def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None) -> dict:
+    def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None, count_hits=True) -> dict:
         """The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
         omitted). `ids`: 1-16 note ids; `queries`: 1-4 strings, per query the top 5 live notes by BM25 + cosine, within
-        `category` when given. Every returned note counts a hit."""
+        `category` when given, at most `k` (1-20). Every returned note counts a hit unless `count_hits` is False (the notes
+        page's search)."""
         if queries is None and ids is None:
             raise ValueError("pass ids or queries")
+        if isinstance(k, bool) or not isinstance(k, int) or not 1 <= k <= MAX_SEARCH:
+            raise ValueError(f"k is a whole number of 1-{MAX_SEARCH}")
         if ids is not None and (not isinstance(ids, list) or not 1 <= len(ids) <= MAX_IDS):
             raise ValueError(f"ids must be an array of 1-{MAX_IDS} note ids")
         if queries is not None:
@@ -740,7 +825,7 @@ class Notes:
                                       "score": round(score, 3), "updated": _day(updated)})
                         seen.add(i)
                     results.append({"query": q, "notes": found})
-        if seen:
+        if seen and count_hits:
             with self._txn() as db:
                 db.executemany("UPDATE notes SET hits = hits + 1 WHERE id = ?", [(i,) for i in seen])
         out = {}
@@ -749,6 +834,85 @@ class Notes:
         if results:
             out["results"] = results
         return out
+
+    # ---- reads for the notes page ----
+
+    _ROW = ("SELECT n.id, n.category, n.title, n.kind, n.text, n.created, n.updated, n.hits, n.deleted, "
+            "(SELECT r.category || '#' || r.id FROM notes r WHERE r.id = n.replaced_by), "
+            "(SELECT COUNT(*) FROM revs WHERE note = n.id) FROM notes n")
+
+    @staticmethod
+    def _row(r) -> dict:
+        return {"id": display_id(r[1], r[0]), "note": r[0], "category": r[1], "title": r[2], "kind": r[3], "text": r[4],
+                "created": r[5], "updated": r[6], "hits": r[7], "deleted": r[8], "replaced_by": r[9], "revs": r[10]}
+
+    @staticmethod
+    def _rev(r, db=None) -> dict:
+        out = {"rev": r[0], "op": r[2], "before": json.loads(r[3]) if r[3] else None,
+               "after": json.loads(r[4]) if r[4] else None, "at": r[5], "source": r[6], "batch": r[7]}
+        if db is not None:
+            row = db.execute("SELECT category FROM notes WHERE id = ?", (r[1],)).fetchone() if r[1] is not None else None
+            out["note_id"] = display_id(row[0], r[1]) if row else None
+        return out
+
+    def stamp(self) -> int:
+        """MAX(revs.id), 0 when empty: it changes with every note write, from any process (the notes page polls it)."""
+        with closing(self._db()) as db:
+            return db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0]
+
+    def stats(self) -> dict:
+        """Counts for the notes page: live and deleted notes, per category (with its `about`), the global block's tokens
+        against its cap and target, and the size of the store's files."""
+        with closing(self._db()) as db:
+            cats = db.execute("SELECT c.slug, c.about, COUNT(n.id) FILTER (WHERE n.deleted IS NULL), "
+                              "COUNT(n.id) FILTER (WHERE n.deleted IS NOT NULL) FROM categories c "
+                              "LEFT JOIN notes n ON n.category = c.slug GROUP BY c.slug").fetchall()
+            tokens = self._gtok(db)
+        size = sum(os.path.getsize(f) for f in (self.path, self.path + "-wal") if os.path.exists(f))
+        cats.sort(key=lambda c: (c[0] != _GLOBAL, c[0] != "mistakes", c[0]))
+        return {"live": sum(c[2] for c in cats), "deleted": sum(c[3] for c in cats),
+                "categories": [{"slug": s, "about": a, "live": n, "deleted": d} for s, a, n, d in cats],
+                "global_tokens": tokens, "global_cap": GLOBAL_CAP, "global_target": GLOBAL_TARGET, "bytes": size}
+
+    def listing(self, category=None, deleted=False, limit=50, offset=0) -> dict:
+        """{"total", "notes": [row...]}: live notes (or, `deleted`, only the deleted ones) of `category` or all, newest
+        `updated` first, `limit` (1-100) from `offset`. Reading counts no hit."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIST:
+            raise ValueError(f"limit is a whole number of 1-{MAX_LIST}")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset is a whole number, 0 or more")
+        where, args = f"n.deleted IS {'NOT ' if deleted else ''}NULL", []
+        if category is not None:
+            where, args = where + " AND n.category = ?", [_category_or_value(category)]
+        with closing(self._db()) as db:
+            total = db.execute(f"SELECT COUNT(*) FROM notes n WHERE {where}", args).fetchone()[0]
+            rows = db.execute(f"{self._ROW} WHERE {where} ORDER BY n.updated DESC, n.id DESC LIMIT ? OFFSET ?",
+                              (*args, limit, offset)).fetchall()
+        return {"total": total, "notes": [self._row(r) for r in rows]}
+
+    def note(self, ident) -> dict:
+        """One note, live or deleted, as a listing row plus `history` (its revisions, newest first). ValueError when the
+        id is none or unknown."""
+        note = parse_id(ident)
+        if note is None:
+            raise ValueError('id is a note id like "quizlm#4"')
+        with closing(self._db()) as db:
+            row = db.execute(f"{self._ROW} WHERE n.id = ?", (note,)).fetchone()
+            if row is None:
+                raise ValueError(f"no note {note}")
+            revs = db.execute("SELECT id, note, op, before, after, at, source, batch FROM revs WHERE note = ? ORDER BY id DESC",
+                              (note,)).fetchall()
+        return {**self._row(row), "history": [self._rev(r) for r in revs]}
+
+    def batch_revs(self, batch: str) -> dict:
+        """{"revs": [...], "undone": bool}: the revisions of one batch, oldest first (each with `note_id`, null for a
+        description), and whether the batch has been undone."""
+        if not isinstance(batch, str) or not batch:
+            raise ValueError("batch is a batch id")
+        with closing(self._db()) as db:
+            revs = db.execute("SELECT id, note, op, before, after, at, source, batch FROM revs WHERE batch = ? ORDER BY id",
+                              (batch,)).fetchall()
+            return {"revs": [self._rev(r, db) for r in revs], "undone": any(r[2] == "undo" for r in revs)}
 
     # ---- conversation rows ----
 
