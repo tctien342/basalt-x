@@ -72,6 +72,8 @@ CREATE TABLE IF NOT EXISTS revs (id INTEGER PRIMARY KEY, note INTEGER, op TEXT N
                                  at REAL NOT NULL, source TEXT NOT NULL, batch TEXT);
 CREATE TABLE IF NOT EXISTS globals (rev INTEGER PRIMARY KEY, text TEXT NOT NULL, tokens INTEGER NOT NULL, created REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS convs (key TEXT PRIMARY KEY, rev INTEGER, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS ctxs (key TEXT PRIMARY KEY, level INTEGER NOT NULL DEFAULT 0, line TEXT, k INTEGER, h TEXT,
+                                 n INTEGER, at REAL NOT NULL);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '2');
 """
 _WORD = re.compile(r"\w+")
@@ -1053,10 +1055,36 @@ class Notes:
         with closing(self._db()) as db:
             db.execute("INSERT OR REPLACE INTO convs (key, rev, at) VALUES (?, ?, ?)", (key, rev, time.time()))
 
-    def prune(self, days: float = CONV_DAYS) -> int:
-        """Delete conversation rows older than `days`; the number deleted."""
+    def ctx_get(self, keys: list[str]) -> tuple[dict | None, dict[str, str]]:
+        """The context milestone rows of the conversation keys (`ctxs`): (the row of the LAST key that exists, as {key,
+        level, line, k, h, n}, or None; {key: line} of every key whose row has a line)."""
+        found = {}
         with closing(self._db()) as db:
-            return db.execute("DELETE FROM convs WHERE at < ?", (time.time() - days * 86400,)).rowcount
+            for part in _chunks(keys):
+                found.update({r[0]: r for r in db.execute(
+                    f"SELECT key, level, line, k, h, n FROM ctxs WHERE key IN ({','.join('?' * len(part))})", part)})
+        last = next((found[k] for k in reversed(keys) if k in found), None)
+        return (dict(zip(("key", "level", "line", "k", "h", "n"), last)) if last else None,
+                {k: r[2] for k, r in found.items() if r[2]})
+
+    def ctx_put(self, key: str, level: int, line: str | None) -> None:
+        """Set the milestone level and line (None: no line) of `key`'s row; its anchor columns stay."""
+        with closing(self._db()) as db:
+            db.execute("INSERT INTO ctxs (key, level, line, at) VALUES (?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                       "level = excluded.level, line = excluded.line, at = excluded.at", (key, level, line, time.time()))
+
+    def ctx_anchor(self, key: str, k: int, h: str, n: int) -> None:
+        """Set the anchor of `key`'s row: the prompt's first `k` characters hash to `h` and are `n` tokens."""
+        with closing(self._db()) as db:
+            db.execute("INSERT INTO ctxs (key, k, h, n, at) VALUES (?, ?, ?, ?, ?) ON CONFLICT(key) DO UPDATE SET "
+                       "k = excluded.k, h = excluded.h, n = excluded.n, at = excluded.at", (key, k, h, n, time.time()))
+
+    def prune(self, days: float = CONV_DAYS) -> int:
+        """Delete conversation rows (and their context rows) older than `days`; the number of conversation rows deleted."""
+        old = time.time() - days * 86400
+        with closing(self._db()) as db:
+            db.execute("DELETE FROM ctxs WHERE at < ?", (old,))
+            return db.execute("DELETE FROM convs WHERE at < ?", (old,)).rowcount
 
 
 def _category_or_value(category) -> str:

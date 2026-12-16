@@ -70,7 +70,7 @@ def _tool(python: bool, notes: bool = False) -> dict:
                 "type": "array", "minItems": 1, "maxItems": MAX_ITEMS,
                 "items": {
                     "type": "object",
-                    "properties": {**fields, "tool": {"type": "string", "enum": ["calculate", "datetime", "regex"]
+                    "properties": {**fields, "tool": {"type": "string", "enum": ["calculate", "datetime", "regex", "context"]
                                                       + (["python"] if python else []) + (list(NOTE_TOOLS) if notes else [])}},
                     "required": ["id", "tool"], "additionalProperties": False,
                 },
@@ -81,6 +81,7 @@ def _tool(python: bool, notes: bool = False) -> dict:
 
 
 NOTE_TOOLS = ("take_notes", "get_note")
+CTX_MILESTONES = (30, 45, 65, 80, 90)   # percent of the request's context at which the thinking gets a [context: ...] line
 TOOL = _tool(False)
 TOOL_PYTHON = _tool(True)
 TOOL_NOTES, TOOL_PYTHON_NOTES = _tool(False, True), _tool(True, True)
@@ -133,11 +134,31 @@ def resume_gap(before: str, after: str) -> str:
     return "\n" * max(0, 2 - have)
 
 
-def helper(python: bool, notes: bool = False) -> tuple[str, dict]:
-    """The leading system text and the private tool of one request: four fixed variants, each prefix-cacheable."""
+def context_sentence(ctx: int) -> str:
+    """The one sentence about the context window the helper text ends with (fixed per server and alias)."""
+    return (f"Your context window is {ctx:,} tokens. A context item (no other fields) gives the exact tokens used and "
+            "left, and a [context: ...] line at the start of your thinking reports a milestone; use these and never "
+            "guess or estimate your context usage.")
+
+
+def helper(python: bool, notes: bool = False, ctx: int | None = None) -> tuple[str, dict]:
+    """The leading system text and the private tool of one request: four fixed variants, each prefix-cacheable; `ctx`
+    (the request's max context) adds the context sentence at the end."""
     if notes:
-        return (INSTRUCTIONS_PYTHON_NOTES, TOOL_PYTHON_NOTES) if python else (INSTRUCTIONS_NOTES, TOOL_NOTES)
-    return (INSTRUCTIONS_PYTHON, TOOL_PYTHON) if python else (INSTRUCTIONS, TOOL)
+        text, tool = (INSTRUCTIONS_PYTHON_NOTES, TOOL_PYTHON_NOTES) if python else (INSTRUCTIONS_NOTES, TOOL_NOTES)
+    else:
+        text, tool = (INSTRUCTIONS_PYTHON, TOOL_PYTHON) if python else (INSTRUCTIONS, TOOL)
+    return (text + " " + context_sentence(ctx) if ctx else text), tool
+
+
+def milestone_line(used: int, ctx: int) -> str:
+    return f"[context: {used:,} / {ctx:,} tokens used ({100 * used // ctx}%), {ctx - used:,} left]"
+
+
+def milestone(used: int, ctx: int, level: int) -> tuple[int, str] | None:
+    """(new level, line) for the highest CTX_MILESTONES threshold `used` has reached that is above `level`, else None."""
+    reached = [t for t in CTX_MILESTONES if t > level and used * 100 >= t * ctx]
+    return (reached[-1], milestone_line(used, ctx)) if reached else None
 
 
 # Client tools that run code of their own: a request with one gets no python item (its model uses that tool).
@@ -429,7 +450,7 @@ def regex_result(default_text, pattern, text=None, flags="", operation="find"):
 _FIELDS = {"calculate": ("expr", "base"),
            "datetime": ("operation", "timezone", "value", "start", "end", "days", "amount", "unit"),
            "regex": ("pattern", "text", "flags", "operation"),
-           "python": ("code",), "take_notes": ("notes",), "get_note": ("ids", "queries", "category")}
+           "context": (), "python": ("code",), "take_notes": ("notes",), "get_note": ("ids", "queries", "category")}
 _LIBRARY_FRAME = re.compile(r"site-packages|dist-packages|/lib/python|<frozen")
 _TRACE_FRAME = re.compile(r'File "([^"]*)", line (\d+)')
 
@@ -566,11 +587,20 @@ def _get(notes, ids, queries, category) -> dict:
             "summary": f"{len(shown)} notes" + (": " + ", ".join(shown) if shown else "")}
 
 
-def execute(body, source, batch_number, sandbox=None, notes=None):
+def _context_row(context) -> dict:
+    """A context item's row: the tokens the engine holds, the window, what is left, and the notice's summary."""
+    if context is None:
+        raise ValueError("context is not available here")
+    used, ctx = context
+    return {"used": used, "max": ctx, "left": ctx - used, "percent": round(100 * used / ctx, 1),
+            "summary": f"{round(used / 1000)}K / {round(ctx / 1000)}K ({100 * used // ctx}%)"}
+
+
+def execute(body, source, batch_number, sandbox=None, notes=None, context=None):
     """Run one batch. `body`: the call's arguments as JSON text, or None for a call too long to read; `source`: the
     request's user text, the regex tool's default input; `sandbox`: the python runner, None when python items are not
-    offered; `notes`: the request's note store (serve.notes.Session), None when the tools are not offered. Returns one row
-    per item: id plus value or error."""
+    offered; `notes`: the request's note store (serve.notes.Session), None when the tools are not offered; `context`:
+    (tokens used, the request's max context) for a context item. Returns one row per item: id plus value or error."""
     deadline = time.monotonic() + PYTHON_BUDGET_S
     try:
         if batch_number > MAX_BATCHES:
@@ -597,7 +627,7 @@ def execute(body, source, batch_number, sandbox=None, notes=None):
     except (ValueError, RecursionError) as exc:
         return [{"error": str(exc)[:160]}]
 
-    tools = ("calculate", "datetime", "regex") + (("python",) if sandbox is not None else ()) + (NOTE_TOOLS if notes is not None else ())
+    tools = ("calculate", "datetime", "regex", "context") + (("python",) if sandbox is not None else ()) + (NOTE_TOOLS if notes is not None else ())
     results, values, seen, jobs = [], {}, set(), []
     for call in calls:
         row = {}
@@ -613,10 +643,11 @@ def execute(body, source, batch_number, sandbox=None, notes=None):
                 raise ValueError("duplicate item ID")
             seen.add(name)
             if tool not in tools:
-                raise ValueError("tool must be " + ", ".join(tools[:-1]) + " or " + tools[-1])
+                named = [t for t in tools if t != "context"]    # the instructions' own sentence names context
+                raise ValueError("tool must be " + ", ".join(named[:-1]) + " or " + named[-1])
             if set(args) - set(_FIELDS[tool]):
                 raise ValueError(f"{tool} has no field {', '.join(sorted(set(args) - set(_FIELDS[tool])))}; "
-                                 f"its fields are {', '.join(_FIELDS[tool])}")
+                                 f"its fields are {', '.join(_FIELDS[tool]) or 'none'}")
             row["expr"] = _label(tool, args)
             if tool == "calculate":
                 number = calculate(args.get("expr"), values)
@@ -637,6 +668,8 @@ def execute(body, source, batch_number, sandbox=None, notes=None):
                 row.update(_take(notes, args.get("notes")))
             elif tool == "get_note":
                 row.update(_get(notes, args.get("ids"), args.get("queries"), args.get("category")))
+            elif tool == "context":
+                row.update(_context_row(context))
             elif tool == "python":
                 job = _PythonItem(sandbox, _python_code(args.get("code")), deadline)
                 job.start()

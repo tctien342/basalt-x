@@ -12,7 +12,7 @@ from serve import mini_batch
 # Characters of INSTRUCTIONS + json.dumps(TOOL), which every thinking prompt carries (2209 before the audit); the python
 # variant may add ~150 tokens (about 600 characters). Measured with the real tokenizer the prompt grew by 663 tokens
 # before python items; the variants are 660 (no python) and 782 (python).
-PROMPT_BUDGET = 2220          # +59 for the sentence that each result ends with the calls left
+PROMPT_BUDGET = 2240          # +59 for the sentence that each result ends with the calls left, +11 for the context item
 PYTHON_PROMPT_BUDGET = PROMPT_BUDGET + 720   # +~100 for the parallel-items clause
 
 
@@ -426,7 +426,7 @@ class PromptSizeTests(unittest.TestCase):
                        "retry", "earlier successful calculator IDs", "Batch", "count", "on its own line"):
             self.assertIn(phrase.lower(), text.lower())
         enum = mini_batch.TOOL["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"]
-        self.assertEqual(enum, ["calculate", "datetime", "regex"])
+        self.assertEqual(enum, ["calculate", "datetime", "regex", "context"])
         self.assertNotIn("code", mini_batch.TOOL["parameters"]["properties"]["calls"]["items"]["properties"])
         self.assertEqual(mini_batch.TOOL["name"], mini_batch.TOOL_NAME)
         json.dumps(mini_batch.TOOL)
@@ -437,7 +437,7 @@ class PromptSizeTests(unittest.TestCase):
         self.assertIs(tool, mini_batch.TOOL_PYTHON)
         self.assertLessEqual(len(instructions) + len(json.dumps(tool)), PYTHON_PROMPT_BUDGET)
         items = tool["parameters"]["properties"]["calls"]["items"]["properties"]
-        self.assertEqual(items["tool"]["enum"], ["calculate", "datetime", "regex", "python"])
+        self.assertEqual(items["tool"]["enum"], ["calculate", "datetime", "regex", "context", "python"])
         self.assertIn("code", items)
         self.assertIn("not variables", items["code"]["description"])
         for phrase in ("print()", "exact", "seeds", "differs from your reasoning", "retry", "calculate cannot do",

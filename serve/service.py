@@ -61,6 +61,8 @@ EFFORT_TEXT = {"low": "Reasoning effort is set to low. Keep your thinking brief 
                       "conclusion without unnecessary elaboration.",
                "medium": "Reasoning effort is set to medium. Think as much as the task needs, without unnecessary "
                          "elaboration."}
+# the generation prompt of the Qwen chat template (serve/chat_template.jinja) with thinking on: the context milestone goes after it
+GEN_PROMPT = "<|im_start|>assistant\n<think>\n"
 # the Qwen dialect's closer of thinking; other dialects carry their own
 REASONING_CLOSE = "\n</think>\n\n"
 REASONING_WRAP_UP = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
@@ -1544,8 +1546,11 @@ class Service:
         """The client's messages with the saved notes' global block after their leading system messages (the end of the
         merged system turn, so a changed block re-reads only from there). A conversation keeps the block it started with
         (its row in the note store, found by the fingerprint of its messages); a new one gets the current block. The
-        row of this request's messages is written for the next request, whose fingerprints extend these."""
+        row of this request's messages is written for the next request, whose fingerprints extend these. The context
+        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`)."""
         keys = conversation_keys(messages)
+        if keys:
+            messages = self._context_echo(messages, keys, prepared)
         try:
             row = self.notes.conv_get(keys) if keys else None
             rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
@@ -1559,6 +1564,125 @@ class Service:
         prepared["notes_block"] = block
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
         return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
+
+    def _context_echo(self, messages, keys, prepared):
+        """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
+        client that sends the reasoning back gets the line put in front of it again when it is missing, so the template
+        renders what the model read; no reasoning sent, nothing to put back. Also reads the conversation's milestone row
+        for `_context_line` (`prepared["ctx"]`). Never fails the request."""
+        try:
+            row, lines = self.notes.ctx_get(keys)
+            out = list(messages)
+            for i in range(len(messages) - 1):
+                line, nxt = lines.get(keys[i]), messages[i + 1]
+                reasoning = nxt.get("reasoning_content")
+                if line and nxt.get("role") == "assistant" and isinstance(reasoning, str) and reasoning.strip() \
+                        and not reasoning.lstrip().startswith(line):
+                    out[i + 1] = {**nxt, "reasoning_content": line + "\n" + reasoning}
+            prepared["ctx"] = (keys, row)
+            return out
+        except Exception as exc:
+            print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            return messages
+
+    def _tail_count(self, prompt, k: int) -> int | None:
+        """The tokens of a text prompt's body from character `k` on (a special token starts there, so they add to the
+        count of what is before), tokenized with the prompt's plain spans and cuts; None when a plain span covers `k`."""
+        if any(a < k < b for a, b in prompt.plain):
+            return None
+        plain = [(a - k, b - k) for a, b in prompt.plain if a >= k]
+        cuts = [c - k for c in prompt.cuts if c > k]
+        text = prompt.body[k:]
+        ids = self.tok.encode(text, parse_special=True, plain=plain, cuts=cuts) if plain or cuts \
+            else self.tok.encode(text, parse_special=True)
+        return len(ids)
+
+    def _context_used(self, prompt, row, ctx: int, nxt: int) -> int | None:
+        """The tokens of the prompt before the milestone line, or None when it is certainly under the next milestone `nxt`.
+        An id prompt is counted. A text prompt is counted by the engine, and Python tokenizes ~0.5 M tokens/s, so the whole
+        prompt is never tokenized per request: its UTF-8 size bounds the count (byte-level BPE: tokens <= bytes), and the
+        row's anchor (the prompt's first `k` characters hashed, and their token count) leaves only the text after it."""
+        if not isinstance(prompt, PromptText):
+            return len(prompt)
+        if len(prompt.body.encode("utf-8")) * 100 < nxt * ctx:
+            return None
+        k = row["k"] if row else None
+        if k and row["h"] and row["n"] is not None and 0 < k <= len(prompt.body) \
+                and hashlib.sha256(prompt.body[:k].encode("utf-8")).hexdigest() == row["h"]:
+            more = self._tail_count(prompt, k)
+            if more is not None:
+                return row["n"] + more
+        return len(prompt.ids())
+
+    def _context_line(self, prompt, prepared):
+        """The context milestone (mini_batch.CTX_MILESTONES): when the prompt has reached a percent of the request's context
+        that this conversation has not been told, the line `[context: ...]` goes after the generation prompt, as plain
+        text, where the thinking starts; every later request of the conversation carries the level, so a threshold is
+        announced once, and a regenerate of the same messages gets the same line. Only a prompt that ends with GEN_PROMPT
+        (the Flash-Next template; no forced call) is touched. Sets prepared["ctx_line"] and, for a text prompt,
+        prepared["ctx_anchor"] (the key and where GEN_PROMPT starts: `_context_anchor` stores the count there once the
+        engine has counted). Never fails the request: the prompt is unchanged on any error."""
+        state = prepared.pop("ctx", None)
+        if state is None:
+            return prompt
+        keys, row = state
+        try:
+            ctx = self.request_context()
+            text = isinstance(prompt, PromptText)
+            if text:
+                if prompt.tail or not prompt.body.endswith(GEN_PROMPT):
+                    return prompt
+                k0 = len(prompt.body) - len(GEN_PROMPT)
+            else:
+                gen = self.tok.encode(GEN_PROMPT, parse_special=True)
+                if len(prompt) <= len(gen) or list(prompt[-len(gen):]) != list(gen):
+                    return prompt
+            key, level, line, began = keys[-1], row["level"] if row else 0, None, time.monotonic()
+            nxt = next((t for t in mini_batch.CTX_MILESTONES if t > level), None)
+            if row and row["key"] == key and row["line"]:       # the same messages again: the line it had
+                line = row["line"]
+            elif ctx > 0:
+                used = self._context_used(prompt, row, ctx, nxt) if nxt is not None else None
+                got = mini_batch.milestone(used, ctx, level) if used is not None else None
+                if got and text and not prompt.clip and prompt.max_new is not None \
+                        and used + len(got[1]) + 1 + prompt.max_new + CTX_SLACK > ctx:
+                    got = None                          # a fixed cap that fills the context: the line would not fit
+                if got:
+                    level, line = got
+                    print(f"[server] context milestone {level}%: {used:,} / {ctx:,} tokens "
+                          f"(count {(time.monotonic() - began) * 1000:.0f} ms)", flush=True)
+                self.notes.ctx_put(key, level, line)     # the level goes on to this request's key
+            if text and nxt is not None:
+                prepared["ctx_anchor"] = (key, k0)
+            if line is None:
+                return prompt
+            prepared["ctx_line"] = line
+            if not text:
+                return type(prompt)([*prompt, *self.tok.encode(line + "\n", parse_special=False)])
+            size = len(prompt.body)
+            more = type(prompt)(self.tok, prompt.body + line + "\n", plain=[*prompt.plain, (size, size + len(line) + 1)],
+                                clip=prompt.clip, cuts=prompt.cuts)
+            more.max_new = prompt.max_new
+            return more
+        except Exception as exc:
+            prepared.pop("ctx_line", None)
+            prepared.pop("ctx_anchor", None)
+            print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            return prompt
+
+    def _context_anchor(self, prompt, prepared) -> None:
+        """After a request: store the token count of the text prompt's part before GEN_PROMPT (the engine's count of the
+        whole, minus the tokens of GEN_PROMPT and the line), so the next request counts only what it adds."""
+        anchor = prepared.get("ctx_anchor")
+        if anchor is None or not isinstance(prompt, PromptText) or prompt.n is None or self.notes is None:
+            return
+        try:
+            key, k0 = anchor
+            tail = self._tail_count(prompt, k0)
+            if tail is not None and prompt.n > tail:
+                self.notes.ctx_anchor(key, k0, hashlib.sha256(prompt.body[:k0].encode("utf-8")).hexdigest(), prompt.n - tail)
+        except Exception as exc:
+            print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
 
     def _block_mark(self, prompt, block: str, messages, tools, kwargs) -> int | None:
         """Where the global notes block starts in the prompt, for the engine's `mark=` (the state up to it is kept, so a
@@ -1602,7 +1726,7 @@ class Service:
             if self.notes is not None:
                 messages = self._with_notes(messages, prepared)
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
-            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None)
+            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context())
             messages = [{"role": "system", "content": instructions}, *messages]
             tools = [*(tools or ()), tool]
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
@@ -1616,6 +1740,12 @@ class Service:
                 mark = self._block_mark(result[0], block, messages, tools, kwargs)
                 if mark:
                     prepared["block_mark"] = mark
+            if prepared.get("ctx") is not None:
+                longer = self._context_line(result[0], prepared)
+                if longer is not result[0]:
+                    cap = result[2] if isinstance(longer, PromptText) else min(
+                        result[2], max(1, self.request_context() - CTX_SLACK - len(longer)))    # the line took room
+                    result = (longer, result[1], cap)
             self.request_ctx.prepared = prepared
             return result
         except BaseException:
@@ -1876,6 +2006,7 @@ class Service:
             sampling = {**(sampling or {}), GRAMMAR_KEY: dict(
                 spec if isinstance(spec, dict) else {"kind": "text", "calls": bool(tools)}, think=False)}
         prepared = self.request_ctx.__dict__.pop("prepared", {})
+        prompt0 = ids                                   # the prompt as prepared: its token count anchors the context milestone
         max_thinking = thinking and isinstance(ids, (_MaxThinkingIds, _MaxThinkingText))
         budget = self.reasoning_budget(sampling) if thinking else None
         budget_asked = budget           # the request's own budget, before the answer room
@@ -1909,7 +2040,7 @@ class Service:
         mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
-            parser.mini_items = ("calculate", "datetime", "regex", *(("python",) if mini_python else ()),
+            parser.mini_items = ("calculate", "datetime", "regex", "context", *(("python",) if mini_python else ()),
                                  *(mini_batch.NOTE_TOOLS if mini_notes is not None else ()))
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         block_mark = prepared.get("block_mark") if thinking else None   # where the global notes block starts (the engine's mark)
@@ -2092,6 +2223,8 @@ class Service:
                     run_id, run_n = None, 0             # the token the thinking is repeating, and how often in a row
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
                     adapter = self.request_adapter()
+                    if thinking and prepared.get("ctx_line"):   # sent as written, so a client that echoes reasoning sends it back
+                        opening = [Event("reasoning", prepared["ctx_line"] + "\n"), *opening]
                     for ev in opening:
                         yield "event", ev
                     while True:
@@ -2375,8 +2508,10 @@ class Service:
                             if batches > mini_batch.MAX_BATCHES + 1:
                                 finish = "stop"
                                 break
+                            ctx_now = self.request_context()     # the tokens the engine holds: the prompt and this pass's
                             results = mini_batch.execute(mini_call.text, mini_input, batches,
-                                                         self.mini_sandbox if mini_python else None, mini_notes)
+                                                         self.mini_sandbox if mini_python else None, mini_notes,
+                                                         (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None)
                             reasoning = parser.mini_from == "reasoning"
                             final = batches == mini_batch.MAX_BATCHES + 1   # past the limit: the reply answers now
                             left = max(mini_batch.MAX_BATCHES - batches, 0)
@@ -2666,6 +2801,7 @@ class Service:
             done["loop_guard"] = "terminated"
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
+        self._context_anchor(prompt0, prepared)
         yield "done", done
 
 

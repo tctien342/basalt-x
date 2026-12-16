@@ -1,0 +1,472 @@
+"""The context item and the context milestones (serve/mini_batch.py `context` item, `helper(ctx=)`, `milestone`;
+serve/notes.py `ctxs`; serve/service.py `_context_line`, `_context_echo`, `_context_anchor`): the model gets the real
+number of tokens its context holds instead of guessing it."""
+from __future__ import annotations
+
+import contextlib
+import hashlib
+import io
+import json
+import re
+import sqlite3
+import threading
+import unittest
+from pathlib import Path
+from unittest import mock
+
+from serve import mini_batch
+from serve.engine.mock import MockEngine
+from serve.frontend import ChatTemplate, Event
+from serve.models.qwen import Qwen
+from serve.prompt import PromptText
+from serve.service import GEN_PROMPT, Service, conversation_keys
+from serve.tests import test_qwen_mini_tools as flash
+from serve.tests.test_notes import rows, store
+from serve.tests.test_thinking_batch import Tok, calc, frame, service as qwen4_service
+
+TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
+HIGH = {"reasoning_effort": "high"}
+CTX = 20000
+LINE = re.compile(r"\[context: [\d,]+ / [\d,]+ tokens used[^\]]*\]")
+
+
+def user(text):
+    return {"role": "user", "content": text}
+
+
+def assistant(text="a", **kw):
+    return {"role": "assistant", "content": text, **kw}
+
+
+def batch(*items):
+    return json.dumps({"calls": list(items)})
+
+
+def ctx_item(name="c", **kw):
+    return {"id": name, "tool": "context", **kw}
+
+
+class TextEngine(MockEngine):
+    """Counts the text like an engine would (one token per byte here, a special token one) and answers with the script."""
+    takes_text = True
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+        if isinstance(ids, PromptText):
+            n = len(Tok().encode(ids.text, parse_special=True))
+            ids.set_counted(n, max_new)
+            yield None
+            ids = ids.ids()
+        yield from super().generate(ids, max_new, sampling, cancel, embeddings)
+
+
+def make(text=True, ctx=CTX, scripts=("ok",)):
+    """A Flash-Next service with a note store whose request context is `ctx`."""
+    tok = Tok()
+    engine = (TextEngine if text else MockEngine)(tok, list(scripts), max_context=ctx)
+    svc = Service(engine, tok, ChatTemplate.from_file(TEMPLATE), dialect=Qwen())
+    svc.mini_tools_helper = True
+    svc.answer_room = 0
+    svc.notes = store()
+    svc.request_context = lambda: ctx
+    return svc, engine
+
+
+def prep(svc, messages):
+    return svc.prepare(messages, None, dict(HIGH), 64, mini=svc.mini_tools_on(None, None, HIGH))[0]
+
+
+def text_of(prompt):
+    return prompt.text if isinstance(prompt, PromptText) else Tok().decode(list(prompt))
+
+
+def lines_of(prompt):
+    return LINE.findall(text_of(prompt))
+
+
+def size(messages, text=True):
+    """The tokens the prompt of `messages` has before any milestone line (a fresh service and store measure it)."""
+    body = text_of(prep(make(text)[0], messages))
+    return len(Tok().encode(re.sub(LINE.pattern + "\n", "", body), parse_special=True))
+
+
+def grow(messages, pct, text=True):
+    """`messages` plus a turn that makes the prompt exactly `pct` percent of CTX."""
+    more = [*messages, assistant(), user("")]
+    return [*messages, assistant(), user("x" * (CTX * pct // 100 - size(more, text)))]
+
+
+class ContextItem(unittest.TestCase):
+    def one(self, item, context=(341000, 524288)):
+        return mini_batch.execute(batch(item), "", 1, context=context)[0]
+
+    def test_the_row_has_used_max_left_percent_and_a_summary(self):
+        row = self.one(ctx_item())
+        self.assertEqual({k: row[k] for k in ("id", "used", "max", "left", "percent")},
+                         {"id": "c", "used": 341000, "max": 524288, "left": 183288, "percent": 65.0})
+        self.assertEqual(row["summary"], "341K / 524K (65%)")
+        self.assertNotIn("error", row)
+        self.assertEqual(self.one(ctx_item(), (340000, 524288))["percent"], 64.8)
+        self.assertEqual(self.one(ctx_item(), (340000, 524288))["summary"], "340K / 524K (64%)")   # the percent is floored
+
+    def test_the_model_reads_the_numbers_only(self):
+        rows_ = mini_batch.execute(batch(ctx_item()), "", 1, context=(341000, 524288))
+        self.assertEqual(json.loads(mini_batch.packed(rows_)),
+                         [{"id": "c", "used": 341000, "max": 524288, "left": 183288, "percent": 65.0}])
+
+    def test_it_takes_no_field(self):
+        row = self.one(ctx_item(expr="1"))
+        self.assertEqual(row["error"], "context has no field expr; its fields are none")
+
+    def test_without_a_context_it_is_unavailable(self):
+        self.assertEqual(self.one(ctx_item(), None)["error"], "context is not available here")
+
+    def test_it_is_offered_in_all_four_variants(self):
+        for python in (False, True):
+            for notes in (False, True):
+                _, tool = mini_batch.helper(python, notes)
+                enum = tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"]
+                self.assertIn("context", enum, (python, notes))
+
+    def test_it_runs_without_a_sandbox_or_a_store_and_next_to_other_items(self):
+        rows_ = mini_batch.execute(batch(calc("a", "2+2"), ctx_item()), "", 1, context=(10, 100))
+        self.assertEqual([r["id"] for r in rows_], ["a", "c"])
+        self.assertEqual(rows_[1]["left"], 90)
+
+    def test_the_notice_line_shows_the_summary(self):
+        rows_ = mini_batch.execute(batch(ctx_item()), "", 1, context=(341000, 524288))
+        self.assertIn("context → 341K / 524K (65%)", mini_batch.notice(rows_))
+        self.assertIn("✗ context is not available here", mini_batch.notice(mini_batch.execute(batch(ctx_item()), "", 1)))
+
+
+class Sentence(unittest.TestCase):
+    def test_each_variant_is_its_constant_then_one_fixed_sentence(self):
+        constants = {(False, False): mini_batch.INSTRUCTIONS, (True, False): mini_batch.INSTRUCTIONS_PYTHON,
+                     (False, True): mini_batch.INSTRUCTIONS_NOTES, (True, True): mini_batch.INSTRUCTIONS_PYTHON_NOTES}
+        for (python, notes), constant in constants.items():
+            with self.subTest(python=python, notes=notes):
+                text, tool = mini_batch.helper(python, notes, 524288)
+                self.assertEqual(mini_batch.helper(python, notes, 524288)[0], text)
+                self.assertTrue(text.startswith(constant))
+                self.assertEqual(text, constant + " " + mini_batch.context_sentence(524288))
+                self.assertIn("524,288", text)
+                self.assertIs(tool, mini_batch.helper(python, notes)[1])
+                self.assertEqual(mini_batch.helper(python, notes), (constant, tool))     # without ctx: unchanged
+
+    def test_the_sentence_says_what_the_model_can_use(self):
+        text = mini_batch.context_sentence(524288)
+        self.assertEqual(text, "Your context window is 524,288 tokens. A context item (no other fields) gives the exact "
+                               "tokens used and left, and a [context: ...] line at the start of your thinking reports a "
+                               "milestone; use these and never guess or estimate your context usage.")
+
+    def test_prepare_puts_it_at_the_end_of_the_helper_text(self):
+        svc, _ = make(False)
+        text = text_of(prep(svc, [user("hi")]))
+        self.assertIn(mini_batch.INSTRUCTIONS_NOTES + " Your context window is 20,000 tokens.", text)
+
+
+class Milestones(unittest.TestCase):
+    def test_none_below_the_first(self):
+        self.assertIsNone(mini_batch.milestone(5999, 20000, 0))
+        self.assertIsNone(mini_batch.milestone(0, 20000, 0))
+
+    def test_exactly_at_a_threshold_counts(self):
+        self.assertEqual(mini_batch.milestone(6000, 20000, 0), (30, "[context: 6,000 / 20,000 tokens used (30%), 14,000 left]"))
+        self.assertEqual(mini_batch.milestone(9000, 20000, 30)[0], 45)
+
+    def test_a_jump_gives_one_line_with_the_highest_threshold(self):
+        level, line = mini_batch.milestone(14000, 20000, 0)
+        self.assertEqual(level, 65)
+        self.assertEqual(line, "[context: 14,000 / 20,000 tokens used (70%), 6,000 left]")
+        self.assertEqual(mini_batch.milestone(19000, 20000, 65)[0], 90)
+
+    def test_an_announced_level_is_not_repeated(self):
+        self.assertIsNone(mini_batch.milestone(7000, 20000, 30))
+        self.assertIsNone(mini_batch.milestone(13000, 20000, 65))
+        self.assertEqual(mini_batch.milestone(14000, 20000, 45)[0], 65)
+
+    def test_past_the_last_there_is_none(self):
+        self.assertIsNone(mini_batch.milestone(19900, 20000, 90))
+        self.assertEqual(mini_batch.milestone(341000, 524288, 0)[1],
+                         "[context: 341,000 / 524,288 tokens used (65%), 183,288 left]")
+
+
+class Store(unittest.TestCase):
+    def test_get_returns_the_last_existing_key_and_every_line(self):
+        s = store()
+        self.assertEqual(s.ctx_get(["a", "b"]), (None, {}))
+        s.ctx_put("a", 30, "line a")
+        s.ctx_put("c", 45, None)
+        row, lines = s.ctx_get(["a", "b", "c", "d"])
+        self.assertEqual((row["key"], row["level"], row["line"]), ("c", 45, None))
+        self.assertEqual(lines, {"a": "line a"})
+        self.assertEqual(s.ctx_get(["a", "b"])[0]["key"], "a")
+        self.assertEqual(s.ctx_get([]), (None, {}))
+
+    def test_put_and_anchor_keep_each_others_columns(self):
+        s = store()
+        s.ctx_put("a", 30, "line a")
+        s.ctx_anchor("a", 100, "hash", 55)
+        s.ctx_put("a", 45, "line b")
+        row = s.ctx_get(["a"])[0]
+        self.assertEqual({k: row[k] for k in ("level", "line", "k", "h", "n")}, {"level": 45, "line": "line b", "k": 100, "h": "hash", "n": 55})
+        s.ctx_anchor("a", 200, "h2", 99)
+        row = s.ctx_get(["a"])[0]
+        self.assertEqual({k: row[k] for k in ("level", "line", "k", "h", "n")}, {"level": 45, "line": "line b", "k": 200, "h": "h2", "n": 99})
+        s.ctx_anchor("z", 1, "h", 1)                    # an anchor first: the level starts at 0
+        self.assertEqual((s.ctx_get(["z"])[0]["level"], s.ctx_get(["z"])[0]["line"]), (0, None))
+
+    def test_the_convs_table_is_unchanged(self):
+        s = store()
+        self.assertEqual([r[1] for r in rows(s, "PRAGMA table_info(convs)")], ["key", "rev", "at"])
+
+    def test_prune_deletes_old_rows_of_both_tables(self):
+        s = store()
+        s.conv_put("old", 0)
+        s.ctx_put("old", 30, "x")
+        s.ctx_put("new", 30, "y")
+        with sqlite3.connect(s.path) as db:
+            db.execute("UPDATE convs SET at = 1")
+            db.execute("UPDATE ctxs SET at = 1 WHERE key = 'old'")
+        self.assertEqual(s.prune(), 1)
+        self.assertEqual([r[0] for r in rows(s, "SELECT key FROM ctxs")], ["new"])
+
+
+class Line(unittest.TestCase):
+    def test_a_line_follows_the_generation_prompt_once_per_threshold(self):
+        for text in (True, False):
+            with self.subTest(text=text):
+                svc, _ = make(text)
+                first = [user("x" * 10)]
+                self.assertEqual(lines_of(prep(svc, first)), [])               # far under 30%
+                t1 = grow(first, 35, text)
+                p1 = prep(svc, t1)
+                self.assertEqual(lines_of(p1), ["[context: 7,000 / 20,000 tokens used (35%), 13,000 left]"])
+                self.assertTrue(text_of(p1).endswith(GEN_PROMPT + lines_of(p1)[0] + "\n"))
+                t2 = grow(t1, 40, text)                                        # same level: no line
+                self.assertEqual(lines_of(prep(svc, t2)), [])
+                p3 = prep(svc, grow(t2, 50, text))                             # the next threshold
+                self.assertEqual(lines_of(p3), ["[context: 10,000 / 20,000 tokens used (50%), 10,000 left]"])
+                self.assertEqual(lines_of(prep(svc, grow(grow(t2, 50, text), 55, text))), [])
+
+    def test_a_fixed_cap_that_fills_the_context_gets_no_line(self):
+        svc, _ = make(True)
+        messages = grow([user("q")], 35)
+        p = svc.prepare(messages, None, dict(HIGH), CTX - 7000 - 8 - 10, mini=svc.mini_tools_on(None, None, HIGH))[0]
+        self.assertEqual(lines_of(p), [])                                      # the line would not fit: none, level kept
+        self.assertEqual(lines_of(prep(svc, messages)), ["[context: 7,000 / 20,000 tokens used (35%), 13,000 left]"])
+
+    def test_the_line_is_plain_text_and_the_prompt_keeps_its_kind(self):
+        svc, _ = make(True)
+        p = prep(svc, grow([user("q")], 35))
+        self.assertIsInstance(p, PromptText)
+        self.assertEqual(p.plain[-1], (len(p.body) - len(lines_of(p)[0]) - 1, len(p.body)))
+        ids = prep(make(False)[0], grow([user("q")], 35, False))
+        self.assertIsInstance(ids, list)
+        self.assertEqual(Tok().decode(ids[-len(Tok().encode(lines_of(ids)[0] + "\n")):]), lines_of(ids)[0] + "\n")
+
+    def test_a_jump_gives_one_line_with_the_highest_threshold_then_only_later_ones(self):
+        svc, _ = make(True)
+        first = [user("x" * 10)]
+        prep(svc, first)
+        jump = grow(first, 70)
+        self.assertEqual(lines_of(prep(svc, jump)), ["[context: 14,000 / 20,000 tokens used (70%), 6,000 left]"])
+        self.assertEqual(lines_of(prep(svc, grow(jump, 75))), [])
+        self.assertEqual(len(lines_of(prep(svc, grow(grow(jump, 75), 85)))), 1)      # 80
+        self.assertEqual(len(lines_of(prep(svc, grow(grow(grow(jump, 75), 85), 95)))), 1)   # 90
+
+    def test_regenerate_of_the_same_messages_gets_the_identical_line(self):
+        svc, _ = make(True)
+        messages = grow([user("q")], 35)
+        a, b = prep(svc, messages), prep(svc, messages)
+        self.assertEqual(lines_of(a), lines_of(b))
+        self.assertEqual(len(lines_of(b)), 1)
+        self.assertEqual(text_of(a), text_of(b))
+        longer = grow(messages, 40)
+        self.assertEqual(lines_of(prep(svc, longer)), [])                             # the level moved on with it
+
+    def test_a_conversation_is_told_nothing_when_it_starts_above_the_next_level_it_already_had(self):
+        svc, _ = make(True)
+        messages = grow([user("q")], 50)
+        self.assertEqual(len(lines_of(prep(svc, messages))), 1)
+        self.assertEqual(lines_of(prep(svc, grow(messages, 52))), [])
+
+    def test_an_unrelated_conversation_starts_at_level_zero(self):
+        svc, _ = make(True)
+        prep(svc, grow([user("one")], 50))
+        self.assertEqual(len(lines_of(prep(svc, grow([user("two")], 35)))), 1)
+
+    def test_other_templates_and_thinking_off_get_nothing(self):
+        svc, _ = qwen4_service(["ok"])                  # Qwen4's prompt ends `<think>`, no newline
+        svc.notes = store()
+        big = [user("x" * 3000)]
+        ids, _, _ = svc.prepare(big, None, dict(HIGH), 64, mini=svc.mini_tools_on(None, None, HIGH))
+        self.assertEqual(LINE.findall(svc.tok.decode(ids)), [])
+        self.assertGreater(len(ids) * 100, 30 * svc.request_context())      # it was past the first milestone
+        svc, _ = make(True)
+        off = {"enable_thinking": False}
+        p = svc.prepare(grow([user("q")], 50), None, off, 64, mini=svc.mini_tools_on(None, None, off))[0]
+        self.assertEqual(lines_of(p), [])
+
+    def test_without_the_store_nothing_is_added(self):
+        svc, _ = make(True)
+        svc.notes = None
+        self.assertEqual(lines_of(prep(svc, [user("x" * 9000)])), [])
+
+
+class Counting(unittest.TestCase):
+    def test_a_prompt_far_below_the_next_threshold_is_not_tokenized(self):
+        svc, _ = make(True)
+        out = io.StringIO()
+        with mock.patch.object(PromptText, "ids", side_effect=AssertionError("tokenized")), contextlib.redirect_stdout(out):
+            p = prep(svc, [user("x" * 100)])
+        self.assertNotIn("context:", out.getvalue())
+        self.assertIsNone(p._ids)
+        self.assertEqual(lines_of(p), [])
+
+    def test_the_first_long_request_is_counted_in_full_and_logged(self):
+        svc, _ = make(True)
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            p = prep(svc, grow([user("q")], 35))
+        self.assertRegex(out.getvalue(), r"\[server\] context milestone 30%: 7,000 / 20,000 tokens \(count \d+ ms\)")
+        self.assertEqual(len(p.ids()), 7000 + len(Tok().encode(lines_of(p)[0] + "\n")))
+
+    def test_the_anchor_count_equals_the_full_count(self):
+        svc, engine = make(True)
+        first = grow([user("q")], 32)
+        p1 = prep(svc, first)
+        self.assertEqual(len(lines_of(p1)), 1)
+        done = list(svc.run(p1, True, None, 64, {}, threading.Event()))
+        self.assertEqual(done[-1][0], "done")
+        keys = conversation_keys(first)
+        row = svc.notes.ctx_get(keys)[0]
+        self.assertEqual(row["k"], len(p1.body) - len(GEN_PROMPT) - len(lines_of(p1)[0]) - 1)
+        self.assertEqual(row["h"], hashlib.sha256(p1.body[:row["k"]].encode()).hexdigest())
+        self.assertEqual(row["n"], len(Tok().encode(p1.body[:row["k"]], parse_special=True)))
+        second = grow(first, 47)
+        with mock.patch.object(PromptText, "ids", side_effect=AssertionError("tokenized")):
+            p2 = prep(svc, second)                       # the delta path: only the added text is tokenized
+        self.assertEqual(lines_of(p2), ["[context: 9,400 / 20,000 tokens used (47%), 10,600 left]"])
+        self.assertEqual(9400, size(second))
+
+    def test_an_anchor_that_no_longer_matches_falls_back_to_the_full_count(self):
+        svc, _ = make(True)
+        first = grow([user("q")], 32)
+        keys = conversation_keys(first)
+        prep(svc, first)
+        svc.notes.ctx_anchor(keys[-1], 50, "not the hash", 12)
+        second = grow(first, 47)
+        self.assertEqual(lines_of(prep(svc, second)), ["[context: 9,400 / 20,000 tokens used (47%), 10,600 left]"])
+
+    def test_the_bound_path_skips_counting_when_the_bytes_cannot_reach_the_threshold(self):
+        svc, _ = make(True)
+        small = [user("x" * 100)]
+        with mock.patch.object(PromptText, "ids", side_effect=AssertionError("tokenized")):
+            self.assertIsNone(svc._context_used(prep(svc, small), None, CTX, 30))
+        self.assertEqual(svc.notes.ctx_get(conversation_keys(small))[0]["level"], 0)
+
+
+class Echo(unittest.TestCase):
+    CALL = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": {}}}
+
+    def conversation(self, svc, reasoning="I will check the file."):
+        first = grow([user("q")], 35)
+        line = lines_of(prep(svc, first))[0]
+        reply = assistant("", tool_calls=[self.CALL], **({"reasoning_content": reasoning} if reasoning is not None else {}))
+        return line, [*first, reply, {"role": "tool", "tool_call_id": "c1", "content": "res"}]
+
+    def test_the_line_comes_back_into_the_reasoning_the_client_echoes(self):
+        for text in (True, False):
+            with self.subTest(text=text):
+                svc, _ = make(text)
+                line, messages = self.conversation(svc)
+                self.assertIn(line + "\nI will check the file.", text_of(prep(svc, messages)))
+
+    def test_it_is_not_duplicated_when_the_reasoning_has_it(self):
+        svc, _ = make(True)
+        line, messages = self.conversation(svc, reasoning="[context: 7,000 / 20,000 tokens used (35%), 13,000 left]\nI will check.")
+        got = text_of(prep(svc, messages))
+        self.assertEqual(got.count("[context: 7,000"), 1)
+        self.assertEqual(got.count(line), 1)
+
+    def test_no_echoed_reasoning_nothing_is_inserted(self):
+        svc, _ = make(True)
+        line, messages = self.conversation(svc, reasoning=None)
+        self.assertEqual(text_of(prep(svc, messages)).count(line), 0)
+        line, messages = self.conversation(svc, reasoning="  \n")
+        self.assertEqual(text_of(prep(svc, messages)).count(line), 0)
+
+    def test_a_turn_without_a_line_is_not_touched(self):
+        svc, _ = make(True)
+        first = [user("q")]
+        prep(svc, first)
+        messages = [*first, assistant("", tool_calls=[self.CALL], reasoning_content="plain thought"),
+                    {"role": "tool", "tool_call_id": "c1", "content": "res"}]
+        got = text_of(prep(svc, messages))
+        self.assertIn("plain thought", got)
+        self.assertEqual(LINE.findall(got), [])
+
+
+class Failures(unittest.TestCase):
+    def test_a_store_error_leaves_the_prompt_unchanged(self):
+        messages = grow([user("q")], 35)
+        for name in ("ctx_put", "ctx_get"):
+            with self.subTest(name=name):
+                svc, _ = make(True)
+                out = io.StringIO()
+                with mock.patch.object(svc.notes, name, side_effect=sqlite3.OperationalError("disk")), contextlib.redirect_stdout(out):
+                    p = prep(svc, messages)
+                self.assertEqual(lines_of(p), [])
+                self.assertTrue(text_of(p).endswith(GEN_PROMPT))
+                self.assertIn("[server] context: OperationalError: disk", out.getvalue())
+                self.assertEqual(len(lines_of(prep(svc, messages))), 1)        # the store works again: announced now
+
+    def test_a_failed_put_does_not_leave_a_line_behind_in_the_run(self):
+        svc, _ = make(True)
+        with mock.patch.object(svc.notes, "ctx_put", side_effect=sqlite3.OperationalError("disk")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            p = prep(svc, grow([user("q")], 35))
+            events = [x for kind, x in svc.run(p, True, None, 64, {}, threading.Event()) if kind == "event"]
+        self.assertNotIn("[context:", "".join(e.text or "" for e in events if e.kind == "reasoning"))
+
+
+class Reply(unittest.TestCase):
+    def test_the_line_is_the_first_event_as_reasoning(self):
+        for text in (True, False):
+            with self.subTest(text=text):
+                svc, _ = make(text)
+                p = prep(svc, grow([user("q")], 35, text))
+                out = list(svc.run(p, True, None, 64, {}, threading.Event()))
+                first = out[0]
+                self.assertEqual(first[0], "event")
+                self.assertEqual((first[1].kind, first[1].text), ("reasoning", lines_of(p)[0] + "\n"))
+
+    def test_no_line_no_extra_event(self):
+        svc, _ = make(True)
+        p = prep(svc, [user("q")])
+        out = list(svc.run(p, True, None, 64, {}, threading.Event()))
+        self.assertFalse(any(kind == "event" and e.kind == "reasoning" and "[context:" in (e.text or "") for kind, e in out))
+
+    def test_a_context_item_reads_the_tokens_the_engine_holds(self):
+        first = "Checking.\n" + frame(ctx_item())
+        svc, engine = flash.service([first, "Fine.\n</think>\n\nok"])
+        prompt, events, _ = flash.run(svc, [user("How full are you?")], HIGH)
+        (a, _), (b, _) = engine.requests
+        held = len(a) + len(svc.tok.encode(first, parse_special=True))
+        self.assertIn(f'"used":{held},"max":16384,"left":{16384 - held},"percent":{round(100 * held / 16384, 1)}',
+                      svc.tok.decode(b))
+        self.assertIn(f"context → {round(held / 1000)}K / 16K ({100 * held // 16384}%)", "".join(
+            e.text or "" for e in events if e.kind == "reasoning"))
+
+    def test_a_context_item_in_a_text_prompt_counts_the_engines_prompt_and_the_reply(self):
+        first = "Checking.\n" + frame(ctx_item())
+        svc, engine = make(True, scripts=[first, "Fine.\n</think>\n\nok"])
+        p = prep(svc, [user("q")])
+        list(svc.run(p, True, None, 4096, {}, threading.Event()))
+        (a, _), (b, _) = engine.requests
+        held = len(a) + len(Tok().encode(first, parse_special=True))
+        self.assertIn(f'"used":{held},"max":{CTX},', Tok().decode(b))
+
+
+if __name__ == "__main__":
+    unittest.main()
