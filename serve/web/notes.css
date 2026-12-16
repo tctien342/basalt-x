@@ -1,4 +1,7 @@
 /* Notes page: only what basalt-x.css (tokens, header .bar, .card, .hd, .auth) does not have */
+/* a document page: the console's fixed one-screen body (height 100%, overflow hidden) does not apply, the page scrolls */
+html.nt-page, html.nt-page body { height: auto; min-height: 0; overflow: visible; }
+html.nt-page body { display: block; overflow-x: hidden; min-height: 100vh; padding-bottom: 56px; }   /* room under the floating chat button */
 .nt-bar { margin-bottom: 14px; }
 .nt-nav { display: flex; gap: 14px; }
 .nt-link { font: 400 13px/1 var(--font-mono); color: var(--fg-2); text-decoration: none; white-space: nowrap; }
