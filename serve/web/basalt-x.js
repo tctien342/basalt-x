@@ -407,9 +407,9 @@ function drawHero(live, hist, reqs, best, slots, total) {
   text($("#pre-hit"), r && r.prompt_tokens > 0 && num(r.reused) ? `${fmt(r.reused / r.prompt_tokens * 100, 2)}%` : "-");
 
   const bd = best.decode, bp = best.prefill;
-  html($("#foot-dec"), `<span>Best <b>${bd ? fmt(bd.tok_s, 1) : "-"}</b> tok/s</span>`);
+  html($("#foot-dec"), bd ? `<span>Best <b>${fmt(bd.tok_s, 1)}</b> tok/s</span>` : "");
   html($("#k-cache"), chip ? ` · ${chip}` : "");
-  html($("#foot-pre"), `Best <b>${bp ? fmt(bp.tok_s) : "-"}</b> tok/s`);
+  html($("#foot-pre"), bp ? `Best <b>${fmt(bp.tok_s)}</b> tok/s` : "");   // no line until there is a best
   $("#foot-dec").title = bd ? `Best eligible decode this worker: ${bd.id}, ${fmt(bd.output_tokens)} tokens, ${clock(bd.time * 1000)}` : "";
   $("#foot-pre").title = bp ? `Best eligible prompt read this worker: ${bp.id}, ${fmt(bp.read_tokens)} tokens read, ${clock(bp.time * 1000)}` : "";
 }

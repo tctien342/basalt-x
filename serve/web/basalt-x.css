@@ -17,6 +17,8 @@
 .ov-kpis .val.v { font-family: var(--font-sans); font-variant-numeric: normal; }
 .ov-kpis .val small { font: 400 var(--t-sm)/1 var(--font-sans); color: var(--fg-3); margin-left: 4px; letter-spacing: 0; }
 .ov-kpis .val.idle { color: var(--fg-2); }
+.ov-kpis .sub { white-space: normal; overflow: visible; text-overflow: clip; overflow-wrap: anywhere; line-height: 1.35; }   /* KPI subtitles wrap, never an ellipsis */
+.ov-kpis .sub:empty { display: none; }
 .ov-kpis .sub b { color: var(--fg-2); font-weight: 500; }
 .ov-kpis .sub .cc { margin-left: 0; }
 .kpi-engine .val { color: var(--accent); }
@@ -25,8 +27,6 @@
 .kpi-link { color: inherit; text-decoration: none; transition: background var(--fast); border-radius: 0 var(--r2) var(--r2) 0; }
 .kpi-link:hover { background: var(--surface-2); }
 .kpi-link .k::after { content: " →"; color: var(--fg-3); }
-#foot-dec { display: flex; gap: 6px; min-width: 0; }
-#foot-dec > span { flex: none; }
 .cc { min-width: 0; overflow: hidden; text-overflow: ellipsis; color: var(--fg-3); cursor: default; }
 
 /* LoRA chips in the Engine header */
