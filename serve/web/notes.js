@@ -1,9 +1,13 @@
 "use strict";
-// BASALT-X notes page. Every data field is shown as text: textContent and created elements only, never markup strings.
-// The render functions take data and fill elements; the boot code at the bottom runs only on the notes page.
+// BASALT-X notes tab: rail | list | detail, search, dream drawer, keyboard, hash routing.
+// Every data field is shown as text: textContent and created elements only, never markup strings.
+// The pure functions and render functions take data and fill elements; the boot code at the bottom runs only on the page.
 const $ = s => document.querySelector(s);
 const num = v => typeof v === "number" && Number.isFinite(v);
 const p2 = n => String(n).padStart(2, "0");
+const PAGE = 50, SEARCH_MAX = 20, STALE_DAYS = 14, TOKEN_CAP = 2048, TEXT_MAX = 1000;
+const KINDS = ["fact", "pref", "decision", "mistake"];
+const SORTS = ["updated", "hits", "created"];
 
 function el(tag, cls, text) {
   const e = document.createElement(tag);
@@ -15,6 +19,11 @@ function btn(label, cls, onclick) {
   const b = el("button", "btn" + (cls ? " " + cls : ""), label);
   b.type = "button";
   if (onclick) b.onclick = onclick;
+  return b;
+}
+function link(label, onclick) {
+  const b = el("button", "nt-link", label);
+  b.type = "button"; b.onclick = onclick;
   return b;
 }
 function field(label, input, id) {
@@ -31,30 +40,195 @@ const when = s => {
 const size = n => !num(n) ? "-" : n >= 1048576 ? `${(n / 1048576).toFixed(1)} MiB` : n >= 1024 ? `${(n / 1024).toFixed(1)} KiB` : `${n} B`;
 const json = v => v == null ? "null" : JSON.stringify(v);
 const total = o => Object.values(o && typeof o === "object" ? o : {}).reduce((t, n) => t + (num(n) ? n : 0), 0);
-const parts = o => Object.entries(o && typeof o === "object" ? o : {}).map(([k, n]) => `${k} ${n}`).join(", ");
-// the dream run id is its UTC start: 20261216T031200Z
-function runTime(id) {
+const noteNum = id => { const n = Number(String(id ?? "").split("#").pop()); return Number.isInteger(n) && n > 0 ? n : null; };
+
+/* ---- pure functions ---- */
+// #notes[/<cat>[/<n>]] -> { cat, id }: cat is "" (default), a slug, "all" or "deleted"; id the note number or null
+function parseRoute(hash) {
+  const parts = String(hash || "").replace(/^#\/?/, "").split("/");
+  if (parts[0].toLowerCase() !== "notes") return { cat: "", id: null };
+  let cat = parts[1] || "";
+  try { cat = decodeURIComponent(cat); } catch (e) { /* keep the raw segment */ }
+  const n = parts[2] && /^\d+$/.test(parts[2]) ? Number(parts[2]) : null;
+  return { cat, id: n > 0 ? n : null };
+}
+function routeHash(cat, id) {
+  const n = noteNum(id);
+  return !cat ? "#notes" : `#notes/${encodeURIComponent(cat)}${n ? `/${n}` : ""}`;
+}
+// ctx: { tab, drawer, typing (focus in a form field), chat (focus in the chat panel), editing, q (search text), searchFocus,
+//   canEdit, narrow, open (a note is shown over the list) } -> the action name or null
+function keyAction(ev, c) {
+  if (!ev || !c || c.tab !== "notes" || c.chat || ev.defaultPrevented || ev.isComposing) return null;
+  const k = ev.key;
+  if (k === "Escape") {
+    if (c.drawer) return "close-drawer";
+    if (c.editing) return "cancel-edit";
+    if (c.q || c.searchFocus) return "clear-search";
+    return c.narrow && c.open ? "back" : null;
+  }
+  if (k === "Enter" && (ev.ctrlKey || ev.metaKey) && !ev.altKey) return c.editing && !c.drawer ? "save" : null;
+  if (ev.ctrlKey || ev.metaKey || ev.altKey || ev.shiftKey || c.typing || c.drawer) return null;
+  if (k === "/") return "focus-search";
+  if (c.editing) return null;
+  if (k === "j") return "next";
+  if (k === "k") return "prev";
+  if (k === "e") return c.canEdit ? "edit" : null;
+  if (k === "n") return "new";
+  return null;
+}
+const escRe = s => s.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+const queryWords = q => [...new Set(String(q || "").toLowerCase().split(/\s+/).filter(w => w.length >= 2))].sort((a, b) => b.length - a.length);
+// fills `box` with text nodes and <mark> elements: each query word, case-insensitive, regex characters escaped
+function highlight(box, text, query) {
+  const s = String(text ?? ""), words = queryWords(query);
+  if (!words.length) { box.textContent = s; return; }
+  const re = new RegExp(words.map(escRe).join("|"), "gi"), out = [];
+  let at = 0, m;
+  while ((m = re.exec(s))) {
+    if (m.index > at) out.push(document.createTextNode(s.slice(at, m.index)));
+    out.push(el("mark", "", m[0]));
+    at = m.index + m[0].length;
+  }
+  if (at < s.length) out.push(document.createTextNode(s.slice(at)));
+  box.replaceChildren(...out);
+}
+// a one-line window of `text` that shows the first query match (the row preview is clipped to one line)
+function snippet(text, query) {
+  const s = String(text ?? "").replace(/\s+/g, " "), words = queryWords(query);
+  if (!words.length) return s;
+  const i = s.search(new RegExp(words.map(escRe).join("|"), "i"));
+  return i > 48 ? "…" + s.slice(i - 24) : s;
+}
+const isStale = (n, nowSec) => !!n && !n.deleted && !(n.hits > 0) && num(n.created) && n.created < nowSec - STALE_DAYS * 86400;
+function relTime(sec, nowSec) {
+  if (!num(sec)) return "-";
+  const d = Math.max(0, nowSec - sec);
+  if (d < 60) return "just now";
+  if (d < 3600) return `${Math.floor(d / 60)}m ago`;
+  if (d < 86400) return `${Math.floor(d / 3600)}h ago`;
+  if (d < 30 * 86400) return `${Math.floor(d / 86400)}d ago`;
+  if (d < 365 * 86400) return `${Math.floor(d / (30 * 86400))}mo ago`;
+  return `${Math.floor(d / (365 * 86400))}y ago`;
+}
+// rows grouped by category in `order`; a category not in order follows, by slug; relevance order kept inside a group
+function groupResults(rows, order) {
+  const by = new Map();
+  for (const r of rows || []) { if (!by.has(r.category)) by.set(r.category, []); by.get(r.category).push(r); }
+  const known = (order || []).filter(c => by.has(c)), rest = [...by.keys()].filter(c => !known.includes(c)).sort();
+  return [...known, ...rest].map(cat => ({ cat, rows: by.get(cat) }));
+}
+// search rows with a literal match of a query word (title or text) go in category groups; the rest (vector neighbours) are "related by meaning"
+function splitResults(rows, query) {
+  const words = queryWords(query);
+  if (!words.length) return { literal: rows || [], related: [] };
+  const hit = n => { const s = `${n.title ?? ""}\n${n.text ?? ""}`.toLowerCase(); return words.some(w => s.includes(w)); };
+  const literal = [], related = [];
+  for (const n of rows || []) (hit(n) ? literal : related).push(n);
+  return { literal, related };
+}
+// the id `delta` away from `cur` in `ids`, stopping at both ends; no current note -> the first (j) / last (k)
+function moveSel(ids, cur, delta) {
+  if (!ids || !ids.length) return null;
+  const i = ids.indexOf(cur);
+  if (i < 0) return delta > 0 ? ids[0] : ids[ids.length - 1];
+  return ids[Math.min(ids.length - 1, Math.max(0, i + delta))];
+}
+function zoned(ms, tz) {
+  const f = new Intl.DateTimeFormat("en-US", { timeZone: tz || undefined, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric", second: "numeric" });
+  const o = {};
+  for (const p of f.formatToParts(new Date(ms))) o[p.type] = Number(p.value);
+  o.hour %= 24;
+  return o;
+}
+const zoneOffset = (ms, tz) => { const p = zoned(ms, tz); return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000; };
+// the next start of "HH:MM-HH:MM" (wall clock in `tz`) after nowMs, as epoch ms; null when unknown
+function nextWindow(window, tz, nowMs) {
+  const m = /^\s*(\d{1,2}):(\d{2})\s*-/.exec(String(window ?? ""));
+  if (!m || !num(nowMs) || +m[1] > 23 || +m[2] > 59) return null;
+  try {
+    const p = zoned(nowMs, tz);
+    for (let add = 0; add < 3; add++) {
+      const wall = Date.UTC(p.year, p.month - 1, p.day + add, +m[1], +m[2]);
+      const t = wall - zoneOffset(wall - zoneOffset(nowMs, tz), tz);
+      if (t > nowMs) return t;
+    }
+  } catch (e) { /* unknown time zone */ }
+  return null;
+}
+// "01:00 GMT+7": the next window start as wall-clock time in the DREAM's zone (not the viewer's), with Intl's short zone name (the tz id if it has none)
+function windowLabel(window, tz, nowMs) {
+  const nx = nextWindow(window, tz, nowMs);
+  if (nx == null) return null;
+  try {
+    const parts = new Intl.DateTimeFormat("en-US", { timeZone: tz || undefined, hourCycle: "h23", hour: "2-digit", minute: "2-digit", timeZoneName: "short" }).formatToParts(new Date(nx));
+    const o = {};
+    for (const p of parts) o[p.type] = p.value;
+    return `${o.hour === "24" ? "00" : o.hour}:${o.minute} ${o.timeZoneName || tz || ""}`.trim();
+  } catch (e) { return null; }
+}
+// the dream chip text: "Dream idle · next 01:00 · last: 3 ops"
+function chipText(d, last, nowMs) {
+  if (!d) return "";
+  let t;
+  if (d.active) t = `Dream running${d.step ? ` · ${d.step}` : ""}`;
+  else {
+    const nx = windowLabel(d.window, d.tz, nowMs);
+    t = `Dream idle · ${nx ? `next ${nx}` : `window ${d.window ?? "-"}${d.tz ? ` ${d.tz}` : ""}`}`;
+  }
+  if (last) t += last.cancelled ? " · last: cancelled" : last.nothing ? " · last: nothing to tidy" : ` · last: ${total(last.applied)} ops`;
+  return t;
+}
+// one rule for every place a category is named: first letter capitalized (ids like mistakes#3 stay as they are)
+const catLabel = c => c === "all" ? "All notes" : String(c ?? "").charAt(0).toUpperCase() + String(c ?? "").slice(1);
+// rail order: global, mistakes, the others by slug
+function railOrder(ov) {
+  const cats = (((ov && ov.stats) || {}).categories || []).map(c => c.slug).filter(s => s !== "global" && s !== "mistakes").sort();
+  return ["global", "mistakes", ...cats];
+}
+function emptyText(cat, q) {
+  if (q) return `No notes match “${q}”.`;
+  if (cat === "deleted") return "Nothing deleted.";
+  return `${cat === "all" ? "No notes" : `No notes in ${catLabel(cat)}`} yet. The model saves notes with take_notes; press n to add one.`;
+}
+function runTime(id) {   // the dream run id is its UTC start: 20261216T031200Z
   const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(String(id));
   return m ? when(Date.UTC(+m[1], +m[2] - 1, +m[3], +m[4], +m[5], +m[6]) / 1000) : String(id);
 }
+const stepsOf = r => Array.isArray(r && r.steps) ? r.steps : null;
+// time · steps run/considered · calls · tokens in/out · applied/refused · notes A → B · global X → Y tok  (older runs lack steps)
 function runLine(r) {
-  const out = [runTime(r.run), `applied ${total(r.applied)}${parts(r.applied) ? ` (${parts(r.applied)})` : ""}`,
-    `refused ${total(r.refused)}${parts(r.refused) ? ` (${parts(r.refused)})` : ""}`,
-    `notes ${r.notes_before ?? "-"} → ${r.notes_after ?? "-"}`, `global ${r.global_before ?? "-"} → ${r.global_after ?? "-"} tok`];
-  if (r.cancelled) out.push("cancelled");
-  if (r.undone) out.push("undone");
+  const out = [runTime(r.run)], st = stepsOf(r);
+  if (st) out.push(`steps ${st.filter(x => x && x.status !== "skipped").length}/${st.length}`);
+  if (r.calls > 0) out.push(`${r.calls} call${r.calls === 1 ? "" : "s"}`);
+  if (r.tokens_in > 0 || r.tokens_out > 0) out.push(`tokens ${r.tokens_in ?? 0}/${r.tokens_out ?? 0}`);
+  if (r.nothing) out.push(`Nothing to tidy: ${r.nothing}`);
+  else out.push(`applied ${total(r.applied)}`, `refused ${total(r.refused)}`);
+  if (num(r.notes_before) && num(r.notes_after)) out.push(`notes ${r.notes_before} → ${r.notes_after}`);
+  if (num(r.global_before) && num(r.global_after)) out.push(`global ${r.global_before} → ${r.global_after} tok`);
   return out.join(" · ");
 }
-function resultLine(res) {
-  if (!res || typeof res !== "object") return "";
-  if (res.error) return `Refused: ${typeof res.error === "string" ? res.error : json(res.error)}`;
-  const extra = Array.isArray(res.similar) ? ` · similar: ${res.similar.map(x => (x && x.id) || x).join(", ")}` : "";
-  return [res.status, res.id].filter(Boolean).join(" ") + extra;
+const STEP_MARK = { done: "✓ done", skipped: "– skipped", cancelled: "■ cancelled", failed: "✕ failed" };
+const counts = o => Object.entries(o && typeof o === "object" ? o : {}).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(", ");
+// one compact row per step: name, status word + glyph, why, calls, tokens, ms, applied counts
+function stepRow(x) {
+  const row = el("div", "nt-step"), st = x && x.status;
+  row.dataset.s = String(st);
+  row.append(el("span", "nt-sn", x.name), el("span", "nt-ss", STEP_MARK[st] || String(st)));
+  const bits = [];
+  if (x.why) bits.push(x.why);
+  if (x.calls > 0) bits.push(`${x.calls} call${x.calls === 1 ? "" : "s"}`);
+  if (x.tokens_in > 0 || x.tokens_out > 0) bits.push(`tokens ${x.tokens_in ?? 0}/${x.tokens_out ?? 0}`);
+  if (num(x.ms)) bits.push(x.ms >= 1000 ? `${(x.ms / 1000).toFixed(1)} s` : `${x.ms} ms`);
+  if (counts(x.applied)) bits.push(`applied ${counts(x.applied)}`);
+  if (counts(x.refused)) bits.push(`refused ${counts(x.refused)}`);
+  if (bits.length) row.append(el("span", "nt-sm", bits.join(" · ")));
+  return row;
 }
 
 /* ---- render functions ---- */
-function gbar(tokens, cap, target) {
-  const bar = el("div", "meter nt-gbar"), fill = el("i"), mark = el("b");
+function gmeter(tokens, cap, target, tag) {
+  const bar = el(tag || "div", "meter nt-gbar"), fill = el("i"), mark = el("b");
   if (tokens > cap) bar.dataset.level = "warn";
   fill.style.width = `${cap > 0 ? Math.min(100, tokens / cap * 100) : 0}%`;
   mark.style.left = `${cap > 0 ? Math.min(100, target / cap * 100) : 0}%`;
@@ -63,167 +237,257 @@ function gbar(tokens, cap, target) {
   bar.append(fill, mark);
   return bar;
 }
-function fig(label, value) {
-  const f = el("div", "nt-fig");
-  f.append(el("span", "k", label), el("span", "v", value));
-  return f;
+function railCounts(ov) {
+  const st = (ov && ov.stats) || {}, by = {};
+  for (const c of st.categories || []) by[c.slug] = c;
+  return { st, by };
 }
-// ov = /notes/overview, last = newest dream run summary or null, pickCat(slug) filters the list
-function renderOverview(box, ov, last, pickCat, activeCat) {
-  const st = (ov && ov.stats) || {}, g = (ov && ov.global) || {};
-  const kids = [fig("Live notes", st.live ?? "-"), fig("Deleted", st.deleted ?? "-"), fig("Store size", size(st.bytes))];
-  const gl = el("div", "nt-fig");
-  gl.append(el("span", "k", "Global block tokens"), el("span", "v", `${g.tokens ?? "-"} / ${g.cap ?? "-"}`));
-  if (num(g.tokens) && num(g.cap)) gl.append(gbar(g.tokens, g.cap, g.target));
-  kids.push(gl);
-  if ((st.categories || []).length) {
-    const cats = el("div", "seg nt-cats");
-    cats.setAttribute("role", "group"); cats.setAttribute("aria-label", "Filter by category");
-    for (const c of st.categories) {
-      const b = el("button", "", c.slug);
-      b.type = "button"; b.title = c.about || "";
-      b.setAttribute("aria-pressed", String(c.slug === activeCat));
-      b.append(el("em", "", c.deleted ? `${c.live} +${c.deleted}` : String(c.live)));
-      if (pickCat) b.onclick = () => pickCat(c.slug);
-      cats.append(b);
+// ov = /notes/overview; cat = selected; pick(cat)
+function renderRail(box, ov, cat, pick) {
+  const { st, by } = railCounts(ov), g = (ov && ov.global) || {};
+  const item = (slug, count, label) => {
+    const b = el("button", "nt-ri"), name = el("span", "nt-rn", label ?? catLabel(slug));
+    b.type = "button";
+    b.setAttribute("aria-current", String(slug === cat));
+    if (by[slug] && by[slug].about) b.title = by[slug].about;
+    b.append(name, el("span", "num", count ?? 0));
+    if (pick) b.onclick = () => pick(slug);
+    return b;
+  };
+  const kids = [];
+  for (const slug of railOrder(ov)) {
+    const it = item(slug, by[slug] ? by[slug].live : 0);
+    if (slug === "global" && num(g.tokens) && num(g.cap)) {   // the meter is part of the item: selection covers it
+      it.className += " has-meter";
+      it.append(gmeter(g.tokens, g.cap, g.target, "span"), el("span", "nt-rt", `${g.tokens} / ${g.cap} tok`));
     }
-    kids.push(cats);
+    kids.push(it);
   }
-  const d = ov && ov.dream;
-  kids.push(el("div", "nt-last", last ? `Last dream: ${runLine(last)}` : d && d.last_night ? `Last dream night: ${d.last_night}` : "No dream run yet."));
+  kids.push(el("hr", "nt-sep"), item("all", st.live, "All notes"), item("deleted", st.deleted, "Deleted"));
+  kids.push(el("div", "nt-foot", `${st.live ?? "-"} live · ${st.deleted ?? "-"} deleted · ${size(st.bytes)}`));
   box.replaceChildren(...kids);
 }
-
-function renderNoteRow(n, selected, pick) {
-  const row = el("button", "nt-row" + (n.deleted ? " gone" : ""));
+// the narrow category <select>: "Mistakes (2)"
+function renderCatSelect(sel, ov, cat) {
+  const { st, by } = railCounts(ov), opts = [];
+  const add = (slug, count) => { const o = el("option", "", `${catLabel(slug)} (${count ?? 0})`); o.value = slug; opts.push(o); };
+  for (const slug of railOrder(ov)) add(slug, by[slug] ? by[slug].live : 0);
+  add("all", st.live); add("deleted", st.deleted);
+  sel.replaceChildren(...opts);
+  sel.value = cat;
+}
+// o = { cat, count, about, q, narrowMeter: {tokens, cap, target} | null }
+function renderListHead(box, o) {
+  const top = el("div", "nt-lt");
+  if (o.q) top.append(el("b", "", "Search results"), el("span", "num", o.count ?? 0));
+  else top.append(el("b", "", catLabel(o.cat)), el("span", "num", `${o.count ?? 0} note${o.count === 1 ? "" : "s"}`));
+  const kids = [top];
+  if (o.q) kids.push(el("div", "nt-la", `for “${o.q}” across all notes`));
+  else if (o.about) kids.push(el("div", "nt-la", o.about));
+  box.replaceChildren(...kids);
+}
+// the collapsible Global block preview; the meter, the exact block text and the "new conversations" line
+function renderGlobalPreview(box, g) {
+  const was = box.firstChild && box.firstChild.open, d = el("details", "nt-gp");
+  d.open = !!was;
+  d.append(el("summary", "", `Block preview · rev ${g.rev ?? "-"} · ${g.tokens ?? "-"} / ${g.cap ?? TOKEN_CAP} tok`));
+  const body = el("div", "nt-gpb");
+  if (num(g.tokens) && num(g.cap)) body.append(gmeter(g.tokens, g.cap, g.target));
+  body.append(el("pre", "nt-pre", g.text || "(empty)"),
+    el("div", "nt-la", "Changes apply to NEW conversations; running conversations keep the block they started with."));
+  d.append(body);
+  box.replaceChildren(d);
+}
+function noteRow(n, o) {
+  const row = el("button", "nt-row" + (n.deleted ? " gone" : "")), now = o.now ?? Date.now() / 1000;
   row.type = "button";
-  row.setAttribute("aria-current", String(!!selected));
-  const head = el("div", "nt-rh");
-  head.append(el("span", "nt-title", n.title), el("span", "badge" + (n.kind === "mistake" ? " warn" : ""), `${n.category} · ${n.kind}`));
-  if (n.deleted) head.append(el("span", "badge err", n.replaced_by ? `replaced by ${n.replaced_by}` : "deleted"));
-  row.append(head, el("div", "nt-text", n.text),
-    el("div", "nt-meta", `${n.id} · updated ${when(n.updated)} · ${n.hits ?? 0} hits · ${n.revs ?? 0} rev`));
-  if (pick) row.onclick = () => pick(n.id);
+  row.setAttribute("aria-current", String(n.note === o.sel));
+  const t = el("div", "nt-t"), p = el("div", "nt-p"), m = el("div", "nt-m");
+  highlight(t, n.title, o.q);
+  highlight(p, o.q ? snippet(n.text, o.q) : String(n.text ?? "").replace(/\s+/g, " "), o.q);
+  if (o.showCat) m.append(el("span", "nt-mc", catLabel(n.category)));
+  const at = el("span", "", relTime(n.updated, now));
+  at.title = `updated ${when(n.updated)}`;
+  m.append(at, el("span", "", `${n.hits ?? 0} hits`));
+  const tags = el("span", "nt-tags");
+  if (n.deleted) tags.append(el("span", "badge err", "deleted"));
+  if (isStale(n, now)) tags.append(el("span", "badge warn", "stale"));
+  if (n.near) tags.append(el("span", "badge", "similar"));
+  if (tags.children.length) m.append(tags);
+  row.append(t, p, m);
+  if (o.pick) row.onclick = () => o.pick(n);
   return row;
 }
-function renderList(box, data, selId, pick) {
-  const notes = (data && data.notes) || [];
-  box.replaceChildren(...(notes.length ? notes.map(n => renderNoteRow(n, n.id === selId, pick)) : [el("div", "nt-empty", "No notes.")]));
+// data = /notes/list; o = { sel, q, cat, order, grouped, showCat, now, pick(row) }
+function renderList(box, data, o) {
+  const rows = (data && data.notes) || [];
+  if (!rows.length) { box.replaceChildren(el("p", "nt-none", emptyText(o.cat, o.q))); return; }
+  if (!o.grouped) { box.replaceChildren(...rows.map(n => noteRow(n, o))); return; }
+  const kids = [], { literal, related } = splitResults(rows, o.q), group = (label, list, cls) => {
+    const h = el("div", "nt-gh" + (cls ? " " + cls : ""));
+    h.append(el("span", "", label), el("span", "num", list.length));
+    kids.push(h, ...list.map(n => noteRow(n, { ...o, showCat: !!cls })));
+  };
+  for (const g of groupResults(literal, o.order)) group(catLabel(g.cat), g.rows);
+  if (related.length) group("Related by meaning", related, "quiet");
+  box.replaceChildren(...kids);
 }
 function renderPager(box, totalN, offset, limit, go) {
   if (!(totalN > limit)) { box.replaceChildren(); return; }
   const prev = btn("Prev", "", () => go(Math.max(0, offset - limit))), next = btn("Next", "", () => go(offset + limit));
   prev.disabled = offset <= 0; next.disabled = offset + limit >= totalN;
-  box.replaceChildren(prev, el("span", "", `${offset + 1}–${Math.min(totalN, offset + limit)} of ${totalN}`), next);
+  box.replaceChildren(prev, el("span", "num", `${offset + 1}–${Math.min(totalN, offset + limit)} of ${totalN}`), next);
 }
 
+// one revision's change: edit = the changed fields as `key: before` / `key: after`; others show what they hold
+function revDiff(r) {
+  const b = r.before && typeof r.before === "object" ? r.before : {}, a = r.after && typeof r.after === "object" ? r.after : {};
+  const show = (k, v) => k === "deleted" && num(v) ? when(v) : typeof v === "string" ? v : json(v);
+  const box = el("div", "nt-diff");
+  for (const k of [...new Set([...Object.keys(b), ...Object.keys(a)])]) {
+    if (json(b[k]) === json(a[k])) continue;
+    if (k in b && b[k] != null) box.append(el("div", "nt-df del", `${k}: ${show(k, b[k])}`));
+    if (k in a && a[k] != null) box.append(el("div", "nt-df add", `${k}: ${show(k, a[k])}`));
+  }
+  return box;
+}
 function revItem(h, revert) {
   const r = el("div", "nt-rev"), head = el("div", "nt-rh");
-  head.append(el("span", "nt-id", `rev ${h.rev}`), el("span", "badge", h.op), el("span", "nt-meta", `${h.source ?? ""} · ${when(h.at)} · ${h.batch ?? ""}`));
-  r.append(head);
-  if (h.before != null) r.append(el("div", "nt-meta", `before: ${json(h.before)}`));
-  if (h.after != null) r.append(el("div", "nt-meta", `after: ${json(h.after)}`));
+  head.append(el("b", "", `rev ${h.rev}`), el("span", "badge", h.op), el("span", "nt-mq", `${h.source ?? ""} · ${when(h.at)}`));
+  r.append(head, revDiff(h));
   if (revert) r.append(btn("Revert", "", () => revert(h.rev)));
   return r;
 }
-// note = a /notes/note row with history, or null for the create form
-// h = { cats: [slug], save(fields), create(fields), del(why), restore(), revert(rev) }
+// note = /notes/note (with history); h = { cats, edit(), del(why, msg), restore(msg), revert(rev), open(id), q }
 function renderDetail(box, note, h) {
-  const gone = !!(note && note.deleted);
-  const title = el("input"), cat = el("input"), kind = el("select"), text = el("textarea"), list = el("datalist");
-  title.maxLength = 80; text.maxLength = 1000; text.rows = 7;
+  const gone = !!note.deleted, now = Date.now() / 1000, kids = [];
+  const dh = el("div", "nt-dh"), title = el("h2", "nt-dt"), acts = el("div", "nt-actions"), msg = el("div", "nt-msg"), ask = el("div", "nt-ask");
+  highlight(title, note.title, h.q);
+  if (gone) acts.append(btn("Restore", "primary", () => h.restore(msg)));
+  else {
+    const why = el("input");
+    why.placeholder = "Why delete? (optional)"; why.maxLength = 200; why.setAttribute("aria-label", "Reason for deleting");
+    ask.hidden = true;
+    ask.append(why, btn("Confirm delete", "danger", () => h.del(why.value.trim(), msg)), btn("Cancel", "", () => { ask.hidden = true; }));
+    acts.append(btn("Edit", "primary", h.edit), btn("Delete", "danger", () => { ask.hidden = false; if (why.focus) why.focus(); }));
+  }
+  dh.append(title, acts);
+  kids.push(dh, ...(gone ? [] : [ask]), msg);
+  if (gone) {
+    const g = el("div", "nt-hint");
+    g.append(el("span", "", `Deleted ${when(note.deleted)}${note.replaced_by ? ", replaced by " : "."}`));
+    if (note.replaced_by) g.append(link(String(note.replaced_by), () => h.open(note.replaced_by)));
+    kids.push(g);
+  }
+  kids.push(el("div", "nt-dm", [note.id, note.kind, `created ${when(note.created)}`, `updated ${when(note.updated)}`, `${note.hits ?? 0} hits`, `${note.revs ?? 0} revs`].join(" · ")));
+  const text = el("div", "nt-dx");
+  highlight(text, note.text, h.q);
+  kids.push(text);
+  const hints = [];
+  if (note.near) {
+    const x = el("div", "nt-hint");
+    x.append(el("span", "", `Similar to ${note.near.id} “${note.near.title}” (${note.near.score}) `), link("open", () => h.open(note.near.id)));
+    hints.push(x);
+  }
+  if (isStale(note, now)) hints.push(el("div", "nt-hint", `Never used in ${STALE_DAYS}+ days.`));
+  kids.push(...hints);
+  const hist = note.history || [], d = el("details", "nt-hist");
+  d.append(el("summary", "", `History (${hist.length})`));
+  for (const x of hist) d.append(revItem(x, h.revert));
+  if (!hist.length) d.append(el("div", "nt-la", "No revisions."));
+  kids.push(d);
+  box.replaceChildren(...kids);
+}
+// note = /notes/note or null (new); h = { cats, defaults: {category, kind}, save(fields, msg), cancel(), touch() }
+// returns { save(), focus() } for Ctrl+Enter and the `e` / `n` keys
+function renderEditor(box, note, h) {
+  const title = el("input"), cat = el("input"), kind = el("select"), text = el("textarea"), list = el("datalist"), count = el("div", "nt-count"), msg = el("div", "nt-msg");
+  title.maxLength = 80; text.maxLength = TEXT_MAX; text.rows = 9;
   cat.setAttribute("list", "nt-cats");
   list.id = "nt-cats";
   for (const c of h.cats || []) list.append(el("option", "", c));
-  for (const k of ["fact", "pref", "decision", "mistake"]) { const o = el("option", "", k); o.value = k; kind.append(o); }
-  title.value = note ? note.title : ""; cat.value = note ? note.category : ""; kind.value = note ? note.kind : "fact"; text.value = note ? note.text : "";
-  for (const i of [title, cat, kind, text]) { i.disabled = gone; i.oninput = i.onchange = () => h.touch && h.touch(); }
-  const msg = el("div", "nt-msg");
+  for (const k of KINDS) { const o = el("option", "", k); o.value = k; kind.append(o); }
+  const d = h.defaults || {};
+  title.value = note ? note.title : ""; cat.value = note ? note.category : d.category || ""; kind.value = note ? note.kind : d.kind || "fact"; text.value = note ? note.text : "";
+  const recount = () => { count.textContent = `${text.value.length} / ${TEXT_MAX}`; };
+  recount();
+  for (const i of [title, cat, kind, text]) i.oninput = i.onchange = () => { recount(); if (h.touch) h.touch(); };
   const two = el("div", "nt-two");
   two.append(field("Category", cat, "f-ecat"), field("Kind", kind, "f-ekind"));
-  const kids = [list, field("Title", title, "f-etitle"), two, field("Text", text, "f-etext")];
-  const acts = el("div", "nt-actions"), read = () => ({ title: title.value.trim(), text: text.value, category: cat.value.trim(), kind: kind.value });
-  kids.push(acts);
-  if (!note) {
-    acts.append(btn("Create", "primary", () => h.create(read(), msg)));
-  } else if (gone) {
-    acts.append(btn("Restore", "primary", () => h.restore(msg)));
-  } else {
-    const why = el("input"), ask = el("div", "nt-actions");
-    why.placeholder = "Why delete?"; why.maxLength = 200; ask.hidden = true;
-    ask.append(why, btn("Confirm delete", "danger", () => h.del(why.value.trim(), msg)), btn("Cancel", "", () => { ask.hidden = true; }));
-    acts.append(btn("Save", "primary", () => h.save(read(), msg)), btn("Delete", "danger", () => { ask.hidden = false; }));
-    kids.push(ask);
-  }
-  kids.push(msg);
-  if (gone) kids.push(el("div", "nt-msg", `Deleted ${when(note.deleted)}${note.replaced_by ? `, replaced by ${note.replaced_by}` : ""}.`));
-  if (note) {
-    kids.push(el("div", "nt-meta", `${note.id} · created ${when(note.created)} · updated ${when(note.updated)} · ${note.hits ?? 0} hits · ${note.revs ?? 0} revisions`));
-    const hist = el("div", "nt-hist");
-    hist.append(el("div", "nt-sub", "History"));
-    for (const x of note.history || []) hist.append(revItem(x, h.revert));
-    if (!(note.history || []).length) hist.append(el("div", "nt-empty", "No revisions."));
-    kids.push(hist);
-  }
-  box.replaceChildren(...kids);
+  const read = () => ({ title: title.value.trim(), text: text.value, category: cat.value.trim(), kind: kind.value });
+  const save = () => h.save(read(), msg);
+  const tf = field("Text", text, "f-etext");
+  tf.append(count);
+  const acts = el("div", "nt-actions");
+  acts.append(btn("Save", "primary", save), btn("Cancel", "", () => h.cancel()));
+  box.replaceChildren(list, el("h2", "nt-dt", note ? "Edit note" : "New note"), field("Title", title, "f-etitle"), two, tf, acts, msg);
+  return { save, focus: () => { if (title.focus) title.focus(); } };
 }
 
-function renderGlobal(box, g) {
-  const kids = [];
-  if (num(g.tokens) && num(g.cap)) kids.push(gbar(g.tokens, g.cap, g.target));
-  kids.push(el("div", "nt-meta", `rev ${g.rev ?? "-"} · ${g.tokens ?? "-"} / ${g.cap ?? "-"} tokens · dream target ${g.target ?? "-"}`),
-    el("pre", "nt-pre global", g.text || "(empty)"),
-    el("div", "nt-msg", "Changes apply to NEW conversations; running conversations keep the block they started with."));
-  if (g.placement) kids.push(el("div", "nt-meta", `Placement: ${g.placement}`));
-  box.replaceChildren(...kids);
-}
-
-// state = ov.dream or null; the controls are built by renderDream, the run list by renderDreamLog
-function dreamLabel(d) {
+// the dream drawer: d = ov.dream or null; h = { run(msg), cancel(msg), close() } -> { runs, msg }
+function dreamLabel(d, nowMs) {
   if (!d) return "not configured";
-  if (!d.active) return `idle · window ${d.window ?? "-"} ${d.tz ?? ""} · idle ${d.idle_min ?? "-"} min`;
+  if (!d.active) { const nx = windowLabel(d.window, d.tz, nowMs ?? Date.now()); return `idle${nx ? ` · next ${nx}` : ""} · window ${d.window ?? "-"} ${d.tz ?? ""} · idle ${d.idle_min ?? "-"} min`; }
   return `running${d.step ? ` · ${d.step}` : ""}${num(d.started) ? ` · since ${when(d.started)}` : ""}`;
 }
-function renderDream(box, d, h) {
+function renderDrawer(box, d, h) {
+  const hd = el("div", "nt-dwh"), msg = el("div", "nt-msg"), acts = el("div", "nt-actions"), runs = el("div", "nt-runs");
+  const close = btn("Close", "ghost", h.close);
+  close.setAttribute("aria-label", "Close the dream panel"); close.dataset.close = "1";
+  hd.append(el("h2", "", "Dream"), close);
   const run = btn("Run now", "primary", () => h.run(msg)), cancel = btn("Cancel", "danger", () => h.cancel(msg));
-  const msg = el("div", "nt-msg"), acts = el("div", "nt-actions");
-  run.disabled = !d || d.active; cancel.disabled = !d || !d.active;
+  run.disabled = !d || !!d.active; cancel.disabled = !d || !d.active;
   acts.append(run, cancel);
-  const log = el("div", "nt-ops");
-  box.replaceChildren(el("div", "nt-meta", `State: ${dreamLabel(d)}`), acts, msg, el("div", "nt-sub", "Runs"), log);
-  return { log, msg };
+  box.replaceChildren(hd, el("div", "nt-dm", `State: ${dreamLabel(d)}`), acts, msg, el("div", "nt-sub", "Runs"), runs);
+  return { runs, msg };
 }
-// runs = /notes/dream/log .runs; h = { ops(run, slot), undo(run) }
-function renderDreamLog(log, runs, h) {
+// runs = /notes/dream/log .runs; h = { ops(run, slot), undo(run, slot) }
+function renderRuns(box, runs, h) {
   const kids = [];
   for (const r of runs || []) {
-    const row = el("div", "nt-run"), slot = el("div", "nt-ops");
-    row.append(el("div", "nt-meta", runLine(r)));
-    const acts = el("div", "nt-actions"), undo = btn("Undo run", "danger", () => h.undo(r.run, slot));
+    const d = el("details", "nt-run"), sum = el("summary"), slot = el("div", "nt-ops"), acts = el("div", "nt-actions");
+    sum.append(el("span", "nt-rl", runLine(r)));
+    if (r.cancelled) sum.append(el("span", "badge warn", "cancelled"));
+    if (r.undone) sum.append(el("span", "badge", "undone"));
+    const undo = btn("Undo run", "danger", () => h.undo(r.run, slot)), st = stepsOf(r);
     undo.disabled = !!r.undone;
-    acts.append(btn("Ops", "", () => h.ops(r.run, slot)), undo);
-    row.append(acts, slot);
-    kids.push(row);
+    if (total(r.applied) > 0) acts.append(undo);     // nothing applied = nothing to undo
+    let loaded = false;
+    d.ontoggle = () => { if (d.open && !loaded) { loaded = true; h.ops(r.run, slot); } };
+    d.append(sum);
+    if (st && st.length) { const list = el("div", "nt-steps"); list.append(...st.map(stepRow)); d.append(list); }
+    if (acts.children.length) d.append(acts);
+    d.append(slot);
+    kids.push(d);
   }
-  log.replaceChildren(...(kids.length ? kids : [el("div", "nt-empty", "No dream runs yet.")]));
+  box.replaceChildren(...(kids.length ? kids : [el("p", "nt-none", "No dream runs yet.")]));
 }
 function renderBatch(slot, b) {
   const revs = (b && b.revs) || [];
   slot.replaceChildren(...(revs.length ? revs.map(r => {
-    const x = revItem(r, null);
-    if (r.note_id) x.firstChild.append(el("span", "nt-id", r.note_id));
+    const x = el("div", "nt-rev"), head = el("div", "nt-rh");
+    head.append(el("b", "", r.op), el("span", "nt-mq", r.note_id ?? (r.after && r.after.slug) ?? (r.before && r.before.slug) ?? ""));
+    x.append(head);
+    const a = r.after && typeof r.after === "object" ? r.after : {}, bf = r.before && typeof r.before === "object" ? r.before : {};
+    const ttl = a.title ?? bf.title;   // category-row revisions (rename / describe) have slug + about instead
+    if (ttl) x.append(el("div", "nt-bt", ttl));
+    x.append(revDiff(r));
     return x;
-  }) : [el("div", "nt-empty", "No ops.")]));
+  }) : [el("p", "nt-none", "No ops.")]));
 }
 
 /* ---- page ---- */
 function boot() {
-  const S = { cat: "", del: false, q: "", offset: 0, limit: 50, sel: null, cats: [], last: null, ov: null, glob: null, dreamActive: false, rev: null, stamp: null, dirty: false, dsig: null, runs: [], note: null };
-  let apiKey = "", timer = 0, qTimer = 0, ticking = false;
+  const S = { cat: "", sel: null, q: "", sort: "updated", offset: 0, ov: null, list: null, glob: null, runs: [], note: null, editing: null, editor: null,
+    dirty: false, gen: 0, stamp: null, dreamActive: false, gsig: null, dsig: null, missing: false };
+  let apiKey = "", timer = 0, qTimer = 0, ticking = false, opener = null;
   try { apiKey = sessionStorage.getItem("basalt.key") || ""; } catch (e) { /* restricted storage */ }
+  try { const s = localStorage.getItem("basalt.notes.sort"); if (SORTS.includes(s)) S.sort = s; } catch (e) { /* restricted storage */ }
   // the stamp poll runs only while the Notes tab is on screen (no shell = always)
   const shown = () => !document.hidden && !(typeof window !== "undefined" && window.basaltTab && window.basaltTab() !== "notes");
   const status = (t, bad) => { $("#nt-status").textContent = t; $("#nt-status").dataset.s = bad ? "err" : ""; };
+  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 860px)").matches;
+  const now = () => Date.now() / 1000;
 
   async function call(path, body) {
     const o = { cache: "no-store", headers: apiKey ? { Authorization: `Bearer ${apiKey}` } : {} };
@@ -237,54 +501,126 @@ function boot() {
   }
   async function get(path) {
     const r = await call(path);
-    if (!r.ok) throw new Error((r.data && r.data.error && r.data.error.message) || `HTTP ${r.status}`);
+    if (!r.ok) throw Object.assign(new Error((r.data && r.data.error && r.data.error.message) || `HTTP ${r.status}`), { status: r.status });
     return r.data;
   }
   const errText = r => (r.data && r.data.error && (r.data.error.message || r.data.error)) || (r.data && r.data.skipped) || `HTTP ${r.status}`;
+  const resultLine = x => x && x.error ? String(x.error) : "";
   function say(msg, text, bad) { if (msg) { msg.textContent = String(text); msg.className = "nt-msg" + (bad ? " err" : ""); } }
 
-  /* the "Saved · Undo" strip */
+  /* the "Saved · Undo" strip at the top of the detail pane */
   function toast(label, batch) {
     const t = $("#toast");
     if (!batch) { t.hidden = true; return; }
     const undo = btn("Undo", "", async () => {
       const r = await call("notes/undo", { batch });
       t.replaceChildren(el("span", "", r.ok ? `Undone (${r.data.reverted} reverted)` : `Undo failed: ${errText(r)}`));
-      refreshAll();
+      reloadAll(true);
     });
     t.replaceChildren(el("span", "", label), undo);
     t.hidden = false;
   }
+  function toastText(text) { const x = $("#toast"); x.replaceChildren(el("span", "", text)); x.hidden = false; }
 
-  /* overview, polled */
-  function drawOverview() { renderOverview($("#ov"), S.ov, S.last, slug => { S.cat = S.cat === slug ? "" : slug; S.offset = 0; $("#f-cat").value = S.cat; loadList(); drawOverview(); }, S.cat); }
-  function drawCats() {
-    const sel = $("#f-cat"), cur = S.cat, opts = [el("option", "", "All categories")];
-    opts[0].value = "";
-    for (const c of S.cats) { const o = el("option", "", c); o.value = c; opts.push(o); }
-    sel.replaceChildren(...opts); sel.value = cur;
+  /* routing */
+  const cats = () => ((S.ov && S.ov.stats && S.ov.stats.categories) || []).map(c => c.slug);
+  const defaultCat = () => { const c = cats(); return c.includes("global") ? "global" : c[0] || "all"; };
+  function nav(cat, id, replace) {
+    if (S.dirty && !(S.editing && confirm("Discard unsaved changes?"))) return;
+    const h = routeHash(cat, id);
+    if (location.hash !== h) history[replace ? "replaceState" : "pushState"](null, "", h);
+    applyRoute();
   }
+  function applyRoute() {
+    const r = parseRoute(location.hash), cat = r.cat || defaultCat();
+    if (cat !== S.cat) { S.cat = cat; S.offset = 0; S.glob = null; $("#toast").hidden = true; loadList(); if (cat === "global") loadGlobal(); drawRail(); drawHead(); }
+    if (!S.drawn) { S.drawn = true; drawDetail(); }
+    if (r.id !== S.sel || (r.id === null && S.editing === null && S.note)) {
+      S.sel = r.id; S.note = null; S.editing = null; S.dirty = false;
+      if (r.id) openNote(r.id); else { drawDetail(); drawList(); }
+    } else drawList();
+    drawLayout();
+    autoOpen();
+  }
+  // desktop: a category route without a note opens the category's first note (narrow keeps the list)
+  function autoOpen() {
+    if (S.sel || S.editing || S.q || S.missing || narrow() || !S.list || S.listCat !== S.cat || S.listQ) return;
+    const first = S.list.notes[0];
+    if (first && parseRoute(location.hash).id === null) nav(S.cat, first.note, true);
+  }
+  const drawLayout = () => { $("#notes-root").dataset.open = S.sel || S.editing ? "1" : "0"; };
+
+  /* drawing */
+  function drawRail() {
+    renderRail($("#nt-rail"), S.ov, S.cat, c => nav(c, null));
+    renderCatSelect($("#f-cat"), S.ov, S.cat);
+    const g = (S.ov && S.ov.global) || {}, m = $("#nt-nmeter");
+    m.replaceChildren(...(S.cat === "global" && num(g.tokens) && num(g.cap) ? [gmeter(g.tokens, g.cap, g.target), el("div", "nt-rt", `${g.tokens} / ${g.cap} tok`)] : []));
+  }
+  function chipUpdate() {
+    const chip = $("#dream-chip"), d = S.ov && S.ov.dream;
+    chip.hidden = !d;
+    if (!d) return;
+    chip.dataset.s = d.active ? "run" : "idle";
+    $("#dream-chip-t").textContent = chipText(d, S.runs[0] || null, Date.now());
+  }
+  function drawHead() {
+    if (S.missing) { $("#nt-lh").replaceChildren(); return; }
+    const row = S.ov && S.ov.stats ? (S.ov.stats.categories || []).find(c => c.slug === S.cat) : null;
+    const count = S.list ? (S.q ? S.list.notes.length : S.list.total) : 0;
+    renderListHead($("#nt-lh"), { cat: S.cat, q: S.q, count, about: row && row.about });   // always the box's current query
+    $("#nt-gprev").hidden = S.q || S.cat !== "global";
+  }
+  function drawList() {
+    const box = $("#nt-rows");
+    if (S.missing) { box.replaceChildren(el("p", "nt-none", "This model has no notes (--mini-tools-notes).")); renderPager($("#pager"), 0, 0, PAGE); return; }
+    if (!S.list) return;
+    const lq = S.listQ, order = railOrder(S.ov);   // rows are shown for the query they were fetched with
+    if (lq) { const sp = splitResults(S.list.notes, lq); S.ids = [...groupResults(sp.literal, order).flatMap(g => g.rows), ...sp.related].map(n => n.note); }
+    else S.ids = S.list.notes.map(n => n.note);
+    renderList(box, S.list, { sel: S.sel, q: lq, cat: S.cat, order, grouped: !!lq, showCat: S.cat === "all" || S.cat === "deleted", now: now(),
+      pick: n => nav(lq || S.cat === "all" || S.cat === "deleted" ? (lq ? n.category : S.cat) : S.cat, n.note) });
+    renderPager($("#pager"), lq ? 0 : S.list.total, S.offset, PAGE, o => { S.offset = o; loadList(); $("#nt-rows").scrollTop = 0; });
+    drawHead();
+  }
+  function drawDetail() {
+    const box = $("#detail"), d = { category: ["all", "deleted"].includes(S.cat) ? "" : S.cat, kind: S.cat === "mistakes" ? "mistake" : S.cat === "global" ? "pref" : "fact" };
+    S.editor = null;
+    if (S.missing) { box.replaceChildren(); return; }
+    if (S.editing === "new") S.editor = renderEditor(box, null, handlers(d));
+    else if (S.note && S.editing === "edit") S.editor = renderEditor(box, S.note, handlers(d));
+    else if (S.note) renderDetail(box, S.note, { ...handlers(d), q: S.q });
+    else box.replaceChildren(el("p", "nt-none", "Select a note to read it. Press n to write one, / to search."));
+    if (S.editor) S.editor.focus();
+  }
+
+  /* loading */
   async function loadOverview() {
     try {
       S.ov = await get("notes/overview");
+      S.missing = false;
       status("");
-      S.cats = ((S.ov.stats || {}).categories || []).map(c => c.slug);
-      const live = (S.ov.stats || {}).live;
+      const live = S.ov.stats && S.ov.stats.live;
       $("#tab-count-notes").textContent = num(live) ? String(live) : "";
-      drawCats(); drawOverview();
       const d = S.ov.dream, was = S.dreamActive;
       S.dreamActive = !!(d && d.active);
+      drawRail(); chipUpdate();
+      if (!S.routed) { S.routed = true; applyRoute(); loadDreamLog(); }
       const sig = json(d);
-      if (sig !== S.dsig) { S.dsig = sig; renderDreamHead(); }
-      $("#dream-sub").textContent = dreamLabel(d);
-      if (was && !S.dreamActive) refreshAll();
-      if (S.ov.global && S.ov.global.rev !== S.rev) { S.rev = S.ov.global.rev; loadGlobal(); }
-    } catch (e) { if (!e.locked) status(`Offline · ${e.message}`, true); }
+      if (sig !== S.dsig) { S.dsig = sig; if (!$("#nt-drawer").hidden) drawDrawer(); }
+      if (was && !S.dreamActive) reloadAll(true);
+      const g = S.ov.global;
+      if (g && json(g.rev) !== S.gsig && S.cat === "global") loadGlobal();
+    } catch (e) {
+      if (e.locked) return;
+      if (e.status === 404) { S.missing = true; status(""); chipUpdate(); $("#dream-chip").hidden = true; drawList(); drawDetail(); $("#nt-lh").replaceChildren(); return; }
+      status(`Offline · ${e.message}`, true);
+    }
   }
   // /notes/stamp every 3 s (2 s while a dream runs); the rest is fetched only when it moved
   async function tick() {
     clearTimeout(timer);
-    if (!shown() || ticking) return;
+    if (!shown() || ticking || S.missing) return;
     ticking = true;
     try {
       const st = await get("notes/stamp");
@@ -293,125 +629,157 @@ function boot() {
         const first = S.stamp === null;
         S.stamp = st.stamp;
         await loadOverview();
-        if (!first) { loadList(); loadGlobal(); loadDreamLog(); refreshDetail(); }
+        if (!first) { loadList(); if (S.cat === "global") loadGlobal(); loadDreamLog(); refreshDetail(); }
       } else if (S.dreamActive) await loadOverview();
-    } catch (e) { if (!e.locked) status(`Offline · ${e.message}`, true); }
+    } catch (e) {
+      if (e.status === 404) await loadOverview(); else if (!e.locked) status(`Offline · ${e.message}`, true);
+    }
     ticking = false;
     clearTimeout(timer);
-    if (shown()) timer = setTimeout(tick, S.dreamActive ? 2000 : 3000);
+    if (shown() && !S.missing) timer = setTimeout(tick, S.dreamActive ? 2000 : 3000);
   }
   // the open note changed under the user: reload it, or when the form was edited say so
   async function refreshDetail() {
     const n = S.note;
-    if (!n) return;
+    if (!n || S.sel !== n.note) return;
+    const gen = S.gen;
     try {
-      const cur = await get(`notes/note?id=${encodeURIComponent(n.id)}`);
+      const cur = await get(`notes/note?id=${n.note}`);
+      if (gen !== S.gen) return;     // the note was opened or written meanwhile
       if (cur.revs === n.revs && cur.updated === n.updated && cur.deleted === n.deleted) return;
       if (S.dirty) {
         const stale = $("#stale");
-        stale.replaceChildren(el("span", "", "This note changed elsewhere — reload"), btn("Reload", "", () => openNote(n.id)));
+        stale.replaceChildren(el("span", "", "This note changed elsewhere — "), btn("Reload", "", () => openNote(n.note)));
         stale.hidden = false;
-      } else openNote(n.id);
+      } else { S.note = cur; drawDetail(); }
     } catch (e) { /* the stamp poll reports */ }
   }
-
-  /* list and detail */
   async function loadList() {
-    const q = new URLSearchParams({ limit: String(S.q ? 20 : S.limit), offset: String(S.offset), deleted: S.del ? "1" : "0" });
-    if (S.cat) q.set("category", S.cat);
+    const q = new URLSearchParams({ limit: String(S.q ? SEARCH_MAX : PAGE), offset: String(S.q ? 0 : S.offset) });
     if (S.q) q.set("q", S.q);
+    else {
+      q.set("deleted", S.cat === "deleted" ? "1" : "0"); q.set("sort", S.sort);
+      if (S.cat && S.cat !== "all" && S.cat !== "deleted") q.set("category", S.cat);
+    }
+    const asked = S.q, want = `${S.cat}|${S.q}`;
     try {
       const d = await get(`notes/list?${q}`);
-      renderList($("#nt-rows"), d, S.sel, id => openNote(id, true));
-      $("#list-count").textContent = S.q ? `${d.notes.length} of ${d.total} match` : `${d.total} note${d.total === 1 ? "" : "s"}`;
-      renderPager($("#pager"), S.q ? 0 : d.total, S.offset, S.limit, o => { S.offset = o; loadList(); });
-    } catch (e) { if (!e.locked) $("#list-count").textContent = e.message; }
+      if (want !== `${S.cat}|${S.q}`) return;       // a newer category or query is on its way
+      S.list = d; S.listQ = asked; S.listCat = S.cat;
+      drawList();
+      autoOpen();
+    } catch (e) { if (!e.locked && e.status !== 404) status(e.message, true); }
   }
-  const handlers = () => ({
-    cats: S.cats,
-    touch() { S.dirty = true; },
-    async create(f, msg) {
-      const body = { category: f.category, text: f.text, kind: f.kind };
-      if (f.title) body.title = f.title;
-      const r = await call("notes/create", body);
-      if (!r.ok) return say(msg, errText(r), true);
-      const res = r.data.result || {};
-      say(msg, resultLine(res), !!res.error);
-      if (!res.error) { toast(`Saved ${res.id || ""}`, r.data.batch); refreshAll(); if (res.id) openNote(res.id); }
-    },
-    async save(f, msg) {
-      const n = S.note, body = { id: n.id };
-      for (const k of ["title", "text", "kind", "category"]) if (f[k] !== n[k]) body[k] = f[k];
-      if (Object.keys(body).length === 1) return say(msg, "Nothing changed.");
-      const r = await call("notes/edit", body);
-      if (!r.ok) return say(msg, errText(r), true);
-      S.dirty = false;
-      const bad = (r.data.results || []).find(x => x && x.error);
-      say(msg, bad ? resultLine(bad) : "", !!bad);
-      if (!bad) toast("Saved", r.data.batch);
-      refreshAll(); openNote((r.data.results || []).map(x => x && x.id).find(Boolean) || n.id);
-    },
-    async del(why, msg) {
-      const r = await call("notes/delete", { id: S.note.id, why: why || "deleted in the notes page" });
-      if (!r.ok || (r.data.result || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
-      toast("Deleted", r.data.batch); refreshAll(); openNote(S.note.id);
-    },
-    async restore(msg) {
-      const r = await call("notes/restore", { id: S.note.id });
-      if (!r.ok || (r.data.result || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
-      toast("Restored", r.data.batch); refreshAll(); openNote(S.note.id);
-    },
-    async revert(rev) {
-      const r = await call("notes/revert", { rev });
-      if (!r.ok || (r.data.result || {}).error) return toastText(r.ok ? resultLine(r.data.result) : errText(r));
-      toast(`Reverted rev ${rev}`, r.data.batch); refreshAll(); openNote(S.note.id);
-    },
-  });
-  function toastText(t) { const x = $("#toast"); x.replaceChildren(el("span", "", t)); x.hidden = false; }
-  const narrow = () => typeof matchMedia === "function" && matchMedia("(max-width: 860px)").matches;
-  const toDetail = () => { if (narrow()) { const d = $("#nt-detail"); if (d && d.scrollIntoView) d.scrollIntoView({ block: "start", behavior: "smooth" }); } };
-  async function openNote(id, scroll) {
-    S.sel = id;
+  async function loadGlobal() {
     try {
-      S.note = await get(`notes/note?id=${encodeURIComponent(id)}`);
-      S.dirty = false; $("#stale").hidden = true;
-      $("#detail-title").textContent = S.note.title;
-      $("#detail-sub").textContent = S.note.id;
-      renderDetail($("#detail"), S.note, handlers());
-      loadList();
-      if (scroll) toDetail();
-    } catch (e) { if (!e.locked) toastText(e.message); }
+      const g = await get("notes/global");
+      S.glob = g; S.gsig = json(g.rev);
+      renderGlobalPreview($("#nt-gprev"), g);
+    } catch (e) { /* the overview poll reports */ }
   }
-  function newNote(scroll) {
-    S.sel = null; S.note = null; S.dirty = false; $("#stale").hidden = true;
-    $("#detail-title").textContent = "New note"; $("#detail-sub").textContent = "";
-    renderDetail($("#detail"), null, handlers());
-    loadList();
-    if (scroll) toDetail();
+  async function loadDreamLog() {
+    try { S.runs = (await get("notes/dream/log?limit=20")).runs || []; chipUpdate(); if (!$("#nt-drawer").hidden) drawRuns(); } catch (e) { /* the overview poll reports */ }
+  }
+  async function openNote(id) {
+    S.sel = noteNum(id);
+    try {
+      const gen = ++S.gen, n = await get(`notes/note?id=${S.sel}`);
+      if (S.sel !== n.note || gen !== S.gen) return;
+      S.note = n; S.dirty = false; S.editing = null; $("#stale").hidden = true;
+      drawDetail(); drawList(); drawLayout();
+      if (narrow() && typeof window !== "undefined" && window.scrollTo) window.scrollTo(0, 0);
+    } catch (e) { if (!e.locked) { toastText(e.message); S.note = null; drawDetail(); } }
+  }
+  function reloadAll(withNote) {
+    loadOverview(); loadList(); loadDreamLog();
+    if (S.cat === "global") loadGlobal();
+    if (withNote && S.sel) refreshDetail();
   }
 
-  /* global block and dream */
-  async function loadGlobal() {
-    try { const g = await get("notes/global"); renderGlobal($("#glob"), g); $("#glob-sub").textContent = `rev ${g.rev} · ${g.tokens} / ${g.cap} tokens`; } catch (e) { /* the overview poll reports */ }
-  }
-  function dreamHandlers() {
+  /* writes */
+  function handlers(defaults) {
     return {
-      async run(msg) {
-        const r = await call("notes/dream/run", {});
-        say(msg, r.ok ? "Dream started." : `Not started: ${(r.data && (r.data.skipped || (r.data.error && r.data.error.message))) || r.status}`, !r.ok);
-        loadOverview();
+      cats: cats(), defaults, q: S.q,
+      touch() { S.dirty = true; },
+      edit() { S.editing = "edit"; S.dirty = false; drawDetail(); drawLayout(); },
+      cancel() { cancelEdit(); },
+      open(id) { const n = noteNum(id), c = String(id).split("#")[0]; nav(c && String(id).includes("#") ? c : S.cat, n); },
+      async save(f, msg) {
+        if (S.editing === "new") {
+          const body = { category: f.category, text: f.text, kind: f.kind };
+          if (f.title) body.title = f.title;
+          const r = await call("notes/create", body);
+          if (!r.ok) return say(msg, errText(r), true);
+          const res = r.data.result || {};
+          if (res.error) return say(msg, resultLine(res), true);
+          S.dirty = false; S.editing = null;
+          toast(`Saved ${res.id || ""}`, r.data.batch); reloadAll();
+          if (res.id) nav(String(res.id).split("#")[0], noteNum(res.id)); else { drawDetail(); drawLayout(); }
+          return;
+        }
+        const n = S.note, body = { id: n.id };
+        for (const k of ["title", "text", "kind", "category"]) if (f[k] !== n[k]) body[k] = f[k];
+        if (Object.keys(body).length === 1) return say(msg, "Nothing changed.");
+        const r = await call("notes/edit", body);
+        if (!r.ok) return say(msg, errText(r), true);
+        const bad = (r.data.results || []).find(x => x && x.error);
+        if (bad) return say(msg, resultLine(bad), true);
+        S.dirty = false; S.editing = null;
+        toast(`Saved ${n.id}`, r.data.batch); reloadAll();
+        await openNote(n.note);
+        if (S.note && !["all", "deleted"].includes(S.cat) && S.note.category !== S.cat) nav(S.note.category, S.note.note, true);
       },
-      async cancel(msg) { const r = await call("notes/dream/cancel", {}); say(msg, r.ok ? (r.data.cancelled ? "Cancelling." : "Nothing to cancel.") : errText(r), !r.ok); loadOverview(); },
+      async del(why, msg) {
+        const r = await call("notes/delete", { id: S.note.id, why: why || "deleted in the notes page" });
+        if (!r.ok || (r.data.result || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
+        toast("Deleted", r.data.batch); reloadAll(); openNote(S.note.note);
+      },
+      async restore(msg) {
+        const r = await call("notes/restore", { id: S.note.id });
+        if (!r.ok || (r.data.result || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
+        toast("Restored", r.data.batch); reloadAll(); openNote(S.note.note);
+      },
+      async revert(rev) {
+        const r = await call("notes/revert", { rev });
+        if (!r.ok || (r.data.result || {}).error) return toastText(r.ok ? resultLine(r.data.result) : errText(r));
+        toast(`Reverted rev ${rev}`, r.data.batch); reloadAll(); openNote(S.note.note);
+      },
     };
   }
-  function renderDreamHead() {
-    if (!S.ov) return;
-    renderDreamLog(renderDream($("#dream"), S.ov.dream, dreamHandlers()).log, S.runs, logHandlers());
+  function cancelEdit() {
+    if (S.dirty && !confirm("Discard unsaved changes?")) return;
+    S.dirty = false;
+    if (S.editing === "new") { S.editing = null; S.note = null; nav(S.cat, null, true); return; }
+    S.editing = null; drawDetail(); drawLayout();
   }
-  function logHandlers() {
-    return {
+  function newNote() {
+    if (S.dirty && !confirm("Discard unsaved changes?")) return;
+    S.editing = "new"; S.dirty = false; S.sel = null; S.note = null;
+    if (location.hash !== routeHash(S.cat)) history.replaceState(null, "", routeHash(S.cat));
+    $("#stale").hidden = true;
+    drawDetail(); drawList(); drawLayout();
+  }
+
+  /* dream drawer */
+  let drawerRefs = null;
+  function drawDrawer() {
+    const keep = (m, t, bad) => { S.dmsg = { t, bad }; say(m, t, bad); };    // the message survives the redraw when the state moves
+    drawerRefs = renderDrawer($("#nt-drawer"), S.ov && S.ov.dream, {
+      close: closeDrawer,
+      async run(msg) {
+        const r = await call("notes/dream/run", {});
+        keep(msg, r.ok ? "Dream started." : `Not started: ${(r.data && (r.data.skipped || (r.data.error && r.data.error.message))) || r.status}`, !r.ok);
+        loadOverview();
+      },
+      async cancel(msg) { const r = await call("notes/dream/cancel", {}); keep(msg, r.ok ? (r.data.cancelled ? "Cancelling." : "Nothing to cancel.") : errText(r), !r.ok); loadOverview(); },
+    });
+    if (S.dmsg) say(drawerRefs.msg, S.dmsg.t, S.dmsg.bad);
+    drawRuns();
+  }
+  function drawRuns() {
+    if (!drawerRefs) return;
+    renderRuns(drawerRefs.runs, S.runs, {
       async ops(run, slot) {
-        if (slot.children.length) { slot.replaceChildren(); return; }
         const r = await call(`notes/batch?id=${encodeURIComponent(run)}`);
         if (r.ok) renderBatch(slot, r.data); else slot.replaceChildren(el("div", "nt-msg err", errText(r)));
       },
@@ -419,18 +787,69 @@ function boot() {
         if (!confirm(`Undo dream run ${run}?`)) return;
         const r = await call("notes/undo", { batch: run });
         slot.replaceChildren(el("div", r.ok ? "nt-msg" : "nt-msg err", r.ok ? `Undone (${r.data.reverted} reverted)` : errText(r)));
-        refreshAll();
+        reloadAll(true);
       },
-    };
+    });
   }
-  async function loadDreamLog() {
-    try {
-      S.runs = (await get("notes/dream/log?limit=20")).runs || [];
-      S.last = S.runs[0] || null;
-      renderDreamHead(); drawOverview();
-    } catch (e) { /* the overview poll reports */ }
+  function openDrawer() {
+    if (!S.ov || !S.ov.dream) return;
+    opener = document.activeElement;
+    S.dmsg = null; drawDrawer(); loadDreamLog();
+    $("#nt-drawer").hidden = false; $("#nt-scrim").hidden = false;
+    const c = $("#nt-drawer").querySelector("[data-close]");
+    if (c && c.focus) c.focus();
   }
-  function refreshAll() { loadList(); loadGlobal(); loadDreamLog(); loadOverview(); }
+  function closeDrawer() {
+    $("#nt-drawer").hidden = true; $("#nt-scrim").hidden = true;
+    const o = $("#dream-chip");
+    if (o && o.focus) o.focus();
+    opener = null;
+  }
+
+  /* search, sort, keyboard */
+  function setQuery(v) {
+    S.q = v.trim(); S.offset = 0;
+    $("#f-sort").disabled = !!S.q;
+    drawHead(); loadList();
+  }
+  function clearSearch() {
+    const f = $("#f-q");
+    clearTimeout(qTimer);
+    f.value = "";
+    if (f.blur) f.blur();
+    if (S.q) setQuery("");
+  }
+  function ctxNow() {
+    const a = document.activeElement, tag = a && a.tagName;
+    return { tab: typeof window !== "undefined" && window.basaltTab ? window.basaltTab() : "notes", drawer: !$("#nt-drawer").hidden,
+      typing: !!a && (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || a.isContentEditable === true),
+      chat: !!(a && a.closest && a.closest(".bxc")), editing: !!S.editing, q: S.q, searchFocus: a === $("#f-q"),
+      canEdit: !!S.note && !S.note.deleted, narrow: narrow(), open: !!(S.sel || S.editing) };
+  }
+  function onKey(ev) {
+    const act = keyAction(ev, ctxNow());
+    if (!act) return;
+    const step = d => { const id = moveSel(S.ids || [], S.sel, d); if (id != null && id !== S.sel) { const row = (S.list.notes || []).find(n => n.note === id); nav(S.q && row ? row.category : S.cat, id, true); } };
+    ev.preventDefault();
+    if (act === "focus-search") { $("#f-q").focus(); $("#f-q").select && $("#f-q").select(); }
+    else if (act === "next") step(1);
+    else if (act === "prev") step(-1);
+    else if (act === "edit") { S.editing = "edit"; S.dirty = false; drawDetail(); drawLayout(); }
+    else if (act === "new") newNote();
+    else if (act === "save") { if (S.editor) S.editor.save(); }
+    else if (act === "close-drawer") closeDrawer();
+    else if (act === "cancel-edit") cancelEdit();
+    else if (act === "clear-search") clearSearch();
+    else if (act === "back") nav(S.cat, null);
+  }
+  function trapTab(ev) {
+    if (ev.key !== "Tab") return;
+    const f = Array.from($("#nt-drawer").querySelectorAll("button:not(:disabled), summary, input, select, textarea"));
+    if (!f.length) return;
+    const first = f[0], last = f[f.length - 1];
+    if (ev.shiftKey && document.activeElement === first) { ev.preventDefault(); last.focus(); }
+    else if (!ev.shiftKey && document.activeElement === last) { ev.preventDefault(); first.focus(); }
+  }
 
   /* wiring */
   $("#auth").onsubmit = e => {
@@ -438,13 +857,39 @@ function boot() {
     try { sessionStorage.setItem("basalt.key", apiKey); } catch (x) { /* restricted storage */ }
     start();
   };
-  $("#f-cat").onchange = () => { S.cat = $("#f-cat").value; S.offset = 0; loadList(); drawOverview(); };
-  $("#f-del").onchange = () => { S.del = $("#f-del").checked; S.offset = 0; loadList(); };
-  $("#f-q").oninput = () => { clearTimeout(qTimer); qTimer = setTimeout(() => { S.q = $("#f-q").value.trim(); S.offset = 0; loadList(); }, 300); };
-  $("#new-note").onclick = () => newNote(true);
+  $("#f-cat").onchange = () => nav($("#f-cat").value, null);
+  $("#f-sort").value = S.sort;
+  $("#f-sort").onchange = () => {
+    const v = $("#f-sort").value;
+    if (!SORTS.includes(v)) return;
+    S.sort = v; S.offset = 0;
+    try { localStorage.setItem("basalt.notes.sort", v); } catch (e) { /* restricted storage */ }
+    loadList();
+  };
+  $("#f-q").oninput = () => {
+    clearTimeout(qTimer);
+    const v = $("#f-q").value.trim();
+    if (v !== S.q) { S.q = v; $("#f-sort").disabled = !!v; drawHead(); }   // the header names exactly what the box holds
+    qTimer = setTimeout(() => setQuery($("#f-q").value), 300);
+  };
+  $("#new-note").onclick = newNote;
+  $("#nt-back").onclick = () => nav(S.cat, null);
+  $("#dream-chip").onclick = openDrawer;
+  $("#nt-scrim").onclick = closeDrawer;
+  $("#nt-drawer").onkeydown = trapTab;
+  document.addEventListener("keydown", onKey);
   document.addEventListener("visibilitychange", () => { if (!document.hidden) tick(); else clearTimeout(timer); });
-  if (typeof window !== "undefined" && window.addEventListener) window.addEventListener("basalt:tab", e => { if (e.detail === "notes") tick(); else clearTimeout(timer); });
-  function start() { S.stamp = null; tick(); loadList(); loadGlobal(); loadDreamLog(); newNote(); if (!shown()) loadOverview(); }
+  if (typeof window !== "undefined" && window.addEventListener) {
+    window.addEventListener("basalt:tab", e => { if (e.detail === "notes") { tick(); applyRoute(); } else clearTimeout(timer); });
+    const onHash = () => { if (shown() && S.ov) applyRoute(); };
+    window.addEventListener("hashchange", onHash);
+    window.addEventListener("popstate", onHash);
+  }
+  function start() {
+    S.stamp = null; S.missing = false; S.routed = false;
+    tick();
+    if (!shown()) loadOverview();
+  }
   start();
 }
 

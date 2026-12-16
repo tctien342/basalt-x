@@ -199,41 +199,43 @@
 
 <!-- ============ Notes ============ -->
 <section class="view nt-page" id="view-notes" role="tabpanel" aria-label="Notes">
-  <div class="nt-head"><span class="nt-status" id="nt-status" role="status"></span></div>
-  <main class="nt-lay" id="notes-root">
-    <section class="card nt-ov" aria-label="Store">
-      <div class="nt-ov-body" id="ov"></div>
-    </section>
+  <div class="nt-bar">
+    <div class="nt-search">
+      <input id="f-q" type="search" placeholder="Search all notes" aria-label="Search all notes" aria-keyshortcuts="/" maxlength="300" autocomplete="off">
+      <kbd aria-hidden="true">/</kbd>
+    </div>
+    <label class="nt-sort"><span>Sort</span>
+      <select id="f-sort"><option value="updated">Updated</option><option value="hits">Hits</option><option value="created">Created</option></select>
+    </label>
+    <span class="nt-status" id="nt-status" role="status"></span>
+    <span class="grow"></span>
+    <button type="button" class="nt-chip" id="dream-chip" aria-haspopup="dialog" hidden><i></i><span id="dream-chip-t"></span></button>
+    <button type="button" class="btn primary" id="new-note" aria-keyshortcuts="n">+ New note</button>
+  </div>
+  <main class="nt-lay" id="notes-root" data-open="0">
+    <nav class="card nt-rail" aria-label="Categories" id="nt-rail"></nav>
 
     <section class="card nt-list" aria-label="Notes">
-      <div class="hd"><b>Notes</b><span id="list-count"></span></div>
-      <div class="nt-filters">
-        <input id="f-q" type="search" placeholder="Search notes" aria-label="Search notes" maxlength="300">
+      <div class="nt-narrow">
         <select id="f-cat" aria-label="Category"></select>
-        <label class="nt-check"><input id="f-del" type="checkbox"> Deleted</label>
-        <button type="button" class="btn primary" id="new-note">New note</button>
+        <div id="nt-nmeter"></div>
       </div>
+      <div class="nt-lh" id="nt-lh"></div>
+      <div id="nt-gprev" hidden></div>
       <div class="nt-rows" id="nt-rows"></div>
       <div class="nt-pager" id="pager"></div>
     </section>
 
     <section class="card nt-detail" id="nt-detail" aria-label="Note detail">
-      <div class="hd"><b id="detail-title">Note</b><span id="detail-sub"></span></div>
+      <button type="button" class="btn ghost nt-back" id="nt-back">← Back</button>
       <div class="nt-toast" id="toast" role="status" hidden></div>
       <div class="nt-toast" id="stale" role="status" hidden></div>
       <div class="nt-body" id="detail"></div>
     </section>
-
-    <section class="card nt-glob" aria-label="Global block">
-      <div class="hd"><b>Global block</b><span id="glob-sub"></span></div>
-      <div class="nt-body" id="glob"></div>
-    </section>
-
-    <section class="card nt-dream" aria-label="Dream">
-      <div class="hd"><b>Dream</b><span id="dream-sub"></span></div>
-      <div class="nt-body" id="dream"></div>
-    </section>
   </main>
+
+  <div class="nt-scrim" id="nt-scrim" hidden></div>
+  <aside class="nt-drawer" id="nt-drawer" role="dialog" aria-modal="true" aria-label="Dream" hidden></aside>
 </section>
 
 </body>

@@ -20,6 +20,10 @@ for (const [p, want] of [["/", "overview"], ["", "overview"], ["/api-monitor", "
   assert.equal(routeOf(p, ""), want, p);
 // unknown hashes fall back to the path
 assert.equal(routeOf("/notes", "#nope"), "notes");
+// notes sub-routes belong to the notes tab (the first hash segment decides); the aliases still work
+for (const h of ["#notes/mistakes/3", "#notes/all", "#notes/deleted/12", "#/notes/a%2Fb/9", "#NOTES/x"]) assert.equal(routeOf("/", h), "notes", h);
+assert.equal(routeOf("/", "#notes/mistakes/3"), "notes"); assert.equal(routeOf("/api-monitor", "#notes/mistakes/3"), "notes");
+assert.equal(routeOf("/", "#api-monitor/x"), "monitor"); assert.equal(routeOf("/", "#overview"), "overview");
 assert.equal(routeOf("/", "#x"), "overview");
 // tab links: the page root next to the current path, plus the hash
 for (const [p, want] of [["/", "/#notes"], ["/notes", "/#notes"], ["/api-monitor", "/#notes"], ["/monitor.html", "/#notes"],
@@ -84,6 +88,11 @@ p.loc.hash = "#overview"; p.listeners.popstate();
 assert.deepEqual(shown(p), ["view-overview"]);
 p.loc.hash = "#notes"; p.listeners.hashchange();
 assert.deepEqual(shown(p), ["view-notes"]);
+// a notes sub-route change does not switch tab on its own (no new basalt:tab event)
+const tabEvents = p.events.filter(e => e[0] === "basalt:tab").length;
+p.loc.hash = "#notes/mistakes/3"; p.listeners.hashchange(); p.listeners.popstate();
+assert.deepEqual(shown(p), ["view-notes"]);
+assert.equal(p.events.filter(e => e[0] === "basalt:tab").length, tabEvents);
 // arrow keys move between tabs (wrapping) and focus the tab
 p.links[2].l.keydown({ key: "ArrowRight", preventDefault() {} });
 assert.deepEqual(shown(p), ["view-overview"]);

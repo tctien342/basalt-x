@@ -1,5 +1,5 @@
 "use strict";
-/* The shell: three tabs (Overview, API Monitor, Notes) in one page, deep-linkable as #overview / #monitor / #notes; the old
+/* The shell: three tabs (Overview, API Monitor, Notes) in one page, deep-linkable as #overview / #monitor / #notes (the notes view owns what follows: #notes/<category>/<id>); the old
    paths (/, /api-monitor, /monitor.html, /notes) land on their tab. Also the light/dark theme switch. No data polling here:
    each tab's script asks basaltTab() and listens for "basalt:tab". */
 const TABS = ["overview", "monitor", "notes"];
@@ -8,7 +8,7 @@ const ALIASES = { "api-monitor": "monitor", requests: "monitor", console: "overv
 
 // the tab for a location: the hash wins, then the path's last segment, else Overview
 function routeOf(pathname, hash) {
-  const h = String(hash || "").replace(/^#\/?/, "").toLowerCase();
+  const h = String(hash || "").replace(/^#\/?/, "").split("/")[0].toLowerCase();   // #notes/mistakes/3 is the notes tab
   const fromHash = ALIASES[h] || h;
   if (TABS.includes(fromHash)) return fromHash;
   const seg = String(pathname || "").replace(/\/+$/, "").split("/").pop().toLowerCase();
