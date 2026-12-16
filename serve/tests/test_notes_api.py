@@ -607,6 +607,29 @@ class Http(unittest.TestCase):
         self.assertEqual(self.post("/notes/create", {"category": "ops", "text": "with key"}, headers=auth)[0], 200)
         self.assertEqual(self.get("/health")[0], 200)
 
+    def test_notes_global_is_the_block_a_new_conversation_gets_and_an_edit_reaches_only_new_ones(self):
+        s = self.start()
+        put_all(s, ["Always answer briefly"], "global", kind="pref")
+        put_all(s, ["The deploy key rotates"], "ops")
+        first = [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]
+        prepared = {}
+        out = self.svc._with_notes(first, prepared)
+        block = self.get("/notes/global")[1]["text"]
+        self.assertIn("global#1", block)
+        self.assertEqual(prepared["notes_block"], block)
+        self.assertEqual(out, [first[0], {"role": "system", "content": block}, first[1]])
+        status, edit = self.post("/notes/edit", {"id": "global#1", "text": "Always answer in Vietnamese"})
+        self.assertEqual(status, 200, edit)
+        new_block = self.get("/notes/global")[1]
+        self.assertNotEqual(new_block["text"], block)
+        self.assertEqual(new_block["rev"], 2)
+        again = {}                                                   # the same conversation, one request later
+        self.assertEqual(self.svc._with_notes(first, again)[1]["content"], block)
+        self.assertEqual(again["notes_block"], block)
+        other, fresh = [{"role": "system", "content": "S"}, {"role": "user", "content": "a new topic"}], {}
+        self.assertEqual(self.svc._with_notes(other, fresh)[1]["content"], new_block["text"])
+        self.assertEqual(fresh["notes_block"], new_block["text"])
+
     def test_the_page_is_served_without_a_key(self):
         self.start(api_key="s3cret")
         if not (ROOT / "serve" / "web" / "notes.html").is_file():
