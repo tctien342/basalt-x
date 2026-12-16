@@ -370,6 +370,13 @@ bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::f
             }
             rt.sp.should_stop = nullptr;
             if (cut > 0) rt.sp.set_stage(0, -1, nullptr);   // (a cut pass ran the chain's first layers only: the whole chain again)
+            // a loan taken in the pass laid the prompt paths' buffers out for the pockets' sessions (their QSA block lists and
+            // staging are sized by the session's cells): the next read lays them out again for its own session, or a long
+            // slot's read of the same chunk would run on the pockets' layout past its end
+            for (auto& p : rt.pf_parts) {
+                p.first_now = -1;
+                p.own_now = false;
+            }
         }
     } rebind{*this, cut};
     if (cut > 0) {   // EMB at an inner layer: the chain ends after layer cut - 1 and its final rows go to the hook as the last layer's would
