@@ -1,6 +1,8 @@
 "use strict";
-/* Quick-chat panel: a floating chat with the engine's own /v1/chat/completions and a few client-side tools
-   (stats, notes, approved settings). Self-contained; every model/tool/note string is shown with textContent only. */
+/* Quick-chat: collapsed it is an orb (bottom right) that shows by state whether the chat is thinking, answering, waiting for an
+   Approve, or failed; open it is a panel talking to the engine's own /v1/chat/completions with a few client-side tools (stats,
+   notes, approved settings). Self-contained; every model/tool/note string reaches the page as text: assistant replies and
+   reasoning go through md.js (window.BasaltMD, builds DOM nodes), everything else via textContent. */
 (() => {
   const STORE = "basalt.chat.v1", MAX_MSGS = 200, MAX_ROUNDS = 12, RESULT_MAX = 6000;
   const DEFAULT_MODEL = "qwen3.8-flash-next", DEFAULT_TEMP = 0.7, EFFORTS = ["max", "high", "medium", "low", "none"];
@@ -46,15 +48,41 @@
       "dream_run, dream_cancel.", { setting: { type: "string", enum: Object.keys(SETTINGS) }, value: { description: "only for vram_reserve and pricing" } }, ["setting"]),
   ];
 
+  /* ---- orb state: a pure function of what the chat is doing ---- */
+  // approval wins over everything (the model is waiting for the user); a request in flight is "streaming" once answer tokens
+  // arrive and "thinking" before that (waiting, reasoning, running a tool); a failed request shows "error" until the panel opens
+  const ORB_NAMES = { idle: "Open chat", thinking: "Open chat, thinking", streaming: "Open chat, answering",
+    approval: "Open chat, approval needed", error: "Open chat, last request failed" };
+  function orbState({ busy, phase, approvals, error, open }) {
+    if (approvals > 0) return "approval";
+    if (busy) return phase === "answer" ? "streaming" : "thinking";
+    return error && !open ? "error" : "idle";
+  }
+
   /* ---- state ---- */
   let st = { model: DEFAULT_MODEL, effort: "max", temp: DEFAULT_TEMP, messages: [] };
-  let busy = false, ctl = null, pending = null;
-  let root, fab, log, status, input, send, modelSel, effortSel, tempIn;
+  let busy = false, ctl = null, pending = null, phase = null, errored = false, shown = "idle";
+  let root, orb, announce, empty, log, status, input, send, modelSel, effortSel, tempIn;
 
   const key = () => { try { return sessionStorage.getItem("basalt.key") || ""; } catch (e) { return ""; } };
   const headers = json => ({ ...(key() ? { Authorization: "Bearer " + key() } : {}), ...(json ? { "Content-Type": "application/json" } : {}) });
   const h = (tag, cls, text) => { const e = document.createElement(tag); if (cls) e.className = cls; if (text != null) e.textContent = text; return e; };
-  const btn = (label, cls, on) => { const b = h("button", "bxc-btn " + (cls || ""), label); b.type = "button"; b.addEventListener("click", on); return b; };
+  const btn = (label, cls, on) => { const b = h("button", "btn " + (cls || ""), label); b.type = "button"; b.addEventListener("click", on); return b; };
+  const isOpen = () => !!root && root.dataset.open === "true";
+  // push the orb's state to the page: data-state (CSS animates by it), its accessible name, and a polite announcement while closed
+  function sync() {
+    if (!orb) return;
+    const s = orbState({ busy, phase, approvals: pending ? 1 : 0, error: errored, open: isOpen() });
+    orb.dataset.state = s;
+    orb.setAttribute("aria-label", ORB_NAMES[s]);
+    orb.title = ORB_NAMES[s].replace("Open chat", "Chat");
+    if (s !== shown && !isOpen()) {
+      if (s === "approval") announce.textContent = "Chat: approval needed";
+      else if (s === "error") announce.textContent = "Chat: the request failed";
+      else if (s === "idle" && (shown === "thinking" || shown === "streaming")) announce.textContent = "Chat: reply ready";
+    }
+    shown = s;
+  }
 
   // a transcript must start at a user turn and answer every tool call
   function tidy(msgs) {
@@ -171,16 +199,17 @@
   };
 
   // nothing is sent until the user clicks Approve; Reject (or Stop / New chat) tells the model so
-  function decide(yes) { if (pending) { const p = pending; pending = null; p.done(yes); } }
+  function decide(yes) { if (pending) { const p = pending; pending = null; p.done(yes); sync(); } }
   function ask(path, body) {
     const card = h("div", "bxc-card bxc-ask");
     const row = h("div", "bxc-row");
     const info = h("span", "bxc-info", "Approve change?");
     card.append(info, h("pre", "bxc-pre", "POST " + path + "\n" + JSON.stringify(body)), row);
     return new Promise(resolve => {
-      pending = { done: yes => { row.replaceChildren(); info.textContent = yes ? "Approved" : "Rejected"; resolve(yes); } };
-      row.append(btn("Approve", "pri", () => decide(true)), btn("Reject", "", () => decide(false)));
-      add(card);
+      pending = { done: yes => { row.replaceChildren(); info.textContent = yes ? "Approved" : "Rejected"; card.dataset.done = yes ? "yes" : "no"; resolve(yes); } };
+      row.append(btn("Approve", "primary", () => decide(true)), btn("Reject", "", () => decide(false)));
+      add(card, true);
+      sync();
     });
   }
   async function changeSetting(a, signal) {
@@ -223,8 +252,11 @@
       const ch = j.choices && j.choices[0];
       if (!ch) return;
       const x = ch.delta || {};
-      a.reasoning += x.reasoning_content || x.reasoning || "";
+      const rs = x.reasoning_content || x.reasoning || "";
+      a.reasoning += rs;
       a.content += x.content || "";
+      if (x.content && phase !== "answer") { phase = "answer"; sync(); }
+      else if (rs && phase === "wait") { phase = "think"; sync(); }
       for (const t of x.tool_calls || []) {
         const c = a.calls[t.index ?? 0] || (a.calls[t.index ?? 0] = { id: "", name: "", args: "" });
         if (t.id) c.id = t.id;
@@ -248,21 +280,24 @@
 
   async function turn(text) {
     if (busy || !text.trim()) return;
+    if (empty) { empty.remove(); empty = null; }
     st.messages.push({ role: "user", content: text });
-    add(render(st.messages[st.messages.length - 1]));
+    add(render(st.messages[st.messages.length - 1]), true);
     save();
     ctl = new AbortController();
+    errored = false;
     setBusy(true);
     let a = null;                                       // the reply being streamed
     try {
       for (let round = 1; round <= MAX_ROUNDS; round++) {
         setStatus("Thinking…");
+        phase = "wait"; sync();
         const live = assistantView();
-        add(live.el);
+        add(live.el, true);
         a = { content: "", reasoning: "", calls: [], finish: null };
-        await stream(ctl.signal, live, a);
+        try { await stream(ctl.signal, live, a); } finally { live.flush(); }
         const calls = a.finish === "tool_calls" ? a.calls.map((c, i) => ({ ...c, id: c.id || "call_" + i })) : [];
-        if (!a.content && !a.reasoning && !calls.length) { live.el.remove(); setStatus("Empty reply.", true); break; }
+        if (!a.content && !a.reasoning && !calls.length) { live.el.remove(); errored = !isOpen(); setStatus("Empty reply.", true); break; }
         const m = { role: "assistant", content: a.content };
         if (a.reasoning) m.reasoning_content = a.reasoning;
         if (calls.length) m.tool_calls = calls.map(c => ({ id: c.id, type: "function", function: { name: c.name, arguments: c.args } }));
@@ -273,6 +308,7 @@
         if (!calls.length) break;
         for (const c of calls) {
           setStatus("Tool: " + c.name);
+          phase = "tool"; sync();
           const t = { role: "tool", tool_call_id: c.id, content: content(await runTool(c, ctl.signal)) };
           st.messages.push(t);
           add(render(t));
@@ -283,11 +319,12 @@
       }
       if (!status.dataset.s) setStatus("");
     } catch (e) {
-      if (e.name !== "AbortError") setStatus(e.message || String(e), true); else setStatus("Stopped.");
+      if (e.name !== "AbortError") { errored = !isOpen(); setStatus(e.message || String(e), true); } else setStatus("Stopped.");
       if (a && (a.content || a.reasoning))               // keep what streamed so far
         st.messages.push({ role: "assistant", content: a.content, ...(a.reasoning ? { reasoning_content: a.reasoning } : {}) });
     } finally {
       decide(false);
+      phase = null;
       setBusy(false);
       ctl = null;
       st.messages = tidy(st.messages);
@@ -296,14 +333,33 @@
   }
 
   /* ---- view ---- */
+  // an assistant message: collapsed reasoning + the reply, both Markdown (md.js builds DOM nodes; without it, plain text).
+  // While streaming, set() only records the text and re-renders at most every RENDER_MS; flush() renders it now.
+  const RENDER_MS = 50;
+  function mdView(el) {
+    const md = typeof window !== "undefined" && window.BasaltMD;
+    if (md) { const v = md.view(el, document); return t => v.update(t); }
+    return t => { el.textContent = t; };
+  }
   function assistantView() {
-    const el = h("div", "bxc-m bxc-a"), think = h("details", "bxc-think"), pre = h("pre", "bxc-pre"), body = h("div", "bxc-body");
-    think.append(h("summary", "", "Reasoning"), pre);
+    const el = h("div", "bxc-m bxc-a"), think = h("details", "bxc-think"), tbody = h("div", "bxc-think-body md"), body = h("div", "bxc-body md");
+    think.append(h("summary", "", "Reasoning"), tbody);
     think.hidden = body.hidden = true;
     el.append(think, body);
+    const drawThink = mdView(tbody), drawBody = mdView(body);
+    let r = "", t = "", timer = null, dirty = false;
+    const flush = () => {
+      clearTimeout(timer); timer = null;
+      if (!dirty) return;
+      dirty = false;
+      const stick = nearBottom();
+      drawThink(r); drawBody(t);
+      think.hidden = !r; body.hidden = !t;
+      if (stick) scroll();
+    };
     return {
-      el,
-      set(reasoning, text) { pre.textContent = reasoning; body.textContent = text; think.hidden = !reasoning; body.hidden = !text; scroll(); },
+      el, flush,
+      set(reasoning, text) { r = reasoning; t = text; dirty = true; if (!timer) timer = setTimeout(flush, RENDER_MS); },
       calls(list) { for (const c of list || []) el.append(h("div", "bxc-call", `→ ${c.function.name}(${c.function.arguments.slice(0, 200)})`)); },
     };
   }
@@ -336,19 +392,23 @@
     if (m.role === "tool") return toolView(m);
     const v = assistantView();
     v.set(m.reasoning_content || "", m.content || "");
+    v.flush();
     v.calls(m.tool_calls);
     return v.el;
   }
-  function add(el) { log.append(el); scroll(); }
+  // follow the stream only while the reader is at the bottom (force: the user's own message, a new card)
+  const nearBottom = () => !(log.scrollHeight - log.scrollTop - log.clientHeight > 60);
+  function add(el, force) { const stick = force || nearBottom(); log.append(el); if (stick) scroll(); }
   function scroll() { log.scrollTop = log.scrollHeight; }
   function renderAll() {
     log.replaceChildren();
-    if (!st.messages.length) log.append(h("div", "bxc-empty", "Ask about the engine's state or the agent notes."));
+    empty = null;
+    if (!st.messages.length) log.append(empty = h("div", "bxc-empty", "Ask about the engine's state or the agent notes."));
     for (const m of st.messages) log.append(render(m));
     scroll();
   }
   function setStatus(t, err) { status.textContent = t; if (err) status.dataset.s = "err"; else delete status.dataset.s; }
-  function setBusy(b) { busy = b; send.textContent = b ? "Stop" : "Send"; root.dataset.busy = String(b); }
+  function setBusy(b) { busy = b; send.textContent = b ? "Stop" : "Send"; send.className = "btn " + (b ? "danger" : "primary"); root.dataset.busy = String(b); sync(); }
 
   async function loadModels() {
     try {
@@ -380,17 +440,31 @@
     return s;
   };
   function open(on) {
+    const was = isOpen();
     root.dataset.open = String(on);
-    fab.setAttribute("aria-expanded", String(on));
-    if (on) { loadModels(); input.focus(); }
+    orb.setAttribute("aria-expanded", String(on));
+    if (on) errored = false;                              // the failure has been seen
+    sync();
+    if (on && !was) { loadModels(); scroll(); input.focus(); }
+    else if (!on && was) orb.focus();
   }
   function build() {
     load();
     root = h("div", "bxc");
     root.dataset.open = "false";
-    fab = btn("Chat", "bxc-fab", () => open(true));
-    fab.setAttribute("aria-expanded", "false");
+    orb = h("button", "bxc-orb");
+    orb.type = "button";
+    orb.setAttribute("aria-expanded", "false");
+    orb.setAttribute("aria-controls", "bxc-panel");
+    orb.append(h("span", "bxc-ring"), h("span", "bxc-core"), h("span", "bxc-dot"));
+    orb.addEventListener("click", () => open(true));
+    announce = h("span", "sr");
+    announce.setAttribute("role", "status");
+    announce.setAttribute("aria-live", "polite");
     const panel = h("section", "bxc-panel"), hd = h("div", "bxc-hd");
+    panel.id = "bxc-panel";
+    panel.setAttribute("aria-label", "Chat");
+    panel.addEventListener("keydown", e => { if (e.key === "Escape" && !e.defaultPrevented) { e.preventDefault(); open(false); } });
     modelSel = select([st.model], st.model, "Model", v => { st.model = v; save(); });
     effortSel = select(EFFORTS, st.effort, "Reasoning effort", v => { st.effort = v; save(); });
     tempIn = h("input", "bxc-in bxc-temp");
@@ -402,9 +476,10 @@
       tempIn.value = String(st.temp);
       save();
     });
-    const top = h("div", "bxc-row1"), close = btn("×", "bxc-x", () => open(false));
-    close.setAttribute("aria-label", "Collapse");
-    top.append(h("b", "bxc-ttl", "Chat"), btn("New chat", "", newChat), close);
+    const top = h("div", "bxc-row1"), close = btn("−", "ghost bxc-x", () => open(false));
+    close.setAttribute("aria-label", "Collapse chat");
+    close.title = "Collapse (Esc)";
+    top.append(h("b", "bxc-ttl", "Chat"), btn("New chat", "ghost", newChat), close);
     const opts = h("div", "bxc-row2");
     opts.append(modelSel, effortSel, tempIn);
     hd.append(top, opts);
@@ -414,15 +489,16 @@
     input = h("textarea", "bxc-in bxc-input");
     input.rows = 2; input.placeholder = "Message"; input.setAttribute("aria-label", "Message");
     const go = () => { if (busy) { ctl && ctl.abort(); decide(false); return; } const t = input.value; input.value = ""; turn(t); };
-    send = btn("Send", "pri", go);
+    send = btn("Send", "primary", go);
     input.addEventListener("keydown", e => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); if (!busy) go(); } });
     const form = h("div", "bxc-form");
     form.append(input, send);
     panel.append(hd, log, status, form);
-    root.append(fab, panel);
+    root.append(orb, announce, panel);
     document.body.append(root);
     renderAll();
-    window.__basaltChat = { send: turn, approve: () => decide(true), reject: () => decide(false), open, state: () => st, root };
+    sync();
+    window.__basaltChat = { send: turn, approve: () => decide(true), reject: () => decide(false), open, state: () => st, root, orb, orbState, orbName: s => ORB_NAMES[s] };
   }
   if (document.body) build(); else document.addEventListener("DOMContentLoaded", build);
 })();

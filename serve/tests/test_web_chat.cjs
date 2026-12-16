@@ -7,13 +7,14 @@ const path = require("node:path");
 const vm = require("node:vm");
 
 const src = fs.readFileSync(path.join(__dirname, "../web/chat.js"), "utf8");
+const mdSrc = fs.readFileSync(path.join(__dirname, "../web/md.js"), "utf8");   // loaded before chat.js, as the page does
 for (const bad of ["innerHTML", "insertAdjacentHTML", "outerHTML", "document.write"]) assert.ok(!src.includes(bad), `chat.js uses ${bad}`);
 
 class El {
   constructor(tag) { this.tagName = tag.toUpperCase(); this.children = []; this.dataset = {}; this.attrs = {}; this.on = {}; this._text = ""; this.className = ""; this.hidden = false; this.parent = null; }
   get textContent() { return this._text + this.children.map(c => c.textContent).join(""); }
   set textContent(v) { this.children = []; this._text = String(v); }
-  append(...xs) { for (const x of xs) { x.parent = this; this.children.push(x); } }
+  append(...xs) { for (const x of xs) { const n = typeof x === "string" ? Object.assign(new El("#text"), { _text: x }) : x; n.parent = this; this.children.push(n); } }
   replaceChildren(...xs) { this.children = []; this._text = ""; this.append(...xs); }
   get lastChild() { return this.children[this.children.length - 1] || null; }
   remove() { if (this.parent) this.parent.children = this.parent.children.filter(c => c !== this); }
@@ -39,7 +40,7 @@ const json = (o, status = 200) => new Response(JSON.stringify(o), { status, head
 function boot(net, stored) {
   const seen = [], store = new Map(stored ? [["basalt.chat.v1", JSON.stringify(stored)]] : []);
   const ctx = {
-    console, Date, URLSearchParams, TextDecoder, AbortController, Promise, setTimeout,
+    console, Date, URLSearchParams, TextDecoder, AbortController, Promise, setTimeout, clearTimeout,
     document: { body: new El("body"), createElement: t => new El(t), addEventListener() {} },
     sessionStorage: { getItem: k => (k === "basalt.key" ? "sekret" : null) },
     localStorage: { getItem: k => store.get(k) ?? null, setItem: (k, v) => store.set(k, v) },
@@ -47,6 +48,7 @@ function boot(net, stored) {
   };
   ctx.window = ctx;
   vm.createContext(ctx);
+  vm.runInContext(mdSrc, ctx);
   vm.runInContext(src, ctx);
   const chat = ctx.__basaltChat;
   return { chat, seen, store, log: () => all(chat.root).find(e => e.className === "bxc-log"), page: ctx.document.body,
@@ -63,7 +65,10 @@ function boot(net, stored) {
   assert.equal(sels[1].value, "max");
   assert.equal(sels[0].value, "qwen3.8-flash-next");
   assert.ok(all(page.chat.root).some(e => e.tagName === "INPUT" && e.value === "0.7"));
-  for (const b of ["New chat", "Send", "Chat"]) assert.ok(buttons(page.chat.root, b).length, b);
+  for (const b of ["New chat", "Send"]) assert.ok(buttons(page.chat.root, b).length, b);
+  assert.equal(page.chat.orb.tagName, "BUTTON", "the collapsed chat is a real button (the orb)");
+  assert.equal(page.chat.orb.attrs["aria-label"], "Open chat");
+  assert.equal(page.chat.orb.dataset.state, "idle");
 
   // 2. tool loop: tool_call (arguments in pieces) -> stats fetched -> tool message in the next request -> final text
   let n = 0;
@@ -91,8 +96,9 @@ function boot(net, stored) {
   assert.equal(m2[3].tool_call_id, "c1");
   assert.equal(JSON.parse(m2[3].content).status, "ok");
   let items = all(page.log());
-  assert.ok(items.some(e => e.className === "bxc-body" && e.textContent === "All good " + EVIL), "final text rendered, as text");
-  assert.ok(items.some(e => e.tagName === "PRE" && e.textContent === "thinking " + EVIL), "reasoning in the details block");
+  const cls = e => String(e.className).split(" ");
+  assert.ok(items.some(e => cls(e).includes("bxc-body") && e.textContent === "All good " + EVIL), "final text rendered, as text");
+  assert.ok(items.some(e => cls(e).includes("bxc-think-body") && e.textContent === "thinking " + EVIL), "reasoning in the details block");
   assert.ok(items.some(e => e.tagName === "DETAILS"));
   assert.ok(items.some(e => e.tagName === "PRE" && e.textContent.includes(EVIL)), "tool result as text");
   assert.ok(!items.some(e => ["IMG", "SCRIPT"].includes(e.tagName)), "no element made from model text");
