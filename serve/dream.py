@@ -1,7 +1,9 @@
 """The nightly dream of the agent notes (serve/notes.py): when the bridge has been idle at night, the model (base
 weights, through the bridge's own HTTP API: `ask`) reads the note store and proposes JSON ops that tidy it: merge
 duplicates, shrink/retitle, soft-delete junk, promote durable user rules to `global`, keep `global` under its token
-target, describe categories, and grow `mistakes` from notes of kind `mistake` the model itself wrote. The ops go through
+target, describe categories, and grow `mistakes` from notes of kind `mistake` the model itself wrote. A run is a list of
+steps (taxonomy, cross-category duplicates, one tidy step per category, mistakes, global), each logged in the summary's
+`steps` with its calls, tokens and time. The ops go through
 `Notes.apply(source="dream", batch=run id)`, which validates them; `python3 -m serve.dream undo <store> <run>` reverts
 one night. Any request that arrives meanwhile cancels the dream at once (`arrived`): the cancelled step is discarded,
 finished steps stay.
@@ -31,8 +33,11 @@ MAX_OPS = 40                # ops accepted from one step
 POLL = 60                   # seconds between scheduler wake-ups
 GPU_LOCK = "/root/Strata/qwen4-gpu.lock"      # held by anyone: a GPU window is running
 QUIET = "/root/Strata/fn-quiet"               # exists: the owner wants no background work
-OPS = ("add", "edit", "move", "merge", "delete", "describe")
+OPS = ("add", "edit", "move", "merge", "delete", "describe", "rename")
 STEPS = {"category": ("merge", "edit", "delete", "move", "describe"),
+         "tidyglobal": ("merge", "edit", "delete", "move"),
+         "taxonomy": ("rename", "move", "describe"),
+         "duplicates": ("merge", "delete", "edit"),
          "mistakes": ("add", "edit", "merge"),
          "global": ("merge", "edit", "move")}
 
@@ -42,7 +47,7 @@ SCHEMA = {
         "type": "object", "additionalProperties": False, "required": ["op"],
         "properties": {"op": {"enum": list(OPS)}, "id": {"type": "string"},
                        "ids": {"type": "array", "items": {"type": "string"}},
-                       "category": {"type": "string"}, "title": {"type": "string"}, "text": {"type": "string"},
+                       "category": {"type": "string"}, "to": {"type": "string"}, "title": {"type": "string"}, "text": {"type": "string"},
                        "kind": {"enum": ["pref", "fact", "decision", "mistake"]}, "about": {"type": "string"},
                        "why": {"type": "string"}}}}}}
 
@@ -55,6 +60,7 @@ Op shapes (ids exactly as given, like "quizlm#4"):
 - {"op":"move","id":"a#1","category":"global"}: move a note to another category.
 - {"op":"add","category":"mistakes","title":"...","text":"...","kind":"mistake"}: a new note.
 - {"op":"describe","category":"a","about":"one line, at most 120 characters, saying what the category holds"}
+- {"op":"rename","category":"old-slug","to":"new-slug"}: move every note of a category to another slug (a new one, or an existing category: the two merge).
 Rules: never invent facts; never drop a unique fact; prefer fewer and clearer notes; titles at most 8 words; kinds are pref, fact, decision, mistake; `global` is only for durable rules or preferences of the user that apply everywhere, and must stay small."""
 
 GOALS = {
@@ -65,6 +71,19 @@ GOALS = {
                  "current `mistakes` notes follow. Write one general lesson per note in `mistakes` (what goes wrong and the "
                  "right way): op add (category `mistakes`, kind `mistake`), or edit/merge a `mistakes` note when its lesson is "
                  "already there. Several sources of one lesson make one note. Keep the source notes where they are. Notes:"),
+    "tidyglobal": ("Goal: tidy the category `global`: durable rules and preferences of the user that apply in every conversation. "
+                   "Merge notes that state the same rule, shorten untidy ones (edit), delete a note only as a duplicate of "
+                   "another (why `duplicate`), and move a note that is not a durable user-wide rule out of `global` into the "
+                   "category it belongs to. Never describe `global`. Notes:"),
+    "taxonomy": ("Goal: fix the category structure, not the notes. Categories (slug, about, live notes) and the notes (id, "
+                 "category, title, kind) follow. Rename a category whose slug is unclear (op rename); merge two categories that "
+                 "hold the same subject (rename one into the other); move a note that sits in the wrong category (op move, "
+                 "never to `global`); describe a category that has no line (op describe). Never touch the text of a note, "
+                 "never rename `global` or `mistakes`. Reply {{\"ops\": []}} when the structure is fine. Data:"),
+    "duplicates": ("Goal: each line below is a PAIR of notes from different categories whose meaning is very close (cos is "
+                   "their cosine). For each pair do one of: merge them (op merge into the category where the fact belongs, "
+                   "keeping every unique fact), delete one as a duplicate (why `duplicate`), or keep both and write no op when "
+                   "they are really different. Pairs:"),
     "global": ("Goal: `global` holds {tokens} tokens and must hold at most {target}. Shorten notes (edit), merge notes, or move "
                "notes that are not durable user-wide rules out of `global` into the category they belong to. Keep every "
                "durable rule. Notes:"),
@@ -79,6 +98,15 @@ def number(ident) -> str:
 
 def view(note: dict) -> dict:
     return {k: note[k] for k in ("id", "title", "kind", "text", "hits", "updated")}
+
+
+def outline(note: dict) -> dict:
+    return {k: note[k] for k in ("id", "category", "title", "kind")}
+
+
+def pair_view(pair: tuple) -> dict:
+    a, b, cos = pair
+    return {"cos": round(cos, 3), "a": {**view(a), "category": a["category"]}, "b": {**view(b), "category": b["category"]}}
 
 
 class Cancelled(Exception):
@@ -243,45 +271,76 @@ class Dream:
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
         t0 = time.monotonic()
         s = {"run": run_id, "done": [], "skipped": [], "applied": Counter(), "refused": Counter(), "cancelled": False,
-             "notes_before": len(self.store.dump()), "global_before": self.tokens(self.store.global_text())}
+             "steps": [], "notes_before": len(self.store.dump()), "global_before": self.tokens(self.store.global_text())}
         with self.lock:
             self.cancel.clear()
             self.t_cancel = None
             self.active = True
             self.current = (run_id, None, self.clock())
         try:
-            for cat in self.categories():
-                for chunk in self.chunks(self.store.dump(cat)):
-                    self.step(s, run_id, f"category {cat}", "category", chunk, cat)
-            live = self.store.dump()
-            if any(n["kind"] == "mistake" and n["category"] != "mistakes" for n in live):
-                for chunk in self.chunks([n for n in live if n["kind"] == "mistake" or n["category"] == "mistakes"]):
-                    self.step(s, run_id, "mistakes", "mistakes", chunk)
-            for attempt in (1, 2):
-                if self.tokens(self.store.global_text()) <= store_mod.GLOBAL_TARGET:
-                    break
-                self.step(s, run_id, f"global {attempt}", "global", self.store.dump("global"))
-            if self.tokens(self.store.global_text()) > store_mod.GLOBAL_TARGET:
-                s["skipped"].append(f"global is still over {store_mod.GLOBAL_TARGET} tokens")
+            self.plan(s, run_id)
         except Cancelled:
             s["cancelled"] = True
             s["cancel_s"] = round(time.monotonic() - self.t_cancel, 3) if self.t_cancel else None
+        for e in s["steps"]:
+            e["applied"], e["refused"] = dict(e["applied"]), dict(e["refused"])
+        for k in ("calls", "tokens_in", "tokens_out"):
+            s[k] = sum(e[k] for e in s["steps"])
+        if not s["cancelled"] and all(e["status"] == "skipped" for e in s["steps"]):
+            live = Counter(n["category"] for n in self.store.dump())
+            s["nothing"] = f"{len(live)} categor{'y' if len(live) == 1 else 'ies'} with {sum(live.values())} note" \
+                           f"{'' if sum(live.values()) == 1 else 's'}"
         s.update(applied=dict(s["applied"]), refused=dict(s["refused"]), notes_after=len(self.store.dump()),
                  global_after=self.tokens(self.store.global_text()), seconds=round(time.monotonic() - t0, 1))
         return s
 
-    def categories(self) -> list[str]:
-        """Categories to tidy, largest first, without global and mistakes; one with a single note only when it has no `about`."""
-        counts = Counter(n["category"] for n in self.store.dump() if n["category"] not in ("global", "mistakes"))
+    def plan(self, s: dict, run_id: str) -> None:
+        """The steps of one run, in order: taxonomy, cross-category duplicates, every category with 2+ notes (or no
+        `about`), `mistakes` from stray mistake notes, `global` compaction. A step that does not apply is logged skipped."""
+        live = self.store.dump()
+        if len(live) < 2:
+            self.skip(s, "taxonomy", "nothing to organise")
+        else:
+            head = [json.dumps({"category": c["slug"], "about": c["about"], "live": c["live"]}, ensure_ascii=False)
+                    for c in self.store.stats()["categories"] if c["live"]]
+            self.run_step(s, run_id, "taxonomy", "taxonomy", self.cut(live, outline, head=head))
+        by_note = {n["note"]: n for n in self.store.dump()}
+        pairs = [(by_note[a], by_note[b], cos) for a, b, cos in self.store.cross_pairs()]
+        if pairs:
+            self.run_step(s, run_id, "duplicates", "duplicates",
+                          self.cut(pairs, pair_view, lambda p: [p[0]["id"], p[1]["id"]]))
+        else:
+            self.skip(s, "duplicates", "no cross-category pairs")
+        live = self.store.dump()
         with closing(self.store._db()) as db:
             about = dict(db.execute("SELECT slug, about FROM categories"))
-        return [c for c, n in sorted(counts.items(), key=lambda kv: (-kv[1], kv[0])) if n >= 2 or not about.get(c)]
+        for cat, n in sorted(Counter(n["category"] for n in live).items(), key=lambda kv: (-kv[1], kv[0])):
+            if n >= 2 or (cat != "global" and not about.get(cat)):
+                self.run_step(s, run_id, f"category {cat}", "tidyglobal" if cat == "global" else "category",
+                              self.cut(self.store.dump(cat)), cat)
+            else:
+                self.skip(s, f"category {cat}", "1 note" if cat == "global" else "1 note, described")
+        live = self.store.dump()
+        if any(n["kind"] == "mistake" and n["category"] != "mistakes" for n in live):
+            self.run_step(s, run_id, "mistakes", "mistakes",
+                          self.cut([n for n in live if n["kind"] == "mistake" or n["category"] == "mistakes"]))
+        else:
+            self.skip(s, "mistakes", "no stray mistake notes")
+        if self.tokens(self.store.global_text()) <= store_mod.GLOBAL_TARGET:
+            self.skip(s, "global", "global under target")
+            return
+        for attempt in (1, 2):
+            if self.tokens(self.store.global_text()) <= store_mod.GLOBAL_TARGET:
+                break
+            self.run_step(s, run_id, f"global {attempt}", "global", self.cut(self.store.dump("global"), size=None))
+        if self.tokens(self.store.global_text()) > store_mod.GLOBAL_TARGET:
+            s["skipped"].append(f"global is still over {store_mod.GLOBAL_TARGET} tokens")
 
-    def chunks(self, notes: list[dict]) -> list[list[dict]]:
-        """The notes cut into calls of about DUMP_TOKENS tokens of JSON."""
+    def chunks(self, items: list, show=view) -> list[list]:
+        """The items cut into calls of about DUMP_TOKENS tokens of their JSON `show`."""
         out, size = [[]], 0
-        for n in notes:
-            cost = self.tokens(json.dumps(view(n), ensure_ascii=False))
+        for n in items:
+            cost = self.tokens(json.dumps(show(n), ensure_ascii=False))
             if out[-1] and size + cost > DUMP_TOKENS:
                 out.append([])
                 size = 0
@@ -289,46 +348,91 @@ class Dream:
             size += cost
         return [c for c in out if c]
 
-    def step(self, s: dict, run_id: str, name: str, kind: str, notes: list[dict], cat: str | None = None) -> None:
-        """One ask + apply. Raises Cancelled, with nothing of this step applied, when a request arrived."""
+    def cut(self, items: list, show=view, ids=lambda n: [n["id"]], head=(), size=DUMP_TOKENS) -> list[tuple]:
+        """[(lines, offered)] per call: `head` lines, then one JSON line per item, and the note numbers the call offered.
+        `size=None`: all items in one call."""
+        parts = self.chunks(items, show) if size else [items] if items else []
+        return [([*head, *(json.dumps(show(i), ensure_ascii=False) for i in c)], {number(x) for i in c for x in ids(i)})
+                for c in parts]
+
+    @staticmethod
+    def entry(name: str, status: str = "done", why: str | None = None) -> dict:
+        return {"name": name, "status": status, "why": why, "calls": 0, "tokens_in": 0, "tokens_out": 0, "ms": 0,
+                "applied": Counter(), "refused": Counter()}
+
+    def skip(self, s: dict, name: str, why: str) -> None:
+        s["steps"].append(self.entry(name, "skipped", why))
+
+    def run_step(self, s: dict, run_id: str, name: str, kind: str, parts: list[tuple], cat: str | None = None) -> None:
+        """One logged step: one ask + apply per part (a big category takes several), one entry in `s["steps"]`. Raises
+        Cancelled (entry `cancelled`) when a request arrived."""
+        if not parts:
+            return self.skip(s, name, "no notes")
+        e, t0, ok = self.entry(name), time.monotonic(), 0
+        s["steps"].append(e)
+        try:
+            for lines, offered in parts:
+                why = self.step(s, e, run_id, name, kind, lines, offered, cat)
+                e["why"] = why or e["why"]
+                ok += why is None
+        except Cancelled:
+            e["status"] = "cancelled"
+            raise
+        finally:
+            e["ms"] = round((time.monotonic() - t0) * 1000)
+        if ok:
+            s["done"].append(name)
+        else:
+            e["status"] = "failed"
+
+    def step(self, s: dict, e: dict, run_id: str, name: str, kind: str, lines: list[str], offered: set,
+             cat: str | None = None) -> str | None:
+        """One ask + apply. Raises Cancelled, with nothing of this step applied, when a request arrived; returns why the
+        step failed (ask error, bad JSON), else None."""
         if self.cancel.is_set():
             raise Cancelled
         with self.lock:
             self.current = (run_id, name, self.current[2]) if self.current else None
         goal = GOALS[kind].format(cat=cat, tokens=self.tokens(self.store.global_text()), target=store_mod.GLOBAL_TARGET)
-        data = "\n".join(json.dumps(view(n), ensure_ascii=False) for n in notes)
-        messages = [{"role": "system", "content": RULES}, {"role": "user", "content": f"{goal}\n{data}"}]
+        messages = [{"role": "system", "content": RULES}, {"role": "user", "content": goal + "\n" + "\n".join(lines)}]
         with self.lock:
             self.asking = self.count
+        e["calls"] += 1
         try:
-            answer = self.ask(messages, SCHEMA, self.cancel)
+            reply = self.ask(messages, SCHEMA, self.cancel)
         except Exception as exc:
             if not self.cancel.is_set():
-                s["skipped"].append(f"{name}: ask failed: {str(exc)[:80]}")
-                return
+                why = f"ask failed: {str(exc)[:80]}"
+                s["skipped"].append(f"{name}: {why}")
+                return why
         finally:
             with self.lock:
                 self.asking = None
         if self.cancel.is_set():
             raise Cancelled
+        answer, usage = (reply.get("content"), reply.get("usage") or {}) if isinstance(reply, dict) else (reply, {})
+        for k, u in (("tokens_in", "prompt_tokens"), ("tokens_out", "completion_tokens")):
+            e[k] += usage[u] if isinstance(usage.get(u), int) else 0
         try:
             ops = json.loads(answer)["ops"]
             if not isinstance(ops, list) or not all(isinstance(o, dict) for o in ops):
                 raise ValueError
         except (TypeError, ValueError, KeyError):
-            s["skipped"].append(f"{name}: answer is not the expected JSON")
-            return
-        offered = {number(n["id"]) for n in notes}
+            why = "answer is not the expected JSON"
+            s["skipped"].append(f"{name}: {why}")
+            return why
         good = []
         for op in ops[:MAX_OPS]:
             if self.allowed(op, kind, offered):
                 good.append(op)
             else:
                 s["refused"][str(op.get("op"))] += 1
+                e["refused"][str(op.get("op"))] += 1
         if good:
             for op, res in zip(good, self.store.apply(good, source="dream", batch=run_id)):
-                s["refused" if "error" in res else "applied"][op["op"]] += 1
-        s["done"].append(name)
+                for d in (s, e):
+                    d["refused" if "error" in res else "applied"][op["op"]] += 1
+        return None
 
     @staticmethod
     def allowed(op: dict, kind: str, offered: set) -> bool:
@@ -336,10 +440,19 @@ class Dream:
         ids = op["ids"] if isinstance(op.get("ids"), list) else [op["id"]] if "id" in op else []
         if op.get("op") not in STEPS[kind] or any(not isinstance(i, str) or number(i) not in offered for i in ids):
             return False
-        return kind != "mistakes" or op["op"] == "edit" or op.get("category") == "mistakes"
+        what, cat = op["op"], op.get("category")
+        if kind == "mistakes":
+            return what == "edit" or cat == "mistakes"
+        if kind == "tidyglobal":
+            return {"delete": op.get("why") == "duplicate", "merge": cat == "global", "move": cat != "global"}.get(what, True)
+        if kind == "taxonomy":
+            return what != "move" or cat != "global"
+        if kind == "duplicates":
+            return what != "delete" or op.get("why") == "duplicate"
+        return True
 
     def log(self, s: dict) -> None:
-        print(f"[server] notes dream {s['run']}: " + ", ".join(f"{k}={v}" for k, v in s.items() if k != "run"), flush=True)
+        print(f"[server] notes dream {s['run']}: " + ", ".join(f"{k}={v}" for k, v in s.items() if k not in ("run", "steps")), flush=True)
         try:
             with open(os.path.join(os.path.dirname(os.path.abspath(self.store.path)), "dream.jsonl"), "a") as f:
                 f.write(json.dumps(s, ensure_ascii=False) + "\n")
@@ -349,7 +462,7 @@ class Dream:
 
 def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = 8192):
     """The dream's `ask`: one thinking-off, temperature 0 chat completion with the answer constrained to `schema`, sent to
-    this bridge's own port. Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
+    this bridge's own port; it returns {"content", "usage"} (the reply's usage; a fake ask may return just the str). Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
     cancelled generation; the call then raises."""
     def ask(messages, schema, cancel):
         body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens,
@@ -372,7 +485,8 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
             data = reply.read()
             if reply.status != 200:
                 raise RuntimeError(f"HTTP {reply.status}: {data[:100].decode(errors='replace')}")
-            return json.loads(data)["choices"][0]["message"]["content"]
+            reply = json.loads(data)
+            return {"content": reply["choices"][0]["message"]["content"], "usage": reply.get("usage") or {}}
         finally:
             done.set()
             conn.close()

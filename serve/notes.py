@@ -44,6 +44,11 @@ MAX_LIST = 100              # notes per page of the notes page's list
 CANDIDATES = 50             # keyword hits and vector neighbours kept per query before fusing
 REEMBED = 8                 # stale notes re-embedded per search
 SIMILAR = 0.95              # cosine from which a new note is "similar" to a live note of its category: not saved
+NEAR_HINT = 0.75            # cosine from which two live notes are "near" (page hint, cross-category pass); real FN vectors: duplicates 0.73-0.84, related <= 0.70, unrelated <= 0.66
+NEAR_DOTS = 50_000          # dot products one uncached near-hint pass may spend; a category over what is left gets no hint
+CROSS_DOTS = 500_000        # dot products one cross-category pass may spend; an embed model over what is left is left out
+CROSS_PAIRS = 60            # pairs one cross-category pass returns (highest cosine first)
+SORTS = {"updated": "n.updated DESC", "hits": "n.hits DESC, n.updated DESC", "created": "n.created DESC"}
 GLOBAL_CAP = 2048           # tokens of global_text(); a write that would grow it past this is refused
 GLOBAL_TARGET = 1536        # tokens a dream run shrinks the global block to when it is over the cap
 CONV_DAYS = 30              # a conversation row not touched for this long is pruned at startup
@@ -217,6 +222,8 @@ class Notes:
         self.count_tokens = count_tokens or (lambda t: (len(t) + 2) // 3)
         self.lock = threading.Lock()        # one writer in this process (other processes wait on SQLite's own lock)
         self._grev = None                   # (MAX(revs.id) it was made at, rev, text) of the global block
+        self._near_lock = threading.Lock()  # one near-hint pass at a time
+        self._near_cache = (None, {})       # (key it was made for, {note id: near}); replaced whole, never edited
 
     # ---- file ----
 
@@ -525,7 +532,7 @@ class Notes:
         return {"results": results}
 
     def apply(self, ops: list, source: str = "dream", batch: str | None = None) -> list[dict]:
-        """Apply dream ops, one result per op: add, edit, move, merge, delete, describe (see README). An invalid op is
+        """Apply dream ops, one result per op: add, edit, move, merge, delete, describe, rename (see README). An invalid op is
         `{"error"}` and changes nothing; the valid ones apply. Edited and merged notes are re-embedded in one call."""
         if source not in SOURCES or not batch or not isinstance(ops, list):
             raise ValueError("apply needs a list of ops, a source (model, dream or ui) and a batch id")
@@ -556,7 +563,9 @@ class Notes:
             return self._delete(db, op, source, batch)
         if kind == "describe":
             return self._describe(db, op, source, batch)
-        raise _Refuse("op must be add, edit, move, merge, delete or describe")
+        if kind == "rename":
+            return self._rename(db, op, source, batch)
+        raise _Refuse("op must be add, edit, move, merge, delete, describe or rename")
 
     def _target(self, db, op) -> int:
         note = parse_id(op.get("id"))
@@ -639,14 +648,50 @@ class Notes:
             self._log(db, None, "describe", {"slug": cat, "about": old}, {"slug": cat, "about": about.strip()}, source, batch)
         return {"id": cat, "status": "described"}
 
+    def _rename(self, db, op, source, batch) -> dict:
+        """Move every live note of category `category` to `to` (a new slug, or an existing category: a merge of two
+        categories). `to` takes the old description when it has none; the old row goes when no note, live or deleted, is
+        left in it. Category-row changes are note-less revisions `{slug, about}` (about null: no row) logged before the
+        moves, so `undo` puts the notes back first and the rows after."""
+        old, new = _category(op.get("category")), _category(op.get("to"))
+        if old in RESERVED:
+            raise _Refuse(f"{old} cannot be renamed")
+        if new == _GLOBAL:
+            raise _Refuse("nothing is renamed into global")
+        if old == new:
+            raise _Refuse("the new slug is the old one")
+        row = db.execute("SELECT about, created FROM categories WHERE slug = ?", (old,)).fetchone()
+        if row is None:
+            raise _Refuse(f"no category {old}")
+        target = db.execute("SELECT about FROM categories WHERE slug = ?", (new,)).fetchone()
+        about = target[0] if target and target[0] else row[0]
+        if target is None or about != target[0]:
+            self._ensure_category(db, new)
+            db.execute("UPDATE categories SET about = ? WHERE slug = ?", (about, new))
+            self._log(db, None, "rename", {"slug": new, "about": None if target is None else target[0]},
+                      {"slug": new, "about": about}, source, batch)
+        live = [r[0] for r in db.execute("SELECT id FROM notes WHERE category = ? AND deleted IS NULL ORDER BY id", (old,))]
+        if not db.execute("SELECT 1 FROM notes WHERE category = ? AND deleted IS NOT NULL", (old,)).fetchone():
+            db.execute("DELETE FROM categories WHERE slug = ?", (old,))
+            self._log(db, None, "rename", {"slug": old, "about": row[0], "created": row[1]}, {"slug": old, "about": None},
+                      source, batch)
+        for note in live:
+            self._put(db, note, "move", source, batch, category=new)
+        return {"id": new, "status": "renamed", "moved": len(live)}
+
     def _revert(self, db, note, op, before, source, batch, touched) -> None:
-        """Put one revision's note back to its `before` state (a description its old text), logged as `op`: a note the
-        revision created (no before) is soft-deleted, any other gets its before-state back."""
+        """Put one revision's note back to its `before` state (a category row its old description, or its absence), logged
+        as `op`: a note the revision created (no before) is soft-deleted, any other gets its before-state back."""
         state = json.loads(before) if before else None
         if note is None:
             now = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
-            db.execute("UPDATE categories SET about = ? WHERE slug = ?", (state["about"], state["slug"]))
-            self._log(db, None, op, {"slug": state["slug"], "about": now[0] if now else ""}, state, source, batch)
+            if state["about"] is None:
+                db.execute("DELETE FROM categories WHERE slug = ?", (state["slug"],))
+            else:
+                db.execute("INSERT INTO categories (slug, about, created) VALUES (?, ?, ?) "
+                           "ON CONFLICT (slug) DO UPDATE SET about = excluded.about, created = COALESCE(?, created)",
+                           (state["slug"], state["about"], state.get("created") or time.time(), state.get("created")))
+            self._log(db, None, op, {"slug": state["slug"], "about": now[0] if now else None}, state, source, batch)
         elif state is None:
             self._put(db, note, op, source, batch, deleted=time.time())
         else:
@@ -687,7 +732,7 @@ class Notes:
         state = json.loads(before) if before else None
         if note is None:
             cur = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
-            if cur and cur[0] == state["about"]:
+            if (cur[0] if cur else None) == state["about"]:
                 raise _Refuse("the description is already that")
             self._revert(db, note, "revert", before, source, batch, touched)
             return {"id": state["slug"], "status": "reverted"}
@@ -874,9 +919,82 @@ class Notes:
                 "categories": [{"slug": s, "about": a, "live": n, "deleted": d} for s, a, n, d in cats],
                 "global_tokens": tokens, "global_cap": GLOBAL_CAP, "global_target": GLOBAL_TARGET, "bytes": size}
 
-    def listing(self, category=None, deleted=False, limit=50, offset=0) -> dict:
-        """{"total", "notes": [row...]}: live notes (or, `deleted`, only the deleted ones) of `category` or all, newest
-        `updated` first, `limit` (1-100) from `offset`. Reading counts no hit."""
+    @staticmethod
+    def _pairs(vecs, skip=None):
+        """(a, b, cosine) for every pair a < b of the unit vectors `vecs`, except those `skip(a, b)` names."""
+        for a in range(len(vecs)):
+            for b in range(a + 1, len(vecs)):
+                if not (skip and skip(a, b)):
+                    yield a, b, math.sumprod(vecs[a], vecs[b])
+
+    def cross_pairs(self, min_cos: float = NEAR_HINT, limit: int = CROSS_PAIRS) -> list[tuple[int, int, float]]:
+        """[(note id, note id, cosine)], highest first, at most `limit`: pairs of live notes in DIFFERENT categories, same
+        embed model, cosine >= `min_cos`, from the stored vectors. Spends at most CROSS_DOTS dot products, the smaller embed
+        models first; a model that would not fit what is left is left out."""
+        out, budget = [], CROSS_DOTS
+        with closing(self._db()) as db:
+            models = db.execute("SELECT model FROM notes WHERE deleted IS NULL AND vec IS NOT NULL GROUP BY model "
+                                "ORDER BY COUNT(*), model").fetchall()
+            for (model,) in models:
+                rows = db.execute("SELECT id, category, vec FROM notes WHERE model = ? AND deleted IS NULL AND vec IS NOT NULL "
+                                  "ORDER BY id", (model,)).fetchall()
+                sizes = {}
+                for r in rows:
+                    sizes[r[1]] = sizes.get(r[1], 0) + 1
+                cost = len(rows) * (len(rows) - 1) // 2 - sum(n * (n - 1) // 2 for n in sizes.values())
+                if cost > budget:
+                    continue
+                budget -= cost
+                vecs = []
+                for r in rows:
+                    v = array.array("f")
+                    v.frombytes(r[2])
+                    vecs.append(v)
+                out += [(rows[a][0], rows[b][0], round(cos, 4)) for a, b, cos in
+                        self._pairs(vecs, lambda a, b: rows[a][1] == rows[b][1]) if cos >= min_cos]
+        return sorted(out, key=lambda p: -p[2])[:limit]
+
+    def _near(self) -> dict:
+        """{note id: {"id", "title", "score"}}: per live note whose closest other live note of the same category and embed
+        model has cosine >= NEAR_HINT. Cached under (stamp, per category and model the count of vectors), so an unchanged
+        store costs one small query; a category that would not fit the NEAR_DOTS budget is left out (no hint)."""
+        with closing(self._db()) as db:
+            key = (db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0],
+                   db.execute("SELECT category, model, COUNT(*) FROM notes WHERE deleted IS NULL AND vec IS NOT NULL "
+                              "GROUP BY category, model ORDER BY category, model").fetchall())
+            if self._near_cache[0] == key:
+                return self._near_cache[1]
+            with self._near_lock:
+                if self._near_cache[0] == key:
+                    return self._near_cache[1]
+                out, budget = {}, NEAR_DOTS
+                for cat, model, n in sorted(key[1], key=lambda g: g[2]):
+                    if n < 2 or n * (n - 1) // 2 > budget:
+                        continue
+                    budget -= n * (n - 1) // 2
+                    group = []
+                    for i, title, blob in db.execute("SELECT id, title, vec FROM notes WHERE category = ? AND model = ? "
+                                                     "AND deleted IS NULL AND vec IS NOT NULL ORDER BY id", (cat, model)):
+                        v = array.array("f")
+                        v.frombytes(blob)
+                        group.append((i, title, v))
+                    best = {}                          # id -> (cosine, other); each pair is computed once
+                    for a, b, cos in self._pairs([g[2] for g in group]):
+                        for x, y in ((a, b), (b, a)):
+                            if x not in best or cos > best[x][0]:
+                                best[x] = (cos, y)
+                    for x, (cos, y) in best.items():
+                        if cos >= NEAR_HINT:
+                            out[group[x][0]] = {"id": display_id(cat, group[y][0]), "title": group[y][1], "score": round(cos, 3)}
+                self._near_cache = (key, out)
+                return out
+
+    def listing(self, category=None, deleted=False, limit=50, offset=0, sort="updated") -> dict:
+        """{"total", "notes": [row...]}: live notes (or, `deleted`, only the deleted ones) of `category` or all, `limit`
+        (1-100) from `offset`, ordered by `sort`: `updated` (newest first), `hits` (most hits, then newest) or `created`
+        (newest first), then newest id. Each row has `near`. Reading counts no hit."""
+        if sort not in SORTS:
+            raise ValueError(f"sort is one of {', '.join(SORTS)}")
         if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIST:
             raise ValueError(f"limit is a whole number of 1-{MAX_LIST}")
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
@@ -886,9 +1004,10 @@ class Notes:
             where, args = where + " AND n.category = ?", [_category_or_value(category)]
         with closing(self._db()) as db:
             total = db.execute(f"SELECT COUNT(*) FROM notes n WHERE {where}", args).fetchone()[0]
-            rows = db.execute(f"{self._ROW} WHERE {where} ORDER BY n.updated DESC, n.id DESC LIMIT ? OFFSET ?",
+            rows = db.execute(f"{self._ROW} WHERE {where} ORDER BY {SORTS[sort]}, n.id DESC LIMIT ? OFFSET ?",
                               (*args, limit, offset)).fetchall()
-        return {"total": total, "notes": [self._row(r) for r in rows]}
+        near = self._near()
+        return {"total": total, "notes": [{**self._row(r), "near": near.get(r[0])} for r in rows]}
 
     def note(self, ident) -> dict:
         """One note, live or deleted, as a listing row plus `history` (its revisions, newest first). ValueError when the
@@ -902,7 +1021,7 @@ class Notes:
                 raise ValueError(f"no note {note}")
             revs = db.execute("SELECT id, note, op, before, after, at, source, batch FROM revs WHERE note = ? ORDER BY id DESC",
                               (note,)).fetchall()
-        return {**self._row(row), "history": [self._rev(r) for r in revs]}
+        return {**self._row(row), "near": self._near().get(note), "history": [self._rev(r) for r in revs]}
 
     def batch_revs(self, batch: str) -> dict:
         """{"revs": [...], "undone": bool}: the revisions of one batch, oldest first (each with `note_id`, null for a

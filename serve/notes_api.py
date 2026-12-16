@@ -103,7 +103,7 @@ def _list(store, query: dict) -> dict:
         rows = [{**{k: v for k, v in store.note(n["id"]).items() if k != "history"}, "score": n["score"]} for n in found]
         return {"total": len(rows), "notes": rows, "query": q}
     return store.listing(category, deleted == "1", _number(query, "limit", 50, 1, store_mod.MAX_LIST),
-                         _number(query, "offset", 0, 0, 10 ** 9))
+                         _number(query, "offset", 0, 0, 10 ** 9), (query.get("sort") or ["updated"])[0] or "updated")
 
 
 def post(svc, path: str, req: dict) -> tuple[int, dict]:

@@ -14,7 +14,7 @@ from urllib.parse import quote
 from serve import ROOT, dream, notes
 from serve.handler import serve
 from serve.tests.test_dream import DAY, NIGHT, Fake, item, make, quiet, seeded
-from serve.tests.test_notes import FACTS, one, put_all, rows, store
+from serve.tests.test_notes import FACTS, Embed, one, put_all, rows, store
 from serve.tests.test_thinking_batch import service
 
 def ui(s, ops):
@@ -52,7 +52,7 @@ class Reads(unittest.TestCase):
         self.assertIsNotNone(gone["notes"][0]["deleted"])
         row = s.listing("misc")["notes"][0]
         self.assertEqual(set(row), {"id", "note", "category", "title", "kind", "text", "created", "updated", "hits", "deleted",
-                                    "replaced_by", "revs"})
+                                    "replaced_by", "revs", "near"})
         self.assertEqual((row["note"], row["text"], row["deleted"], row["replaced_by"], row["revs"]), (4, "other", None, None, 1))
         self.assertEqual(s.listing("nothing-here"), {"total": 0, "notes": []})
         for bad in ({"limit": 0}, {"limit": 101}, {"limit": "5"}, {"limit": True}, {"offset": -1}, {"category": "Bad Cat!"}):
@@ -108,6 +108,132 @@ class Reads(unittest.TestCase):
         self.assertEqual(s.stamp(), first)                       # a read, a hit: not a revision
         ui(s, [{"op": "edit", "id": "ops#1", "text": "y text"}])
         self.assertGreater(s.stamp(), first)
+
+
+WORDS = [f"w{n:02d}" for n in range(1, 13)]
+TWELVE = " ".join(WORDS)
+
+
+def twin(tag):
+    """TWELVE with its last 3 words changed: cosine 0.925 to it and to any other twin, over NEAR_HINT and under SIMILAR."""
+    return " ".join(WORDS[:9] + [f"{tag}{n}" for n in range(3)])
+
+
+NEAR = twin("x")
+
+
+class SortAndNear(unittest.TestCase):
+    def test_sort_orders_with_an_id_tiebreak_and_a_bad_sort(self):
+        s = store()
+        put_all(s, ["one", "two", "three", "four"], "ops")                  # ops#1..4
+        s.get(ids=["ops#1", "ops#1"])
+        s.get(ids=["ops#2", "ops#1"])
+        s.get(ids=["ops#3"])                                                  # hits: #1 2, #2 1, #3 1, #4 0
+        ui(s, [{"op": "edit", "id": "ops#1", "text": "one again"}])           # updated: #1 newest
+        ids = lambda **kw: [n["id"] for n in s.listing(**kw)["notes"]]
+        self.assertEqual(ids(), ["ops#1", "ops#4", "ops#3", "ops#2"])
+        self.assertEqual(ids(sort="updated"), ids())
+        self.assertEqual(ids(sort="created"), ["ops#4", "ops#3", "ops#2", "ops#1"])
+        self.assertEqual(ids(sort="hits"), ["ops#1", "ops#3", "ops#2", "ops#4"])      # #3 then #2: equal hits, newer first
+        with s._txn() as db:                                                  # equal everything: the id decides
+            db.execute("UPDATE notes SET created = 5, updated = 5, hits = 1")
+        for sort in notes.SORTS:
+            self.assertEqual(ids(sort=sort), ["ops#4", "ops#3", "ops#2", "ops#1"], sort)
+        for bad in ("", "id", "UPDATED", None, 3):
+            with self.subTest(bad=bad), self.assertRaises(ValueError):
+                s.listing(sort=bad)
+
+    def test_near_pairs_a_close_twin_and_leaves_the_rest_null(self):
+        s = store()
+        a, b, far = put_all(s, [TWELVE, NEAR, FACTS[1]], "ops")
+        other, = put_all(s, [TWELVE], "misc")                             # same words, other category
+        gone, = put_all(s, [twin("y")], "ops")
+        ui(s, [{"op": "delete", "id": gone, "why": "x"}])
+        by = {n["id"]: n for n in s.listing()["notes"]}
+        self.assertEqual(set(by["ops#1"]["near"]), {"id", "title", "score"})
+        self.assertEqual((by["ops#1"]["near"]["id"], by["ops#1"]["near"]["title"]), ("ops#2", s.note("ops#2")["title"]))
+        self.assertEqual(by["ops#2"]["near"]["id"], "ops#1")
+        self.assertTrue(notes.NEAR_HINT <= by["ops#1"]["near"]["score"] < notes.SIMILAR)
+        self.assertEqual(by["ops#1"]["near"]["score"], by["ops#2"]["near"]["score"])
+        self.assertEqual(by["ops#1"]["near"]["score"], round(by["ops#1"]["near"]["score"], 3))
+        self.assertIsNone(by["ops#3"]["near"])                                 # distant
+        self.assertIsNone(by["misc#4"]["near"])                                # its twin is in another category
+        deleted = s.listing(deleted=True)["notes"][0]
+        self.assertEqual((deleted["id"], deleted["near"]), ("ops#5", None))
+        self.assertEqual(s.note("ops#1")["near"], by["ops#1"]["near"])
+        self.assertIsNone(s.note("ops#5")["near"])
+        self.assertIsNone(s.note("ops#3")["near"])
+        self.assertEqual([n["hits"] for n in s.listing()["notes"]], [0, 0, 0, 0])      # reading counts no hit
+
+    def test_near_needs_a_vector_of_the_same_model_and_skips_a_category_over_the_budget(self):
+        emb = Embed()
+        s = store(emb)
+        put_all(s, [TWELVE, NEAR], "ops")
+        emb.fail = True
+        put_all(s, [twin("z")], "ops")                       # saved without a vector
+        self.assertEqual([n["near"] is None for n in s.listing()["notes"]], [True, False, False])
+        with s._txn() as db:
+            db.execute("UPDATE notes SET model = 'old' WHERE id = 2")
+        self.assertEqual([n["near"] for n in s.listing()["notes"]], [None, None, None])   # the pair no longer shares a model
+        with s._txn() as db:
+            db.execute("UPDATE notes SET model = 'm1' WHERE id = 2")
+        self.assertIsNotNone(s.note("ops#1")["near"])
+        old = notes.NEAR_DOTS
+        try:
+            notes.NEAR_DOTS = 0
+            s._near_cache = (None, {})
+            self.assertEqual([n["near"] for n in s.listing()["notes"]], [None, None, None])
+        finally:
+            notes.NEAR_DOTS = old
+
+    def test_near_is_cached_by_the_stamp_and_follows_a_write(self):
+        s = store()
+        put_all(s, [TWELVE, NEAR], "ops")
+        first = s._near()
+        self.assertIs(s._near(), first)                                         # nothing changed: the same object
+        self.assertIs(s._near(), first)
+        s.get(queries=["w01"])                                                  # a hit is no write to the stamp
+        self.assertIs(s._near(), first)
+        ui(s, [{"op": "edit", "id": "ops#2", "title": "staging port", "text": FACTS[2]}])      # a write: stamp changes
+        self.assertIsNot(s._near(), first)
+        self.assertEqual(s._near(), {})
+        ui(s, [{"op": "edit", "id": "ops#2", "title": " ".join(WORDS[:8]), "text": NEAR}])
+        self.assertEqual(set(s._near()), {1, 2})
+        put_all(s, [twin("q")], "ops")                       # a new note joins
+        self.assertEqual(set(s._near()), {1, 2, 3})
+        ui(s, [{"op": "delete", "id": "ops#3", "why": "x"}, {"op": "delete", "id": "ops#2", "why": "x"}])
+        self.assertEqual(s._near(), {})
+
+    def test_near_through_the_search_and_the_http_routes(self):
+        svc, _ = service(["ok"])
+        svc.notes = s = store()
+        put_all(s, [TWELVE, NEAR, FACTS[2]], "ops")
+        httpd = serve(svc, port=0)
+        try:
+            def get(path):
+                conn = http.client.HTTPConnection("127.0.0.1", httpd.server_address[1], timeout=15)
+                try:
+                    conn.request("GET", path)
+                    r = conn.getresponse()
+                    return r.status, json.loads(r.read().decode())
+                finally:
+                    conn.close()
+            status, lst = get("/notes/list?sort=created")
+            self.assertEqual((status, [n["id"] for n in lst["notes"]]), (200, ["ops#3", "ops#2", "ops#1"]))
+            self.assertEqual([n["near"] and n["near"]["id"] for n in lst["notes"]], [None, "ops#1", "ops#2"])
+            self.assertEqual([n["id"] for n in get("/notes/list?sort=updated")[1]["notes"]], ["ops#3", "ops#2", "ops#1"])
+            self.assertEqual([n["id"] for n in get("/notes/list?sort=hits")[1]["notes"]], ["ops#3", "ops#2", "ops#1"])
+            self.assertEqual(get("/notes/list?sort=")[0], 200)
+            status, found = get("/notes/list?q=" + quote("w01 w02 w03"))
+            self.assertEqual(status, 200)
+            self.assertEqual({n["id"]: n["near"]["id"] for n in found["notes"] if n["near"]}, {"ops#1": "ops#2", "ops#2": "ops#1"})
+            self.assertEqual(get("/notes/note?id=ops%231")[1]["near"]["id"], "ops#2")
+            for bad in ("sort=id", "sort=hits%20", "sort=UPDATED", "sort=updated&sort=x&q=&deleted=0&limit=0"):
+                self.assertEqual(get("/notes/list?" + bad)[0], 400, bad)
+            self.assertEqual(get("/notes/list?q=w01&sort=nonsense")[0], 200)         # a search ignores sort
+        finally:
+            httpd.shutdown()
+            httpd.server_close()
 
 
 class Writes(unittest.TestCase):
@@ -260,7 +386,7 @@ class Manual(unittest.TestCase):
         self.assertEqual(d.run()["skipped"], "outside the window")
         self.assertIn("a request arrived", d.run(force=True)["skipped"])
         summary, _ = quiet(d.run, now=True)
-        self.assertEqual((summary["applied"], summary["cancelled"]), ({"describe": 1}, False))
+        self.assertEqual((summary["applied"], summary["cancelled"]), ({"describe": 2}, False))      # taxonomy + category a
         self.assertIsNone(d.meta("dream_last"))                        # a manual run does not use the night up
         d.busy = lambda force=False: "the GPU lock is held" if not force else None
         self.assertEqual(d.run(now=True), {"run": None, "skipped": "the GPU lock is held"})
@@ -304,7 +430,7 @@ class Manual(unittest.TestCase):
         self.assertEqual(out, {"started": True})
         self.assertTrue(steps.wait(5))
         st = d.state()
-        self.assertEqual((st["active"], st["step"], st["run"], st["started"]), (True, "category a", "20261215T200000Z", NIGHT))
+        self.assertEqual((st["active"], st["step"], st["run"], st["started"]), (True, "taxonomy", "20261215T200000Z", NIGHT))
         self.assertEqual(d.cancel_now(), {"cancelled": True})
         self.assertEqual(d.cancel_now(), {"cancelled": False})          # already cancelling
         self.assertTrue(release.wait(5))
@@ -446,7 +572,7 @@ class Http(unittest.TestCase):
         status, found = self.get("/notes/list?q=deploy+key&category=ops")
         self.assertEqual((status, found["query"], found["notes"][0]["id"]), (200, "deploy key", "ops#1"))
         self.assertEqual(set(found["notes"][0]) - {"id", "note", "category", "title", "kind", "text", "created", "updated", "hits",
-                                                   "deleted", "replaced_by", "revs"}, {"score"})
+                                                   "deleted", "replaced_by", "revs", "near"}, {"score"})
         self.assertEqual(rows(s, "SELECT SUM(hits) FROM notes"), [(0,)])
         status, n = self.get("/notes/note?id=" + quote("ops#1"))
         self.assertEqual((status, n["id"], n["history"][0]["op"]), (200, "ops#1", "add"))
@@ -669,7 +795,7 @@ class Http(unittest.TestCase):
         self.svc.dream = make(s, Fake(lambda goal, messages: {"ops": [{"op": "describe", "category": "a", "about": "letters"}]}),
                               clock=lambda: DAY)
         (status, body), _ = quiet(self.post, "/notes/dream")
-        self.assertEqual((status, body["applied"], body["cancelled"]), (200, {"describe": 1}, False))
+        self.assertEqual((status, body["applied"], body["cancelled"]), (200, {"describe": 2}, False))
         self.assertEqual(self.get("/notes/dream")[0], 405)
 
     def test_a_sqlite_failure_is_503(self):

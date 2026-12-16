@@ -17,6 +17,7 @@ import tempfile
 import threading
 import time
 import unittest
+from unittest import mock
 from datetime import datetime, timezone
 
 from serve import dream, notes
@@ -65,7 +66,8 @@ def goal_of(messages) -> str:
 
 
 def ids_of(messages) -> list[str]:
-    return [json.loads(line)["id"] for line in messages[1]["content"].split("\n")[1:]]
+    rows = [json.loads(line) for line in messages[1]["content"].split("\n")[1:]]
+    return [r["id"] for r in rows if "id" in r]
 
 
 
@@ -94,6 +96,8 @@ class Fake:
         out = self.reply(goal_of(messages), messages)
         if isinstance(out, Exception):
             raise out
+        if isinstance(out, tuple):                                   # (reply, usage): the dict `http_ask` returns
+            return {"content": out[0] if isinstance(out[0], str) else json.dumps(out[0]), "usage": out[1]}
         return out if isinstance(out, str) else json.dumps(out)
 
 
@@ -178,6 +182,8 @@ class Steps(unittest.TestCase):
                    item("proj", "staging database port is 5433", "staging db"))
 
         def reply(goal, messages):
+            if "tidy the category `proj`" not in goal:
+                return {"ops": []}
             ids = ids_of(messages)
             return {"ops": [{"op": "merge", "ids": ids[:2], "category": "proj", "title": "deploy key rotation",
                              "text": "the deploy key rotates every ninety days", "kind": "fact"},
@@ -187,7 +193,7 @@ class Steps(unittest.TestCase):
         summary, out = quiet(d.run)
         self.assertEqual(summary["applied"], {"merge": 1, "describe": 1})
         self.assertEqual((summary["notes_before"], summary["notes_after"]), (3, 2))
-        self.assertEqual(summary["done"], ["category proj"])
+        self.assertEqual(summary["done"], ["taxonomy", "category proj"])
         self.assertIn(f"[server] notes dream {summary['run']}:", out)
         with open(os.path.join(os.path.dirname(s.path), "dream.jsonl")) as f:
             line = json.loads(f.read().splitlines()[-1])
@@ -203,6 +209,8 @@ class Steps(unittest.TestCase):
         s = seeded(item("a", "alpha one"), item("a", "beta two"), item("b", "gamma three"), item("b", "delta four"))
 
         def reply(goal, messages):
+            if "fix the category structure" in goal:
+                return {"ops": []}
             if "`a`" in goal:
                 return "not json at all"
             ids = ids_of(messages)
@@ -213,7 +221,7 @@ class Steps(unittest.TestCase):
 
         summary, _ = quiet(make(s, Fake(reply)).run)
         self.assertEqual(summary["skipped"], ["category a: answer is not the expected JSON"])
-        self.assertEqual(summary["done"], ["category b"])
+        self.assertEqual(summary["done"], ["taxonomy", "category b"])
         self.assertEqual(summary["applied"], {"describe": 1})
         self.assertEqual(summary["refused"], {"delete": 2, "add": 1})
         self.assertEqual(len(s.dump()), 4)
@@ -233,7 +241,7 @@ class Steps(unittest.TestCase):
                    item("proj", "ordinary fact", "fact"))
 
         def reply(goal, messages):
-            if "`mistakes`" not in goal:
+            if "grow the category `mistakes`" not in goal:
                 return {"ops": []}
             return {"ops": [{"op": "add", "category": "mistakes", "title": "build before testing", "kind": "mistake",
                              "text": "Testing a stale build misleads; rebuild first."},
@@ -262,7 +270,7 @@ class Steps(unittest.TestCase):
         summary, _ = quiet(make(s, ask).run)
         self.assertEqual((summary["global_before"], summary["applied"]), (before, {"merge": 1}))
         self.assertLessEqual(summary["global_after"], notes.GLOBAL_TARGET)
-        self.assertEqual(len(ask.calls), 1)                          # under target: no second pass
+        self.assertEqual(compactions(ask), 1)                        # under target: no second pass
         self.assertEqual(summary["skipped"], [])
 
     def test_global_still_over_is_logged_after_one_recheck(self):
@@ -270,13 +278,195 @@ class Steps(unittest.TestCase):
         s = seeded(*[item("global", words(i), f"rule {i}", "pref") for i in range(6)])
         ask = Fake()
         summary, _ = quiet(make(s, ask).run)
-        self.assertEqual(len(ask.calls), 2)
+        self.assertEqual(compactions(ask), 2)
         self.assertEqual(summary["skipped"], [f"global is still over {notes.GLOBAL_TARGET} tokens"])
+
+
+def compactions(ask) -> int:
+    return sum("`global` holds" in goal_of(m) for m in ask.calls)
 
 
 def s_count(store, run) -> int:
     with contextlib.closing(sqlite3.connect(store.path)) as db:
         return db.execute("SELECT COUNT(*) FROM revs WHERE batch = ? AND op != 'undo'", (run,)).fetchone()[0]
+
+
+def described(store, *cats):
+    store.apply([{"op": "describe", "category": c, "about": f"about {c}"} for c in cats if c != "global"], batch="seed")
+
+
+def step_of(summary, name):
+    return next(e for e in summary["steps"] if e["name"] == name)
+
+
+class Selection(unittest.TestCase):
+    def test_a_store_of_only_mistakes_gets_a_category_step(self):
+        s = seeded(item("mistakes", "run the build before testing", "build first", "mistake"),
+                   item("mistakes", "always run the build before you test", "build first again", "mistake"))
+        described(s, "mistakes")
+
+        def reply(goal, messages):
+            if "tidy the category `mistakes`" not in goal:
+                return {"ops": []}
+            return {"ops": [{"op": "merge", "ids": ids_of(messages), "category": "mistakes", "title": "build first",
+                             "text": "run the build before testing", "kind": "mistake"}]}
+
+        ask = Fake(reply)
+        summary, _ = quiet(make(s, ask).run)
+        self.assertEqual(summary["applied"], {"merge": 1})
+        self.assertEqual([(e["name"], e["status"]) for e in summary["steps"]],
+                         [("taxonomy", "done"), ("duplicates", "skipped"), ("category mistakes", "done"),
+                          ("mistakes", "skipped"), ("global", "skipped")])
+        self.assertEqual(len(ask.calls), 2)
+        self.assertEqual(len(s.dump("mistakes")), 1)
+        self.assertNotIn("nothing", summary)
+
+    def test_a_store_of_only_global_gets_a_tidy_step_that_cannot_describe(self):
+        s = seeded(item("global", "answer in Vietnamese", "language", "pref"),
+                   item("global", "reply in Vietnamese always", "language again", "pref"),
+                   item("global", "tabs not spaces", "tabs", "pref"))
+
+        def reply(goal, messages):
+            if "tidy the category `global`" not in goal:
+                return {"ops": []}
+            ids = ids_of(messages)
+            return {"ops": [{"op": "describe", "category": "global", "about": "no"},            # global has no description
+                            {"op": "merge", "ids": ids[:2], "category": "global", "title": "language", "text": "answer in Vietnamese", "kind": "pref"},
+                            {"op": "merge", "ids": ids[2:] + ids[:1], "category": "elsewhere", "title": "x", "text": "y"},   # out of global
+                            {"op": "delete", "id": ids[2], "why": "junk"},                       # only as a duplicate
+                            {"op": "move", "id": ids[2], "category": "global"}]}
+
+        summary, _ = quiet(make(s, Fake(reply)).run)
+        self.assertEqual(step_of(summary, "category global")["applied"], {"merge": 1})
+        self.assertEqual(step_of(summary, "category global")["refused"], {"describe": 1, "merge": 1, "delete": 1, "move": 1})
+        self.assertEqual(len(s.dump("global")), 2)
+
+    def test_one_note_stores_run_no_step_and_say_why(self):
+        s = seeded(item("a", "alpha one"))
+        described(s, "a")
+        ask = Fake()
+        summary, _ = quiet(make(s, ask).run)
+        self.assertEqual(ask.calls, [])
+        self.assertEqual(summary["nothing"], "1 category with 1 note")
+        self.assertEqual([(e["name"], e["status"], e["why"]) for e in summary["steps"]],
+                         [("taxonomy", "skipped", "nothing to organise"), ("duplicates", "skipped", "no cross-category pairs"),
+                          ("category a", "skipped", "1 note, described"), ("mistakes", "skipped", "no stray mistake notes"),
+                          ("global", "skipped", "global under target")])
+        self.assertEqual((summary["calls"], summary["tokens_in"], summary["tokens_out"], summary["done"]), (0, 0, 0, []))
+        g = seeded(item("global", "one rule", "rule", "pref"))
+        summary, _ = quiet(make(g, ask).run)
+        self.assertEqual(step_of(summary, "category global")["why"], "1 note")
+        self.assertEqual(ask.calls, [])
+        self.assertEqual(quiet(make(seeded(), ask).run)[0]["nothing"], "0 categories with 0 notes")
+
+    def test_a_near_pair_across_categories_is_offered_alone_and_foreign_ids_are_refused(self):
+        s = seeded(item("a", "the deploy key rotates every ninety days", "deploy key"),
+                   item("b", "the deploy key rotates every ninety days now", "key rotation"),
+                   item("b", "staging database port is 5433", "staging db"),
+                   item("a", "alice prefers tabs over spaces", "tabs"))
+        described(s, "a", "b")
+        offered = []
+
+        def reply(goal, messages):
+            if "PAIR of notes" not in goal:
+                return {"ops": []}
+            offered.extend(json.loads(line) for line in messages[1]["content"].split("\n")[1:])
+            return {"ops": [{"op": "merge", "ids": ["a#1", "b#2"], "category": "a", "title": "deploy key",
+                             "text": "the deploy key rotates every ninety days", "kind": "fact"},
+                            {"op": "delete", "id": "b#3", "why": "duplicate"},                    # not in a shown pair
+                            {"op": "merge", "ids": ["a#1", "a#4"], "category": "a", "text": "x"},   # a#4 not shown
+                            {"op": "describe", "category": "a", "about": "no"}]}                 # not this step's op
+
+        summary, _ = quiet(make(s, Fake(reply)).run)
+        self.assertEqual(len(offered), 1)
+        self.assertEqual((offered[0]["a"]["id"], offered[0]["b"]["id"]), ("a#1", "b#2"))
+        self.assertEqual({"title", "text", "kind", "category", "hits", "updated", "id"}, set(offered[0]["a"]))
+        self.assertGreaterEqual(offered[0]["cos"], notes.NEAR_HINT)
+        e = step_of(summary, "duplicates")
+        self.assertEqual((e["status"], e["applied"], e["refused"]), ("done", {"merge": 1}, {"delete": 1, "merge": 1, "describe": 1}))
+        self.assertEqual(len(s.dump()), 4 - 2 + 1)
+
+    def test_every_category_of_two_or_more_is_stepped_largest_first(self):
+        s = seeded(item("small", "one note here"), item("small", "another note there"), item("big", "first"),
+                   item("big", "second"), item("big", "third"), item("lone", "single"))
+        described(s, "lone")
+        summary, _ = quiet(make(s).run)
+        self.assertEqual([e["name"] for e in summary["steps"]],
+                         ["taxonomy", "duplicates", "category big", "category small", "category lone", "mistakes", "global"])
+        self.assertEqual(step_of(summary, "category lone")["status"], "skipped")
+
+    def test_the_taxonomy_step_sees_no_note_text_and_may_only_rename_move_describe(self):
+        s = seeded(item("misc", "secret body text one", "first"), item("misc", "secret body text two", "second"),
+                   item("stuff", "third body", "third"))
+        seen = []
+
+        def reply(goal, messages):
+            if "fix the category structure" not in goal:
+                return {"ops": []}
+            seen.append(messages[1]["content"])
+            return {"ops": [{"op": "rename", "category": "misc", "to": "ops-notes"},
+                            {"op": "move", "id": "stuff#3", "category": "global"},               # never to global here
+                            {"op": "edit", "id": "stuff#3", "text": "changed"},                  # never a text
+                            {"op": "describe", "category": "stuff", "about": "stuff"}]}
+
+        summary, _ = quiet(make(s, Fake(reply)).run)
+        self.assertNotIn("secret body", seen[0])
+        self.assertIn('"category": "misc", "about": "", "live": 2', seen[0])
+        self.assertEqual(step_of(summary, "taxonomy")["applied"], {"rename": 1, "describe": 1})
+        self.assertEqual(step_of(summary, "taxonomy")["refused"], {"move": 1, "edit": 1})
+        self.assertEqual(sorted({n["category"] for n in s.dump()}), ["ops-notes", "stuff"])
+        quiet(dream.main, ["dream", "undo", s.path, summary["run"]])
+        self.assertEqual(sorted({n["category"] for n in s.dump()}), ["misc", "stuff"])
+
+
+class StepLog(unittest.TestCase):
+    def test_entries_carry_calls_tokens_ms_and_op_counts(self):
+        s = seeded(item("a", "alpha one"), item("a", "beta two"), item("b", "gamma three"), item("b", "delta four"))
+        ask = Fake(lambda goal, messages: ({"ops": [{"op": "describe", "category": "a", "about": "letters"}]}, {"prompt_tokens": 100, "completion_tokens": 7})
+                   if "`a`" in goal else ("not json", {"prompt_tokens": 50, "completion_tokens": 2}) if "`b`" in goal
+                   else ({"ops": []}, {"prompt_tokens": 10}))
+        summary, _ = quiet(make(s, ask).run)
+        keys = {"name", "status", "why", "calls", "tokens_in", "tokens_out", "ms", "applied", "refused"}
+        self.assertTrue(all(set(e) == keys and e["ms"] >= 0 for e in summary["steps"]))
+        self.assertEqual([(e["name"], e["status"]) for e in summary["steps"]],
+                         [("taxonomy", "done"), ("duplicates", "skipped"), ("category a", "done"), ("category b", "failed"),
+                          ("mistakes", "skipped"), ("global", "skipped")])
+        a, b, tax = step_of(summary, "category a"), step_of(summary, "category b"), step_of(summary, "taxonomy")
+        self.assertEqual((a["calls"], a["tokens_in"], a["tokens_out"], a["applied"], a["why"]), (1, 100, 7, {"describe": 1}, None))
+        self.assertEqual((b["tokens_in"], b["tokens_out"], b["why"]), (50, 2, "answer is not the expected JSON"))
+        self.assertEqual((tax["tokens_in"], tax["tokens_out"]), (10, 0))             # a missing usage counts 0
+        self.assertEqual((summary["calls"], summary["tokens_in"], summary["tokens_out"]), (3, 160, 9))
+        self.assertEqual(summary["done"], ["taxonomy", "category a"])
+        self.assertEqual(summary["applied"], {"describe": 1})                         # the old keys stay
+        self.assertEqual(summary["skipped"], ["category b: answer is not the expected JSON"])
+        with open(os.path.join(os.path.dirname(s.path), "dream.jsonl")) as f:
+            self.assertEqual(json.loads(f.read().splitlines()[-1])["steps"], summary["steps"])
+        self.assertEqual(make(s).history(1)[0]["steps"], summary["steps"])
+
+    def test_a_category_cut_into_several_calls_is_one_entry(self):
+        s = seeded(*[item("a", " ".join(f"w{i}x{j}" for j in range(20)), f"n{i}") for i in range(4)])
+        ask = Fake(lambda goal, messages: ({"ops": []}, {"prompt_tokens": 5, "completion_tokens": 1}))
+        with mock.patch.object(dream, "DUMP_TOKENS", 70):
+            summary, _ = quiet(make(s, ask).run)
+        a = step_of(summary, "category a")
+        self.assertGreater(a["calls"], 1)
+        self.assertEqual((a["tokens_in"], a["tokens_out"]), (5 * a["calls"], a["calls"]))
+        self.assertEqual(len([e for e in summary["steps"] if e["name"] == "category a"]), 1)
+
+    def test_the_cancelled_step_is_logged_and_later_steps_are_not(self):
+        s = seeded(item("a", "alpha one"), item("a", "beta two"))
+        d = make(s)
+
+        def ask(messages, schema, cancel):
+            d.arrived()
+            d.arrived()                                              # a user's request arrives during the call
+            return '{"ops": []}'
+
+        d.ask = ask
+        summary, _ = quiet(d.run)
+        self.assertTrue(summary["cancelled"])
+        self.assertEqual([(e["name"], e["status"], e["calls"]) for e in summary["steps"]], [("taxonomy", "cancelled", 1)])
+        self.assertNotIn("nothing", summary)
 
 
 class Cancel(unittest.TestCase):
@@ -286,6 +476,8 @@ class Cancel(unittest.TestCase):
 
         def ask(messages, schema, cancel):
             d.arrived()                                              # the dream's own request reaches the bridge
+            if "fix the category structure" in goal_of(messages):
+                return '{"ops": []}'
             if "`a`" in goal_of(messages):
                 return json.dumps({"ops": [{"op": "describe", "category": "a", "about": "kept"}]})
             stuck.set()
@@ -300,7 +492,9 @@ class Cancel(unittest.TestCase):
         self.assertTrue(summary["cancelled"])
         self.assertLess(summary["cancel_s"], 1.0)
         self.assertEqual(summary["applied"], {"describe": 1})        # step a stays, step b is dropped
-        self.assertEqual(summary["done"], ["category a"])
+        self.assertEqual(summary["done"], ["taxonomy", "category a"])
+        self.assertEqual([(e["name"], e["status"]) for e in summary["steps"]],
+                         [("taxonomy", "done"), ("duplicates", "skipped"), ("category a", "done"), ("category b", "cancelled")])
         self.assertIsNone(d.meta("dream_last"))                      # a cancelled run does not use up the night
         with contextlib.closing(sqlite3.connect(s.path)) as db:
             self.assertEqual(db.execute("SELECT about FROM categories WHERE slug = 'b'").fetchone()[0], "")
@@ -315,7 +509,7 @@ class Cancel(unittest.TestCase):
         ask = Fake()
         d.ask = ask
         with self.assertRaises(dream.Cancelled):
-            d.step({"done": [], "skipped": [], "applied": {}, "refused": {}}, "r", "n", "category", [], "a")
+            d.step({"done": [], "skipped": [], "applied": {}, "refused": {}}, d.entry("n"), "r", "n", "category", [], set(), "a")
         self.assertEqual(ask.calls, [])
 
     def test_ask_error_skips_the_step_only(self):
@@ -323,7 +517,9 @@ class Cancel(unittest.TestCase):
         ask = Fake(lambda goal, messages: RuntimeError("HTTP 500") if "`a`" in goal else {"ops": []})
         summary, _ = quiet(make(s, ask).run)
         self.assertEqual(summary["skipped"], ["category a: ask failed: HTTP 500"])
-        self.assertEqual(summary["done"], ["category b"])
+        self.assertEqual(summary["done"], ["taxonomy", "category b"])
+        a = next(e for e in summary["steps"] if e["name"] == "category a")
+        self.assertEqual((a["status"], a["why"], a["calls"]), ("failed", "ask failed: HTTP 500", 1))
         self.assertFalse(summary["cancelled"])
 
 
@@ -373,7 +569,8 @@ class Server(http.server.ThreadingHTTPServer):
                     outer.hung.set()
                     outer.released.wait(5)
                     return
-                out = json.dumps({"choices": [{"message": {"content": '{"ops": []}'}}]} if body["model"] != "bad" else {}).encode()
+                out = json.dumps({"choices": [{"message": {"content": '{"ops": []}'}}],
+                                   "usage": {"prompt_tokens": 7, "completion_tokens": 3}} if body["model"] != "bad" else {}).encode()
                 self.send_response(200 if body["model"] != "bad" else 500)
                 self.send_header("Content-Length", str(len(out)))
                 self.end_headers()
@@ -395,7 +592,8 @@ class HttpAsk(unittest.TestCase):
         srv = Server()
         self.addCleanup(srv.close)
         ask = dream.http_ask("127.0.0.1", srv.server_address[1], "base", lambda: "k3y")
-        self.assertEqual(ask([{"role": "user", "content": "hi"}], dream.SCHEMA, threading.Event()), '{"ops": []}')
+        self.assertEqual(ask([{"role": "user", "content": "hi"}], dream.SCHEMA, threading.Event()),
+                         {"content": '{"ops": []}', "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
         path, auth, body = srv.seen[0]
         self.assertEqual((path, auth, body["model"], body["temperature"], body["reasoning_effort"]),
                          ("/v1/chat/completions", "Bearer k3y", "base", 0, "none"))
@@ -488,7 +686,7 @@ class Hookups(unittest.TestCase):
         s = seeded(item("a", "alpha one"), item("a", "beta two"))
         svc.dream = make(s, Fake(lambda goal, messages: {"ops": [{"op": "describe", "category": "a", "about": "letters"}]}), clock=lambda: DAY)
         (status, body), _ = quiet(post)                              # force: outside the window is fine
-        self.assertEqual((status, body["applied"], body["cancelled"]), (200, {"describe": 1}, False))
+        self.assertEqual((status, body["applied"], body["cancelled"]), (200, {"describe": 2}, False))
         svc.dream.busy = lambda force=False: "a request is in flight"
         self.assertEqual(post()[1], {"run": None, "skipped": "a request is in flight"})
 

@@ -495,6 +495,130 @@ class Ops(unittest.TestCase):
         self.assertEqual([d["note"] for d in s.dump()], [1, 2, 4])
 
 
+class Rename(unittest.TestCase):
+    def setUp(self):
+        self.s = store()
+        put_all(self.s, FACTS[:2], "old")
+        put_all(self.s, FACTS[2:], "keep")
+        self.s.apply([{"op": "describe", "category": "old", "about": "old about"}], batch="d")
+
+    def snap(self):
+        stats = self.s.stats()
+        stats.pop("bytes")
+        return (self.s.dump(), stats, state(self.s), rows(self.s, "SELECT slug, about, created FROM categories ORDER BY slug"))
+
+    def rename(self, old, to, batch="r1"):
+        return self.s.apply([{"op": "rename", "category": old, "to": to}], batch=batch)[0]
+
+    def test_to_a_new_slug_carries_the_about_and_drops_the_old_row(self):
+        self.assertEqual(self.rename("old", "fresh"), {"id": "fresh", "status": "renamed", "moved": 2})
+        self.assertEqual([n["id"] for n in self.s.dump("fresh")], ["fresh#1", "fresh#2"])
+        self.assertEqual(self.s.dump("old"), [])
+        self.assertEqual(state(self.s)[2], {"keep": "", "fresh": "old about"})
+        self.assertEqual(self.s.get(ids=["old#1"])["notes"][0]["id"], "fresh#1")           # a stale prefix still finds it
+        self.assertEqual(self.s.get(["prefers tabs"])["results"][0]["notes"][0]["id"], "fresh#2")
+        moves = [r for r in self.s.batch_revs("r1")["revs"] if r["op"] == "move"]
+        self.assertEqual([(r["note_id"], r["before"]["category"], r["after"]["category"]) for r in moves],
+                         [("fresh#1", "old", "fresh"), ("fresh#2", "old", "fresh")])
+        rows_ = [r for r in self.s.batch_revs("r1")["revs"] if r["note_id"] is None]
+        self.assertEqual([(r["op"], r["before"]["slug"], r["before"]["about"], r["after"]["about"]) for r in rows_],
+                         [("rename", "fresh", None, "old about"), ("rename", "old", "old about", None)])
+
+    def test_into_an_existing_category_merges_and_keeps_its_own_about(self):
+        self.s.apply([{"op": "describe", "category": "keep", "about": "kept about"}], batch="d2")
+        self.assertEqual(self.rename("old", "keep"), {"id": "keep", "status": "renamed", "moved": 2})
+        self.assertEqual(len(self.s.dump("keep")), 4)
+        self.assertEqual(state(self.s)[2], {"keep": "kept about"})
+        # an existing target without an about takes the old one
+        s = store()
+        put_all(s, FACTS[:2], "a")
+        put_all(s, FACTS[2:], "b")
+        s.apply([{"op": "describe", "category": "a", "about": "a about"}], batch="d")
+        s.apply([{"op": "rename", "category": "a", "to": "b"}], batch="r")
+        self.assertEqual(state(s)[2], {"b": "a about"})
+
+    def test_a_row_with_deleted_notes_stays_and_a_note_free_one_goes(self):
+        self.s.apply([{"op": "delete", "id": "old#1", "why": "x"}], batch="x")
+        self.assertEqual(self.rename("old", "fresh")["moved"], 1)
+        self.assertEqual(state(self.s)[2]["old"], "old about")              # a deleted note still lives in old
+        self.assertEqual(rows(self.s, "SELECT category FROM notes WHERE id = 1"), [("old",)])
+        self.s.apply([{"op": "describe", "category": "empty", "about": "nothing here"}], batch="e")
+        self.assertEqual(self.rename("empty", "elsewhere", "r2")["moved"], 0)
+        self.assertEqual(state(self.s)[2]["elsewhere"], "nothing here")
+        self.assertNotIn("empty", state(self.s)[2])
+
+    def test_refusals(self):
+        for old, to in (("global", "x"), ("mistakes", "x"), ("old", "global"), ("old", "old"), ("old", " OLD "),
+                        ("nothing", "x"), ("old", "bad slug!"), ("", "x")):
+            with self.subTest(old=old, to=to):
+                before = self.snap()
+                self.assertIn("error", self.rename(old, to))
+                self.assertEqual(self.snap(), before)
+        self.assertEqual(self.rename("old", "mistakes")["status"], "renamed")      # into mistakes is fine
+
+    def test_undo_restores_notes_rows_and_abouts_exactly(self):
+        for old, to, extra in (("old", "fresh", None), ("old", "keep", "kept about"), ("keep", "old", None)):
+            with self.subTest(old=old, to=to):
+                s = self.s
+                if extra:
+                    s.apply([{"op": "describe", "category": to, "about": extra}], batch=f"d-{to}")
+                before = self.snap()
+                s.apply([{"op": "rename", "category": old, "to": to}, {"op": "rename", "category": "gone", "to": "x"}],
+                        batch=f"u-{old}-{to}")
+                self.assertNotEqual(self.snap(), before)
+                self.assertEqual(s.undo(f"u-{old}-{to}"), len(rows(s, "SELECT 1 FROM revs WHERE batch = ? AND op != 'undo'",
+                                                                  f"u-{old}-{to}")))
+                self.assertEqual(self.snap(), before)
+                self.assertTrue(s.batch_revs(f"u-{old}-{to}")["undone"])
+
+    def test_one_row_revision_can_be_reverted_alone(self):
+        self.rename("old", "fresh")
+        rev = [r for r in self.s.batch_revs("r1")["revs"] if r["note_id"] is None and r["after"]["about"] is None][0]
+        self.assertEqual(self.s.revert(rev["rev"], batch="u1"), {"id": "old", "status": "reverted"})
+        self.assertEqual(state(self.s)[2]["old"], "old about")
+
+
+class Cross(unittest.TestCase):
+    def test_pairs_of_different_categories_above_the_threshold_highest_first(self):
+        s = store()
+        put_all(s, [FACTS[0], FACTS[1]], "a")
+        put_all(s, [FACTS[0] + " today", FACTS[2]], "b")
+        put_all(s, [FACTS[0]], "c")
+        pairs = s.cross_pairs()
+        self.assertEqual([(a, b) for a, b, _ in pairs], [(1, 5), (1, 3), (3, 5)])
+        self.assertTrue(all(c >= notes.NEAR_HINT for *_, c in pairs))
+        self.assertEqual([c for *_, c in pairs], sorted((c for *_, c in pairs), reverse=True))
+        self.assertEqual(s.cross_pairs(limit=1), pairs[:1])
+        self.assertEqual(s.cross_pairs(min_cos=0.999), [(1, 5, 1.0)])
+        s.apply([{"op": "delete", "id": "c#5", "why": "x"}], batch="d")                # a deleted note is no pair
+        self.assertEqual([(a, b) for a, b, _ in s.cross_pairs()], [(1, 3)])
+
+    def test_same_category_other_model_and_vectorless_notes_make_no_pair(self):
+        s = store()
+        put_all(s, [FACTS[0]], "a")
+        self.assertEqual(s.take([{"category": "a", "text": FACTS[0] + " again"}])["results"][0]["id"], "a#2")
+        self.assertEqual(s.cross_pairs(), [])                                         # same category
+        put_all(s, [FACTS[0]], "b")
+        with sqlite3.connect(s.path) as db:
+            db.execute("UPDATE notes SET model = 'm2' WHERE id = 3")
+        self.assertEqual(s.cross_pairs(), [])                                         # another embed model
+        with sqlite3.connect(s.path) as db:
+            db.execute("UPDATE notes SET vec = NULL, model = NULL WHERE id = 3")
+        self.assertEqual(s.cross_pairs(), [])
+
+    def test_the_dot_budget_leaves_a_too_big_model_out(self):
+        s = store()
+        put_all(s, [FACTS[0]], "a")
+        put_all(s, [FACTS[0]], "b")
+        old = notes.CROSS_DOTS
+        notes.CROSS_DOTS = 0
+        try:
+            self.assertEqual(s.cross_pairs(), [])
+        finally:
+            notes.CROSS_DOTS = old
+        self.assertEqual(len(s.cross_pairs()), 1)
+
+
 class Sessions(unittest.TestCase):
     def test_the_session_labels_notes_and_turns_store_errors_into_value_errors(self):
         s = store()
