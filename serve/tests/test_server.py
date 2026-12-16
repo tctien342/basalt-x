@@ -2568,6 +2568,19 @@ class WebApp(unittest.TestCase):
                 self.assertEqual(code, 200)
                 self.assertIn(want, ctype)
 
+    def test_old_page_urls_serve_the_shell(self):
+        _, _, index = self.get("/")
+        self.assertIn(b'"web/shell.js"', index)
+        for path in ("/api-monitor", "/monitor.html", "/notes"):
+            with self.subTest(path=path):
+                code, ctype, body = self.get(path)
+                self.assertEqual(code, 200)
+                self.assertIn("text/html", ctype)
+                self.assertEqual(body, index)                          # one page; shell.js picks the tab from the path
+        for path in ("/web/shell.js", "/web/ui.css", "/web/monitor.css", "/web/md.js"):
+            with self.subTest(path=path):
+                self.assertEqual(self.get(path)[0], 200)
+
     def test_only_the_app_files_are_served(self):
         for path in ("/web/..%2Fserver.py", "/web/index.html", "/web/test.py", "/web/missing.png", "/fonts/..%2F..%2Fsetup.py",
                      "/fonts/missing.woff2", "/fonts/x.ttf"):

@@ -632,11 +632,10 @@ class Http(unittest.TestCase):
 
     def test_the_page_is_served_without_a_key(self):
         self.start(api_key="s3cret")
-        if not (ROOT / "serve" / "web" / "notes.html").is_file():
-            self.skipTest("serve/web/notes.html is not here yet")
         status, body = self.get("/notes")
         self.assertEqual(status, 200)
         self.assertIn("<html", body.lower())
+        self.assertIn('id="view-notes"', body)                       # the one shell, which opens on the Notes tab
 
     def test_dream_run_is_202_or_409_and_cancel_answers(self):
         s = self.start(with_dream=True)

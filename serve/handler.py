@@ -496,8 +496,8 @@ def make_handler(target: Service | Router):
                 self.end_headers()
                 self.wfile.write(body)
                 return
-            if path in ("/api-monitor", "/notes"):          # the pages are inert without the data, so they need no key
-                body = (ROOT / "serve" / "web" / ("monitor.html" if path == "/api-monitor" else "notes.html")).read_bytes()
+            if path in ("/api-monitor", "/monitor.html", "/notes"):   # the old page URLs: the one shell, on that tab (inert without data)
+                body = (ROOT / "serve" / "web" / "index.html").read_bytes()
                 self.send_response(200)
                 self.send_header("Content-Type", "text/html; charset=utf-8")
                 self.send_header("Content-Length", str(len(body)))

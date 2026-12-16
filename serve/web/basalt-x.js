@@ -58,11 +58,11 @@ const baseLine = `<line x1="0" y1="100" x2="100" y2="100" stroke="var(--line)" s
 let gid = 0;
 // a sidebar chart: filled line between lo and hi; `limit` draws a dashed line at the top
 function sbChart(a, lo, hi, accent, limit) {
-  const id = `sbg${++gid}`, tint = accent ? "255,122,61" : "154,164,173";
+  const id = `sbg${++gid}`, tint = accent ? "var(--accent)" : "var(--fg-2)";
   const segs = lines(a, v => clamp(100 - (v - lo) / (hi - lo) * 100, 1, 99));
   return `<div class="sb-ch"><svg viewBox="0 0 100 100" preserveAspectRatio="none" aria-hidden="true"><defs><linearGradient id="${id}" x1="0" y1="0" x2="0" y2="1">`
-    + `<stop offset="0" stop-color="rgba(${tint},.13)"/><stop offset="1" stop-color="rgba(${tint},.02)"/></linearGradient></defs>${baseLine}`
-    + (limit ? `<line x1="0" y1="1" x2="100" y2="1" stroke="var(--basalt-500)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : "")
+    + `<stop offset="0" style="stop-color:${tint}" stop-opacity=".16"/><stop offset="1" style="stop-color:${tint}" stop-opacity=".02"/></linearGradient></defs>${baseLine}`
+    + (limit ? `<line x1="0" y1="1" x2="100" y2="1" stroke="var(--axis)" stroke-width="1" stroke-dasharray="2 3" vector-effect="non-scaling-stroke"/>` : "")
     + segs.map(p => area(p, `url(#${id})`) + poly(p, `stroke="${accent ? "var(--accent)" : "var(--fg-2)"}" stroke-width="1.5"`)).join("")
     + `</svg></div>`;
 }
@@ -171,11 +171,18 @@ function drawSide(hw, st, hist) {
    home tier and lit by its recent lookups; while slots work, one wave per active model variant sweeps the cube. ---- */
 const mapCanvas = $("#expert-map"), cube = mapCanvas.getContext("2d");
 const tierNames = ["Local VRAM", "Other GPU VRAM", "Host RAM", "SSD"];
-const tierColors = ["#79f2d6", "#8fbeca", "#a4b1ad", "#ffb66c"];
 const rgbOf = h => [1, 3, 5].map(i => parseInt(h.slice(i, i + 2), 16)).join(",");
-const tierRgb = tierColors.map(rgbOf);
-// variant colours follow the /v1/models order of variant names (base, uncen, multi, ...); `:looped` keeps its variant's hue
-const WAVE = ["#a0ceff", "#ff94a2", "#abd481", "#e3cb76", "#d69ff3", "#ffb66c", "#82bfcc", "#f2f2a0"];
+// canvas / inline-SVG colours per theme (CSS tokens cannot reach a canvas); `<html data-theme>` picks the set
+// variant colours (wave) follow the /v1/models order of variant names (base, uncen, multi, ...); `:looped` keeps its variant's hue
+const PAL = {
+  dark: { tier: ["#79f2d6", "#8fbeca", "#a4b1ad", "#ffb66c"], idle: "112,247,220", prefill: "255,182,102", ring: "105,218,205", empty: "83,105,100",
+    wave: ["#a0ceff", "#ff94a2", "#abd481", "#e3cb76", "#d69ff3", "#ffb66c", "#82bfcc", "#f2f2a0"],
+    slot: ["#79F2D6", "#FFB66C", "#A0CEFF", "#D69FF3", "#E3CB76", "#82BFCC", "#ABD481", "#FF94A2"] },
+  light: { tier: ["#0b7a65", "#22708a", "#71807c", "#b0650a"], idle: "11,122,101", prefill: "176,101,10", ring: "11,122,101", empty: "150,165,160",
+    wave: ["#2f6fd0", "#c43a5a", "#4f8a1f", "#9a7a00", "#8a4fc0", "#c0600a", "#1f7d93", "#7a7a10"],
+    slot: ["#0b7a65", "#c0600a", "#2f6fd0", "#8a4fc0", "#9a7a00", "#1f7d93", "#4f8a1f", "#c43a5a"] },
+};
+const pal = () => PAL[document.documentElement.dataset.theme === "light" ? "light" : "dark"];
 const motion = $("#tuner-motion"), reducedMotion = matchMedia("(prefers-reduced-motion: reduce)");
 const lattice = Array.from({ length: 9 }, (_, i) => (i - 4) / 4);
 let angle = -.5, scan = 0, frame = 0, lastFrame = 0, paused = reducedMotion.matches, cubeVisible = false;
@@ -185,20 +192,20 @@ function drawExperts(map) {
   for (const t of tiers) if (t in counts) counts[t]++;
   const label = tiers.length ? `${fmt(tiers.length)} of ${fmt(map.total)} experts sampled` : "No residency sample";
   text($("#exp-note"), label);
-  html($("#experts"), `<div class="expert-tiers">${counts.map((n, i) => n ? `<div style="--c:${tierColors[i]}"><span>${tierNames[i]}</span><b>${fmt(n)}</b></div>` : "").join("")}</div>`);
+  html($("#experts"), `<div class="expert-tiers">${counts.map((n, i) => n ? `<div style="--c:${pal().tier[i]}"><span>${tierNames[i]}</span><b>${fmt(n)}</b></div>` : "").join("")}</div>`);
   mapCanvas.setAttribute("aria-label", [label, ...counts.map((n, i) => n ? `${tierNames[i]} ${n}` : "").filter(Boolean)].join("; "));
   // k x k cells a layer, stacked top to bottom in sample order
   const n = tiers.length, k = Math.max(2, Math.ceil(Math.cbrt(n))), layers = Math.max(2, Math.ceil(n / (k * k)));
   const at = (i, m) => (i - (m - 1) / 2) * 1.8 / m;
   cellR = .3 * 1.8 / Math.max(k, layers);
   cells = tiers.map((t, i) => ({ x: at(i % k, k), z: at(Math.floor(i / k) % k, k), y: at(Math.floor(i / (k * k)), layers),
-    rgb: tierRgb[t] || "83,105,100", glow: 1 - Math.exp(-(map.recent?.[i] || 0) / 8) }));
+    t, glow: 1 - Math.exp(-(map.recent?.[i] || 0) / 8) }));
 }
 function variantColor(model) {
   const v = variantParts(model), names = [...new Set(catalog.map(x => variantParts(x.id).name))];
   let i = names.indexOf(v.name);
   if (i < 0) i = [...v.name].reduce((h, ch) => h * 31 + ch.charCodeAt(0) >>> 0, 7);
-  return rgbOf(WAVE[i % WAVE.length]);
+  return rgbOf(pal().wave[i % pal().wave.length]);
 }
 // one wave per model the working slots named; a variant with any slot in prefill sweeps as prefill
 function drawWaves(slots) {
@@ -231,7 +238,8 @@ function paintCube() {
   cube.clearRect(0, 0, w, h);
   const scale = Math.min(w * .237, h * .235), cx = w * .56, cy = h * .47;
   const c = Math.cos(angle), s = Math.sin(angle), tilt = .47;
-  const rgb = $("#tuner").dataset.mode === "prefill" ? "255,182,102" : "112,247,220";
+  const P = pal(), tierRgb = P.tier.map(rgbOf);
+  const rgb = $("#tuner").dataset.mode === "prefill" ? P.prefill : P.idle;
   const point = ([x, y, z]) => {
     const u = x * c - z * s, v = x * s + z * c;
     const depth = y * Math.sin(tilt) + v * Math.cos(tilt), p = scale * 5 / (5 + depth);
@@ -254,7 +262,7 @@ function paintCube() {
   for (const r of [1.36, 1.59, 1.84]) {
     cube.beginPath();
     cube.arc(0, 0, scale * r, 0, Math.PI * 2);
-    cube.strokeStyle = "rgba(105,218,205,.19)";
+    cube.strokeStyle = `rgba(${P.ring},.19)`;
     cube.setLineDash(r === 1.59 ? [2, 5] : []);
     cube.stroke();
   }
@@ -275,7 +283,7 @@ function paintCube() {
   const dot = Math.max(1.2, scale * cellR * .45);
   for (const cell of cells) {
     const [px, py] = point([cell.x, cell.y, cell.z]);
-    cube.fillStyle = `rgba(${cell.rgb},${.16 + .7 * cell.glow})`;
+    cube.fillStyle = `rgba(${tierRgb[cell.t] || P.empty},${.16 + .7 * cell.glow})`;
     cube.fillRect(px - dot / 2, py - dot / 2, dot, dot);
   }
   const face = (vertices, color, alpha) => {
@@ -340,7 +348,7 @@ new IntersectionObserver(([entry]) => { cubeVisible = entry.isIntersecting; sync
 syncCube();
 
 /* ---- Speed ---- */
-const SC = ["#79F2D6", "#FFB66C", "#A0CEFF", "#D69FF3", "#E3CB76", "#82BFCC", "#ABD481", "#FF94A2"], SD = ["", "7 3", "1.5 3", "8 3 1.5 3"];
+const SD = ["", "7 3", "1.5 3", "8 3 1.5 3"];
 const off = new Set();       // decode lines switched off: "t" (total) and slot numbers
 let offFor = 0;              // the slot count `off` was set up for
 let chip = "";
@@ -361,7 +369,7 @@ function drawHero(live, hist, reqs, best, slots, total) {
   $("#chips").hidden = !multi;
   if (multi) {
     const filtersLeft = $("#chips .cks")?.scrollLeft || 0;
-    const items = [["t", "Total", "var(--fg)", ""]].concat(ss.map((_, k) => [String(k), `s${k + 1}`, SC[k % 8], SD[k % 4]]));
+    const items = [["t", "Total", "var(--fg)", ""]].concat(ss.map((_, k) => [String(k), `s${k + 1}`, pal().slot[k % 8], SD[k % 4]]));
     html($("#chips"), `<div class="cks" role="group" aria-label="Decode lines">${items.map(x => `<button type="button" class="ck" data-k="${x[0]}" aria-pressed="${!off.has(x[0])}" style="color:${x[2]}"><i class="bx"></i>`
       + `<svg viewBox="0 0 12 6"><line x1="0" x2="12" y1="3" y2="3" stroke="${x[2]}" stroke-width="1.8" ${x[3] ? `stroke-dasharray="${x[3]}"` : ""}/></svg>${x[1]}</button>`).join("")}</div>`);
     $("#chips .cks").scrollLeft = filtersLeft;
@@ -374,14 +382,14 @@ function drawHero(live, hist, reqs, best, slots, total) {
   const labels = [];
   ss.forEach((a, k) => {
     if (!vis[k]) return;
-    lines(a, y).forEach(p => { svg += poly(p, `stroke="${SC[k % 8]}" stroke-width="${multi ? 1.3 : 1.7}" ${multi && SD[k % 4] ? `stroke-dasharray="${SD[k % 4]}"` : ""}`); });
+    lines(a, y).forEach(p => { svg += poly(p, `stroke="${pal().slot[k % 8]}" stroke-width="${multi ? 1.3 : 1.7}" ${multi && SD[k % 4] ? `stroke-dasharray="${SD[k % 4]}"` : ""}`); });
   });
   const anyS = vis.some(Boolean) && multi;
   if (showT) lines(agg, y).forEach(p => { svg += poly(p, `stroke="${anyS ? "var(--fg)" : "var(--accent)"}" stroke-width="1.8"`); });
   let lab = "";
   const end = a => { const s = stats(a); return s ? y(s.last) : null; };
   if (showT && end(agg) != null) { labels.push(end(agg)); lab += `<span class="cl" style="top:${end(agg).toFixed(1)}%;color:${anyS ? "var(--fg)" : "var(--accent)"}">All</span>`; }
-  if (!multi && end(ss[0]) != null) { labels.push(end(ss[0])); lab += `<span class="cl" style="top:${end(ss[0]).toFixed(1)}%;color:${SC[0]}">s1</span>`; }
+  if (!multi && end(ss[0]) != null) { labels.push(end(ss[0])); lab += `<span class="cl" style="top:${end(ss[0]).toFixed(1)}%;color:${pal().slot[0]}">s1</span>`; }
   html($("#dec-chart"), `<svg viewBox="0 0 100 100" preserveAspectRatio="none" role="img" aria-label="Decode tokens per second, last 60 seconds">${svg}</svg>${lab}${ticks(max, labels)}`);
 
   // the live read rate while reading, else the newest finished request's that read part of its prompt
@@ -399,7 +407,8 @@ function drawHero(live, hist, reqs, best, slots, total) {
   text($("#pre-hit"), r && r.prompt_tokens > 0 && num(r.reused) ? `${fmt(r.reused / r.prompt_tokens * 100, 2)}%` : "-");
 
   const bd = best.decode, bp = best.prefill;
-  html($("#foot-dec"), `<span>Best <b>${bd ? fmt(bd.tok_s, 1) : "-"}</b> tok/s</span>${chip}`);
+  html($("#foot-dec"), `<span>Best <b>${bd ? fmt(bd.tok_s, 1) : "-"}</b> tok/s</span>`);
+  html($("#k-cache"), chip ? ` · ${chip}` : "");
   html($("#foot-pre"), `Best <b>${bp ? fmt(bp.tok_s) : "-"}</b> tok/s`);
   $("#foot-dec").title = bd ? `Best eligible decode this worker: ${bd.id}, ${fmt(bd.output_tokens)} tokens, ${clock(bd.time * 1000)}` : "";
   $("#foot-pre").title = bp ? `Best eligible prompt read this worker: ${bp.id}, ${fmt(bp.read_tokens)} tokens read, ${clock(bp.time * 1000)}` : "";
@@ -622,25 +631,12 @@ function memoryPane(m) {
       ["Last restore", num(conv.restored) ? `${fmt(conv.restored)} tokens${num(conv.restored_ms) ? ` in ${fmt(conv.restored_ms, 1)} ms` : ""}` : null],
     ])}</div></div>`;
 }
-const TABS = [["scheduler", "Scheduler"], ["req", "Requests"], ["memory", "Memory Detail"], ["slots", "Slots"], ["logs", "Logs"]];
+const TABS = [["scheduler", "Scheduler"], ["req", "Requests"], ["memory", "Memory Detail"], ["slots", "Slots"]];   // the log lives in the API Monitor tab
 function drawMain(hist, reqs, slots) {
   if (!TABS.some(t => t[0] === tab)) tab = "slots";
   html($("#tabs"), TABS.map(([id, label]) => `<button type="button" role="tab" id="tab-${id}" aria-controls="pane" data-t="${id}" aria-selected="${id === tab}" tabindex="${id === tab ? 0 : -1}">${label}</button>`).join(""));
-  const pane = $("#pane"), logPanel = $("#log-panel"), inTab = tab === "logs";
+  const pane = $("#pane");
   pane.setAttribute("aria-labelledby", `tab-${tab}`);
-  $("#logs-moved").hidden = !inTab;
-  if (!inTab && logPanel.parentNode === pane) {
-    $(".a-logs").prepend(logPanel);
-    if (follow) logEl.scrollTop = 0;
-  }
-  if (inTab) {
-    html(pane, "");
-    if (logPanel.parentNode !== pane) {
-      pane.append(logPanel);
-      if (follow) logEl.scrollTop = 0;
-    }
-    return;
-  }
   if (!M) return html(pane, '<p class="empty">Waiting for telemetry.</p>');
   const series = Object.fromEntries(slots.map(s => [s.id, tail(hist.slot_tok_s?.[s.id])]));
   html(pane, tab === "scheduler" ? schedulerPane(M) : tab === "memory" ? memoryPane(M) :
@@ -691,6 +687,8 @@ function draw() {
   drawHero(live, hist, reqs, M.best || {}, slots, total);
   drawMain(hist, reqs, slots);
   drawEngine(live, eng);
+  drawVram(M.hardware || {});
+  drawErrors();
 }
 
 /* ---- logs ---- */
@@ -729,6 +727,7 @@ function append(lines, animate) {
     if (line.src === "eng" && wide) startupWide = { t: line.t, k: +wide[1], first: +wide[2], last: +wide[3] };
   }
   logEl.prepend(...lines.map((line, i) => lineEl(line, arrival, i)).reverse());
+  noteErrors(lines);
   while (logEl.childElementCount > MAXLOG) logEl.lastChild.remove();
   logCount += lines.length;
   text($("#log-count"), `${fmt(logEl.childElementCount)} shown`);
@@ -787,7 +786,7 @@ $("#host").textContent = location.host;
 function drawEngine(live, eng) {
   $("#tuner").dataset.mode = live.state === "reading" ? "prefill" : live.state || "idle";
   text($("#tuner-phase"), stateLabel(live.state));
-  text($("#tuner-decision"), "Expert residency sample · brightness shows recent lookups");
+  text($("#tuner-decision"), "Sampled experts by home tier · brightness = recent lookups");
   const counts = live.slots || {};
   text($("#tuner-slots"), num(counts.active) && num(counts.total) ? `${counts.active} / ${counts.total}` : "—");
   text($("#tuner-queued"), reading(counts.queue_depth));
@@ -796,5 +795,84 @@ function drawEngine(live, eng) {
   drawWaves(M?.slots || []);
 }
 
+/* ---- Overview extras: VRAM total, notes summary, recent errors ---- */
+function drawVram(hw) {
+  const G = (hw.gpus || []).filter(g => num(g.mem_used) && num(g.mem_total));
+  if (!G.length) { text($("#k-vram"), "-"); text($("#k-vram-sub"), ""); return; }
+  const used = G.reduce((t, g) => t + g.mem_used, 0), total = G.reduce((t, g) => t + g.mem_total, 0);
+  const part = k => G.reduce((t, g) => t + (num(g.vram_parts?.[k]) ? g.vram_parts[k] : 0), 0);
+  html($("#k-vram"), `${gib(used)}<small>/ ${gib(total)} GiB</small>`);
+  const ex = part("experts"), kv = part("kv");
+  text($("#k-vram-sub"), ex || kv ? [ex ? `experts ${gib(ex)}` : "", kv ? `KV ${gib(kv)}` : ""].filter(Boolean).join(" · ") + " GiB" : `${G.length} GPU${G.length > 1 ? "s" : ""}`);
+  $("#k-vram-sub").title = G.map(g => `GPU ${g.index}: ${gib(g.mem_used)} / ${gib(g.mem_total)} GiB`).join("\n");
+}
+const ERRMAX = 6;
+let errs = [];   // newest first: {t, what, msg}
+function noteErrors(lines) {
+  for (const l of lines) if (l.lvl === "err") errs.push({ t: l.t, what: l.src === "srv" ? "server" : "engine", msg: l.msg });
+  errs.sort((a, b) => b.t - a.t); errs = errs.slice(0, 50);
+  drawErrors();
+}
+function drawErrors() {
+  const box = $("#errs");
+  const failed = (M?.requests || []).filter(r => r.finish === "error").map(r => ({ t: r.time, what: "request", msg: `${r.id} ${r.path || ""} failed${r.model ? ` · ${r.model}` : ""}` }));
+  const all = [...errs, ...failed].sort((a, b) => b.t - a.t).slice(0, ERRMAX);
+  const sig = all.map(e => `${e.t}${e.msg}`).join("|");
+  if (box.dataset.sig === sig) return;
+  box.dataset.sig = sig;
+  text($("#errs-meta"), all.length ? `newest ${all.length}` : "");
+  if (!all.length) { const p = document.createElement("p"); p.className = "empty"; p.textContent = "No errors in the recent log or requests."; box.replaceChildren(p); return; }
+  box.replaceChildren(...all.map(e => {
+    const row = document.createElement("div"), time = document.createElement("time"), tag = document.createElement("span"), msg = document.createElement("span");
+    row.className = "err-row"; row.title = e.msg;
+    time.textContent = clock(e.t * 1000); tag.className = "badge err"; tag.textContent = e.what; msg.className = "err-msg"; msg.textContent = e.msg;
+    row.append(time, tag, msg);
+    return row;
+  }));
+}
+// notes summary (the store's own counts); polled only while the Overview is shown
+const el = (tag, cls, txt) => { const e = document.createElement(tag); if (cls) e.className = cls; if (txt != null) e.textContent = txt; return e; };
+let notesTimer = 0;
+async function pollNotes() {
+  clearTimeout(notesTimer);
+  const shown = (window.basaltTab?.() || "overview") === "overview" && !document.hidden;
+  if (shown) {
+    try { drawNotes(await get("notes/overview")); }
+    catch (e) { drawNotes(null, e.locked ? "Locked: enter the API key." : /404/.test(e.message) ? "Notes are off on this server." : "Notes store unavailable."); }
+  }
+  notesTimer = setTimeout(pollNotes, 15000);
+}
+function drawNotes(ov, problem) {
+  const box = $("#ovn");
+  if (!ov) {
+    text($("#k-notes"), "-"); text($("#k-notes-sub"), problem || ""); text($("#ovn-meta"), "");
+    box.replaceChildren(el("p", "empty", problem || "No notes data.")); return;
+  }
+  const st = ov.stats || {}, g = ov.global || {}, d = ov.dream || {};
+  text($("#k-notes"), num(st.live) ? fmt(st.live) : "-");
+  text($("#k-notes-sub"), num(g.tokens) && num(g.cap) ? `global ${fmt(g.tokens)} / ${fmt(g.cap)} tok` : "");
+  text($("#ovn-meta"), num(g.rev) ? `global rev ${g.rev}` : "");
+  const head = el("div", "ovn-figs");
+  for (const [k, v] of [["Live", fmt(st.live)], ["Deleted", fmt(st.deleted)], ["Store", num(st.bytes) ? `${(st.bytes / 1024).toFixed(0)} KiB` : "-"]]) {
+    const f = el("div", "ovn-fig"); f.append(el("span", "k", k), el("b", "", v)); head.append(f);
+  }
+  const glob = el("div", "ovn-glob");
+  const gl = el("div", "ovn-gl"); gl.append(el("span", "k", "Global block"), el("span", "num", num(g.tokens) ? `${fmt(g.tokens)} / ${fmt(g.cap)} tok` : "-"));
+  const meter = el("div", "meter"), fill = el("i"), mark = el("b", "meter-mark");
+  const cap = num(g.cap) && g.cap > 0 ? g.cap : 0;
+  fill.style.width = `${cap ? Math.min(100, g.tokens / cap * 100) : 0}%`;
+  meter.dataset.level = cap && g.tokens > cap ? "err" : cap && num(g.target) && g.tokens > g.target ? "warn" : "";
+  if (cap && num(g.target)) { mark.style.left = `${Math.min(100, g.target / cap * 100)}%`; mark.title = `dream target ${g.target} tokens`; meter.append(fill, mark); } else meter.append(fill);
+  meter.setAttribute("role", "img"); meter.setAttribute("aria-label", `${g.tokens} of ${g.cap} tokens; dream target ${g.target}`);
+  glob.append(gl, meter);
+  const cats = el("div", "ovn-cats");
+  for (const c of st.categories || []) { const b = el("span", "badge", c.slug); b.append(el("i", "", ` ${c.live}`)); cats.append(b); }
+  const dream = el("div", "ovn-dream", d.active ? `Dream running${d.step ? ` · ${d.step}` : ""}` : d.last_night ? `Last dream night ${d.last_night} · window ${d.window || "-"}` : `No dream yet · window ${d.window || "-"}`);
+  if (d.active) dream.classList.add("live");
+  box.replaceChildren(head, glob, cats, dream);
+}
+window.addEventListener("basalt:tab", e => { if (e.detail === "overview") { pollNotes(); if (M) draw(); } syncCube(); });
+window.addEventListener("basalt:theme", () => { if (M) draw(); paintCube(); });
+
 draw();
-pollMetrics(); pollLog();
+pollMetrics(); pollLog(); pollNotes();

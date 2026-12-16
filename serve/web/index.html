@@ -1,62 +1,105 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" data-theme="dark">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <title>BASALT-X</title>
+<script>try{var t=localStorage.getItem("basalt.theme");document.documentElement.dataset.theme=t==="light"||t==="dark"?t:matchMedia("(prefers-color-scheme: light)").matches?"light":"dark"}catch(e){}</script>
 <link rel="icon" type="image/svg+xml" href="web/favicon.svg">
 <link rel="icon" type="image/png" sizes="32x32" href="web/favicon-32.png">
 <link rel="apple-touch-icon" href="web/apple-touch-icon.png">
 <link rel="preload" href="fonts/geist-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
 <link rel="preload" href="fonts/geist-mono-latin-wght.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="web/ui.css">
 <link rel="stylesheet" href="web/basalt-x.css">
+<link rel="stylesheet" href="web/monitor.css">
+<link rel="stylesheet" href="web/notes.css">
 <link rel="stylesheet" href="web/chat.css">
-<script defer src="web/basalt-x.js"></script>
-<script defer src="web/chat.js"></script>
+<script type="module" src="web/shell.js"></script>
+<script type="module" src="web/basalt-x.js"></script>
+<script type="module" src="web/monitor.js"></script>
+<script type="module" src="web/notes.js"></script>
+<script type="module" src="web/md.js"></script>
+<script type="module" src="web/chat.js"></script>
 </head>
 <body>
 
-<header class="bar">
-  <div class="brand"><img src="web/mark.svg" alt=""><span class="wordmark">BASALT<span class="brand-x">-X</span></span></div>
-  <div class="crumb">
-    <span class="model" id="model"></span>
-    <span class="loras" id="loras" aria-label="LoRA usage" hidden></span>
-  </div>
+<header class="shell-bar">
+  <a class="brand" href="./#overview" aria-label="BASALT-X overview"><img src="web/mark.svg" alt=""><span class="wordmark">BASALT<span class="brand-x">-X</span></span></a>
+  <nav class="shell-tabs" role="tablist" aria-label="Views">
+    <a class="shell-tab" role="tab" data-tab="overview" aria-controls="view-overview" href="./#overview">Overview</a>
+    <a class="shell-tab" role="tab" data-tab="monitor" aria-controls="view-monitor" href="./#monitor">API Monitor<span class="count" id="tab-count-monitor"></span></a>
+    <a class="shell-tab" role="tab" data-tab="notes" aria-controls="view-notes" href="./#notes">Notes<span class="count" id="tab-count-notes"></span></a>
+  </nav>
   <span class="grow"></span>
-  <span class="sp">
-    <span class="lab"><span class="state" id="state" data-s="offline">Connecting</span><span class="state" id="pct" data-s="loading" hidden></span></span>
-    <span class="pbar" id="pbar" hidden><i></i></span>
-  </span>
-  <span class="where monitor-link"><a href="api-monitor" style="color:inherit">API monitor</a> · <a href="notes" style="color:inherit">Notes</a></span>
-  <span class="where" id="host"></span>
-  <span class="where" id="keyed" hidden>API key</span>
+  <div class="shell-status">
+    <span class="sp">
+      <span class="lab"><span class="state" id="state" data-s="offline" role="status">Connecting</span><span class="state" id="pct" data-s="loading" hidden></span></span>
+      <span class="pbar" id="pbar" hidden><i></i></span>
+    </span>
+    <span class="where" id="keyed" hidden>API key</span>
+    <span class="where" id="host"></span>
+    <button type="button" class="icon-btn" id="theme" aria-label="Theme">
+      <svg viewBox="0 0 16 16" aria-hidden="true"><circle cx="8" cy="8" r="6" fill="none" stroke="currentColor" stroke-width="1.4"/><path d="M8 2a6 6 0 0 1 0 12z" fill="currentColor"/></svg>
+    </button>
+  </div>
 </header>
 
 <form class="auth" id="auth" hidden>
   <label for="key">API key</label>
   <input id="key" type="password" autocomplete="off" placeholder="Required by this server">
-  <button>Connect</button>
+  <button class="btn primary">Connect</button>
 </form>
 
+<!-- ============ Overview ============ -->
+<section class="view" id="view-overview" role="tabpanel" aria-label="Overview">
 <main class="lay">
-  <aside class="a-side sb" aria-label="Hardware">
-    <div class="sb-h">GPUs<span>Charts · Last 60 s</span></div>
-    <div class="sb-gpus" id="gpus"></div>
-    <div class="sb-sys">
-      <div class="sb-h">System<span id="cpu-name"></span></div>
-      <div class="sb-body" id="sys"></div>
+  <section class="card ov-kpis" aria-label="At a glance">
+    <div class="kpi kpi-engine">
+      <div class="k">Engine</div>
+      <div class="val" id="tuner-phase">Connecting</div>
+      <div class="sub"><span id="model"></span></div>
     </div>
-  </aside>
+    <div class="kpi">
+      <div class="k" id="dec-k">Decode</div>
+      <div class="val v" id="dec-v">-</div>
+      <div class="sub" id="foot-dec"></div>
+    </div>
+    <div class="kpi">
+      <div class="k" id="pre-k">Prefill</div>
+      <div class="val v" id="pre-v">-</div>
+      <div class="sub" id="foot-pre"></div>
+    </div>
+    <div class="kpi">
+      <div class="k">Slots active</div>
+      <div class="val" id="tuner-slots">—</div>
+      <div class="sub">Queued <b id="tuner-queued">—</b><span id="k-cache"></span></div>
+    </div>
+    <div class="kpi">
+      <div class="k">Prefix cache hit · last request</div>
+      <div class="val" id="pre-hit">-</div>
+      <div class="sub" id="pre-last">-</div>
+    </div>
+    <div class="kpi">
+      <div class="k">VRAM · all GPUs</div>
+      <div class="val" id="k-vram">-</div>
+      <div class="sub" id="k-vram-sub"></div>
+    </div>
+    <a class="kpi kpi-link" href="./#notes" data-goto="notes">
+      <div class="k">Notes · live</div>
+      <div class="val" id="k-notes">-</div>
+      <div class="sub" id="k-notes-sub"></div>
+    </a>
+  </section>
 
-  <section class="a-hero card" aria-label="Engine and throughput">
-    <div class="hd flight-title"><b>Engine telemetry</b><span>Speed · last 60 s</span></div>
+  <section class="card a-hero" aria-label="Engine and throughput">
+    <div class="hd"><b>Engine</b><span class="loras" id="loras" aria-label="LoRA usage" hidden></span><span>Speed · last 60 s</span></div>
     <div class="flight-body">
-      <section class="tuner" id="tuner" data-mode="idle" aria-label="Engine">
+      <section class="tuner" id="tuner" data-mode="idle" aria-label="Expert residency">
         <canvas id="expert-map" role="img" aria-label="Expert residency map"></canvas>
         <div class="tuner-top">
           <div>
-            <div class="tuner-label">Engine scheduler</div>
-            <h1 id="tuner-phase">Connecting</h1>
+            <div class="tuner-label">Expert residency</div>
             <p id="tuner-decision"></p>
           </div>
           <button id="tuner-motion" type="button" aria-pressed="false" aria-label="Pause cube motion" title="Pause cube motion">Ⅱ</button>
@@ -68,8 +111,6 @@
             <div id="experts"></div>
           </section>
           <dl class="tuner-readout">
-            <div><dt>Active slots</dt><dd id="tuner-slots">—</dd></div>
-            <div><dt>Queued</dt><dd id="tuner-queued">—</dd></div>
             <div><dt>Context / slot</dt><dd id="tuner-context">—</dd></div>
             <div><dt>KV format</dt><dd id="tuner-kv">—</dd></div>
           </dl>
@@ -77,39 +118,123 @@
       </section>
       <div class="trio">
         <div class="dec">
-          <div class="k" id="dec-k">Decode</div>
-          <div class="v big" id="dec-v">-</div>
-          <div class="ch" id="chips" hidden></div>
+          <div class="chart-h"><span class="k">Decode tok/s</span><div class="ch" id="chips" hidden></div></div>
           <div class="cw" id="dec-chart"></div>
         </div>
         <div class="pre">
-          <div class="k" id="pre-k">Prefill</div>
-          <div class="v mid" id="pre-v">-</div>
+          <div class="chart-h"><span class="k">Prefill tok/s</span></div>
           <div class="pcw" id="pre-chart"></div>
-          <div class="pst">
-            <div><span>Last prompt</span><span id="pre-last">-</span></div>
-            <div><span>Prefix cache hit</span><b id="pre-hit">-</b></div>
-          </div>
         </div>
       </div>
     </div>
-    <div class="hfoot"><div id="foot-dec"></div><div id="foot-pre"></div></div>
   </section>
 
-  <section class="a-main card" aria-label="Slots, requests and scheduler">
+  <aside class="card a-side sb" aria-label="Hardware">
+    <div class="hd"><b>GPUs</b><span>Last 60 s</span></div>
+    <div class="sb-gpus" id="gpus"></div>
+    <div class="sb-sys">
+      <div class="hd"><b>System</b><span id="cpu-name"></span></div>
+      <div class="sb-body" id="sys"></div>
+    </div>
+  </aside>
+
+  <section class="card a-main" aria-label="Slots, requests and scheduler">
     <div class="tabs" role="tablist" id="tabs"></div>
     <div class="pane" id="pane" role="tabpanel" tabindex="0"></div>
     <div class="tot" id="totals"></div>
   </section>
 
-  <section class="a-logs card" aria-label="Logs">
-    <div class="log-panel" id="log-panel">
-      <div class="hd lh"><b><span class="log-prompt" aria-hidden="true">&gt;_</span> Logs</b><span id="log-count"></span></div>
-      <div class="logs" id="log" role="log" aria-live="off" tabindex="0"></div>
-    </div>
-    <div class="hd lh" id="logs-moved" hidden><b>Logs shown in the selected tab</b></div>
-  </section>
+  <div class="a-aside">
+    <section class="card a-notes" aria-label="Notes summary">
+      <div class="hd"><b>Notes</b><span id="ovn-meta"></span></div>
+      <div class="ovn" id="ovn"><p class="empty">Waiting for the notes store.</p></div>
+    </section>
+    <section class="card a-errors" aria-label="Recent errors">
+      <div class="hd"><b>Recent errors</b><span id="errs-meta"></span></div>
+      <div class="errs" id="errs"><p class="empty">No errors seen since this page opened.</p></div>
+    </section>
+  </div>
 </main>
+</section>
+
+<!-- ============ API Monitor ============ -->
+<section class="view" id="view-monitor" role="tabpanel" aria-label="API Monitor">
+  <div class="mon">
+    <section class="card mon-idx" aria-label="Requests">
+      <div class="hd"><b>Requests</b><span id="foot">Connecting</span></div>
+      <div class="mon-filters">
+        <input id="search" type="search" autocomplete="off" aria-label="Filter requests" placeholder="Filter by id, path or model">
+        <div class="seg" id="mfilter" role="group" aria-label="Show">
+          <button type="button" data-f="all" aria-pressed="true">All<em id="n-all"></em></button><button type="button" data-f="active" aria-pressed="false">Active<em id="n-active"></em></button><button type="button" data-f="error" aria-pressed="false">Errors<em id="n-error"></em></button>
+        </div>
+      </div>
+      <div class="mon-list" id="m-rows" role="listbox" aria-label="Requests"></div>
+      <div class="mon-foot"><span class="mon-keys"><b>j</b> <b>k</b> move · <b>1</b>–<b>4</b> tabs · <b>c</b> copy · <b>/</b> find</span><button type="button" class="btn ghost danger" id="clear">Clear all</button></div>
+    </section>
+
+    <article class="card mon-read" id="read" aria-label="Request">
+      <button type="button" class="mon-back" id="back">← Requests</button>
+      <div class="mon-none" id="empty"></div>
+      <div class="mon-page" id="sel" hidden>
+        <div class="mon-kick" id="d-kick"></div>
+        <dl class="mon-side" id="d-side"></dl>
+        <nav class="mon-tabs" aria-label="Request content">
+          <div id="mtabs" role="tablist"></div>
+          <span class="grow"></span>
+          <button type="button" class="btn ghost" id="copy">Copy</button>
+        </nav>
+        <div id="d-body"></div>
+        <p class="mon-colo" id="d-colo"></p>
+      </div>
+    </article>
+
+    <section class="card mon-logs" aria-label="Logs">
+      <div id="log-panel">
+        <div class="hd"><b>Server log</b><span id="log-count"></span></div>
+        <div class="mon-loglist" id="log" role="log" aria-live="off" tabindex="0"></div>
+      </div>
+    </section>
+  </div>
+</section>
+
+<!-- ============ Notes ============ -->
+<section class="view nt-page" id="view-notes" role="tabpanel" aria-label="Notes">
+  <div class="nt-head"><span class="nt-status" id="nt-status" role="status"></span></div>
+  <main class="nt-lay" id="notes-root">
+    <section class="card nt-ov" aria-label="Store">
+      <div class="nt-ov-body" id="ov"></div>
+    </section>
+
+    <section class="card nt-list" aria-label="Notes">
+      <div class="hd"><b>Notes</b><span id="list-count"></span></div>
+      <div class="nt-filters">
+        <input id="f-q" type="search" placeholder="Search notes" aria-label="Search notes" maxlength="300">
+        <select id="f-cat" aria-label="Category"></select>
+        <label class="nt-check"><input id="f-del" type="checkbox"> Deleted</label>
+        <button type="button" class="btn primary" id="new-note">New note</button>
+      </div>
+      <div class="nt-rows" id="nt-rows"></div>
+      <div class="nt-pager" id="pager"></div>
+    </section>
+
+    <section class="card nt-detail" id="nt-detail" aria-label="Note detail">
+      <div class="hd"><b id="detail-title">Note</b><span id="detail-sub"></span></div>
+      <div class="nt-toast" id="toast" role="status" hidden></div>
+      <div class="nt-toast" id="stale" role="status" hidden></div>
+      <div class="nt-body" id="detail"></div>
+    </section>
+
+    <section class="card nt-glob" aria-label="Global block">
+      <div class="hd"><b>Global block</b><span id="glob-sub"></span></div>
+      <div class="nt-body" id="glob"></div>
+    </section>
+
+    <section class="card nt-dream" aria-label="Dream">
+      <div class="hd"><b>Dream</b><span id="dream-sub"></span></div>
+      <div class="nt-body" id="dream"></div>
+    </section>
+  </main>
+</section>
 
 </body>
 </html>
