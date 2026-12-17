@@ -13,10 +13,12 @@ typed SSE events.
   * Replayed agent messages retain explicit input text as assistant history. Encrypted parts are unavailable.
   * Foreign compaction items are skipped. Visible history before and after them is retained.
     If no readable conversation remains, the request is refused.
-  * Thinking returns as `reasoning_text` and, unless the request sets `reasoning.summary` to `"none"`, also on the
-    summary channel (the `response.reasoning_summary_*` events and the item's `summary`): the raw thinking, not a
-    compression of it, so clients that render only summaries show it too. An opaque `encrypted_content` (base64,
-    not encrypted) rides along on request; whichever form is sent back is restored into the prompt.
+  * Thinking returns as `reasoning_text` and, only when the request sets `reasoning.summary` to `"auto"`,
+    `"concise"` or `"detailed"`, also on the summary channel (the `response.reasoning_summary_*` events and the
+    item's `summary`): the raw thinking, not a compression of it, so clients that render only summaries show it too.
+    Absent, null or `"none"` keeps it off: clients that append both channels to one block would show it twice.
+    An opaque `encrypted_content` (base64, not encrypted) rides along on request; whichever form is sent back is
+    restored into the prompt.
   * Event order: response.created, response.in_progress, output_item.added, deltas, done events,
     output_item.done, then response.completed / incomplete / failed.
 
@@ -513,9 +515,10 @@ class Assembler:
         self.lps_tools: dict[int, list[dict]] = {}
         self.calls: list[dict] = []                  # the call items, in order: tool call i is calls[i]
         reasoning = req.get("reasoning") if isinstance(req.get("reasoning"), dict) else {}
-        # The thinking also rides the summary channel unless the request asks for no summary; the channel carries the
-        # raw thinking, not a compression of it (a local model has no summarizer).
-        self.summary_channel = reasoning.get("summary") != "none"
+        # The thinking also rides the summary channel only when the request asks for a summary; the channel carries the
+        # raw thinking, not a compression of it (a local model has no summarizer). Off by default: clients that append
+        # both channels to one thinking block (pi-ai) would show and replay every token twice.
+        self.summary_channel = reasoning.get("summary") in ("auto", "concise", "detailed")
         self.response = {
             "id": rid or new_id("resp"), "object": "response", "created_at": int(time.time()), "status": "in_progress",
             "background": False, "error": None, "incomplete_details": None,

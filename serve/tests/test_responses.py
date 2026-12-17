@@ -359,7 +359,7 @@ class OverHttp(Server):
         rs, msg = r["output"]
         self.assertEqual(rs["type"], "reasoning")
         self.assertEqual(rs["content"], [{"type": "reasoning_text", "text": "Read it.\n"}])
-        self.assertEqual(rs["summary"], [{"type": "summary_text", "text": "Read it.\n"}])
+        self.assertEqual(rs["summary"], [])                  # no summary asked for: the summary channel stays off
         self.assertNotIn("encrypted_content", rs)
         self.assertEqual(msg["type"], "message")
         self.assertEqual(msg["content"][0]["text"], "The file says before.")
@@ -412,11 +412,9 @@ class OverHttp(Server):
         self.assertGreater(deltas_r, 0)
         self.assertGreater(deltas_t, 0)
         self.assertEqual(types, ["response.created", "response.in_progress",
-                                 "response.output_item.added", "response.reasoning_summary_part.added",
-                                 *[t for _ in range(deltas_r) for t in ("response.reasoning_text.delta",
-                                                                        "response.reasoning_summary_text.delta")],
-                                 "response.reasoning_text.done", "response.reasoning_summary_text.done",
-                                 "response.reasoning_summary_part.done", "response.output_item.done",
+                                 "response.output_item.added",
+                                 *["response.reasoning_text.delta"] * deltas_r,
+                                 "response.reasoning_text.done", "response.output_item.done",
                                  "response.output_item.added", "response.content_part.added",
                                  *["response.output_text.delta"] * deltas_t,
                                  "response.output_text.done", "response.content_part.done",
@@ -429,9 +427,9 @@ class OverHttp(Server):
                          [rs["id"], msg["id"]])
         self.assertEqual("".join(e["delta"] for e in events if e["type"] == "response.output_text.delta"),
                          msg["content"][0]["text"])
-        self.assertEqual("".join(e["delta"] for e in events if e["type"] == "response.reasoning_summary_text.delta"),
+        self.assertEqual("".join(e["delta"] for e in events if e["type"] == "response.reasoning_text.delta"),
                          rs["content"][0]["text"])
-        self.assertEqual(rs["summary"], [{"type": "summary_text", "text": rs["content"][0]["text"]}])
+        self.assertEqual(rs["summary"], [])
         self.assertTrue(rs["encrypted_content"].startswith(ENCRYPTED_PREFIX))
         # the encrypted_content alone brings the thinking back into the prompt
         replay = input_messages({"input": [{"role": "user", "content": "hi"},
@@ -440,6 +438,12 @@ class OverHttp(Server):
         self.assertEqual(replay[1]["reasoning_content"], "Read it.\n")
 
     def test_summary_only_clients_get_the_thinking_on_the_summary_channel(self):
+        for level in ("concise", "detailed"):
+            with self.subTest(summary=level):
+                code, events = self.post({"model": "basalt", "input": "hi", "stream": True,
+                                          "reasoning": {"summary": level}})
+                self.assertEqual(code, 200)
+                self.assertIn("response.reasoning_summary_text.delta", [e["type"] for e in events])
         code, events = self.post({"model": "basalt", "input": "hi", "stream": True,
                                   "reasoning": {"summary": "auto"}})
         self.assertEqual(code, 200)
@@ -459,10 +463,14 @@ class OverHttp(Server):
                                            events[-1]["response"]["output"][1]]})
         self.assertEqual(replay[1]["reasoning_content"], "Read it.\n")
 
-    def test_summary_none_keeps_the_summary_channel_off(self):
-        for body in ({"model": "basalt", "input": "hi", "stream": True, "reasoning": {"summary": "none"}},
-                     {"model": "basalt", "input": "hi", "reasoning": {"summary": "none"}}):
-            with self.subTest(stream=bool(body.get("stream"))):
+    def test_summary_absent_or_none_keeps_the_summary_channel_off(self):
+        # absent / null / "none": reasoning_text only, so clients that append both channels to one block see it once
+        bodies = [{"model": "basalt", "input": "hi", **extra, **stream}
+                  for extra in ({}, {"reasoning": {}}, {"reasoning": {"summary": None}},
+                                {"reasoning": {"effort": "high"}}, {"reasoning": {"summary": "none"}})
+                  for stream in ({"stream": True}, {})]
+        for body in bodies:
+            with self.subTest(body=body):
                 code, result = self.post(body)
                 self.assertEqual(code, 200)
                 if body.get("stream"):
@@ -730,7 +738,7 @@ class AssemblerStreaming(unittest.TestCase):
         from serve.api.responses import Assembler
         from serve.frontend import Event, ToolCall
 
-        asm = Assembler({"input": "hi"}, "basalt", 4, {}, True, rid="resp_flush")
+        asm = Assembler({"input": "hi", "reasoning": {"summary": "auto"}}, "basalt", 4, {}, True, rid="resp_flush")
         asm.start()
         asm.feed(Event("reasoning", "step "))
         asm.feed(Event("reasoning", "1"))
@@ -782,7 +790,8 @@ class AssemblerStreaming(unittest.TestCase):
         def lp(tok):
             return {"token": tok, "logprob": -0.1, "bytes": list(tok.encode()), "top_logprobs": []}
 
-        asm = Assembler({"input": "hi", LP_KEY: 0}, "basalt", 8, {}, False, rid="resp_long")
+        asm = Assembler({"input": "hi", LP_KEY: 0, "reasoning": {"summary": "auto"}}, "basalt", 8, {}, False,
+                        rid="resp_long")
         evs = asm.start()
         n_r, n_c = 2000, 2000
         for i in range(n_r):
