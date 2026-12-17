@@ -18,7 +18,8 @@ Protocol (one line each):
     slotless pass (up to N; numbers from `--max-running` to 63 name no slot, only the pass answers them, else `ERR BGEN: no
     slotless answer ...`): the bridge then writes those lines without waiting for the block before them (`_generate_pipelined`).
   * solo: `GEN <max_new> [k=v ...] <ids>` (GENI with embeddings) -> `T <id>`, `PP <read> <total> ...`,
-    `RESUME <n>`, then `DONE ...` (its last field: the run's decode windows); `STOP` ends it early. With `logprobs=K` each `T` line follows its
+    `RESUME <n> [<prompt> <max_new>]`, then `DONE ...` (its last fields: the run's decode windows, then its net
+    prompt-read ms); `STOP` ends it early. With `logprobs=K` each `T` line follows its
     `P <id> <lp> [<id>:<lp> ...]` line (the pick's log probability and the K likeliest tokens). `lpids=<id>,<id>,...` (1..512
     distinct ids; `sampling["_lpids"]`) gives every sent pick a `P` line (a slot's `BP`) without `logprobs=K`, whose alternatives are exactly those
     ids in that order: `P <pick> <lp> <id>:<lp> ...` with `lp = logit - logsumexp(row)`. `wread=0` (`sampling["_wread"] = 0`) reads the whole prompt
@@ -40,16 +41,17 @@ Protocol (one line each):
     nbytes of raw UTF-8: the engine tokenizes (control literals on; `plain` byte spans are text; pre-tokenizing starts
     afresh at each `cut` byte offset, an encoder's segment boundary) and answers like a GEN, with
     `PT <n> <max_new>` before the first PP line. `clip=1` cuts max_new to the room the context leaves after the prompt.
+    A held prompt or an id continuation also carries `clip=1` when its cap can follow a longer spelling in the cache.
     The slot and batch forms are SGENT and BGENT; the server uses only GENT.
   * held prompts (--batch): `PROMPT <nbytes> [plain=a:b,...] [cut=c,...] [mark=<byte offset>]` + text (the engine tokenizes) or
     `PROMPTI [img] [mark=<token index>] <ids>` (the mark belongs to the held prompt: the GEN lines that name its handle carry none) ->
     `PROMPT <handle> <n>` at once, even while a request runs (or `PROMPT ERR <why>`). `PMATCH <handle>` -> `PMATCH
-    <handle> <match>:<held> ...`, one pair per slot: the tokens of the prompt the slot's idle conversation continues
+    <handle> <match>:<held>[:turn] ...`, one entry per slot: the tokens of the prompt the slot's idle conversation continues
     (its reply the client sent back, cut into other pieces, still counts; another conversation sharing a head does not)
-    and the tokens it holds.
+    and the tokens it holds. A partial match marked `turn` keeps the slot's latest turn checkpoint.
     `BGEN`/`SGEN` then name the prompt where the ids go: `#<handle>[+<id>,...]` (the ids a request that ran in several
     engine runs adds after it); `PFREE <handle>` drops it.
-  * batch slots: `BGEN <slot> ...` -> `BADM <slot> <continues>`, `BT <slot> <id>`, `BDONE <slot> <n> <finish> <ms> [<drafts accepted> <drafts offered> [<windows> [<expert hits> <expert lookups> <offloaded>]]]`
+  * batch slots: `BGEN <slot> ...` -> `BADM <slot> <continues>`, `BT <slot> <id>`, `BDONE <slot> <n> <finish> <ms> [<drafts accepted> <drafts offered> [<windows> [<expert hits> <expert lookups> <offloaded> [<ssd lookups>]]]]`
     (finish `room`: the KV pool had no room for the slot to go on); `BWAIT <slot>` instead of BADM: the KV pool has no
     room for the request now, it waits for a slot's BDONE and asks again; with
     `logprobs=K`, one `BP <slot> <id> <lp> [...]` line per kept pick ahead of its `BT` line;
@@ -92,16 +94,17 @@ from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY, engine_key as bias_key
 from serve.api.logprobs import KEEP_KEY, LPIDS_KEY, MARK_KEY, REQUEST_KEY as LOGPROBS_KEY, TURN_KEY, WREAD_KEY, engine_key as logprobs_key, lpids_key
 from serve.engine import lifeline, suspend
 from serve.engine.console import LINES as CONSOLE_LINES, ConsoleLines
-from serve.engine.flags import flag_value
+from serve.engine.flags import flag_int, flag_value
 from serve.engine.errors import SETTINGS_REFUSED_EXIT, EngineDied, EngineSilent, EngineStartError, EngineStuck
 from serve.engine.slots import AdmissionQueue
-from serve.prompt import REPLY_KEY
+from serve.prompt import CLIP_KEY, REPLY_KEY
 from serve.util.loglevel import unstamp
 from serve.engine.progress import narrate_start, start_errors, start_failure_hint, start_last_line
-from serve.engine.process_lines import (AUTO_FLAGS, conversation_facts, engine_line, frame_pipes, info_facts,
-                                        info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags, stamped_writer)
+from serve.engine.process_lines import (AUTO_FLAGS, PreemptClock, conversation_facts, engine_line, frame_pipes,
+                                        info_facts, info_kv_rooms, log_unparsed, pump_lines, relay_auto_flags,
+                                        stamped_writer)
 from serve.engine.process_lines import decode_embedding, mark_tokens, request_err  # noqa: F401
-from serve.engine.process_control import EngineControl
+from serve.engine.process_control import EngineControl, slot_progress
 from serve.engine.process_control import WakeEvent, _WAKE, _attach_wake  # noqa: F401
 from serve.engine.process_slots import EngineSlots
 from serve.engine.process_batch import EngineBatch
@@ -190,6 +193,20 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if self.batch:
             self.__dict__.setdefault("_tl", threading.local()).read_ms = value
 
+    # Net read milliseconds and tokens across the request's reporting runs. None means no run reported them.
+    @property
+    def net_read(self) -> tuple[float, int] | None:
+        if self.batch:
+            return getattr(self.__dict__.setdefault("_tl", threading.local()), "net_read", None)
+        return self.__dict__.get("_net_read")
+
+    @net_read.setter
+    def net_read(self, value: tuple[float, int] | None):
+        if self.batch:
+            self.__dict__.setdefault("_tl", threading.local()).net_read = value
+        else:
+            self.__dict__["_net_read"] = value
+
     # The prompt read of the request in progress on this thread (`progress` is the last line of any request):
     # {"read", "total", "ms"} from its PP/PL lines and "cache" from its RESUME line.
     def prompt_progress(self) -> dict:
@@ -208,13 +225,33 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         tl.state = state
 
     def _note_resume(self, line: str) -> None:
-        """A `RESUME <n>` line: the prompt tokens this request does not read again."""
+        """A `RESUME <reused> [<prompt> <max_new>]` line: reused tokens and post-respell prompt/cap."""
+        f = line.split()
         try:
-            n = int(line.split()[1])
+            n = int(f[1])
         except (IndexError, ValueError):
             return
+        update = {"cache": n}
+        if len(f) >= 4:
+            try:
+                eff_prompt, eff_cap = int(f[2]), int(f[3])
+                if eff_prompt > 0 and eff_cap > 0:
+                    update["prompt"] = eff_prompt
+                    update["cap"] = eff_cap
+            except ValueError:
+                pass
         tl = self.__dict__.setdefault("_ptl", threading.local())
-        tl.state = {**(getattr(tl, "state", None) or {}), "cache": n}
+        tl.state = {**(getattr(tl, "state", None) or {}), **update}
+
+    def _set_resume_effective(self, eff_prompt: int | None, eff_cap: int | None) -> None:
+        """Update this thread's live prompt/cap in logical pass coordinates after a batch sub-run commits."""
+        tl = self.__dict__.setdefault("_ptl", threading.local())
+        state = dict(getattr(tl, "state", None) or {})
+        if eff_prompt is not None:
+            state["prompt"] = eff_prompt
+        if eff_cap is not None:
+            state["cap"] = eff_cap
+        tl.state = state
 
     def _reset_read(self) -> None:
         self.__dict__.setdefault("_ptl", threading.local()).state = None
@@ -245,10 +282,12 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.asleep = False              # its GPU state suspended by the driver (sleep/wake)
         self.parked = None               # the VRAM that state held on each card ({gpu: MiB}) from NVML at the sleep; None: unknown
         self.restore_s = 0.0             # the driver's part of the last wake
-        self.max_context = int(flag_value(args, "--max-context") or 0)   # the engine's own at READY
+        self.max_context = flag_int(args, "--max-context") or 0   # the engine's own at READY
         self.configured_ctx = self.max_context          # configured --max-context, kept across start() before first READY
         self.can_stop = False            # READY <ctx> stop
         self.last = {}
+        if "_slot_drafts_lock" not in self.__dict__:  # restart() keeps the lock: never swap it under holders
+            self._slot_drafts_lock = threading.Lock()
         self.slot_drafts = {}
         # the native command each request thread runs, the slot it numbered and when it was recorded (under slot_cv):
         # a record belongs to one request's thread, and a restart drops them all, since no command outlives the engine
@@ -412,7 +451,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
-        asked = int(flag_value(args, "--max-running") or 0)
+        asked = flag_int(args, "--max-running") or 0
         self.batch = int(self.info.get("batch_slots") or 0)
         # A solo engine has no batch_slots word but can still serve one request.
         if asked:
@@ -443,7 +482,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if "ctl" not in self.__dict__:
             self.waiting = 0                            # requests waiting for ctl
             self.admitting = 0
-            self.wait_lens: list[list] = []             # their [prompt length, whether it is a decision of the pipeline]
+            self.wait_lens: list[list] = []             # their [prompt length, whether it is a decision of the pipeline, whether it gave way]
             self.ctl_epoch = 0                          # times ctl was taken
             self.ctl = threading.Lock()                 # one admission or solo request at a time
             self.pipe: list[dict] = []                  # decisions whose BGEN line is written and block unread, in the order written
@@ -457,6 +496,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self._yielded = None                            # (slot, tokens read) of a read that gave way
         self._ctl_erred = False                         # the control lines ended on an ERR
         self.console = ConsoleLines()                   # this process's XSLOT and XMAP figures
+        self.preempts = PreemptClock()                  # this process's slot-seconds preempted
         self.conversation_totals = None
         self.pump = threading.Thread(target=self._pump, daemon=True)
         self.pump.start()
@@ -500,7 +540,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     continue
                 if line.startswith("INFO "):                # a fact the engine updates as it runs; never a reply line
                     if self.proc is proc:
-                        self.info.update(info_facts(line))
+                        facts = info_facts(line)
+                        self.info.update(facts)
+                        if "preempted" in facts:            # the batch scheduler's line: slots preempted from now on
+                            self.preempts.note(facts["preempted"])
                     continue
                 if line.startswith(CONSOLE_LINES):          # the console's figures (STATS); never a reply line
                     if self.proc is proc:
@@ -537,7 +580,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 if line.startswith("PROMPT "):              # the answer to a held prompt, for whoever sent it
                     prompt_q.put(line)
                     continue
-                if slot_q and self.proc is proc:
+                if slot_q and self.proc is proc and slot_progress(line):
+                    # only a real slot window (BT with tokens) or a completion (BDONE) is shared progress; BP and an
+                    # empty BT are not, so a waiting request cannot be kept alive by them
                     self.batch_progress = time.monotonic()
                 if line.startswith(("BT ", "BP ", "BDONE ")) and slot_q:   # a batch slot's own lines (BT <slot> <id> [<id> ..])
                     try:
@@ -737,6 +782,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.read_ms = getattr(self, "read_ms", 0.0) + float(f[3])
         self.last = {"generated": int(f[1]), "prompt_tokens": int(f[2]), "prompt_ms": float(f[3]),
                      "decode_ms": float(f[4]), "finish": f[5]}
+        pp = self.prompt_progress() if hasattr(self, "prompt_progress") else {}
+        if pp.get("cap"):
+            self.last["effective_cap"] = pp["cap"]
+        if pp.get("prompt"):
+            self.last["effective_prompt"] = pp["prompt"]
         if len(f) >= 9:                                   # conversation cache fields
             self.last.update(drafts_accepted=int(f[6]), drafts_offered=int(f[7]), reused=int(f[8]))
         if len(f) >= 11:                                  # decode hit rate
@@ -749,6 +799,11 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             self.last.update(offloaded=int(f[15]))
         if len(f) >= 17:                                  # decode windows of this run
             self.last.update(windows=int(f[16]))
+        if len(f) >= 18:                                  # the run's net prompt read: RESUME to the read's end
+            read_ms, read_n = float(f[17]), self.last["prompt_read"]
+            self.last.update(read_ms=read_ms, read_n=read_n)
+            prior_ms, prior_n = self.net_read or (0.0, 0)
+            self.net_read = prior_ms + read_ms, prior_n + read_n
         if REQUEST_LINES:
             self._echo_request()
 
@@ -796,7 +851,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         """The GEN line's sampling keys, each value as sent (the handler refused what is out of range,
         config.checked_sampling); a field left out is not sent.  A temperature of 0 is greedy, as an absent one;
         penalties that change nothing (repetition 1, frequency and presence 0) are not sent."""
-        keys = ""
+        keys = " clip=1" if sampling.get(CLIP_KEY) else ""
         t = sampling.get("temperature")
         if _number(t) and float(t) > 0.0:
             keys += f" temperature={float(t)!r}"
@@ -875,7 +930,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         reply = sampling.get(REPLY_KEY)
         rk = f" reply={int(reply)}" if _number(reply) and int(reply) > 0 else ""   # the ids past it are the reply so far
         sf_mode = sampling.get("script_filter")
-        sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk") else ""
+        sfk = f" script_filter={sf_mode}" if sf_mode in ("off", "auto", "ban-cjk", "ban-latin") else ""
         guard = sampling.get("_loop_guard_wire")
         if guard is not None:
             mode, phase, close, tool = guard
@@ -933,6 +988,15 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         if getattr(self, "proc", None) is not None and not self.alive():
             self._reaped = self.proc                     # its returncode survives the close
             self.close()   # EngineStuck here means it is genuinely still exiting: the honest answer
+
+    def get_slot_drafts(self) -> dict:
+        """A thread-safe flat snapshot of the slot drafts ({slot: (accepted, offered, time)}) for telemetry readers.
+        Under `_slot_drafts_lock` when this instance has one; instances built via `__new__` copy unlocked."""
+        lock = getattr(self, "_slot_drafts_lock", None)
+        if lock is not None:
+            with lock:
+                return dict(self.slot_drafts)
+        return dict(self.slot_drafts)
 
     def close(self):
         """End the engine: QUIT, then terminate, then kill, 20 s each; EngineStuck if it still runs."""

@@ -62,27 +62,6 @@ class Dialect:
             raise ValueError(f"unknown reasoning effort {level!r}: use none, low, medium, high or max")
         return "xhigh" if level in ("high", "max") else level
 
-    def supported_efforts(self) -> list[str]:
-        """The reasoning effort tiers a client may name for this model, as /v1/models lists them in
-        `reasoning.supported_efforts`: the frontend tiers the template takes a level for, highest first as
-        OpenRouter's /models lists them, then `none` (thinking off, every model's switch) last. `minimal` is one
-        only where the template has that level, elsewhere it is thinking off, which `none` already is. An aliased
-        tier (Qwen4's `medium` runs as its `high`) is listed as the client spells it; `effort_level` normalizes at
-        request time."""
-        if not self.caps["supports_reasoning_effort"]:
-            return ["none"]                       # the thinking switch only, no levels to name (Gemma 4)
-        tiers = []
-        for tier in ("max", "xhigh", "high", "medium", "low", "minimal"):
-            if tier == "minimal" and not self.minimal_effort:
-                continue
-            level = frontend.EFFORT[tier]
-            if level == "xhigh" and not self.own_xhigh:
-                level = "max"                       # a client's xhigh is max for a template without its own (Service.own_effort)
-            self.effort_level(level)                # a tier the template refuses raises here
-            tiers.append(tier)
-        tiers.append("none")                      # thinking off last, where OpenRouter's descending order ends
-        return tiers
-
     def template(self, source: str):
         """The prompt renderer: an object with `render(messages, tools=, add_generation_prompt=, **kwargs)` and
         `source`. `source` is the model's exported template text, which a dialect may ignore."""

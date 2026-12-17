@@ -945,7 +945,7 @@ class SlotAffinity(unittest.TestCase):
         return e
 
     def pick(self, e, affinity):
-        return e.pick_slot([0] * len(e.slot_order), 130, None, False, affinity)
+        return e.pick_slot([0] * len(e.slot_order), 130, None, False, affinity=affinity)
 
     def test_the_slot_with_the_same_key_comes_first(self):
         e = self.engine()

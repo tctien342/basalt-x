@@ -80,7 +80,7 @@ class RestartRaces(unittest.TestCase):
         e.alive = lambda: True
         e.eos_ids = lambda: set()
         e._hold_prompt = lambda ids, emb: (1, len(ids))
-        e._meet = lambda handle, born: [0, 0]
+        e._meet = lambda handle, born: ([0, 0], set())
 
         calls = [0]
 
@@ -107,7 +107,7 @@ class RestartRaces(unittest.TestCase):
         # force first pick_slot to wait once (releasing ctl -> holding=False), then pick slot 0 on gen 1
         picks = [None, 0, 1]
 
-        def fake_pick(meet, size, session=None, pin_session=False, affinity=None):
+        def fake_pick(meet, size, session=None, pin_session=False, turns=(), affinity=None):
             if picks:
                 val = picks.pop(0)
                 if val is None:
@@ -162,7 +162,7 @@ class RestartRaces(unittest.TestCase):
 
         def fake_meet(handle, born):
             meet_calls[0] += 1
-            return [0, 0] if meet_calls[0] == 1 else [0, 50]
+            return ([0, 0] if meet_calls[0] == 1 else [0, 50]), set()
 
         def fake_take_control(cancel, prompt_size, after_epoch=None):
             e.ctl.acquire()
@@ -563,7 +563,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e._send = sent.append
         e.alive = lambda: True
         e.eos_ids = lambda: set()
-        e._meet = lambda handle, born: [0, 0]
+        e._meet = lambda handle, born: ([0, 0], set())
 
         def fake_take_control(cancel, prompt_size, after_epoch=None):
             e.ctl.acquire()
@@ -736,7 +736,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
 
         # 4) batch slot loop (slot_q.get) silence watchdog clears slot_busy and kills child
         e, killed = make_hung()
-        e._meet = lambda handle, born: [0, 0]
+        e._meet = lambda handle, born: ([0, 0], set())
 
         def fake_control(cancel, on_tok, **kw):
             on_tok(42)
@@ -786,7 +786,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e._yielded = None
         e.proc = SimpleNamespace(poll=lambda: None, stdin=io.StringIO())
         e.eos_ids = lambda: {257}
-        e._meet = lambda handle, born: [0, 0]
+        e._meet = lambda handle, born: ([0, 0], set())
 
         run = [0]
 

@@ -17,6 +17,7 @@ Flow Request::decode_loop(B& b) {
     using Host = basalt::core::DecodeHostTiming;
     constexpr bool kSpec = B::kSpeculates;
     if (const Flow flow = b.decode_begin(); flow != Flow::proceed) return flow;
+    const bool ppl_forced = ppl != nullptr && req_ppl_force != 0;   // a fixed-text replay: draft as decode does, judge against the base
     p = fold_p0;
     x = (int32_t) ids[(size_t) fold_p0];
     b.seed_tiers();
@@ -61,11 +62,12 @@ Flow Request::decode_loop(B& b) {
         const int e0 = first_window ? T - 1 : 0;   // rows before it are prompt tokens: forced, not emitted
         if (ppl != nullptr) {
             if (p >= ppl->end()) break;
-            T = (int) std::min<int64_t>(req_ppl_t, ppl->end() - p);
+            T = (int) std::min<int64_t>(ppl_forced ? T : req_ppl_t, ppl->end() - p);
         }
         bool from_sfx = false;
         int sfx_match = 0;
         if constexpr (kSpec) b.lookup_window(T, from_sfx, sfx_match);
+        if (ppl_forced) T = (int) std::min<int64_t>(T, ppl->end() - p);   // a lookup window ends at the base's last token too
         const bool timed_round = !first_window;
         const bool first_win = first_window;   // the gap warning's exclusion: the first window of this request (it is cleared below)
         const Clock::time_point round0 = Clock::now();
@@ -96,7 +98,7 @@ Flow Request::decode_loop(B& b) {
         }
         if (e0 > 0)
             for (int i = 1; i < T; ++i) window[(size_t) i] = (int32_t) ids[(size_t) (p + i)];
-        if (ppl != nullptr)
+        if (ppl != nullptr && !ppl_forced)
             for (int i = 0; i < T; ++i) window[(size_t) i] = ppl->token(p + i);
         {
             const bool wide = req_think_wide >= 0 && e0 == 0;
@@ -144,6 +146,8 @@ Flow Request::decode_loop(B& b) {
             std::printf("ERR %s\n", b.window_error());
             return b.window_refused() ? Flow::next : Flow::error;   // refused: the session holds what it held, the engine serves on
         }
+        if (ppl_forced)   // the chunk's tokens stand in for the target's picks
+            for (int t = 0; t < T; ++t) outv[(size_t) t] = ppl->token(p + t + 1);
         int a = 0;
         if (e0 > 0) {
             for (int i = 0; i < e0; ++i) outv[(size_t) i] = window[(size_t) i + 1];
@@ -250,13 +254,15 @@ Flow Request::decode_loop(B& b) {
                 lp_fields[(size_t) i] = lpid_fields(lp_row, lp_logits.data(), outv[(size_t) i], req_lpids);
             }
         }
-        if (ppl != nullptr) {   // every row scored and committed
+        if (ppl != nullptr && !ppl_forced) {   // every row scored (unless ppl_score=0) and committed
             emit_a = a = T - 1;
             for (int t = 0; t < T; ++t) {
-                std::vector<float> lg((size_t) runtime_.n_vocab);
-                if (!b.copy_logits(t, lg.data()) || !ppl->score(p + t, std::move(lg), runtime_.err)) {
-                    std::printf("ERR ppl: %s\n", runtime_.err.empty() ? "the head logits copy failed" : runtime_.err.c_str());
-                    return Flow::error;
+                if (req_ppl_score != 0) {
+                    std::vector<float> lg((size_t) runtime_.n_vocab);
+                    if (!b.copy_logits(t, lg.data()) || !ppl->score(p + t, std::move(lg), runtime_.err)) {
+                        std::printf("ERR ppl: %s\n", runtime_.err.empty() ? "the head logits copy failed" : runtime_.err.c_str());
+                        return Flow::error;
+                    }
                 }
                 outv[(size_t) t] = ppl->token(p + t + 1);   // as if every draft were accepted: x, the MTP
             }

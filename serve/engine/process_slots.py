@@ -95,20 +95,28 @@ class EngineSlots:
     def _note_bdone(self, slot: int, f: list[str]):
         """Keep a slot's draft counts from its BDONE line (optional trailing accepted, offered; None when absent)."""
         known = len(f) >= 7 and f[5].isdigit() and f[6].isdigit()
-        self.slot_drafts[slot] = (int(f[5]) if known else None, int(f[6]) if known else None, time.time())
+        counts = (int(f[5]) if known else None, int(f[6]) if known else None, time.time())
+        lock = getattr(self, "_slot_drafts_lock", None)
+        if lock is not None:
+            with lock:
+                self.slot_drafts[slot] = counts
+        else:
+            self.slot_drafts[slot] = counts
 
     def _bdone_last(self, f: list[str]):
         """This thread's `last` after a BDONE: finish, decode ms and the request's own draft counts and windows
         (optional trailing accepted, offered, windows; without them they are unknown, never an earlier run's)."""
         if len(f) < 5 or not isinstance(self.last, dict):
             return
-        prev = {k: v for k, v in self.last.items() if k not in ("drafts_accepted", "drafts_offered", "windows", "hits", "lookups", "offloaded")}
+        prev = {k: v for k, v in self.last.items() if k not in ("drafts_accepted", "drafts_offered", "windows", "hits", "lookups", "offloaded", "file_reads")}
         counts = {"drafts_accepted": int(f[5]), "drafts_offered": int(f[6])} \
             if len(f) >= 7 and f[5].isdigit() and f[6].isdigit() else {}
         if len(f) >= 8 and f[7].isdigit():
             counts["windows"] = int(f[7])
         if len(f) >= 11 and all(x.isdigit() for x in f[8:11]):   # the request's expert lookups (none counted: all zero)
             counts.update(hits=int(f[8]), lookups=int(f[9]), offloaded=int(f[10]))
+            if len(f) >= 12 and f[11].isdigit():                  # the lookups whose expert came off the SSD
+                counts.update(file_reads=int(f[11]))
         self.last = {**prev, **counts, "finish": f[3], "decode_ms": float(f[4]),
                      "generated": int(f[2]) if f[2].isdigit() else self.last.get("generated")}
 
@@ -163,6 +171,8 @@ class EngineSlots:
                 # the read count of the whole request belongs beside the read time of all its runs, else a later run
                 # that re-reads almost nothing reports a stamp-sized prompt_ms for the whole prompt
                 last["prompt_ms"] = self.read_ms
+            if self.net_read is not None:
+                last["read_ms"], last["read_n"] = self.net_read
             first.clear()
         self._carry_drafts(carry, final)
 
@@ -171,13 +181,20 @@ class EngineSlots:
     YIELDS_MAX = 2   # times one prompt read may give way to a shorter waiting one
 
     def _take_control(self, cancel, plen: int, after_epoch: int | None = None, pipe: bool = False):
-        """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: let requests
-        already waiting go first. `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
+        """Wait for the control lines, yielding None heartbeats; False when cancelled. `after_epoch`: this read gave
+        way. Requests under half its length pass it; longer ones wait for it, so long reads do not take turns.
+        `pipe` (a decision, ProcessEngine._generate_pipelined): when the pipeline holds the
         lines and has room, join it at once (\"join\": the lines are not ours alone); else take them as the first of a pipeline.
         A chat request (not `pipe`) that waits while the pipeline has lines written sends `DNOW` once per pipeline: the engine may hold the
         decision lines (its duty-cycle gate beside a chat decode) and runs them now, so `ctl` comes back after one pass, not a gate cycle."""
-        entry = [plen, pipe]
+        entry = [plen, pipe, int(after_epoch is not None)]
         joined = False
+
+        def shorter() -> bool:      # a much shorter request waits (slot_cv held)
+            return any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
+
+        def gave_way() -> bool:     # a read this request may not pass waits (slot_cv held)
+            return not entry[2] and any(e[2] and e[0] < plen * 2 for e in self.wait_lens)
         with self.slot_cv:
             self.waiting += 1
             self.wait_lens.append(entry)
@@ -195,7 +212,7 @@ class EngineSlots:
                             self._send("DNOW")
                         except EngineDied:
                             pass                         # the loop below ends this request
-                    turn = after_epoch is None or self.ctl_epoch > after_epoch or self.waiting <= 1
+                    turn = after_epoch is None or self.ctl_epoch > after_epoch or not shorter()
                     if pipe and self.pipe_open() and all(e[1] for e in self.wait_lens):    # none else waits: a chat request is not held behind decisions
                         joined, acquired = True, True
                         self.pipe_n += 1
@@ -203,11 +220,11 @@ class EngineSlots:
                 if turn and (self.ctl.acquire(blocking=False) if pipe else self.ctl.acquire(timeout=0.5)):
                     # a much shorter waiting request goes first: a decoder asking again is not held behind long reads
                     with self.slot_cv:
-                        shorter = any(e is not entry and e[0] * 2 <= plen for e in self.wait_lens)
-                    if self.alive() and not shorter:
+                        behind = shorter() or gave_way()
+                    if self.alive() and not behind:
                         acquired = True
                         break
-                    self.ctl.release()                  # died or restarting while acquiring, or a shorter one goes first
+                    self.ctl.release()                  # died or restarting while acquiring, or another goes first
                     turn = False
                 if not turn or pipe:             # a pipeline waits on the condition: its opening and the lines' release wake it
                     with self.slot_cv:
@@ -324,9 +341,9 @@ class EngineSlots:
         except (IndexError, ValueError):
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
 
-    def _meet(self, handle: int, born: int, adapter: str = "") -> list[int]:
-        """Per slot, the tokens of the held prompt its idle conversation covers (the engine's matching, within the
-        profile `adapter`'s ` ucen=1` / ` lora=<hex>` keys select); the caller holds the control lines. The engine's
+    def _meet(self, handle: int, born: int, adapter: str = "") -> tuple[list[int], set[int]]:
+        """The tokens each slot covers (the engine's matching, within the profile `adapter`'s ` ucen=1` / ` lora=<hex>`
+        keys select) and the slots whose latest turn this prompt keeps. The caller holds the control lines. The engine's
         counts of what each idle slot holds also correct ours."""
         self._send(f"PMATCH {handle}{adapter}")
         line = self._drain_control("PMATCH", born=born)
@@ -335,15 +352,19 @@ class EngineSlots:
         if line.startswith("ERR"):
             raise request_err(line[4:].strip())
         meet = [0] * self.batch
+        turns = set()
         try:
             for b, w in enumerate(line.split()[2:self.batch + 2]):
+                if w.endswith(":turn"):
+                    turns.add(b)
+                    w = w.removesuffix(":turn")
                 match, held = (int(v) for v in w.split(":"))
                 meet[b] = match
                 if not self.slot_busy[b]:
                     self.slot_held[b] = held
         except ValueError:
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
-        return meet
+        return meet, turns
 
     def queue_depth(self) -> int:
         """Requests waiting for the engine or a free slot."""
@@ -351,7 +372,7 @@ class EngineSlots:
             return self.waiting + len(self.admission)
 
     def pick_slot(self, meet: list[int], size: int, session: str | tuple | None = None,
-                  pin_session: bool = False, affinity: tuple | None = None) -> int | None:
+                  pin_session: bool = False, turns=(), *, affinity: tuple | None = None) -> int | None:
         """A free slot for a prompt of `size` tokens (caller holds slot_cv; `meet`: the tokens of it each slot's idle
         conversation covers, as the engine matched them): one of this session's own slots whose conversation this
         prompt continues first (the longest held prefix - a conversation stays where its K/V sits), then an unowned
@@ -364,6 +385,8 @@ class EngineSlots:
         A decision (`affinity` = its (adapter mask, system text)) takes the free slot whose last decision had the same key
         (that slot kept the system prompt's state), else a slot with no key, else any free one: it never waits for a
         particular slot.
+        A session may also continue its own latest turn checkpoint when the client omits the reply's thinking.
+        A shared system prompt alone does not continue a conversation.
         Read-only: `claim_slot` records the choice."""
         if pin_session and session is not None:
             if any(self.slot_busy[b] and self.slot_owner.get(b) == session for b in self.slot_order):
@@ -384,10 +407,9 @@ class EngineSlots:
             return bool(cancelled and b < len(cancelled) and cancelled[b])
 
         def held_prefix(b):
-            # all of what the slot holds, or nothing: a prompt that shares a head with a longer idle conversation would
-            # read a few tokens less and cost that conversation its K/V, so the slot holding nothing goes first
             m = meet[b]
-            return m if 0 < m < size and m >= self.slot_held[b] else 0
+            own_turn = b in turns and session is not None and self.slot_owner.get(b) == session
+            return m if 0 < m < size and (m >= self.slot_held[b] or own_turn) else 0
 
         def shared_head(b):
             # a start the prompt shares with a slot's idle conversation without continuing all of it (a system prompt
@@ -426,6 +448,35 @@ class EngineSlots:
         if unowned:
             return best(unowned)
         return best(mine or free)
+
+    def slot_choice_note(self, slot: int, meet: list[int], size: int, session: str | tuple | None = None,
+                         turns=()) -> str | None:
+        """Why a prompt of `size` tokens went to `slot` while another slot of this session (or one no session owns) holds
+        a longer start of it (at least SHARED_HEAD_MIN tokens), else None. Moving off that slot reads the start again unless the engine can copy it
+        from there, so the server log says which rule moved it."""
+        if not meet:
+            return None
+        best = max(range(len(meet)), key=lambda b: meet[b])
+        m = meet[best]
+        if best == slot or m < SHARED_HEAD_MIN or m <= meet[slot]:
+            return None
+        held = self.slot_held[best]
+        owner = self.slot_owner.get(best)
+        if owner is not None and owner != session:
+            return None   # another session's conversation: kept, by design
+        if self.slot_busy[best]:
+            why = "it is busy"
+        elif m < held and best not in turns:
+            why = f"the prompt parts from it at token {m} of {held} and no turn checkpoint of it ends there"
+        else:
+            why = "a slot that holds less of it ranks first"
+        return (f"slot {slot} takes a prompt of {size} tokens (holds {meet[slot]} of it); slot {best} holds {m} of "
+                f"them ({held} held) but is not continued: {why}")
+
+    def note_slot_choice(self, slot: int, meet: list[int], size: int, session: str | tuple | None = None, turns=()) -> None:
+        line = self.slot_choice_note(slot, meet, size, session, turns)
+        if line is not None:
+            print(f"[server] {line}", flush=True)
 
     def claim_slot(self, slot: int, session: str | tuple | None, affinity: tuple | None = None) -> None:
         """Bind `slot` to `session` (caller holds slot_cv), dropping whoever held it: one slot, one owner.  A session

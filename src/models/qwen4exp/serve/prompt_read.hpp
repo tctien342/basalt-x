@@ -10,11 +10,12 @@ class PromptRead {
 public:
     using PfPart = Engine::PfPart;
     /// `ids`: the prompt's tokens indexed by position (valid from the part's first), `view`: the session state the part is
-    /// read into, `last`: the position of the prompt's last token (the one its first window feeds), `loop_slot`: the
-    /// slot whose looped state the part is read into (Looped-Qwen4: `slot_looped`), else -1.
-    PromptRead(Engine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last, int draft_slot = -1,
+    /// read into, `last`: the position of the prompt's last token (the one its first window feeds), `slot`: the slot the part
+    /// belongs to (its draft K/V store), `loop_slot`: the slot whose looped state the part is read into (Looped-Qwen4:
+    /// `slot_looped`), else -1.
+    PromptRead(Engine& rt, basalt::core::SessionState* view, const int64_t* ids, int64_t last, int slot = -1,
             int loop_slot = -1)
-        : rt_(rt), view(view), ids(ids), last(last), draft_slot_(draft_slot), loop_slot_(loop_slot) {}
+        : rt_(rt), view(view), ids(ids), last(last), slot_(slot), loop_slot_(loop_slot) {}
 
     /// Positions [a0, b0) read into the session (across the cards when the part is long enough and they are idle).
     bool read(int64_t a0, int64_t b0, const std::function<void(int64_t)>& progress, std::string& e);
@@ -32,7 +33,6 @@ public:
     friend class Engine;
 
 private:
-    bool draft_prefill(const float* rows, const int32_t* next, int64_t n, int64_t pos, std::string& e);
     bool refill_issue(PfPart& p, std::string& e, bool assign = true);
     bool refill_wait(PfPart& p, std::string& e);
     bool refill_one(PfPart& p, std::string& e);
@@ -50,7 +50,7 @@ private:
     basalt::core::SessionState* view;
     const int64_t* ids;
     int64_t last;
-    int draft_slot_;
+    int slot_;
     int loop_slot_;
     std::function<void(int64_t)> progress_;
     bool ov_copied = false;
