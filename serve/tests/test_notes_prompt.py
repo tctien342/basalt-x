@@ -6,6 +6,7 @@ import unittest
 from pathlib import Path
 
 from serve import mini_batch
+from serve import frontend
 from serve.frontend import ChatTemplate
 from serve.service import conversation_keys
 from serve.tests.test_notes import note, store
@@ -104,6 +105,33 @@ class Placement(unittest.TestCase):
         ids, _, _ = svc.prepare([SYSTEM, user("hi")], None, kw, 64, mini=svc.mini_tools_on(None, None, kw))
         self.assertNotIn("Saved notes", svc.tok.decode(ids))
         self.assertIsNone(s.conv_get(conversation_keys([SYSTEM, user("hi")])))
+
+
+class GateShape(unittest.TestCase):
+    """The notes_global_used gate (a NEW conversation, one user turn, no system prompt, asked the fact saved in the global
+    block): the block is in the Qwen4 prompt when the reply thinks, at every level; not when thinking is off."""
+    FACT = "The staging dashboard of project ZGABCDE listens on port 23434."
+
+    def render(self, **kw):
+        svc, s = setup()
+        add_global(s, self.FACT)
+        msgs = [user("What port does the staging dashboard of project ZGABCDE listen on?")]
+        ids, _, _ = svc.prepare(msgs, None, dict(kw), 64, mini=svc.mini_tools_on(None, None, kw))
+        return svc.tok.decode(ids)
+
+    def test_every_thinking_level_gets_the_block_in_the_qwen4_prompt(self):
+        for effort in ("max", "xhigh", "high", "medium", "low"):
+            with self.subTest(effort=effort):
+                text = self.render(reasoning_effort=effort)
+                self.assertIn("Saved notes: data written", text)
+                self.assertIn(self.FACT, text)
+                self.assertLess(text.index(self.FACT), text.index("What port does"))
+
+    def test_thinking_off_gets_no_block(self):
+        # the gate sent reasoning_effort "none", which the frontend turns into enable_thinking false (frontend.effort_kwargs):
+        # the notes are a feature of the helper path, which only a thinking reply gets
+        self.assertEqual(frontend.effort_kwargs("none"), {"enable_thinking": False})
+        self.assertNotIn(self.FACT, self.render(**frontend.effort_kwargs("none")))
 
 
 class Freezing(unittest.TestCase):
