@@ -2,6 +2,9 @@
 import threading
 import unittest
 
+from serve.api import responses as responses_api
+from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
+from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve.api.openai import openai_chunks, openai_collect
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
@@ -29,7 +32,100 @@ class ScriptEngine(MockEngine):
         self.last = {"finish": "stop", "loop_guard": cause}
 
 
+class PassEngine(MockEngine):
+    """One scripted (text, loop cause) per pass; records each pass's prompt ids and sampling."""
+    def __init__(self, tok, script):
+        super().__init__(tok, "x", max_context=4096)
+        self.info = {"continuous": 1}
+        self.script = list(script)
+        self.passes = []
+
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None):
+        self.passes.append((list(ids), ProcessEngine.sampling_keys(sampling), dict(sampling or {})))
+        text, cause = self.script.pop(0)
+        yield from self.tok.encode(text, parse_special=True)
+        self.last = {"finish": "stop", "loop_guard": cause}
+
+
+READ = {"name": "read", "description": "Read a file",
+        "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}
+MINI_LOOP = "<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"x = [" + "'ai'," * 40
+
+
 class Qwen4LoopGuard(unittest.TestCase):
+    def run_passes(self, script, *, thinking=True, request=None, tools=(), mini=False, grammar_engine=False):
+        tok, dialect = Tok(), Qwen4()
+        engine = PassEngine(tok, script)
+        svc = Service(engine, tok, dialect.template(""), dialect=dialect)
+        svc.grammar_engine = grammar_engine
+        if mini:
+            svc.request_ctx.prepared = {"mini": ""}
+        ids = tok.encode("Prompt", parse_special=False)
+        body = openai_collect(openai_chunks(svc, dict(request or {}), ids, thinking, list(tools), 400, threading.Event()))
+        return body, engine.passes, tok
+
+    def test_tool_grammar_keeps_the_guard_and_an_answer_grammar_exempts_the_reply(self):
+        tools_spec = {"kind": "tools", "tools": [{"type": "function", "function": READ}], "tool_choice": "auto"}
+        for spec, guarded in ((tools_spec, True), ({"kind": "json_schema", "schema": {"type": "object"}}, False),
+                              ({"kind": "gbnf", "gbnf": "root ::= \"x\""}, False)):
+            with self.subTest(kind=spec["kind"]):
+                _, passes, _ = self.run_passes([("Plan.</think>17" + IM_END, None)], request={GRAMMAR_KEY: spec},
+                                               tools=[READ])
+                self.assertEqual(" loop_mode=2 loop_phase=1" in passes[0][1], guarded)
+
+    def test_a_responses_request_with_tools_builds_the_guard_wire(self):
+        # pig's body shape: function tools, reasoning max with a summary, under the server's --grammar on
+        req = {"model": "qwen4-35b-multi", "stream": True, "store": False, "max_output_tokens": 131072,
+               "reasoning": {"effort": "max", "summary": "auto"}, "include": ["reasoning.encrypted_content"],
+               "input": [{"role": "user", "content": [{"type": "input_text", "text": "hi"}]}],
+               "tools": [{"type": "function", "strict": False, **READ}]}
+        tools, names, _ = responses_api.request_tools(req)
+        tools, choice = responses_api.allowed_tool_choice(req.get("tool_choice"), tools, names)
+        tok, dialect = Tok(), Qwen4()
+        svc = Service(PassEngine(tok, []), tok, dialect.template(""), dialect=dialect)
+        svc.grammar_engine, svc.grammar = True, True
+        spec = svc.grammar_for(tools, choice, req["tools"], responses_api.text_format(req))
+        self.assertEqual(spec["kind"], "tools")
+        _, passes, _ = self.run_passes([("Plan.</think>17" + IM_END, None)], request={GRAMMAR_KEY: spec}, tools=tools,
+                                       grammar_engine=True)
+        self.assertIn(" loop_mode=2 loop_phase=1 loop_close=", passes[0][1])
+
+    def test_a_loop_close_without_client_tools_answers_with_no_private_call(self):
+        for tools, banned in (((), True), ((READ,), False)):
+            with self.subTest(tools=bool(tools)):
+                body, passes, tok = self.run_passes([("Again again. ", "loop_close"), ("17" + IM_END, None)],
+                                                    tools=tools, mini=True)
+                (call,) = tok.encode("<tool_call>", parse_special=True)
+                self.assertEqual(len(passes), 2)
+                self.assertNotIn(call, passes[0][2].get(BIAS_KEY) or {})
+                self.assertEqual((passes[1][2].get(BIAS_KEY) or {}).get(call), -100.0 if banned else None)
+                self.assertEqual(body["choices"][0]["message"]["content"], "17")
+
+    def test_a_private_call_the_guard_stops_is_dropped_and_the_reply_goes_on_without_calls(self):
+        for lead, thinking_after in (("Plan.</think>\n\n", False), ("Plan.\n", True)):
+            with self.subTest(in_thinking=thinking_after):
+                rest = ("Answer: 17" + IM_END) if not thinking_after else ("Done.</think>\n\n17" + IM_END)
+                body, passes, tok = self.run_passes([(lead + MINI_LOOP, "loop_stop"), (rest, None)], mini=True)
+                (call,) = tok.encode("<tool_call>", parse_special=True)
+                self.assertEqual(len(passes), 2)
+                first = passes[0][0] + tok.encode(lead, parse_special=True)
+                self.assertEqual(passes[1][0], first)             # resumes from before the call's opener
+                self.assertEqual(passes[1][2][BIAS_KEY][call], -100.0)
+                self.assertEqual(passes[1][1].count(" loop_phase=1"), int(thinking_after))
+                msg = body["choices"][0]["message"]
+                self.assertEqual(msg["content"].strip(), "Answer: 17" if not thinking_after else "17")
+                self.assertNotIn("engine_mini_batch", (msg.get("reasoning_content") or "") + msg["content"])
+                self.assertEqual(body["choices"][0]["finish_reason"], "stop")
+                self.assertNotIn("loop_guard", body["usage"])
+
+    def test_a_second_stopped_private_call_ends_the_reply(self):
+        body, passes, _ = self.run_passes([("Plan.</think>\n\n" + MINI_LOOP, "loop_stop"), (MINI_LOOP, "loop_stop")],
+                                          mini=True)
+        self.assertEqual(len(passes), 2)
+        self.assertEqual(body["choices"][0]["finish_reason"], "stop")
+        self.assertEqual(body["usage"]["loop_guard"], "terminated")
+
+
     def run_chat(self, cause, *, thinking=False, request=None, mode="full"):
         tok, dialect = Tok(), Qwen4()
         engine = ScriptEngine(tok, cause)

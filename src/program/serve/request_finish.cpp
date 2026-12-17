@@ -164,7 +164,8 @@ Flow Request::complete() {
             BSlot& sl = runtime_.bs[(size_t) runtime_.admit_slot];
             auto sfx = std::move(sl.sfx);
             sl = BSlot{};
-            if (req_loop_mode >= 1 && req_loop_mode <= 2 && !gguard &&
+            // a grammar that holds the reply exempts it; a tool grammar still waiting for its call opener does not
+            if (req_loop_mode >= 1 && req_loop_mode <= 2 && (!gguard || gguard->waiting()) &&
                 req_loop_close >= 0 && req_loop_close < runtime_.n_vocab &&
                 runtime_.slot_session(runtime_.admit_slot).batch_rows() > 0 && runtime_.text_tokenizer_note.empty()) {
                 sl.loop_guard = std::make_unique<basalt::serve::loop_guard::Policy>(

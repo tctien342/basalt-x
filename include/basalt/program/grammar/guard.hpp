@@ -65,6 +65,8 @@ public:
     /// grammar holds the answer block.
     bool begin(const std::string& grammar_json, const int64_t* prompt, size_t n_prompt, std::string& err);
     bool on() const { return on_; }
+    /// A lazy grammar (tool calls) that has not started: the output so far is free text it does not hold.
+    bool waiting() const { return on_ && has_grammar_ && !state_.st.active(); }
 
     /// Feeds out[first..rows) in order and returns the first row the grammar does not allow, or -1. The state has then
     /// advanced over every row from `first` before it. Rows before `first` are not generated (a window's prompt

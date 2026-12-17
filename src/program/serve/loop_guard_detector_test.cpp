@@ -1,4 +1,5 @@
 #include "loop_guard_detector.hpp"
+#include "loop_guard_policy.hpp"
 
 #include <cstdio>
 #include <cstdlib>
@@ -7,6 +8,7 @@
 
 using basalt::serve::loop_guard::Detector;
 using basalt::serve::loop_guard::Hit;
+using basalt::serve::loop_guard::Policy;
 
 namespace {
 
@@ -341,6 +343,42 @@ void legitimate_structures() {
     }
 }
 
+
+// A call's arguments: exempt from the detector, but an exact short cycle of call_repeat tokens stops the pass.
+void call_frames() {
+    constexpr int32_t close = 1000, tool = 1001;
+    for (const int p : {1, 2, 16}) {
+        Policy policy(2, false, close, tool);
+        check(policy.committed(tool, "<tool_call>", true) == Policy::None);
+        for (int i = 1; i <= Policy::call_repeat; ++i) {
+            const auto action = policy.committed(7 + i % p, "x", true);
+            check(action == (i == Policy::call_repeat ? Policy::Terminate : Policy::None));
+        }
+        check(policy.period == p && policy.tokens == Policy::call_repeat && policy.events == 1 && policy.level == 4);
+        check(policy.committed(7, "x", true) == Policy::None);   // one event per pass
+    }
+    {   // a period past call_period, and records that differ in a field, run on in a call
+        Policy policy(2, true, close, tool);
+        policy.committed(tool, "<tool_call>", true);
+        for (int i = 0; i < 4 * Policy::call_repeat; ++i) check(policy.committed(100 + i % 17, "x", true) == Policy::None);
+        for (int i = 0; i < 4 * Policy::call_repeat; ++i)
+            check(policy.committed(i % 8 == 3 ? 500 + i / 8 : 200 + i % 8, "x", true) == Policy::None);
+    }
+    {   // observe mode reports the repeat once and stops nothing
+        Policy policy(1, false, close, tool);
+        policy.committed(tool, "<tool_call>", true);
+        int observed = 0;
+        for (int i = 0; i < 2 * Policy::call_repeat; ++i) observed += policy.committed(9, "x", true) == Policy::Observed;
+        check(observed == 1 && policy.level == 0);
+    }
+    {   // the same repeat outside a call is the detector's: answer cycles terminate well before call_repeat
+        Policy policy(2, false, close, tool);
+        int at = 0;
+        while (policy.committed(9, "x", true) == Policy::None) ++at;
+        check(at + 1 < Policy::call_repeat);
+    }
+}
+
 } // namespace
 
 int main() {
@@ -353,5 +391,6 @@ int main() {
     sentences();
     fences();
     legitimate_structures();
-    std::puts("loop_guard_detector: 9 fixture groups passed");
+    call_frames();
+    std::puts("loop_guard_detector: 10 fixture groups passed");
 }

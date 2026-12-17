@@ -37,6 +37,13 @@ from serve.service_turn import ServiceTurn
 from serve.service_finish import ServiceFinish
 
 
+def guard_free(sampling) -> bool:
+    """The loop guard may watch the reply: no grammar, or only the grammar of tool calls, which waits for the model's
+    own call opener (the engine exempts the call it then holds). A grammar of the answer holds the reply itself."""
+    spec = (sampling or {}).get(GRAMMAR_KEY)
+    return not spec or (isinstance(spec, dict) and spec.get("kind") == "tools")
+
+
 # diagnostics, off unless the server flag sets them
 DEBUG = False            # --debug: one line per request plus the raw model text
 
@@ -105,6 +112,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             if len(close_ids) == 1:
                 think_wide = close_ids[0]
         guard_terminated = False
+        guard_dropped = False   # a private call the loop guard stopped was dropped (once per reply)
         sampling = self.with_defaults(sampling)   # the request's own fields win
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
@@ -296,7 +304,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}
                         if block_mark and isinstance(prompt, PromptText) == block_text:    # a byte offset for text, an index for ids
                             pass_sampling = {**(pass_sampling or {}), "_mark": block_mark}
-                        if guard_markers is not None and not (sampling or {}).get(GRAMMAR_KEY) and not force:
+                        if guard_markers is not None and guard_free(sampling) and not force:
                             pass_sampling = {**(pass_sampling or {}), "_loop_guard_wire": (
                                 guard_mode, int(parser.state == "reasoning"), *guard_markers)}
                         if think_wide is not None and thinking and may_think:
@@ -582,6 +590,23 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             continue
                         if drained and isinstance(run_last, dict) and run_last is not engine_last0 and not cancel.is_set():
                             cause = run_last.get("loop_guard")
+                            if (cause == "loop_stop" and parser.state == "mini" and not guard_dropped
+                                    and guard_markers is not None and guard_markers[1] in seg):
+                                # The private call repeated itself: it is dropped unrun and the reply goes on from
+                                # before its opener with no call for the rest of it, in the thinking or the answer
+                                # it was written in.
+                                guard_dropped = True
+                                at = len(seg) - 1 - seg[::-1].index(guard_markers[1])
+                                print(f"[server] loop guard: the private call repeated itself, {len(seg) - at} tokens "
+                                      "dropped; the reply goes on without calls", flush=True)
+                                parser.reopen_thinking() if parser.mini_from == "reasoning" else parser.reopen_answer()
+                                detok, tail = Detokenizer(self.tok, self.marks), ""
+                                base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
+                                prompt = prompt + seg[:at]
+                                reply_at = base_len if reply_at is None else reply_at
+                                sampling = self._ban_ids({**(sampling or {}), REPLY_KEY: reply_at}, guard_markers[1:])
+                                sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
+                                continue
                             if cause == "loop_stop":
                                 guard_terminated = True
                                 finish = "stop"
@@ -676,6 +701,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 yield "event", ev
                         if ended_thinking or wrap:
                             sampling = self._ban_reasoning(sampling)
+                        if native_close and not declared and guard_markers is not None:
+                            # the loop guard closed the thinking: the reply answers, with no private call to think on in
+                            sampling = self._ban_ids(sampling, guard_markers[1:])
                         if live is not None:
                             live.state = "thinking" if (
                                 parser.state == "reasoning"

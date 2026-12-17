@@ -162,16 +162,19 @@ class ServiceThink:
     def _ban_reasoning(self, sampling):
         """Keep the answer phase after a forced close by banning the thinking header for this turn."""
         if self.dialect.reasoning_ban:
-            info = getattr(self.engine, "info", None)
-            if getattr(self.engine, "batch", 0):
-                allowed = isinstance(info, dict) and info.get("slot_bias") and info.get("logit_bias")
-            else:
-                allowed = not (isinstance(info, dict) and "context" in info and not info.get("logit_bias"))
-            if allowed:
-                ban_ids = self.tok.encode(self.dialect.reasoning_ban, parse_special=True)
-                if ban_ids:
-                    bias = dict(sampling.get(BIAS_KEY) or {})
-                    for token_id in ban_ids:
-                        bias[token_id] = -100.0
-                    sampling = {**sampling, BIAS_KEY: bias}
+            sampling = self._ban_ids(sampling, self.tok.encode(self.dialect.reasoning_ban, parse_special=True))
+        return sampling
+
+    def _ban_ids(self, sampling, ban_ids):
+        """`sampling` with these token ids banned via logit_bias for the rest of the reply, when the engine takes one."""
+        info = getattr(self.engine, "info", None)
+        if getattr(self.engine, "batch", 0):
+            allowed = isinstance(info, dict) and info.get("slot_bias") and info.get("logit_bias")
+        else:
+            allowed = not (isinstance(info, dict) and "context" in info and not info.get("logit_bias"))
+        if allowed and ban_ids:
+            bias = dict(sampling.get(BIAS_KEY) or {})
+            for token_id in ban_ids:
+                bias[token_id] = -100.0
+            sampling = {**sampling, BIAS_KEY: bias}
         return sampling

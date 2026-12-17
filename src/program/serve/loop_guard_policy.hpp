@@ -3,6 +3,7 @@
 #include "loop_guard_detector.hpp"
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <string_view>
 
@@ -16,7 +17,7 @@ public:
         : mode_(mode), thinking_(thinking), close_(close), tool_(tool) {}
 
     Action committed(int32_t id, std::string_view bytes, bool closing_room) {
-        if (tool_frame_) return None;
+        if (tool_frame_) return in_call(id);
         if (id == tool_ || (thinking_ && id == close_) || bytes.empty()) {
             reset();
             if (id == tool_) tool_frame_ = true;
@@ -55,11 +56,32 @@ public:
 
     int events = 0, level = 0, period = 0, tokens = 0;
 
+    // A call's arguments are exempt from the detector (records, code and lists repeat legitimately), but a short cycle
+    // repeated token for token this long is no argument: the pass stops as an answer loop does.
+    static constexpr int call_period = 16, call_repeat = 256;
+
 private:
     void reset() {
         detector_.clear();
         at_ = 0;
         level = 0;
+    }
+
+    Action in_call(int32_t id) {
+        const int n = call_n_++;
+        int hit = 0;
+        for (int p = 1; p <= call_period; ++p) {
+            run_[p] = n >= p && call_ids_[(n - p) % call_period] == id ? run_[p] + 1 : 0;
+            if (hit == 0 && run_[p] + p >= call_repeat) hit = p;
+        }
+        call_ids_[n % call_period] = id;
+        if (hit == 0 || call_hit_) return None;
+        call_hit_ = true;
+        ++events;
+        period = hit;
+        tokens = run_[hit] + hit;
+        level = mode_ == 1 ? 0 : 4;
+        return mode_ == 1 ? Observed : Terminate;
     }
 
     Detector detector_;
@@ -69,6 +91,10 @@ private:
     bool tool_frame_ = false;
     size_t at_ = 0, since_ = 0;
     int next_ = -1;
+    std::array<int32_t, call_period> call_ids_{};   // the call's last ids, for the exact repeat in it
+    std::array<int, call_period + 1> run_{};        // [p]: the call's last ids that equal the id p before them
+    int call_n_ = 0;
+    bool call_hit_ = false;
 };
 
 }  // namespace basalt::serve::loop_guard
