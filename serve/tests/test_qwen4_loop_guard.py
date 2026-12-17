@@ -63,7 +63,7 @@ class Qwen4LoopGuard(unittest.TestCase):
         if mini:
             svc.request_ctx.prepared = {"mini": ""}
         ids = tok.encode("Prompt", parse_special=False)
-        body = openai_collect(openai_chunks(svc, dict(request or {}), ids, thinking, list(tools), 400, threading.Event()))
+        body = openai_collect(openai_chunks(svc, dict(request or {}), ids, thinking, list(tools), 1200, threading.Event()))
         return body, engine.passes, tok
 
     def test_tool_grammar_keeps_the_guard_and_an_answer_grammar_exempts_the_reply(self):
@@ -188,6 +188,18 @@ class Qwen4LoopGuard(unittest.TestCase):
         self.assertIn(" loop_phase=0", passes[2][1])
         self.assertEqual(body["choices"][0]["message"]["content"].strip(), "The answer is 42.")
         self.assertEqual(body["choices"][0]["finish_reason"], "stop")
+
+    def test_a_further_helper_call_after_a_server_close_runs(self):
+        # with client tools: the answer turn after the results may call the helper again; it runs (a dropped call
+        # could end the reply with no answer) and its results open the answer again
+        body, passes, tok = self.run_passes([("Again again. ", "loop_close"), (frame(calc("a", "6*7")), None),
+                                             (frame(calc("b", "6*7+1")), None), ("The answer is 43." + IM_END, None)],
+                                            tools=(READ,), mini=True)
+        self.assertEqual(len(passes), 4)
+        turns = mini_batch.QWEN4_TURNS
+        self.assertIn('"value":"43"', tok.decode(passes[3][0]))
+        self.assertTrue(tok.decode(passes[3][0]).endswith(turns.close + turns.answer))
+        self.assertEqual(body["choices"][0]["message"]["content"].strip(), "The answer is 43.")
 
     def test_helper_results_without_a_server_close_think_again(self):
         body, passes, tok = self.run_passes([("Plan.\n" + frame(calc("a", "6*7")), None),

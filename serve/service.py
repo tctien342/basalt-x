@@ -582,6 +582,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             if sampling and GPROMPT_KEY in sampling:   # the grammar reads the new turn from its start
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                             parser.reopen_answer() if final else parser.reopen_thinking()
+                            if final and batches <= mini_batch.MAX_BATCHES:
+                                parser.mini_ok = True   # after a server close: a further call in the answer runs, not dropped
                             gap = bool(said)            # answer text came before: what resumes is set apart
                             closed_early = False
                             ok = mini_batch.ok_count(results)
