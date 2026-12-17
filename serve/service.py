@@ -112,7 +112,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             if len(close_ids) == 1:
                 think_wide = close_ids[0]
         guard_terminated = False
-        guard_dropped = False   # a private call the loop guard stopped was dropped (once per reply)
+        guard_dropped = False   # a private call the loop guard stopped, or one too long, was dropped (once per reply)
+        call_n = 0              # tokens of the private call being written (across passes)
+        call_open = self.tok.encode("<tool_call>", parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
@@ -316,6 +318,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)
                         n_pass0 = n
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
+                        call_long = False               # the private call ran past its limit: dropped below
 
                         def is_rest_of_ctx() -> bool:
                             ctx_now = self.engine.max_context or getattr(self.engine, "known_ctx", 0)
@@ -428,6 +431,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                     yield "ping", None
                                 if mini_call is not None:
                                     break                   # gen.close() below STOPs the engine at the call's end
+                                call_n = call_n + 1 if parser.state == "mini" else 0
+                                if call_n > mini_batch.MAX_CALL_TOKENS or (
+                                        call_n and max_new - n < self.answer_reserve(max_new, max_thinking=max_thinking)):
+                                    call_long = True        # a private call must leave room for the answer
+                                    break
                                 if stops is not None and stops.hit is not None:
                                     finish = "stop"         # gen.close() below STOPs the engine
                                     break
@@ -593,23 +601,28 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 live.state = "answering" if final else "thinking"
                             yield "event", Event("reasoning", mini_batch.notice(results, left))
                             continue
-                        if drained and isinstance(run_last, dict) and run_last is not engine_last0 and not cancel.is_set():
-                            cause = run_last.get("loop_guard")
-                            if (cause == "loop_stop" and parser.state == "mini" and not guard_dropped
-                                    and guard_markers is not None and guard_markers[1] in seg):
-                                # The private call repeated itself: it is dropped unrun and the reply goes on from
-                                # before its opener with no call for the rest of it, in the thinking or the answer
-                                # it was written in.
+                        long_call = call_long and not cancel.is_set()
+                        if long_call or (drained and isinstance(run_last, dict) and run_last is not engine_last0
+                                         and not cancel.is_set()):
+                            cause = "call_long" if long_call else run_last.get("loop_guard")
+                            if (cause in ("loop_stop", "call_long") and parser.state == "mini" and not guard_dropped
+                                    and len(call_open) == 1 and call_open[0] in seg):
+                                # The private call repeated itself, or ran past its token limit or into the answer's
+                                # reserve: it is dropped unrun and the reply goes on from before its opener with no
+                                # call for the rest of it, in the thinking or the answer it was written in.
                                 guard_dropped = True
-                                at = len(seg) - 1 - seg[::-1].index(guard_markers[1])
-                                print(f"[server] loop guard: the private call repeated itself, {len(seg) - at} tokens "
+                                at = len(seg) - 1 - seg[::-1].index(call_open[0])
+                                why = ("the private call repeated itself" if cause == "loop_stop" else
+                                       f"the private call ran {call_n} tokens, past its limit or the answer's room")
+                                print(f"[server] loop guard: {why}, {len(seg) - at} tokens "
                                       "dropped; the reply goes on without calls", flush=True)
+                                call_n = 0
                                 parser.reopen_thinking() if parser.mini_from == "reasoning" else parser.reopen_answer()
                                 detok, tail = Detokenizer(self.tok, self.marks), ""
                                 base_len = len(prompt.ids()) if isinstance(prompt, PromptText) else len(prompt)
                                 prompt = prompt + seg[:at]
                                 reply_at = base_len if reply_at is None else reply_at
-                                sampling = self._ban_ids({**(sampling or {}), REPLY_KEY: reply_at}, guard_markers[1:])
+                                sampling = self._ban_ids({**(sampling or {}), REPLY_KEY: reply_at}, call_open)
                                 sampling = {k: v for k, v in sampling.items() if k != GPROMPT_KEY}
                                 continue
                             if cause == "loop_stop":

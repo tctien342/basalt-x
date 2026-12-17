@@ -51,11 +51,13 @@ class PassEngine(MockEngine):
 
 READ = {"name": "read", "description": "Read a file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}
+LONG_CALL = ("<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"words = ["
+             + ",".join(f"'w{i}'" for i in range(900)))   # no repeat: only its length stops it
 MINI_LOOP = "<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"x = [" + "'ai'," * 40
 
 
 class Qwen4LoopGuard(unittest.TestCase):
-    def run_passes(self, script, *, thinking=True, request=None, tools=(), mini=False, grammar_engine=False):
+    def run_passes(self, script, *, thinking=True, request=None, tools=(), mini=False, grammar_engine=False, max_new=1200):
         tok, dialect = Tok(), Qwen4()
         engine = PassEngine(tok, script)
         svc = Service(engine, tok, dialect.template(""), dialect=dialect)
@@ -63,7 +65,7 @@ class Qwen4LoopGuard(unittest.TestCase):
         if mini:
             svc.request_ctx.prepared = {"mini": ""}
         ids = tok.encode("Prompt", parse_special=False)
-        body = openai_collect(openai_chunks(svc, dict(request or {}), ids, thinking, list(tools), 1200, threading.Event()))
+        body = openai_collect(openai_chunks(svc, dict(request or {}), ids, thinking, list(tools), max_new, threading.Event()))
         return body, engine.passes, tok
 
     def test_tool_grammar_keeps_the_guard_and_an_answer_grammar_exempts_the_reply(self):
@@ -200,6 +202,27 @@ class Qwen4LoopGuard(unittest.TestCase):
         self.assertIn('"value":"43"', tok.decode(passes[3][0]))
         self.assertTrue(tok.decode(passes[3][0]).endswith(turns.close + turns.answer))
         self.assertEqual(body["choices"][0]["message"]["content"].strip(), "The answer is 43.")
+
+    def test_a_private_call_past_its_token_limit_is_dropped(self):
+        for tools in ((), (READ,)):
+            with self.subTest(tools=bool(tools)):
+                body, passes, tok = self.run_passes([("Plan.</think>Answer: " + LONG_CALL, None), ("17" + IM_END, None)],
+                                                    tools=tools, mini=True, max_new=20000)
+                (call,) = tok.encode("<tool_call>", parse_special=True)
+                self.assertEqual(len(passes), 2)
+                self.assertTrue(tok.decode(passes[1][0]).endswith("</think>Answer: "))
+                self.assertEqual(passes[1][2][BIAS_KEY][call], -100.0)
+                self.assertEqual(body["choices"][0]["message"]["content"].strip(), "Answer: 17")
+                self.assertEqual(body["choices"][0]["finish_reason"], "stop")
+
+    def test_a_private_call_into_the_answer_reserve_is_dropped(self):
+        # cap 1200: the reserve is 512, so a call still open at 688 tokens is dropped (well before 2048 tokens)
+        body, passes, tok = self.run_passes([("Plan.</think>Answer: " + LONG_CALL, None), ("17" + IM_END, None)],
+                                            tools=(READ,), mini=True)
+        self.assertEqual(len(passes), 2)
+        self.assertTrue(tok.decode(passes[1][0]).endswith("</think>Answer: "))
+        self.assertLess(len(passes[1][0]) - len(passes[0][0]), 1200 - 512)
+        self.assertEqual(body["choices"][0]["message"]["content"].strip(), "Answer: 17")
 
     def test_helper_results_without_a_server_close_think_again(self):
         body, passes, tok = self.run_passes([("Plan.\n" + frame(calc("a", "6*7")), None),
