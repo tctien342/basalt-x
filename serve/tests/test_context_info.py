@@ -1,5 +1,5 @@
 """The context item and the context milestones (serve/mini_batch.py `context` item, `helper(ctx=)`, `milestone`;
-serve/notes.py `ctxs`; serve/service.py `_context_line`, `_context_echo`, `_context_anchor`): the model gets the real
+serve/notes.py `ctxs`; serve/service_prompt.py `_context_line`, `_context_echo`, `_context_anchor`): the model gets the real
 number of tokens its context holds instead of guessing it."""
 from __future__ import annotations
 

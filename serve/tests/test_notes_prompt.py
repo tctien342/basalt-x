@@ -1,4 +1,4 @@
-"""Saved notes in the prompt (serve/service.py `_with_notes`, `conversation_keys`): the global block after the client's
+"""Saved notes in the prompt (serve/service_prompt.py `_with_notes`, `conversation_keys`): the global block after the client's
 system messages, the block a conversation keeps, and the conversation row the next request finds."""
 from __future__ import annotations
 

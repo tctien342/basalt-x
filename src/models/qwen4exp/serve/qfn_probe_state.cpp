@@ -4,7 +4,7 @@
 // positions (the bytes a conversation checkpoint saves: slot_save_cells), over the GDN rows, and over the rest of the running state (the
 // PLE history, the indexer tails, dead keys and block positions, the head).  It reads the slot, changes nothing, and prints one line:
 //   PROBE state <slot> <positions> kv=<hex> gdn=<hex> rest=<hex> kv_bytes=<n> run_bytes=<n>
-#include "qfn_engine.hpp"
+#include "engine.hpp"
 
 #include "basalt/core/checkpoint_transfer.hpp"
 
@@ -24,7 +24,7 @@ uint64_t fnv(const uint8_t* p, size_t n, uint64_t h) {
 }
 }  // namespace
 
-bool QfnEngine::probe_state(int b, int64_t positions, std::string& line, std::string& e) {
+bool Engine::probe_state(int b, int64_t positions, std::string& line, std::string& e) {
     if (bslot_ss.empty() || b < 0 || (size_t) b >= bslot_ss[0].size() || positions < 1) { e = "PROBE state: a slot and a positive position count"; return false; }
     std::vector<basalt::core::ConversationKv> kv;
     if (!slot_save_cells(b, kv, positions, e)) return false;
@@ -49,7 +49,7 @@ bool QfnEngine::probe_state(int b, int64_t positions, std::string& line, std::st
     uint64_t hg = kFnvBasis, hr = fnv(blob.data(), rs.head.size(), kFnvBasis);
     size_t at = rs.head.size();
     for (size_t k = 0; k < snapshot_stages(); ++k) {
-        const basalt::core::SessionState& shard = stage_slot_state(k, b);
+        const basalt::core::SessionState& shard = stage_state(k, b);
         basalt::core::ConversationStateSizes z;
         if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
         hg = fnv(blob.data() + at, z.gdn, hg);

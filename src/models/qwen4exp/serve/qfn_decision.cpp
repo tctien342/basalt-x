@@ -1,8 +1,8 @@
 // src/models/qwen4exp/serve/qfn_decision.cpp - decisions read slotless: the roots (a decision prompt's shared prefix, kept in host
 // memory) and the pass that reads several decisions' rows at once from them.  The model's side of the program layer's
 // decision batch (program/serve/decision_batch.hpp).  Flash-Next's engine.
-#include "qfn_engine.hpp"
-#include "qfn_read.hpp"
+#include "engine.hpp"
+#include "prompt_read.hpp"
 #include "qfn_decision.hpp"
 #include "embed_pool.hpp"
 
@@ -31,7 +31,7 @@ static constexpr size_t kMaxRoots = 8;
 
 // The running state `rs` as one blob: the head, then the regions of every card in the order slot_running_state lists them.  The blob is the
 // whole state (rs.bytes()); running_copy_out takes its start and puts the regions after the head itself.
-bool QfnEngine::running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e) {
+bool Engine::running_blob(const basalt::core::RunningState& rs, basalt::core::CheckpointBytes& blob, std::string& e) {
     blob.resize(rs.bytes());
     std::memcpy(blob.data(), rs.head.data(), rs.head.size());
     return basalt::core::running_copy_out(rs, blob.data(), e);
@@ -40,7 +40,7 @@ bool QfnEngine::running_blob(const basalt::core::RunningState& rs, basalt::core:
 // The state after the request's first `n` tokens (a decision's mark: the end of its system prompt, read in slot `b`) kept as a root, unless
 // the engine has one for these ids already.  Only for the plain profile (no pictures, no adapter, no control vector, no seat of the
 // loop): the passes read every sequence with the run's one profile.
-bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e) {
+bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e) {
     if (o.decision_batch <= 0 || n < 2 || bslot_ss.empty()) return true;
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
         if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
@@ -62,7 +62,7 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
     if (!running_blob(rs, root->blob, e)) return false;
     // each stage's sizes and where they sit
     for (size_t k = 0; k < snapshot_stages(); ++k) {
-        const basalt::core::SessionState& shard = stage_slot_state(k, b);
+        const basalt::core::SessionState& shard = stage_state(k, b);
         basalt::core::ConversationStateSizes z;
         if (!basalt::core::conversation_session_sizes(g, shard, z, e)) return false;
         root->sizes.push_back({z.gdn, shard.ple_hist ? z.ple : 0, z.tail, z.dead, z.block_pos, shard.qsa_alloc});
@@ -90,7 +90,7 @@ bool QfnEngine::decision_capture_root(int b, const int32_t* ids, int64_t n, std:
 }
 
 // The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings, or null.
-const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
+const DecisionRoot* Engine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
         if (r->ucen == ucen && r->lora == lora && root_fits(r->ids, ids, n, mark)) {
             r->stamp = ++dec_clock_;
@@ -108,7 +108,7 @@ const DecisionRoot* QfnEngine::decision_root_for(const int32_t* ids, int64_t n, 
 // cells are its own memory, so nothing of it is ever given back to a pool.
 
 // the pockets' memory, per stage: `n` states and `n` layers of GDN scratch
-bool QfnEngine::decision_init(std::string& e) {
+bool Engine::decision_init(std::string& e) {
     if (o.decision_batch <= 0 && o.embed_batch <= 0) return true;
     if (bslot_ss.empty()) { e = "decisions are read from roots saved from batch slots: this start has no slots"; return false; }
     if (cvec_summary != "0") { e = "a control vector is loaded"; return false; }
@@ -192,7 +192,7 @@ bool QfnEngine::decision_init(std::string& e) {
 }
 
 // whole in VRAM as plain cells: a state that streams from the pool, rotates or grows is not one the pass reads
-bool QfnEngine::decision_pocket_ok(const basalt::core::SessionState& p, std::string& e) {
+bool Engine::decision_pocket_ok(const basalt::core::SessionState& p, std::string& e) {
     for (int64_t j = 0; j < p.qsa_alloc; ++j) {
         const basalt::core::QsaState& st = p.qsa_states[p.qsa_ord0 + j];
         if (st.kv_mode != 0 || st.kv_arena != nullptr || st.kv_group != nullptr || st.kv_rot || st.kv_hybrid || st.kv_q4 || st.host.host_pages != nullptr || st.host_n_pages != 0 ||
@@ -205,7 +205,7 @@ bool QfnEngine::decision_pocket_ok(const basalt::core::SessionState& p, std::str
 }
 
 // the kit's memory back: a start that failed half way, or the exit.  A pocket holds no lease and no table of the shared pool.
-void QfnEngine::decision_release(DecisionKit& kit) {
+void Engine::decision_release(DecisionKit& kit) {
     for (DecisionKit::Stage& sk : kit.stage) {
         const basalt::core::OnDevice on(sk.dev);
         (void) cudaDeviceSynchronize();
@@ -238,7 +238,7 @@ void QfnEngine::decision_release(DecisionKit& kit) {
     }
 }
 
-void QfnEngine::decision_free() {
+void Engine::decision_free() {
     if (emb_gdn0_ != nullptr) { (void) cudaFreeHost(emb_gdn0_); emb_gdn0_ = nullptr; }
     if (dec_ == nullptr) return;
     decision_release(*dec_);
@@ -248,7 +248,7 @@ void QfnEngine::decision_free() {
 
 // Pocket i of stage k takes the root's state: the PLE history, the indexer's tail, dead key and block positions from the root's bytes, the K/V
 // cells and pooled keys from the root's cells, or from pocket `copy_from` (which took them already) by one device copy.
-bool QfnEngine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e) {
+bool Engine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_from, std::string& e) {
     DecisionKit::Stage& sk = dec_->stage[k];
     const basalt::core::OnDevice on(sk.dev);
     basalt::core::SessionState& p = sk.pocket[(size_t) i];
@@ -290,7 +290,7 @@ bool QfnEngine::decision_restore(const DecisionRoot& r, size_t k, int i, int cop
 
 // the stage's solo session carrying pocket `p`: what the prompt path binds for a sequence (as make_view does for a slot's), with no
 // GDN rows of its own (the pass's scratch takes their place) and no pages of the shared host pool
-void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora) {
+void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
     v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a profile-1 request never takes it)
@@ -316,7 +316,7 @@ void QfnEngine::decision_view(basalt::core::SessionState& v, const basalt::core:
 // (decision_head); `out` has each sequence's pick, its log probability, the row's logsumexp and logits.
 // The prompt paths' bindings are the stages' own again on every exit, the error and cancellation ones included; the pockets keep nothing
 // to give back.
-bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, bool det_moe,
+bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, int64_t cut, bool det_moe,
                             const PocketRows& on_pass, std::string& e) {
     if (dec_ == nullptr) { e = "the decision pockets are not made"; return false; }
     const size_t n = reads.size();
@@ -353,7 +353,7 @@ bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::f
     }
     // from here on the prompt paths' bindings are undone on every exit
     struct Rebind {
-        QfnEngine& rt;
+        Engine& rt;
         int64_t cut;
         ~Rebind() {
             rt.sp.set_decision_moe(false);
@@ -405,17 +405,17 @@ bool QfnEngine::pocket_read(const std::vector<DecisionRead>& reads, const std::f
         pf.set_segments(rows, std::move(views), std::move(gdn));
     }
     sp.should_stop = stop;
-    QfnRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
+    PromptRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
     const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return on_pass(R, T, rows, err); };
     const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, e, on_rows);
     std::string fe;
-    const bool fin = QfnRead(*this, nullptr, nullptr, 0).finish(fe);   // the read's loans go back before any window runs
+    const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loans go back before any window runs
     if (ok && !fin) e = fe;
     return ok && fin;
 }
 
 // The decisions' pass: pocket_read with the head over each prompt's last row (decision_head), then what it found for each.
-bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
+bool Engine::decision_read(const std::vector<DecisionRead>& reads, const std::function<bool()>& stop, std::vector<DecisionOut>& out,
                               std::string& e) {
     for (const DecisionRead& d : reads)
         if (d.root == nullptr) { e = "decision pass: a prompt has no root"; return false; }
@@ -440,7 +440,7 @@ bool QfnEngine::decision_read(const std::vector<DecisionRead>& reads, const std:
 // each sequence's last row from the card's own head (the single-row path of the token loop: the output mix, then the native head, or
 // the canonical one), then the likeliest id of each row, its log probability and the row's logsumexp (kernels::row_logprobs), and the
 // logits and those values to pinned host memory.
-bool QfnEngine::decision_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err) {
+bool Engine::decision_head(const float* R, int64_t T, const std::vector<basalt::model::RowSegment>& rows, std::string& err) {
     DecisionKit::Head& h = dec_->head;
     const basalt::core::OnDevice on(h.dev);
     basalt::core::SessionState& hs = multi_gpu ? stages.back()->ss : ss;
@@ -469,14 +469,14 @@ bool QfnEngine::decision_head(const float* R, int64_t T, const std::vector<basal
     return true;
 }
 
-bool QfnEngine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
+bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     if (dec_ == nullptr) return false;
     const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora);
     return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
 }
 
 // the rows one pass takes in all: one chunk of the prompt path
-int64_t QfnEngine::decision_rows() const {
+int64_t Engine::decision_rows() const {
     return dec_ == nullptr ? 0 : std::min<int64_t>({o.prefill_chunk, read_cap(), basalt::prefill::mmq::kMmqOnlyRows});
 }
 

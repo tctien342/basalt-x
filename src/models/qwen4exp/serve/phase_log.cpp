@@ -29,7 +29,7 @@
 //   cpu_exp (routed entries the CPU served) cpu_jobs (distinct experts it ran)  vram (CUDA0 resident entries)  peer (CUDA1 entries)
 //   pcie (entries CUDA0 read over PCIe)  pcie_ex (distinct experts so read)
 #include "basalt/core/diag.hpp"
-#include "qfn_session.hpp"
+#include "session.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <ctime>
@@ -42,7 +42,7 @@ double ms_between(Clock::time_point a, Clock::time_point b) {
 }
 }  // namespace
 
-QfnEngine::PwSnap QfnEngine::pw_snap() const {
+Engine::PwSnap Engine::pw_snap() const {
     PwSnap s;
     const basalt::core::Verifier* seen[16];
     int n_seen = 0;
@@ -83,7 +83,7 @@ QfnEngine::PwSnap QfnEngine::pw_snap() const {
 }
 
 // The previous window's line is written, a record for this one opens.  Called after the previous window's commit settled.
-void QfnEngine::pw_begin(bool solo, int slots, int rows) {
+void Engine::pw_begin(bool solo, int slots, int rows) {
     if (!pw_on_) return;
     if (drive.d.peer != nullptr) drive.d.peer->timing_on = true;   // CUDA1's busy span (two events per launched layer)
     const Clock::time_point now = Clock::now();
@@ -104,11 +104,11 @@ void QfnEngine::pw_begin(bool solo, int slots, int rows) {
     pw_.s0 = s1;
 }
 
-void QfnEngine::pw_run_done() {
+void Engine::pw_run_done() {
     if (pw_on_ && pw_.open) pw_.run = ms_between(pw_.t0, Clock::now());
 }
 
-void QfnEngine::pw_emit(Clock::time_point now, const PwSnap& s1) {
+void Engine::pw_emit(Clock::time_point now, const PwSnap& s1) {
     const PwSnap& s0 = pw_.s0;
     const auto dd = [](double c, double p) { return c >= p ? c - p : c; };   // (the verifier's gap sums restart every 256 batch windows)
     const auto di = [](int64_t c, int64_t p) { return (long long) (c >= p ? c - p : c); };

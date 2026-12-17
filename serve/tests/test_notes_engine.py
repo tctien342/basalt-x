@@ -1,4 +1,4 @@
-"""The notes' pieces that face the engine and the parser (serve/service.py `_block_mark`, serve/frontend.py `_private`): the
+"""The notes' pieces that face the engine and the parser (serve/service_prompt.py `_block_mark`, serve/output_parser.py `_private`): the
 engine's mark at the start of the global notes block, so a changed block still reads from there, and a call the model
 writes under a helper item's own name (`<function=get_note>`) read as the private call. The Flash-Next chat template, a
 mock engine; no GPU."""
