@@ -705,9 +705,13 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if ended_thinking or wrap:
                             closed_by_server = True
                             sampling = self._ban_reasoning(sampling)
-                        if native_close and not declared and guard_markers is not None:
-                            # the loop guard closed the thinking: the reply answers, with no private call to think on in
-                            sampling = self._ban_ids(sampling, guard_markers[1:])
+                        if (ended_thinking or wrap) and parser.mini and not declared:
+                            # the server closed the thinking (budget, loop guard, answer now, a turn that ended in it):
+                            # the reply answers, with no private call to think on in (its results would open a turn
+                            # whose next call is dropped unrun, which can end the reply with no answer)
+                            call = self.tok.encode("<tool_call>", parse_special=True)
+                            if len(call) == 1:
+                                sampling = self._ban_ids(sampling, call)
                         if live is not None:
                             live.state = "thinking" if (
                                 parser.state == "reasoning"

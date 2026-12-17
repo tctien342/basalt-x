@@ -169,6 +169,14 @@ class Qwen4LoopGuard(unittest.TestCase):
                 else:
                     self.assertNotIn("loop_mode=", passes[0][1])
 
+    def test_any_server_close_without_client_tools_bans_the_private_call(self):
+        # a turn that ended in its thinking is closed by the server too (as a budget wrap is)
+        body, passes, tok = self.run_passes([("Plan." + IM_END, None), ("17" + IM_END, None)], mini=True)
+        (call,) = tok.encode("<tool_call>", parse_special=True)
+        self.assertEqual(len(passes), 2)
+        self.assertEqual(passes[1][2][BIAS_KEY][call], -100.0)
+        self.assertEqual(body["choices"][0]["message"]["content"].strip(), "17")
+
     def test_helper_results_after_a_server_close_open_the_answer(self):
         # with client tools the private call stays allowed after a close; its results must not open a new thinking turn
         # (it would think again with no budget left and run to the cap)
