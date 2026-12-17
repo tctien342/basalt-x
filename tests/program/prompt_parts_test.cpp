@@ -10,6 +10,8 @@
 
 using basalt::program::conv_cache::eviction_victim;
 using basalt::program::serve::root_boundary;
+using basalt::program::serve::kTailGap;
+using basalt::program::serve::kTailGrid;
 using basalt::program::serve::tail_stops;
 
 namespace {
@@ -599,7 +601,7 @@ int run_prompt_parts_test() {
         check(basalt::program::serve::slot_checkpoint_victim(only) == 1, "with nothing else left the anchor can go");
     }
     std::printf("%s\n", failures ? "FAILED" : "all ok");
-    // near-tail stops of a long read: the last turn boundary at or before end - 8192 and end - 32768
+    // near-tail stops of a long read: a turn boundary 8K and 32K back, else the plain position on the chunk grid
     {
         std::vector<int64_t> agent;
         turn(agent, kSystem, 3000);
@@ -622,8 +624,13 @@ int run_prompt_parts_test() {
         check(tail_stops(agent, end - 8000, end, kTurn).empty(), "a read shorter than 8K: no stop");
         const std::vector<int64_t> one = tail_stops(agent, end - 20000, end, kTurn);
         check(one.size() == 1 && one[0] == last_at_or_before(end - 8192), "a read of 20K: one stop, 8K back");
-        check(tail_stops(agent, 0, end, -1).empty(), "no turn token: no stop");
-        // one long message (a 40K tool output) before the end: its boundary serves the 8K stop, the 32K one goes below it
+        // no turn token: the plain positions, on the chunk grid
+        const std::vector<int64_t> plain = tail_stops(agent, 0, end, -1);
+        check(plain.size() == 2 && plain[1] % kTailGrid == 0 && plain[1] <= end - 8192 && plain[1] > end - 8192 - kTailGrid &&
+                  plain[0] % kTailGrid == 0 && plain[0] <= end - 32768 && plain[0] > end - 32768 - kTailGrid,
+              "no turn token: stops at the plain positions 8K and 32K back, on the chunk grid");
+        // one long message (a 40K tool output) before the end: the 8K stop has no boundary in [16K, 8K] back, so it is the
+        // plain position inside the message; the 32K one is the message's boundary
         std::vector<int64_t> big;
         turn(big, kSystem, 3000);
         for (int i = 0; i < 20; ++i) turn(big, kUser, 998);
@@ -631,11 +638,31 @@ int run_prompt_parts_test() {
         turn(big, kUser, 40000);
         const int64_t big_end = (int64_t) big.size();
         const std::vector<int64_t> bs = tail_stops(big, 0, big_end, kTurn);
-        check(bs.size() == 2 && bs[1] == big_at && bs[0] <= big_at - 2048 && bs[0] > 3000,
-              "a 40K message at the end: the 8K stop at its start, the 32K one at least 2K below");
+        check(bs.size() == 2 && bs[0] == big_at && bs[1] % kTailGrid == 0 && bs[1] <= big_end - 8192 &&
+                  bs[1] > big_end - 8192 - kTailGrid,
+              "a 40K message at the end: the 8K stop inside it (plain, on the grid), the 32K one at its start");
         // stops stay 2K above `from` and below each other
-        const std::vector<int64_t> near = tail_stops(big, big_at - 1000, big_end, kTurn);
-        check(near.empty(), "no boundary 2K above the read's start: no stop");
+        const std::vector<int64_t> near = tail_stops(big, big_end - 9000, big_end, kTurn);
+        check(near.empty(), "no room 2K above the read's start: no stop");
+        const std::vector<int64_t> part = tail_stops(big, big_at - 1000, big_end, kTurn);
+        check(part.size() == 2 && part[0] > big_at - 1000 + kTailGap && part[1] - part[0] >= kTailGap,
+              "a read that starts just below the message: both stops inside it, 2K above the start and apart");
+        // one long user message (no turn boundary inside): what the chat's generation prompt leaves for the next request
+        std::vector<int64_t> one_msg;
+        turn(one_msg, kUser, 100000);
+        const int64_t last_text = (int64_t) one_msg.size() - 20;   // a retry that edits the message's last words, 20 tokens from its end
+        one_msg.push_back(kTurn);
+        one_msg.push_back(kReply);
+        one_msg.insert(one_msg.end(), 3, kText);
+        const int64_t n_one = (int64_t) one_msg.size();
+        const int64_t turn_one = basalt::program::serve::turn_boundary(one_msg, n_one, 0, kTurn, kReply, true);
+        check(turn_one == n_one - 5 && turn_one <= n_one - 1,
+              "one message: the turn checkpoint is before the generation prompt, so an identical resend restores there");
+        const std::vector<int64_t> om = tail_stops(one_msg, 0, turn_one, kTurn);
+        check(om.size() == 2 && om[1] <= last_text && om[1] % kTailGrid == 0 && om[0] < om[1] - kTailGap && om[0] > 0,
+              "one message: two plain stops below the turn checkpoint, so an edit of its last words goes back to the 8K stop");
+        check(basalt::program::serve::turn_boundary(one_msg, n_one, 0, kTurn, -1, true) == n_one - 1,
+              "a template with no reply header: the turn checkpoint is at the last token, still an identical resend's restore");
     }
     return failures ? 1 : 0;
 }

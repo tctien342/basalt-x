@@ -93,7 +93,7 @@ Flow Request::read_prompt() {
         // at a picture's edge
         if (end > std::max(resume, root_at) && end < last) media_at = end;
     }
-    // A long read also stops at a turn boundary or two near its end (tail_stops), above every other part and picture
+    // A long read also stops two places near its end (tail_stops: a turn boundary, else a plain position), above every other part and picture
     tail_at[0] = tail_at[1] = -1;
     if (runtime_.o.prompt_cache > 0 && turn_at > 0) {
         int64_t floor = std::max({resume, read_from, root_at, media_at});

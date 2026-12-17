@@ -97,25 +97,34 @@ inline int64_t root_boundary(const std::vector<int64_t>& ids, int64_t below, int
     return -1;
 }
 
-/// Near-tail stops of a long prompt read, each a checkpoint besides the turn's at `end`: for each distance in kTailBack, the
-/// last turn boundary (`turn_token`) at or before `end` minus it, above `from` and at least kTailGap from `from`, from
-/// `end` and from each other.  A divergence inside a long read (a client's edit of a recent message, a reply it spells in
-/// other pieces) then goes back to one of them instead of to the read's start.  Ascending; none for a read shorter than
-/// the first distance.  The slot chain keeps the deepest of them (conv_cache::chain_victim).
+/// Near-tail stops of a long prompt read, each a checkpoint besides the turn's at `end`: for each distance `back` in
+/// kTailBack, the last turn boundary (`turn_token`) in [`end` - 2 `back`, `end` - `back`]; with none there (one long message,
+/// or a boundary further back than that) the plain position `end` - `back` rounded down to the chunk grid (kTailGrid).  Every
+/// stop is above `from` and at least kTailGap from `from`, from `end` and from each other.  A divergence inside a long read
+/// (a client's edit of a recent message, the same document with another question at its end, a reply it spells in other
+/// pieces) then goes back to one of them instead of to the read's start.  Ascending; none for a read shorter than the first
+/// distance.  The slot chain keeps the deepest of them (conv_cache::chain_victim).
 inline constexpr int64_t kTailBack[] = {8192, 32768};
 inline constexpr int64_t kTailGap = 2048;
+inline constexpr int64_t kTailGrid = 4096;   // the production prefill chunk
 template <class Ids>
 std::vector<int64_t> tail_stops(const Ids& ids, int64_t from, int64_t end, int64_t turn_token) {
     std::vector<int64_t> out;
-    if (turn_token < 0 || end > (int64_t) ids.size()) return out;
+    if (end > (int64_t) ids.size()) return out;
     int64_t above = end;   // the shallowest stop so far
     for (const int64_t back : kTailBack) {
-        for (int64_t i = std::min(end - back, above - kTailGap); i > from + kTailGap; --i)
-            if (ids[(size_t) i] == turn_token) {
-                out.insert(out.begin(), i);
-                above = i;
-                break;
-            }
+        const int64_t top = std::min(end - back, above - kTailGap);
+        int64_t stop = -1;
+        if (turn_token >= 0)
+            for (int64_t i = top; i > from + kTailGap && i >= end - 2 * back; --i)
+                if (ids[(size_t) i] == turn_token) {
+                    stop = i;
+                    break;
+                }
+        if (stop < 0) stop = top - top % kTailGrid;
+        if (stop <= from + kTailGap) continue;
+        out.insert(out.begin(), stop);
+        above = stop;
     }
     return out;
 }
