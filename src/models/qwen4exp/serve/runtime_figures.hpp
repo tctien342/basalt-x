@@ -48,6 +48,11 @@ inline constexpr uint64_t kBatchGraphBytes = 21ull << 18;
 /// its cache is sized (Gemm::prepare_handle, Verifier::prepare_device), as measured on Qwen4-35B-A3B; the dry run counts
 /// this figure.
 inline constexpr uint64_t kPromptHandleBytes = 62ull << 20;
+/// What the features after the cache allocate on the main card that `late_bytes` does not count: the LoRA layer modules,
+/// the decision pockets, EMB, the first prompt's growth. Measured on Qwen4-35B-A3B (Q5_K_XL, peer, shared INT8 host KV,
+/// 4 slots, `--prefill 4096`): the start ended with 521 MiB free where the cache was sized for 128 beside a prompt estimate
+/// 928 MiB above `bytes_needed`. Booked only where the prompt path has no loan (`prompt_own_mib`); a loan's reserve covers it.
+inline constexpr uint64_t kFeatureLateBytes = 536ull << 20;
 /// The penalty history's entries: a window of the widest penalty span for every row of the widest verify window.
 inline constexpr size_t kHistSlots = (size_t) basalt::program::serve::Runtime::kPenaltyWindowCap * (size_t) basalt::kernels::kVerifyMaxT;
 

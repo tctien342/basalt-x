@@ -129,7 +129,9 @@ int cache_size(Context& context) {
         // The batched prompt path's chunk buffers are allocated later, so they are reserved here - an over-subscribed
         // allocation can page to system memory and crawl.  With borrowing - the default with a profile - the prompt
         // path lends cache slots instead (`pf_borrow`, hoisted above so both cache-size branches read the same one).
-        const int64_t prefill_mib = (o.prefill_chunk > 0 && !pf_borrow) ? 160 + (o.prefill_chunk * 680) / 1024 : 0;
+        // Without a loan the buffers are the prompt path's own: the count `init` carves, not an estimate per token (its
+        // chunk-independent part, the host KV's staging pool and the ring, is most of a 1024-token chunk's).
+        const int64_t prefill_mib = pf_borrow ? 0 : prompt_own_mib(g, ss, o.prefill_chunk);
         // What loads after the cache is sized (late_bytes.hpp), from the pack's geometry and the flags: the reserve is the
         // VRAM this card keeps free while the engine serves, so everything the card still allocates is counted here,
         // beside the reserve: what the rest of the start allocates, and what the first requests add (`first_b` of it).

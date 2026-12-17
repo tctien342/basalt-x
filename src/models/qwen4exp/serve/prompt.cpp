@@ -210,7 +210,10 @@ int Engine::init_prompt() {
                          (long long) pf_parts[i].cache->slots(),
                          (double) part_bytes(pf_parts[i], pf_parts[i].first) / 1073741824.0);
     } else {
-        basalt::log::info("basalt serve", "the prompt path allocates its own buffers (too few cache slots to borrow)");
+        if (pf_borrow)
+            basalt::log::info("basalt serve", "the prompt path allocates its own buffers (too few cache slots to borrow)");
+        else
+            basalt::log::info("basalt serve", "prefill loans off (shared host KV coverage): the prompt path allocates its own buffers");
     }
 
     {

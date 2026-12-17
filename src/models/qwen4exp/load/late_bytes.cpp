@@ -6,6 +6,7 @@
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/models/qwen4exp/decode/conversation_snapshot.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
+#include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "models/qwen4exp/serve/runtime_figures.hpp"
 
 #include <algorithm>
@@ -21,6 +22,12 @@ uint64_t window_bytes(const LateAsk& a, int rows) {
     if (!a.serve) return 0;
     return basalt::core::Verifier::arena_bytes(*a.g, a.head, a.n_vocab, a.k, a.max_cells, rows) +
            basalt::core::Verifier::slots_arena_bytes(*a.g, a.k, a.window_slots, rows);
+}
+
+int64_t prompt_own_mib(const basalt::core::ModelGeometry& g, const basalt::core::SessionState& ss, int64_t chunk) {
+    if (chunk <= 0) return 0;
+    const uint64_t bytes = basalt::prefill::Prefill::bytes_needed(g, ss, chunk) + serve::kFeatureLateBytes;
+    return (int64_t) ((bytes + (1ull << 20) - 1) >> 20);
 }
 
 uint64_t batch_graph_budget(int rows, int64_t left, bool batch_windows) {

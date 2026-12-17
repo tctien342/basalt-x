@@ -5,6 +5,7 @@
 
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/layout.hpp"
+#include "basalt/models/qwen4exp/decode/session.hpp"
 
 #include <cstdint>
 
@@ -28,6 +29,11 @@ struct LateAsk {
     uint64_t pinned = 0;         ///< the host bytes locked after the cache (pinned_after_cache)
     uint64_t peer_prompt = 0;    ///< the main card's peer prompt-share buffers and host mappings
 };
+
+/// The MiB of the main card the prompt path takes beside the cache when no loan funds it (the shared host KV pool with a
+/// peer keeps every expert resident): the buffers `Prefill::init` carves for a `chunk`-token chunk (`bytes_needed`, the same
+/// count), and what the features loaded after the cache take (`kFeatureLateBytes`). Slot 0's session `ss`.
+int64_t prompt_own_mib(const basalt::core::ModelGeometry& g, const basalt::core::SessionState& ss, int64_t chunk);
 
 /// The verify windows' device buffers at `rows` rows: the window arena and, beside it, the slots' (init_slots).
 uint64_t window_bytes(const LateAsk& a, int rows);
