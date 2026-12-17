@@ -5,7 +5,7 @@
    reasoning go through md.js (window.BasaltMD, builds DOM nodes), everything else via textContent. */
 (() => {
   const STORE = "basalt.chat.v1", MAX_MSGS = 200, MAX_ROUNDS = 12, RESULT_MAX = 6000;
-  const DEFAULT_MODEL = "qwen3.8-flash-next", DEFAULT_TEMP = 0.7, EFFORTS = ["max", "high", "medium", "low", "none"];
+  const DEFAULT_TEMP = 0.7, EFFORTS = ["max", "high", "medium", "low", "none"];
   const LOCKED = "Locked: enter the API key in the page header, then try again.";
   const SYSTEM = "You are the assistant in the BASALT-X engine's web UI. get_stats reads the engine's state; note_* and notes_list " +
     "read and change the agent notes store (writes are saved at once and the user can undo them); change_setting only asks the " +
@@ -60,7 +60,7 @@
   }
 
   /* ---- state ---- */
-  let st = { model: DEFAULT_MODEL, effort: "max", temp: DEFAULT_TEMP, messages: [] };
+  let st = { model: "", effort: "max", temp: DEFAULT_TEMP, messages: [] };
   let busy = false, ctl = null, pending = null, phase = null, errored = false, shown = "idle";
   let root, orb, announce, empty, log, status, input, send, modelSel, effortSel, tempIn;
 
@@ -234,7 +234,8 @@
 
   /* ---- streaming ---- */
   async function stream(signal, live, a) {
-    const req = { model: st.model, stream: true, tools: TOOLS, tool_choice: "auto", temperature: st.temp, reasoning_effort: st.effort,
+    if (!listed) await loadModels();          // the first request of a page checks the stored model against what is served
+    const req = { model: st.model || undefined, stream: true, tools: TOOLS, tool_choice: "auto", temperature: st.temp, reasoning_effort: st.effort,
       messages: [{ role: "system", content: SYSTEM }, ...st.messages] };
     const r = await fetch("/v1/chat/completions", { method: "POST", headers: headers(true), body: JSON.stringify(req), signal });
     if (!r.ok) {
@@ -410,13 +411,15 @@
   function setStatus(t, err) { status.textContent = t; if (err) status.dataset.s = "err"; else delete status.dataset.s; }
   function setBusy(b) { busy = b; send.textContent = b ? "Stop" : "Send"; send.className = "btn " + (b ? "danger" : "primary"); root.dataset.busy = String(b); sync(); }
 
+  let listed = false;
   async function loadModels() {
     try {
       const r = await http("/v1/models");
       if (r.status === 401) return setStatus(LOCKED, true);
       const ids = ((r.data && (r.data.data || r.data.models)) || []).map(m => m && m.id).filter(id => typeof id === "string");
       if (ids.length) {
-        if (!ids.includes(st.model)) ids.unshift(st.model);
+        listed = true;
+        if (!ids.includes(st.model)) { st.model = ids[0]; save(); }   // the server's own model (its row comes first), when none is chosen or this one is gone
         modelSel.replaceChildren(...ids.map(id => { const o = h("option", "", id); o.value = id; return o; }));
         modelSel.value = st.model;
       }

@@ -14,7 +14,7 @@ from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision
 from serve.service_core import _MaxThinkingIds, _MaxThinkingText
-from serve.service_core import EFFORT_TEXT, GEN_PROMPT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
+from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
 
 
 def continued_reply(messages, thinking: bool) -> tuple[list, str]:
@@ -305,9 +305,9 @@ class ServicePrompt:
         """The context milestone (mini_batch.CTX_MILESTONES): when the prompt has reached a percent of the request's context
         that this conversation has not been told, the line `[context: ...]` goes after the generation prompt, as plain
         text, where the thinking starts; every later request of the conversation carries the level, so a threshold is
-        announced once, and a regenerate of the same messages gets the same line. Only a prompt that ends with GEN_PROMPT
-        (the Flash-Next template; no forced call) is touched. Sets prepared["ctx_line"] and, for a text prompt,
-        prepared["ctx_anchor"] (the key and where GEN_PROMPT starts: `_context_anchor` stores the count there once the
+        announced once, and a regenerate of the same messages gets the same line. Only a prompt that ends with the dialect's
+        `gen_prompt` (thinking on, which opens the thinking; no forced call) is touched. Sets prepared["ctx_line"] and, for a text prompt,
+        prepared["ctx_anchor"] (the key and where the generation prompt starts: `_context_anchor` stores the count there once the
         engine has counted). Never fails the request: the prompt is unchanged on any error."""
         state = prepared.pop("ctx", None)
         if state is None:
@@ -316,12 +316,15 @@ class ServicePrompt:
         try:
             ctx = self.request_context()
             text = isinstance(prompt, PromptText)
+            gen_prompt = self.dialect.gen_prompt
+            if not gen_prompt:
+                return prompt
             if text:
-                if prompt.tail or not prompt.body.endswith(GEN_PROMPT):
+                if prompt.tail or not prompt.body.endswith(gen_prompt):
                     return prompt
-                k0 = len(prompt.body) - len(GEN_PROMPT)
+                k0 = len(prompt.body) - len(gen_prompt)
             else:
-                gen = self.tok.encode(GEN_PROMPT, parse_special=True)
+                gen = self.tok.encode(gen_prompt, parse_special=True)
                 if len(prompt) <= len(gen) or list(prompt[-len(gen):]) != list(gen):
                     return prompt
             key, level, line, began = keys[-1], row["level"] if row else 0, None, time.monotonic()
@@ -358,8 +361,8 @@ class ServicePrompt:
             return prompt
 
     def _context_anchor(self, prompt, prepared) -> None:
-        """After a request: store the token count of the text prompt's part before GEN_PROMPT (the engine's count of the
-        whole, minus the tokens of GEN_PROMPT and the line), so the next request counts only what it adds."""
+        """After a request: store the token count of the text prompt's part before the generation prompt (the engine's count of the
+        whole, minus the tokens of it and the line), so the next request counts only what it adds."""
         anchor = prepared.get("ctx_anchor")
         if anchor is None or not isinstance(prompt, PromptText) or prompt.n is None or self.notes is None:
             return

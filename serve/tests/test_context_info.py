@@ -18,11 +18,12 @@ from serve import mini_batch
 from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate, Event
 from serve.models.qwen import Qwen
+from serve.models.qwen4 import Qwen4
 from serve.prompt import PromptText
 from serve.service import GEN_PROMPT, Service, conversation_keys
 from serve.tests import test_qwen_mini_tools as flash
 from serve.tests.test_notes import rows, store
-from serve.tests.test_thinking_batch import Tok, calc, frame, service as qwen4_service
+from serve.tests.test_thinking_batch import Tok, calc, frame
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
 HIGH = {"reasoning_effort": "high"}
@@ -59,11 +60,12 @@ class TextEngine(MockEngine):
         yield from super().generate(ids, max_new, sampling, cancel, embeddings)
 
 
-def make(text=True, ctx=CTX, scripts=("ok",)):
-    """A Flash-Next service with a note store whose request context is `ctx`."""
+def make(text=True, ctx=CTX, scripts=("ok",), qwen4=False):
+    """A Flash-Next (or, with `qwen4`, a Qwen4) service with a note store whose request context is `ctx`."""
     tok = Tok()
     engine = (TextEngine if text else MockEngine)(tok, list(scripts), max_context=ctx)
-    svc = Service(engine, tok, ChatTemplate.from_file(TEMPLATE), dialect=Qwen())
+    dialect = Qwen4() if qwen4 else Qwen()
+    svc = Service(engine, tok, dialect.template("") if qwen4 else ChatTemplate.from_file(TEMPLATE), dialect=dialect)
     svc.mini_tools_helper = True
     svc.answer_room = 0
     svc.notes = store()
@@ -83,16 +85,16 @@ def lines_of(prompt):
     return LINE.findall(text_of(prompt))
 
 
-def size(messages, text=True):
+def size(messages, text=True, qwen4=False):
     """The tokens the prompt of `messages` has before any milestone line (a fresh service and store measure it)."""
-    body = text_of(prep(make(text)[0], messages))
+    body = text_of(prep(make(text, qwen4=qwen4)[0], messages))
     return len(Tok().encode(re.sub(LINE.pattern + "\n", "", body), parse_special=True))
 
 
-def grow(messages, pct, text=True):
+def grow(messages, pct, text=True, qwen4=False):
     """`messages` plus a turn that makes the prompt exactly `pct` percent of CTX."""
     more = [*messages, assistant(), user("")]
-    return [*messages, assistant(), user("x" * (CTX * pct // 100 - size(more, text)))]
+    return [*messages, assistant(), user("x" * (CTX * pct // 100 - size(more, text, qwen4)))]
 
 
 class ContextItem(unittest.TestCase):
@@ -296,12 +298,6 @@ class Line(unittest.TestCase):
         self.assertEqual(len(lines_of(prep(svc, grow([user("two")], 35)))), 1)
 
     def test_other_templates_and_thinking_off_get_nothing(self):
-        svc, _ = qwen4_service(["ok"])                  # Qwen4's prompt ends `<think>`, no newline
-        svc.notes = store()
-        big = [user("x" * 3000)]
-        ids, _, _ = svc.prepare(big, None, dict(HIGH), 64, mini=svc.mini_tools_on(None, None, HIGH))
-        self.assertEqual(LINE.findall(svc.tok.decode(ids)), [])
-        self.assertGreater(len(ids) * 100, 30 * svc.request_context())      # it was past the first milestone
         svc, _ = make(True)
         off = {"enable_thinking": False}
         p = svc.prepare(grow([user("q")], 50), None, off, 64, mini=svc.mini_tools_on(None, None, off))[0]
@@ -311,6 +307,69 @@ class Line(unittest.TestCase):
         svc, _ = make(True)
         svc.notes = None
         self.assertEqual(lines_of(prep(svc, [user("x" * 9000)])), [])
+
+
+class Qwen4Line(unittest.TestCase):
+    """Qwen4's prompt with thinking on ends `<think>` (no newline): the line opens the thinking right after it."""
+    OPEN = Qwen4.gen_prompt
+
+    def test_the_dialects_own_opening_is_what_the_prompt_ends_with(self):
+        self.assertEqual(Qwen4.gen_prompt, "<|im_start|>assistant\n<think>")
+        self.assertEqual(Qwen.gen_prompt, GEN_PROMPT)
+        for text in (True, False):
+            with self.subTest(text=text):
+                svc, _ = make(text, qwen4=True)
+                self.assertTrue(text_of(prep(svc, [user("q")])).endswith(self.OPEN))
+
+    def test_a_line_follows_the_think_open_once_per_threshold(self):
+        for text in (True, False):
+            with self.subTest(text=text):
+                svc, _ = make(text, qwen4=True)
+                first = [user("x" * 10)]
+                self.assertEqual(lines_of(prep(svc, first)), [])
+                t1 = grow(first, 35, text, True)
+                p1 = prep(svc, t1)
+                self.assertEqual(lines_of(p1), ["[context: 7,000 / 20,000 tokens used (35%), 13,000 left]"])
+                self.assertTrue(text_of(p1).endswith(self.OPEN + lines_of(p1)[0] + "\n"))
+                self.assertEqual(lines_of(prep(svc, grow(t1, 40, text, True))), [])          # same level: none
+                p3 = prep(svc, grow(grow(t1, 40, text, True), 50, text, True))
+                self.assertEqual(lines_of(p3), ["[context: 10,000 / 20,000 tokens used (50%), 10,000 left]"])
+
+    def test_the_text_prompt_keeps_the_line_plain_and_the_count_exact(self):
+        svc, _ = make(True, qwen4=True)
+        p = prep(svc, grow([user("q")], 35, True, True))
+        self.assertIsInstance(p, PromptText)
+        self.assertEqual(p.plain[-1], (len(p.body) - len(lines_of(p)[0]) - 1, len(p.body)))
+        line = lines_of(p)[0]
+        out = list(svc.run(p, True, None, 64, {}, threading.Event()))
+        self.assertEqual((out[0][1].kind, out[0][1].text), ("reasoning", line + "\n"))
+        row = svc.notes.ctx_get(conversation_keys(grow([user("q")], 35, True, True)))[0]
+        self.assertEqual(row["k"], len(p.body) - len(self.OPEN) - len(line) - 1)        # the anchor stops before the open
+        self.assertEqual(row["n"] + len(Tok().encode(p.body[row["k"]:], parse_special=True, plain=[(len(self.OPEN), len(p.body) - row["k"])]
+                                                     )), p.n)
+
+    def test_the_line_comes_back_into_the_reasoning_the_client_echoes(self):
+        svc, _ = make(True, qwen4=True)
+        first = grow([user("q")], 35, True, True)
+        line = lines_of(prep(svc, first))[0]
+        call = {"id": "c1", "type": "function", "function": {"name": "f", "arguments": {}}}
+        messages = [*first, assistant("", tool_calls=[call], reasoning_content="I will check the file."),
+                    {"role": "tool", "tool_call_id": "c1", "content": "res"}]
+        self.assertIn("<think>" + line + "\nI will check the file.</think>", text_of(prep(svc, messages)))
+
+    def test_thinking_off_gets_nothing(self):
+        svc, _ = make(True, qwen4=True)
+        off = {"enable_thinking": False}
+        p = svc.prepare(grow([user("q")], 50, True, True), None, off, 64, mini=svc.mini_tools_on(None, None, off))[0]
+        self.assertEqual(lines_of(p), [])
+
+    def test_a_dialect_without_an_opening_gets_nothing(self):
+        svc, _ = make(True)
+        svc.dialect.gen_prompt, saved = "", svc.dialect.gen_prompt
+        try:
+            self.assertEqual(lines_of(prep(svc, grow([user("q")], 35, True, True))), [])
+        finally:
+            svc.dialect.gen_prompt = saved
 
 
 class Counting(unittest.TestCase):

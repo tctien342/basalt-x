@@ -44,7 +44,7 @@ MAX_LIST = 100              # notes per page of the notes page's list
 CANDIDATES = 50             # keyword hits and vector neighbours kept per query before fusing
 REEMBED = 8                 # stale notes re-embedded per search
 SIMILAR = 0.95              # cosine from which a new note is "similar" to a live note of its category: not saved
-NEAR_HINT = 0.75            # cosine from which two live notes are "near" (page hint, cross-category pass); real FN vectors: duplicates 0.73-0.84, related <= 0.70, unrelated <= 0.66
+NEAR_HINT = 0.72            # cosine from which two live notes are "near" (page hint, cross-category pass); W0 probe on Qwen4 (36 labelled note pairs, mean pool, layer 16: duplicates >= 0.765, non-duplicates <= 0.867, best cut 0.724, balanced accuracy 0.979); re-measure after a model or layer change
 NEAR_DOTS = 50_000          # dot products one uncached near-hint pass may spend; a category over what is left gets no hint
 CROSS_DOTS = 500_000        # dot products one cross-category pass may spend; an embed model over what is left is left out
 CROSS_PAIRS = 60            # pairs one cross-category pass returns (highest cosine first)
@@ -317,6 +317,30 @@ class Notes:
         if rows:
             with self._txn() as db:
                 self._store_vectors(db, [r[0] for r in rows], [_etext(r[1], r[2]) for r in rows])
+
+    def reembed_all(self, batch: int = 16) -> tuple[int, int]:
+        """Embed every live note that has no vector of the embed model's current id (a store copied from another model
+        keeps its notes and loses their vectors): the lazy REEMBED of a search, all in one go. `batch` texts per embed
+        call; (notes embedded, notes still without), the second not 0 when the embed fails or stops answering."""
+        with closing(self._db()) as db:
+            first = db.execute("SELECT title, text FROM notes WHERE deleted IS NULL ORDER BY id LIMIT 1").fetchone()
+        if first is None:
+            return 0, 0
+        model = self._embed([_etext(*first)])[1]                         # the id the embed command answers with now
+        with closing(self._db()) as db:
+            if model is None:
+                return 0, db.execute("SELECT COUNT(*) FROM notes WHERE deleted IS NULL").fetchone()[0]
+            rows = db.execute("SELECT id, title, text FROM notes WHERE deleted IS NULL AND (vec IS NULL OR model IS NOT ?) "
+                              "ORDER BY id", (model,)).fetchall()
+        done = 0
+        for i in range(0, len(rows), batch):
+            part = rows[i:i + batch]
+            with self._txn() as db:
+                stored = self._store_vectors(db, [r[0] for r in part], [_etext(r[1], r[2]) for r in part])
+            if not stored:
+                break
+            done += stored
+        return done, len(rows) - done
 
     # ---- rows, revisions ----
 

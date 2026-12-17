@@ -670,7 +670,7 @@ class Config(unittest.TestCase):
     def test_defaults_and_errors(self):
         self.assertEqual(mini_notes("{}")["path"], "/root/Strata/basalt-state/notes/notes.sqlite")
         d = mini_notes("{}")
-        self.assertEqual((d["layer"], d["pool"], d["fusion"], d["weight"]), (32, "mean", "sum", 0.7))
+        self.assertEqual((d["layer"], d["pool"], d["fusion"], d["weight"]), (16, "mean", "sum", 0.7))
         cfg = mini_notes('{"layer": 30, "pool": "last", "max_notes": 10}')
         self.assertEqual((cfg["layer"], cfg["pool"], cfg["max_notes"], cfg["fusion"]), (30, "last", 10, "sum"))
         for bad in ('[]', '{"nope": 1}', '{"pool": "first"}', '{"layer": "x"}', '{"weight": 2}', '{"max-notes": 0}', 'x'):

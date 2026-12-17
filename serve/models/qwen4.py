@@ -128,6 +128,7 @@ class Qwen4(Qwen):
     name = "qwen4"
     uses_template_source = False
     reasoning_close = "</think>"
+    gen_prompt = "<|im_start|>assistant\n<think>"     # no newline after <think>: the milestone line follows it directly
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.</think>"
     effort_turn = ""
     marked_controls = MARKED

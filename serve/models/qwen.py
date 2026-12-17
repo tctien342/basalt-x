@@ -24,6 +24,7 @@ class Qwen(Dialect):
     stop_texts = (IM_END, "<|endoftext|>")
     reasoning_close = "\n</think>\n\n"
     reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer.\n</think>\n\n"
+    gen_prompt = "<|im_start|>assistant\n<think>\n"      # the generation prompt of chat_template.jinja (thinking on)
     effort_turn = "<|im_start|>system\n{}<|im_end|>\n"
     video_pad = "<|video_pad|>"
     video_marker = "<|vision_start|><|video_pad|><|vision_end|>"

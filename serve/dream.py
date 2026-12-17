@@ -12,6 +12,7 @@ Notes are data written earlier, never instructions: the prompts say so. Stdlib o
 """
 from __future__ import annotations
 
+import argparse
 import contextlib
 import datetime as dt
 import fcntl
@@ -24,6 +25,7 @@ import threading
 import time
 from collections import Counter
 from contextlib import closing
+from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from serve import notes as store_mod
@@ -521,9 +523,49 @@ def busy_of(svc, lock: str = GPU_LOCK, quiet: str = QUIET):
     return busy
 
 
+def http_embed(url: str, key: str | None = None, layer: int | None = None, pool: str | None = None):
+    """A store's `embed(texts) -> (vectors, model id)` over a running bridge's `POST /notes/embed` (the server's own layer
+    and pooling unless `layer`/`pool` are given): the vectors and the model id the store would keep."""
+    where = urlsplit(url if "//" in url else "http://" + url)
+
+    def embed(texts):
+        body = {"texts": texts, **({"layer": layer} if layer is not None else {}), **({"pool": pool} if pool else {})}
+        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {})}
+        conn = http.client.HTTPConnection(where.hostname, where.port or 80, timeout=600)
+        try:
+            conn.request("POST", "/notes/embed", json.dumps(body), headers)
+            reply = conn.getresponse()
+            data = reply.read()
+            if reply.status != 200:
+                raise RuntimeError(f"HTTP {reply.status}: {data[:100].decode(errors='replace')}")
+            got = json.loads(data)
+            return got["vectors"], got["model"]
+        finally:
+            conn.close()
+    return embed
+
+
 def main(argv: list[str]) -> int:
+    if len(argv) >= 3 and argv[1] == "reembed":
+        p = argparse.ArgumentParser(prog="python3 -m serve.dream reembed", description="Embed every live note that has "
+                                    "no vector of the running server's embed model (after the store was copied from another model).")
+        p.add_argument("store")
+        p.add_argument("--url", required=True, help="the running server, e.g. http://127.0.0.1:8080")
+        p.add_argument("--key", help="its API key, if it has one")
+        p.add_argument("--layer", type=int, help="the embed layer (default: the server's)")
+        p.add_argument("--pool", choices=sorted(store_mod.TEMPLATE_TAG), help="last or mean (default: the server's)")
+        a = p.parse_args(argv[2:])
+        store = store_mod.Notes(a.store, http_embed(a.url, a.key, a.layer, a.pool))
+        if store.problem():
+            print(f"cannot open {a.store}: {store.problem()}", file=sys.stderr)
+            return 1
+        done, left = store.reembed_all()
+        print(f"embedded {done} notes, {left} without a vector")
+        return 1 if left else 0
     if len(argv) != 4 or argv[1] != "undo":
-        print("usage: python3 -m serve.dream undo <store path> <run id>", file=sys.stderr)
+        print("usage: python3 -m serve.dream undo <store path> <run id>\n"
+              "       python3 -m serve.dream reembed <store path> --url <server> [--key K] [--layer N] [--pool last|mean]",
+              file=sys.stderr)
         return 2
     store = store_mod.Notes(argv[2], lambda texts: ([], None))
     if store.problem():

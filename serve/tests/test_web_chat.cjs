@@ -63,7 +63,7 @@ function boot(net, stored) {
   assert.equal(sels.length, 2);
   assert.deepEqual(all(sels[1]).filter(e => e.tagName === "OPTION").map(e => e.textContent), ["max", "high", "medium", "low", "none"]);
   assert.equal(sels[1].value, "max");
-  assert.equal(sels[0].value, "qwen3.8-flash-next");
+  assert.equal(sels[0].value, "", "no model is named in the page: the served one is read from /v1/models");
   assert.ok(all(page.chat.root).some(e => e.tagName === "INPUT" && e.value === "0.7"));
   for (const b of ["New chat", "Send"]) assert.ok(buttons(page.chat.root, b).length, b);
   assert.equal(page.chat.orb.tagName, "BUTTON", "the collapsed chat is a real button (the orb)");
@@ -74,6 +74,7 @@ function boot(net, stored) {
   let n = 0;
   page = boot(r => {
     if (r.url === "/health") return json({ status: "ok", model: EVIL });
+    if (r.url === "/v1/models") return json({ object: "list", data: [{ id: "qwen4-35b-base" }, { id: "qwen4-35b-uncen" }] });
     if (r.url === "/v1/chat/completions") return ++n === 1 ? toolTurn("c1", "get_stats", '{"section":"health"}') : textTurn("All good " + EVIL, "thinking " + EVIL);
     return json({}, 404);
   });
@@ -84,7 +85,10 @@ function boot(net, stored) {
   assert.equal(req[0].headers.Authorization, "Bearer sekret");
   assert.equal(req[0].body.stream, true);
   assert.equal(req[0].body.tool_choice, "auto");
-  assert.equal(req[0].body.model, "qwen3.8-flash-next");
+  assert.equal(req[0].body.model, "qwen4-35b-base", "the first row of /v1/models: the served model's own alias");
+  assert.ok(page.seen.findIndex(r => r.url === "/v1/models") < page.seen.findIndex(r => r.url === "/v1/chat/completions"), "read before the first request");
+  assert.equal(page.seen.filter(r => r.url === "/v1/models").length, 1, "once: the chosen model is kept");
+  assert.equal(JSON.parse(page.store.get("basalt.chat.v1")).model, "qwen4-35b-base");
   assert.equal(req[0].body.reasoning_effort, "max");
   assert.equal(req[0].body.temperature, 0.7);
   assert.equal(req[0].body.messages[0].role, "system");
@@ -245,6 +249,19 @@ function boot(net, stored) {
   await page.chat.send("one"); await page.chat.send("two");
   const kept = JSON.parse(page.store.get("basalt.chat.v1")).messages;
   assert.ok(kept.length <= 200 && kept[0].role === "user", `capped: ${kept.length} ${kept[0].role}`);
+
+  // 10b. the model: a stored one the server still serves is kept; one it no longer serves (the previous model) becomes its own
+  const served = r => (r.url === "/v1/models" ? json({ data: [{ id: "qwen4-35b-base" }, { id: "m1" }] }) : r.url === "/v1/chat/completions" ? textTurn("ok") : json({}));
+  page = boot(served, { model: "m1" });
+  await page.chat.send("hi");
+  assert.equal(page.llm()[0].body.model, "m1", "the stored model is served: kept");
+  page = boot(served, { model: "qwen3.8-flash-next" });
+  await page.chat.send("hi");
+  assert.equal(page.llm()[0].body.model, "qwen4-35b-base", "a model the server does not list is replaced by the served one");
+  assert.equal(page.llm()[0].body.reasoning_effort, "max", "the panel thinks at max by default");
+  page = boot(r => (r.url === "/v1/chat/completions" ? textTurn("ok") : json({}, 404)));
+  await page.chat.send("hi");
+  assert.ok(!("model" in page.llm()[0].body), "no model list: no model named, the server chooses");
 
   // 11. New chat clears the conversation
   buttons(page.chat.root, "New chat")[0].click();

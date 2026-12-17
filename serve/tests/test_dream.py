@@ -1,5 +1,5 @@
 """The nightly dream (serve/dream.py): window/tz/once-per-night, busy, ops applied under one batch, invalid or refused
-answers, cancel by an arriving request, the mistakes and global steps, the undo CLI. A temp store with a fake embed and a
+answers, cancel by an arriving request, the mistakes and global steps, the undo and reembed CLIs. A temp store with a fake embed and a
 fake `ask`; no engine, no HTTP."""
 from __future__ import annotations
 
@@ -693,3 +693,67 @@ class Hookups(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class Reembed(unittest.TestCase):
+    """`python3 -m serve.dream reembed <store> --url <server>`: every live note gets a vector of the server's embed model."""
+
+    def setUp(self):
+        self.calls, self.model = [], "m2"
+        calls, me = self.calls, self
+
+        class H(http.server.BaseHTTPRequestHandler):
+            def do_POST(self):
+                req = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                calls.append((self.path, req, self.headers.get("Authorization")))
+                body = json.dumps({"model": me.model, "vectors": [bag(t) for t in req["texts"]]}).encode()
+                self.send_response(200 if self.path == "/notes/embed" else 404)
+                self.send_header("Content-Length", str(len(body)))
+                self.end_headers()
+                self.wfile.write(body)
+
+            def log_message(self, *a):
+                pass
+        self.httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), H)
+        threading.Thread(target=self.httpd.serve_forever, daemon=True).start()
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}"
+        self.addCleanup(self.httpd.server_close)
+        self.addCleanup(self.httpd.shutdown)
+
+    def models(self, s):
+        with contextlib.closing(sqlite3.connect(s.path)) as db:
+            return {t: (m, v is not None) for t, m, v in db.execute("SELECT title, model, vec FROM notes")}
+
+    def test_every_live_note_is_embedded_with_the_servers_model_and_a_second_run_does_nothing(self):
+        s = seeded(*[item("a", f"word{i} text", title=f"n{i}") for i in range(20)], item("b", "gone", title="dead"))
+        with contextlib.closing(sqlite3.connect(s.path)) as db, db:
+            db.execute("UPDATE notes SET deleted = 1 WHERE title = 'dead'")       # a deleted note is left alone
+            db.execute("UPDATE notes SET vec = NULL, model = NULL WHERE title IN ('n0', 'n1')")   # no vector at all
+        res, out = quiet(dream.main, ["dream", "reembed", s.path, "--url", self.url, "--key", "k1"])
+        self.assertEqual((res, out.strip()), (0, "embedded 20 notes, 0 without a vector"))
+        got = self.models(s)
+        self.assertEqual({got[f"n{i}"] for i in range(20)}, {("m2", True)})
+        self.assertEqual(got["dead"], ("m1", True))
+        self.assertTrue(all(c[0] == "/notes/embed" and c[2] == "Bearer k1" for c in self.calls))
+        self.assertEqual([len(c[1]["texts"]) for c in self.calls], [1, 16, 4])             # the probe, then batches of 16
+        self.assertTrue(all("layer" not in c[1] and "pool" not in c[1] for c in self.calls))   # the server's own layer and pool
+        self.calls.clear()
+        res, out = quiet(dream.main, ["dream", "reembed", s.path, "--url", self.url])
+        self.assertEqual((res, out.strip()), (0, "embedded 0 notes, 0 without a vector"))
+        self.assertEqual(len(self.calls), 1)                                                # only the probe
+
+    def test_layer_and_pool_go_to_the_server(self):
+        s = seeded(item("a", "one two"))
+        quiet(dream.main, ["dream", "reembed", s.path, "--url", self.url, "--layer", "32", "--pool", "mean"])
+        self.assertEqual(self.calls[0][1]["layer"], 32)
+        self.assertEqual(self.calls[0][1]["pool"], "mean")
+
+    def test_a_server_that_cannot_embed_leaves_the_store_and_fails(self):
+        s = seeded(item("a", "one two"), item("a", "three four"))
+        before = self.models(s)
+        self.httpd.shutdown()
+        self.httpd.server_close()                      # nothing listens: the connection is refused
+        res, out = quiet(dream.main, ["dream", "reembed", s.path, "--url", self.url])
+        self.assertEqual((res, out.strip().splitlines()[-1]), (1, "embedded 0 notes, 2 without a vector"))
+        self.assertIn("embed failed", out)
+        self.assertEqual(self.models(s), before)
