@@ -13,10 +13,11 @@ typed SSE events.
   * Replayed agent messages retain explicit input text as assistant history. Encrypted parts are unavailable.
   * Foreign compaction items are skipped. Visible history before and after them is retained.
     If no readable conversation remains, the request is refused.
-  * Thinking returns as `reasoning_text` and, only when the request sets `reasoning.summary` to `"auto"`,
-    `"concise"` or `"detailed"`, also on the summary channel (the `response.reasoning_summary_*` events and the
-    item's `summary`): the raw thinking, not a compression of it, so clients that render only summaries show it too.
-    Absent, null or `"none"` keeps it off: clients that append both channels to one block would show it twice.
+  * Thinking streams on one channel. When the request sets `reasoning.summary` to `"auto"`, `"concise"` or
+    `"detailed"` it streams only on the summary channel (the `response.reasoning_summary_*` events), as OpenAI does,
+    carrying the raw thinking, not a compression of it; absent, null or `"none"` streams it as `reasoning_text`.
+    Clients that append both channels to one block would otherwise show it twice. The finished item always carries
+    the thinking in `content` and, when a summary was asked for, the same text in `summary`.
     An opaque `encrypted_content` (base64, not encrypted) rides along on request; whichever form is sent back is
     restored into the prompt.
   * Event order: response.created, response.in_progress, output_item.added, deltas, done events,
@@ -515,9 +516,9 @@ class Assembler:
         self.lps_tools: dict[int, list[dict]] = {}
         self.calls: list[dict] = []                  # the call items, in order: tool call i is calls[i]
         reasoning = req.get("reasoning") if isinstance(req.get("reasoning"), dict) else {}
-        # The thinking also rides the summary channel only when the request asks for a summary; the channel carries the
-        # raw thinking, not a compression of it (a local model has no summarizer). Off by default: clients that append
-        # both channels to one thinking block (pi-ai) would show and replay every token twice.
+        # When the request asks for a summary the thinking streams only on the summary channel (OpenAI's behaviour),
+        # else only as reasoning_text: clients that append both channels to one thinking block (pi-ai) would show and
+        # replay every token twice. The channel carries the raw thinking (a local model has no summarizer).
         self.summary_channel = reasoning.get("summary") in ("auto", "concise", "detailed")
         self.response = {
             "id": rid or new_id("resp"), "object": "response", "created_at": int(time.time()), "status": "in_progress",
@@ -611,13 +612,13 @@ class Assembler:
         elif item["type"] == "reasoning":
             if self.want_lp and self.lps_reasoning:
                 item["logprobs"] += self.lps_reasoning
-                out.append(self.event("response.reasoning_text.delta", item_id=item["id"], output_index=at,
-                                      content_index=0, delta="", logprobs=self.lps_reasoning))
+                out.append(self._reasoning_delta(item, at, "", {"logprobs": self.lps_reasoning}))
                 self.lps_reasoning = []
             text = item["content"][0]["text"]
-            out.append(self.event("response.reasoning_text.done", item_id=item["id"], output_index=at,
-                                  content_index=0, text=text))
-            if self.summary_channel and item["summary"]:
+            if not self.summary_channel:
+                out.append(self.event("response.reasoning_text.done", item_id=item["id"], output_index=at,
+                                      content_index=0, text=text))
+            elif item["summary"]:
                 item["summary"][0]["text"] = text
                 out += [self.event("response.reasoning_summary_text.done", item_id=item["id"], output_index=at,
                                    summary_index=0, text=text),
@@ -634,6 +635,14 @@ class Assembler:
                                   input=item["input"]))
         out.append(self.event("response.output_item.done", output_index=at, item=copy.deepcopy(item)))
         return out
+
+    def _reasoning_delta(self, item, at, delta, extra) -> dict:
+        """A thinking delta on its one channel: the summary's when the request asked for one, else reasoning_text."""
+        if self.summary_channel:
+            return self.event("response.reasoning_summary_text.delta", item_id=item["id"], output_index=at,
+                              summary_index=0, delta=delta, **extra)
+        return self.event("response.reasoning_text.delta", item_id=item["id"], output_index=at,
+                          content_index=0, delta=delta, **extra)
 
     def logprob(self, channel: str, entry: dict, index: int | None = None) -> None:
         """A generated token's logprobs (Service.run's "logprobs" event): the answer's and the thinking's ride their next
@@ -666,11 +675,7 @@ class Assembler:
                 if self.lps_reasoning:
                     self.item["logprobs"] += self.lps_reasoning
                 extra, self.lps_reasoning = {"logprobs": self.lps_reasoning}, []
-            out.append(self.event("response.reasoning_text.delta", item_id=self.item["id"], output_index=self.index,
-                                  content_index=0, delta=ev.text, **extra))
-            if self.summary_channel:
-                out.append(self.event("response.reasoning_summary_text.delta", item_id=self.item["id"],
-                                      output_index=self.index, summary_index=0, delta=ev.text))
+            out.append(self._reasoning_delta(self.item, self.index, ev.text, extra))
         elif kind == "content":
             if not ev.text:
                 return out

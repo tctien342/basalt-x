@@ -448,15 +448,22 @@ class OverHttp(Server):
                                   "reasoning": {"summary": "auto"}})
         self.assertEqual(code, 200)
         types = [e["type"] for e in events]
-        r_deltas = [e for e in events if e["type"] == "response.reasoning_text.delta"]
+        # OpenAI semantics: the thinking streams on the summary channel only, never also as reasoning_text
+        self.assertNotIn("response.reasoning_text.delta", types)
+        self.assertNotIn("response.reasoning_text.done", types)
         s_deltas = [e for e in events if e["type"] == "response.reasoning_summary_text.delta"]
-        self.assertGreater(len(r_deltas), 0)
-        self.assertEqual(len(s_deltas), len(r_deltas))
-        self.assertEqual("".join(e["delta"] for e in s_deltas), "".join(e["delta"] for e in r_deltas))
+        self.assertGreater(len(s_deltas), 0)
         added = next(e for e in events if e["type"] == "response.reasoning_summary_part.added")
         self.assertEqual((added["summary_index"], added["part"]), (0, {"type": "summary_text", "text": ""}))
         rs = events[-1]["response"]["output"][0]
+        self.assertEqual("".join(e["delta"] for e in s_deltas), rs["content"][0]["text"])
         self.assertEqual(rs["summary"], [{"type": "summary_text", "text": rs["content"][0]["text"]}])
+        self.assertEqual(types.count("response.reasoning_summary_text.done"), 1)
+        self.assertEqual(types.count("response.reasoning_summary_part.done"), 1)
+        # the finished item, content and summary both, replays once (not doubled)
+        replay = input_messages({"input": [{"role": "user", "content": "hi"}, rs,
+                                           events[-1]["response"]["output"][1]]})
+        self.assertEqual(replay[1]["reasoning_content"], "Read it.\n")
         # a client that keeps only the summary parts replays the thinking from them
         replay = input_messages({"input": [{"role": "user", "content": "hi"},
                                            {"type": "reasoning", "summary": rs["summary"]},
@@ -476,6 +483,7 @@ class OverHttp(Server):
                 if body.get("stream"):
                     types = [e["type"] for e in result]
                     self.assertIn("response.reasoning_text.delta", types)
+                    self.assertEqual(types.count("response.reasoning_text.done"), 1)
                     self.assertNotIn("response.reasoning_summary_part.added", types)
                     self.assertNotIn("response.reasoning_summary_text.delta", types)
                     self.assertNotIn("response.reasoning_summary_text.done", types)
