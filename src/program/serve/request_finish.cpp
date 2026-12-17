@@ -174,7 +174,7 @@ Flow Request::complete() {
                 if (!batch_first) sl.loop_guard->committed(x, runtime_.token_bytes(x), false);
             }
             sl.sfx = std::move(sfx);
-            if (req_think_wide >= 0 && req_think_wide < runtime_.n_vocab && !gguard &&
+            if (req_think_wide >= 0 && req_think_wide < runtime_.n_vocab && (!gguard || gguard->waiting()) &&
                 runtime_.slot_session(runtime_.admit_slot).has_think_wide() && (batch_first || x != req_think_wide))
                 sl.wide_close = req_think_wide;
             runtime_.slot_session(runtime_.admit_slot).set_think_wide(false);   // prompt rows first; the windows say when

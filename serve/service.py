@@ -113,6 +113,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 think_wide = close_ids[0]
         guard_terminated = False
         guard_dropped = False   # a private call the loop guard stopped was dropped (once per reply)
+        closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
@@ -561,7 +562,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                                          self.mini_sandbox if mini_python else None, mini_notes,
                                                          (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None)
                             reasoning = parser.mini_from == "reasoning"
-                            final = batches == mini_batch.MAX_BATCHES + 1   # past the limit: the reply answers now
+                            # past the limit, or after the server closed the thinking: the reply answers now (a new
+                            # thinking turn would think again with no budget left)
+                            final = batches == mini_batch.MAX_BATCHES + 1 or closed_by_server
                             left = max(mini_batch.MAX_BATCHES - batches, 0)
                             extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
                                                           self.dialect.reasoning_close)
@@ -700,6 +703,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             for ev in evs:
                                 yield "event", ev
                         if ended_thinking or wrap:
+                            closed_by_server = True
                             sampling = self._ban_reasoning(sampling)
                         if native_close and not declared and guard_markers is not None:
                             # the loop guard closed the thinking: the reply answers, with no private call to think on in

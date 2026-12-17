@@ -50,7 +50,9 @@ Flow Request::decode_loop(B& b) {
     WindowRecord rec;
     // max thinking: the reply's thinking rows route the wide expert count until the close is out; prompt rows and the
     // answer the model's own. A close it writes here also ends it for the batch slot the request may move to.
-    if (req_think_wide >= runtime_.n_vocab || ppl != nullptr || gguard != nullptr || !b.has_think_wide()) req_think_wide = -1;
+    // (a grammar that holds the reply keeps the model's count; a tool grammar still waiting for its opener does not)
+    if (req_think_wide >= runtime_.n_vocab || ppl != nullptr || (gguard != nullptr && !gguard->waiting()) || !b.has_think_wide())
+        req_think_wide = -1;
     bool wide_set = false;
     if (b.has_think_wide()) b.set_think_wide(false);   // whatever an earlier reply left
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)

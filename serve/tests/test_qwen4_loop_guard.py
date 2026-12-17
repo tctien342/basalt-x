@@ -2,6 +2,7 @@
 import threading
 import unittest
 
+from serve import mini_batch
 from serve.api import responses as responses_api
 from serve.api.grammar import REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
@@ -10,6 +11,7 @@ from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
 from serve.models.qwen4 import Qwen4
 from serve.service import Service
+from serve.tests.test_thinking_batch import calc, frame
 from serve.util.text import ByteTokenizer, IM_END
 
 
@@ -166,6 +168,26 @@ class Qwen4LoopGuard(unittest.TestCase):
                     self.assertIn(expected, passes[0][1])
                 else:
                     self.assertNotIn("loop_mode=", passes[0][1])
+
+    def test_helper_results_after_a_server_close_open_the_answer(self):
+        # with client tools the private call stays allowed after a close; its results must not open a new thinking turn
+        # (it would think again with no budget left and run to the cap)
+        body, passes, tok = self.run_passes([("Again again. ", "loop_close"), (frame(calc("a", "6*7")), None),
+                                             ("The answer is 42." + IM_END, None)], tools=(READ,), mini=True)
+        self.assertEqual(len(passes), 3)
+        turns = mini_batch.QWEN4_TURNS
+        self.assertTrue(tok.decode(passes[2][0]).endswith(turns.close + turns.answer))
+        self.assertIn(" loop_phase=0", passes[2][1])
+        self.assertEqual(body["choices"][0]["message"]["content"].strip(), "The answer is 42.")
+        self.assertEqual(body["choices"][0]["finish_reason"], "stop")
+
+    def test_helper_results_without_a_server_close_think_again(self):
+        body, passes, tok = self.run_passes([("Plan.\n" + frame(calc("a", "6*7")), None),
+                                             ("So 42.</think>The answer is 42." + IM_END, None)], tools=(READ,), mini=True)
+        self.assertEqual(len(passes), 2)
+        self.assertTrue(tok.decode(passes[1][0]).endswith(mini_batch.QWEN4_TURNS.close))
+        self.assertIn(" loop_phase=1", passes[1][1])
+        self.assertEqual(body["choices"][0]["message"]["content"].strip(), "The answer is 42.")
 
 
 if __name__ == "__main__":
