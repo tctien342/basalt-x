@@ -33,12 +33,15 @@
 #include <cmath>
 #include <cstring>
 #include <cstdio>
+#include <cstdlib>
 #include <exception>
 #include <string>
 #include <vector>
 
 namespace basalt::core {
 using namespace verify_detail;
+
+namespace { constexpr int HC_DUMP = 4, N_DUMP = 2048; }   // FIT BUILD: the hc state's rows of the dump
 
 // ================================ REPLAY ROWS ================================
 //
@@ -150,8 +153,20 @@ bool Verifier::set_split(const float c[4], std::string& err) {
     if (loop_dev_ == nullptr) { err = "verify: set_split before set_loop"; return false; }
     for (int s = 0; s < 4; ++s)
         if (!std::isfinite(c[s])) { err = "verify: set_split: a pullback coefficient is not finite"; return false; }
+    if (loop_dev_->passes != 3) { err = "verify: set_split (FIT BUILD) needs a 3-pass loop file"; return false; }
     for (int s = 0; s < 4; ++s) split_c_[s] = c[s];
     split_on_ = true;
+    if (const char* path = std::getenv("BASALT_B2_DUMP"); path != nullptr && *path != 0 && lb_ < loop_ch_ && loop_ch_ <= le_) {
+        // FIT BUILD: the stage of the core's last layer keeps h1 / h2 / h3 of every window row for the host ([3][max_t][hc * n])
+        const OnDevice on_device(device_);
+        const size_t bytes = (size_t) 3 * max_t_ * g_->hc * g_->n_embd * sizeof(float);
+        if (cudaHostAlloc((void**) &dump_h_, bytes, cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess ||
+            cudaHostGetDevicePointer((void**) &dump_d_, dump_h_, 0) != cudaSuccess) {
+            err = "verify: set_split: the dump buffer could not be allocated";
+            return false;
+        }
+        dump_path_ = path;
+    }
     basalt::log::info("basalt verify", "split windows: pullback c = [%g, %g, %g, %g] at the core exit", c[0], c[1], c[2], c[3]);
     return true;
 }
@@ -216,10 +231,17 @@ bool Verifier::WindowRecorder::loop_after() {
                 err = "verify loop: the s_prev copy failed";
                 return false;
             }
-        } else if (pc_->split) {   // split max: the core's exit is the B2+ pullback of pass 1's state toward s0
-            loop_pullback(v_.R_, v_.bo_, v_.inj2_, v_.loop_s0_, v_.split_c_, T, D, cs);
-        } else if (pass_ < D.passes - 1) {
+        } else if (pass_ < D.passes - 1) {   // (FIT BUILD: a split window runs every pass; pass 1's output stays in loop_sp_)
             loop_flush(v_.R_, v_.bo_, v_.inj2_, v_.loop_sp_, T, D, cs);
+        } else if (pc_->split) {   // FIT BUILD: the last pass's exit with c (0: a plain flush = h3); h1 = s0, h2 = sp (pass 1's output,
+            // which pass 2's mixers read and never write), h3 = the flushed R_ go to the host dump
+            loop_pullback(v_.R_, v_.bo_, v_.inj2_, v_.loop_s0_, v_.split_c_, T, D, cs);
+            if (v_.dump_d_ != nullptr) {
+                const int64_t W = HC * N, MTr = v_.max_t_;
+                copy_from_mapped(v_.dump_d_, v_.loop_s0_, (int64_t) T * W, cs);
+                copy_from_mapped(v_.dump_d_ + MTr * W, v_.loop_sp_, (int64_t) T * W, cs);
+                copy_from_mapped(v_.dump_d_ + 2 * MTr * W, v_.R_, (int64_t) T * W, cs);
+            }
         } else {
             loop_cd(v_.R_, v_.bo_, v_.inj2_, v_.loop_s0_, T, D, v_.loop_scratch_, cs);
         }
@@ -282,7 +304,7 @@ bool Verifier::split_plan(std::string& err) {
             return false;
         }
     std::vector<LoopPiece> pl;
-    if (!build_plan(2, true, pl, err)) return false;
+    if (!build_plan(loop_dev_->passes, true, pl, err)) return false;   // (FIT BUILD: every pass)
     split_plan_ = std::move(pl);
     log_plan("split", split_plan_);
     return true;
@@ -350,7 +372,7 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     }
     if (!(split ? split_plan(err) : loop_plan(err))) return false;
     const std::vector<LoopPiece>& plan = split ? split_plan_ : loop_plan_;
-    const int P = split ? 2 : loop_dev_->passes;
+    const int P = loop_dev_->passes;   // (FIT BUILD: a split window runs every pass)
     const int first_loop = (int) slots_.size() - loop_n_sess_;
     for (int i = 0; i < (P - 1) * S_loop; ++i) {
         bool dup = false;
@@ -390,6 +412,20 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
         r.keep_of.resize((size_t) Sp);
         for (int s = 0; s < Sp; ++s) r.keep_of[(size_t) s] = keep_of != nullptr ? keep_of[s] : s;
         loop_runs_.push_back(std::move(r));
+    }
+    if (split) {   // FIT BUILD: the R_l split rows' h1 / h2 / h3 of the stage of the core's last layer, appended to BASALT_B2_DUMP
+        for (Verifier* v : st)
+            if (v->dump_h_ != nullptr) {
+                const size_t W = (size_t) HC_DUMP * N_DUMP, MTr = (size_t) v->max_t_;
+                if (FILE* f = std::fopen(v->dump_path_.c_str(), "ab")) {
+                    for (int t = 0; t < R_l; ++t)
+                        for (int k = 0; k < 3; ++k) std::fwrite(v->dump_h_ + ((size_t) k * MTr + (size_t) t) * W, sizeof(float), W, f);
+                    std::fclose(f);
+                } else {
+                    err = "verify: the BASALT_B2_DUMP file cannot be opened";
+                    return false;
+                }
+            }
     }
     ++(split ? split_windows_ : loop_windows_);
     loop_commit_pending_ = true;

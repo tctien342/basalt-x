@@ -213,10 +213,6 @@ std::optional<int> finish_flags(Options& o) {
         basalt::log::error("basalt", "--loop-depth %d needs --loop FILE and --serve (the loop runs in the batch slots)", o.loop_depth);
         return 2;
     }
-    if (o.max_loop && o.loop_depth < 2) {
-        basalt::log::error("basalt", "--max-loop needs --loop-depth 2 or 3 (the split's second pass is the loop file's pass 1)");
-        return 2;
-    }
     if (o.loop_depth == 1) o.loop_file.clear();   // off: a file given alone is not read
     if (o.diag_batch_check) o.serve = true;   // the batch slots exist in the serving engine, which runs the check
     // every request is served in a slot; a K/V whose attention has no batch kernels (rotated 4-bit and K8Vx formats) runs

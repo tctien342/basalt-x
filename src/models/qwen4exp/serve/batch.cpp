@@ -169,7 +169,7 @@ bool QfnEngine::slot_windows(QfnSession* const* ss, const basalt::model::DecodeR
     // (each looped slot runs its passes on its loop sessions; the plain slots ride the pass-0 pieces and the tail)
     int loop_slots[2 * MR] = {};   // [(pass - 1) * S_l + segment]: the engine slot index of looped segment k's pass-`pass` loop session
     for (int k = 0; k < S_l; ++k)
-        for (int p = 1; p < (n_split > 0 ? 2 : loop_depth); ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);   // (split: pass 1 only)
+        for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);   // (FIT BUILD: split runs every pass)
     const Clock::time_point w0 = Clock::now();
     if (!(S_l > 0 ? ver.run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, n_split > 0, win_pool_fn, win_pool_user, win_out, e)
                   : ver.run_slot_segs(slots, lens, n, tok, pos, win_pool_fn, win_pool_user, win_out, e)) || drive.d.failed) {

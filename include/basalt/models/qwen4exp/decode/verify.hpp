@@ -652,6 +652,8 @@ private:
     int64_t loop_windows_ = 0, split_windows_ = 0;
     float split_c_[4] = {};               ///< set_split: the pullback coefficients
     bool split_on_ = false;
+    float *dump_h_ = nullptr, *dump_d_ = nullptr;   ///< FIT BUILD: BASALT_B2_DUMP's mapped rows [3][max_t][hc * n]: h1, h2, h3 (the stage of the core's last layer)
+    std::string dump_path_;
     bool loop_plan(std::string& err);     ///< builds loop_plan_ from the chain (once)
     bool split_plan(std::string& err);    ///< builds split_plan_ (once; loop_plan first)
     void log_plan(const char* what, const std::vector<LoopPiece>& pl) const;

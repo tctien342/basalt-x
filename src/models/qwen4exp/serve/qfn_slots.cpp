@@ -33,7 +33,7 @@ int QfnEngine::stage_device(size_t k) const { return k == 0 ? 0 : stages[k - 1]-
 // copy-on-write) and nothing that is saved or forked - the slot's conversation is the base profile's.
 int QfnEngine::loop_index(int b, int p) const {
     if (b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0 || p < 1 || p >= loop_depth) return -1;
-    if (split_of_[(size_t) b] != 0 && (split_of_[(size_t) b] != 2 || p != 1)) return -1;
+    if (split_of_[(size_t) b] == 1) return -1;   // FIT BUILD: a synced split slot has both loop sessions (3 passes)
     return o.batch + seat_of_[(size_t) b] * (loop_depth - 1) + (p - 1);
 }
 
@@ -365,15 +365,16 @@ Result QfnEngine::split_sync(int b, int64_t n) {
     if (b < 0 || b >= (int) split_of_.size() || split_of_[(size_t) b] != 1) return {};
     using basalt::core::SharedKvPages;
     const auto t0 = Clock::now();
-    const int ls = o.batch + seat_of_[(size_t) b] * (loop_depth - 1);   // the seat's pass-1 session
     std::string e;
     solo_leave(e);
     const auto* from = slot_state(b).host_lease;
+    size_t pages = 0;
+    for (int p = 1; p < loop_depth; ++p) {   // FIT BUILD: every pass's session takes the slot's state
+    const int ls = o.batch + seat_of_[(size_t) b] * (loop_depth - 1) + (p - 1);
     if (from == nullptr || slot_state(ls).host_lease == nullptr || &from->pool != &slot_state(ls).host_lease->pool || n < 0 ||
         n > slot_state(b).max_cells || from->pages().size() < SharedKvPages::pages_for((uint32_t) n))
         return {Status::Error, "split max: the slot does not hold " + std::to_string(n) + " positions of the shared host KV"};
     slot_kv_trim_one(ls, 0);   // (it holds nothing: the last request's release emptied it)
-    size_t pages = 0;
     if (const Result r = alias_shared_prefix(ls, b, n, n, false, pages); !r.ok()) return r;
     const size_t row = (size_t) n / (size_t) g.idx_block;   // the open block's pooled row
     for (size_t k = 0; k <= stages.size(); ++k) {
@@ -400,6 +401,7 @@ Result QfnEngine::split_sync(int b, int64_t n) {
         }
         if (!ok || cudaStreamSynchronize(nullptr) != cudaSuccess)
             return {Status::Error, "split max: copying the slot's core-layer state to the pass-1 session failed on stage " + std::to_string(k)};
+    }
     }
     split_of_[(size_t) b] = 2;
     loop_flags(b);
