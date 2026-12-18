@@ -158,6 +158,30 @@ void plan() {
     const uint64_t start = fixed[1] - pooled[1];
     CHECK(start >= 200 * MiB && start < 240 * MiB);   // 32,768 positions x 6,436 bytes
     for (int n = 2; n <= 4; ++n) CHECK(fixed[n] - pooled[n] == (uint64_t) n * start);
+    // the KV cap clamps to what the slots can back at the whole context WITH each array's granule rounding (one slot, 131,072 positions, 2 MiB
+    // granule: 818 MiB backed against 804.5 MiB unrounded - the cap that refused the slot's own last growth step)
+    {
+        constexpr uint64_t gran = 2 * MiB;
+        const uint64_t per = cell_bytes_a_position(g, KvFmt::Fp8, true);
+        const uint64_t span = cell_span_bytes(g, KvFmt::Fp8, true, 131072, gran);
+        std::printf("KV span at 131072: %.1f MiB rounded (%.1f unrounded)\n", (double) span / MiB, (double) (131072 * per) / MiB);
+        CHECK(per == 6436 && span > 131072 * per && span == 818 * MiB);
+        CHECK(cell_span_bytes(g, KvFmt::Fp8, true, 131072, 0) == 131072 * per);
+        const uint64_t cap = kv_pool_cap(5120, 1, g, KvFmt::Fp8, true, 131072, gran);   // the default --kv-pool-mib on one slot
+        CHECK(cap == span);
+        KvBudget b1;
+        b1.open(cap, 1);
+        CHECK(b1.fits(0, span));                                  // the slot reaches its whole context
+        KvBudget old;
+        old.open(131072 * per, 1);
+        CHECK(!old.fits(0, span));                                // the unrounded cap that failed
+        // a small request stays the request; several slots scale; 0 is no cap; the tier-off 512K 4-slot case is far above the default 5 GiB
+        CHECK(kv_pool_cap(100, 4, g, KvFmt::Fp8, true, 524288, gran) == 100 * MiB && kv_pool_cap(0, 4, g, KvFmt::Fp8, true, 524288, gran) == 0);
+        CHECK(kv_pool_cap(1 << 30, 3, g, KvFmt::Fp8, true, 131072, gran) == 3 * span);
+        // the sum over slots of a slot's step-wise spans never passes the cap at any power-of-two step either
+        for (int64_t p = 4096; p <= 131072; p <<= 1) CHECK(cell_span_bytes(g, KvFmt::Fp8, true, p, gran) <= span);
+        CHECK(cell_span_bytes(g, KvFmt::Fp8, false, 131072, gran, true) == 0);   // tiered, no MTP block: nothing on the card
+    }
     // the embedding scratch is counted once however many slots
     const uint64_t emb = pooled[1] - noemb[1];
     CHECK(emb > 0);

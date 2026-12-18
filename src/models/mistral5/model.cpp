@@ -334,8 +334,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
         tc.stage_rows = PromptPath::kMaxChunk;
     }
     uint64_t pool = 0;   // every slot at the whole context is the most it can hold
-    if (!tier_on && elastic_kv(want) && req.kv_pool_mib > 0)
-        pool = std::min<uint64_t>((uint64_t) req.kv_pool_mib * kMiB, (uint64_t) slots_ * (uint64_t) want * kv_per_pos_);
+    if (!tier_on && elastic_kv(want) && req.kv_pool_mib > 0)   // (the clamp counts each cache array's granule rounding: state_layout.hpp)
+        pool = kv_pool_cap((uint64_t) req.kv_pool_mib, slots_, g, kv_, mtp_, want, core::vmm::supported() ? core::vmm::granularity() : 0);
     const uint64_t need = session_bytes(g, want, kv_, mtp_, req.embed_batch > 0 ? std::min<int64_t>(req.embed_cap, kEmbedMaxCap) : 0,
                                         slots_, pool > 0 || tier_on, tier_on) + ((vr && vr[0] == '1') ? vision_room : 0);
     reserve_mib_ = reserve.mib;

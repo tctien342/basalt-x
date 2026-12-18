@@ -56,6 +56,27 @@ inline size_t cell_bytes_a_position(const Geometry& g, KvFmt kv, bool mtp) {
     return n;
 }
 
+/// The device bytes ONE session's elastic caches back at `positions` positions: every cache is an own core::ElasticArray backed in whole
+/// allocation granules (`granule`, 0: no rounding), so each array's bytes round UP. (Sparse layers: a row array and an indexer-key array
+/// each; the MTP block's two; `tiered`: only the MTP block's, the sparse layers' are the host KV tier's.) Session::grow_positions counts
+/// exactly this against the KV budget, so a cap meant to hold a slot at its context must be at least this, not positions x cell_bytes.
+inline uint64_t cell_span_bytes(const Geometry& g, KvFmt kv, bool mtp, int64_t positions, uint64_t granule, bool tiered = false) {
+    if (positions <= 0) return 0;
+    const auto up = [&](uint64_t n) { return granule > 0 ? (n + granule - 1) / granule * granule : n; };
+    uint64_t n = 0;
+    if (!tiered) n += (uint64_t) g.sdsa_layers() * (up((uint64_t) positions * kv_row_bytes(kv)) + up((uint64_t) positions * kIdxRowBytes));
+    if (mtp) n += up((uint64_t) positions * kv_row_bytes(KvFmt::Bf16)) + up((uint64_t) positions * kIdxRowBytes);
+    return n;
+}
+
+/// The KV budget (--kv-pool-mib, 0: none) of `slots` slots at `context`: the request clamped to what the slots can ever back at the whole
+/// context, granule rounding included (a cap below one slot's own span at its context would refuse the slot's last growth step: "818 MiB of
+/// the pool's 804 MiB" at 131,072 positions and one slot, with 804.5 MiB the unrounded figure).
+inline uint64_t kv_pool_cap(uint64_t requested_mib, int slots, const Geometry& g, KvFmt kv, bool mtp, int64_t context, uint64_t granule) {
+    if (requested_mib == 0) return 0;
+    return std::min<uint64_t>(requested_mib << 20, (uint64_t) slots * cell_span_bytes(g, kv, mtp, context, granule));
+}
+
 // ---- EMB: the notes embedding's own scratch (the live conversation's buffers are not touched)
 
 /// The most tokens of an EMB text (--embed-cap's own limit).

@@ -179,21 +179,33 @@ def main() -> int:
         res: dict[str, dict] = {}
         for tag, flags in (("off", off), ("on", on)):
             info(f"IDENT engine {tag}: {' '.join(flags)}, --max-context 131072")
-            e = Engine(base + ["--max-context", "131072", *flags, *cached], tmp / f"ident-{tag}.log")
-            logs.append(e.log_path)
-            try:
+            e = None
+            try:   # an ERR or an engine that dies is a FAIL row; the script goes on with what it has
+                e = Engine(base + ["--max-context", "131072", *flags, *cached], tmp / f"ident-{tag}.log")
+                logs.append(e.log_path)
                 if tag == "on":
                     check("KV tier:" in e.text(), "the tier announces itself in the log", "")
                 r: dict[int, tuple[list[int], list[str]]] = {}
+                res[tag] = {"r": r, "pl": [], "text": e.text()}
                 for n in (args.short, args.long):
-                    p = prompt(1, n)
-                    m = n - 64
-                    toks, _ = e.gen(p, k, mark=m)
-                    r[n] = (toks, e.mark_digest(m))
-                res[tag] = {"r": r, "pl": e.placements(), "text": e.text()}
+                    try:
+                        p = prompt(1, n)
+                        m = n - 64
+                        toks, _ = e.gen(p, k, mark=m)
+                        r[n] = (toks, e.mark_digest(m))
+                    except RuntimeError as ex:
+                        check(False, f"IDENT engine {tag}: a {n}-token request", str(ex)[:300])
+                        break
+                res[tag].update(pl=e.placements(), text=e.text())
+            except RuntimeError as ex:
+                check(False, f"IDENT engine {tag}: start", str(ex)[:300])
             finally:
-                e.stop()
+                if e is not None:
+                    e.stop()
         for n in (args.short, args.long):
+            if n not in res.get("off", {}).get("r", {}) or n not in res.get("on", {}).get("r", {}):
+                check(False, f"IDENT {n}: both engines answered", "a request or an engine failed above")
+                continue
             (t_off, d_off), (t_on, d_on) = res["off"]["r"][n], res["on"]["r"][n]
             check(bool(d_off) and d_off == d_on, f"IDENT {n}: the running state after the chunk read (digest at the mark) equals the card's own KV's",
                   f"off {d_off[:1]}, on {d_on[:1]}")
@@ -204,15 +216,16 @@ def main() -> int:
             else:
                 info(f"IDENT {n}: the replies differ ({first_diff(t_on, t_off)}) with other experts on the card after the reads: placement, "
                      f"not the tier (the digest above is equal)" if d_off == d_on else f"IDENT {n}: the replies and the digests differ")
-        c_off, c_on = copies(res["off"]["text"]), copies(res["on"]["text"])
+        c_off, c_on = copies(res.get("off", {}).get("text", "")), copies(res.get("on", {}).get("text", ""))
         check(c_on >= c_off >= 0, "EXPERTS: with the tier the card keeps at least the baseline's copies of the experts at start",
               f"copies a layer: off {c_off}, on {c_on}")
 
         # ---- FILL: 4 slots grow together
         info(f"FILL engine: 4 slots, --max-context 524288, the tier at 2,097,152 cells, {args.fill} tokens each")
-        e = Engine(base + ["--max-context", "524288", "--max-running", "4", *on, *cached], tmp / "fill.log")
-        logs.append(e.log_path)
+        e = None
         try:
+            e = Engine(base + ["--max-context", "524288", "--max-running", "4", *on, *cached], tmp / "fill.log")
+            logs.append(e.log_path)
             start_copies = copies(e.text())
             jobs = [(i, prompt(10 + i, args.fill)) for i in range(4)]
             toks, secs = e.run(jobs, k)
@@ -231,17 +244,21 @@ def main() -> int:
             info(f"EXPERTS: copies a layer at the start {start_copies}, after the fill {full_copies}, after the short requests {idle_copies}")
             check(idle_copies >= full_copies, "EXPERTS: the card's copies of the experts go up again when the slots are short",
                   f"{full_copies} -> {idle_copies}")
+        except RuntimeError as ex:
+            check(False, "FILL: the engine and its requests", str(ex)[:300])
         finally:
-            e.stop()
+            if e is not None:
+                e.stop()
 
         # ---- SPEED: the second turn of each conversation (its prompt and reply reused, a short tail read) is the timed decode
         if args.speed:
             q = ids_of(fx / "struct.ids")[:40]
             rows = []
             for tag, flags in (("off", off), ("on", on)):
-                e = Engine(base + ["--max-context", str(max(524288, args.speed_ctx + 4096)), "--max-running", "4", *flags, *cached], tmp / f"speed-{tag}.log")
-                logs.append(e.log_path)
+                e = None
                 try:
+                    e = Engine(base + ["--max-context", str(max(524288, args.speed_ctx + 4096)), "--max-running", "4", *flags, *cached], tmp / f"speed-{tag}.log")
+                    logs.append(e.log_path)
                     for ctx in (4096, args.speed_ctx):
                         p0 = prompt(30, ctx)
                         t, _ = e.run([(0, p0)], 8)
@@ -252,8 +269,11 @@ def main() -> int:
                         t4, secs4 = e.run([(i, ps[i] + t[i] + q) for i in range(4)], 256)
                         rows.append((tag, ctx, rate1, sum(len(v) for v in t4.values()) / max(secs4, 1e-9)))
                     info(f"KV tier lines ({tag}): " + " | ".join(re.findall(r"KV tier: [^\n]*", e.text())[-2:]))
+                except RuntimeError as ex:
+                    check(False, f"SPEED engine {tag}", str(ex)[:300])
                 finally:
-                    e.stop()
+                    if e is not None:
+                        e.stop()
             info("second-turn tokens per second (a short tail read included): " +
                  "; ".join(f"{t} {c // 1024}K: S1 {r1:.1f} S4x {r4:.1f}" for t, c, r1, r4 in rows))
 
