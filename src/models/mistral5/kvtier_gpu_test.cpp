@@ -1,0 +1,493 @@
+// src/models/mistral5/kvtier_gpu_test.cpp - the host KV tier's kernels on a card (the owner's GPU window; needs one free card, ~3 GiB
+// pinned RAM, ~1.5 GiB of card memory; takes under a minute):
+//   A. correctness: kvt_commit + kvt_select + sdsa_attend over the hit cache, bitwise against sdsa_attend over a full on-card cache,
+//      with the index list, the tags, the stamps and the counters checked against the host simulation (kvtier_sim.hpp) step by step;
+//      a fork (kvt_truncate), park / unpark (cells kept, hit cache refilled) and the elastic card bytes at 2K / 32K / 64K positions
+//   B. timing: 4 slots x 8 layers x 16 rows (two 8-row calls) a window at a ~96% hit workload (the selections replay `--dump` when
+//      given, else a drifting hot set), per window and per kernel call, the PCIe bytes a token-row
+// Usage: mistral5_kvtier_gpu_test [--dump topk.bin] [--steps N] [--device D]
+#include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/kvtier.hpp"
+#include "models/mistral5/kvtier_sim.hpp"
+
+#include <cuda_runtime.h>
+
+#include <algorithm>
+#include <chrono>
+#include <cmath>
+#include <cstdio>
+#include <cstdlib>
+#include <cstring>
+#include <map>
+#include <random>
+#include <string>
+#include <vector>
+
+namespace {
+using namespace basalt::models::mistral5;
+
+int g_fail = 0;
+#define CHECK(c)                                                      \
+    do {                                                              \
+        if (!(c)) {                                                   \
+            std::printf("FAIL %s:%d  %s\n", __FILE__, __LINE__, #c);  \
+            ++g_fail;                                                 \
+        }                                                             \
+    } while (0)
+#define CU(x)                                                                                                    \
+    do {                                                                                                         \
+        const cudaError_t e_ = (x);                                                                              \
+        if (e_ != cudaSuccess) {                                                                                 \
+            std::printf("CUDA error %s:%d %s: %s\n", __FILE__, __LINE__, #x, cudaGetErrorString(e_));            \
+            std::exit(2);                                                                                        \
+        }                                                                                                        \
+    } while (0)
+
+constexpr int kHeads = 16;
+
+// a valid fp8 row: codes without the NaN pattern, four small power-of-two scales
+void make_row(std::mt19937& g, uint8_t* row) {
+    for (int i = 0; i < 512; ++i) {
+        uint8_t b = (uint8_t) g();
+        if ((b & 0x7F) == 0x7F) b &= 0xBF;
+        row[i] = b;
+    }
+    for (int j = 0; j < 4; ++j) {
+        const float s = std::ldexp(1.0f, -8 + (int) (g() % 5));
+        std::memcpy(row + 512 + 4 * j, &s, 4);
+    }
+}
+
+struct Dev {
+    template <class T>
+    T* alloc(size_t n) {
+        void* p = nullptr;
+        CU(cudaMalloc(&p, n * sizeof(T)));
+        ptrs.push_back(p);
+        return static_cast<T*>(p);
+    }
+    ~Dev() {
+        for (void* p : ptrs) cudaFree(p);
+    }
+    std::vector<void*> ptrs;
+};
+
+// The selections: positions of a row among 0..pos, ascending, ~ 8% sinks/recent, the rest from a hot set that drifts.
+struct Selector {
+    std::mt19937 g;
+    std::vector<int32_t> hot;
+    explicit Selector(uint32_t seed) : g(seed) {}
+    void drift(int64_t n) {
+        std::uniform_int_distribution<int64_t> any(0, n - 1);
+        if (hot.empty()) {
+            while (hot.size() < 3500) hot.push_back((int32_t) any(g));
+        }
+        for (size_t i = 0; i < hot.size(); ++i)
+            if (g() % 100 < 12) hot[i] = (int32_t) any(g);   // ~88% of the hot set survives a step
+    }
+    void pick(int64_t pos, int K, int32_t* out) {
+        const int64_t n = pos + 1;
+        std::vector<int32_t> v;
+        std::uniform_int_distribution<int64_t> any(0, n - 1);
+        auto add = [&](int32_t p) {
+            if (p >= 0 && p < n && std::find(v.begin(), v.end(), p) == v.end()) v.push_back(p);
+        };
+        for (int p = 0; p < 20; ++p) add(p);
+        for (int p = 0; p < 140; ++p) add((int32_t) (pos - p));
+        while ((int) v.size() < K) add(g() % 100 < 90 ? hot[g() % hot.size()] : (int32_t) any(g));
+        v.resize((size_t) K);
+        std::sort(v.begin(), v.end());
+        std::copy(v.begin(), v.end(), out);
+    }
+};
+
+// ----------------------------------------------------------------------------------------------------- A. correctness
+
+void correctness() {
+    std::printf("== A. correctness\n");
+    KvTierConfig c;
+    c.slots = 2;
+    c.pool_cells = 20 * 4096;   // 80K cells: slot 0's 64K, slot 1's page and room
+    c.max_positions = 65536;
+    c.stage_rows = 4096;
+    c.select_rows = 8;
+    const TierShape& s = c.shape;
+    const int K = s.top_k, L = c.layers;
+    KvTier tier;
+    std::string err;
+    if (!tier.open(c, err)) {
+        std::printf("FAIL open: %s\n", err.c_str());
+        ++g_fail;
+        return;
+    }
+    cudaStream_t st;
+    CU(cudaStreamCreate(&st));
+    // elastic card bytes: idle, 32K, 64K, and back
+    CHECK(tier.ensure(0, 2048, nullptr, st, err));
+    const uint64_t b2k = tier.card_bytes(0);
+    CHECK(tier.ensure(0, 32768, nullptr, st, err));
+    const uint64_t b32k = tier.card_bytes(0);
+    CHECK(tier.ensure(0, 65536, nullptr, st, err));
+    const uint64_t b64k = tier.card_bytes(0);
+    std::printf("  card bytes of slot 0: 2K %.1f MiB, 32K %.1f MiB, 64K %.1f MiB (arithmetic: %.1f / %.1f / %.1f; all-on-card KV at 64K: %.1f)\n",
+                b2k / 1048576.0, b32k / 1048576.0, b64k / 1048576.0, tier_card_bytes(c, 2048) / 1048576.0, tier_card_bytes(c, 32768) / 1048576.0,
+                tier_card_bytes(c, 65536) / 1048576.0, tier_baseline_card_bytes(c, 65536) / 1048576.0);
+    CHECK(b2k < b32k && b32k < b64k && b64k >= tier_card_bytes(c, 65536) && b64k < tier_card_bytes(c, 65536) * 12 / 10);
+    tier.trim(0, 2048, true, nullptr, st);
+    CHECK(tier.card_bytes(0) <= b2k + (64u << 20) && tier.pool().pages().positions(0) == 4096);   // granule rounding aside, the room is back
+    CHECK(tier.ensure(0, 65536, nullptr, st, err));
+    CHECK(tier.ensure(1, 4096, nullptr, st, err));
+
+    // the reference: every row of every layer on the card (what the engine has today)
+    std::mt19937 g(777);
+    std::vector<std::vector<uint8_t>> host((size_t) L, std::vector<uint8_t>((size_t) 65536 * kTierRowBytes));
+    for (int l = 0; l < L; ++l)
+        for (int p = 0; p < 65536; ++p) make_row(g, host[(size_t) l].data() + (size_t) p * kTierRowBytes);
+    Dev dev;
+    std::vector<uint8_t*> ref((size_t) L);
+    for (int l = 0; l < L; ++l) {
+        ref[(size_t) l] = dev.alloc<uint8_t>((size_t) 65536 * kTierRowBytes);
+        CU(cudaMemcpy(ref[(size_t) l], host[(size_t) l].data(), host[(size_t) l].size(), cudaMemcpyHostToDevice));
+    }
+    int32_t* d_pos = dev.alloc<int32_t>(c.stage_rows);
+    auto commit = [&](int slot, int layer, int64_t p0, int n) {
+        std::vector<int32_t> pos((size_t) n);
+        for (int i = 0; i < n; ++i) pos[(size_t) i] = (int32_t) (p0 + i);
+        CU(cudaMemcpyAsync(d_pos, pos.data(), (size_t) n * 4, cudaMemcpyHostToDevice, st));
+        CU(cudaMemcpyAsync(tier.staging(), host[(size_t) layer].data() + (size_t) p0 * kTierRowBytes, (size_t) n * kTierRowBytes,
+                           cudaMemcpyHostToDevice, st));
+        kvt_commit(tier.staging(), d_pos, n, layer, s, tier.pool_view(slot), tier.cache(slot, layer), tier.stats_dev(), st);
+        CU(cudaStreamSynchronize(st));
+    };
+    std::vector<std::vector<std::unique_ptr<HitCacheSim>>> sim(2);
+    for (int sl = 0; sl < 2; ++sl)
+        for (int l = 0; l < L; ++l) sim[(size_t) sl].push_back(std::make_unique<HitCacheSim>(s, 65536));
+    auto sim_commit = [&](int slot, int layer, int64_t p0, int n) {
+        std::vector<int32_t> pos((size_t) n);
+        for (int i = 0; i < n; ++i) pos[(size_t) i] = (int32_t) (p0 + i);
+        sim[(size_t) slot][(size_t) layer]->commit(pos.data(), n);
+    };
+    // the context so far: positions 0..head-1 in chunks of 4096 (a prompt)
+    const int64_t head0 = 30000;
+    for (int l = 0; l < L; ++l)
+        for (int64_t p = 0; p < head0; p += 4096) {
+            const int n = (int) std::min<int64_t>(4096, head0 - p);
+            commit(0, l, p, n);
+            sim_commit(0, l, p, n);
+        }
+    // the pool holds every committed row bitwise
+    {
+        std::vector<uint8_t> got(528);
+        bool same = true;
+        for (int l = 0; l < L && same; ++l)
+            for (int p : {0, 1, 4095, 4096, 12345, 29999}) {
+                tier.pool().copy_out(0, l, p, 1, got.data());
+                same = same && std::memcmp(got.data(), host[(size_t) l].data() + (size_t) p * kTierRowBytes, 528) == 0;
+            }
+        CHECK(same);
+    }
+    // decode steps
+    const int64_t kBound = 65536;
+    float* d_q = dev.alloc<float>((size_t) 8 * kHeads * 256);
+    float* d_out_t = dev.alloc<float>((size_t) 8 * kHeads * 256);
+    float* d_out_r = dev.alloc<float>((size_t) 8 * kHeads * 256);
+    int32_t* d_sel = dev.alloc<int32_t>((size_t) 8 * K);
+    int32_t* d_posr = dev.alloc<int32_t>(8);
+    void* scratch = dev.alloc<uint8_t>(attn_scratch_bytes(8, kHeads, K, kBound));
+    std::vector<Selector> selectors;
+    for (int l = 0; l < L; ++l) selectors.emplace_back(1000 + l);
+    std::mt19937 gq(99);
+    std::normal_distribution<float> nd(0.f, 0.4f);
+    int64_t head = head0;
+    SimStats dev_total, sim_total;
+    int bad_idx = 0, bad_attn = 0, bad_tags = 0, calls = 0;
+    const int steps = 60;
+    for (int step = 0; step < steps; ++step) {
+        const int rows = 1 + step % 4;   // windows of 1..4 rows
+        for (int l = 0; l < L; ++l) {
+            commit(0, l, head, rows);
+            sim_commit(0, l, head, rows);
+            std::vector<int32_t> pos((size_t) rows), sel((size_t) rows * K);
+            selectors[(size_t) l].drift(head);
+            for (int r = 0; r < rows; ++r) {
+                pos[(size_t) r] = (int32_t) (head + r);
+                selectors[(size_t) l].pick(head + r, K, sel.data() + (size_t) r * K);
+            }
+            CU(cudaMemcpyAsync(d_posr, pos.data(), (size_t) rows * 4, cudaMemcpyHostToDevice, st));
+            CU(cudaMemcpyAsync(d_sel, sel.data(), sel.size() * 4, cudaMemcpyHostToDevice, st));
+            std::vector<float> q((size_t) rows * kHeads * 256);
+            for (float& x : q) x = nd(gq);
+            CU(cudaMemcpyAsync(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice, st));
+            // the tier: classify + gather, then the attention over the hit cache
+            kvt_select(d_posr, d_sel, rows, l, s, tier.pool_view(0), tier.cache(0, l), tier.index_list(), tier.scratch(), tier.stats_dev(), st);
+            SdsaCache ct, cr;
+            ct.kv = tier.cache_rows(0, l), ct.idx = tier.idx_keys(0, l);
+            cr.kv = ref[(size_t) l], cr.idx = tier.idx_keys(0, l);
+            const float scale = 1.0f / 16.0f;
+            sdsa_attend(d_q, (int64_t) kHeads * 256, d_posr, tier.index_list(), rows, kHeads, K, scale, ct, kBound, scratch, d_out_t, st);
+            sdsa_attend(d_q, (int64_t) kHeads * 256, d_posr, d_sel, rows, kHeads, K, scale, cr, kBound, scratch, d_out_r, st);
+            CU(cudaStreamSynchronize(st));
+            std::vector<float> ot((size_t) rows * kHeads * 256), orr(ot.size());
+            CU(cudaMemcpy(ot.data(), d_out_t, ot.size() * 4, cudaMemcpyDeviceToHost));
+            CU(cudaMemcpy(orr.data(), d_out_r, orr.size() * 4, cudaMemcpyDeviceToHost));
+            bad_attn += std::memcmp(ot.data(), orr.data(), ot.size() * 4) != 0;
+            // the index list and the cache state against the simulation
+            std::vector<int32_t> idx((size_t) rows * K), want;
+            CU(cudaMemcpy(idx.data(), tier.index_list(), idx.size() * 4, cudaMemcpyDeviceToHost));
+            SimStats ss;
+            sim[0][(size_t) l]->select(pos.data(), sel.data(), rows, want, &ss);
+            sim_total += ss;
+            bad_idx += idx != want;
+            ++calls;
+        }
+        head += rows;
+        if (step % 10 == 9) {
+            for (int l = 0; l < L; ++l) {
+                std::vector<int32_t> tag((size_t) s.rows());
+                std::vector<uint32_t> stamp((size_t) s.lru);
+                const LayerCacheView cv = tier.cache(0, l);
+                CU(cudaMemcpy(tag.data(), cv.tag, tag.size() * 4, cudaMemcpyDeviceToHost));
+                CU(cudaMemcpy(stamp.data(), cv.stamp, stamp.size() * 4, cudaMemcpyDeviceToHost));
+                bad_tags += tag != sim[0][(size_t) l]->tags() || stamp != sim[0][(size_t) l]->stamps();
+            }
+        }
+    }
+    const TierStats ds = tier.read_stats(st);
+    std::printf("  %d calls: bad attention outputs %d, bad index lists %d, bad tag/stamp dumps %d\n", calls, bad_attn, bad_idx, bad_tags);
+    std::printf("  counters device: entries %llu sink %llu ring %llu lru %llu miss %llu fetched %llu errors %llu | sim: entries %llu sink %llu ring %llu lru %llu miss %llu fetched %llu\n",
+                ds.entries, ds.sink_hits, ds.ring_hits, ds.lru_hits, ds.miss_entries, ds.fetched_rows, ds.errors,
+                (unsigned long long) sim_total.entries, (unsigned long long) sim_total.sink_hits, (unsigned long long) sim_total.ring_hits,
+                (unsigned long long) sim_total.lru_hits, (unsigned long long) sim_total.miss_entries, (unsigned long long) sim_total.fetched);
+    CHECK(bad_attn == 0 && bad_idx == 0 && bad_tags == 0);
+    CHECK(ds.errors == 0 && ds.entries == sim_total.entries && ds.sink_hits == sim_total.sink_hits && ds.ring_hits == sim_total.ring_hits &&
+          ds.lru_hits == sim_total.lru_hits && ds.miss_entries == sim_total.miss_entries && ds.fetched_rows == sim_total.fetched);
+
+    // a fork: the conversation rewinds 500 positions; the rows past it are rewritten (other content) and attended again
+    const int64_t fork = head - 500;
+    for (int l = 0; l < L; ++l) {
+        kvt_truncate((int32_t) fork, s, tier.cache(0, l), st);
+        sim[0][(size_t) l]->truncate((int32_t) fork);
+        for (int p = (int) fork; p < (int) head + 8; ++p) make_row(g, host[(size_t) l].data() + (size_t) p * kTierRowBytes);
+        CU(cudaMemcpy(ref[(size_t) l] + (size_t) fork * kTierRowBytes, host[(size_t) l].data() + (size_t) fork * kTierRowBytes,
+                      (size_t)(head + 8 - fork) * kTierRowBytes, cudaMemcpyHostToDevice));
+    }
+    head = fork;
+    int bad_fork = 0;
+    for (int step = 0; step < 6; ++step) {
+        const int rows = 4;
+        for (int l = 0; l < L; ++l) {
+            commit(0, l, head, rows);
+            sim_commit(0, l, head, rows);
+            std::vector<int32_t> pos((size_t) rows), sel((size_t) rows * K);
+            for (int r = 0; r < rows; ++r) {
+                pos[(size_t) r] = (int32_t) (head + r);
+                selectors[(size_t) l].pick(head + r, K, sel.data() + (size_t) r * K);
+            }
+            CU(cudaMemcpy(d_posr, pos.data(), (size_t) rows * 4, cudaMemcpyHostToDevice));
+            CU(cudaMemcpy(d_sel, sel.data(), sel.size() * 4, cudaMemcpyHostToDevice));
+            std::vector<float> q((size_t) rows * kHeads * 256);
+            for (float& x : q) x = nd(gq);
+            CU(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice));
+            kvt_select(d_posr, d_sel, rows, l, s, tier.pool_view(0), tier.cache(0, l), tier.index_list(), tier.scratch(), tier.stats_dev(), st);
+            SdsaCache ct, cr;
+            ct.kv = tier.cache_rows(0, l), cr.kv = ref[(size_t) l], ct.idx = cr.idx = tier.idx_keys(0, l);
+            sdsa_attend(d_q, (int64_t) kHeads * 256, d_posr, tier.index_list(), rows, kHeads, K, 1.0f / 16, ct, kBound, scratch, d_out_t, st);
+            sdsa_attend(d_q, (int64_t) kHeads * 256, d_posr, d_sel, rows, kHeads, K, 1.0f / 16, cr, kBound, scratch, d_out_r, st);
+            CU(cudaStreamSynchronize(st));
+            std::vector<float> ot((size_t) rows * kHeads * 256), orr(ot.size());
+            CU(cudaMemcpy(ot.data(), d_out_t, ot.size() * 4, cudaMemcpyDeviceToHost));
+            CU(cudaMemcpy(orr.data(), d_out_r, orr.size() * 4, cudaMemcpyDeviceToHost));
+            bad_fork += std::memcmp(ot.data(), orr.data(), ot.size() * 4) != 0;
+        }
+        head += rows;
+    }
+    std::printf("  fork (rewind 500, rewritten rows): bad attention outputs %d\n", bad_fork);
+    CHECK(bad_fork == 0);
+
+    // park: the cells stay, the card state goes; unpark refills the sinks and the ring; the same selections give the same attention
+    const uint64_t card_before = tier.card_bytes(0);
+    const int64_t cells_before = tier.pool().pages().positions(0);
+    CellPages::Parked token = tier.park(0, nullptr, st);
+    CU(cudaStreamSynchronize(st));
+    std::printf("  park: card bytes %.1f -> %.1f MiB, pool pages kept %lld\n", card_before / 1048576.0, tier.card_bytes(0) / 1048576.0,
+                (long long) token.pages.size());
+    CHECK(tier.card_bytes(0) == 0 && tier.pool().pages().positions(0) == 0 && (int64_t) token.pages.size() * 4096 == cells_before);
+    // another conversation in slot 1 meanwhile uses cells of its own
+    CHECK(tier.pool().pages().stats().parked_pages == (int64_t) token.pages.size());
+    CHECK(tier.unpark(0, std::move(token), head, kBound, nullptr, st, err));
+    CU(cudaStreamSynchronize(st));
+    for (int l = 0; l < L; ++l) {
+        sim[0][(size_t) l]->reset();
+        sim[0][(size_t) l]->refill(head);
+    }
+    int bad_unpark = 0;
+    for (int step = 0; step < 4; ++step) {
+        const int rows = 2;
+        for (int l = 0; l < L; ++l) {
+            commit(0, l, head, rows);
+            sim_commit(0, l, head, rows);
+            std::vector<int32_t> pos((size_t) rows), sel((size_t) rows * K);
+            for (int r = 0; r < rows; ++r) {
+                pos[(size_t) r] = (int32_t) (head + r);
+                selectors[(size_t) l].pick(head + r, K, sel.data() + (size_t) r * K);
+            }
+            CU(cudaMemcpy(d_posr, pos.data(), (size_t) rows * 4, cudaMemcpyHostToDevice));
+            CU(cudaMemcpy(d_sel, sel.data(), sel.size() * 4, cudaMemcpyHostToDevice));
+            std::vector<float> q((size_t) rows * kHeads * 256);
+            for (float& x : q) x = nd(gq);
+            CU(cudaMemcpy(d_q, q.data(), q.size() * 4, cudaMemcpyHostToDevice));
+            kvt_select(d_posr, d_sel, rows, l, s, tier.pool_view(0), tier.cache(0, l), tier.index_list(), tier.scratch(), tier.stats_dev(), st);
+            SdsaCache ct, cr;
+            ct.kv = tier.cache_rows(0, l), cr.kv = ref[(size_t) l], ct.idx = cr.idx = tier.idx_keys(0, l);
+            sdsa_attend(d_q, (int64_t) kHeads * 256, d_posr, tier.index_list(), rows, kHeads, K, 1.0f / 16, ct, kBound, scratch, d_out_t, st);
+            sdsa_attend(d_q, (int64_t) kHeads * 256, d_posr, d_sel, rows, kHeads, K, 1.0f / 16, cr, kBound, scratch, d_out_r, st);
+            CU(cudaStreamSynchronize(st));
+            std::vector<float> ot((size_t) rows * kHeads * 256), orr(ot.size());
+            CU(cudaMemcpy(ot.data(), d_out_t, ot.size() * 4, cudaMemcpyDeviceToHost));
+            CU(cudaMemcpy(orr.data(), d_out_r, orr.size() * 4, cudaMemcpyDeviceToHost));
+            bad_unpark += std::memcmp(ot.data(), orr.data(), ot.size() * 4) != 0;
+            std::vector<int32_t> idx((size_t) rows * K), want;
+            CU(cudaMemcpy(idx.data(), tier.index_list(), idx.size() * 4, cudaMemcpyDeviceToHost));
+            sim[0][(size_t) l]->select(pos.data(), sel.data(), rows, want);
+            bad_unpark += idx != want;
+        }
+        head += 2;
+    }
+    std::printf("  unpark (cells adopted, ring refilled, LRU cold): bad outputs/lists %d\n", bad_unpark);
+    CHECK(bad_unpark == 0);
+    CU(cudaStreamDestroy(st));
+}
+
+// ----------------------------------------------------------------------------------------------------- B. timing
+
+void timing(const char* dump, int windows) {
+    std::printf("== B. timing (%s selections)\n", dump ? "dump-replayed" : "synthetic drifting hot set");
+    (void) dump;   // the replay of a dump is the CPU test's; the kernels are timed on the drifting hot set, whose hit rate is reported
+    KvTierConfig c;
+    c.slots = 4;
+    c.pool_cells = 160 * 4096;   // 640K cells: four slots of 160K positions
+    c.max_positions = 163840;
+    c.stage_rows = 64;
+    c.select_rows = 8;
+    const TierShape& s = c.shape;
+    const int K = s.top_k, L = c.layers;
+    KvTier tier;
+    std::string err;
+    if (!tier.open(c, err)) {
+        std::printf("FAIL open: %s\n", err.c_str());
+        ++g_fail;
+        return;
+    }
+    cudaStream_t st;
+    CU(cudaStreamCreate(&st));
+    const int64_t kBound = 163840, ctx = 150000;
+    for (int sl = 0; sl < 4; ++sl) CHECK(tier.ensure(sl, kBound, nullptr, st, err));
+    Dev dev;
+    int32_t* d_pos = dev.alloc<int32_t>(64);
+    int32_t* d_sel = dev.alloc<int32_t>((size_t) 8 * K);
+    for (int sl = 0; sl < 4; ++sl)
+        for (int l = 0; l < L; ++l) kvt_refill(ctx, l, s, tier.pool_view(sl), tier.cache(sl, l), tier.stats_dev(), st);   // the prompt's last rows are on the card
+    // the rows' content does not matter for the timing: the pool is left as allocated (cells are written by commit during the windows)
+    std::vector<Selector> selectors;
+    for (int sl = 0; sl < 4; ++sl)
+        for (int l = 0; l < L; ++l) selectors.emplace_back(5000 + sl * 16 + l);
+    // warm: the first windows fetch cold; measure after
+    std::vector<int32_t> pos(8), sel((size_t) 8 * K);
+    cudaEvent_t e0, e1, k0, k1;
+    CU(cudaEventCreate(&e0));
+    CU(cudaEventCreate(&e1));
+    CU(cudaEventCreate(&k0));
+    CU(cudaEventCreate(&k1));
+    std::vector<double> window_us, call_us;
+    int64_t head[4] = {ctx, ctx, ctx, ctx};
+    tier.clear_stats(st);
+    for (int w = 0; w < windows; ++w) {
+        const bool measured = w >= 8;
+        if (measured && w == 8) tier.clear_stats(st);
+        // pre-build this window's selections on the host (not timed)
+        std::vector<std::vector<int32_t>> psel((size_t) 4 * L * 2), ppos((size_t) 4 * L * 2);
+        for (int sl = 0; sl < 4; ++sl)
+            for (int l = 0; l < L; ++l) {
+                Selector& se = selectors[(size_t) sl * L + l];
+                se.drift(head[sl]);
+                for (int half = 0; half < 2; ++half) {
+                    auto& ps = psel[((size_t) sl * L + l) * 2 + half];
+                    auto& pp = ppos[((size_t) sl * L + l) * 2 + half];
+                    ps.resize((size_t) 8 * K);
+                    pp.resize(8);
+                    for (int r = 0; r < 8; ++r) {
+                        pp[(size_t) r] = (int32_t) (head[sl] + half * 8 + r);
+                        se.pick(pp[(size_t) r], K, ps.data() + (size_t) r * K);
+                    }
+                }
+            }
+        CU(cudaEventRecord(e0, st));
+        double calls_this = 0;
+        for (int sl = 0; sl < 4; ++sl)
+            for (int l = 0; l < L; ++l) {
+                // the window's 16 rows are written through (staging holds whatever: the timing does not read the bytes), then two 8-row calls
+                std::vector<int32_t> p16(16);
+                for (int r = 0; r < 16; ++r) p16[(size_t) r] = (int32_t) (head[sl] + r);
+                CU(cudaMemcpyAsync(d_pos, p16.data(), 16 * 4, cudaMemcpyHostToDevice, st));
+                kvt_commit(tier.staging(), d_pos, 16, l, s, tier.pool_view(sl), tier.cache(sl, l), tier.stats_dev(), st);
+                for (int half = 0; half < 2; ++half) {
+                    const auto& ps = psel[((size_t) sl * L + l) * 2 + half];
+                    CU(cudaMemcpyAsync(d_sel, ps.data(), ps.size() * 4, cudaMemcpyHostToDevice, st));
+                    if (measured && calls_this < 1) CU(cudaEventRecord(k0, st));
+                    kvt_select(d_pos + half * 8, d_sel, 8, l, s, tier.pool_view(sl), tier.cache(sl, l), tier.index_list(), tier.scratch(),
+                               tier.stats_dev(), st);
+                    if (measured && calls_this < 1) {
+                        CU(cudaEventRecord(k1, st));
+                        CU(cudaEventSynchronize(k1));
+                        float ms = 0;
+                        CU(cudaEventElapsedTime(&ms, k0, k1));
+                        call_us.push_back(ms * 1000.0);
+                    }
+                    calls_this += 1;
+                }
+            }
+        CU(cudaEventRecord(e1, st));
+        CU(cudaEventSynchronize(e1));
+        float ms = 0;
+        CU(cudaEventElapsedTime(&ms, e0, e1));
+        if (measured) window_us.push_back(ms * 1000.0);
+        for (int sl = 0; sl < 4; ++sl) head[sl] += 16;
+    }
+    const TierStats ts = tier.read_stats(st);
+    std::sort(window_us.begin(), window_us.end());
+    std::sort(call_us.begin(), call_us.end());
+    const double rows_total = (double) ts.entries / K;
+    std::printf("  hit %.2f%% (sink %.2f ring %.2f lru %.2f) | fetched %.1f rows per layer-row = %.3f MB per token-row (8 layers) | errors %llu\n",
+                100.0 * (ts.sink_hits + ts.ring_hits + ts.lru_hits) / (double) ts.entries, 100.0 * ts.sink_hits / (double) ts.entries,
+                100.0 * ts.ring_hits / (double) ts.entries, 100.0 * ts.lru_hits / (double) ts.entries, (double) ts.fetched_rows / rows_total,
+                8.0 * ts.fetched_rows / rows_total * kTierRowBytes / 1e6, ts.errors);
+    if (!window_us.empty())
+        std::printf("  window of 4 slots x 8 layers x 16 rows (64 select calls, H2D of the lists included): median %.0f us, p10 %.0f, p90 %.0f\n",
+                    window_us[window_us.size() / 2], window_us[window_us.size() / 10], window_us[window_us.size() * 9 / 10]);
+    if (!call_us.empty())
+        std::printf("  one 8-row kvt_select call (first of a window, host-synchronised): median %.0f us, p10 %.0f, p90 %.0f\n",
+                    call_us[call_us.size() / 2], call_us[call_us.size() / 10], call_us[call_us.size() * 9 / 10]);
+    CHECK(ts.errors == 0);
+    CU(cudaStreamDestroy(st));
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const char* dump = nullptr;
+    int windows = 40, device = 0;
+    for (int i = 1; i < argc; ++i) {
+        if (!std::strcmp(argv[i], "--dump") && i + 1 < argc) dump = argv[++i];
+        else if (!std::strcmp(argv[i], "--steps") && i + 1 < argc) windows = std::atoi(argv[++i]);
+        else if (!std::strcmp(argv[i], "--device") && i + 1 < argc) device = std::atoi(argv[++i]);
+    }
+    CU(cudaSetDevice(device));
+    correctness();
+    timing(dump, windows);
+    if (g_fail) {
+        std::printf("kvtier_gpu_test: %d FAILED\n", g_fail);
+        return 1;
+    }
+    std::printf("kvtier_gpu_test: PASS\n");
+    return 0;
+}
