@@ -292,8 +292,11 @@ class RawRoutes:
             raise ValueError("layer: a whole number >= 0 (0 = the last); pool: last or mean")
         self.svc.load()
         t0 = time.time()
-        with (self.svc.fifo if not getattr(self.svc.engine, "batch", 0) else nullcontext()):   # a serial engine's one turn
-            vectors, model = self.svc.notes_embed(texts, layer, pool)
+        try:
+            with (self.svc.fifo if not getattr(self.svc.engine, "batch", 0) else nullcontext()):   # a serial engine's one turn
+                vectors, model = self.svc.notes_embed(texts, layer, pool)
+        except RuntimeError as e:      # an engine with no embed command: an answer, not a dropped connection
+            return self._json(503, {"error": {"type": "server_error", "message": str(e)}})
         self._json(200, {"model": model, "dim": len(vectors[0]), "ms": round((time.time() - t0) * 1000, 1), "vectors": vectors})
 
     def _detokenize(self, req):

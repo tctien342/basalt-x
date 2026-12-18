@@ -490,7 +490,7 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
     const int prepared = m.prepared;
     m.prepared = 0;
     if (reduce) reduce->active = false;
-    const size_t act_copy = (size_t) n_tokens * (mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd));
+    const size_t act_copy = L.x_planes ? L.x_bytes : (size_t) n_tokens * (mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd));
     if ((!L.stage && (L.blob_bytes > L.stride || L.stride * (size_t) d.launch_experts > d.group_bytes)) ||
         n_tokens > d.max_tokens || act_copy > d.act_bytes) {
         err = "peer share: a layer does not fit the share's buffers";
@@ -602,7 +602,8 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
         // block column kb of row r lies at (kb n_tokens + r) blocks: a piece's rows are a strided copy
         const size_t kb = (size_t) mmq::q8_blocks(d.n_embd);
         const size_t bb = (mmq::q8_bytes(1, d.n_embd) - mmq::q8_bytes(0, d.n_embd)) / kb;   // bytes of one block
-        for (int64_t r0 = 0; r0 < n_tokens; r0 += kQuantRows) {
+        if (L.x_planes) take(cudaMemcpyAsync(m.hxq, L.x_planes, L.x_bytes, cudaMemcpyDeviceToHost, m.s_main));
+        else for (int64_t r0 = 0; r0 < n_tokens; r0 += kQuantRows) {
             const int64_t nr = std::min<int64_t>(kQuantRows, n_tokens - r0);
             mmq::quantize(x + (size_t) r0 * (size_t) d.n_embd, nullptr, m.dxq, L.gu_type, d.n_embd, d.n_embd, nr, m.s_main);
             take(cudaGetLastError());
@@ -666,7 +667,14 @@ bool PeerShare::run(const Layer& L, const float* x, int n_tokens, const std::vec
                 lv.act = m.d_act;
                 lv.n_tokens = n_tokens;
                 lv.out = m.out[b];
-                m.products(L, lv, sb, b, /*wait_out=*/!use_reduce, ps);
+                lv.gu = m.gu;
+                lv.hq = m.hq;
+                if (L.run_launch) {
+                    if (!use_reduce) m.note_err(cudaStreamWaitEvent(ps, m.ev_out[b], 0));   // the last rows out of this buffer have left
+                    L.run_launch(lv, ps);
+                } else {
+                    m.products(L, lv, sb, b, /*wait_out=*/!use_reduce, ps);
+                }
                 m.note_err(cudaGetLastError());
                 if (use_reduce) {
                     for (int q = 0; q < l.n; ++q) {

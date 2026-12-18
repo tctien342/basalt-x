@@ -56,6 +56,9 @@ public:
         const void* act = nullptr;                ///< the layer's activations (second card)
         int n_tokens = 0;
         float* out = nullptr;                     ///< rows x n_embd results
+        /// The second card's scratch for a `Layer::run_launch` (null in the others' hands; the MMQ steps use their own).
+        float* gu = nullptr;                      ///< [launch_rows][2 n_ff] floats
+        void* hq = nullptr;                       ///< mmq::q8_bytes(launch_rows, n_ff) bytes
     };
     /// One layer's formats and steps. The MMQ products read expert q of a launch's group at stage + q gu_stride (gate/up)
     /// and stage + down_off + q d_stride (down).  A layer whose up rows have their own type (`up_type` >= 0, not
@@ -76,6 +79,16 @@ public:
         /// Optional fused step between the MMQ products: gu [rows][2 n_ff] -> hq (q8_1 for d_type).
         /// When set, replaces `act` + `mmq::quantize`.
         std::function<void(const float* gu, void* hq, const Launch& l, void* stream)> act_quant;
+        /// Optional, for products that are not MMQ's: the layer's activations as the caller's own planes (`x_bytes` bytes on
+        /// the main card, ready on the stream `run` gets and left alone until `join`). `run` copies them as they are to the
+        /// second card (Launch::act) and does not quantize `x`; `gu_type` is then unused.
+        const void* x_planes = nullptr;
+        size_t x_bytes = 0;
+        /// Optional: the caller's products of one launch in place of the MMQ ones (gather, gate/up, step, down): reads the
+        /// launch's rows from Launch::act (planes of n_tokens rows) by Launch::tok, the experts staged at Launch::stage
+        /// (expert j of the launch at stage + (q0 + j) * stride), and writes Launch::out [rows][n_embd]; Launch::gu and
+        /// ::hq are its scratch. It runs with the second card current, on the launch's stream.
+        std::function<void(const Launch& l, void* stream)> run_launch;
     };
     /// An expert (or a piece of one) the second card computes: its blob on the second card, or in pinned portable host
     /// memory; its row i reads row tok[i] of x (it may have none). `group`: it starts a new group, and so a new launch.

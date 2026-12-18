@@ -5,6 +5,7 @@
 //   -> ERR EMB: <why>   (one line; nothing computed)
 // One short pass between two decode windows (the engine thread runs it like a decision pass); no slot, no KV, no conversation entry is touched.
 #include "embed_line.hpp"
+#include "embed_stop.hpp"
 #include "state.hpp"
 
 #include "basalt/log.hpp"
@@ -15,6 +16,7 @@
 namespace basalt::program::serve {
 
 void Runtime::embed_command(const std::string& line) {
+    const EmbedStopScope stale_stop(stop_req);   // a STOP from before this line is not this command's (embed_stop.hpp)
     const auto fail = [](const std::string& why) {
         std::printf("ERR EMB: %s\n", why.c_str());
         std::fflush(stdout);

@@ -55,7 +55,19 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 - **Prompt:** a read longer than 32 rows runs in chunks of up to 2,048 rows. The MXFP8 projections are W8A8 products on
   the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go. Shorter reads run
-  as decode windows.
+  as decode windows (with experts off the card, a read of up to 1,400 rows; `MISTRAL5_CHUNK_FROM=N` sets that length, read
+  once at start). With `MISTRAL5_PEER_PROMPT=1` (read once, default off) and `--gpu a,b` the second card also computes
+  prompt experts: the ones it holds, and a share of the RAM experts that it reads over its own link (`MISTRAL5_PEER_TAKE=P`
+  sets its percent of them; default 65, measured better than the links' 50 : 50). The model then opens the card's prompt
+  share at load (a few hundred MiB taken before its decode slots are sized), the main card stages only its own RAM
+  experts, and each layer's rows of the second card come back in one block and are put in the pairs' places. Each row is
+  the same W4A8 product as on one card (the second card reads the gateless expert layout, as the main card does); the
+  routing is read back to the host once a MoE layer. With the split a read runs as chunks from 512 rows, and the whole
+  read decides (the server hands a prompt over in parts cut at its checkpoints): the path opens once for all its parts.
+  Two measurement switches, read once, default off: `MISTRAL5_PROMPT_FUSE=1` has the experts' up product write relu2 as
+  MXFP8 rows in its epilogue (no FP32 rows: 1.3 GB less at 8,192 rows, more room for wider chunks), and
+  `BASALT_MXFP8_E2M1=1` feeds the MXFP4 codes straight to the block-scaled MMA (e4m3.e2m1) instead of widening them in
+  shared memory. Both give the same bits as the default path.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.

@@ -10,15 +10,29 @@
 #include "models/mistral5/phase.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
+
+namespace {
+// MISTRAL5_SETTLE_BATCH / MISTRAL5_DRAFT_BATCH: another session's stream may still settle or draft for this one (quiesce).
+bool batched_paths() {
+    static const bool on = [] {
+        for (const char* n : {"MISTRAL5_SETTLE_BATCH", "MISTRAL5_DRAFT_BATCH"})
+            if (const char* v = std::getenv(n); v && std::atoi(v) > 0) return true;
+        return false;
+    }();
+    return on;
+}
+}  // namespace
 
 model::Result Session::decode_window(const model::DecodeRequest& r) {
     if (r.n_tokens < 1) return {model::Status::Error, "mistral5: an empty window"};
     if (stale_ && r.pos > 0) return stale();
     if (r.pos + r.n_tokens > m_.context()) return {model::Status::Refused, "mistral5: the window runs past the context"};
     std::string err;
+    if (batched_paths()) quiesce();
     M5_WINDOW_BEGIN(dw, stream_, id_, r.pos);
     if (!prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
     if (!ensure_positions(r.pos + r.n_tokens, err)) return {model::Status::Refused, "mistral5: " + err};

@@ -24,6 +24,9 @@ if(BUILD_TESTING)
   add_executable(mistral5_state_test src/models/mistral5/state_test.cpp)
   target_link_libraries(mistral5_state_test PRIVATE model_mistral5)
   basalt_cpu_test(NAME mistral5_state_test COMMAND mistral5_state_test)
+  add_executable(mistral5_split_test src/models/mistral5/split_test.cpp)
+  target_include_directories(mistral5_split_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src)
+  basalt_cpu_test(NAME mistral5_split_test COMMAND mistral5_split_test)
   # the session's checkpoints, parked cells and EMB on a real pack (GPU; the owner's window): configure with
   # -DBASALT_MISTRAL5_MODEL=/path/to/pack.basalt and optional -DBASALT_MISTRAL5_ARGS="--gpu;0,1;--gpu-mode;peer;..."
   find_package(Python3 3.12 COMPONENTS Interpreter QUIET)

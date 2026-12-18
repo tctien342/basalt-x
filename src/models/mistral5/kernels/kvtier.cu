@@ -6,6 +6,8 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <atomic>
+#include <cstdlib>
 #include <climits>
 #include <stdexcept>
 #include <string>
@@ -142,6 +144,10 @@ struct SelArgs {
 // is different from a plain port is the schedule: every thread issues all of its loads of a step before it uses one (a step's
 // dependent chain is a few global round trips, not 16), the victims are found by a radix select over the stamps' RANGE (a few passes
 // of a few buckets, not four of 256 on mostly equal bytes), and the stamps stay in registers from the first scan to the last.
+// kSplit (version 3): step 4 writes only the cache's tags, stamps and map and leaves a fetch list in the scratch (owners[i] = the pool cell,
+// victims[i] = the LRU row, the count after both lists); fetch_kernel moves the bytes with many blocks a segment. One block alone moves
+// pool rows at ~1.7 GB/s (c1 window: 626 us an 8-row call, 8.6 ms a 4-slot x 4-row window at 80% hit); the link takes ~5 GB/s.
+template <bool kSplit>
 __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int layer, TierShape s, TierStats* st) {
     __shared__ uint32_t hist[256];
     __shared__ int wsum[32];
@@ -349,8 +355,20 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int l
         __syncthreads();
 
         // 4. the fetch: owner i takes victim i; a warp moves four rows at a time from the pool (zero-copy loads)
+        if constexpr (kSplit) {   // the cache's bookkeeping here, the bytes in fetch_kernel
+            for (int i = tid; i < n_u; i += T) {
+                const int32_t p = owners[i];
+                const int row = lru0 + victims[i];
+                const int64_t cell = cell_of(pool, s, p);
+                c.tag[row] = cell >= 0 ? p : -1;
+                c.stamp[row - lru0] = now;
+                c.map[p] = row;
+                if (cell < 0) atomicAdd(&cnt[5], 1u);
+                owners[i] = (int32_t) cell;
+            }
+        }
         const int warp = tid >> 5, lane = tid & 31, nwarps = T >> 5;
-        for (int i0 = warp * 4; i0 < n_u; i0 += nwarps * 4) {
+        for (int i0 = warp * 4; i0 < (kSplit ? 0 : n_u); i0 += nwarps * 4) {
             uint4 a[4], b[4];
             int32_t pp[4];
             int64_t cell[4];
@@ -396,6 +414,7 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int l
     }
     __syncthreads();
     if (tid == 0) {
+        if (kSplit) owners[(size_t) N + s.lru] = n_u;   // the fetch list's length
         *c.clock = now;
         if (st) {
             atomicAdd(&st->calls, 1ull);
@@ -407,6 +426,242 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int l
             atomicAdd(&st->fetched_rows, (unsigned long long) n_u);
             atomicAdd(&st->errors, (unsigned long long) cnt[5] + (unsigned long long) sh_flag);
         }
+    }
+}
+
+// The first select kernel (version 1, GPU-verified bit for bit 2026-12-18: 634 us an 8-row call): the same algorithm as select_kernel,
+// with the plain schedule (strided classify, one 8-bit pass of 256 bins per stamp byte, a one-thread bin scan). Kept as the default
+// arm of MISTRAL5_KVT_SELECT until a window measures version 2; one launch a segment. Owners list entries, not positions.
+__global__ void __launch_bounds__(kSelThreads) select_kernel_v1(const int32_t* __restrict__ pos, const int32_t* __restrict__ sel, int rows,
+                                                              int layer, TierShape s, PoolView pool, LayerCacheView c,
+                                                              int32_t* __restrict__ out_idx, int32_t* __restrict__ owners,
+                                                              int32_t* __restrict__ victims, TierStats* st) {
+    __shared__ uint32_t hist[256];
+    __shared__ int wsum[32];
+    __shared__ uint32_t sh_prefix, sh_need;
+    __shared__ int sh_flag;
+    __shared__ unsigned int cnt[6];   // sink, ring, lru hits, misses, fetched, errors
+    const int tid = threadIdx.x, T = kSelThreads;
+    const int K = s.top_k, N = rows * K, lru0 = s.sinks + s.ring, total_rows = s.rows();
+    const uint32_t now = *c.clock + 1u;
+    if (tid < 6) cnt[tid] = 0;
+    if (tid == 0) sh_flag = 0;
+    __syncthreads();
+
+    // 1. classify: sinks, ring, LRU hits get their row; a miss claims its position (the lowest entry wins, so the owner of a
+    //    position shared by several rows does not depend on thread order), an LRU hit is refreshed
+    int c_sink = 0, c_ring = 0, c_lru = 0, c_miss = 0, c_err = 0;
+    for (int e = tid; e < N; e += T) {
+        const int32_t p = entry_pos(pos, sel, K, e);
+        if (p < 0) {
+            out_idx[e] = 0;
+            continue;
+        }
+        int row = -1;
+        if (p < s.sinks) {
+            if (c.tag[p] == p) {
+                row = p;
+                ++c_sink;
+            }
+        } else {
+            const int rr = ring_row(s, p);
+            if (c.tag[rr] == p) {
+                row = rr;
+                ++c_ring;
+            }
+        }
+        if (row < 0) {
+            if (p >= c.map_positions) {
+                ++c_err;
+                out_idx[e] = 0;
+                continue;
+            }
+            const int32_t m = c.map[p];
+            if (m >= lru0 && m < total_rows && c.tag[m] == p) {
+                row = m;
+                ++c_lru;
+                c.stamp[m - lru0] = now;
+            }
+        }
+        if (row >= 0) {
+            out_idx[e] = row;
+        } else {
+            out_idx[e] = -1;
+            atomicMin(&c.map[p], INT_MIN + e);
+            ++c_miss;
+        }
+    }
+    {
+        const int a = warp_sum_i(c_sink), b = warp_sum_i(c_ring), d = warp_sum_i(c_lru), m = warp_sum_i(c_miss), er = warp_sum_i(c_err);
+        if ((tid & 31) == 0) {
+            atomicAdd(&cnt[0], (unsigned) a);
+            atomicAdd(&cnt[1], (unsigned) b);
+            atomicAdd(&cnt[2], (unsigned) d);
+            atomicAdd(&cnt[3], (unsigned) m);
+            atomicAdd(&cnt[5], (unsigned) er);
+        }
+    }
+    __syncthreads();
+
+    // 2. the owners (the entries that hold their position's claim), in entry order
+    const int chunk = (N + T - 1) / T, e0 = tid * chunk, e1 = min(N, e0 + chunk);
+    int mine = 0;
+    for (int e = e0; e < e1; ++e) {
+        if (out_idx[e] != -1) continue;
+        const int32_t p = entry_pos(pos, sel, K, e);
+        if (c.map[p] == INT_MIN + e) ++mine;
+    }
+    int n_u = 0;
+    int rank = block_excl_scan(mine, wsum, n_u);
+    for (int e = e0; e < e1; ++e) {
+        if (out_idx[e] != -1) continue;
+        const int32_t p = entry_pos(pos, sel, K, e);
+        if (c.map[p] == INT_MIN + e) owners[rank++] = e;
+    }
+
+    if (n_u > 0) {
+        // 3. the victims: the n_u least recently used rows (lowest stamp, then lowest row) of those this call did not use,
+        //    listed in row order. A byte-wise radix select of the stamp finds the cut stamp T and how many rows of it go.
+        uint32_t prefix = 0, need = (uint32_t) n_u;
+        for (int pass = 0; pass < 4; ++pass) {
+            const int shift = 24 - 8 * pass;
+            if (tid < 256) hist[tid] = 0;
+            __syncthreads();
+            for (int j = tid; j < s.lru; j += T) {
+                const uint32_t v = c.stamp[j];
+                if (v != now && (pass == 0 || (v >> (shift + 8)) == prefix)) atomicAdd(&hist[(v >> shift) & 255u], 1u);
+            }
+            __syncthreads();
+            if (tid == 0) {
+                uint32_t cum = 0, b = 0;
+                for (; b < 256; ++b) {
+                    if (cum + hist[b] >= need) break;
+                    cum += hist[b];
+                }
+                if (b == 256) {   // fewer eligible rows than owners: cannot happen when rows * top_k <= lru
+                    b = 255;
+                    sh_flag = 1;
+                }
+                sh_need = need - cum;
+                sh_prefix = (prefix << 8) | b;
+            }
+            __syncthreads();
+            prefix = sh_prefix;
+            need = sh_need;
+            __syncthreads();
+        }
+        // prefix is the cut stamp; `need` rows of exactly that stamp go (the first by row)
+        const int vchunk = (s.lru + T - 1) / T, j0 = tid * vchunk, j1 = min(s.lru, j0 + vchunk);
+        int lt = 0, eq = 0;
+        for (int j = j0; j < j1; ++j) {
+            const uint32_t v = c.stamp[j];
+            if (v == now) continue;
+            if (v < prefix) ++lt;
+            else if (v == prefix) ++eq;
+        }
+        int eq_total = 0;
+        const int eq_before = block_excl_scan(eq, wsum, eq_total);
+        const int take_eq = (int) max(0, min((int) need - eq_before, eq));
+        int vrank_total = 0;
+        int vrank = block_excl_scan(lt + take_eq, wsum, vrank_total);
+        int seen_eq = 0;
+        for (int j = j0; j < j1; ++j) {
+            const uint32_t v = c.stamp[j];
+            if (v == now) continue;
+            bool take = v < prefix;
+            if (v == prefix) take = seen_eq++ < take_eq;
+            if (take && vrank < n_u) victims[vrank++] = j;   // (a stray row past n_u only if the eligible rows ran short)
+        }
+        __syncthreads();
+
+        // 4. the fetch: owner i takes victim i; a warp moves four rows at a time from the pool (zero-copy loads)
+        const int warp = tid >> 5, lane = tid & 31, nwarps = T >> 5;
+        for (int i0 = warp * 4; i0 < n_u; i0 += nwarps * 4) {
+            uint4 a[4], b[4];
+            int32_t pp[4];
+            int64_t cell[4];
+            int row[4];
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                const int i = i0 + q;
+                pp[q] = -1;
+                cell[q] = -1;
+                row[q] = 0;
+                b[q] = make_uint4(0, 0, 0, 0);
+                a[q] = make_uint4(0, 0, 0, 0);
+                if (i < n_u) {
+                    pp[q] = entry_pos(pos, sel, K, owners[i]);
+                    row[q] = lru0 + victims[i];
+                    cell[q] = cell_of(pool, s, pp[q]);
+                    if (cell[q] >= 0) load_row(pool_row(pool, layer, cell[q]), lane, a[q], b[q], true);
+                }
+            }
+#pragma unroll
+            for (int q = 0; q < 4; ++q) {
+                if (pp[q] < 0) continue;
+                store_row(c.rows + (size_t) row[q] * kTierRowBytes, lane, a[q], b[q]);
+                if (lane == 0) {
+                    c.tag[row[q]] = cell[q] >= 0 ? pp[q] : -1;
+                    c.stamp[row[q] - lru0] = now;
+                    c.map[pp[q]] = row[q];
+                    if (cell[q] < 0) atomicAdd(&cnt[5], 1u);
+                }
+            }
+        }
+        __syncthreads();
+
+        // 5. every miss entry takes the row its position landed in
+        for (int e = tid; e < N; e += T) {
+            if (out_idx[e] != -1) continue;
+            out_idx[e] = c.map[entry_pos(pos, sel, K, e)];
+        }
+    }
+    __syncthreads();
+    if (tid == 0) {
+        *c.clock = now;
+        if (st) {
+            atomicAdd(&st->calls, 1ull);
+            atomicAdd(&st->entries, (unsigned long long) (cnt[0] + cnt[1] + cnt[2] + cnt[3]));
+            atomicAdd(&st->sink_hits, (unsigned long long) cnt[0]);
+            atomicAdd(&st->ring_hits, (unsigned long long) cnt[1]);
+            atomicAdd(&st->lru_hits, (unsigned long long) cnt[2]);
+            atomicAdd(&st->miss_entries, (unsigned long long) cnt[3]);
+            atomicAdd(&st->fetched_rows, (unsigned long long) n_u);
+            atomicAdd(&st->errors, (unsigned long long) cnt[5] + (unsigned long long) sh_flag);
+        }
+    }
+}
+
+
+// The bytes of a split select's fetch list (version 3): grid (kFetchBlocks, segments) of 256 threads, a warp moving four rows at a time
+// from the pool into the LRU rows select_kernel<true> chose; a row whose page is not backed gets zeros (as version 2 writes it).
+constexpr int kFetchBlocks = 32;
+__global__ void __launch_bounds__(256) fetch_kernel(SelArgs args, int layer, TierShape s) {
+    const KvtSelSeg& g = args.seg[blockIdx.y];
+    const int32_t* const cells = static_cast<const int32_t*>(g.scratch);
+    const size_t N = (size_t) g.rows * s.top_k;
+    const int32_t* const victims = cells + N;
+    const int n_u = cells[N + s.lru];
+    const int lane = threadIdx.x & 31, lru0 = s.sinks + s.ring;
+    const int gw = blockIdx.x * 8 + (threadIdx.x >> 5), nw = gridDim.x * 8;
+    for (int i0 = gw * 4; i0 < n_u; i0 += nw * 4) {
+        uint4 a[4], b[4];
+        int row[4];
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            const int i = i0 + q;
+            row[q] = -1;
+            a[q] = make_uint4(0, 0, 0, 0);
+            b[q] = make_uint4(0, 0, 0, 0);
+            if (i < n_u) {
+                row[q] = lru0 + victims[i];
+                const int32_t cell = cells[i];
+                if (cell >= 0) load_row(pool_row(g.pool, layer, cell), lane, a[q], b[q], true);
+            }
+        }
+#pragma unroll
+        for (int q = 0; q < 4; ++q)
+            if (row[q] >= 0) store_row(g.cache.rows + (size_t) row[q] * kTierRowBytes, lane, a[q], b[q]);
     }
 }
 
@@ -511,6 +766,23 @@ __global__ void union_remap_kernel(const int32_t* __restrict__ pos, int32_t* sel
 
 }  // namespace
 
+namespace {
+std::atomic<int> g_select_version{0};
+}
+
+int kvt_select_version() {
+    int v = g_select_version.load(std::memory_order_relaxed);
+    if (v == 0) {
+        const char* e = std::getenv("MISTRAL5_KVT_SELECT");
+        v = e ? std::atoi(e) : 1;
+        if (v != 2 && v != 3) v = 1;
+        g_select_version.store(v, std::memory_order_relaxed);
+    }
+    return v;
+}
+
+void kvt_set_select_version(int v) { g_select_version.store(v == 2 || v == 3 ? v : 1, std::memory_order_relaxed); }
+
 size_t kvt_scratch_bytes(int rows, const TierShape& s) { return ((size_t) rows * s.top_k + (size_t) s.lru) * sizeof(int32_t) + 256; }
 
 size_t kvt_union_bytes(int64_t positions, int64_t capacity) {
@@ -530,13 +802,30 @@ void kvt_select_batch(const KvtSelSeg* segs, int n, int layer, const TierShape& 
     for (int i = 0; i < n; ++i)
         if (segs[i].rows > kvt_max_rows(s))
             throw std::invalid_argument("mistral5 kvt_select: more rows than the LRU holds (lru / top_k) or the block takes (kSelEntries)");
+    if (kvt_select_version() == 1) {   // the first kernel: a launch a segment
+        for (int i = 0; i < n; ++i) {
+            const KvtSelSeg& g = segs[i];
+            if (g.rows <= 0) continue;
+            int32_t* owners = static_cast<int32_t*>(g.scratch);
+            int32_t* victims = owners + (size_t) g.rows * s.top_k;
+            select_kernel_v1<<<1, kSelThreads, 0, (cudaStream_t) stream>>>(g.pos, g.sel, g.rows, layer, s, g.pool, g.cache, g.out_idx, owners,
+                                                                           victims, stats);
+            check("select v1");
+        }
+        return;
+    }
     for (int i0 = 0; i0 < n; i0 += kMaxSelSegs) {
         SelArgs a;
         int m = 0;
         for (int i = i0; i < n && m < kMaxSelSegs; ++i)
             if (segs[i].rows > 0) a.seg[m++] = segs[i];
         if (m == 0) continue;
-        select_kernel<<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+        if (kvt_select_version() == 3) {
+            select_kernel<true><<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+            fetch_kernel<<<dim3(kFetchBlocks, m), 256, 0, (cudaStream_t) stream>>>(a, layer, s);
+        } else {
+            select_kernel<false><<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+        }
         check("select");
     }
 }

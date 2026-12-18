@@ -3,7 +3,9 @@
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/phase.hpp"
 
+#include "basalt/core/device.hpp"
 #include "basalt/core/device_take.hpp"
+#include "basalt/core/on_device.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/expert_plan.hpp"
@@ -17,7 +19,10 @@
 #include <cublas_v2.h>
 
 #include <algorithm>
+#include <cstdlib>
+#include <memory>
 #include <numeric>
+#include <set>
 
 namespace basalt::models::mistral5 {
 namespace bk = basalt::kernels;
@@ -36,6 +41,26 @@ uint64_t h_region_bytes(int64_t P, int64_t F) { return ((uint64_t) P * F * 4 + 2
 bool in_region(const Work& w, int64_t P, int64_t F) {
     return w.region_bytes >= h_region_bytes(P, F) + prefill::mxfp8::act_bytes(P, F);
 }
+// With the fused epilogue only the MXFP8 rows exist.
+bool act_in_region(const Work& w, int64_t P, int64_t F) { return w.region_bytes >= prefill::mxfp8::act_bytes(P, F); }
+
+// The up product and the step to the down product's input: fused (relu2 written as MXFP8 planes of `rows` rows by the
+// product's epilogue, no FP32 rows), or the FP32 rows h, relu2 and quantize_tokens. The same planes either way.
+void up_to_act(prefill::mxfp8::Product up, float* h, int64_t rows, int64_t F, float cap, void* act, bool fuse, cudaStream_t s) {
+    if (fuse) {
+        up.dst = nullptr;
+        up.relu2_cap = cap;
+        up.dst_act = act;
+        up.dst_act_rows = rows;
+        prefill::mxfp8::run(up, s);
+        return;
+    }
+    up.dst = h;
+    up.ld_dst = F;
+    prefill::mxfp8::run(up, s);
+    relu2(h, h, rows * F, cap, s);
+    prefill::mxfp8::quantize_tokens(h, rows, F, F, act, s);
+}
 
 }  // namespace
 
@@ -47,6 +72,12 @@ PromptPath::~PromptPath() {
     for (cudaEvent_t e : {copied_[0], copied_[1], done_[0], done_[1], staged_})
         if (e) cudaEventDestroy(e);
     if (io_h_) cudaFreeHost(io_h_);
+    if (route_h_) cudaFreeHost(route_h_);
+    if (routed_) cudaEventDestroy(routed_);
+    if (blk_peer_) {
+        const core::OnDevice od(peer_dev_);
+        cudaFree(blk_peer_);
+    }
     if (blas_) cublasDestroy((cublasHandle_t) blas_);
     if (copy_) cudaStreamDestroy(copy_);
 }
@@ -74,7 +105,141 @@ bool PromptPath::init(std::string& err) {
     blas_ = h;
     cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
     mmq_ = std::make_unique<mmq::Context>();
+    fuse_ = fuse_wanted() && m_.geo().clamp > 0.0f;
+    if (fuse_) basalt::log::info("basalt mistral5", "prompt path: relu2 fused into the experts' up product (MISTRAL5_PROMPT_FUSE)");
+    if (peer_wanted() && !init_peer(err)) return false;
     return true;
+}
+
+bool PromptPath::fuse_wanted() {
+    static const bool on = [] {
+        const char* v = std::getenv("MISTRAL5_PROMPT_FUSE");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+bool PromptPath::peer_wanted() {
+    static const bool on = [] {
+        const char* v = std::getenv("MISTRAL5_PEER_PROMPT");
+        return v && *v && *v != '0';
+    }();
+    return on;
+}
+
+// The second card's share of the routed experts: its buffers (the tier opened them at load), its products of a launch, and the
+// rates the RAM experts are split by.
+bool PromptPath::init_peer(std::string& err) {
+    core::ExpertTier* tier = m_.tier();
+    share_ = tier->peer_share();
+    if (!share_ || tier->peers().size() != 1) {
+        basalt::log::warn("basalt mistral5", "MISTRAL5_PEER_PROMPT: %s, the experts stay on the main card",
+                          share_ ? "more than one second card" : "no second card with a prompt share");
+        share_ = nullptr;
+        return true;
+    }
+    int main_dev = 0;
+    cudaGetDevice(&main_dev);
+    peer_dev_ = tier->peers()[0]->device();
+    link_main_ = core::device_rates(main_dev).link_bytes;
+    link_peer_ = core::device_rates(peer_dev_).link_bytes;
+    // The second card's percent of the RAM experts: 65 by default (pf2 window, 2026-12-18: the link ratio 50 : 50 read 4K
+    // at 1,865 and 64K at 2,259 tok/s, 35 % 1,317 / 2,021, 65 % 2,401 / 2,367: the main card has the layers' other work and
+    // the rows coming back). MISTRAL5_PEER_TAKE=P (0-100) sets it; anything else keeps 65.
+    long take = 65;
+    if (const char* t = std::getenv("MISTRAL5_PEER_TAKE")) {
+        const long p = std::strtol(t, nullptr, 10);
+        if (p >= 0 && p <= 100) take = p;
+    }
+    take_ = (int) take;
+    link_main_ = (double) (100 - take), link_peer_ = (double) take;
+    const Geometry& g = m_.geo();
+    const int F = g.n_ff_exp, LT = g.n_latent;
+    const float clamp = g.clamp;
+    const size_t blob_bytes = (size_t) m_.pack().experts[0].blob_bytes;
+    const size_t stride = (size_t) m_.stage_slot() + kShareTail;
+    // the experts are gateless (n_ff up rows, then the down rows), as the main card's tables in begin() read them
+    bk::NativeExpertLayout xl = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, g.n_latent, g.n_ff_exp);
+    bk::native_expert_gateless(xl, clamp);
+    if (xl.bytes > blob_bytes) {
+        err = "the second card's expert layout does not fit the pack's blob";
+        return false;
+    }
+    const size_t down_off = xl.down_off;
+    {
+        const core::OnDevice od(peer_dev_);
+        if (cudaMalloc((void**) &blk_peer_, 64 * sizeof(int32_t)) != cudaSuccess) {
+            cudaGetLastError();
+            blk_peer_ = nullptr;
+            err = "no device memory on the second card for the prompt's launch plan";
+            return false;
+        }
+    }
+    if (cudaEventCreateWithFlags(&routed_, cudaEventDisableTiming) != cudaSuccess ||
+        cudaHostAlloc((void**) &route_h_, ((size_t) g.n_expert + 1 + 2 * (size_t) kMaxChunk * g.n_used) * 4, cudaHostAllocDefault) !=
+            cudaSuccess) {
+        cudaGetLastError();
+        route_h_ = nullptr;
+        err = "cannot pin the prompt's routing";
+        return false;
+    }
+    lay_.blob_bytes = blob_bytes;
+    lay_.stride = stride;
+    int32_t* blk = blk_peer_;
+    const int group = prefill::PeerShare::Dims().launch_experts;
+    auto zeroed = std::make_shared<std::set<const uint8_t*>>();
+    // The second card's products of one launch: the same W4A8 kernels as the main card's, up (relu2) and down, the experts read
+    // in place from the staged group.
+    const bool fuse = fuse_;
+    lay_.run_launch = [=](const prefill::PeerShare::Launch& l, void* stream) {
+        const cudaStream_t s = (cudaStream_t) stream;
+        if (zeroed->insert(l.stage).second)   // the products read a little past a blob: the tails of a staged group are zero
+            for (int j = 0; j < group; ++j)
+                cudaMemsetAsync((uint8_t*) l.stage + (size_t) j * stride + blob_bytes, 0, stride - blob_bytes, s);
+        prefill::mxfp8::plan_blocks(l.bounds, l.n, blk, s);
+        prefill::mxfp8::Product up;
+        up.base = l.stage + (size_t) l.q0 * stride;
+        up.stride = stride;
+        up.w_rows = F;
+        up.w_cols = LT;
+        up.n = l.n;
+        up.act = l.act;
+        up.act_rows = l.n_tokens;
+        up.bounds = l.bounds;
+        up.blk_off = blk;
+        up.blocks = prefill::mxfp8::max_blocks(l.rows, l.n);
+        up.ids = l.tok;
+        up.w_mxfp4 = true;
+        up_to_act(up, l.gu, l.rows, F, clamp, l.hq, fuse, s);
+        prefill::mxfp8::Product dn = up;
+        dn.w_off = down_off;
+        dn.w_rows = LT;
+        dn.w_cols = F;
+        dn.act = l.hq;
+        dn.act_rows = l.rows;
+        dn.ids = nullptr;
+        dn.dst = l.out;
+        dn.ld_dst = LT;
+        prefill::mxfp8::run(dn, s);
+    };
+    peer_ = true;
+    basalt::log::info("basalt mistral5", "prompt path: the experts split between the cards (second card %d takes %d %% of the RAM experts)",
+                      peer_dev_, take_);
+    return true;
+}
+
+// Which card computes which experts of MoE layer `l`, from where its copies are now (prompt_split.hpp).
+SplitPlan PromptPath::plan_layer(int l) const {
+    core::ExpertTier* tier = m_.tier();
+    const int NE = m_.geo().n_expert;
+    std::vector<uint8_t> on_main((size_t) NE), on_peer((size_t) NE), readable((size_t) NE);
+    for (int e = 0; e < NE; ++e) {
+        const core::ExpertTier::Source src = tier->locate(l, e);
+        on_main[(size_t) e] = src.dev != nullptr;
+        on_peer[(size_t) e] = src.peer != nullptr;
+        readable[(size_t) e] = src.pinned != nullptr;
+    }
+    return plan_split(on_main, on_peer, link_main_, link_peer_, -1, &readable);
 }
 
 // The bytes of the buffers alloc_all takes (the staging apart).
@@ -88,9 +253,14 @@ uint64_t PromptPath::work_bytes(int rows) const {
     sum += std::max(mmq::q8_bytes(R, wide), prefill::mxfp8::act_bytes(R, wide));
     sum += (uint64_t) (P + 2) * 4 + bk::moe_sort_scratch((int) P, g.n_expert) + (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4;
     sum += prefill::mxfp8::act_bytes(R, LT) + (uint64_t) (g.n_expert + 1) * 4;
-    if (!in_region(w, P, F)) sum += prefill::mxfp8::act_bytes(P, F) + (uint64_t) P * F * 4;
+    if (fuse_) {
+        if (!act_in_region(w, P, F)) sum += prefill::mxfp8::act_bytes(P, F);
+    } else if (!in_region(w, P, F)) {
+        sum += prefill::mxfp8::act_bytes(P, F) + (uint64_t) P * F * 4;
+    }
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     sum += (uint64_t) R * g.n_embd * 2 + kBlasWorkspace;
+    if (peer_) sum += (uint64_t) P * 4 + (uint64_t) P * LT * 4 + (uint64_t) g.n_moe * g.n_expert * 4;   // ids, the second card's rows, ranks
     return sum + 32 * kMiB;   // the allocations' granules
 }
 
@@ -108,7 +278,15 @@ bool PromptPath::alloc_all(std::string& err) {
     tok_ = (int32_t*) a((size_t) P * 4), dst_ = (int32_t*) a((size_t) P * 4), exp_ = (int32_t*) a((size_t) P * 4);
     xq_lat_ = a(prefill::mxfp8::act_bytes(R, LT));
     blk_ = (int32_t*) a((size_t) (g.n_expert + 1) * 4);
-    if (in_region(*w_, P, F)) {   // the experts' rows in the mixer's region: the mixer runs after them
+    if (peer_) {
+        ids_r_ = (int32_t*) a((size_t) P * 4);
+        peer_rows_ = (float*) a((size_t) P * LT * 4);
+        rank_ = (int32_t*) a((size_t) g.n_moe * g.n_expert * 4);
+    }
+    if (fuse_) {   // no FP32 rows: the MXFP8 rows in the mixer's region when they fit
+        h_ = nullptr;
+        xq_h_ = act_in_region(*w_, P, F) ? (uint8_t*) w_->region : a(prefill::mxfp8::act_bytes(P, F));
+    } else if (in_region(*w_, P, F)) {   // the experts' rows in the mixer's region: the mixer runs after them
         h_ = (float*) w_->region;
         xq_h_ = (uint8_t*) w_->region + h_region_bytes(P, F);
     } else {
@@ -156,11 +334,18 @@ bool PromptPath::begin(cudaStream_t st, int rows, std::string& err) {
         return false;
     }
     tier->settle();
+    // the experts off the card that the main card stages: all of them, or (the cards' split) its share
     const auto most_off = [&] {
         int most = 0;
+        if (peer_) split_.assign((size_t) NL, SplitPlan{});
         for (int l = 0; l < NL; ++l) {
             int n = 0;
-            for (int e = 0; e < NE; ++e) n += tier->locate(l, e).dev == nullptr;
+            if (peer_) {
+                split_[(size_t) l] = plan_layer(l);
+                n = split_[(size_t) l].main_stage;
+            } else {
+                for (int e = 0; e < NE; ++e) n += tier->locate(l, e).dev == nullptr;
+            }
             most = std::max(most, n);
         }
         return most;
@@ -218,7 +403,30 @@ bool PromptPath::begin(cudaStream_t st, int rows, std::string& err) {
     bk::native_expert_gateless(L, g.clamp);
     ram_.assign((size_t) NL, {});
     std::vector<const void*> up((size_t) NL * NE), dn((size_t) NL * NE);
-    for (int l = 0; l < NL; ++l) {
+    std::vector<int32_t> rank_h(peer_ ? (size_t) NL * NE : 0);
+    for (int l = 0; l < NL && peer_; ++l) {   // the cards' split: the tables in its order, the main card's experts first
+        const SplitPlan& sp = split_[(size_t) l];
+        if (sp.main_stage > stage_n_) {
+            free_all();
+            err = "the cards' split changed while the prompt path opened";
+            return false;
+        }
+        int k = 0;
+        for (int i = 0; i < NE; ++i) {
+            const int e = sp.order[(size_t) i];
+            rank_h[(size_t) l * NE + e] = i;
+            const uint8_t* dev = nullptr;
+            if (i < sp.main_res) {
+                dev = tier->locate(l, e).dev;
+            } else if (i < sp.main_experts()) {
+                dev = staging_ + ((size_t) (l & 1) * stage_n_ + k) * slot;
+                ram_[(size_t) l].push_back({k++, tier->host_blob(l, e), m_.pack().experts[(size_t) l].blob_bytes});
+            }
+            up[(size_t) l * NE + i] = dev;
+            dn[(size_t) l * NE + i] = dev ? dev + L.down_off : nullptr;
+        }
+    }
+    for (int l = 0; l < NL && !peer_; ++l) {
         int k = 0;
         for (int e = 0; e < NE; ++e) {
             const core::ExpertTier::Source src = tier->locate(l, e);
@@ -234,6 +442,15 @@ bool PromptPath::begin(cudaStream_t st, int rows, std::string& err) {
     }
     cudaMemcpyAsync((void*) up_ptrs_, up.data(), up.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
     cudaMemcpyAsync((void*) dn_ptrs_, dn.data(), dn.size() * sizeof(void*), cudaMemcpyHostToDevice, st);
+    if (peer_) {
+        cudaMemcpyAsync(rank_, rank_h.data(), rank_h.size() * 4, cudaMemcpyHostToDevice, st);
+        int mr = 0, ms = 0, pr = 0, ps = 0;
+        for (const SplitPlan& sp : split_) {
+            mr += sp.main_res, ms += sp.main_stage, pr += sp.peer_res, ps += sp.peer_stage;
+        }
+        basalt::log::info("basalt mistral5", "prompt path: per layer the main card %d in place + %d staged, the second card %d in place + %d staged (RAM)",
+                          mr / NL, ms / NL, pr / NL, ps / NL);
+    }
     if (cudaStreamSynchronize(st) != cudaSuccess) {
         free_all();
         err = "cannot write the prompt's expert tables";
@@ -323,6 +540,7 @@ void PromptPath::bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* 
 }
 
 void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    if (peer_) return experts_peer(l, lat, ids, rows, out, st);
     const Geometry& g = m_.geo();
     const int NE = g.n_expert, k = g.n_used, LT = g.n_latent, F = g.n_ff_exp, P = rows * k;
     bk::moe_sort(ids, rows, k, NE, sort_scr_, bounds_, tok_, dst_, exp_, st);
@@ -340,12 +558,8 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     up.blk_off = blk_;
     up.blocks = prefill::mxfp8::max_blocks(P, NE);
     up.ids = tok_;
-    up.dst = h_;
-    up.ld_dst = F;
     up.w_mxfp4 = true;
-    prefill::mxfp8::run(up, st);
-    relu2(h_, h_, (int64_t) P * F, g.clamp, st);
-    prefill::mxfp8::quantize_tokens(h_, P, F, F, xq_h_, st);
+    up_to_act(up, h_, P, F, g.clamp, xq_h_, fuse_, st);
     prefill::mxfp8::Product dn = up;
     dn.blobs = reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE);
     dn.w_rows = LT;
@@ -357,6 +571,83 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     dn.dst = out;
     dn.ld_dst = LT;
     prefill::mxfp8::run(dn, st);
+    if (staging_) {   // the buffer is free for the layer after the next
+        cudaEventRecord(done_[l & 1], st);
+        if (l + 2 < g.n_moe) issue(l + 2);
+    }
+}
+
+// The cards' split of one layer (prompt_split.hpp): the router's ids go through the split's order, so the main card's experts
+// are the first ones of the sort and the second card's rows one block at its end. The routing comes to the host (the share
+// builds its launches from it); the second card's rows are on their way while the main card runs its experts, and land
+// in the pairs' places after them. Each row is the same product as on one card, so the sums are the same bits.
+void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st) {
+    const Geometry& g = m_.geo();
+    const int NE = g.n_expert, k = g.n_used, LT = g.n_latent, F = g.n_ff_exp, P = rows * k;
+    const SplitPlan& sp = split_[(size_t) l];
+    const int me = sp.main_experts();
+    remap_i32(ids, rank_ + (size_t) l * NE, P, ids_r_, st);
+    bk::moe_sort(ids_r_, rows, k, NE, sort_scr_, bounds_, tok_, dst_, exp_, st);
+    prefill::mxfp8::plan_blocks(bounds_, me, blk_, st);
+    prefill::mxfp8::quantize_tokens(lat, rows, LT, LT, xq_lat_, st);
+    int32_t* bnd = route_h_;
+    int32_t* tok_h = route_h_ + NE + 1;
+    int32_t* dst_h = tok_h + P;
+    cudaMemcpyAsync(bnd, bounds_, (size_t) (NE + 1) * 4, cudaMemcpyDeviceToHost, st);
+    cudaMemcpyAsync(tok_h, tok_, (size_t) P * 4, cudaMemcpyDeviceToHost, st);
+    cudaMemcpyAsync(dst_h, dst_, (size_t) P * 4, cudaMemcpyDeviceToHost, st);
+    cudaEventRecord(routed_, st);
+    cudaEventSynchronize(routed_);
+    const int mrows = bnd[me], prows = bnd[NE] - mrows;
+    std::string err;
+    if (prows > 0) {   // the second card's experts, in the sort's order, those with rows
+        core::ExpertTier* tier = m_.tier();
+        std::vector<prefill::PeerShare::Expert> ex;
+        for (int i = me; i < NE; ++i) {
+            if (bnd[i + 1] == bnd[i]) continue;
+            const core::ExpertTier::Source src = tier->locate(l, sp.order[(size_t) i]);
+            prefill::PeerShare::Expert x;
+            x.on_peer = i < me + sp.peer_res;
+            x.blob = x.on_peer ? src.peer : src.pinned;
+            x.tok = tok_h + bnd[i];
+            x.n = bnd[i + 1] - bnd[i];
+            ex.push_back(x);
+        }
+        lay_.x_planes = xq_lat_;
+        lay_.x_bytes = prefill::mxfp8::act_bytes(rows, LT);
+        if (!share_->run(lay_, lat, rows, ex, peer_rows_, st, err)) throw std::runtime_error("mistral5 prompt peer share: " + err);
+    }
+    if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
+    if (mrows > 0) {   // the main card's experts
+        prefill::mxfp8::Product up;
+        up.blobs = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
+        up.w_rows = F;
+        up.w_cols = LT;
+        up.n = me;
+        up.act = xq_lat_;
+        up.act_rows = rows;
+        up.bounds = bounds_;
+        up.blk_off = blk_;
+        up.blocks = prefill::mxfp8::max_blocks(mrows, me);
+        up.ids = tok_;
+        up.w_mxfp4 = true;
+        up_to_act(up, h_, mrows, F, g.clamp, xq_h_, fuse_, st);
+        prefill::mxfp8::Product dn = up;
+        dn.blobs = reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE);
+        dn.w_rows = LT;
+        dn.w_cols = F;
+        dn.act = xq_h_;
+        dn.act_rows = mrows;
+        dn.ids = nullptr;
+        dn.dst_ids = dst_;
+        dn.dst = out;
+        dn.ld_dst = LT;
+        prefill::mxfp8::run(dn, st);
+    }
+    if (prows > 0) {
+        if (!share_->join(st, err)) throw std::runtime_error("mistral5 prompt peer share: " + err);
+        bk::scatter_rows_f32(peer_rows_, out, dst_ + mrows, prows, LT, st);
+    }
     if (staging_) {   // the buffer is free for the layer after the next
         cudaEventRecord(done_[l & 1], st);
         if (l + 2 < g.n_moe) issue(l + 2);

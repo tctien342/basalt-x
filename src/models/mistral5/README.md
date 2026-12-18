@@ -15,8 +15,9 @@ all live in RAM (core::ExpertTier), a second card (`--gpu-mode peer`) holds more
 | `kv_budget.hpp` | the slots' KV budget (`KvBudget`) and the backing steps, pure (CPU-tested) |
 | `batch_segs.hpp`, `session_batch.cpp` | the batch window: its segments' plan (pure, CPU-tested) and the `BatchSession` hooks |
 | `session*.cpp`, `session_internal.hpp` | `Session`: caches, DeltaProduct states, the forward (`session_forward.cpp`), decode windows, MTP, prompt chunks |
-| `prompt.cpp/.hpp` | the prompt path: chunks of up to 16,384 rows on the tensor cores, experts staged from RAM |
+| `prompt.cpp/.hpp` | the prompt path: chunks of up to 16,384 rows on the tensor cores, experts staged from RAM; with `MISTRAL5_PEER_PROMPT=1` and a second card, the routed experts split between the cards (`experts_peer`, the share's `run_launch` hook) |
 | `session_state.cpp` | checkpoints (`running_*`), parked cells (`*_cells`) and EMB, below |
+| `prompt_split.hpp` | which card computes which experts of a layer in a prompt chunk (pure; `split_test.cpp`); used by the prompt path with `MISTRAL5_PEER_PROMPT=1` |
 | `state_layout.hpp`, `embed_pool.hpp` | the sizes of those and EMB's host arithmetic, pure (CPU-tested by `state_test.cpp`) |
 | `experts.cpp/.hpp`, `vision.*`, `kernels/` | the experts' tier hand-off, the picture encoder, the CUDA kernels |
 
@@ -128,7 +129,7 @@ prompt chunk, a second or so with most experts off the card, so a call of N text
 
 ## Tests
 
-CPU: `mistral5_state_test` (sizes, head, EMB limits and pooling, the KV budget's back/refuse/trim/lend, the plan bytes for 1..4
+CPU: `mistral5_split_test` (the cards' expert split), `mistral5_state_test` (sizes, head, EMB limits and pooling, the KV budget's back/refuse/trim/lend, the plan bytes for 1..4
 slots, the flag rows), `mistral5_vision_test`.
 GPU (the owner's window; configure with `-DBASALT_MISTRAL5_MODEL=<pack> -DBASALT_MISTRAL5_ARGS=...`):
 `mistral5_session_state_test` (tests/models/mistral5/session_state_gpu_test.py): checkpoint fork against a full re-read,
