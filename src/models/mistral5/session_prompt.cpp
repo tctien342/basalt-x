@@ -5,6 +5,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/phase.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
@@ -17,7 +18,10 @@ namespace basalt::models::mistral5 {
 // buffers hold, `rows` set to those: the DeltaProduct states kept as they go, the MTP block's caches of the rows whose
 // next token is known, the conversation at pos0 + rows.
 bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, std::string& err) {
-    if (!prompt_->begin(stream_, rows, err)) return false;
+    {
+        M5_PHASE_HOST(pf_begin);
+        if (!prompt_->begin(stream_, rows, err)) return false;
+    }
     rows = std::min(rows, prompt_->chunk_rows());
     Work& w = prompt_->work();
     const int E = g_.n_embd;
@@ -32,6 +36,7 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
         }
         body(w, rows, 0, keys_of(pos0 + rows - 1), false);
         if (m_.mtp() && !no_mtp_) {
+            M5_PHASE(pf_mtp, stream_);
             std::vector<int32_t> next((size_t) rows);
             for (int i = 0; i < rows; ++i) next[(size_t) i] = tokens ? tokens[i] : g_.img_token;
             if (pos0 > 0 && mtp_next_ == pos0 - 1) {   // the row before: its state is h_last_
@@ -55,7 +60,11 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
 bool Session::prompt_end(std::string& err) {
     quiesce();
     const bool was = prompt_->began();
-    const bool ok = prompt_->end(stream_, err);
+    bool ok;
+    {
+        M5_PHASE_ID(was ? phase::Id::pf_end_reclaim : phase::Id::none, nullptr);
+        ok = prompt_->end(stream_, err);
+    }
     static const bool hash = [] {   // MISTRAL5_STATE_HASH=1: which experts sit on the card after the read (a prompt's lend and take-back moves them)
         const char* v = std::getenv("MISTRAL5_STATE_HASH");
         return v && v[0] == '1';
@@ -116,11 +125,17 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         // (a cold 1,585-token agent prompt came as 666 + 919 tokens, both under the threshold, and read in windows in 11.9 s).
         const int rest = prompt_->peer() ? std::max(left, r.total_tokens - t0) : left;
         int n = rest > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
+        M5_WINDOW_BEGIN(pf, stream_, id_, at);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
         if (n > kRows && rest > left && !prompt_->begin(stream_, std::min(PromptPath::kMaxChunk, rest), err))
             return {model::Status::Error, "mistral5: " + err};   // buffers for the parts after this one: no reopening between them
         const bool ok = n > kRows ? chunk(r.tokens + t0, nullptr, n, at, err) : forward(r.tokens + t0, n, at, 0, nullptr, err);
         if (!ok) return {model::Status::Error, "mistral5: " + err};
+        M5_COUNT(pf_chunk, n);
+        if (phase::on()) {   // (waits for the chunk: the next one's host work no longer overlaps it)
+            if (KvTier* T = m_.kv_tier()) phase::tier_counters(T->stats_dev(), kTierRowBytes);
+            phase::window_end(stream_, n, 1);
+        }
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
         t0 += n;
         done = t0;

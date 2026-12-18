@@ -12,6 +12,7 @@
 #include "basalt/kernels/row_norm.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/phase.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
@@ -56,6 +57,7 @@ bool Session::batch_reserve(const model::DecodeRequest& r, std::string& err) {
     if (batched_paths()) quiesce();   // (decode_kept's settle or a batched drafter chain on another session's stream)
     if (!prompt_end(err)) return false;
     if (!ensure_positions(r.pos + r.n_tokens, err)) return false;
+    M5_PHASE(dw_settle, stream_);   // (before the window opens: counted in the window that ends next)
     if (!settle(r.pos, err)) {
         stale_ = true;
         return false;
@@ -76,6 +78,8 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
             return false;
         }
     const std::vector<SegPlan> plan = plan_segs(v.w, v.head, m_.context());
+    M5_WINDOW_BEGIN(dw, stream_, id_, v.w.rows > 0 ? (int64_t) v.w.positions[0] : 0);
+    uint64_t tag = phase::tag_of((uint64_t) (uintptr_t) this);   // the composition's graph (its segments' sessions, rows, heads, keys)
     bsegs_.clear();
     for (int i = 0; i < v.n; ++i) {
         BatchSeg sg;
@@ -84,10 +88,15 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
         bsegs_.push_back(sg);
         sg.s->stale_ = true;   // until the window is in (batch_end)
         key.push_back((uint64_t) sg.keys);
+        tag = phase::tag_of(tag, (uint64_t) (uintptr_t) sg.s, ((uint64_t) sg.row0 << 40) | ((uint64_t) sg.rows << 20) | (uint64_t) sg.head,
+                            (uint64_t) sg.keys);
     }
+    M5_GRAPH_TAG(tag);
     key.push_back((uint64_t) head_rows(plan, v.w.rows));
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err)) return false;
+    M5_PHASE_HOST(dw_stage);
+    M5_COUNT(dw_rows, v.w.rows);
     stage_rows(w_, v.w.tokens.data(), v.w.positions.data(), v.w.rows);
     lookups_ += (int64_t) v.w.rows * g_.n_used * g_.n_moe;
     m_.tier_note(v.w.rows);
@@ -100,7 +109,10 @@ bool Session::batch_forward(const model::BatchView& v, std::string& err) {
     const int rows = v.w.rows;
     const int head = head_rows(plan_segs(v.w, v.head, m_.context()), rows);
     try {
-        embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+        {
+            M5_PHASE(dw_embed, stream_);
+            embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+        }
         body(w_, rows, head, 0, true, bsegs_.data(), (int) bsegs_.size());
     } catch (const std::exception& e) {
         err = e.what();
@@ -146,6 +158,16 @@ bool Session::batch_end(std::optional<cudaError_t> synced) {
     }
     if (ok && !failed)
         for (const BatchSeg& sg : bsegs_) sg.s->stale_ = false;
+    if (ok && !failed) {
+        int rows = 0;
+        for (const BatchSeg& sg : bsegs_) rows += sg.rows;
+        if (phase::on()) {   // (synced) the KV tier's counters and the experts' copies per card, then the window's line
+            if (KvTier* T = m_.kv_tier()) phase::tier_counters(T->stats_dev(), kTierRowBytes);
+            for (const CardExperts& c : experts_by_card())
+                phase::gauge(c.device == 0 ? phase::Id::ex_copies_card0 : phase::Id::ex_copies_card1, c.slots);
+            phase::window_end(stream_, rows, (int) bsegs_.size());
+        }
+}
     bsegs_.clear();
     return ok && !failed;
 }

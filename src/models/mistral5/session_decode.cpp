@@ -7,6 +7,7 @@
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/logprobs.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/phase.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -32,16 +33,23 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
     if (r.pos + r.n_tokens > m_.context()) return {model::Status::Refused, "mistral5: the window runs past the context"};
     std::string err;
     if (batched_paths()) quiesce();
+    M5_WINDOW_BEGIN(dw, stream_, id_, r.pos);
     if (!prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
     if (!ensure_positions(r.pos + r.n_tokens, err)) return {model::Status::Refused, "mistral5: " + err};
     stale_ = true;   // until the window is in
-    if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
+    {
+        M5_PHASE(dw_settle, stream_);
+        if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
+    }
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     const int cap = r.row_tokens ? logit_rows_ : kRows;   // (a window that picks every row holds as many as the logits do)
     for (int t0 = 0; t0 < r.n_tokens; t0 += cap) {
         const int n = std::min(cap, r.n_tokens - t0);
         const bool last = t0 + n == r.n_tokens;
-        if (t0 > 0 && !settle(r.pos + t0, err)) return {model::Status::Error, "mistral5: " + err};
+        {
+            M5_PHASE(dw_settle, stream_);
+            if (t0 > 0 && !settle(r.pos + t0, err)) return {model::Status::Error, "mistral5: " + err};
+        }
         const bool want = r.row_tokens || (last && (r.next_token || r.logits));
         const int head = !want ? 0 : r.row_tokens ? n : 1;
         if (!forward(r.tokens + t0, n, r.pos + t0, head, nullptr, err)) return {model::Status::Error, "mistral5: " + err};
@@ -58,6 +66,12 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
             return {model::Status::Error, "mistral5: copying the logits failed"};
     }
     if (core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window failed"};
+    if (phase::on()) {   // (synced) the KV tier's counters and the experts' copies per card, then the window's line
+        if (KvTier* T = m_.kv_tier()) phase::tier_counters(T->stats_dev(), kTierRowBytes);
+        for (const CardExperts& c : experts_by_card())
+            phase::gauge(c.device == 0 ? phase::Id::ex_copies_card0 : phase::Id::ex_copies_card1, c.slots);
+        phase::window_end(stream_, r.n_tokens, 1);
+    }
     stale_ = false;
     m_.tier_note(r.n_tokens);
     return {};
