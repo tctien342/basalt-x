@@ -112,10 +112,16 @@ bool PromptPath::init_peer(std::string& err) {
     peer_dev_ = tier->peers()[0]->device();
     link_main_ = core::device_rates(main_dev).link_bytes;
     link_peer_ = core::device_rates(peer_dev_).link_bytes;
-    if (const char* t = std::getenv("MISTRAL5_PEER_TAKE")) {   // a measurement knob: the second card's percent of the RAM experts
+    // The second card's percent of the RAM experts: 65 by default (pf2 window, 2026-12-18: the link ratio 50 : 50 read 4K
+    // at 1,865 and 64K at 2,259 tok/s, 35 % 1,317 / 2,021, 65 % 2,401 / 2,367: the main card has the layers' other work and
+    // the rows coming back). MISTRAL5_PEER_TAKE=P (0-100) sets it; anything else keeps 65.
+    long take = 65;
+    if (const char* t = std::getenv("MISTRAL5_PEER_TAKE")) {
         const long p = std::strtol(t, nullptr, 10);
-        if (p >= 0 && p <= 100) link_main_ = (double) (100 - p), link_peer_ = (double) p;
+        if (p >= 0 && p <= 100) take = p;
     }
+    take_ = (int) take;
+    link_main_ = (double) (100 - take), link_peer_ = (double) take;
     const Geometry& g = m_.geo();
     const int F = g.n_ff_exp, LT = g.n_latent;
     const float clamp = g.clamp;
@@ -189,8 +195,8 @@ bool PromptPath::init_peer(std::string& err) {
         prefill::mxfp8::run(dn, s);
     };
     peer_ = true;
-    basalt::log::info("basalt mistral5", "prompt path: the experts split between the cards (second card %d, links %.1f : %.1f GB/s)",
-                      peer_dev_, link_main_ / 1e9, link_peer_ / 1e9);
+    basalt::log::info("basalt mistral5", "prompt path: the experts split between the cards (second card %d takes %d %% of the RAM experts)",
+                      peer_dev_, take_);
     return true;
 }
 

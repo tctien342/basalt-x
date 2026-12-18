@@ -55,6 +55,8 @@ public:
     /// The room back to the tier (its copies refilled); before a window decodes.
     bool end(cudaStream_t st, std::string& err);
     bool began() const { return began_; }
+    /// The cards split the prompt's experts (MISTRAL5_PEER_PROMPT=1 and a second card with a prompt share).
+    bool peer() const { return peer_; }
     Work& work() { return *w_; }
 
     /// The chunk's tokens (null: picture rows) and positions pos0.. to the work's io.
@@ -115,7 +117,8 @@ private:
     prefill::PeerShare::Layer lay_;                  // the layer's formats and the second card's products
     bool peer_ = false;
     int peer_dev_ = 0;
-    double link_main_ = 1, link_peer_ = 1;           // the cards' host link rates: the split of the RAM experts
+    double link_main_ = 1, link_peer_ = 1;           // the split of the RAM experts between the cards (weights)
+    int take_ = 0;                                   // the second card's percent of them
     std::vector<SplitPlan> split_;                   // [moe layer] the cards' split, written in begin
     int32_t* rank_ = nullptr;                        // [n_moe][n_expert] each expert's place in the split's order
     int32_t* ids_r_ = nullptr;                       // [pairs] the router's ids through it
