@@ -38,7 +38,7 @@ bool in_region(const Work& w, int64_t P, int64_t F) {
 
 }  // namespace
 
-PromptPath::PromptPath(Mistral5Model& m, Session& s) : m_(m), s_(s), w_(std::make_unique<Work>()) {}
+PromptPath::PromptPath(Mistral5Model& m) : m_(m), w_(std::make_unique<Work>()) {}
 
 PromptPath::~PromptPath() {
     if (copy_) cudaStreamSynchronize(copy_);

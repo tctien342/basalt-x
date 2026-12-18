@@ -101,6 +101,7 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     cudaMemcpyAsync(ds_.io_h + kMaxDrafts + 1, ds_.io + kMaxDrafts + 1, (size_t) n * 4, cudaMemcpyDeviceToHost, stream_);
     cudaMemcpyAsync(ds_.lp_h, ds_.lp, (size_t) n * bk::kLogprobStride * 4, cudaMemcpyDeviceToHost, stream_);
     ds_.pending = n;
+    m_.set_drafting(this);
     return {};
 }
 
@@ -109,6 +110,7 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
     if (!m_.mtp()) return {model::Status::NotImplemented, "mistral5: drafting is off (--spec below 2)"};
     if (ds_.pending == 0) return {};
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the drafter failed"};
+    if (m_.drafting() == this) m_.set_drafting(nullptr);
     std::string err;
     if (m_.experts()->failed(err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     n = std::min(ds_.pending, max_n);

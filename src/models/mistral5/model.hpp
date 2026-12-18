@@ -4,8 +4,10 @@
 #pragma once
 
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/kv_reservoir.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 
@@ -19,6 +21,10 @@ namespace basalt::models::mistral5 {
 constexpr int64_t kDefaultContext = 32768;
 /// MTP drafts after an anchor at most (the pack's depth caps it).
 constexpr int kMaxDrafts = 3;
+/// The most slots (sessions) a start runs.
+constexpr int kMaxSlots = 4;
+/// Rows of the logits a session keeps: its window's (an anchor and its drafts) with several slots, a whole decode window with one.
+constexpr int logit_rows_for(int slots) { return slots > 1 ? kMaxDrafts + 1 : kRows; }
 
 /// An MXFP8 matrix (type 46) [rows][K] on the card.
 struct Mx8 {
@@ -72,6 +78,8 @@ struct MtpWeights {
 
 class TierExperts;
 class PromptPath;
+class Session;
+struct Work;
 
 class Mistral5Model final : public model::LoadedModel {
 public:
@@ -105,7 +113,26 @@ public:
     bool experts_off() const;
     uint64_t weight_bytes() const { return weight_bytes_; }
     ImageEncoder& encoder() const { return vis_; }
-    void set_prompt(PromptPath* p) const { prompt_ = p; }
+
+    // ---- what the slots share (one session runs at a time: the engine's windows, reads and drafts take turns)
+    int slots() const { return slots_; }
+    int logit_rows() const { return logit_rows_for(slots_); }
+    /// The window scratch every session's windows run on, laid by the first session (window_init).
+    Work& window_work() const { return *win_; }
+    bool window_init(std::string& err);
+    /// The prompt path: one for all sessions (it keeps nothing between reads: its buffers are the tier's while a read goes on).
+    PromptPath* prompt() const { return path_.get(); }
+    /// The KV budget of the slots (--kv-pool-mib): `kv_pooled()` when a floor of pages is held for it, else caches that lend
+    /// the expert copies as they grow.
+    bool kv_pooled() const { return pooled_; }
+    KvBudget& kv_budget() const { return kv_budget_; }
+    core::KvReservoir& kv_reservoir() const { return kv_res_; }
+    uint64_t kv_per_position() const { return kv_per_pos_; }
+    /// MISTRAL5_SLOT_LEND=1: an idle slot's cells go to RAM (kv_lend).
+    bool lend_on() const { return lend_; }
+    /// The session whose drafter chain may still be running (it starts after a window, its result is read later).
+    Session* drafting() const { return drafting_; }
+    void set_drafting(Session* s) const { drafting_ = s; }
 
 private:
     float* small(const std::string& name, uint64_t floats, core::LoadPlan& reads, int file, std::string& err);
@@ -140,13 +167,24 @@ private:
     int stage_experts_ = 0;
     uint64_t stage_slot_ = 0;
     mutable ImageEncoder vis_;
-    mutable PromptPath* prompt_ = nullptr;
+    int slots_ = 1;
+    std::unique_ptr<Work> win_;
+    std::vector<void*> win_bufs_;
+    std::unique_ptr<PromptPath> path_;
+    bool pooled_ = false, lend_ = false;
+    uint64_t kv_per_pos_ = 0;
+    mutable KvBudget kv_budget_;
+    mutable core::KvReservoir kv_res_;
+    mutable Session* drafting_ = nullptr;
 };
 
-/// A session over `model`; null with `err` set.
-std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, std::string& err);
-/// The device bytes a session takes for `context` positions beside the weights: its caches, its states and its scratch.
-/// `embed_cap` > 0 (--embed-batch): the notes embedding's scratch for texts of that many tokens too.
-uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap = 0);
+/// Slot `id` of `model`'s sessions; null with `err` set.
+std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, int id, std::string& err);
+/// The device bytes `slots` sessions take for `context` positions beside the weights: what they share once (the window
+/// scratch, the graphs, the notes embedding's scratch for texts of `embed_cap` tokens when above 0) and what each one has
+/// (its states, records, logits, drafter and, unless `pooled`, its caches' first positions: with a KV pool they come from the
+/// pool's floor instead, which the model holds apart).
+uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap = 0, int slots = 1,
+                       bool pooled = false);
 
 }  // namespace basalt::models::mistral5

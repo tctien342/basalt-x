@@ -47,6 +47,7 @@ model::Result Session::running_state(int64_t pos, bool save, core::RunningState&
         // regions hold
         if (stale_) return stale();
         std::string err;
+        quiesce();   // (settle writes the MTP block's rows: another slot's drafter chain must be done with the doorbell)
         if (pos == 0 || !settle(pos, err)) return {model::Status::Error, "mistral5: no checkpoint at " + std::to_string((long long) pos) + (err.empty() ? "" : ": " + err)};
         StateHead h;
         h.mtp_next = mtp_next_;
@@ -99,9 +100,11 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
     kv.clear();
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
     if (positions == 0) return {};
+    std::string err;
+    if (lent_ > 0 && !unlend(err)) return {model::Status::Refused, "mistral5: " + err};   // (the cells are on the shelf: back them first)
     if (elastic_ && positions > backed_) return {model::Status::Error, "mistral5: the cells to save are not backed"};
     if (stale_) return stale();
-    std::string err;
+    quiesce();
     if (win_rows_ > 0 && !settle(positions, err)) return {model::Status::Error, "mistral5: " + err};   // (the checkpoint's save settled it)
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window before a save failed"};
     std::vector<CellLayer> layers;
@@ -128,16 +131,16 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
     return {};
 }
 
-model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
-    if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
+bool Session::upload_cells(const std::vector<core::ConversationKv>& kv, int64_t positions, std::string& err) {
     const size_t want = caches_.size() + (m_.mtp() ? 1 : 0);
-    if (positions == 0) return {};
-    if (kv.size() != want) return {model::Status::Error, "mistral5: a parked conversation has other caches"};
-    std::string err;
-    stale_ = true;   // the state's restore (running_restored) says the conversation stands again
-    if (!prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
-    if (!ensure_positions(positions, err)) return {model::Status::Refused, "mistral5: " + err};
-    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window before a restore failed"};
+    if (kv.size() != want) {
+        err = "a parked conversation has other caches";
+        return false;
+    }
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) {
+        err = "the window before a restore failed";
+        return false;
+    }
     const auto up = [](uint8_t* dev, const core::ConversationBuffer& from) {
         return from.visit(0, from.size(), [&](const uint8_t* p, size_t n, size_t at) {
             return core::device_copy(dev + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
@@ -149,10 +152,33 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
         const KvFmt fmt = mtp ? KvFmt::Bf16 : m_.kv_fmt();
         const core::ConversationKv& k = kv[i];
         if (k.format != cell_format(fmt) || k.page_size != 1 || k.cells != positions || k.pooled_rows != 0 ||
-            k.k.size() != (size_t) positions * kv_row_bytes(fmt) || k.v.size() != (size_t) positions * kIdxRowBytes)
-            return {model::Status::Error, "mistral5: a parked conversation has other caches"};
-        if (!up(c.kv, k.k) || !up(c.idx, k.v)) return {model::Status::Error, "mistral5: writing a cache back failed"};
+            k.k.size() != (size_t) positions * kv_row_bytes(fmt) || k.v.size() != (size_t) positions * kIdxRowBytes) {
+            err = "a parked conversation has other caches";
+            return false;
+        }
+        if (!up(c.kv, k.k) || !up(c.idx, k.v)) {
+            err = "writing a cache back failed";
+            return false;
+        }
     }
+    return true;
+}
+
+model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
+    if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
+    const size_t want = caches_.size() + (m_.mtp() ? 1 : 0);
+    if (positions == 0) return {};
+    if (kv.size() != want) return {model::Status::Error, "mistral5: a parked conversation has other caches"};
+    std::string err;
+    stale_ = true;   // the state's restore (running_restored) says the conversation stands again
+    if (!prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
+    if (lent_ > 0) {   // a conversation of this slot is on the shelf: the restored one replaces it
+        shelf_.clear();
+        shelf_.shrink_to_fit();
+        lent_ = 0;
+    }
+    if (!grow_positions(positions, err)) return {model::Status::Refused, "mistral5: " + err};
+    if (!upload_cells(kv, positions, err)) return {model::Status::Error, "mistral5: " + err};
     return {};
 }
 
@@ -176,7 +202,7 @@ bool Session::embed_info(EmbedInfo& info) const {
 }
 
 bool Session::embed_init(std::string& err) {
-    if (m_.flags().embed_batch <= 0) return true;
+    if (m_.flags().embed_batch <= 0 || id_ != 0) return true;   // the engine runs EMB on slot 0's session only (embed_command.cpp), between windows: one scratch
     const int64_t cap = std::min<int64_t>(m_.flags().embed_cap, kEmbedMaxCap);
     const int64_t pos = embed_positions(cap);
     bool ok = true;
@@ -208,6 +234,7 @@ bool Session::embed_init(std::string& err) {
 model::Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
                              std::vector<float>& out) {
     if (!emb_gs_) return {model::Status::NotImplemented, "mistral5: the engine runs without --embed-batch"};
+    quiesce();   // (another slot's drafter chain still on the doorbell)
     const int64_t cap = std::min<int64_t>(m_.flags().embed_cap, kEmbedMaxCap);
     std::vector<int64_t> lens;
     for (const auto& t : texts) lens.push_back((int64_t) t.size());

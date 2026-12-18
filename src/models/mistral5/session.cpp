@@ -5,6 +5,7 @@
 #include "basalt/core/alloc_granule.hpp"
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/window_sync.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -15,6 +16,7 @@
 #include "models/mistral5/state_layout.hpp"
 
 #include <algorithm>
+#include <cstdio>
 #include <cstdlib>
 
 namespace basalt::models::mistral5 {
@@ -80,7 +82,7 @@ void lay_work(Work& w, const Geometry& g, int R, int64_t context, A&& a) {
     w.io = (int32_t*) a((size_t) 2 * R * 4);
 }
 
-// A session's own buffers beside its window scratch: the caches, the DeltaProduct states and records, the logits.
+// A session's own buffers beside the window scratch: the caches, the DeltaProduct states and records, the logits (`lrows` rows).
 struct Own {
     std::vector<SdsaCache> caches;
     SdsaCache mtp;
@@ -91,7 +93,7 @@ struct Own {
 
 // `cache` (bytes a position -> the cache's rows over the context) takes the attention caches.
 template <class A, class C>
-void lay_own(Own& o, const Geometry& g, int64_t context, KvFmt kv, bool mtp, A&& a, C&& cache) {
+void lay_own(Own& o, const Geometry& g, int64_t context, KvFmt kv, bool mtp, int lrows, A&& a, C&& cache) {
     (void) context;
     const int64_t E = g.n_embd, cc = g.gdp.conv_cols(), ab = (int64_t) g.gdp.heads * (1 + g.gdp.n);
     const int ng = g.gdp_layers(), ns = g.sdsa_layers();
@@ -110,8 +112,8 @@ void lay_own(Own& o, const Geometry& g, int64_t context, KvFmt kv, bool mtp, A&&
     const int64_t sf = (int64_t) g.gdp.heads * kGdpV * kGdpK;
     o.gs = f(ng * sf), o.gs_win = f(ng * sf), o.gconv = f((int64_t) ng * (g.gdp.conv - 1) * cc);
     o.rec_in = f((int64_t) ng * kRows * cc), o.rec_conv = f((int64_t) ng * kRows * cc), o.rec_ab = f((int64_t) ng * kRows * ab);
-    o.logits = f((int64_t) kRows * g.n_vocab);
-    o.lp = f((int64_t) bk::row_logprobs_scratch_floats(kRows, g.n_vocab) + (int64_t) kRows * bk::kLogprobStride);
+    o.logits = f((int64_t) lrows * g.n_vocab);
+    o.lp = f((int64_t) bk::row_logprobs_scratch_floats(lrows, g.n_vocab) + (int64_t) lrows * bk::kLogprobStride);
     o.tap = f(kRows * E), o.h_last = f(E);
     o.pick = (int32_t*) a(4 * 32);
 }
@@ -145,30 +147,38 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector
     return ok;
 }
 
-uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap) {
-    uint64_t sum = 0;
+uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap, int slots, bool pooled) {
+    constexpr uint64_t kGraphsMiB = 128, kSlotGraphsMiB = 64;   // the first session's graphs; each further slot's (estimates)
+    const int n = std::max(slots, 1);
     alignas(16) static uint8_t mark[16];
-    const auto count = [&](size_t bytes) -> void* {
-        sum += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
-        return mark;
+    uint64_t shared = 0, own = 0;
+    const auto count = [&](uint64_t& sum) {
+        return [&sum](size_t bytes) -> void* {
+            sum += core::cuda_malloc_bytes(std::max<size_t>(bytes, 16));
+            return mark;
+        };
     };
     Work w;
-    lay_work(w, g, kRows, context, count);
+    lay_work(w, g, kRows, context, count(shared));
     Own o;
     const int64_t start = kv_start_positions(context);
-    lay_own(o, g, context, kv, mtp, count, [&](size_t row) { return count((size_t) start * row); });
+    // a pooled slot's caches take no start positions: their pages are the pool's floor, held apart
+    lay_own(o, g, context, kv, mtp, logit_rows_for(n), count(own), [&](size_t row) {
+        return pooled ? (void*) mark : count(own)((size_t) start * row);
+    });
     if (mtp) {
         Drafts d;
-        lay_drafts(d, g, context, count);
+        lay_drafts(d, g, context, count(own));
     }
-    // and the graphs, the notes embedding's scratch (--embed-batch)
-    return sum + PromptPath::bytes(g, context) + (128ull << 20) + (embed_cap > 0 ? embed_scratch_bytes(g, kv, embed_cap) : 0);
+    // and the graphs, the notes embedding's scratch (--embed-batch; the EMB command runs on slot 0 only)
+    shared += PromptPath::bytes(g, context) + ((kGraphsMiB + (uint64_t) (n - 1) * kSlotGraphsMiB) << 20) +
+              (embed_cap > 0 ? embed_scratch_bytes(g, kv, embed_cap) : 0);
+    return shared + (uint64_t) n * own;
 }
 
 Session::~Session() {
     if (stream_) cudaStreamSynchronize(stream_);
-    delete prompt_;
-    m_.set_prompt(nullptr);
+    if (m_.drafting() == this) m_.set_drafting(nullptr);
     for (cudaEvent_t& e : stage_ev_)
         if (e) cudaEventDestroy(e);
     graphs_.clear();
@@ -180,16 +190,6 @@ Session::~Session() {
 
 void* Session::alloc(size_t bytes, bool& ok) { return core::device_take(bufs_, bytes, ok); }
 
-bool Session::work_init(Work& w, int R, std::string& err) {
-    bool ok = true;
-    lay_work(w, g_, R, m_.context(), [&](size_t b) { return alloc(b, ok); });
-    if (!ok) {
-        cudaGetLastError();
-        err = "out of device memory for the forward's scratch";
-    }
-    return ok;
-}
-
 bool Session::init(std::string& err) {
     if (cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking) != cudaSuccess) {
         err = "cannot create a stream";
@@ -200,13 +200,14 @@ bool Session::init(std::string& err) {
             err = "cannot create an event";
             return false;
         }
-    if (!work_init(w_, kRows, err)) return false;
+    if (!m_.window_init(err)) return false;
+    prompt_ = m_.prompt();
     bool ok = true;
     const auto a = [&](size_t b) { return alloc(b, ok); };
     Own o;
     elastic_ = elastic_kv(m_.context());
     std::string kv_err;
-    lay_own(o, g_, m_.context(), m_.kv_fmt(), m_.mtp() != nullptr, a, [&](size_t row) -> void* {
+    lay_own(o, g_, m_.context(), m_.kv_fmt(), m_.mtp() != nullptr, logit_rows_, a, [&](size_t row) -> void* {
         if (!elastic_) return a((size_t) m_.context() * row);
         auto ea = std::make_unique<core::ElasticArray>();
         if (!ea->open((uint64_t) m_.context() * row, kv_err, /*step_granules=*/1)) {
@@ -237,7 +238,7 @@ bool Session::init(std::string& err) {
     // finite
     // (elastic: each position's cells are zeroed as they are backed)
     if (elastic_) {
-        if (!ensure_positions(kv_start_positions(m_.context()), err)) return false;
+        if (!m_.kv_pooled() && !ensure_positions(kv_start_positions(m_.context()), err)) return false;   // (a pool's slots back from nothing)
     } else {
         for (const SdsaCache& c : caches_) {
             cudaMemsetAsync(c.kv, 0, (size_t) m_.context() * kv_row_bytes(c.fmt), stream_);
@@ -271,9 +272,6 @@ bool Session::init(std::string& err) {
         bool k = true;
         return alloc(bytes, k);
     });
-    prompt_ = new PromptPath(m_, *this);
-    if (!prompt_->init(err)) return false;
-    m_.set_prompt(prompt_);
     if (!embed_init(err)) return false;
     if (cudaStreamSynchronize(stream_) != cudaSuccess) {
         err = "the session's setup failed";
@@ -292,25 +290,56 @@ bool elastic_kv(int64_t context) {
 
 int64_t kv_start_positions(int64_t context) { return elastic_kv(context) ? kKvBase : context; }
 
+uint64_t Session::backed_bytes() const {
+    uint64_t n = 0;
+    for (const auto& a : kv_ea_) n += a->backed();
+    return n;
+}
+
+void Session::quiesce() {
+    Session* d = m_.drafting();
+    if (!d || d == this) return;
+    cudaStreamSynchronize(d->stream_);   // (its picks are copied to the host behind its chain: draft_end reads them)
+    m_.set_drafting(nullptr);
+}
+
 bool Session::ensure_positions(int64_t positions, std::string& err) {
-    if (!elastic_ || positions <= backed_) return true;
-    int64_t target = kKvBase;
-    while (target < positions && target < m_.context()) target <<= 1;
-    target = std::min<int64_t>(target, m_.context());
+    if (!elastic_) return true;
+    if (lent_ > 0 && !unlend(err)) return false;
+    return grow_positions(positions, err);
+}
+
+// The KV pool: the caches back `target` positions (a power of two from kv_base()) out of the pool's floor, inside the budget
+// the slots share: past it the call fails with nothing changed (the engine parks an idle conversation or the request waits).
+// Without a pool the tier lends its copies when the card is short, as before.
+bool Session::grow_positions(int64_t positions, std::string& err) {
+    if (positions <= backed_) return true;
+    const int64_t target = backed_target(positions, kv_base(), m_.context());
     core::ExpertTier* tier = m_.tier();
     const uint64_t keep = tier ? tier->free_floor() : (256ull << 20);
+    core::KvReservoir* pages = m_.kv_pooled() ? &m_.kv_reservoir() : nullptr;
+    uint64_t total = 0, need = 0;
+    for (size_t i = 0; i < kv_ea_.size(); ++i) {
+        total += kv_ea_[i]->span((uint64_t) target * kv_row_[i]);
+        need += kv_ea_[i]->growth((uint64_t) target * kv_row_[i]);
+    }
+    if (!m_.kv_budget().fits(id_, total)) {
+        err = "the KV pool cannot back " + std::to_string((long long) target) + " positions for this slot (" +
+              std::to_string(total >> 20) + " MiB of the pool's " + std::to_string(m_.kv_budget().budget() >> 20) + " MiB, " +
+              std::to_string(m_.kv_budget().used() >> 20) + " MiB backed by the slots)";
+        return false;
+    }
     std::string e;
     const auto map = [&] {
         for (size_t i = 0; i < kv_ea_.size(); ++i)
-            if (!kv_ea_[i]->ensure((uint64_t) target * kv_row_[i], keep, e, stream_)) return false;
+            if (!kv_ea_[i]->ensure((uint64_t) target * kv_row_[i], keep, e, stream_, pages)) return false;
         return true;
     };
-    uint64_t need = 0;
-    for (size_t i = 0; i < kv_ea_.size(); ++i) need += kv_ea_[i]->growth((uint64_t) target * kv_row_[i]);
     bool ok = map();
     if (!ok && tier && m_.experts()) {
-        // the window's experts drained and the tables written, the tier lends what the cells need, then takes back what
-        // fits
+        // the card is short (a pool's floor holds the budget, so only without one, or past rounding): the window's experts
+        // drained and the tables written, the tier lends what the cells need, then takes back what fits
+        if (prompt_->began() && !prompt_end(err)) return false;
         if (cudaStreamSynchronize(stream_) != cudaSuccess || !m_.experts()->prompt_begin(stream_, err) ||
             cudaStreamSynchronize(stream_) != cudaSuccess)
             return false;
@@ -332,27 +361,39 @@ bool Session::ensure_positions(int64_t positions, std::string& err) {
         if (!m_.experts()->prompt_begin(stream_, err) || cudaStreamSynchronize(stream_) != cudaSuccess) return false;
     }
     if (!ok) {
+        for (size_t i = 0; i < kv_ea_.size(); ++i) kv_ea_[i]->trim((uint64_t) backed_ * kv_row_[i]);   // nothing changed
         err = "elastic KV cannot back " + std::to_string((long long) target) + " positions: " + e;
         return false;
     }
-    if (backed_ > 0)
-        basalt::log::info("basalt mistral5", "elastic KV: %lld -> %lld positions backed (%.0f MiB more)",
+    if (backed_ > 0 || (pages && target >= 32768))
+        basalt::log::info("basalt mistral5", "elastic KV (slot %d): %lld -> %lld positions backed (%.0f MiB more)", id_,
                           (long long) backed_, (long long) target, (double) need / (1024.0 * 1024.0));
     backed_ = target;
+    m_.kv_budget().set(id_, backed_bytes());
     return true;
 }
 
 void Session::trim_positions(int64_t positions) {
     if (!elastic_) return;
-    int64_t target = kKvBase;
-    while (target < positions && target < m_.context()) target <<= 1;
-    target = std::min<int64_t>(target, m_.context());
+    if (lent_ > 0) {   // its cells are on the shelf: nothing backed; a conversation that left drops them
+        if (positions <= 0) {
+            shelf_.clear();
+            shelf_.shrink_to_fit();
+            lent_ = 0;
+        }
+        return;
+    }
+    const bool pool = m_.kv_pooled();
+    const int64_t target = positions <= 0 && !pool ? std::min<int64_t>(kKvBase, m_.context())
+                                                   : backed_target(positions, kv_base(), m_.context());
     if (backed_ <= target) return;
     cudaStreamSynchronize(stream_);
     for (size_t i = 0; i < kv_ea_.size(); ++i) kv_ea_[i]->trim((uint64_t) target * kv_row_[i]);
-    basalt::log::info("basalt mistral5", "elastic KV: %lld -> %lld positions backed", (long long) backed_,
+    basalt::log::info("basalt mistral5", "elastic KV (slot %d): %lld -> %lld positions backed", id_, (long long) backed_,
                       (long long) target);
     backed_ = target;
+    m_.kv_budget().set(id_, backed_bytes());
+    if (pool) return;   // the pages went back to the floor: no expert copy can use them
     core::ExpertTier* tier = m_.tier();
     if (!tier || !m_.experts()) return;
     std::string e;
@@ -363,6 +404,83 @@ void Session::trim_positions(int64_t positions) {
     tier->grow();
     m_.experts()->prompt_begin(stream_, e);
     cudaStreamSynchronize(stream_);
+}
+
+// ---- the engine's KV pool contract (model/adapter.hpp): back, give back, report, lend
+
+model::Result Session::kv_back(int64_t positions) {
+    if (!elastic_) return {};
+    std::string err;
+    if (!ensure_positions(std::min<int64_t>(positions, m_.context()), err)) return {model::Status::Refused, "mistral5: " + err};
+    return {};
+}
+
+void Session::kv_trim(int64_t positions) { trim_positions(positions); }
+
+std::string Session::kv_pool_line() const {
+    const KvBudget& b = m_.kv_budget();
+    char line[256];
+    if (!elastic_)
+        std::snprintf(line, sizeof line, "kv fixed: %d slot(s) of %lld positions", m_.slots(), (long long) m_.context());
+    else if (b.limited())
+        std::snprintf(line, sizeof line, "kv pool %llu MiB: %llu MiB backed by %d slot(s), %llu MiB free; slot %d backs %lld positions",
+                      (unsigned long long) (b.budget() >> 20), (unsigned long long) (b.used() >> 20), b.slots(),
+                      (unsigned long long) (b.free() >> 20), id_, (long long) (lent_ > 0 ? 0 : backed_));
+    else
+        std::snprintf(line, sizeof line, "kv elastic, no budget: slot %d backs %lld positions", id_, (long long) backed_);
+    return line;
+}
+
+// The device bytes the cells of `positions` would take beyond the pool's free pages and the card's free memory above the tier's
+// floor: above 0 the experts' copies would go for them, so idle conversations leave first.
+uint64_t Session::kv_room_wanted(int64_t positions) {
+    if (!elastic_ || positions <= backed_) return 0;
+    const int64_t target = backed_target(positions, kv_base(), m_.context());
+    uint64_t grow = 0;
+    for (size_t i = 0; i < kv_ea_.size(); ++i) grow += kv_ea_[i]->growth((uint64_t) target * kv_row_[i]);
+    const uint64_t floor_free = m_.kv_pooled() ? m_.kv_reservoir().free_bytes() : 0;
+    const uint64_t fresh = grow > floor_free ? grow - floor_free : 0;
+    if (fresh == 0) return 0;
+    size_t free_b = 0, total_b = 0;
+    core::gpu_mem_info(&free_b, &total_b);
+    const core::ExpertTier* tier = m_.tier();
+    const uint64_t keep = tier ? tier->free_floor() : 0;
+    const uint64_t avail = free_b > keep ? free_b - keep : 0;
+    return fresh > avail ? fresh - avail : 0;
+}
+
+// Slot lending (MISTRAL5_SLOT_LEND=1): an idle slot's cells go to a RAM shelf and its pages back to the pool; the next kv_back
+// (or any use that backs positions) writes them back. The slot's running state stays on the card (30 MiB).
+bool Session::kv_lendable() const { return m_.lend_on() && id_ >= 1 && elastic_ && backed_ > 0 && lent_ == 0 && !stale_; }
+
+bool Session::kv_lend(int64_t positions) {
+    if (!kv_lendable()) return false;
+    quiesce();
+    if (positions > backed_) return false;
+    if (positions > 0) {
+        std::vector<core::ConversationKv> kv;
+        if (!save_cells(kv, positions).ok()) return false;   // (settles the window's rows first)
+        shelf_ = std::move(kv);
+        trim_positions(0);
+        lent_ = positions;   // after the trim, which leaves a lent conversation as it is
+    } else {
+        trim_positions(0);
+    }
+    return true;
+}
+
+bool Session::unlend(std::string& err) {
+    if (!grow_positions(lent_, err)) return false;   // still lent: the shelf stays
+    if (!upload_cells(shelf_, lent_, err)) {
+        stale_ = true;   // the cells are gone: the conversation reads again
+        shelf_.clear();
+        lent_ = 0;
+        return false;
+    }
+    shelf_.clear();
+    shelf_.shrink_to_fit();
+    lent_ = 0;
+    return true;
 }
 
 int64_t Session::keys_of(int64_t last) const {
@@ -430,8 +548,8 @@ bool Session::settle(int64_t pos, std::string& err) {
     return true;
 }
 
-std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, std::string& err) {
-    auto s = std::make_unique<Session>(model);
+std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, int id, std::string& err) {
+    auto s = std::make_unique<Session>(model, id);
     if (!s->init(err)) return nullptr;
     return s;
 }

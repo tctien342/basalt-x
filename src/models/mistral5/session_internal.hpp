@@ -9,18 +9,22 @@
 // the next call, whose position says how many rows were kept, moves the kept state on by those rows (settle).
 #pragma once
 
+#include "basalt/core/conversation_cache.hpp"
 #include "basalt/core/elastic_array.hpp"
 #include "basalt/core/graph.hpp"
 #include "basalt/core/head_draws.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/model/adapter.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/prompt.hpp"
 #include "models/mistral5/state_layout.hpp"
 
 #include <cuda_runtime.h>
 
 #include <functional>
+#include <limits>
 #include <map>
 #include <memory>
 #include <set>
@@ -63,6 +67,9 @@ struct Work {
 /// and back the positions a conversation reaches, in powers of two from kKvBase (an attention row reads every key below
 /// keys_of(), a power of two), lending the tier's copies as they grow; a new conversation gives them back.
 constexpr int64_t kKvBase = 32768;
+/// With a KV pool (--kv-pool-mib) a session backs from nothing in powers of two from this many positions (a conversation of
+/// a few hundred tokens takes a few MiB of the budget, not the 200 of kKvBase).
+constexpr int64_t kPoolBase = 4096;
 bool elastic_kv(int64_t context);
 /// The positions the caches back at start: the whole context, or kKvBase when elastic.
 int64_t kv_start_positions(int64_t context);
@@ -89,7 +96,8 @@ struct Drafts {
 
 class Session final : public model::ModelSession {
 public:
-    explicit Session(Mistral5Model& m) : m_(m), g_(m.geo()) {}
+    /// Slot `id` of the model's sessions; its window scratch is the model's (windows of the sessions run one at a time).
+    Session(Mistral5Model& m, int id) : m_(m), g_(m.geo()), id_(id), w_(m.window_work()), logit_rows_(m.logit_rows()) {}
     ~Session() override;
     bool init(std::string& err);
 
@@ -105,7 +113,14 @@ public:
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;
     int max_window() const override { return m_.drafts() > 0 ? m_.drafts() + 1 : 1; }
-    int max_verify_window() const override { return kRows; }
+    int max_verify_window() const override { return logit_rows_; }
+    // the slots take turns (each window is its own decode_window, ModelSession::decode_batch's default), a read goes in parts
+    // with the other slots' windows between them (qwen4exp's recipe: two chunks a part, windows for 15% of a part's time)
+    int batch_rows() const override { return kRows; }
+    int prefill_window_rows() const override { return 2 * PromptPath::kMaxChunk; }
+    int prefill_alone_rows() const override { return 0; }
+    int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
+    int prefill_decode_share_pct() const override { return 15; }
     bool copy_drafts() const override { return true; }
     std::pair<int, int> routed_experts() const override { return {g_.n_used, g_.n_expert}; }
 
@@ -123,6 +138,14 @@ public:
     bool embed_info(EmbedInfo& info) const override;
     model::Result embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
                         std::vector<float>& out) override;
+
+    // session.cpp: the KV pool (one budget over the model's slots, model.hpp)
+    model::Result kv_back(int64_t positions) override;
+    void kv_trim(int64_t positions) override;
+    std::string kv_pool_line() const override;
+    uint64_t kv_room_wanted(int64_t positions) override;
+    bool kv_lendable() const override;
+    bool kv_lend(int64_t positions) override;
 
     // session_prompt.cpp
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
@@ -143,6 +166,19 @@ private:
     /// Elastic KV: the caches back at least `positions` positions (keys_of of the last one included), the tier lending
     /// its copies when the card is short. Call between windows (no prompt path open).
     bool ensure_positions(int64_t positions, std::string& err);
+    /// ensure_positions without the lent conversation's return (the return itself backs its cells through this).
+    bool grow_positions(int64_t positions, std::string& err);
+    /// The positions a session backs first (kPoolBase with a pool, else kKvBase).
+    int64_t kv_base() const { return m_.kv_pooled() ? kPoolBase : kKvBase; }
+    /// The bytes of cells every cache backs now.
+    uint64_t backed_bytes() const;
+    /// A lent conversation's cells back from the shelf (kv_lend); false with `err` leaves it lent.
+    bool unlend(std::string& err);
+    /// `kv`'s cells (positions of each layer) written into the backed caches.
+    bool upload_cells(const std::vector<core::ConversationKv>& kv, int64_t positions, std::string& err);
+    /// Waits for another session's drafter chain still running on the shared doorbell and tier (their results stay in its
+    /// ds_): the sessions' windows, reads and drafts take turns.
+    void quiesce();
     /// Elastic KV: the cells past what `positions` needs given back, the tier taking the room again.
     void trim_positions(int64_t positions);
     // session_forward.cpp
@@ -177,10 +213,12 @@ private:
 
     Mistral5Model& m_;
     const Geometry& g_;
+    const int id_;                            // the slot: 0 is the solo session (EMB runs there)
     cudaStream_t stream_ = nullptr;
     std::vector<void*> bufs_;
     std::vector<void*> pinned_;
-    Work w_;                                  // a window's
+    Work& w_;                                 // a window's: the model's, one for all slots (windows take turns)
+    const int logit_rows_;                    // rows of logits_ (the slot's window)
     std::vector<SdsaCache> caches_;           // [sparse attention layer]
     SdsaCache mtp_cache_;
     // the DeltaProduct states: kept ([layer][heads][V][K]), a window's after its last row, its convolution histories
@@ -190,7 +228,7 @@ private:
     size_t gs_floats_ = 0;
     std::map<uint64_t, core::CapturedGraph> graphs_;   // by window shape: keys' bound, head rows, rows
     std::set<uint64_t> direct_;
-    float* logits_ = nullptr;                // [kRows][V]
+    float* logits_ = nullptr;                // [logit_rows_][V]
     float* lp_ = nullptr;
     float* tap_ = nullptr;                   // [kRows][E] the last window's rows' final normed states
     float* h_last_ = nullptr;                // [E] the state of the row before mtp_next_
@@ -215,6 +253,8 @@ private:
     std::vector<std::unique_ptr<core::ElasticArray>> kv_ea_;   // elastic KV: every cache's rows and indexer rows
     std::vector<size_t> kv_row_;                                // their bytes a position
     int64_t backed_ = 0;                                        // positions every cache backs
+    int64_t lent_ = 0;                                          // kv_lend: positions of the conversation whose cells wait in shelf_
+    std::vector<core::ConversationKv> shelf_;
     bool elastic_ = false;
     // EMB (--embed-batch): the pass's own DeltaProduct states and attention caches (gs_, gconv_ and caches_ stand in for the
     // conversation's while it runs); body() stops after cut_blocks_ blocks (-1: all); no_mtp_: chunk() leaves the MTP block's rows

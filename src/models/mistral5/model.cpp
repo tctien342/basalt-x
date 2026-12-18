@@ -4,6 +4,8 @@
 #include "models/mistral5/model.hpp"
 
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/prompt.hpp"
+#include "models/mistral5/session_internal.hpp"
 #include "models/mistral5/state_layout.hpp"
 
 #include "basalt/core/expert_tier.hpp"
@@ -12,6 +14,7 @@
 #include "basalt/core/loader.hpp"
 #include "basalt/core/mapped_table.hpp"
 #include "basalt/core/start_refusal.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/vram_reserve.hpp"
@@ -37,18 +40,32 @@ uint64_t mx8_bytes(int64_t rows, int64_t K) { return (uint64_t) rows * (uint64_t
 
 }  // namespace
 
-Mistral5Model::Mistral5Model() = default;
+Mistral5Model::Mistral5Model() : win_(std::make_unique<Work>()) {}
 
 Mistral5Model::~Mistral5Model() {
+    path_.reset();   // (its buffers are the tier's while a read goes on, back before it goes)
     experts_.reset();   // its thread first, then the tier it reads
     tier_.reset();
     if (tier_rows_) cudaFreeHost(tier_rows_);
+    for (void* p : win_bufs_) cudaFree(p);
     for (void* p : dev_) cudaFree(p);
     if (embd_host_) cudaFreeHost(embd_host_);
     if (fd_ >= 0) platform::close_fd(fd_);
 }
 
 model::PeerHooks* Mistral5Model::peer() const { return tier_.get(); }
+
+// The window scratch of the slots, laid once: their windows run one at a time (the engine syncs each before the next starts)
+// and a window keeps nothing in it past its own call.
+bool Mistral5Model::window_init(std::string& err) {
+    if (win_->streams) return true;
+    if (!work_layout(*win_, pack_.geo, kRows, ctx_, &win_bufs_, nullptr)) {
+        *win_ = Work{};
+        err = "out of device memory for the forward's scratch";
+        return false;
+    }
+    return true;
+}
 
 bool Mistral5Model::experts_off() const { return experts_ && experts_->off_card(); }
 
@@ -289,13 +306,34 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // a picture's buffers borrow from the tier while it is read (Session::encode_image); MISTRAL5_VISION_RESERVE=1
     // keeps the reservation beside the tier
     const char* vr = std::getenv("MISTRAL5_VISION_RESERVE");
-    const uint64_t need = session_bytes(g, want, kv_, mtp_, req.embed_batch > 0 ? std::min<int64_t>(req.embed_cap, kEmbedMaxCap) : 0) + ((vr && vr[0] == '1') ? vision_room : 0);
+    // the slots: what they share once and what each has; the KV pool (--kv-pool-mib) apart, held before the tier sizes its copies
+    slots_ = std::clamp(req.sessions, 1, kMaxSlots);
+    kv_per_pos_ = cell_bytes_a_position(g, kv_, mtp_);
+    const char* sl = std::getenv("MISTRAL5_SLOT_LEND");
+    lend_ = sl && sl[0] == '1';
+    uint64_t pool = 0;   // every slot at the whole context is the most it can hold
+    if (elastic_kv(want) && req.kv_pool_mib > 0)
+        pool = std::min<uint64_t>((uint64_t) req.kv_pool_mib * kMiB, (uint64_t) slots_ * (uint64_t) want * kv_per_pos_);
+    const uint64_t need = session_bytes(g, want, kv_, mtp_, req.embed_batch > 0 ? std::min<int64_t>(req.embed_cap, kEmbedMaxCap) : 0,
+                                        slots_, pool > 0) + ((vr && vr[0] == '1') ? vision_room : 0);
     reserve_mib_ = reserve.mib;
-    if (need + (uint64_t) reserve.mib * kMiB > free_b)
-        return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string(need >> 20) +
-                                                            " MiB, " + std::to_string(free_b >> 20) +
-                                                            " MiB available; lower --max-context or use --kv int8")};
+    if (need + pool + (uint64_t) reserve.mib * kMiB > free_b)
+        return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " with " + std::to_string(slots_) +
+                                                            " slot(s) needs " + std::to_string(need >> 20) + " MiB" +
+                                                            (pool > 0 ? " and a KV pool of " + std::to_string(pool >> 20) + " MiB" : std::string()) + ", " +
+                                                            std::to_string(free_b >> 20) +
+                                                            " MiB available; lower --max-context, --max-running or --kv-pool-mib, or use --kv int8")};
     ctx_ = want;
+    if (pool > 0) {   // a floor of pages for the slots' caches: the tier then sizes its copies beside it
+        const uint64_t gran = core::vmm::supported() ? core::vmm::granularity() : 0;
+        if (gran == 0) return fail("--kv-pool-mib needs virtual memory management (use --kv-pool-mib 0)");
+        if (!kv_res_.hold(pool, gran, core::vmm_page_source(), err)) return fail("the KV pool: " + err);
+        pooled_ = true;
+        basalt::log::info("basalt mistral5", "KV pool: %.0f MiB held for %d slot(s) (%.0f thousand positions at %llu bytes)",
+                          (double) kv_res_.floor_bytes() / (double) kMiB, slots_,
+                          (double) kv_res_.floor_bytes() / (double) kv_per_pos_ / 1000.0, (unsigned long long) kv_per_pos_);
+    }
+    kv_budget_.open(pooled_ ? kv_res_.floor_bytes() : 0, slots_);
     if (!open_tier(req, need, free_b, reads, err)) return fail(err);
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
@@ -369,14 +407,18 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     return true;
 }
 
-model::Result Mistral5Model::attach(const model::LoadRequest& req, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
+model::Result Mistral5Model::attach(const model::LoadRequest&, std::vector<std::unique_ptr<model::ModelSession>>& sessions) {
     std::string err;
     if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err)))
         return {model::Status::Error, "mistral5: " + err};
-    (void) req;
-    auto s = make_session(*this, err);
-    if (!s) return {model::Status::Error, "mistral5: " + err};
-    sessions.push_back(std::move(s));
+    // one prompt path for the slots; each session takes its turn on it and ends it before it decodes (Session::prompt_end)
+    path_ = std::make_unique<PromptPath>(*this);
+    if (!path_->init(err)) return {model::Status::Error, "mistral5: " + err};
+    for (int i = 0; i < slots_; ++i) {
+        auto s = make_session(*this, i, err);
+        if (!s) return {model::Status::Error, "mistral5: " + err};
+        sessions.push_back(std::move(s));
+    }
     for (auto& x : sessions)
         if (model::Result r = x->prepare(); !r.ok()) return r;
     return {};

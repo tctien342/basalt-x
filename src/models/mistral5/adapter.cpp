@@ -1,6 +1,7 @@
 // Mistral 5 adapter: registers the architecture, validates and describes the file from its `mistral5.*` metadata, and
 // loads the pack into a Mistral5Model.
 #include "basalt/artifact/gguf_reader.hpp"
+#include "basalt/log.hpp"
 #include "basalt/model/flags.hpp"
 #include "basalt/program/options.hpp"
 #include "models/mistral5/meta.hpp"
@@ -52,11 +53,21 @@ public:
     }
     // one card, or the experts' blocks of layers on peer cards
     program::GpuModes gpu_modes() const override { return {5, 0, 0}; }
-    int max_slots() const override { return 1; }
+    // The slots take turns on the card (one window each, a read between them: model.hpp), over one KV budget (--kv-pool-mib)
+    int max_slots() const override { return kMaxSlots; }
+    // every request runs in a slot over the pool, a lone one too (the engine's continuous model: the loop guard, per-slot
+    // sampling and think_wide, checkpoints and parking apply as they do to Qwen4)
+    bool pooled_slots(const program::CommonOptions&) const override { return true; }
+    // the prompt path lends the expert tier the windows use: a read goes in parts on the serving thread between the windows
+    bool reads_beside(const program::CommonOptions&) const override { return false; }
     // --kv: the sparse attention's caches, the release's FP8 rows or int8 rows of the same size
     model::KvFormats kv_formats() const override { return {{"fp8"}, {"int8"}}; }
     std::optional<int> finish_flags(program::CommonOptions& o) const override {
         if (const auto code = model::check_kv(kv_formats(), o.kv, "basalt mistral5")) return code;
+        if (o.kv_floor != 0) {   // the shared flag's token count is not this pool's unit
+            basalt::log::error("basalt mistral5", "--kv-pool is not used here: the slots' KV budget is --kv-pool-mib");
+            return 2;
+        }
         // the MTP block drafts its depth of tokens after the anchor unless --spec caps it
         if (!o.spec_given) o.spec = 4;
         return std::nullopt;

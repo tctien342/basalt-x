@@ -50,7 +50,10 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
 }
 
 // The prompt path's room back to the tier, before windows decode.
-bool Session::prompt_end(std::string& err) { return prompt_->end(stream_, err); }
+bool Session::prompt_end(std::string& err) {
+    quiesce();
+    return prompt_->end(stream_, err);
+}
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
 // a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
@@ -65,6 +68,7 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     if (stale_ && r.pos > 0) return stale();
     if (r.pos + r.n_tokens > m_.context()) return {model::Status::Refused, "mistral5: the prompt runs past the context"};
     std::string err;
+    quiesce();
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
     if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
     if (elastic_) {   // the whole prompt's positions backed before its chunks borrow from the tier
@@ -164,6 +168,7 @@ model::Result Session::prefill_embeddings(const float* rows, int n_rows, int64_t
     if (n_rows < 1) return {model::Status::Error, "mistral5: a picture of no rows"};
     if (pos + n_rows > m_.context()) return {model::Status::Refused, "mistral5: the prompt runs past the context"};
     std::string err;
+    quiesce();
     stale_ = true;
     if (!settle(pos, err)) return {model::Status::Error, "mistral5: " + err};
     if (elastic_ && pos + n_rows > backed_) {
