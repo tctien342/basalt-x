@@ -217,7 +217,10 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
     }
     if (nc == 0) return {};
     bool ok[kMaxSlots];
-    if (!settle_batch(cand, cpos, nc, ok, err)) return {model::Status::Error, "mistral5: settling the windows: " + err};
+    {
+        M5_PHASE(dw_settle, stream_);
+        if (!settle_batch(cand, cpos, nc, ok, err)) return {model::Status::Error, "mistral5: settling the windows: " + err};
+    }
     Session* ss[kMaxSlots];
     int ks[kMaxSlots], idx[kMaxSlots];
     int nb = 0, steps = 0;
@@ -255,6 +258,8 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
     if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     uint64_t key = (uint64_t) steps | (uint64_t) nb << 4;
     for (int i = 0; i < nb; ++i) key |= (uint64_t) (ss[i]->id_ & 0xff) << (8 + 8 * i);
+    M5_GRAPH_TAG(phase::tag_of((uint64_t) (uintptr_t) this, 0x4d5442, key));   // (spans counted in the window that ends next)
+    M5_PHASE(dw_mtp_draft, stream_);
     try {
         auto it = ds_.bgraphs.find(key);
         if (it != ds_.bgraphs.end()) {
