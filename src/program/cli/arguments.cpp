@@ -279,6 +279,7 @@ std::optional<int> store_flag(const model::FlagRow& row, const model::FlagValue&
     case Flag::kv_resident: o.kv_resident = v.number; break;
     case Flag::embed_batch: o.embed_batch = std::clamp<long long>(v.number, 0LL, 16LL); break;
     case Flag::embed_cap: o.embed_cap = std::clamp<long long>(v.number, 16LL, 1024LL); break;
+    case Flag::kv_pool_mib: o.kv_pool_mib = std::max<long long>(v.number, 0LL); break;
     case Flag::ple_io: o.ple_io = text; break;
     case Flag::spec: o.spec = (int) v.number; o.spec_given = true; break;
     case Flag::spec_oracle: o.spec_oracle = text; break;

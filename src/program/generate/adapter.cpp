@@ -448,6 +448,7 @@ bool load_request(const basalt::program::CommonOptions& o, const basalt::core::M
     lreq.diag_rows = o.diag_rows;
     lreq.embed_batch = o.embed_batch;
     lreq.embed_cap = o.embed_cap;
+    lreq.kv_pool_mib = o.kv_pool_mib;
     return true;
 }
 
