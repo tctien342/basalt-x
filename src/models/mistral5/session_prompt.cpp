@@ -7,6 +7,7 @@
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace basalt::models::mistral5 {
@@ -57,8 +58,13 @@ bool Session::prompt_end(std::string& err) {
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
 // a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// MISTRAL5_CHUNK_FROM=N (read once, N >= 1) replaces kCopiedFrom: a measurement knob for where the two paths cross.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
+    static const int kCopiedFrom = [] {
+        const char* v = std::getenv("MISTRAL5_CHUNK_FROM");
+        const long n = v ? std::strtol(v, nullptr, 10) : 0;
+        return n >= 1 && n <= 1 << 20 ? (int) n : 320;
+    }();
     return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
 }
 
