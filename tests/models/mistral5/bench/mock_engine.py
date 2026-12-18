@@ -7,6 +7,7 @@ import hashlib, json, os, select, sys, time
 seq = 0
 seen = set()
 GARBAGE = os.environ.get("MOCK_GARBAGE") == "1"
+DIVERGE = os.environ.get("MOCK_DIVERGE") == "1"   # greedy tokens of batch slot 1 differ from the solo run (an unpinned expert tier)
 buf = b""
 
 
@@ -95,7 +96,10 @@ def main():
             for b in list(live):
                 s = live[b]
                 k = min(3, s["left"])
-                s["out"] += toks(s["ids"], k, s["kv"], s["n"]); s["n"] += k; s["left"] -= k; s["win"] += 1; s["off"] += 3; s["acc"] += k - 1
+                nt = toks(s["ids"], k, s["kv"], s["n"])
+                if DIVERGE and b == 1 and float(s["kv"].get("temperature", "1")) == 0:
+                    nt = [t + 1 for t in nt]
+                s["out"] += nt; s["n"] += k; s["left"] -= k; s["win"] += 1; s["off"] += 3; s["acc"] += k - 1
                 sys.stdout.write("BT %d %s\n" % (b, " ".join(map(str, s["out"][-k:]))))
                 window(b, 4, len(s["ids"]) + s["n"])
                 if s["left"] <= 0:
@@ -126,6 +130,8 @@ def main():
             sys.stdout.write("DONE %d %d %.1f %.1f length %d %d %d\n" % (max_new, len(ids), pms, (time.time() - t0) * 1000, max_new * 2 // 3, max_new, resume))
         else:
             sys.stdout.write("T %d\nBADM %d 1\n" % (out[0], slot))
+            if DIVERGE and slot == 1 and float(kv.get("temperature", "1")) == 0:
+                out = [t + 1 for t in out]
             live[slot] = {"left": max_new - 1, "ids": ids, "kv": kv, "acc": 0, "off": 0, "n": 1, "pos": len(ids), "win": 0, "out": out[:1]}
             if max_new == 1:
                 sys.stdout.write("BDONE %d 1 length 0.0 0 0 0\n" % slot); del live[slot]

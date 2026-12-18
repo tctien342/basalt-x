@@ -11,13 +11,16 @@ step returns (the plan frees the GPU first and never runs a second engine). Outp
 
 Scenarios (one engine per `run`; the plan picks the engine arguments):
   prefill  cold + warm re-send of a 4K and a 64K prompt (steps cold4k,warm4k,cold64k,warm64k; --steps to pick). Each request is greedy, 32 new tokens: the timing and the validity reference in one.
-  decode   --slots 1,2,4 (default): 3 x (256 tokens, temperature 1.0, min_p 0.005, seed fixed) of 1024-token fixture prompts, one per slot; then the greedy 32-token reference alone and together.
+  decode   --slots 1,2,4 (default): 3 x (256 tokens, temperature 1.0, min_p 0.005, seed fixed) of 1024-token fixture prompts, one per slot; then the greedy 32-token alone and together (INFO only).
+  identity --id-slots 2,4: ONLY in an engine run with `--diag-tier-frozen --diag-tier-vram 100` (the repo's batch_gpu_test pinning: one expert placement for alone and together): the greedy 32-token
+           reference of each prompt alone, then the slots together; FAIL when any slot differs. This is the only together = alone verdict.
   long     one slot at 256K (cold greedy, warm sampled decode with the tier counters, warm greedy) + 4 slots filled to 128K each (greedy 256 tokens). Needs `--kv-host-cells` in the engine args.
   long512  4 slots filled to 520000 tokens each (release candidate; a fresh engine; the plan runs it for --long).
   nsys     (--nsys-session NAME; the engine runs under `nsys launch`) one 4K prefill and 192 decode tokens (~64 windows) captured: rows in scenario `nsys`, never timing rows.
 Validity (every prefill/decode/long row): the head of the output, the hash of its greedy ids, and a verdict: FAIL on <unk>/id 0, ids out of the vocabulary, a token repeated in more than half
-of the output, mostly control tokens, empty output, U+FFFD / non-printable text; FAIL when the greedy hash differs from the in-run reference (warm = cold; together = alone) or from
---ref-dir/<scenario>.json. A FAIL row is invalid: slice.py never reports it as a win.
+of the output, mostly control tokens, empty output, U+FFFD / non-printable text; FAIL when the greedy hash differs from the in-run reference (warm = cold; together = alone in the identity scenario) or from
+--ref-dir/<scenario>.json. In the timing arms (decode) the expert tier adapts, the placement differs between runs and greedy diverges legitimately: together != alone and the stored hash are
+recorded as validity.info and never make a row INVALID. A FAIL row is invalid: slice.py never reports it as a win.
 """
 import argparse, atexit, ctypes, hashlib, http.client, http.server, importlib.util, json, os, re, shlex, signal, statistics, subprocess, sys, threading, time, unicodedata, urllib.parse
 from collections import Counter
@@ -270,7 +273,7 @@ class Bench:
         self.rows.write(json.dumps(row) + "\n"); self.rows.flush()
         v = validity["verdict"] if validity else "-"
         print("ROW\t%s\t%s\t%s %s" % (name, status if status != "OK" else ("FAIL" if v == "FAIL" else "INFO"), json.dumps(metrics)[:220], ("; ".join(validity["reasons"]) if validity and validity["reasons"] else "")), flush=True)
-        if validity and validity.get("hash") and validity["verdict"] == "PASS" and scenario in ("prefill", "decode", "long"):
+        if validity and validity.get("hash") and validity["verdict"] == "PASS" and scenario in ("prefill", "decode", "long", "identity"):
             self.refs_out.setdefault(scenario, {})[name] = validity["hash"]
 
     def can_afford(self, secs):
@@ -341,7 +344,7 @@ def sc_decode(b, eng, a, pool, bi):
         def fn(n=n):
             base = [fixture_prompt(a.fixtures, names[j % 3], a.prompt_tokens, 0) for j in range(n)]
             alone = [eng.solo(p, 32)["toks"] for p in base]                                  # the greedy reference of each prompt, alone in slot 0
-            reasons, runs, acc, off = [], [], 0, 0
+            reasons, info, runs, acc, off = [], [], [], 0, 0
             for _ in range(a.repeats):
                 run_no[0] += 1
                 jobs = [(j, fixture_prompt(a.fixtures, names[j % 3], a.prompt_tokens, run_no[0] * 4 + j + 1)) for j in range(n)]   # a unique prompt each run: no prefix reuse in the timing
@@ -352,7 +355,7 @@ def sc_decode(b, eng, a, pool, bi):
             tog, _ = eng.batch(bi, list(enumerate(base)), 32, GREEDY)
             for j in range(n):
                 if tog[j][:32] != alone[j][:32]:
-                    reasons.append("slot %d together != alone (greedy 32 tokens)" % j)
+                    info.append("slot %d together != alone (greedy 32 tokens; adaptive tier, not a verdict)" % j)
             med = lambda k: round(statistics.median(r[k] for r in runs), 2)
             m = {"slots": n, "spec": a.spec, "prompt_tokens": a.prompt_tokens, "max_new": a.max_new, "tokens": runs[0]["tokens"], "agg_tok_s": med("agg_tok_s"), "decode_tok_s": med("decode_tok_s"),
                  "per_slot_tok_s": round(med("decode_tok_s") / n, 2), "mtp_accept": round(acc / off, 4) if off else None, "runs": [r["agg_tok_s"] for r in runs]}
@@ -360,10 +363,33 @@ def sc_decode(b, eng, a, pool, bi):
             v = judge(ids=alone[0], extra=reasons)
             v["hash"] = hash_ids([t for x in alone for t in x[:32]])
             if ref and v["hash"] != ref:
-                v["reasons"].append("greedy hash %s differs from the stored reference %s" % (v["hash"], ref)); v["verdict"] = "FAIL"
+                info.append("greedy hash %s differs from the stored reference %s (adaptive tier, not a verdict)" % (v["hash"], ref))
+            v["info"] = info
             return m, v
         b.timed(eng, "decode.slots%d.spec%s" % (n, a.spec), "decode", {"slots": n, "spec": a.spec, "temperature": 1.0, "min_p": 0.005}, fn, est_s=30 * n)
     b.residency(eng, "after_decode")
+
+
+def sc_identity(b, eng, a, pool, bi):
+    """together == alone with ONE pinned expert placement (the engine runs --diag-tier-frozen --diag-tier-vram 100): the only place this is a verdict"""
+    names = ("conv", "struct", "prose")
+    eng.solo(fixture_prompt(a.fixtures, "prose", 256, 99), 16)   # warm-up (graphs), not recorded
+    for n in [int(x) for x in a.id_slots.split(",")]:
+        def fn(n=n):
+            base = [fixture_prompt(a.fixtures, names[j % 3], a.prompt_tokens, 0) for j in range(n)]
+            alone = [eng.solo(p, 32)["toks"] for p in base]
+            tog, _ = eng.batch(bi, list(enumerate(base)), 32, GREEDY)
+            reasons = [x for t in tog.values() for x in check_ids(t)]
+            diff = [j for j in range(n) if tog[j][:32] != alone[j][:32]]
+            reasons += ["slot %d together != alone (greedy 32 tokens, pinned tier)" % j for j in diff]
+            v = judge(ids=alone[0], extra=reasons)
+            v["hash"] = hash_ids([t for x in alone for t in x[:32]])
+            ref = b.ref("identity", "identity.slots%d" % n)
+            if ref and v["hash"] != ref:
+                v["reasons"].append("greedy hash %s differs from the stored reference %s" % (v["hash"], ref)); v["verdict"] = "FAIL"
+            return {"slots": n, "prompt_tokens": a.prompt_tokens, "tokens": 32, "slots_identical": n - len(diff), "slots_differ": len(diff)}, v
+        b.timed(eng, "identity.slots%d" % n, "identity", {"slots": n, "spec": a.spec, "pinned": True}, fn, est_s=25 * n)
+    b.residency(eng, "after_identity")
 
 
 def sc_long(b, eng, a, pool, bi):
@@ -494,24 +520,32 @@ def run_bridge(a):
     for i, tgt in enumerate((200, 2000)):    # warm-up: the bridge's system prefix and the kernels, not recorded
         chat(base, alias, [{"role": "user", "content": filler("[m5n-bench warm %d] answer in one word: done." % tgt, int(tgt / ratio), 900 + i)}], max_tokens=8, temperature=0, reasoning_effort="low")
     text = filler("[m5n-bench agent] Below is a short log. Read it, then answer in one word: done.", int(800 / ratio), 1500 + a.seed)
+    nonce = os.urandom(6).hex()   # a prompt nothing can match: the nonce is the very first line of the system message (and of the user text), unique to this run
+    cold_text = filler("[m5n-bench agent cold %s] Below is a short log. Read it, then answer in one word: done." % nonce, int(800 / ratio), 2500 + a.seed)
     live = a.engine_log
-    cold_hash = None
-    for kind in ("cold", "warm"):
+    first_hash = None
+    # first = the first send of the agent prompt (the bridge's own prefix and the warm-up's tokens may be reused); warm = the re-send; cold = a TRUE prefix miss (nonce first)
+    for name, kind, txt, nonce_sys in (("prefill.agent1k5_first", "first", text, None), ("prefill.agent1k5.warm", "warm", text, None), ("prefill.agent1k5_cold", "cold", cold_text, nonce)):
         o0 = os.path.getsize(live) if live and os.path.exists(live) else 0
-        r = chat(base, alias, [{"role": "user", "content": text}], max_tokens=48, temperature=0, reasoning_effort="low")
+        msgs = ([{"role": "system", "content": "[m5n-bench nonce %s]" % nonce_sys}] if nonce_sys else []) + [{"role": "user", "content": txt}]
+        r = chat(base, alias, msgs, max_tokens=48, temperature=0, reasoning_effort="low")
         time.sleep(0.5)
         o1 = os.path.getsize(live) if live and os.path.exists(live) else 0
         log = {"file": a.log_name, "start": o0, "end": o1} if live else None
-        name = "prefill.agent1k5." + kind
         if r["error"]:
             b.emit(name, "prefill", {"kind": kind}, {}, None, log, "ERROR", r["error"]); continue
         t = r["timings"] or {}
         body = (r["reasoning"] or "") + "\n" + (r["text"] or "")
-        v = judge(text=body, ref=cold_hash if kind == "warm" else b.ref("prefill", name), ref_what="the cold run's" if kind == "warm" else "the stored reference")
-        cold_hash = v["hash"] if kind == "cold" else cold_hash
-        v["head"] = body.replace("\n", " ")[:80]
         pn, cn = t.get("prompt_n"), t.get("cache_n") or 0
-        b.emit(name, "prefill", {"kind": kind, "via": "bridge"}, {"prompt_tokens": (pn or 0) + cn, "prompt_n": pn, "reused": cn, "read_tok_s": t.get("prompt_per_second"), "ttft_s": r["ttft"], "wall_s": r["wall"]}, v, log)
+        extra = []
+        if kind == "cold" and cn > 0:
+            extra.append("not a prefix miss: %d of %d prompt tokens were reused (a true cold row needs 0)" % (cn, (pn or 0) + cn))
+        v = judge(text=body, ref=first_hash if kind == "warm" else (b.ref("prefill", name) if kind == "first" else None),
+                  ref_what="the first send's" if kind == "warm" else "the stored reference", extra=extra)
+        if kind == "first":
+            first_hash = v["hash"]
+        v["head"] = body.replace("\n", " ")[:80]
+        b.emit(name, "prefill", {"kind": kind, "via": "bridge", "nonce": nonce_sys}, {"prompt_tokens": (pn or 0) + cn, "prompt_n": pn, "reused": cn, "read_tok_s": t.get("prompt_per_second"), "ttft_s": r["ttft"], "wall_s": r["wall"]}, v, log)
     b.save_refs()
     if srv:
         srv.stop()
@@ -533,9 +567,10 @@ class MockHttp:
                 elif self.path == "/detokenize":
                     out = {"content": " ".join("w%d" % t for t in req["tokens"])}
                 else:
-                    txt = req["messages"][0]["content"]; hit = txt in seen; seen.add(txt)
+                    txt = "\n".join(m["content"] for m in req["messages"]); hit = txt in seen; seen.add(txt)
+                    nonce = req["messages"][0]["content"].startswith("[m5n-bench nonce") and os.environ.get("MOCK_COLD_REUSE") != "1"   # a true miss reuses nothing (MOCK_COLD_REUSE=1: the bridge's own prefix is reused)
                     chunks = [{"choices": [{"delta": {"content": "done. mock answer text for the dry run"}}]},
-                              {"choices": [], "usage": {"completion_tokens": 8}, "timings": {"prompt_n": 40 if hit else len(txt) // 4, "cache_n": 700 if hit else 666, "prompt_per_second": 900.0}}]
+                              {"choices": [], "usage": {"completion_tokens": 8}, "timings": {"prompt_n": 40 if hit else len(txt) // 4, "cache_n": 700 if hit else 0 if nonce else 666, "prompt_per_second": 900.0}}]
                     self.send_response(200); self.send_header("Content-Type", "text/event-stream"); self.end_headers()
                     for c in chunks:
                         self.wfile.write(("data: %s\n\n" % json.dumps(c)).encode())
@@ -585,6 +620,8 @@ def run_engine(a, extra):
         if any("phase_log" in x for x in extra) or env.get("MISTRAL5_PHASE") == "1":
             raise SystemExit("--phase off with phase_log / MISTRAL5_PHASE=1 in the engine arguments")
         env["MISTRAL5_PHASE"] = "0"
+    if "identity" in a.scenario.split(",") and not ("--diag-tier-frozen" in extra and "--diag-tier-vram" in extra):
+        raise SystemExit("scenario identity needs --diag-tier-frozen and --diag-tier-vram N in the engine arguments (one expert placement for alone and together)")
     if a.mock:
         cmd = [sys.executable, str(HERE / "mock_engine.py")]
         env["BENCH_SMI"] = "mock"
@@ -606,6 +643,8 @@ def run_engine(a, extra):
                 sc_prefill(b, eng, a, pool)
             elif sc == "decode":
                 sc_decode(b, eng, a, pool, bi)
+            elif sc == "identity":
+                sc_identity(b, eng, a, pool, bi)
             elif sc in ("long", "long512"):
                 sc_long(b, eng, a, pool, bi)
             elif sc == "nsys":
@@ -625,7 +664,7 @@ def main():
     sub = ap.add_subparsers(dest="cmd", required=True)
     r = sub.add_parser("run"); r.add_argument("--scenario", required=True); r.add_argument("--arm", required=True); r.add_argument("--out-dir", required=True)
     r.add_argument("--engine"); r.add_argument("--model"); r.add_argument("--mock", action="store_true"); r.add_argument("--spec", type=int)
-    r.add_argument("--max-context", type=int, default=131072); r.add_argument("--max-running", type=int, default=4); r.add_argument("--slots", default="1,2,4")
+    r.add_argument("--max-context", type=int, default=131072); r.add_argument("--max-running", type=int, default=4); r.add_argument("--slots", default="1,2,4"); r.add_argument("--id-slots", default="2,4")
     r.add_argument("--repeats", type=int, default=3); r.add_argument("--max-new", type=int, default=256); r.add_argument("--prompt-tokens", type=int, default=1024)
     r.add_argument("--steps", default="cold4k,warm4k,cold64k,warm64k"); r.add_argument("--budget-s", type=float, default=0); r.add_argument("--ref-dir", default="")
     r.add_argument("--scale", type=float, default=1.0, help="multiplies every prompt size (the dry run uses a small one)"); r.add_argument("--seed", type=int, default=5150)

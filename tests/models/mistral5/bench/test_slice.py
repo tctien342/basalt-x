@@ -60,7 +60,7 @@ def span(data, name):
 PASS_V = lambda h: {"verdict": "PASS", "reasons": [], "hash": h, "head": "ids 5,6,7", "head_ids": [5, 6, 7]}
 
 
-def make_run(root, rid, boost=1.0, error=False, f2off_hash=None, no_off=False):
+def make_run(root, rid, boost=1.0, error=False, f2off_hash=None, no_off=False, id_fail=False):
     run = root / rid; run.mkdir(parents=True)
     shutil.copy(HERE / "fixtures" / "engine.log", run / "engine-A.log")
     data = (run / "engine-A.log").read_bytes()
@@ -83,11 +83,17 @@ def make_run(root, rid, boost=1.0, error=False, f2off_hash=None, no_off=False):
         if not no_off:   # arm B4: phase OFF decode rows (no engine log lines), the headline S1 / S2m source
             for name, m in (("decode.slots1.spec4", {"slots": 1, "spec": 4, "agg_tok_s": 80.0 * boost, "decode_tok_s": 84.0, "mtp_accept": 0.62, "tokens": 256}),
                             ("decode.slots2.spec4", {"slots": 2, "spec": 4, "agg_tok_s": 120.0 * boost, "decode_tok_s": 125.0, "mtp_accept": 0.6, "tokens": 512})):
-                f.write(json.dumps({"name": name, "scenario": "decode", "arm": "B4", "phase": "off", "status": "OK", "note": "", "params": {}, "metrics": m, "validity": PASS_V("ddd"), "log": None, "t": 0}) + "\n")
+                v = PASS_V("ddd")
+                if name == "decode.slots2.spec4":   # the unpinned timing arm: together != alone is INFO, the row stays valid
+                    v["info"] = ["slot 1 together != alone (greedy 32 tokens; adaptive tier, not a verdict)"]
+                f.write(json.dumps({"name": name, "scenario": "decode", "arm": "B4", "phase": "off", "status": "OK", "note": "", "params": {}, "metrics": m, "validity": v, "log": None, "t": 0}) + "\n")
+        for n, bad in ((2, id_fail), (4, False)):   # arm ID: the pinned identity rows, a mismatch there is a FAIL
+            v = PASS_V("iii"); v["verdict"] = "FAIL" if bad else "PASS"; v["reasons"] = ["slot 1 together != alone (greedy 32 tokens, pinned tier)"] if bad else []
+            f.write(json.dumps({"name": "identity.slots%d" % n, "scenario": "identity", "arm": "ID", "phase": "off", "status": "OK", "note": "", "params": {}, "metrics": {"slots": n, "slots_differ": int(bad)}, "validity": v, "log": None, "t": 0}) + "\n")
         for name, sc, m, v, lg in rows:
             f.write(json.dumps({"phase": "on", "name": name, "scenario": sc, "arm": "f2off" if (f2off_hash and name == "prefill.cold4k" and v and v["hash"] == f2off_hash) else "A", "status": "ERROR" if name == "long.fill4x128k" else "OK", "note": "engine exited" if name == "long.fill4x128k" else "",
                                 "params": {"label": "after_load"} if sc == "residency" else {}, "metrics": m, "validity": v, "log": lg, "t": 0}) + "\n")
-    subprocess.run([sys.executable, str(HERE / "slice.py"), "meta", "--run-dir", str(run), "--cand", str(root), "--expect", "prefill,decode,long", "--flags", "--gpu 0,1"], check=True)
+    subprocess.run([sys.executable, str(HERE / "slice.py"), "meta", "--run-dir", str(run), "--cand", str(root), "--expect", "prefill,decode,long,identity", "--flags", "--gpu 0,1"], check=True)
     return run
 
 
@@ -125,9 +131,19 @@ def main():
         no_off = make_run(root, "noff-1-20261217T000000Z", no_off=True); build(no_off, no_index=True)
         dn = json.loads((no_off / "run.json").read_text())
         check(dn["headline"]["S1"] is None and dn["headline"]["S2m"] is None and dn["scenarios"]["decode.slots1.spec4@phase-on"]["qfn"] == {}, "no phase-off decode row: no headline S1, no QFN delta from the phase-on row")
+        check(d1["residency"]["engine"]["A"]["facts"].get("vram_expert_tier_last") == 105 and d1["residency"]["engine"]["A"]["facts"].get("experts_per_layer") == 512, "the real engine line 'VRAM expert tier 9.48 GiB, 105 of 512 experts per layer' is parsed", str(d1["residency"]["engine"]["A"]["facts"]))
+        i2 = d1["scenarios"]["decode.slots2.spec4"]
+        check(i2["valid"] and i2["validity"]["verdict"] == "PASS" and i2["info"] and "info:" in (r1 / "slices" / "B.md").read_text() and d1["validity"]["failed"] and all(not x["name"].startswith("decode.slots2.spec4") for x in d1["validity"]["failed"]),
+              "a together != alone mismatch in a timing arm is INFO: the row stays valid, the slice shows it, it is not in the INVALID list", str(i2["info"]))
+        check(d1["scenarios"]["identity.slots2"]["valid"] and d1["scenarios"]["identity.slots4"]["valid"] and "identity.slots4" in (r1 / "slices" / "B.md").read_text() and "identity.slots4" in (r1 / "slices" / "lead.md").read_text()
+              and "identity.slots4" not in (r1 / "slices" / "A.md").read_text() and d1["complete"], "identity rows (arm ID, phase off): in the B and lead slices, the group is expected and present")
+        idf = make_run(root, "idf-1-20261217T010000Z", id_fail=True); build(idf, no_index=True)
+        di = json.loads((idf / "run.json").read_text())
+        check(not di["scenarios"]["identity.slots2"]["valid"] and any(x["name"] == "identity.slots2" for x in di["validity"]["failed"]) and di["scenarios"]["identity.slots2"]["qfn"] == {} and di["scenarios"]["identity.slots2"]["delta"] == {},
+              "a together != alone mismatch in the ID arm is a FAIL: identity.slots2 INVALID", str(di["validity"]["failed"])[:160])
         check("[phase-off]" in (r1 / "slices" / "B.md").read_text() and "[phase-on]" in (r1 / "slices" / "B.md").read_text() and "[phase-on]" in (r1 / "slices" / "A.md").read_text(), "step lines are labeled phase-on / phase-off")
         sl = {o: json.loads((r1 / "slices" / (o + ".json")).read_text()) for o in ("A", "B", "C", "lead")}
-        check(all(k.startswith("prefill") for k in sl["A"]["entries"]) and all(k.startswith("decode") for k in sl["B"]["entries"]) and all(k.startswith("long") for k in sl["C"]["entries"]), "slice entries by owner scenario")
+        check(all(k.startswith("prefill") for k in sl["A"]["entries"]) and all(k.startswith(("decode", "identity")) for k in sl["B"]["entries"]) and all(k.startswith("long") for k in sl["C"]["entries"]), "slice entries by owner scenario")
         ids = lambda o: {i for e in sl[o]["entries"].values() for i in e["phases"]}
         check(ids("A") and all(i.startswith("pf.") for i in ids("A")) and all(i.startswith("dw.") for i in ids("B")) and ids("C") and all(i.startswith(("kv.", "ex.")) for i in ids("C")), "slice phase ids by owner prefix", "%s %s %s" % (sorted(ids("A"))[:2], sorted(ids("B"))[:2], sorted(ids("C"))[:2]))
         check(len(sl["A"]["top5_phases"]) == 5 and sl["A"]["top5_phases"][0]["id"] == "pf.chunk", "top 5 phases by ms", str(sl["A"]["top5_phases"][:2]))
@@ -167,17 +183,42 @@ def main():
             check(p.returncode == 0, "bench.py bridge --mock", (p.stdout + p.stderr)[-300:])
             p = subprocess.run([sys.executable, str(HERE / "bench.py"), "detok", "--mock", "--out-dir", str(run)], capture_output=True, text=True, timeout=60)
             check(p.returncode == 0 and "heads decoded" in p.stdout, "bench.py detok --mock", p.stdout.strip()[-100:])
+            idb = [sys.executable, str(HERE / "bench.py"), "run", "--mock", "--arm", "ID", "--phase", "off", "--spec", "4", "--scale", "0.01", "--repeats", "1", "--max-new", "24", "--out-dir", str(run), "--scenario", "identity"]
+            p = subprocess.run(idb + ["--", "--diag-tier-frozen", "--diag-tier-vram", "100"], capture_output=True, text=True, timeout=300)
+            check(p.returncode == 0, "bench.py --mock run, arm ID (identity, pinned flags)", (p.stdout + p.stderr)[-200:])
+            p = subprocess.run(idb[:-4] + ["--arm", "IDx", "--out-dir", str(run), "--scenario", "identity"], capture_output=True, text=True, timeout=60)
+            check(p.returncode != 0 and "diag-tier-frozen" in (p.stdout + p.stderr), "scenario identity is refused without --diag-tier-frozen --diag-tier-vram in the engine arguments", (p.stdout + p.stderr)[-120:])
             rows = [json.loads(ln) for ln in (run / "rows.jsonl").read_text().splitlines()]
             names = {r["name"]: r for r in rows}
-            need = ["prefill.cold4k", "prefill.warm4k", "decode.slots1.spec4", "decode.slots4.spec4", "long.s256k.prefill", "long.s256k.decode", "long.fill4x128k", "prefill.agent1k5.cold", "prefill.agent1k5.warm"]
+            cold = names["prefill.agent1k5_cold"]
+            check(cold["metrics"]["reused"] == 0 and cold["validity"]["verdict"] == "PASS" and names["prefill.agent1k5_first"]["metrics"]["reused"] > 0 and names["prefill.agent1k5.warm"]["metrics"]["reused"] > 0,
+                  "bridge arm: first (partial reuse), warm (reuse), a TRUE cold row with 0 reused tokens, PASS", str(cold["metrics"]))
+            check(names["identity.slots2"]["validity"]["verdict"] == "PASS" and names["identity.slots4"]["validity"]["verdict"] == "PASS" and names["identity.slots4"]["metrics"]["slots_differ"] == 0, "mock identity rows: PASS, every slot together == alone")
+            need = ["prefill.cold4k", "prefill.warm4k", "decode.slots1.spec4", "decode.slots4.spec4", "long.s256k.prefill", "long.s256k.decode", "long.fill4x128k", "prefill.agent1k5_first", "prefill.agent1k5_cold", "prefill.agent1k5.warm"]
             check(all(n in names and names[n]["status"] == "OK" for n in need), "mock rows for every scenario", str([n for n in need if n not in names or names[n]["status"] != "OK"]))
             check(all(r["validity"]["verdict"] == "PASS" for r in rows if r["validity"]), "mock run: every validity PASS", str([(r["name"], r["validity"]["reasons"]) for r in rows if r["validity"] and r["validity"]["verdict"] != "PASS"])[:300])
             check(all(r["validity"]["hash"] and r["validity"]["head"] for r in rows if r["validity"]), "every judged row has a head and a greedy hash")
             check((run / "refs-out" / "prefill.json").exists() and (run / "refs-out" / "decode.json").exists(), "refs-out/<scenario>.json written")
-            subprocess.run([sys.executable, str(HERE / "slice.py"), "meta", "--run-dir", str(run), "--cand", str(root), "--expect", "prefill,decode,long"], check=True)
+            subprocess.run([sys.executable, str(HERE / "slice.py"), "meta", "--run-dir", str(run), "--cand", str(root), "--expect", "prefill,decode,long,identity"], check=True)
             p = build(run)
             md = json.loads((run / "run.json").read_text())
             check(p.returncode == 0 and md["complete"] and md["headline"]["S1"] and md["scenarios"]["decode.slots2.spec4@phase-on"]["phases"].get("dw.router") and not md["scenarios"]["decode.slots2.spec4"]["phases"], "mock run slices (complete, S1 from the phase-off arm, dw phases from the phase-on arm)", p.stdout.strip()[-150:])
+            cr = Path(td) / "mockcr" / "mockcr-20261218T050000Z"; cr.parent.mkdir()
+            p = subprocess.run([sys.executable, str(HERE / "bench.py"), "bridge", "--mock", "--out-dir", str(cr), "--arm", "bridge"], capture_output=True, text=True, env=dict(os.environ, MOCK_COLD_REUSE="1"), timeout=120)
+            rows = {json.loads(ln)["name"]: json.loads(ln) for ln in (cr / "rows.jsonl").read_text().splitlines()}
+            c = rows["prefill.agent1k5_cold"]
+            check(c["validity"]["verdict"] == "FAIL" and any("not a prefix miss" in x for x in c["validity"]["reasons"]) and rows["prefill.agent1k5_first"]["validity"]["verdict"] == "PASS",
+                  "a cold row with reused tokens is INVALID ('not a prefix miss'); the first-send row is not", str(c["validity"]["reasons"])[:150])
+            dv = Path(td) / "mockdv" / "mockdv-20261218T060000Z"; dv.parent.mkdir()
+            env = dict(os.environ, MOCK_DIVERGE="1")
+            p1 = subprocess.run(base + ["--out-dir", str(dv), "--scenario", "decode"], capture_output=True, text=True, env=env, timeout=300)
+            p2 = subprocess.run(idb + ["--out-dir", str(dv), "--", "--diag-tier-frozen", "--diag-tier-vram", "100"], capture_output=True, text=True, env=env, timeout=300)
+            rows = {json.loads(ln)["name"]: json.loads(ln) for ln in (dv / "rows.jsonl").read_text().splitlines()}
+            dec, idn = rows["decode.slots2.spec4"], rows["identity.slots2"]
+            check(p1.returncode == 0 and dec["validity"]["verdict"] == "PASS" and dec["validity"]["info"] and "together != alone" in dec["validity"]["info"][0],
+                  "MOCK_DIVERGE, timing arm: together != alone is INFO (verdict PASS)", str(dec["validity"])[:200])
+            check(p2.returncode == 0 and idn["validity"]["verdict"] == "FAIL" and any("together != alone" in x for x in idn["validity"]["reasons"]) and idn["metrics"]["slots_differ"] >= 1,
+                  "MOCK_DIVERGE, ID arm: together != alone is a FAIL", str(idn["validity"])[:200])
             bad = Path(td) / "mockbad" / "mockbad-20261218T040000Z"; bad.parent.mkdir()
             env = dict(os.environ, MOCK_GARBAGE="1")
             p = subprocess.run(base + ["--out-dir", str(bad), "--scenario", "prefill"], capture_output=True, text=True, env=env, timeout=300)

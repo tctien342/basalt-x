@@ -23,6 +23,8 @@ DEFS = {"S1": "decode.slots1.spec4 agg_tok_s: 1 slot, tokens over the wall time 
         "S2m": "decode.slots2.spec4 agg_tok_s: 2 slots, ALL slots' tokens over the wall time (aggregate, not per slot; QFN 114.4 is greater than its S1 75.5)",
         "S4x": "decode.slots4.spec4 agg_tok_s: 4 slots aggregate",
         "phase": "every prefill/decode/long row says phase-on or phase-off: the recorder (--exp phase_log=1) adds graph event nodes that break PDL edges, so phase-on speeds are not comparable with QFN or a clean candidate. Headline S1/S2m/S4x, MTP accept and the QFN decode deltas use phase-OFF decode rows only (arms B4 spec 4, B1 spec 1); phase-on decode rows (arm A, key name@phase-on) give the per-window breakdown and a delta against the previous run's same row. Prefill rows are phase-on in A and f2off (matched), the bridge arm and the long arm are phase-on too (tier counters)",
+        "identity": "scenario identity (arm ID: its own engine, --diag-tier-frozen --diag-tier-vram 100, phase off): greedy 32 tokens alone vs together at 2 and 4 slots with ONE pinned expert placement: the only together = alone VERDICT. In the timing arms (A, B4, B1) the tier adapts, greedy diverges legitimately: validity.info records the mismatch and never makes a row INVALID",
+        "agent1k5": "bridge arm rows: _first = the first send of the 1.5K prompt (the bridge prefix / warm-up tokens may be reused), _cold = a TRUE prefix miss (a nonce first in the system message; INVALID if the engine reports any reused token), .warm = the re-send of the first prompt",
         "decode_tok_s": "tokens after the last slot was admitted over the time to the last slot's end (the prompt read is not in it); per_slot_tok_s = decode_tok_s / slots",
         "mtp_accept": "drafts accepted / drafts offered (BDONE / DONE fields)",
         "read_tok_s": "fresh prompt tokens / the engine's prompt ms (DONE); bridge arm: the bridge's timings.prompt_per_second",
@@ -30,7 +32,7 @@ DEFS = {"S1": "decode.slots1.spec4 agg_tok_s: 1 slot, tokens over the wall time 
         "pcie_bytes_per_token": "(counters kv.bytes_pcie + pf.stage_h2d) / (fresh prompt tokens for prefill, generated tokens otherwise); counters are bytes",
         "lend_mib / reclaim_mib": "sum of the counters whose id contains lend / reclaim, bytes -> MiB",
         "boundary": "a window's M5PH line may be written when the next window begins: a step's phase range is +-1 window"}
-OWNERS = {"A": ("prefill", ("pf.",)), "B": ("decode", ("dw.",)), "C": ("long", ("kv.", "ex.")), "lead": (None, None)}
+OWNERS = {"A": ("prefill", ("pf.",)), "B": (("decode", "identity"), ("dw.",)), "C": ("long", ("kv.", "ex.")), "lead": (None, None)}
 DELTA_KEYS = ("read_tok_s", "prompt_ms", "ttft_s", "agg_tok_s", "decode_tok_s", "mtp_accept", "prefill_tok_s")
 PCIE = ("kv.bytes_pcie", "pf.stage_h2d")
 
@@ -84,7 +86,7 @@ def facts(path):
     m = re.search(r"main card copies (\d+) \((\d+) MiB free", txt)
     if m:
         out["main_card_copies"] = int(m.group(1)); out["mib_free_at_tier_open"] = int(m.group(2))
-    ms = re.findall(r"VRAM expert tier (\d+) of (\d+) experts per layer", txt)
+    ms = re.findall(r"VRAM expert tier (?:[\d.]+ GiB, )?(\d+) of (\d+) experts per layer", txt)
     if ms:
         out["vram_expert_tier_last"] = int(ms[-1][0]); out["experts_per_layer"] = int(ms[-1][1])
     out["lines"] = [ln.strip()[:160] for ln in txt.splitlines() if re.search(r"weights:|peer GPU|prompt path|CPU pool|gpus:|crash|out of memory|illegal address", ln)][:8]
@@ -137,7 +139,7 @@ def cmd_build(a):
         ref = r["arm"] in ref_arms
         key = r["name"] + ("@" + r["arm"] if ref else "@phase-on" if (r["scenario"] == "decode" and ph_on) else "")
         e = {"name": r["name"], "scenario": r["scenario"], "arm": r["arm"], "phase": "on" if ph_on else "off", "ref_arm": ref, "status": r["status"], "note": r.get("note", ""), "params": r["params"], "metrics": r["metrics"],
-             "validity": r.get("validity"), "phases": {}, "counters": {}, "gauges": {}, "kinds": {}, "unknown": [], "derived": {}}
+             "validity": r.get("validity"), "info": list((r.get("validity") or {}).get("info") or []), "phases": {}, "counters": {}, "gauges": {}, "kinds": {}, "unknown": [], "derived": {}}
         if r["status"] == "ERROR":
             errors.append(key)
         if r["status"] == "SKIP":
@@ -179,7 +181,7 @@ def cmd_build(a):
     head = {"S1": g("decode.slots1.spec4", "agg_tok_s"), "S2m": g("decode.slots2.spec4", "agg_tok_s"), "S4x": g("decode.slots4.spec4", "agg_tok_s"),
             "S1_spec1": g("decode.slots1.spec1", "agg_tok_s"), "S2m_spec1": g("decode.slots2.spec1", "agg_tok_s"), "S4x_spec1": g("decode.slots4.spec1", "agg_tok_s"),
             "mtp_accept_s1": g("decode.slots1.spec4", "mtp_accept"), "prefill_cold4k_tok_s": g("prefill.cold4k", "read_tok_s"), "prefill_cold64k_tok_s": g("prefill.cold64k", "read_tok_s"),
-            "prefill_warm64k_ms": g("prefill.warm64k", "prompt_ms"), "agent1k5_cold_ttft_s": g("prefill.agent1k5.cold", "ttft_s"), "agent1k5_warm_ttft_s": g("prefill.agent1k5.warm", "ttft_s"),
+            "prefill_warm64k_ms": g("prefill.warm64k", "prompt_ms"), "agent1k5_cold_ttft_s": g("prefill.agent1k5_cold", "ttft_s"), "agent1k5_first_ttft_s": g("prefill.agent1k5_first", "ttft_s"), "agent1k5_warm_ttft_s": g("prefill.agent1k5.warm", "ttft_s"),
             "long_s256k_decode_tok_s_phase_on": g("long.s256k.decode", "decode_tok_s"), "long_fill4x128k_decode_tok_s_phase_on": g("long.fill4x128k", "decode_tok_s")}
     # S1 / S2m / S4x / MTP accept: phase-off decode rows only (arm B1 / B4). The prefill numbers are phase-on (A, f2off, bridge arm), the long ones too (the tier counters need the recorder).
     bad = [{"name": k, "reasons": e["validity"]["reasons"]} for k, e in ent.items() if e["validity"] and e["validity"]["verdict"] == "FAIL"]
@@ -232,6 +234,8 @@ def fmt_m(e):
                       ("decode_tok_s", "decode %s tok/s", "%.1f"), ("mtp_accept", "mtp %s", "%.3f"), ("prefill_tok_s", "fill %s tok/s", "%.0f")):
         if isinstance(m.get(k), (int, float)):
             out.append(lab % (f % m[k]))
+    if isinstance(m.get("slots_identical"), int):
+        out.append("%d of %d slots identical (together == alone)" % (m["slots_identical"], m["slots"]))
     return ", ".join(out) or e["status"]
 
 
@@ -259,7 +263,7 @@ def make_slice(doc, owner):
             L.append("%-30s INVALID  (%s)" % (k, fmt_m(e))); continue
         d = e["delta"]; dk = next((x for x in DELTA_KEYS if x in d), None)
         extra = (" | vs prev %s %+.1f%%" % (dk, d[dk]["pct"]) if dk and d[dk]["pct"] is not None else "") + (" | vs QFN %s %+.1f%%" % (e["qfn"]["metric"], e["qfn"]["pct"]) if e["qfn"] and e["qfn"]["pct"] is not None else "")
-        L.append("%-30s %s%s%s" % (k, fmt_m(e), extra, " [phase-%s]" % e["phase"] if e["scenario"] in ("prefill", "decode", "long") else ""))
+        L.append("%-30s %s%s%s" % (k, fmt_m(e), extra, " [phase-%s]" % e["phase"] if e["scenario"] in ("prefill", "decode", "long", "identity") else "") + (" | info: %s" % "; ".join(i[:60] for i in e["info"][:2]) + (" (+%d)" % (len(e["info"]) - 2) if len(e["info"]) > 2 else "") if e["info"] else ""))
     if owner != "lead":
         L.append("## top 5 phases by ms (%s ids)" % "/".join(OWNERS[owner][1]))
         for t in top:
