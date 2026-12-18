@@ -416,7 +416,7 @@ class ServicePrompt:
             if self.notes is not None:
                 messages = self._with_notes(messages, prepared)
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
-            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context())
+            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context(), self.dialect.mini_form)
             messages = [{"role": "system", "content": instructions}, *messages]
             tools = [*(tools or ()), tool]
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking

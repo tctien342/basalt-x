@@ -5,6 +5,7 @@ The server picks one from the model file's architecture; a file of an unknown ar
 from __future__ import annotations
 
 from serve import frontend
+from serve.util.text import IM_END
 
 
 CHAT_PROTOCOL_KEY = "tokenizer.chat_protocol"      # the pack's gguf_kv key naming the protocol its chat is written in
@@ -45,6 +46,11 @@ class Dialect:
     own_xhigh = False                       # the template's xhigh is a level of its own (else a client's xhigh is max)
     mini_turns = None                       # serve.mini_batch.Turns: the text around a tool result; None: no private helper tools
     max_thinking = False                    # max effort thinks with the engine's wide expert count (`think_wide`) and keeps answer room
+    loop_guard = False                      # the engine's loop guard may be armed for this model (needs `reasoning_close` and `call_open` as one token each)
+    call_open = "<tool_call>"               # the text that opens a call: a private call's opener, banned or resumed before after a server close
+    mini_form = "the normal tool-call format"   # how the private helper's instructions name the way the model writes its call
+    # the turn that tells the model its reply ended in tool-call markup that is no call: the text before and after the note
+    retry_turn = (IM_END + "\n<|im_start|>user\n", IM_END + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n")
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it
     caps = {"supports_tool_calls": False, "supports_parallel_tool_calls": False, "supports_reasoning_effort": False,
             "supports_system_role": False, "supports_preserve_reasoning": False}

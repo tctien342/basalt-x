@@ -7,7 +7,8 @@ A conversation renders as
     [MODEL_SETTINGS]{"reasoning_effort": "high"}[/MODEL_SETTINGS][INST]user[/INST][THINK]T[/THINK]answer</s>
     [INST]user[/INST][TOOL_CALLS]f[ARGS]{"a": 1}</s>[TOOL_RESULTS]result[/TOOL_RESULTS]
 
-the tools and the settings ahead of the first user turn. Each piece of text is tokenized on its own, as the instruct
+the tools and the settings ahead of the first user turn. A reply's own turn opens with `[THINK]`, which the generation
+prompt writes (the model opens its thinking on every reply, so the server forces the token it would write first). Each piece of text is tokenized on its own, as the instruct
 tokenizer encodes each, and control-token text inside it is text. A picture in a user turn is one `[IMG]` the server
 expands to the engine's rows (the engine hands back the whole block, its breaks and its end included).
 """
@@ -15,7 +16,7 @@ from __future__ import annotations
 
 import json
 
-from serve import frontend
+from serve import frontend, mini_batch
 from serve.frontend import Event, ToolCall
 from serve.models import Dialect
 
@@ -135,6 +136,8 @@ class Mistral5Template:
                 ctl(RESULTS_END)
             else:
                 raise frontend.TemplateRequestError(f"unknown role {role!r}")
+        if add_generation_prompt and messages and messages[-1].get("role") != "assistant":
+            ctl(THINK)                  # the reply's thinking opens here: the context milestone line goes after it
         texts, plain, cuts, at = [], [], [], 0
         for text, special in segs:
             if not special:
@@ -146,18 +149,42 @@ class Mistral5Template:
 
 
 class Mistral5Parser:
-    """Incremental parser of the model's text. `state` is "reasoning", "content" or "call". The model opens its thinking
-    with [THINK] and closes it with [/THINK]; a call is [TOOL_CALLS]NAME[ARGS] then its arguments as one JSON object,
-    up to the next call or the reply's end. Text that may still grow into a marker is held back."""
+    """Incremental parser of the model's text. `state` is "reasoning", "content", "call" or "mini". The generation prompt
+    ends with [THINK], so a reply starts in its thinking; the model closes it with [/THINK]. A call is
+    [TOOL_CALLS]NAME[ARGS] then its arguments as one JSON object, up to the next call or the reply's end. Text that may
+    still grow into a marker is held back.
+
+    The server's private engine_mini_batch call (serve/mini_batch.py) is read the way frontend.OutputParser reads it for
+    Qwen: on for a request that offers it (`mini`), a call named engine_mini_batch (or a helper item the request offers
+    and no client tool has) written in the thinking or before the reply's first client call is read silently, state
+    "mini", and ends in a "mini_batch" event (text: its arguments as JSON, None for a call too long to read) as soon as
+    its JSON object closes, or at the turn's end. `mini_ok`: no client call yet; `mini_from`: the state the call was written
+    in. A private call after a client call is dropped unrun."""
+
+    mini = False
+    mini_ok = True
+    mini_from = ""
+    mini_over = False
+    mini_items: tuple = ()
 
     def __init__(self, thinking: bool = True, tools: list[dict] | None = None, stream_tools: bool = True):
-        self.state = "content"
+        self.state = "reasoning" if thinking else "content"
+        self.fresh = thinking             # the prompt already opened the thinking: a [THINK] written again is no text
         self.buf = ""
+        self.schemas = {t.get("name"): t for t in tools or []}
         self.stream_tools = stream_tools
         self.call: ToolCall | None = None
         self.name_done = False
         self._args: list[str] = []
-        self.lead = True                  # nothing of the answer written yet: leading newlines are format
+        self._from = "content"            # the state a call's [TOOL_CALLS] came in
+        self._mini_name = ""
+        self.lead = not thinking          # nothing of the answer written yet: leading newlines are format
+        self._mini_reset()
+
+    def _mini_reset(self) -> None:
+        self._body: list[str] = []
+        self._size, self._depth, self._in_str, self._esc, self._opened = 0, 0, False, False, False
+        self.mini_over = False
 
     def _emit(self, out: list, kind: str, text: str) -> None:
         if not text:
@@ -180,16 +207,127 @@ class Mistral5Parser:
         else:                             # arguments that do not parse: the text as the model wrote it
             self._emit(out, "content", CALL + self.call.name + ARGS + raw)
         self.call, self.name_done, self._args = None, False, []
+        self.mini_ok = False              # a private call after a client call is dropped
+
+    def _private(self, name: str) -> bool:
+        return self.mini and (name == mini_batch.TOOL_NAME or (name in self.mini_items and name not in self.schemas))
+
+    def _may_be_private(self, rest: str) -> bool:
+        """Whether the text after a [TOOL_CALLS] (no [ARGS] yet) may still become the private call's name."""
+        if not self.mini:
+            return False
+        head = rest.lstrip()
+        return any((name + ARGS).startswith(head) for name in (mini_batch.TOOL_NAME, *(
+            n for n in self.mini_items if n not in self.schemas)))
+
+    def _enter_mini(self, frm: str) -> None:
+        self.state, self.mini_from = "mini", frm
+        self.call, self.name_done, self._args = None, False, []
+        self._mini_reset()
+
+    def reopen_thinking(self) -> None:
+        """The server answered a private call and opened a new thinking turn: the reply thinks again, and may make
+        another private call."""
+        self.buf, self.state, self.fresh, self.lead = "", "reasoning", False, False
+        self.mini_ok = True
+
+    def reopen_answer(self) -> None:
+        """The server answered the call past the batch limit (or after it closed the thinking) and opened a new turn
+        with its thinking closed: the reply writes its answer; a private call in it is dropped unrun."""
+        self.buf, self.state, self.fresh, self.lead = "", "content", False, True
+        self.mini_ok = False
+
+    def _mini_scan(self, text: str) -> int:
+        """Where in `text` the call's JSON object closes (the index past its last character), -1 while it is open."""
+        for k, ch in enumerate(text):
+            if self._in_str:
+                if self._esc:
+                    self._esc = False
+                elif ch == "\\":
+                    self._esc = True
+                elif ch == '"':
+                    self._in_str = False
+            elif ch == '"':
+                self._in_str = True
+            elif ch in "{[":
+                self._depth += 1
+                self._opened = True
+            elif ch in "}]":
+                self._depth -= 1
+                if self._opened and self._depth <= 0:
+                    return k + 1
+        return -1
+
+    def _mini_done(self, out: list, rest: str = "") -> None:
+        """The private call is whole (or the turn ended in it): run it, or drop it after a client call."""
+        raw, name, over = "".join(self._body).strip(), self._mini_name, self.mini_over
+        self.state, self.lead = self.mini_from, self.mini_from == "content"
+        self._mini_reset()
+        if not self.mini_ok:              # after a client call: dropped, neither run nor shown
+            self.buf = rest
+            return
+        args, native = None, None
+        if not over:
+            try:
+                value = json.loads(raw)
+            except ValueError:
+                value = None
+            if name == mini_batch.TOOL_NAME:
+                args = json.dumps(value if isinstance(value, dict) else {"calls": raw})
+            else:
+                native = ToolCall(name=name, arguments={})
+                args = json.dumps({"calls": [{"id": "n1", "tool": name, **value}]} if isinstance(value, dict) else {"calls": raw})
+        self.buf = ""
+        out.append(Event("mini_batch", args, call=native))
 
     def _step(self, out: list) -> bool:
         buf = self.buf
         if not buf:
             return False
+        if self.state == "mini":
+            self.buf = ""
+            k = self._mini_scan(buf)
+            keep = buf if k < 0 else buf[:k]
+            self._size += len(keep)
+            if not self.mini_over:
+                self._body.append(keep)
+                if self._size > mini_batch.MAX_BODY:   # too long to read: wait for its end, keep nothing
+                    self.mini_over, self._body = True, []
+            if k >= 0:
+                self._mini_done(out, buf[k:])
+                return bool(self.buf)
+            return False
         if self.state == "reasoning":
+            if self.fresh:
+                if buf.startswith(THINK):
+                    self.buf, self.fresh = buf[len(THINK):], False
+                    return True
+                if THINK.startswith(buf):
+                    return False
+                self.fresh = False
             end = buf.find(THINK_END)
+            call = buf.find(CALL) if self.mini else -1
+            if call >= 0 and (end < 0 or call < end):
+                rest = buf[call + len(CALL):]
+                at = rest.find(ARGS)
+                name = rest[:at].strip() if at >= 0 else None
+                if name is not None and self._private(name):
+                    self._emit(out, "reasoning", buf[:call])
+                    self.buf = rest[at + len(ARGS):]
+                    self._mini_name = name
+                    self._enter_mini("reasoning")
+                    return True
+                if name is None and self._may_be_private(rest):
+                    self._emit(out, "reasoning", buf[:call])      # held until the name tells the private call from a mention
+                    self.buf = buf[call:]
+                    return False
+                self._emit(out, "reasoning", buf[:call + len(CALL)])
+                self.buf = rest
+                return True
             if end >= 0:
                 self._emit(out, "reasoning", buf[:end])
                 self.buf, self.state = buf[end + len(THINK_END):], "content"
+                self.lead = True
                 return True
             keep = frontend.hold_back(buf, HOLD)
             self._emit(out, "reasoning", buf[:len(buf) - keep])
@@ -203,7 +341,7 @@ class Mistral5Parser:
                 return True
             if call >= 0:
                 self._emit(out, "content", buf[:call].rstrip("\n") if self.lead else buf[:call])
-                self.buf, self.state = buf[call + len(CALL):], "call"
+                self.buf, self.state, self._from = buf[call + len(CALL):], "call", "content"
                 return True
             keep = frontend.hold_back(buf, HOLD)
             self._emit(out, "content", buf[:len(buf) - keep])
@@ -214,7 +352,13 @@ class Mistral5Parser:
             at = buf.find(ARGS)
             if at < 0:
                 return False
-            self.call = ToolCall(buf[:at].strip(), {})
+            name = buf[:at].strip()
+            if self._private(name):
+                self.buf = buf[at + len(ARGS):]
+                self._mini_name = name
+                self._enter_mini(self._from)
+                return True
+            self.call = ToolCall(name, {})
             self.name_done = True
             self.buf = buf[at + len(ARGS):]
             if self.stream_tools:
@@ -233,15 +377,17 @@ class Mistral5Parser:
             return True
         return False
 
-    def feed(self, delta: str) -> list:
+    def feed(self, delta: str, *, final: bool = False) -> list:
         self.buf += delta
         out: list = []
         while self._step(out):
             pass
+        if final and self.state == "mini":
+            self._mini_done(out)          # the turn ended in the private call: what it holds is its arguments
         return out
 
-    def finish(self) -> list:
-        out: list = []
+    def finish(self, capped: bool = False) -> list:
+        out = self.feed("", final=True)
         while self._step(out):
             pass
         if self.state == "call":
@@ -254,7 +400,7 @@ class Mistral5Parser:
                 self.buf = ""
             self.state = "content"
         if self.buf:
-            self._emit(out, self.state if self.state != "call" else "content", self.buf)
+            self._emit(out, self.state, self.buf)
             self.buf = ""
         return out
 
@@ -264,7 +410,15 @@ class Mistral5(Dialect):
     uses_template_source = False
     stop_texts = (EOS,)
     reasoning_close = THINK_END
+    reasoning_wrap_up = "\n\nI have thought about this long enough; time to give my answer." + THINK_END
+    gen_prompt = THINK                # what a prompt ends with: the reply's thinking opens there (the milestone line follows it)
     reasoning_ban = THINK
+    max_thinking = True               # effort max thinks with the engine's wide expert count when it has one, and keeps answer room
+    loop_guard = True                 # the engine's loop guard, where it runs (close [/THINK], call [TOOL_CALLS]: one token each)
+    call_open = CALL                  # also the client calls' opener: banned only after a server close without client tools
+    mini_turns = mini_batch.MISTRAL5_TURNS
+    mini_form = mini_batch.CALL_FORM + " ([TOOL_CALLS]engine_mini_batch[ARGS] then the JSON arguments)"
+    retry_turn = (EOS + INST, INST_END + THINK + THINK_END)
     call_newlines = 0
     image_pad = IMAGE
     image_start = ""                  # every [IMG] the template writes is a picture: the server expands it to its rows

@@ -498,7 +498,8 @@ function adapterTip(model) {
   return parts.length ? `${model} · ${parts.join(" + ")}` : `${model} · no adapters`;
 }
 /* "qwen4-35b-uncen-writer:looped" -> {name: "uncen-writer", parts: ["uncen", "writer"], tag: "looped", ctx: ""}: drops the
-   engine model's stem ("qwen4-35b-" of "qwen4-35b-base"; a base without "-base" is its own stem: "qwen3.8-flash-next-")
+   engine model's stem ("qwen4-35b-" of "qwen4-35b-base", "mistral5-nano-" of "mistral5-nano-base"; a base without "-base" is
+   its own stem: "qwen3.8-flash-next-")
    and splits a ":tag" suffix and a trailing "-512k" context suffix (`ctx`) off; the base itself is "base" or, without a
    "-base" name, "default"; ids outside the stem keep their full name */
 function variantParts(model, base = M?.engine?.model) {

@@ -101,9 +101,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         if (sampling or {}).get("repeat_ok") is True:
             guard_mode = 0
         guard_markers = None
-        if guard_mode and self.dialect.name == "qwen4" and (getattr(self.engine, "info", {}) or {}).get("continuous"):
+        if guard_mode and self.dialect.loop_guard and (getattr(self.engine, "info", {}) or {}).get("continuous"):
             close = self.tok.encode(self.dialect.reasoning_close, parse_special=True)
-            tool = self.tok.encode("<tool_call>", parse_special=True)
+            tool = self.tok.encode(self.dialect.call_open, parse_special=True)
             if len(close) == len(tool) == 1:
                 guard_markers = (close[0], tool[0])
         think_wide = None   # max thinking: the close token the engine's wide expert routing runs until
@@ -114,7 +114,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         guard_terminated = False
         guard_dropped = False   # a private call the loop guard stopped, or one too long, was dropped (once per reply)
         call_n = 0              # tokens of the private call being written (across passes)
-        call_open = self.tok.encode("<tool_call>", parse_special=True)   # its opener, where a dropped call resumes
+        call_open = self.tok.encode(self.dialect.call_open, parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
@@ -658,8 +658,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 names = [x for x in markup_names(hold.text) if x not in declared]
                                 kind = "rejected" if names else dead[1]
                                 note = tool_retry_note(kind, names[:3], declared)
-                                extra = self.tok.encode(IM_END + "\n<|im_start|>user\n" + note + IM_END
-                                                        + "\n<|im_start|>assistant\n<think>\n\n</think>\n\n",
+                                extra = self.tok.encode(self.dialect.retry_turn[0] + note + self.dialect.retry_turn[1],
                                                         parse_special=True)
                                 if room_left - len(extra) >= TOOL_RETRY_MIN_ROOM:
                                     for ev in hold.split(dead[0]):   # its prose before that block goes out as it is
@@ -722,7 +721,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             # the server closed the thinking (budget, loop guard, answer now, a turn that ended in it):
                             # the reply answers, with no private call to think on in (its results would open a turn
                             # whose next call is dropped unrun, which can end the reply with no answer)
-                            call = self.tok.encode("<tool_call>", parse_special=True)
+                            call = self.tok.encode(self.dialect.call_open, parse_special=True)
                             if len(call) == 1:
                                 sampling = self._ban_ids(sampling, call)
                         if live is not None:

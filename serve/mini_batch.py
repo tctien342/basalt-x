@@ -142,13 +142,19 @@ def context_sentence(ctx: int) -> str:
             "guess or estimate your context usage.")
 
 
-def helper(python: bool, notes: bool = False, ctx: int | None = None) -> tuple[str, dict]:
+CALL_FORM = "the normal tool-call format"      # how the helper text names the way the model writes the call
+
+
+def helper(python: bool, notes: bool = False, ctx: int | None = None, form: str = CALL_FORM) -> tuple[str, dict]:
     """The leading system text and the private tool of one request: four fixed variants, each prefix-cacheable; `ctx`
-    (the request's max context) adds the context sentence at the end."""
+    (the request's max context) adds the context sentence at the end; `form` (the dialect's `mini_form`) names the
+    call format."""
     if notes:
         text, tool = (INSTRUCTIONS_PYTHON_NOTES, TOOL_PYTHON_NOTES) if python else (INSTRUCTIONS_NOTES, TOOL_NOTES)
     else:
         text, tool = (INSTRUCTIONS_PYTHON, TOOL_PYTHON) if python else (INSTRUCTIONS, TOOL)
+    if form != CALL_FORM:
+        text = text.replace(CALL_FORM, form, 1)
     return (text + " " + context_sentence(ctx) if ctx else text), tool
 
 
@@ -730,6 +736,11 @@ QWEN4_TURNS = Turns("<|im_end|>\n<|im_start|>tool\n", "\n<|im_end|>\n<|im_start|
 # thinking-off turn opens `<think>\n\n</think>\n\n`
 QWEN_TURNS = Turns("<|im_end|>\n<|im_start|>user\n<tool_response>\n",
                    "\n</tool_response><|im_end|>\n<|im_start|>assistant\n<think>\n", "\n</think>\n\n")
+
+
+# Mistral 5 (serve/models/mistral5.py): a call ends the assistant turn with `</s>`, the results are `[TOOL_RESULTS]x[/TOOL_RESULTS]`
+# (no [INST]), and the next reply is a thinking turn: the generation prompt's `[THINK]`, which the server writes
+MISTRAL5_TURNS = Turns("</s>[TOOL_RESULTS]", "[/TOOL_RESULTS][THINK]", "\n\n[/THINK]")
 
 
 def result_ids(tok, results, reasoning: bool, final: bool = False, left=None, turns: Turns = QWEN4_TURNS,
