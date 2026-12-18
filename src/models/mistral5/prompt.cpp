@@ -547,30 +547,33 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     prefill::mxfp8::plan_blocks(bounds_, NE, blk_, st);
     prefill::mxfp8::quantize_tokens(lat, rows, LT, LT, xq_lat_, st);
     if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
-    prefill::mxfp8::Product up;   // W4A8: the experts' MXFP4 codes widened to E4M3 on the FP8 block-scaled MMA
-    up.blobs = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
-    up.w_rows = F;
-    up.w_cols = LT;
-    up.n = NE;
-    up.act = xq_lat_;
-    up.act_rows = rows;
-    up.bounds = bounds_;
-    up.blk_off = blk_;
-    up.blocks = prefill::mxfp8::max_blocks(P, NE);
-    up.ids = tok_;
-    up.w_mxfp4 = true;
-    up_to_act(up, h_, P, F, g.clamp, xq_h_, fuse_, st);
-    prefill::mxfp8::Product dn = up;
-    dn.blobs = reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE);
-    dn.w_rows = LT;
-    dn.w_cols = F;
-    dn.act = xq_h_;
-    dn.act_rows = P;
-    dn.ids = nullptr;
-    dn.dst_ids = dst_;
-    dn.dst = out;
-    dn.ld_dst = LT;
-    prefill::mxfp8::run(dn, st);
+    {
+        M5_PHASE(pf_expert_gemm, st);   // the main card's expert products
+        prefill::mxfp8::Product up;   // W4A8: the experts' MXFP4 codes widened to E4M3 on the FP8 block-scaled MMA
+        up.blobs = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
+        up.w_rows = F;
+        up.w_cols = LT;
+        up.n = NE;
+        up.act = xq_lat_;
+        up.act_rows = rows;
+        up.bounds = bounds_;
+        up.blk_off = blk_;
+        up.blocks = prefill::mxfp8::max_blocks(P, NE);
+        up.ids = tok_;
+        up.w_mxfp4 = true;
+        up_to_act(up, h_, P, F, g.clamp, xq_h_, fuse_, st);
+        prefill::mxfp8::Product dn = up;
+        dn.blobs = reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE);
+        dn.w_rows = LT;
+        dn.w_cols = F;
+        dn.act = xq_h_;
+        dn.act_rows = P;
+        dn.ids = nullptr;
+        dn.dst_ids = dst_;
+        dn.dst = out;
+        dn.ld_dst = LT;
+        prefill::mxfp8::run(dn, st);
+    }
     if (staging_) {   // the buffer is free for the layer after the next
         cudaEventRecord(done_[l & 1], st);
         if (l + 2 < g.n_moe) issue(l + 2);
@@ -615,10 +618,12 @@ void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int r
         }
         lay_.x_planes = xq_lat_;
         lay_.x_bytes = prefill::mxfp8::act_bytes(rows, LT);
+        M5_PHASE_HOST(pf_peer_launch);   // the host's part of the second card's launch (its table, its staging queued)
         if (!share_->run(lay_, lat, rows, ex, peer_rows_, st, err)) throw std::runtime_error("mistral5 prompt peer share: " + err);
     }
     if (staging_) cudaStreamWaitEvent(st, copied_[l & 1], 0);
     if (mrows > 0) {   // the main card's experts
+        M5_PHASE(pf_expert_gemm, st);
         prefill::mxfp8::Product up;
         up.blobs = reinterpret_cast<const unsigned long long*>(up_ptrs_ + (size_t) l * NE);
         up.w_rows = F;
@@ -645,6 +650,7 @@ void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int r
         prefill::mxfp8::run(dn, st);
     }
     if (prows > 0) {
+        M5_PHASE(pf_peer_join, st);   // the main stream waiting for the second card's rows, and their scatter
         if (!share_->join(st, err)) throw std::runtime_error("mistral5 prompt peer share: " + err);
         bk::scatter_rows_f32(peer_rows_, out, dst_ + mrows, prows, LT, st);
     }
