@@ -558,6 +558,14 @@ class ServiceCore:
             return min(self.answer_room, max_new - 1)          # thinking keeps at least one token
         return 0
 
+    def into_answer_reserve(self, max_new: int, n: int, room_at_open: int, max_thinking: bool = False) -> bool:
+        """Whether a private call that opened with `room_at_open` tokens of the cap left, and has run to token `n`, has
+        left too little for its results and the answer: less than the reserve, or less than half the room it opened
+        with. The answer after a budget close opens with just the reserve left (the thinking was cut to leave exactly
+        that), so its call may use half of it and the first call token is no overrun."""
+        floor = min(self.answer_reserve(max_new, max_thinking=max_thinking), room_at_open // 2)
+        return max_new - n < floor
+
     def wrap_up_cost(self) -> int:
         """The tokens of the wrap-up the server writes when thinking reaches its budget."""
         return len(self.tok.encode(self.dialect.reasoning_wrap_up + self.dialect.answer_lead, parse_special=True)) \

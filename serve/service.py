@@ -114,6 +114,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         guard_terminated = False
         guard_dropped = False   # a private call the loop guard stopped, or one too long, was dropped (once per reply)
         call_n = 0              # tokens of the private call being written (across passes)
+        call_room = 0           # the cap's room left when that call opened
         call_open = self.tok.encode(self.dialect.call_open, parse_special=True)   # its opener, where a dropped call resumes
         closed_by_server = False   # the server closed the thinking (budget, loop, answer now, a turn that ended in it)
         sampling = self.with_defaults(sampling)   # the request's own fields win
@@ -430,8 +431,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                 if mini_call is not None:
                                     break                   # gen.close() below STOPs the engine at the call's end
                                 call_n = call_n + 1 if parser.state == "mini" else 0
+                                if call_n == 1:
+                                    call_room = max_new - n
                                 if call_n > mini_batch.MAX_CALL_TOKENS or (
-                                        call_n and max_new - n < self.answer_reserve(max_new, max_thinking=max_thinking)):
+                                        call_n and self.into_answer_reserve(max_new, n, call_room, max_thinking)):
                                     call_long = True        # a private call must leave room for the answer
                                     break
                                 if stops is not None and stops.hit is not None:
@@ -724,6 +727,10 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             call = self.tok.encode(self.dialect.call_open, parse_special=True)
                             if len(call) == 1:
                                 sampling = self._ban_ids(sampling, call)
+                                banned = (sampling.get(BIAS_KEY) or {}).get(call[0]) == -100.0
+                                print("[server] the private call opener is " + (
+                                    "banned for the rest of the reply" if banned else
+                                    "NOT banned: the engine takes no logit_bias here"), flush=True)
                         if live is not None:
                             live.state = "thinking" if (
                                 parser.state == "reasoning"
