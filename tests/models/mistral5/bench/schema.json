@@ -1,0 +1,33 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "m5n telemetry bench run.json (v1)",
+  "type": "object",
+  "required": ["v", "run_id", "cand", "scenarios", "headline", "validity", "residency", "hw", "complete"],
+  "properties": {
+    "v": {"const": 1},
+    "run_id": {"type": "string"},
+    "complete": {"type": "boolean"},
+    "cand": {"type": "object", "description": "native sha, bridge commit/tree, branch heads (meta.json)"},
+    "env": {"type": "object"},
+    "headline": {"type": "object", "description": "S1/S2m/S4x, mtp accept, prefill tok/s, ...: valid rows only, null otherwise"},
+    "scenarios": {"type": "object", "additionalProperties": {"$ref": "#/$defs/entry"}},
+    "validity": {"type": "object", "required": ["rows", "fail", "failed"]},
+    "residency": {"type": "object", "required": ["arms", "engine"]},
+    "hw": {"type": "object", "required": ["xid", "aer_delta", "peak_used_mib"]}
+  },
+  "$defs": {
+    "phase": {"type": "object", "required": ["n", "windows", "sum_ms", "p50_ms", "p90_ms", "max_ms", "share_wall"]},
+    "entry": {
+      "type": "object",
+      "required": ["name", "scenario", "arm", "status", "metrics", "validity", "phases", "counters", "gauges", "derived", "valid", "delta", "qfn", "phase", "ref_arm"],
+      "properties": {
+        "status": {"enum": ["OK", "SKIP", "ERROR"]},
+        "phase": {"enum": ["on", "off"], "description": "the phase recorder was on / off in the arm that measured the row; only phase-off decode rows feed the headline and the QFN deltas"},
+        "ref_arm": {"type": "boolean"},
+        "valid": {"type": "boolean"},
+        "phases": {"type": "object", "additionalProperties": {"$ref": "#/$defs/phase"}},
+        "validity": {"type": ["object", "null"], "properties": {"verdict": {"enum": ["PASS", "FAIL"]}, "reasons": {"type": "array"}, "hash": {"type": ["string", "null"]}, "head": {"type": "string"}}}
+      }
+    }
+  }
+}
