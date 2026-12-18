@@ -2,6 +2,7 @@
 // EMB pass's limits and pooling (embed_pool.hpp), the slots' KV budget (kv_budget.hpp), the device bytes `slots` sessions take
 // (session_bytes), and the table rows that let mistral5 take --embed-batch / --embed-cap / --kv-pool-mib. CPU only.
 #include "basalt/model/flag_table.hpp"
+#include "models/mistral5/batch_segs.hpp"
 #include "models/mistral5/embed_pool.hpp"
 #include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/model.hpp"
@@ -149,7 +150,7 @@ void plan() {
                 (unsigned long long) (pooled[1] / MiB), (unsigned long long) (pooled[2] / MiB), (unsigned long long) (pooled[3] / MiB),
                 (unsigned long long) (pooled[4] / MiB), (unsigned long long) (slot / MiB), (unsigned long long) (fixed[1] / MiB));
     // linear in the slots: the shared part once, each slot's own beside it (one slot keeps the whole window's logits)
-    CHECK(slot > 0 && pooled[4] - pooled[3] == slot && pooled[2] > pooled[1] && pooled[2] - pooled[1] < slot);
+    CHECK(slot > 0 && pooled[4] - pooled[3] == slot && pooled[2] > pooled[1] && pooled[2] - pooled[1] <= slot + 16 * MiB);   // (the second slot adds the batch window's head rows once)
     CHECK(pooled[1] > 0 && pooled[2] > slot);         // a shared part exists (the window scratch, the graphs)
     CHECK(slot > 100 * MiB && slot < 300 * MiB);      // states, records, the window's logits, the drafter, a slot's graphs
     // one slot is the session of before (the logits keep the whole window), the pool takes the start positions out of every slot
@@ -178,7 +179,38 @@ void flags() {
 
 }  // namespace
 
+// A batch window's segments: rows, the keys bound of each segment's last position, the head's rows.
+void segs() {
+    CHECK(keys_bound(0, 1 << 20) == 1024 && keys_bound(1023, 1 << 20) == 1024 && keys_bound(1024, 1 << 20) == 2048);
+    CHECK(keys_bound(70000, 1 << 20) == 131072 && keys_bound(70000, 100000) == 100000);   // within the context
+    const int32_t t[] = {5, 6, 7, 8, 9, 10, 11};
+    basalt::model::DecodeRequest r[3];
+    r[0].tokens = t, r[0].n_tokens = 1, r[0].pos = 2000;
+    r[1].tokens = t + 1, r[1].n_tokens = 4, r[1].pos = 1020;   // crosses 1024: its bound is the last row's
+    r[2].tokens = t + 5, r[2].n_tokens = 2, r[2].pos = 0;
+    basalt::model::BatchWindow w;
+    std::string err;
+    CHECK(w.build(r, 3, kRows, 1 << 20, err) && w.rows == 7);
+    CHECK(w.positions[1] == 1020 && w.positions[4] == 1023 && w.positions[5] == 0 && w.positions[6] == 1);
+    const int head[3] = {1, 4, 0};
+    const std::vector<SegPlan> p = plan_segs(w, head, 1 << 20);
+    CHECK(p.size() == 3 && p[0].row0 == 0 && p[1].row0 == 1 && p[2].row0 == 5 && p[2].rows == 2);
+    CHECK(p[0].keys == 2048 && p[1].keys == 1024 && p[2].keys == 1024);
+    CHECK(head_rows(p, w.rows) == 7);   // from the first row that takes the head (segment 0's) to the end
+    const int none[3] = {0, 0, 0};
+    CHECK(head_rows(plan_segs(w, none, 1 << 20), w.rows) == 0);
+    const int tail[3] = {0, 0, 1};
+    CHECK(head_rows(plan_segs(w, tail, 1 << 20), w.rows) == 1);
+    // 4 slots of a full window (an anchor and 3 drafts) fill kRows exactly; a fifth segment does not fit
+    basalt::model::DecodeRequest q[5];
+    for (int i = 0; i < 5; ++i) q[i].tokens = t, q[i].n_tokens = 4, q[i].pos = 100 * i;
+    basalt::model::BatchWindow full;
+    CHECK(full.build(q, 4, kRows, 1 << 20, err) && full.rows == kRows);
+    CHECK(!full.build(q, 5, kRows, 1 << 20, err));
+}
+
 int main() {
+    segs();
     layout();
     pool();
     budget();

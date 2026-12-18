@@ -13,6 +13,7 @@ all live in RAM (core::ExpertTier), a second card (`--gpu-mode peer`) holds more
 | `pack.cpp/.hpp` | the .basalt pack: geometry (`Geometry::blocks`: a mixer with its shortcut MoE, or a dense MLP), tensor table |
 | `model.cpp/.hpp` | `Mistral5Model`: weights, the context sized from what they leave, the expert tier, and what the slots share (below) |
 | `kv_budget.hpp` | the slots' KV budget (`KvBudget`) and the backing steps, pure (CPU-tested) |
+| `batch_segs.hpp`, `session_batch.cpp` | the batch window: its segments' plan (pure, CPU-tested) and the `BatchSession` hooks |
 | `session*.cpp`, `session_internal.hpp` | `Session`: caches, DeltaProduct states, the forward (`session_forward.cpp`), decode windows, MTP, prompt chunks |
 | `prompt.cpp/.hpp` | the prompt path: chunks of up to 16,384 rows on the tensor cores, experts staged from RAM |
 | `session_state.cpp` | checkpoints (`running_*`), parked cells (`*_cells`) and EMB, below |
@@ -21,16 +22,41 @@ all live in RAM (core::ExpertTier), a second card (`--gpu-mode peer`) holds more
 
 Dependencies: `core::ExpertTier`, `core::ElasticArray` (elastic KV), `model::ModelSession` (include/basalt/model/adapter.hpp).
 Entry points: `make_adapter()` (adapter.cpp), `make_session(model, id)` (session.cpp). The model serves up to 4 sessions, one per
-slot, **in turns** (P0 of the multi-slot design: no batch window yet); all conversation state is per `Session`.
+slot; all conversation state is per `Session`. Their windows run as ONE batch window (below; `MISTRAL5_BATCH=0` runs them in turn again,
+the P0 behaviour, for the speed A/B).
 
-## Slots in turns over one KV pool (model.hpp, session.cpp)
+## The batch window (session_batch.cpp, P1)
+
+`Session` derives `model::BatchSession` (include/basalt/model/batch_driver.hpp: the driver builds the segments, orders the streams, captures
+a graph per composition in the model's `BatchShared` and syncs once). `batch_rows()` = 16 = 4 slots x (an anchor and 3 drafts), the
+doorbell's and the hand-off's cap (`kRows`/`kMoePairs`). A window of ONE slot runs as `decode_window` (the solo path, unchanged).
+- `batch_reserve` (every session, before any waits): what `decode_window` does first (prompt path ended, positions backed, the last
+  window's kept rows settled); the settle runs the MTP block's history on the shared window scratch, so each session's is synced here.
+- `batch_stage` (leader): marks the sessions' state unknown until the window is in, begins the ONE expert window (`begin_window`), stages
+  every row's token and its own position (`stage_rows`), puts each segment's keys bound and the head's rows in the graph key.
+- `batch_forward` (leader, launches only): `body()` over the segments. Once over all rows: embed, norms, every product, the router, the
+  experts through the one doorbell window, the shared expert, the stream writes, the output norm and the head (over the rows from the first
+  segment that takes it, into the model's `batch_logits()`). Per segment, with that session's pointers: `Session::gdp_record` (its
+  records, its kept state and window end state, the scan's rows into `w.go` at the segment's rows) and `Session::sdsa_seg` (its cache's
+  rows, the indexer's scores and top-k, the attend). **`sdsa_seg` is the ONE per-layer, per-segment launch group of the attention: the
+  host KV tier hooks between its top-k and its attend (selected rows -> hits and misses -> gather).** The solo path calls the same two
+  functions with one segment, so a row's bits do not depend on the other rows of its call (the batch check).
+- `batch_take` (every session): its window's bookkeeping (`win_pos_`, `win_rows_`, `win_tok_`, history) and its head rows from the batch
+  logits into its own `logits_` (<= 4 rows); session 0's also queues `issue_copies`/`end_window` (once per window, after the layers).
+  `batch_draw`: its own sampler on the batch stream. `batch_end`: the sessions' state is known again; an expert-doorbell error fails the window.
+- Not done (deliberately): the records `rec_*` and `gs_win_` stay per session (66 + 24 MiB a slot). Sharing them needs every window settled
+  before another session's starts (eager settle at `decode_kept`, at the end of a prompt part): the engine calls `decode_kept` per group,
+  but a window left pending by an error or a pipelined job would silently corrupt another session's settle. About 200 MiB at 4 slots
+  (2 expert copies a layer): P2, after the gates.
+- The drafters stay per session, in turns (`draft_batch` default): a batched chain is P2.
+
+## Slots over one KV pool (model.hpp, session.cpp)
 
 `max_slots()` = 4, `pooled_slots()` = true (every request runs in a slot over the pool, a lone one too), `reads_beside()` =
-false, `batch_rows()` = 16 with `ModelSession::decode_batch`'s default (each slot's window is its own `decode_window`, one after
-the other). The engine's batch-slot path drives the model, so the loop guard, per-slot sampling, checkpoints, park and restore
+false, `batch_rows()` = 16. The engine's batch-slot path drives the model, so the loop guard, per-slot sampling, checkpoints, park and restore
 apply as they do to Qwen4. A prompt read goes in parts of two chunks (`prefill_window_rows` = 32,768; windows of the other slots
 for 15% of a part's time between parts); `PromptPath::end()` gives the tier back between parts, so a read beside decoding slots
-pays one lend and re-stage per part. **Aggregate speed is that of one slot** (the slots take turns): P0 is about correctness.
+pays one lend and re-stage per part. Speed: see the batch window above (`MISTRAL5_BATCH=0`: in turns, the aggregate is one slot's).
 
 **What is shared (one per model), and why it is safe.** Windows, reads, drafts, checkpoint saves and EMB run one at a time on the
 engine thread, each synced before the next starts (`Session::quiesce()` waits for another session's drafter chain, the one
@@ -103,6 +129,8 @@ slots, the flag rows), `mistral5_vision_test`.
 GPU (the owner's window; configure with `-DBASALT_MISTRAL5_MODEL=<pack> -DBASALT_MISTRAL5_ARGS=...`):
 `mistral5_session_state_test` (tests/models/mistral5/session_state_gpu_test.py): checkpoint fork against a full re-read,
 park/restore, EMB determinism and non-interference with the live conversation.
+`mistral5_batch_test` (tests/models/mistral5/batch_gpu_test.py): `--diag-batch-check` with 2 and 4 slots, the served tokens' identity for
+1, 2 and 4 slots with the batch window and in turns (`MISTRAL5_BATCH=0`), the speed S1/S2m/S4x of each.
 `mistral5_multislot_test` (tests/models/mistral5/multislot_gpu_test.py): 2 and 4 slots at once each equal to the one-slot
 reference (`--diag-tier-frozen`), reuse per slot, a fifth conversation parking one and a parked one coming back, a small pool
 (`--kv-pool-mib 256`) refusing without an out-of-memory, optional slot lending (`--lend`).
