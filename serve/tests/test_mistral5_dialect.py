@@ -3,7 +3,7 @@ checked against mistral_common 1.13.1), and the incremental parser of reasoning,
 import unittest
 
 from serve.models import dialect_for
-from serve.models.mistral5 import Mistral5, Mistral5Parser, Mistral5Template
+from serve.models.mistral5 import ARGS, ARGS_MARK, CALL, CALL_MARK, Mistral5, Mistral5Parser, Mistral5Template
 
 tool = {"name": "f", "description": "d", "parameters": {"type": "object", "properties": {}}}
 tc = lambda i, n, a: {"id": i, "type": "function", "function": {"name": n, "arguments": a}}
@@ -55,6 +55,7 @@ class RenderTests(unittest.TestCase):
 class ParserTests(unittest.TestCase):
     def test_reasoning_content_and_calls_split_at_any_cut(self):
         text = '[THINK]let me think[/THINK]\n\nHello there[TOOL_CALLS]get_weather[ARGS]{"city": "Paris"}[TOOL_CALLS]f[ARGS]{}'
+        text = text.replace(CALL, CALL_MARK).replace(ARGS, ARGS_MARK)    # the call's tokens as the Detokenizer's marks
         for step in (1, 3, 7, len(text)):
             with self.subTest(step=step):
                 ev = parse([text[i:i + step] for i in range(0, len(text), step)])
