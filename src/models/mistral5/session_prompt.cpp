@@ -9,6 +9,7 @@
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
 #include <cstring>
 
@@ -121,6 +122,34 @@ bool Session::prefill_marks() const {
         return v && v[0] == '1' && v[1] == 0;
     }();
     return on;
+}
+
+// MISTRAL5_PROMPT_WARM=1 (read once, default off): slot 0 reads 2,048 placeholder tokens through the prompt path at load and
+// starts over (settle at 0), so the one-time cost of the path's first read (pf4, the phase recorder: ~7 s in the first chunk's
+// first DeltaProduct layer, the first cold agent prompt 9.0 s for 666 rows against 2.2 s for the next 918) is paid before
+// the first request.
+model::Result Session::prepare() {
+    static const bool on = [] {
+        const char* v = std::getenv("MISTRAL5_PROMPT_WARM");
+        return v && v[0] == '1' && v[1] == 0;
+    }();
+    if (!on || id_ != 0) return {};
+    const auto t0 = std::chrono::steady_clock::now();
+    const std::vector<int32_t> toks(2048, 1);
+    model::PrefillRequest r;
+    r.tokens = toks.data();
+    r.n_tokens = (int) toks.size();
+    r.pos = 0;
+    r.total_tokens = r.n_tokens;
+    if (model::Result res = prefill_chunk(r); !res.ok()) return res;
+    std::string err;
+    if (!prompt_end(err) || !settle(0, err)) return {model::Status::Error, "mistral5: the prompt path's warm-up: " + err};
+    hist_.clear();
+    win_pos_ = 0;   // a new conversation, as before the warm-up
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the prompt path's warm-up failed"};
+    basalt::log::info("basalt mistral5", "prompt path warmed: %d placeholder tokens read in %.1f s", r.n_tokens,
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    return {};
 }
 
 // A prompt piece: chunks of up to PromptPath::kMaxChunk rows (the path's buffers sized to the piece, or narrower when

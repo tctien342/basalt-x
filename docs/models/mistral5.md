@@ -72,6 +72,8 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   the chunk that holds the stop splits its DeltaProduct scans there and keeps the state at the stop beside the live one,
   and the server takes the checkpoint from it once the read has passed it; windows stop at the mark. A cold prompt cut
   at its system prefix then stages the experts off the card once instead of once a part.
+  `MISTRAL5_PROMPT_WARM=1` (default off): slot 0 reads 2,048 placeholder tokens through the prompt path at load and starts
+  over, so the path's one-time first-read cost (~7 s in its first DeltaProduct layer, pf4) is paid before the first request.
   Two measurement switches, read once, default off: `MISTRAL5_PROMPT_FUSE=1` has the experts' up product write relu2 as
   MXFP8 rows in its epilogue (no FP32 rows: 1.3 GB less at 8,192 rows, more room for wider chunks), and
   `BASALT_MXFP8_E2M1=1` feeds the MXFP4 codes straight to the block-scaled MMA (e4m3.e2m1) instead of widening them in
