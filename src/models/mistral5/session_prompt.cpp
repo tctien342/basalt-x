@@ -127,8 +127,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         int n = rest > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
         M5_WINDOW_BEGIN(pf, stream_, id_, at);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
-        if (n > kRows && rest > left && !prompt_->begin(stream_, std::min(PromptPath::kMaxChunk, rest), err))
-            return {model::Status::Error, "mistral5: " + err};   // buffers for the parts after this one: no reopening between them
+        if (n > kRows && rest > left) {   // buffers for the parts after this one: no reopening between them
+            M5_PHASE_HOST(pf_begin);
+            if (!prompt_->begin(stream_, std::min(PromptPath::kMaxChunk, rest), err)) return {model::Status::Error, "mistral5: " + err};
+        }
         const bool ok = n > kRows ? chunk(r.tokens + t0, nullptr, n, at, err) : forward(r.tokens + t0, n, at, 0, nullptr, err);
         if (!ok) return {model::Status::Error, "mistral5: " + err};
         M5_COUNT(pf_chunk, n);

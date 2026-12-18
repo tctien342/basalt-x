@@ -37,7 +37,7 @@ constexpr int kSmemBytes4 = kNS * (kAStage + kB4Stage) + kBStage;   // 69632 B
 // The direct E2M1 variant (no widened copy): the raw rows stay in smem and the MMA reads the 4-bit codes as they are. A row
 // is padded to 80 B (20 words): the fragment loads of a quad's 8 rows then hit 32 different banks.
 constexpr int kB4DRow = 80;
-constexpr int kB4DStage = kBR * kB4DRow;                  // 10240 B
+constexpr int kB4DStage = kBR * kB4DRow;                  // kBR padded rows
 constexpr int kSmemBytes4D = kNS * (kAStage + kB4DStage);   // 54272 B
 
 void ck(const char* what) {
@@ -509,7 +509,7 @@ __global__ __launch_bounds__(kThreads, 1) void gemm_kernel(const GemmArgs a) {
             }
         }
     } else if constexpr (FUSE) {
-        // relu2 (mistral5's relu2 kernel: cap tanh(x / cap) clamped at 0, squared) and the MXFP8 quantizer of
+        // relu2 (the capped one: cap tanh(x / cap) clamped at 0, squared) and the MXFP8 quantizer of
         // quantize_mxfp8_kernel: the 32 values of a row's scale group (this warp's 4 x 8 columns) sit in the 4 lanes of a quad
         // (8 values each). The shuffles run for every row (a quad's rows are all in or all out of the expert's range).
         const float cap = a.relu2_cap;
