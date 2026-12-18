@@ -94,12 +94,6 @@ struct Drafts {
     std::map<int, core::CapturedGraph> graphs;
     std::set<int> direct;
     int pending = 0;
-    // draft_batch (MISTRAL5_DRAFT_BATCH): the leader's one chain over its peers' rows, taken at its first use
-    int32_t* bio = nullptr;     // positions [kMaxDrafts][kMaxSlots], then tokens [kMaxDrafts + 1][kMaxSlots]
-    float *blp = nullptr, *blp_scr = nullptr;   // [kMaxDrafts][kMaxSlots][kLogprobStride], the logprobs' scratch of kMaxSlots rows
-    int32_t* bio_h = nullptr;   // pinned, as bio
-    std::map<uint64_t, core::CapturedGraph> bgraphs;   // by (draft count, peers, their slots)
-    std::set<uint64_t> bdirect;
 };
 
 class Session;
@@ -144,11 +138,6 @@ public:
     // session_mtp.cpp
     model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;
     model::Result draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed& need) override;
-    /// MISTRAL5_DRAFT_BATCH=1: the peers' chains as ONE chain of a row a peer (=2: and each checked bitwise against its own chain).
-    model::Result draft_batch(model::ModelSession* const* peers, const int32_t* anchors, const int64_t* pos, const int* n,
-                              int count) override;
-    /// MISTRAL5_SETTLE_BATCH=1: the kept rows of the group's windows settled at once, as one pass on this session's stream.
-    model::Result decode_kept(model::ModelSession* const* sessions, const int* kept, int n) override;
 
     // session_state.cpp: the conversation as the engine keeps it (checkpoints, parked cells) and the notes embedding
     size_t running_bytes() const override;
@@ -270,18 +259,12 @@ private:
     void batch_take(const model::BatchView& v, int i) override;
     const int32_t* batch_draw(const model::BatchView& v, int i, std::string& err) override;
     bool batch_end(std::optional<cudaError_t> synced) override;
-    /// Sessions ss[0..n)'s last windows settled to pos[i] as settle() does, on this session's stream with no sync between them:
-    /// each one's DeltaProduct states and convolutions, and the MTP block's history of all of them as one pass of rows. ok[i] false:
-    /// pos[i] is not reachable (that session untouched, `err` says why); false: a launch failed.
-    bool settle_batch(Session* const* ss, const int64_t* pos, int n, bool* ok, std::string& err);
     // session_state.cpp
     bool embed_init(std::string& err);
     bool embed_text(const std::vector<int32_t>& text, bool mean, const std::function<bool()>& stop, float* out, std::string& err);
     // session_mtp.cpp
     bool mtp_history(Work& w, int64_t pos0, int rows, const int32_t* next, const float* h, std::string& err);
     void draft_chain(int n);
-    /// The chains of ss[0..nb) as one chain of `n` steps, a row a session, on the model's window scratch and this session's stream.
-    void draft_chain_batch(Session* const* ss, int nb, int n);
 
     Mistral5Model& m_;
     const Geometry& g_;
