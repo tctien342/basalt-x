@@ -121,7 +121,14 @@ bool PromptPath::init_peer(std::string& err) {
     const float clamp = g.clamp;
     const size_t blob_bytes = (size_t) m_.pack().experts[0].blob_bytes;
     const size_t stride = (size_t) m_.stage_slot() + kShareTail;
-    const size_t down_off = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, g.n_latent, g.n_ff_exp).down_off;
+    // the experts are gateless (n_ff up rows, then the down rows), as the main card's tables in begin() read them
+    bk::NativeExpertLayout xl = bk::native_expert_layout(kTypeMxfp4, kTypeMxfp4, g.n_latent, g.n_ff_exp);
+    bk::native_expert_gateless(xl, clamp);
+    if (xl.bytes > blob_bytes) {
+        err = "the second card's expert layout does not fit the pack's blob";
+        return false;
+    }
+    const size_t down_off = xl.down_off;
     {
         const core::OnDevice od(peer_dev_);
         if (cudaMalloc((void**) &blk_peer_, 64 * sizeof(int32_t)) != cudaSuccess) {
