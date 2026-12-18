@@ -78,6 +78,7 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
     }
     ex->issue_copies();
     ex->end_window(rows, stream_);
+    if (tk_ && ok) topk_window(pos0, rows);
     win_pos_ = pos0;
     win_rows_ = rows;
     win_tok_.assign(tokens ? tokens : nullptr, tokens ? tokens + rows : nullptr);
@@ -151,7 +152,7 @@ void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const
 
 // The sparse attention of the rows' inputs `x` (positions `pos`, keys below `keys`) into `out`.
 void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
-                   int64_t keys, float* out) {
+                   int64_t keys, float* out, int tk_layer) {
     sdsa_keys(w, s, c, x, rows, pos, false);
     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
     const int H = g_.idx_heads;
@@ -162,6 +163,7 @@ void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const floa
         idx_scores(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, n, H, g_.top_k, c, keys, w.scores, keys,
                    stream_);
         idx_topk(w.scores, keys, pos + r0, n, g_.top_k, keys, w.sel, stream_);
+        if (tk_ && tk_layer >= 0) topk_note(w.sel, tk_layer, r0, n, rows);
         sdsa_attend(w.proj + (size_t) r0 * ld, ld, pos + r0, w.sel, n, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr,
                     w.att + (size_t) r0 * qd, stream_);
     }
@@ -241,7 +243,7 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
             read_norm(w.streams, b.attn.read, b.attn_norm, eps, rows, E, w.xa, stream_);
         }
         if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window);
-        else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd);
+        else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd, (int) b.state);
         write_streams(w.streams, w.upd, b.attn.write, b.attn.retain, g_.max_forget, rows, E, stream_);
         if (b.moe.layer < 0) continue;
         read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);

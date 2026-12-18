@@ -165,6 +165,7 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
 
 Session::~Session() {
     if (stream_) cudaStreamSynchronize(stream_);
+    topk_close();
     delete prompt_;
     m_.set_prompt(nullptr);
     for (cudaEvent_t& e : stage_ev_)
@@ -228,6 +229,7 @@ bool Session::init(std::string& err) {
     }
     caches_ = o.caches;
     mtp_cache_ = o.mtp;
+    topk_init();   // diagnostic dump of the top-k lists (MISTRAL5_TOPK_LOG), off by default
     gs_ = o.gs, gs_win_ = o.gs_win, gconv_ = o.gconv, rec_in_ = o.rec_in, rec_conv_ = o.rec_conv, rec_ab_ = o.rec_ab;
     gs_floats_ = (size_t) g_.gdp_layers() * g_.gdp.heads * kGdpV * kGdpK;
     logits_ = o.logits, lp_ = o.lp, tap_ = o.tap, h_last_ = o.h_last, pick_ = o.pick;

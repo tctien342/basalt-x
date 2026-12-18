@@ -27,6 +27,8 @@
 
 namespace basalt::models::mistral5 {
 
+struct TopkLog;   // session_topk.cpp
+
 constexpr int kStage = 4;   // pinned staging slots for a call's tokens and positions
 
 /// The forward's scratch for `R` rows (a decode window's, or a prompt slice's).
@@ -142,7 +144,7 @@ private:
     void body(Work& w, int rows, int head, int64_t keys, bool window);
     void gdp(Work& w, const BlockWeights& b, int rows, bool window);
     void sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos, int64_t keys,
-              float* out);
+              float* out, int tk_layer = -1);
     void sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                    bool keys_only);
     void moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, float* out);
@@ -155,6 +157,13 @@ private:
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out);
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, std::string& err);
+    // session_topk.cpp (diagnostic, MISTRAL5_TOPK_LOG)
+    void topk_init();
+    void topk_close();
+    void topk_note(const int32_t* sel, int layer, int r0, int n, int rows);
+    void topk_window(int64_t pos0, int rows);
+    void topk_chunk_begin(int64_t pos0);
+    void topk_chunk_end();
     // session_mtp.cpp
     bool mtp_history(Work& w, int64_t pos0, int rows, const int32_t* next, const float* h, std::string& err);
     void draft_chain(int n);
@@ -200,6 +209,7 @@ private:
     std::vector<size_t> kv_row_;                                // their bytes a position
     int64_t backed_ = 0;                                        // positions every cache backs
     bool elastic_ = false;
+    TopkLog* tk_ = nullptr;                                     // MISTRAL5_TOPK_LOG: null when off
 };
 
 }  // namespace basalt::models::mistral5

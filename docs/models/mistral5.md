@@ -79,6 +79,10 @@ layer on a 32 GB card), placed by the shared expert tier.
   and then 256K positions as a conversation reaches them, taking the room from the tier's copies; a new conversation
   gives it back. The tier starts with what the whole context would have held (on a 16 GB card, 97 instead of 74 experts
   a layer at 262,144). `MISTRAL5_ELASTIC_KV=0` backs the whole context at start.
+- **Top-k dump (diagnostic, off by default):** `MISTRAL5_TOPK_LOG=<path>` appends every sparse-attention layer's top-2048 position list per decode window
+  (row 0, or every row with `MISTRAL5_TOPK_ROWS=all`) to the file; `MISTRAL5_TOPK_LOG_PREFILL=1` adds the prompt rows whose position is a multiple of 256;
+  `MISTRAL5_TOPK_LOG_MB` caps the file (default 512). Binary records, format in `src/models/mistral5/session_topk.cpp`. With the variable unset it costs one null test a
+  layer; with it set every window ends in a stream sync, so a run is not a speed measurement. Used to size the host KV tier (hit cache of recent window + LRU).
 - **Pictures:** an encode borrows its buffers (0.85 GiB at the largest picture) from the tier's copies while it runs;
   `MISTRAL5_VISION_RESERVE=1` holds them beside the tier instead.
 - **Reserve:** 512 MiB of the card stay free beside the copies (`--vram-reserve-mib`), for the kernels loaded at their
