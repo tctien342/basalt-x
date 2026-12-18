@@ -162,6 +162,9 @@ protected:
     int64_t root_at{};
     int64_t media_at{};
     int64_t mark_at{-1};   ///< mark=: the client's shared-prefix stop (req_mark when it is a stop of this read), -1 for none
+    /// A checkpoint stop that the current read_to reads through (PrefillRequest::mark, a model with prefill_marks()); its
+    /// checkpoint is taken once the read has passed it. -1 for none.
+    int64_t inner_mark{-1};
     /// near-tail stops of a long read (tail_stops), -1 for none
     int64_t tail_at[2]{-1, -1};
     int64_t media_prefix_at{};
@@ -221,6 +224,8 @@ protected:
     virtual void limit_parts() {}
     virtual void prompt_parts_begin() {}
     virtual Flow read_to(int64_t to) = 0;
+    /// A read from `at` may go through a text checkpoint stop to the next one in one pass (inner_mark).
+    virtual bool read_through(int64_t at) const { (void) at; return false; }
     virtual Flow prompt_end() { return Flow::proceed; }
     /// A template whose turn token opens the user's turn: the turn's checkpoint sits before the prompt's last token.
     virtual bool turn_checkpoint_at_last_token() const { return false; }
