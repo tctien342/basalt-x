@@ -454,6 +454,40 @@ int main() {
         if (!bad1 && !bad2) ++passing;
     }
     std::printf("mxfp8_e2m1_probe: %s\n", passing ? "a shift takes the codes as they are" : "no shift works");
+    // phase 2b (information): one MMA again, the codes at bit 2, A over the whole E4M3 range (exponent field 1..14): the sums
+    // of products far apart in size are where the hardware's adder could treat the two operand kinds differently
+    {
+        int bad = 0;
+        int64_t most = 0;
+        for (int trial = 0; trial < 200; ++trial) {
+            for (auto& x : a) x = (uint8_t) (((1 + rng() % 14) << 3) | (rng() & 7) | ((rng() & 1) << 7));
+            std::vector<uint8_t> bw(256), bn(256);
+            for (int i = 0; i < 256; ++i) {
+                const int c = (int) (rng() & 15);
+                bw[(size_t) i] = widen(c);
+                bn[(size_t) i] = (uint8_t) (c << 2);
+            }
+            std::vector<float> dw(128);
+            cudaMemcpy(da, a.data(), 512, cudaMemcpyHostToDevice);
+            cudaMemcpy(db, bw.data(), 256, cudaMemcpyHostToDevice);
+            probe<true><<<1, 32>>>(da, db, dd);
+            cudaMemcpy(dw.data(), dd, 128 * 4, cudaMemcpyDeviceToHost);
+            cudaMemcpy(db, bn.data(), 256, cudaMemcpyHostToDevice);
+            probe<false><<<1, 32>>>(da, db, dd);
+            if (!ok(cudaDeviceSynchronize(), "probe 2b")) return 1;
+            cudaMemcpy(d.data(), dd, 128 * 4, cudaMemcpyDeviceToHost);
+            for (int i = 0; i < 128; ++i) {
+                int32_t x, y;
+                std::memcpy(&x, &d[(size_t) i], 4);
+                std::memcpy(&y, &dw[(size_t) i], 4);
+                if (x == y) continue;
+                ++bad;
+                const int64_t ox = x < 0 ? (int64_t) INT32_MIN - x : x, oy = y < 0 ? (int64_t) INT32_MIN - y : y;
+                most = std::max(most, ox > oy ? ox - oy : oy - ox);
+            }
+        }
+        std::printf("phase 2b (wide A, information): %d of %d words differ, most %lld ulp\n", bad, 200 * 128, (long long) most);
+    }
 #if PROBE_HAS_MXFP8
     const bool p3 = phase3(), p4 = phase4();
     const bool tm = timing();
