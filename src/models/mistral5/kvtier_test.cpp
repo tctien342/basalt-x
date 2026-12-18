@@ -5,6 +5,7 @@
 #include "models/mistral5/kvtier.hpp"
 #include "models/mistral5/kvtier_sim.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -12,6 +13,7 @@
 #include <map>
 #include <memory>
 #include <random>
+#include <string>
 
 namespace {
 using namespace basalt::models::mistral5;
@@ -375,6 +377,98 @@ void dump_replay(const char* path) {
     CHECK(c2.hit_rate() > 0.70 && c2.hit_rate() < 0.85);
 }
 
+// ---------------------------------------------------------------------------------------------------- lending (the order of the calls)
+
+// A card of `free` bytes the growth takes `want` of, and an expert tier holding `copies` bytes it lends and takes back; every call logged.
+struct FakeCard {
+    uint64_t free = 0, want = 0, copies = 0, lent = 0;
+    bool drain_ok = true, partial = true;
+    std::string log;
+    Lender lender() {
+        Lender l;
+        l.keep_free = [] { return (uint64_t) 0; };
+        l.drain = [this](std::string& err) {
+            log += "D";
+            if (!drain_ok) err = "drain refused";
+            return drain_ok;
+        };
+        l.lend = [this](uint64_t need) {
+            log += "L";
+            const uint64_t n = partial ? std::min(need, copies) : copies;
+            copies -= n, free += n, lent += n;
+        };
+        l.lend_all = [this] {
+            log += "A";
+            free += copies, lent += copies, copies = 0;
+        };
+        l.restore = [this] {   // the tier takes back what is free (the growth's bytes are gone from `free`)
+            log += "R";
+            copies += free, lent = 0, free = 0;
+        };
+        return l;
+    }
+    bool grow() {
+        log += "G";
+        if (want > free) return false;
+        free -= want;
+        return true;
+    }
+};
+
+void lending() {
+    std::string err;
+    {   // room on the card: no lending at all
+        FakeCard f{.free = 100, .want = 60, .copies = 1000};
+        const Lender l = f.lender();
+        CHECK(lend_and_grow(&l, [&] { return f.want; }, [&] { return f.grow(); }, err) == LendGrow::Grown);
+        CHECK(f.log == "G" && f.copies == 1000 && f.free == 40);
+    }
+    {   // short: the tier lends what the growth needs, then takes back the rest
+        FakeCard f{.free = 10, .want = 60, .copies = 1000};
+        const Lender l = f.lender();
+        CHECK(lend_and_grow(&l, [&] { return f.want; }, [&] { return f.grow(); }, err) == LendGrow::Grown);
+        CHECK(f.log == "GDLGR");
+        CHECK(f.copies == 950 && f.free == 0 && f.lent == 0);   // only the growth's bytes left the tier
+    }
+    {   // a partial lend falls short: lend_all, then the rest goes back
+        FakeCard f{.free = 0, .want = 60, .copies = 1000};
+        const Lender l = f.lender();
+        CHECK(lend_and_grow(&l, [&] { return f.want - 20; }, [&] { return f.grow(); }, err) == LendGrow::Grown);
+        CHECK(f.log == "GDLGAGR" && f.copies == 940);
+    }
+    {   // not enough even with every copy lent: Failed, and the tier has every byte back
+        FakeCard f{.free = 0, .want = 600, .copies = 500};
+        const Lender l = f.lender();
+        CHECK(lend_and_grow(&l, [&] { return f.want; }, [&] { return f.grow(); }, err) == LendGrow::Failed);
+        CHECK(f.log == "GDLGAGR" && f.copies == 500 && f.lent == 0);
+    }
+    {   // the drain refused: nothing lent, the message kept
+        FakeCard f{.free = 0, .want = 60, .copies = 500, .drain_ok = false};
+        const Lender l = f.lender();
+        err.clear();
+        CHECK(lend_and_grow(&l, [&] { return f.want; }, [&] { return f.grow(); }, err) == LendGrow::NotDrained);
+        CHECK(f.log == "GD" && f.copies == 500 && err == "drain refused");
+    }
+    {   // no lender: the card's memory only
+        FakeCard f{.free = 0, .want = 60};
+        CHECK(lend_and_grow(nullptr, [&] { return f.want; }, [&] { return f.grow(); }, err) == LendGrow::Failed);
+        Lender none;
+        CHECK(lend_and_grow(&none, [&] { return f.want; }, [&] { return f.grow(); }, err) == LendGrow::Failed);
+        CHECK(f.log == "GG");
+    }
+    {   // a trim: the room goes back to the tier only when the card bytes went down (idle slots give the experts their copies)
+        FakeCard f{.free = 0, .copies = 500};
+        const Lender l = f.lender();
+        f.free = 300;   // what the trim freed
+        give_back(&l, false);
+        CHECK(f.log.empty() && f.copies == 500);
+        give_back(&l, true);
+        CHECK(f.log == "DR" && f.copies == 800 && f.free == 0);
+        give_back(nullptr, true);
+    }
+    std::printf("lending: the lend/grow/restore order on 7 cases checked\n");
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -383,6 +477,7 @@ int main(int argc, char** argv) {
     bytes();
     policy_cases();
     policy_random();
+    lending();
     const char* dump = argc > 1 ? argv[1] : std::getenv("KVTIER_TOPK");
     if (dump && dump[0]) dump_replay(dump);
     else std::printf("SKIP the dump replay (no KVTIER_TOPK)\n");
