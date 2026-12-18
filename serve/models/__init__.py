@@ -39,6 +39,7 @@ class Dialect:
     vision_layers_key = ""                  # metadata for encoders stored with the text tensors instead of vision/mmproj
     effort_turn = ""                        # a trailing turn that states the reasoning effort ("{}" for its text)
     marked_controls: tuple[str, ...] = ()   # control tokens the reply parser reads by id, as the Detokenizer's marks
+    control_marks: dict[str, str] = {}      # a marked control's mark when frontend.LITERAL_TAGS has none for it
     thinks_in_blocks = False                # its thinking is a block of its reply: the grammar is told when it is off
     grammar_bans_thinking = False           # thinking off: a request's grammar is told, so its think tag never opens
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)

@@ -20,7 +20,7 @@ from serve.engine.mock import MockEngine
 from serve.frontend import ChatTemplate, effort_kwargs, openai_to_messages
 from serve.handler import serve
 from serve.models import Dialect
-from serve.models.mistral5 import Mistral5, Mistral5Parser
+from serve.models.mistral5 import ARGS, ARGS_MARK, CALL, CALL_MARK, Mistral5, Mistral5Parser
 from serve.prompt import PromptText
 from serve.service import Service
 from serve.util.text import ByteTokenizer
@@ -52,9 +52,16 @@ READ = {"name": "read_file", "description": "Read a file", "parameters": {
     "type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}
 
 
-def parse(text, width, *, mini=True, thinking=True, tools=(READ,), items=()):
+def marked(text):
+    """The reply text as the Detokenizer hands it to the parser: the call's two control tokens as their marks."""
+    return text.replace(CALL, CALL_MARK).replace(ARGS, ARGS_MARK)
+
+
+def parse(text, width, *, mini=True, thinking=True, tools=(READ,), items=(), raw=False):
+    """`raw`: the text is ordinary text that spells the tokens, not the tokens."""
     p = Mistral5Parser(thinking=thinking, tools=list(tools), stream_tools=True)
     p.mini, p.mini_items = mini, tuple(items)
+    text = text if raw else marked(text)
     evs = []
     for i in range(0, len(text), width):
         evs += p.feed(text[i:i + width])
@@ -256,7 +263,7 @@ class Parser(unittest.TestCase):
     def test_the_event_comes_when_the_json_closes_not_at_the_turns_end(self):
         p = Mistral5Parser(thinking=True)
         p.mini = True
-        evs = p.feed("Hm. " + frame(calc("a", '}{"[]')))
+        evs = p.feed(marked("Hm. " + frame(calc("a", '}{"[]'))))
         self.assertEqual(sum(e.kind == "mini_batch" for e in evs), 1)       # braces inside a string do not close it
         self.assertEqual(json.loads(evs[-1].text)["calls"][0]["expr"], '}{"[]')
 
@@ -268,6 +275,7 @@ class Parser(unittest.TestCase):
             for split in range(len(text) + 1):
                 p = Mistral5Parser(thinking=True, tools=[])
                 p.mini = True
+                text = marked(text)
                 evs = p.feed(text[:split]) + p.feed(text[split:], final=True) + p.finish()
                 batches = [e for e in evs if e.kind == "mini_batch"]
                 self.assertEqual(len(batches), 1, (text, split))               # the turn's end runs what is whole or not
@@ -302,13 +310,13 @@ class Parser(unittest.TestCase):
         p, evs = parse("Hm.\n" + frame(calc("a", "1"))[:-9], 5)
         self.assertEqual(joined(evs, "reasoning"), "Hm.\n")
         self.assertFalse(any(e.kind == "content" for e in evs))
-        _, evs = parse("Hm.[/THINK]A mention of [TOOL_CALLS]x in the answer.", 1)
+        _, evs = parse("Hm.[/THINK]A mention of [TOOL_CALLS]x in the answer.", 1, raw=True)
         self.assertEqual(joined(evs, "reasoning"), "Hm.")
 
     def test_a_mention_in_the_thinking_and_calls_with_the_helper_off_are_as_before(self):
         for width in WIDTHS:
             with self.subTest(width=width):
-                _, evs = parse("see [TOOL_CALLS]foo[ARGS]{} here[/THINK]answer", width)
+                _, evs = parse("see [TOOL_CALLS]foo[ARGS]{} here[/THINK]answer", width, raw=True)
                 self.assertEqual(joined(evs, "reasoning"), "see [TOOL_CALLS]foo[ARGS]{} here")
                 self.assertEqual(joined(evs, "content"), "answer")
                 _, evs = parse("[/THINK]" + frame(calc("a", "1")), width, mini=False)
@@ -325,12 +333,12 @@ class Parser(unittest.TestCase):
     def test_reopening_after_a_batch_thinks_again_or_answers_with_calls_dropped(self):
         p = Mistral5Parser(thinking=True)
         p.mini = True
-        p.feed("a" + frame(calc("a", "1")))
+        p.feed(marked("a" + frame(calc("a", "1"))))
         p.reopen_thinking()
         self.assertEqual((p.state, p.mini_ok), ("reasoning", True))
         p.reopen_answer()
         self.assertEqual((p.state, p.mini_ok), ("content", False))
-        evs = p.feed(frame(calc("b", "2")) + "Fin") + p.finish()
+        evs = p.feed(marked(frame(calc("b", "2")) + "Fin")) + p.finish()
         self.assertFalse(any(e.kind == "mini_batch" for e in evs))
         self.assertEqual(joined(evs, "content"), "Fin")
 

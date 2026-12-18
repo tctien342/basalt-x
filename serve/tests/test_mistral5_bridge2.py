@@ -16,7 +16,7 @@ from serve.handler import serve
 from serve.models.mistral5 import Mistral5
 from serve.prompt import PromptText
 from serve.service import Service
-from serve.tests.test_mistral5_features import HIGH, READ, USER, Script, Tok, calc, frame, joined, run, service
+from serve.tests.test_mistral5_features import HIGH, READ, USER, Script, Tok, calc, frame, joined, marked, parse, run, service
 from serve.tests.test_notes import store
 
 CAP = 8000
@@ -83,6 +83,52 @@ class OpenerBan(unittest.TestCase):
         # the ids the real tokenizer gives (the model file's: [TOOL_CALLS] 9, [THINK] 34, [/THINK] 35, [ARGS] 32)
         keys = ProcessEngine.sampling_keys({BIAS_KEY: {9: -100.0, 34: -100.0}})
         self.assertIn(" logit_bias=9:-100,34:-100", keys)
+
+
+class Plain(str):
+    """A scripted pass written as ordinary text: the model spelling a control token out instead of writing the token."""
+
+
+class PlainScript(Script):
+    def generate(self, ids, max_new, sampling, cancel, embeddings=None, session=None, **kw):
+        if not self.passes or not isinstance(self.passes[0], Plain):
+            yield from super().generate(ids, max_new, sampling, cancel, embeddings, session, **kw)
+            return
+        self.requests.append((ids.ids() if isinstance(ids, PromptText) else list(ids), dict(sampling or {})))
+        toks = self.tok.encode(str(self.passes.pop(0)), parse_special=False)
+        assert toks.count(self.call) == 0
+        yield from toks[:max_new]
+        yield self.tok.encode("</s>", parse_special=True)[0]
+        self.last = {"finish": "stop", "loop_guard": None}
+
+
+class PlainTextIsNotACall(unittest.TestCase):
+    CALL_TEXT = "[TOOL_CALLS]engine_mini_batch[ARGS]" + '{"calls": [{"id": "a", "tool": "calculate", "expr": "6*7"}]}'
+
+    def test_the_parser_reads_the_tokens_not_the_text_that_spells_them(self):
+        for width in (1, 3, 100_000):
+            for state_text in ("thinking " + self.CALL_TEXT, "[/THINK]answer " + self.CALL_TEXT):
+                with self.subTest(width=width, text=state_text[:12]):
+                    p, evs = parse(state_text, width, raw=True)
+                    self.assertFalse(any(e.kind in ("mini_batch", "tool_call", "tool_start") for e in evs))
+                    self.assertEqual(joined(evs, "reasoning") + joined(evs, "content"),
+                                     state_text.replace("[/THINK]", ""))
+                    _, evs = parse(state_text, width)                       # the same with the tokens
+                    self.assertTrue(any(e.kind == "mini_batch" for e in evs))
+
+    def test_a_plain_text_call_after_the_budget_close_is_the_answers_text(self):
+        for tools in (None, [READ]):
+            with self.subTest(client_tools=bool(tools)):
+                tok, dialect = Tok(), Mistral5()
+                engine = PlainScript(tok, ["word " * 200, Plain("I will check. " + self.CALL_TEXT)])
+                svc = Service(engine, tok, dialect.template(""), dialect=dialect)
+                svc.mini_tools_helper = True
+                svc.answer_room = 0
+                _, evs, done, log = run(svc, USER, dict(HIGH), tools=tools, sampling={"reasoning_budget_tokens": 60})
+                self.assertNotIn("mini batch 1", log)
+                self.assertEqual([e.kind for e in evs if e.kind in ("mini_batch", "tool_call")], [])
+                self.assertEqual(joined(evs, "content"), "I will check. " + self.CALL_TEXT)
+                self.assertEqual(done["finish"], "stop")
 
 
 class Counting(Script):

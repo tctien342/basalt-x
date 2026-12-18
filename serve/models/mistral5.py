@@ -30,8 +30,12 @@ THINK, THINK_END = "[THINK]", "[/THINK]"
 CALL, ARGS = "[TOOL_CALLS]", "[ARGS]"
 IMAGE = "[IMG]"
 EFFORTS = ("low", "high", "max")      # the settings' reasoning_effort values; `high` is the release's default
-HOLD = (THINK, THINK_END, CALL, ARGS, EOS)
-_CALL_HOLD = (CALL, EOS)
+# The reply parser reads a call by its control tokens, not by text that spells them: the Detokenizer writes these two
+# tokens as the marks (private-use code points, Mistral5.marked_controls), so a plain-text "[TOOL_CALLS]" is only text.
+CALL_MARK, ARGS_MARK = "\U000F0F00", "\U000F0F01"
+MARKED = (CALL, ARGS)
+HOLD = (THINK, THINK_END, EOS)
+_CALL_HOLD = (EOS,)
 
 
 def _text(content) -> list:
@@ -189,6 +193,7 @@ class Mistral5Parser:
     def _emit(self, out: list, kind: str, text: str) -> None:
         if not text:
             return
+        text = text.replace(CALL_MARK, CALL).replace(ARGS_MARK, ARGS)    # a mark the parser did not take is its token's text
         if kind == "content" and self.lead:
             text = text.lstrip("\n")
             if not text:
@@ -197,7 +202,7 @@ class Mistral5Parser:
         out.append(Event(kind, text))
 
     def _end_call(self, out: list) -> None:
-        raw = "".join(self._args).strip()
+        raw = "".join(self._args).replace(CALL_MARK, CALL).replace(ARGS_MARK, ARGS).strip()
         try:
             args = json.loads(raw) if raw else {}
         except ValueError:
@@ -217,7 +222,7 @@ class Mistral5Parser:
         if not self.mini:
             return False
         head = rest.lstrip()
-        return any((name + ARGS).startswith(head) for name in (mini_batch.TOOL_NAME, *(
+        return any((name + ARGS_MARK).startswith(head) for name in (mini_batch.TOOL_NAME, *(
             n for n in self.mini_items if n not in self.schemas)))
 
     def _enter_mini(self, frm: str) -> None:
@@ -306,14 +311,14 @@ class Mistral5Parser:
                     return False
                 self.fresh = False
             end = buf.find(THINK_END)
-            call = buf.find(CALL) if self.mini else -1
+            call = buf.find(CALL_MARK) if self.mini else -1
             if call >= 0 and (end < 0 or call < end):
-                rest = buf[call + len(CALL):]
-                at = rest.find(ARGS)
+                rest = buf[call + 1:]
+                at = rest.find(ARGS_MARK)
                 name = rest[:at].strip() if at >= 0 else None
                 if name is not None and self._private(name):
                     self._emit(out, "reasoning", buf[:call])
-                    self.buf = rest[at + len(ARGS):]
+                    self.buf = rest[at + 1:]
                     self._mini_name = name
                     self._enter_mini("reasoning")
                     return True
@@ -321,7 +326,7 @@ class Mistral5Parser:
                     self._emit(out, "reasoning", buf[:call])      # held until the name tells the private call from a mention
                     self.buf = buf[call:]
                     return False
-                self._emit(out, "reasoning", buf[:call + len(CALL)])
+                self._emit(out, "reasoning", buf[:call + 1])
                 self.buf = rest
                 return True
             if end >= 0:
@@ -334,14 +339,14 @@ class Mistral5Parser:
             self.buf = buf[len(buf) - keep:]
             return False
         if self.state == "content":
-            think, call = buf.find(THINK), buf.find(CALL)
+            think, call = buf.find(THINK), buf.find(CALL_MARK)
             if think >= 0 and (call < 0 or think < call):
                 self._emit(out, "content", buf[:think])
                 self.buf, self.state = buf[think + len(THINK):], "reasoning"
                 return True
             if call >= 0:
                 self._emit(out, "content", buf[:call].rstrip("\n") if self.lead else buf[:call])
-                self.buf, self.state, self._from = buf[call + len(CALL):], "call", "content"
+                self.buf, self.state, self._from = buf[call + 1:], "call", "content"
                 return True
             keep = frontend.hold_back(buf, HOLD)
             self._emit(out, "content", buf[:len(buf) - keep])
@@ -349,31 +354,32 @@ class Mistral5Parser:
             return False
         # a call: its name up to [ARGS], then the arguments up to the next call
         if not self.name_done:
-            at = buf.find(ARGS)
+            at = buf.find(ARGS_MARK)
             if at < 0:
                 return False
             name = buf[:at].strip()
             if self._private(name):
-                self.buf = buf[at + len(ARGS):]
+                self.buf = buf[at + 1:]
                 self._mini_name = name
                 self._enter_mini(self._from)
                 return True
             self.call = ToolCall(name, {})
             self.name_done = True
-            self.buf = buf[at + len(ARGS):]
+            self.buf = buf[at + 1:]
             if self.stream_tools:
                 out.append(Event("tool_start", call=self.call))
             return True
-        nxt = buf.find(CALL)
+        nxt = buf.find(CALL_MARK)
         piece = buf[:nxt] if nxt >= 0 else buf[:len(buf) - frontend.hold_back(buf, _CALL_HOLD)]
         if piece:
+            piece = piece.replace(CALL_MARK, CALL).replace(ARGS_MARK, ARGS)
             self._args.append(piece)
             if self.stream_tools:
                 out.append(Event("tool_args", piece, call=self.call))
         self.buf = buf[len(piece):]
         if nxt >= 0:
             self._end_call(out)
-            self.buf = self.buf[len(CALL):]
+            self.buf = self.buf[1:]
             return True
         return False
 
@@ -415,6 +421,8 @@ class Mistral5(Dialect):
     reasoning_ban = THINK
     max_thinking = True               # effort max thinks with the engine's wide expert count when it has one, and keeps answer room
     loop_guard = True                 # the engine's loop guard, where it runs (close [/THINK], call [TOOL_CALLS]: one token each)
+    marked_controls = MARKED          # the reply's [TOOL_CALLS] and [ARGS] reach the parser as marks
+    control_marks = {CALL: CALL_MARK, ARGS: ARGS_MARK}
     call_open = CALL                  # also the client calls' opener: banned only after a server close without client tools
     mini_turns = mini_batch.MISTRAL5_TURNS
     mini_form = mini_batch.CALL_FORM + " ([TOOL_CALLS]engine_mini_batch[ARGS] then the JSON arguments)"
