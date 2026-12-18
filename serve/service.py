@@ -119,7 +119,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         sampling = self.with_defaults(sampling)   # the request's own fields win
         if sampling and ("_loop_guard_wire" in sampling or "_think_wide" in sampling):
             sampling = {k: v for k, v in sampling.items() if k not in ("_loop_guard_wire", "_think_wide")}
-        parser = self.dialect.parser(thinking, tools, stream_tools=stream_tools)
+        parser = self.dialect.parser_for_prompt(ids, self.tok, thinking, tools, stream_tools=stream_tools, grammar=spec)
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
         mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
@@ -291,7 +291,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             budget_ready = True
                         cap = max_new - n
                         may_think = parser.state == "reasoning" or (
-                            self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
+                            thinking and parser.state == "between" and thought == 0 and not answered)
                         capped = bool(budget) and may_think and budget - thought < cap
                         if capped:
                             cap = max(1, budget - thought)
@@ -299,9 +299,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             more = {**more, "pin_session": True}
                         if takes_stamps:
                             more = {**more, "stamps": stamps}
-                        in_thinking = parser.state == "reasoning" or (
-                            self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
-                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, in_thinking)
+                        pass_sampling, phase_thinking = phase_sampling(sampling, thinking, may_think)
                         phase_stopped = False
                         if isinstance(ids, PromptText) and ids.clip and not isinstance(prompt, PromptText):
                             pass_sampling = {**(pass_sampling or {}), CLIP_KEY: True}

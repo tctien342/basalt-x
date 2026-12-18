@@ -6,6 +6,7 @@
 #include "session.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include <utility>
+#include <vector>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -449,7 +450,48 @@ Result Session::draft_batch(basalt::model::ModelSession* const* peers, const int
         DraftCap(basalt::core::MtpDrafter& d, bool one) : m(d), saved(d.max_drafts()) { if (one) m.set_max_drafts(1); }
         ~DraftCap() { m.set_max_drafts(saved); }
     } cap(rt.mtp, count > 2);
-    for (int ci = 0; ci < count; ++ci) {
+    // the drafting slots' first drafts in one pass and their chains in passes over the slots still drafting, each in
+    // its own store (MtpDrafter::draft_slots); slot by slot otherwise.
+    // The current end-to-end gain is verified on a single card with every target expert resident. Keep the
+    // slot-by-slot draft path when the verifier has host or peer expert work, including during a cache loan.
+    const int64_t experts = rt.g.n_layers * rt.g.n_expert;
+    bool one_pass = nfull >= 2 && rt.stages.empty() && !rt.peer.valid() && rt.xpeers.empty() &&
+                    rt.ver.zero_doorbell() && experts > 0 && (int64_t) rt.host_res.size() == experts &&
+                    experts_home(rt.host_res, 0, experts);
+    int pass_check = 0;
+#ifdef BASALT_MTP_SLOT_CHECKS
+    // Test engine only: --exp mtp_slot_pass: 0 slot by slot; 2 the
+    // passes checked against slot by slot, 3 with rounds on tier 1, 4-6 with a planted fault the check must count (a
+    // slot's K/V appends; a slot's context limit; a chain step's input), 7 with a planted failure after a chain depth
+    static const int pass_mode = (int) basalt::core::exp_flag("mtp_slot_pass", 1);
+    one_pass = pass_mode >= 2 ? nfull >= 2 : pass_mode != 0 && one_pass;
+    pass_check = pass_mode >= 2 ? pass_mode - 1 : 0;
+#endif
+    std::vector<basalt::core::MtpDrafter::SlotDraft> sd;
+    std::vector<int32_t> pk;
+    if (one_pass) {
+        sd.resize((size_t) nfull);
+        pk.assign((size_t) nfull * MR, 0);
+        for (int ci = 0; ci < nfull; ++ci) {
+            Session& s = *ss[ord[ci]];
+            int32_t* picks = pk.data() + (size_t) ci * MR;
+            for (int r = 0; r < s.rows_; ++r) picks[r] = ch.out[s.r0_ + r];
+            if (anchors != nullptr && s.kept_ > 0 && s.kept_ <= MR) picks[s.kept_ - 1] = anchors[ord[ci]];
+            basalt::core::MtpDrafter::SlotDraft& d = sd[(size_t) ci];
+            d.id = s.b_; d.R_rows = Rw + (size_t) s.r0_ * HCN; d.T = s.rows_; d.tokens = picks; d.p = s.pos0_;
+            d.a = s.kept_ - 1; d.cap = want != nullptr ? want[ord[ci]] : 0; d.cum_th = s.cum_.th();
+            d.ple = rt.bslot_ss[0][(size_t) s.b_].get();
+            d.drafts = s.dr_; d.probs = s.dp_; d.n_drafts = &s.n_dr_;
+        }
+        one_pass = rt.mtp.slots_ok(sd.data(), nfull);
+    }
+    if (one_pass) {
+        if (!rt.mtp.draft_slots(sd.data(), nfull, err, pass_check)) return {Status::Error, err};
+        rt.mtp.set_cum_th(sd.back().cum_th);   // the setters as the loop below leaves them
+        rt.mtp.set_draft_cap(0);
+        for (int ci = 0; ci < nfull; ++ci) ss[ord[ci]]->since_draft_ = 0;
+    }
+    for (int ci = one_pass ? nfull : 0; ci < count; ++ci) {
         Session& s = *ss[ord[ci]];
         const float* rows = Rw + (size_t) s.r0_ * HCN;
         int32_t picks[MR] = {};
@@ -761,6 +803,40 @@ Result Session::copy_cells_from(basalt::model::ModelSession& from, int64_t posit
     std::string err;
     if (!e_.slot_copy_cells(f->b_, b_, positions, err)) return {Status::Error, err};
     return {};
+}
+
+int64_t Session::idle_copy_limit() const {
+    if (!copies_cells() || e_.multi_gpu || !e_.stages.empty() || e_.df_on || e_.dm_on || e_.peer.valid() ||
+        !e_.xpeers.empty() || !e_.batch_spec || !e_.mtp_on || e_.o.kv != "int8") return 0;
+    return e_.o.short_read;
+}
+
+Result Session::copy_idle_end(basalt::model::ModelSession& from, int64_t positions) {
+    if (idle_copy_limit() <= 0 || !can_copy_cells_from(from, positions))
+        return {Status::Error, "cannot copy this idle slot"};
+    if (auto r = copy_cells_from(from, positions); !r.ok()) return r;
+    // Reuse the checkpoint layout on both sides. Only the small state header passes through host memory.
+    basalt::core::RunningState src, dst;
+    if (auto r = from.running_state(positions, true, src); !r.ok()) return r;
+    if (auto r = running_state(positions, false, dst); !r.ok()) return r;
+    if (src.head.size() != dst.head.size() || src.regions.size() != dst.regions.size())
+        return {Status::Error, "idle slot state layout mismatch"};
+    for (size_t i = 0; i < src.regions.size(); ++i) {
+        const auto& a = src.regions[i];
+        const auto& b = dst.regions[i];
+        if (a.bytes != b.bytes || (a.bytes && (!a.dev || !b.dev))) return {Status::Error, "idle slot region mismatch"};
+    }
+    for (size_t i = 0; i < src.regions.size(); ++i) {
+        const auto& a = src.regions[i];
+        if (a.bytes && cudaMemcpyAsync(dst.regions[i].dev, a.dev, a.bytes, cudaMemcpyDeviceToDevice, nullptr) != cudaSuccess) {
+            (void) cudaStreamSynchronize(nullptr);
+            return {Status::Error, "copying idle slot state failed"};
+        }
+    }
+    const auto r = running_restored(positions, src.head.data());
+    // A failed restore can fall back to reading the prompt while the copies are still queued.
+    if (!r.ok()) (void) cudaStreamSynchronize(nullptr);
+    return r;
 }
 
 // a layer split's later stages hold cells these do not reach

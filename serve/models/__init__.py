@@ -73,6 +73,10 @@ class Dialect:
         server where it is."""
         raise NotImplementedError
 
+    def parser_for_prompt(self, prompt, tokenizer, thinking, tools, stream_tools=True, grammar=None):
+        """Start a parser for a rendered prompt; some templates may have already opened the reasoning channel."""
+        return self.parser(thinking, tools, stream_tools=stream_tools)
+
     def literal_tags(self, controls) -> dict[str, str]:
         """Texts that stay plain text inside a message, with the private-use mark standing for each while the
         prompt is rendered."""
@@ -107,6 +111,9 @@ def dialect_for(arch: str | None, template: str | None = None, protocol: str | N
     if arch in ("hy4flash", "hy_v4_flash"):
         from serve.models.hy4flash import Hy4Flash
         return Hy4Flash()
+    if arch == "mistral5":
+        from serve.models.mistral5 import Mistral5
+        return Mistral5()
     if arch == "inkling2":
         from serve.models.inkling2 import Inkling2
         return Inkling2()

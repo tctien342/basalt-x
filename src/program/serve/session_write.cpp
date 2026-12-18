@@ -72,6 +72,24 @@ bool SessionRuntime::capture(basalt::core::SavedConversation& image, const std::
     return true;
 }
 
+bool SessionRuntime::slot_park_fits(size_t bytes, std::vector<ConvCheckpoint>& cks, bool merge_solo, size_t warm_credit) {
+    if (!conversations->enabled()) return true;
+    // Charge the checkpoints before moving them out of a still-live conversation. The solo prefix merge can
+    // retain at most all its checkpoints; reserve their metadata so capture cannot exceed this bound on append.
+    if (merge_solo) {
+        try {
+            cks.reserve(cks.size() + solo_checks().size());
+        } catch (const std::bad_alloc&) {
+            return false;
+        }
+    }
+    bytes += cks.capacity() * sizeof(ConvCheckpoint);
+    for (const auto& c : cks) bytes += c.bytes();
+    if (merge_solo)
+        for (const auto& c : solo_checks()) bytes += c.bytes();
+    return conversations->can_fit_slot(bytes, warm_credit);
+}
+
 /// The session's conversation written to the disk tier from where it is, a write buffer at a time: its running state
 /// copied out, its cells read from the session's buffers (ModelSession::cells_source), no image of it in RAM.  The
 /// request waits for the write, whose progress is its heartbeat.  With `failed` the batch slots decode beside it
@@ -383,13 +401,21 @@ bool SessionRuntime::park_untiered() {
     return true;
 }
 
-// a checkpoint of slot `b`: its cells into this session, then its running state; a slot's own end is not copied.  A session
-// that forks a committed prefix by sharing the full target pages of the host KV pool (supports_prefix_fork) takes the donor's
-// whole idle conversation too.
+// a checkpoint of slot `b`, or its committed live end if the source is idle (`at` null): its cells into this session, then its
+// running state; a slot's own end is not copied. A session that forks a committed prefix by sharing the full target pages of the
+// host KV pool (supports_prefix_fork) takes the donor's whole idle conversation too.
 bool SessionRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) {
     ckd_finish();
     if (!session().supports_prefix_fork()) {
-        if (at == nullptr) { e = "this model's slots copy only a checkpoint"; return false; }
+        if (at == nullptr) {   // the idle end of the source slot
+            const BSlot& src = bs[(size_t) b];
+            const int64_t pos = (int64_t) src.ids.size();
+            if (!src.cached || src.active || src.partial || src.swapped || !src.imgs.empty() || pos == 0 ||
+                !slot_copy_possible(b, pos)) { e = "the idle prefix is no longer available"; return false; }
+            auto r = session().copy_idle_end(*sessions_[(size_t) b], pos);
+            if (!r.ok()) { e = r.message; return false; }
+            return true;
+        }
         const int64_t pos = (int64_t) at->ids.size();
         basalt::model::Result r = session().copy_cells_from(*sessions_[(size_t) b], pos);
         if (r.ok()) r = restore_running_from(at->state_a, pos);
