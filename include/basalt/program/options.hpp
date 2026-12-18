@@ -73,6 +73,7 @@ struct CommonOptions {
     /// nothing kept; 0 = off), for the models that have it
     int64_t embed_batch = model::flag_default::embed_batch;
     int64_t embed_cap = model::flag_default::embed_cap;
+    int64_t kv_host_cells = model::flag_default::kv_host_cells;   ///< --kv-host-cells: the host KV tier's pool cells (a model that takes it; 0: off)
     int64_t kv_pool_mib = model::flag_default::kv_pool_mib;   ///< --kv-pool-mib: the MiB of KV the slots back together (a model that takes it)
     /// --diag-gpu-cut N: diagnostic, a two-card split's second card from layer N on, whatever the shares give (0: off)
     int diag_gpu_cut = model::flag_default::diag_gpu_cut;

@@ -232,6 +232,8 @@ embed-cap.flag = {value = "N", type = "i64", default = 256, models = ["qwen4exp"
 embed-cap.help = "--serve: the most tokens of an EMB text (default {default}, 16..1024)"
 kv-pool-mib.flag = {value = "N", type = "i64", min = 0, default = 5120, models = ["mistral5"]}
 kv-pool-mib.help = "the MiB of KV all slots back together, held from start (taken from the expert copies): a slot's\ncache grows inside it as its conversation does, and a request the budget cannot back\nwaits while an idle conversation leaves VRAM (default {default}; 0 = no budget, each slot's\ncache lends the expert copies as it grows)"
+kv-host-cells.flag = {value = "N", type = "i64", min = 0, default = 0, models = ["mistral5"]}
+kv-host-cells.help = "the host KV tier: the attention K/V rows of all slots in one pinned RAM pool of N cells (a cell is one\nposition, 4,224 bytes; 2097152 = 8.25 GiB), the card keeping the indexer keys and a small cache of\nthe rows each step selects, grown with the conversation and lent back to the expert copies when\nidle (default {default} = off: the rows stay on the card, inside --kv-pool-mib)"
 suffix-draft.flag = {value = "N", type = "int", min_models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "ernie55"], default = 3, models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "inkling2", "ernie55", "gemma4"]}
 suffix-draft.help = "prompt lookup: draft from an earlier repeat of the last N+ tokens of context\nwhen it pays (default {default}; 0 = MTP only)"
 suffix-draft.doc = {type = "tokens", default = "3 (`0` = the drafter only)", text = "Every model but GLM. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens."}

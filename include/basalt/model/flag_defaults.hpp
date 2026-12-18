@@ -50,6 +50,7 @@ inline constexpr int64_t decision_cap = 256;
 inline constexpr int64_t embed_batch = 0;
 inline constexpr int64_t embed_cap = 256;
 inline constexpr int64_t kv_pool_mib = 5120;
+inline constexpr int64_t kv_host_cells = 0;
 inline constexpr int suffix_draft = 3;
 inline constexpr int spec = 0;
 inline constexpr int draft_experts = 32;
