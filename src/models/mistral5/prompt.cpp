@@ -7,6 +7,7 @@
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/elementwise.hpp"
 #include "basalt/kernels/expert_plan.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
@@ -78,6 +79,16 @@ PromptPath::~PromptPath() {
         const core::OnDevice od(peer_dev_);
         cudaFree(blk_peer_);
     }
+    if (ring_) {
+        {
+            const core::OnDevice od(peer_dev_);
+            if (ring_->s) cudaStreamSynchronize(ring_->s), cudaStreamDestroy(ring_->s);
+            for (cudaEvent_t e : ring_->ready)
+                if (e) cudaEventDestroy(e);
+        }
+        for (cudaEvent_t e : ring_->freed)
+            if (e) cudaEventDestroy(e);
+    }
     if (blas_) cublasDestroy((cublasHandle_t) blas_);
     if (copy_) cudaStreamDestroy(copy_);
 }
@@ -117,6 +128,15 @@ bool PromptPath::fuse_wanted() {
         return v && *v && *v != '0';
     }();
     return on;
+}
+
+int PromptPath::ring_wanted() {
+    static const int depth = [] {
+        const char* v = std::getenv("MISTRAL5_PEER_RING");
+        const long d = v ? std::strtol(v, nullptr, 10) : 0;
+        return d >= 1 && d <= kRingMax ? (int) d : 0;
+    }();
+    return depth;
 }
 
 bool PromptPath::peer_wanted() {
@@ -222,24 +242,124 @@ bool PromptPath::init_peer(std::string& err) {
         dn.ld_dst = LT;
         prefill::mxfp8::run(dn, s);
     };
+    if (const int depth = ring_wanted()) {
+        auto ring = std::make_shared<Ring>();
+        ring->depth = depth;
+        ring->blob_bytes = blob_bytes;
+        bool ok = true;
+        {
+            const core::OnDevice od(peer_dev_);
+            ok = cudaStreamCreateWithFlags(&ring->s, cudaStreamNonBlocking) == cudaSuccess;
+            for (int b = 0; b < depth && ok; ++b) ok = cudaEventCreateWithFlags(&ring->ready[b], cudaEventDisableTiming) == cudaSuccess;
+        }
+        for (int b = 0; b < depth && ok; ++b) ok = cudaEventCreateWithFlags(&ring->freed[b], cudaEventDisableTiming) == cudaSuccess;
+        ring_ = ring;   // the destructor frees what was made
+        if (!ok) {
+            cudaGetLastError();
+            err = "cannot create the second card's ring stream and events";
+            return false;
+        }
+        // A group's copies into the share's staging, as the share makes them (blob i at stage + i stride), a ring expert's
+        // once its buffer's copies landed.
+        lay_.stage = [ring, stride, blob_bytes](const std::vector<std::pair<const uint8_t*, bool>>& blobs, uint8_t* stage, void* stream) {
+            const cudaStream_t s = (cudaStream_t) stream;
+            unsigned waited = 0;
+            for (size_t i = 0; i < blobs.size(); ++i) {
+                if (blobs[i].second) {
+                    const auto it = ring->buf_of.find(blobs[i].first);
+                    if (it != ring->buf_of.end() && !(waited >> it->second & 1u)) {
+                        cudaStreamWaitEvent(s, ring->ready[it->second], 0);
+                        waited |= 1u << it->second;
+                    }
+                }
+                cudaMemcpyAsync(stage + stride * i, blobs[i].first, blob_bytes,
+                                blobs[i].second ? cudaMemcpyDeviceToDevice : cudaMemcpyHostToDevice, s);
+            }
+        };
+    }
     peer_ = true;
-    basalt::log::info("basalt mistral5", "prompt path: the experts split between the cards (second card %d takes %d %% of the RAM experts)",
-                      peer_dev_, take_);
+    basalt::log::info("basalt mistral5", "prompt path: the experts split between the cards (second card %d takes %d %% of the RAM experts%s)",
+                      peer_dev_, take_, ring_ ? ", copied ahead into a ring" : "");
     return true;
 }
 
 // Which card computes which experts of MoE layer `l`, from where its copies are now (prompt_split.hpp).
-SplitPlan PromptPath::plan_layer(int l) const {
+SplitPlan PromptPath::plan_layer(int l, bool all_off) const {
     core::ExpertTier* tier = m_.tier();
     const int NE = m_.geo().n_expert;
     std::vector<uint8_t> on_main((size_t) NE), on_peer((size_t) NE), readable((size_t) NE);
     for (int e = 0; e < NE; ++e) {
         const core::ExpertTier::Source src = tier->locate(l, e);
-        on_main[(size_t) e] = src.dev != nullptr;
+        on_main[(size_t) e] = !all_off && src.dev != nullptr;
         on_peer[(size_t) e] = src.peer != nullptr;
         readable[(size_t) e] = src.pinned != nullptr;
     }
     return plan_split(on_main, on_peer, link_main_, link_peer_, -1, &readable);
+}
+
+// The second card's tier lends its last slots for the read: `depth` buffers of a little more than the most a layer could
+// stage there (its share when the main card has lent every copy, as a wide read makes it; and the lent experts become RAM
+// experts, of which the card takes its share). A layer's staged experts past the ring's n are copied by the share as before.
+bool PromptPath::ring_open(std::string& err) {
+    Ring& r = *ring_;
+    core::PeerExperts* pe = m_.tier()->peers()[0].get();
+    const int NL = m_.geo().n_moe;
+    int n0 = 0;
+    for (int l = 0; l < NL; ++l) n0 = std::max(n0, plan_layer(l, true).peer_stage);
+    const int64_t slots = pe->cache().slots();
+    const int n = (int) std::min<int64_t>(n0 + n0 / 12 + 2, slots / 3 / r.depth);
+    if (n0 == 0 || n <= 0) return true;
+    pe->apply_pending(true);
+    const int32_t first = (int32_t) (slots - (int64_t) r.depth * n);
+    if (!pe->lend(first, r.lent, err)) return false;
+    {
+        const core::OnDevice od(peer_dev_);
+        if (cudaDeviceSynchronize() != cudaSuccess) {   // the card's last reads of the lent slots
+            err = "the second card failed before its ring";
+            return false;
+        }
+    }
+    r.slot.resize((size_t) r.depth * n);
+    r.buf_of.clear();
+    for (int j = 0; j < r.depth * n; ++j) {
+        r.slot[(size_t) j] = pe->cache().device_slot(first + j);
+        r.buf_of[r.slot[(size_t) j]] = j / n;
+    }
+    r.n = n;
+    basalt::log::info("basalt mistral5", "prompt path: the second card lends %d slots (%d experts lent) for a ring of %d layers x %d experts",
+                      r.depth * n, (int) r.lent.size(), r.depth, n);
+    return true;
+}
+
+// The ring's slots back to the second card's tier, their experts copied back from RAM (before the tables are placed again).
+bool PromptPath::ring_close(std::string& err) {
+    if (!ring_) return true;
+    Ring& r = *ring_;
+    r.n = 0;
+    r.slot.clear();
+    r.buf_of.clear();
+    if (r.lent.empty()) return true;
+    core::PeerExperts* pe = m_.tier()->peers()[0].get();
+    {
+        const core::OnDevice od(peer_dev_);
+        cudaStreamSynchronize(r.s);
+    }
+    return pe->give_back(r.lent, err) && pe->give_back_wait(r.lent, err);
+}
+
+// Layer l's ring copies on the second card, once the layer that last read its buffer has joined.
+void PromptPath::ring_issue(int l) {
+    Ring& r = *ring_;
+    const SplitPlan& sp = split_[(size_t) l];
+    const int b = l % r.depth, p0 = sp.main_experts() + sp.peer_res;
+    core::ExpertTier* tier = m_.tier();
+    const size_t bytes = (size_t) m_.pack().experts[(size_t) l].blob_bytes;
+    const core::OnDevice od(peer_dev_);
+    cudaStreamWaitEvent(r.s, r.freed[b], 0);
+    for (int k = 0; k < std::min(r.n, sp.peer_stage); ++k)
+        if (const uint8_t* host = tier->locate(l, sp.order[(size_t) (p0 + k)]).pinned)
+            cudaMemcpyAsync((void*) r.slot[(size_t) b * r.n + k], host, std::min(bytes, r.blob_bytes), cudaMemcpyHostToDevice, r.s);
+    cudaEventRecord(r.ready[b], r.s);
 }
 
 // The bytes of the buffers alloc_all takes (the staging apart).
@@ -334,6 +454,11 @@ bool PromptPath::begin(cudaStream_t st, int rows, std::string& err) {
         return false;
     }
     tier->settle();
+    if (ring_ && ring_->lent.empty() && !ring_open(err)) {
+        std::string e2;
+        ring_close(e2);
+        return false;
+    }
     // the experts off the card that the main card stages: all of them, or (the cards' split) its share
     const auto most_off = [&] {
         int most = 0;
@@ -466,6 +591,7 @@ bool PromptPath::end(cudaStream_t st, std::string& err) {
     cudaStreamSynchronize(st);
     cudaStreamSynchronize(copy_);
     free_all();
+    if (!ring_close(err)) return false;
     core::ExpertTier* tier = m_.tier();
     if (!tier->reclaim(err, true)) return false;
     tier->grow();
@@ -497,6 +623,8 @@ void PromptPath::issue(int l) {
 }
 
 void PromptPath::start(cudaStream_t st) {
+    if (ring_ && ring_->n > 0)
+        for (int l = 0; l < std::min(ring_->depth, m_.geo().n_moe); ++l) ring_issue(l);
     if (!staging_) return;
     cudaEventRecord(done_[0], st);   // the chunk before's last reads of the staging come first
     cudaEventRecord(done_[1], st);
@@ -589,6 +717,7 @@ void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int r
     const int NE = g.n_expert, k = g.n_used, LT = g.n_latent, F = g.n_ff_exp, P = rows * k;
     const SplitPlan& sp = split_[(size_t) l];
     const int me = sp.main_experts();
+    const bool ringed = ring_ && ring_->n > 0;
     remap_i32(ids, rank_ + (size_t) l * NE, P, ids_r_, st);
     bk::moe_sort(ids_r_, rows, k, NE, sort_scr_, bounds_, tok_, dst_, exp_, st);
     prefill::mxfp8::plan_blocks(bounds_, me, blk_, st);
@@ -612,6 +741,10 @@ void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int r
             prefill::PeerShare::Expert x;
             x.on_peer = i < me + sp.peer_res;
             x.blob = x.on_peer ? src.peer : src.pinned;
+            if (const int q = i - me - sp.peer_res; !x.on_peer && ringed && q < ring_->n && src.pinned) {
+                x.blob = ring_->slot[(size_t) (l % ring_->depth) * ring_->n + q];   // copied ahead (ring_issue)
+                x.on_peer = true;
+            }
             x.tok = tok_h + bnd[i];
             x.n = bnd[i + 1] - bnd[i];
             ex.push_back(x);
@@ -653,6 +786,10 @@ void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int r
         M5_PHASE(pf_peer_join, st);   // the main stream waiting for the second card's rows, and their scatter
         if (!share_->join(st, err)) throw std::runtime_error("mistral5 prompt peer share: " + err);
         bk::scatter_rows_f32(peer_rows_, out, dst_ + mrows, prows, LT, st);
+    }
+    if (ringed) {   // the buffer is free for the layer `depth` on
+        cudaEventRecord(ring_->freed[l % ring_->depth], st);
+        if (l + ring_->depth < g.n_moe) ring_issue(l + ring_->depth);
     }
     if (staging_) {   // the buffer is free for the layer after the next
         cudaEventRecord(done_[l & 1], st);

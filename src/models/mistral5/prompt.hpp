@@ -17,6 +17,7 @@
 #include <cstdint>
 #include <memory>
 #include <set>
+#include <unordered_map>
 #include <string>
 #include <utility>
 #include <vector>
@@ -43,6 +44,10 @@ public:
     /// MISTRAL5_PROMPT_FUSE=1 (read once, default off): the experts' up product writes relu2 as MXFP8 planes in its epilogue
     /// (prefill::mxfp8 Product::relu2_cap), so the FP32 rows [pairs][n_ff] are never held.
     static bool fuse_wanted();
+    /// MISTRAL5_PEER_RING=D (1-3, with MISTRAL5_PEER_PROMPT=1): the second card copies the RAM experts of its share D layers
+    /// ahead into a ring of its own slots, lent by its tier for the read, as the main card stages two layers ahead; 0: the
+    /// second card copies a layer's share once that layer's routing is known (read once).
+    static int ring_wanted();
 
     explicit PromptPath(Mistral5Model& m);
     ~PromptPath();
@@ -78,7 +83,10 @@ private:
     void issue(int l);
     bool init_peer(std::string& err);
     void experts_peer(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
-    SplitPlan plan_layer(int l) const;
+    SplitPlan plan_layer(int l, bool all_off = false) const;   // all_off: as if the main card held no copies
+    bool ring_open(std::string& err);
+    bool ring_close(std::string& err);
+    void ring_issue(int l);
     bool alloc_all(std::string& err);
     void free_all();
     uint64_t work_bytes(int R) const;
@@ -130,6 +138,19 @@ private:
     int32_t* route_h_ = nullptr;                     // pinned: bounds [n_expert + 1], tok [pairs], dst [pairs] of a layer
     int32_t* blk_peer_ = nullptr;                    // the second card's launch plan
     cudaEvent_t routed_ = nullptr;
+    // the second card's ring (MISTRAL5_PEER_RING): layer l's first n experts of its staged share at slot[(l % depth) n + k]
+    static constexpr int kRingMax = 3;
+    struct Ring {
+        int depth = 0, n = 0;
+        size_t blob_bytes = 0;
+        std::vector<const uint8_t*> slot;                  // [depth n] the lent slots
+        std::unordered_map<const uint8_t*, int> buf_of;    // a lent slot -> its buffer (layer % depth)
+        cudaEvent_t ready[kRingMax] = {};                  // second card: a buffer's copies landed
+        cudaEvent_t freed[kRingMax] = {};                  // main card: the layer that read a buffer has joined
+        cudaStream_t s = nullptr;                          // second card: the ring's copies
+        std::vector<std::pair<int32_t, int32_t>> lent;     // the second card's tier's lent slots (PeerExperts::lend)
+    };
+    std::shared_ptr<Ring> ring_;                     // null unless MISTRAL5_PEER_RING (the share's staging reads it)
 };
 
 }  // namespace basalt::models::mistral5
