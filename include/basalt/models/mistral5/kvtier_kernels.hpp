@@ -57,8 +57,11 @@ struct TierStats {
 
 /// Scratch bytes of kvt_select for `rows` rows (a cache's shape): owners and victims, int32 each.
 size_t kvt_scratch_bytes(int rows, const TierShape& s);
-/// The most rows one kvt_select call takes: lru / top_k (every distinct miss of the call must find a victim).
-inline int kvt_max_rows(const TierShape& s) { return s.lru / s.top_k; }
+/// The most rows one kvt_select call takes: lru / top_k (every distinct miss of the call must find a victim); the kernel's block also
+/// holds at most kSelEntries entries (1,024 threads x 16) and kSelMaxLru LRU rows, which the host check of kvt_select enforces.
+constexpr int kSelEntries = 16384;
+constexpr int kSelMaxLru = 16384;
+inline int kvt_max_rows(const TierShape& s) { return (s.lru < kSelEntries ? s.lru : kSelEntries) / s.top_k; }
 /// The rows of the hit-cache buffer the context needs backed: all positions fit in the ring below sinks + ring, past it also the LRU.
 inline int64_t kvt_rows_for(int64_t positions, const TierShape& s) {
     return positions <= s.sinks + s.ring ? positions : (int64_t) s.rows();
@@ -76,6 +79,41 @@ void kvt_commit(const uint8_t* staging, const int32_t* pos, int rows, int layer,
 /// state and selections give the same index list and the same cache. rows <= kvt_max_rows. `scratch`: kvt_scratch_bytes.
 void kvt_select(const int32_t* pos, const int32_t* sel, int rows, int layer, const TierShape& s, const PoolView& pool,
                 const LayerCacheView& c, int32_t* out_idx, void* scratch, TierStats* stats, void* stream);
+
+/// One segment (a slot's rows) of a batched select: its inputs and its own cache and scratch. Segments of one launch must be different
+/// caches (different slots) and have their own `out_idx` and `scratch` (kvt_scratch_bytes(rows)).
+struct KvtSelSeg {
+    const int32_t* pos = nullptr;   ///< [rows] the rows' positions
+    const int32_t* sel = nullptr;   ///< [rows][top_k] the indexer's selection
+    int rows = 0;                   ///< <= kvt_max_rows
+    PoolView pool;
+    LayerCacheView cache;
+    int32_t* out_idx = nullptr;     ///< [rows][top_k]
+    void* scratch = nullptr;
+};
+constexpr int kMaxSelSegs = 8;
+/// kvt_select over up to kMaxSelSegs segments (`n`; more are launched in groups) with ONE launch: a thread block each, so the segments
+/// run side by side on different multiprocessors. No host synchronisation; every argument is by value or a stable pointer (capturable).
+/// The result of each segment is what kvt_select gives for it alone.
+void kvt_select_batch(const KvtSelSeg* segs, int n, int layer, const TierShape& s, TierStats* stats, void* stream);
+
+/// The chunk path (a prompt chunk's rows, far more than kvt_max_rows): instead of a hit cache the union of every selected position of the
+/// rows is gathered ONCE from the pool into `union_rows` (a row of the union per distinct position, in position order) and `sel` is
+/// rewritten in place to the union's row of each entry (an entry past a row's keys gets 0): sdsa_attend over SdsaCache{kv = union_rows}
+/// reads the right rows. `UnionBuf` is the tier's scratch (kvt_union_bytes). Returns by the device word `meta` (UnionMeta) how many
+/// distinct positions the rows selected; when that is more than `capacity` rows nothing is gathered and `sel` is left as it was.
+struct UnionBuf {
+    uint32_t* bitmap = nullptr;    ///< [words] one bit a position
+    uint32_t* prefix = nullptr;    ///< [words] the union rows before each word
+    int32_t* meta = nullptr;       ///< [2]: distinct positions (nu), 1 when nu > capacity
+    uint8_t* rows = nullptr;       ///< [capacity][528]
+    int64_t words = 0;             ///< bitmap words (positions / 32, rounded up)
+    int64_t capacity = 0;          ///< rows of `rows`
+};
+size_t kvt_union_bytes(int64_t positions, int64_t capacity);
+/// Bitmap + prefix words for positions < `keys`, row bytes, gather, remap. `rows` rows at pos[], their selections `sel` [rows][top_k].
+void kvt_union(const int32_t* pos, int32_t* sel, int rows, int layer, const TierShape& s, const PoolView& pool, const UnionBuf& u,
+               int64_t keys, void* stream);
 
 /// Forgets every cached row of a position >= from_pos (a rewind, a fork, a trim): tag -1, LRU stamp 0.
 void kvt_truncate(int32_t from_pos, const TierShape& s, const LayerCacheView& c, void* stream);

@@ -5,6 +5,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <climits>
 #include <stdexcept>
 #include <string>
@@ -17,7 +18,7 @@ void check(const char* what) {
         throw std::runtime_error(std::string("mistral5 kvtier ") + what + ": " + cudaGetErrorString(e));
 }
 
-constexpr int kSelThreads = 1024;   // kvt_select's one block: its scans assume 32 warps
+constexpr int kSelThreads = 1024;   // the select block: its scans assume 32 warps
 
 // The pool cell of position p (-1: the page is not backed).
 __device__ __forceinline__ int64_t cell_of(const PoolView& pool, const TierShape& s, int64_t p) {
@@ -129,63 +130,101 @@ __device__ __forceinline__ int warp_sum_i(int v) {
     return v;
 }
 
-__global__ void __launch_bounds__(kSelThreads) select_kernel(const int32_t* __restrict__ pos, const int32_t* __restrict__ sel, int rows,
-                                                              int layer, TierShape s, PoolView pool, LayerCacheView c,
-                                                              int32_t* __restrict__ out_idx, int32_t* __restrict__ owners,
-                                                              int32_t* __restrict__ victims, TierStats* st) {
+constexpr int kChunk = kSelEntries / kSelThreads;    // entries a thread classifies (contiguous: owners stay in entry order)
+constexpr int kVChunk = kSelMaxLru / kSelThreads;    // LRU rows a thread scans (contiguous: victims stay in row order)
+static_assert(kChunk == 16 && kVChunk == 16, "the unrolled loops below are written for 16");
+
+struct SelArgs {
+    KvtSelSeg seg[kMaxSelSegs];
+};
+
+// One block a segment (a slot's rows of one layer). The work is the same as the host reference's (kvtier_sim.hpp) step for step; what
+// is different from a plain port is the schedule: every thread issues all of its loads of a step before it uses one (a step's
+// dependent chain is a few global round trips, not 16), the victims are found by a radix select over the stamps' RANGE (a few passes
+// of a few buckets, not four of 256 on mostly equal bytes), and the stamps stay in registers from the first scan to the last.
+__global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int layer, TierShape s, TierStats* st) {
     __shared__ uint32_t hist[256];
     __shared__ int wsum[32];
-    __shared__ uint32_t sh_prefix, sh_need;
-    __shared__ int sh_flag;
+    __shared__ uint32_t sh_mn[32], sh_mx[32];
+    __shared__ uint32_t sh_lo, sh_hi, sh_digit, sh_need;
+    __shared__ int sh_flag, sh_found;
     __shared__ unsigned int cnt[6];   // sink, ring, lru hits, misses, fetched, errors
+    const KvtSelSeg& g = args.seg[blockIdx.x];
+    const int32_t* __restrict__ pos = g.pos;
+    const int32_t* __restrict__ sel = g.sel;
+    int32_t* __restrict__ out_idx = g.out_idx;
+    const PoolView pool = g.pool;
+    const LayerCacheView c = g.cache;
+    const int rows = g.rows;
     const int tid = threadIdx.x, T = kSelThreads;
     const int K = s.top_k, N = rows * K, lru0 = s.sinks + s.ring, total_rows = s.rows();
+    int32_t* const owners = static_cast<int32_t*>(g.scratch);   // [N] the position each owner fetches
+    int32_t* const victims = owners + (size_t) N;               // [lru] the rows that go
     const uint32_t now = *c.clock + 1u;
     if (tid < 6) cnt[tid] = 0;
     if (tid == 0) sh_flag = 0;
     __syncthreads();
 
     // 1. classify: sinks, ring, LRU hits get their row; a miss claims its position (the lowest entry wins, so the owner of a
-    //    position shared by several rows does not depend on thread order), an LRU hit is refreshed
+    //    position shared by several rows does not depend on thread order), an LRU hit is refreshed.
+    const int chunk = (N + T - 1) / T, e0 = tid * chunk;
+    unsigned miss = 0;
     int c_sink = 0, c_ring = 0, c_lru = 0, c_miss = 0, c_err = 0;
-    for (int e = tid; e < N; e += T) {
-        const int32_t p = entry_pos(pos, sel, K, e);
-        if (p < 0) {
-            out_idx[e] = 0;
-            continue;
-        }
-        int row = -1;
-        if (p < s.sinks) {
-            if (c.tag[p] == p) {
-                row = p;
-                ++c_sink;
-            }
-        } else {
-            const int rr = ring_row(s, p);
-            if (c.tag[rr] == p) {
-                row = rr;
-                ++c_ring;
+    {
+        int32_t pp[kChunk], row[kChunk], mp[kChunk];
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) pp[q] = (q < chunk && e0 + q < N) ? entry_pos(pos, sel, K, e0 + q) : -2;   // -2: no entry, -1: past the keys
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) {   // the sinks' and the ring's tag
+            const int32_t p = pp[q];
+            row[q] = -1;
+            if (p >= 0) {
+                const int rr = p < s.sinks ? p : ring_row(s, p);
+                if (c.tag[rr] == p) row[q] = rr;
             }
         }
-        if (row < 0) {
-            if (p >= c.map_positions) {
-                ++c_err;
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) {   // the LRU's map
+            const int32_t p = pp[q];
+            mp[q] = -1;
+            if (p >= 0 && row[q] < 0) {
+                if (p < c.map_positions) mp[q] = c.map[p];
+                else row[q] = -3;
+            }
+        }
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) {   // and the tag it points at
+            const int32_t m = mp[q];
+            if (m >= lru0 && m < total_rows) {
+                if (c.tag[m] == pp[q]) row[q] = m;
+            }
+        }
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) {
+            const int32_t p = pp[q];
+            if (p == -2) continue;
+            const int e = e0 + q;
+            if (p == -1) {
                 out_idx[e] = 0;
-                continue;
+            } else if (row[q] == -3) {
+                out_idx[e] = 0;
+                ++c_err;
+            } else if (row[q] >= 0) {
+                out_idx[e] = row[q];
+                if (row[q] >= lru0) {
+                    ++c_lru;
+                    c.stamp[row[q] - lru0] = now;
+                } else if (p < s.sinks) {
+                    ++c_sink;
+                } else {
+                    ++c_ring;
+                }
+            } else {
+                out_idx[e] = -1;
+                atomicMin(&c.map[p], INT_MIN + e);
+                ++c_miss;
+                miss |= 1u << q;
             }
-            const int32_t m = c.map[p];
-            if (m >= lru0 && m < total_rows && c.tag[m] == p) {
-                row = m;
-                ++c_lru;
-                c.stamp[m - lru0] = now;
-            }
-        }
-        if (row >= 0) {
-            out_idx[e] = row;
-        } else {
-            out_idx[e] = -1;
-            atomicMin(&c.map[p], INT_MIN + e);
-            ++c_miss;
         }
     }
     {
@@ -200,75 +239,113 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(const int32_t* __re
     }
     __syncthreads();
 
-    // 2. the owners (the entries that hold their position's claim), in entry order
-    const int chunk = (N + T - 1) / T, e0 = tid * chunk, e1 = min(N, e0 + chunk);
-    int mine = 0;
-    for (int e = e0; e < e1; ++e) {
-        if (out_idx[e] != -1) continue;
-        const int32_t p = entry_pos(pos, sel, K, e);
-        if (c.map[p] == INT_MIN + e) ++mine;
-    }
-    int n_u = 0;
-    int rank = block_excl_scan(mine, wsum, n_u);
-    for (int e = e0; e < e1; ++e) {
-        if (out_idx[e] != -1) continue;
-        const int32_t p = entry_pos(pos, sel, K, e);
-        if (c.map[p] == INT_MIN + e) owners[rank++] = e;
+    // 2. the owners (the entries that hold their position's claim), in entry order: each lists the position it fetches
+    unsigned own = 0;
+    int n_u = 0;   // the distinct missing positions of the call
+    {
+        int32_t pp[kChunk], v[kChunk];
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) pp[q] = ((miss >> q) & 1u) ? entry_pos(pos, sel, K, e0 + q) : -1;
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q) v[q] = ((miss >> q) & 1u) ? c.map[pp[q]] : 0;
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q)
+            if (((miss >> q) & 1u) && v[q] == INT_MIN + (e0 + q)) own |= 1u << q;
+        int rank = block_excl_scan(__popc(own), wsum, n_u);
+#pragma unroll
+        for (int q = 0; q < kChunk; ++q)
+            if ((own >> q) & 1u) owners[rank++] = pp[q];
     }
 
     if (n_u > 0) {
-        // 3. the victims: the n_u least recently used rows (lowest stamp, then lowest row) of those this call did not use,
-        //    listed in row order. A byte-wise radix select of the stamp finds the cut stamp T and how many rows of it go.
-        uint32_t prefix = 0, need = (uint32_t) n_u;
-        for (int pass = 0; pass < 4; ++pass) {
-            const int shift = 24 - 8 * pass;
-            if (tid < 256) hist[tid] = 0;
-            __syncthreads();
-            for (int j = tid; j < s.lru; j += T) {
-                const uint32_t v = c.stamp[j];
-                if (v != now && (pass == 0 || (v >> (shift + 8)) == prefix)) atomicAdd(&hist[(v >> shift) & 255u], 1u);
+        // 3. the victims: the n_u least recently used rows (lowest stamp, then lowest row) of those this call did not use, listed in
+        //    row order. A radix select over (stamp - lowest stamp) finds the cut key and how many rows of it go.
+        const int vchunk = (s.lru + T - 1) / T, j0 = tid * vchunk;
+        uint32_t sv[kVChunk];
+        uint32_t mn = 0xffffffffu, mx = 0;
+#pragma unroll
+        for (int q = 0; q < kVChunk; ++q) {
+            sv[q] = now;   // (a row of this call, or past the end: not a candidate)
+            if (q < vchunk && j0 + q < s.lru) sv[q] = c.stamp[j0 + q];
+        }
+#pragma unroll
+        for (int q = 0; q < kVChunk; ++q)
+            if (sv[q] != now) {
+                mn = min(mn, sv[q]);
+                mx = max(mx, sv[q]);
             }
-            __syncthreads();
+        mn = __reduce_min_sync(0xffffffffu, mn);
+        mx = __reduce_max_sync(0xffffffffu, mx);
+        if ((tid & 31) == 0) {
+            sh_mn[tid >> 5] = mn;
+            sh_mx[tid >> 5] = mx;
+        }
+        __syncthreads();
+        if (tid < 32) {
+            const uint32_t lo = __reduce_min_sync(0xffffffffu, sh_mn[tid]), hi = __reduce_max_sync(0xffffffffu, sh_mx[tid]);
             if (tid == 0) {
-                uint32_t cum = 0, b = 0;
-                for (; b < 256; ++b) {
-                    if (cum + hist[b] >= need) break;
-                    cum += hist[b];
+                sh_lo = lo;
+                sh_hi = hi;
+            }
+        }
+        __syncthreads();
+        const uint32_t minv = sh_lo;
+        const uint32_t range = sh_hi >= sh_lo ? sh_hi - sh_lo : 0u;   // (no candidate at all: the flag below)
+        if (tid == 0 && sh_hi < sh_lo) sh_flag = 1;
+        const int nd = range == 0 ? 0 : (39 - __clz(range)) / 8;   // the bytes of a key
+        uint32_t prefix = 0, need = (uint32_t) n_u;
+        for (int d = nd - 1; d >= 0; --d) {
+            if (tid < 256) hist[tid] = 0;
+            if (tid == 0) sh_found = 0;
+            __syncthreads();
+#pragma unroll
+            for (int q = 0; q < kVChunk; ++q)
+                if (sv[q] != now) {
+                    const uint32_t key = sv[q] - minv;
+                    if (d == nd - 1 || (key >> (8 * (d + 1))) == prefix) atomicAdd(&hist[(key >> (8 * d)) & 255u], 1u);
                 }
-                if (b == 256) {   // fewer eligible rows than owners: cannot happen when rows * top_k <= lru
-                    b = 255;
-                    sh_flag = 1;
-                }
-                sh_need = need - cum;
-                sh_prefix = (prefix << 8) | b;
+            __syncthreads();
+            const int hv = tid < 256 ? (int) hist[tid] : 0;
+            int tot = 0;
+            const int ex = block_excl_scan(hv, wsum, tot);
+            if (tid < 256 && (uint32_t) ex < need && (uint32_t) (ex + hv) >= need) {   // the bin that holds the need-th row
+                sh_digit = (uint32_t) tid;
+                sh_need = need - (uint32_t) ex;
+                sh_found = 1;
             }
             __syncthreads();
-            prefix = sh_prefix;
-            need = sh_need;
+            if (sh_found) {
+                prefix = (prefix << 8) | sh_digit;
+                need = sh_need;
+            } else {   // fewer candidates than owners: cannot happen when rows * top_k <= lru
+                prefix = (prefix << 8) | 255u;
+                if (tid == 0) sh_flag = 1;
+            }
             __syncthreads();
         }
-        // prefix is the cut stamp; `need` rows of exactly that stamp go (the first by row)
-        const int vchunk = (s.lru + T - 1) / T, j0 = tid * vchunk, j1 = min(s.lru, j0 + vchunk);
+        // prefix is the cut key; `need` rows of exactly that key go (the first by row)
         int lt = 0, eq = 0;
-        for (int j = j0; j < j1; ++j) {
-            const uint32_t v = c.stamp[j];
-            if (v == now) continue;
-            if (v < prefix) ++lt;
-            else if (v == prefix) ++eq;
-        }
+#pragma unroll
+        for (int q = 0; q < kVChunk; ++q)
+            if (sv[q] != now) {
+                const uint32_t key = sv[q] - minv;
+                if (key < prefix) ++lt;
+                else if (key == prefix) ++eq;
+            }
         int eq_total = 0;
         const int eq_before = block_excl_scan(eq, wsum, eq_total);
         const int take_eq = (int) max(0, min((int) need - eq_before, eq));
         int vrank_total = 0;
         int vrank = block_excl_scan(lt + take_eq, wsum, vrank_total);
         int seen_eq = 0;
-        for (int j = j0; j < j1; ++j) {
-            const uint32_t v = c.stamp[j];
-            if (v == now) continue;
-            bool take = v < prefix;
-            if (v == prefix) take = seen_eq++ < take_eq;
-            if (take && vrank < n_u) victims[vrank++] = j;   // (a stray row past n_u only if the eligible rows ran short)
-        }
+#pragma unroll
+        for (int q = 0; q < kVChunk; ++q)
+            if (sv[q] != now) {
+                const uint32_t key = sv[q] - minv;
+                bool take = key < prefix;
+                if (key == prefix) take = seen_eq++ < take_eq;
+                if (take && vrank < n_u) victims[vrank++] = j0 + q;   // (a stray row past n_u only if the candidates ran short)
+            }
         __syncthreads();
 
         // 4. the fetch: owner i takes victim i; a warp moves four rows at a time from the pool (zero-copy loads)
@@ -287,7 +364,7 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(const int32_t* __re
                 b[q] = make_uint4(0, 0, 0, 0);
                 a[q] = make_uint4(0, 0, 0, 0);
                 if (i < n_u) {
-                    pp[q] = entry_pos(pos, sel, K, owners[i]);
+                    pp[q] = owners[i];
                     row[q] = lru0 + victims[i];
                     cell[q] = cell_of(pool, s, pp[q]);
                     if (cell[q] >= 0) load_row(pool_row(pool, layer, cell[q]), lane, a[q], b[q], true);
@@ -308,9 +385,13 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(const int32_t* __re
         __syncthreads();
 
         // 5. every miss entry takes the row its position landed in
-        for (int e = tid; e < N; e += T) {
-            if (out_idx[e] != -1) continue;
-            out_idx[e] = c.map[entry_pos(pos, sel, K, e)];
+        {
+            int32_t pp[kChunk];
+#pragma unroll
+            for (int q = 0; q < kChunk; ++q) pp[q] = ((miss >> q) & 1u) ? entry_pos(pos, sel, K, e0 + q) : -1;
+#pragma unroll
+            for (int q = 0; q < kChunk; ++q)
+                if ((miss >> q) & 1u) out_idx[e0 + q] = c.map[pp[q]];
         }
     }
     __syncthreads();
@@ -364,9 +445,78 @@ __global__ void __launch_bounds__(32) refill_kernel(int n_sink, int64_t ring_fro
     if (lane == 0) c.tag[row] = (int32_t) p;
 }
 
+// ---------------------------------------------------------------------------------------------------- union (a prompt chunk)
+
+// Marks every selected position of the call's rows in the bitmap.
+__global__ void union_mark_kernel(const int32_t* __restrict__ pos, const int32_t* __restrict__ sel, int rows, int top_k, uint32_t* bitmap,
+                                  int64_t words) {
+    const int64_t n = (int64_t) rows * top_k;
+    for (int64_t e = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; e < n; e += (int64_t) gridDim.x * blockDim.x) {
+        const int32_t p = entry_pos(pos, sel, top_k, (int) e);
+        if (p >= 0 && (int64_t) (p >> 5) < words) atomicOr(&bitmap[p >> 5], 1u << (p & 31));
+    }
+}
+
+// One block: prefix[w] = the set bits before word w; meta = {total, total > capacity}.
+__global__ void __launch_bounds__(1024) union_scan_kernel(const uint32_t* __restrict__ bitmap, uint32_t* __restrict__ prefix, int64_t words,
+                                                          int64_t capacity, int32_t* meta) {
+    __shared__ int wsum[32];
+    int64_t carry = 0;
+    for (int64_t base = 0; base < words; base += 1024) {
+        const int64_t w = base + threadIdx.x;
+        const int v = w < words ? __popc(bitmap[w]) : 0;
+        int total = 0;
+        const int ex = block_excl_scan(v, wsum, total);
+        if (w < words) prefix[w] = (uint32_t) (carry + ex);
+        carry += total;
+    }
+    if (threadIdx.x == 0) {
+        meta[0] = (int32_t) carry;
+        meta[1] = carry > capacity ? 1 : 0;
+    }
+}
+
+// A warp a bitmap word: its set positions' rows from the pool into the union's rows, in position order.
+__global__ void __launch_bounds__(256) union_gather_kernel(const uint32_t* __restrict__ bitmap, const uint32_t* __restrict__ prefix, int64_t words,
+                                                           int layer, TierShape s, PoolView pool, uint8_t* rows, const int32_t* meta) {
+    if (meta[1]) return;   // too many: nothing is gathered
+    const int64_t w = (int64_t) blockIdx.x * 8 + (threadIdx.x >> 5);
+    const int lane = threadIdx.x & 31;
+    if (w >= words) return;
+    uint32_t m = bitmap[w];
+    uint32_t r = prefix[w];
+    while (m) {
+        const int b = __ffs(m) - 1;
+        m &= m - 1;
+        const int64_t cell = cell_of(pool, s, w * 32 + b);
+        uint4 a = make_uint4(0, 0, 0, 0), c2 = make_uint4(0, 0, 0, 0);
+        if (cell >= 0) load_row(pool_row(pool, layer, cell), lane, a, c2, true);
+        store_row(rows + (size_t) r * kTierRowBytes, lane, a, c2);
+        ++r;
+    }
+}
+
+// Rewrites the selection in place: entry -> its position's row of the union (0 past a row's keys).
+__global__ void union_remap_kernel(const int32_t* __restrict__ pos, int32_t* sel, int rows, int top_k, const uint32_t* __restrict__ bitmap,
+                                   const uint32_t* __restrict__ prefix, int64_t words, const int32_t* meta) {
+    if (meta[1]) return;   // too many: the caller falls back, with the selection as it was
+    const int64_t n = (int64_t) rows * top_k;
+    for (int64_t e = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; e < n; e += (int64_t) gridDim.x * blockDim.x) {
+        const int32_t p = entry_pos(pos, sel, top_k, (int) e);
+        int32_t out = 0;
+        if (p >= 0 && (int64_t) (p >> 5) < words) out = (int32_t) (prefix[p >> 5] + __popc(bitmap[p >> 5] & ((1u << (p & 31)) - 1u)));
+        sel[e] = out;
+    }
+}
+
 }  // namespace
 
 size_t kvt_scratch_bytes(int rows, const TierShape& s) { return ((size_t) rows * s.top_k + (size_t) s.lru) * sizeof(int32_t) + 256; }
+
+size_t kvt_union_bytes(int64_t positions, int64_t capacity) {
+    const size_t words = (size_t) ((positions + 31) / 32);
+    return 2 * ((words * 4 + 255) & ~(size_t) 255) + 256 + (size_t) capacity * kTierRowBytes;
+}
 
 void kvt_commit(const uint8_t* staging, const int32_t* pos, int rows, int layer, const TierShape& s, const PoolView& pool,
                 const LayerCacheView& c, TierStats* stats, void* stream) {
@@ -375,14 +525,41 @@ void kvt_commit(const uint8_t* staging, const int32_t* pos, int rows, int layer,
     check("commit");
 }
 
+void kvt_select_batch(const KvtSelSeg* segs, int n, int layer, const TierShape& s, TierStats* stats, void* stream) {
+    if (s.lru > kSelMaxLru) throw std::invalid_argument("mistral5 kvt_select: the LRU is larger than the kernel's block holds (kSelMaxLru)");
+    for (int i = 0; i < n; ++i)
+        if (segs[i].rows > kvt_max_rows(s))
+            throw std::invalid_argument("mistral5 kvt_select: more rows than the LRU holds (lru / top_k) or the block takes (kSelEntries)");
+    for (int i0 = 0; i0 < n; i0 += kMaxSelSegs) {
+        SelArgs a;
+        int m = 0;
+        for (int i = i0; i < n && m < kMaxSelSegs; ++i)
+            if (segs[i].rows > 0) a.seg[m++] = segs[i];
+        if (m == 0) continue;
+        select_kernel<<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+        check("select");
+    }
+}
+
 void kvt_select(const int32_t* pos, const int32_t* sel, int rows, int layer, const TierShape& s, const PoolView& pool,
                 const LayerCacheView& c, int32_t* out_idx, void* scratch, TierStats* stats, void* stream) {
     if (rows <= 0) return;
-    if (rows > kvt_max_rows(s)) throw std::invalid_argument("mistral5 kvt_select: more rows than the LRU holds (lru / top_k)");
-    int32_t* owners = static_cast<int32_t*>(scratch);
-    int32_t* victims = owners + (size_t) rows * s.top_k;
-    select_kernel<<<1, kSelThreads, 0, (cudaStream_t) stream>>>(pos, sel, rows, layer, s, pool, c, out_idx, owners, victims, stats);
-    check("select");
+    KvtSelSeg g;
+    g.pos = pos, g.sel = sel, g.rows = rows, g.pool = pool, g.cache = c, g.out_idx = out_idx, g.scratch = scratch;
+    kvt_select_batch(&g, 1, layer, s, stats, stream);
+}
+
+void kvt_union(const int32_t* pos, int32_t* sel, int rows, int layer, const TierShape& s, const PoolView& pool, const UnionBuf& u,
+               int64_t keys, void* stream) {
+    if (rows <= 0) return;
+    const int64_t words = std::min<int64_t>(u.words, (keys + 31) / 32);
+    cudaStream_t st = (cudaStream_t) stream;
+    cudaMemsetAsync(u.bitmap, 0, (size_t) words * 4, st);
+    union_mark_kernel<<<1024, 256, 0, st>>>(pos, sel, rows, s.top_k, u.bitmap, words);
+    union_scan_kernel<<<1, 1024, 0, st>>>(u.bitmap, u.prefix, words, u.capacity, u.meta);
+    union_gather_kernel<<<(unsigned) ((words + 7) / 8), 256, 0, st>>>(u.bitmap, u.prefix, words, layer, s, pool, u.rows, u.meta);
+    union_remap_kernel<<<1024, 256, 0, st>>>(pos, sel, rows, s.top_k, u.bitmap, u.prefix, words, u.meta);
+    check("union");
 }
 
 void kvt_truncate(int32_t from_pos, const TierShape& s, const LayerCacheView& c, void* stream) {

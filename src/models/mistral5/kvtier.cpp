@@ -19,18 +19,21 @@ constexpr uint64_t kMiB = 1ull << 20;
 
 // ---- byte arithmetic -------------------------------------------------------------------------------------------------------
 
-uint64_t tier_card_bytes(const KvTierConfig& c, int64_t positions) {
+uint64_t tier_card_bytes(const KvTierConfig& c, int64_t positions, uint64_t granule) {
     if (positions <= 0) return 0;
     const uint64_t L = (uint64_t) c.layers;
-    return L * kTierIdxRowBytes * (uint64_t) positions + L * 4ull * (uint64_t) positions +
-           L * (uint64_t) kTierRowBytes * (uint64_t) kvt_rows_for(positions, c.shape);
+    const auto up = [&](uint64_t n) { return granule > 0 ? (n + granule - 1) / granule * granule : n; };
+    return L * (up(kTierIdxRowBytes * (uint64_t) positions) + up(4ull * (uint64_t) positions) +
+                up((uint64_t) kTierRowBytes * (uint64_t) kvt_rows_for(positions, c.shape)));
 }
 
 uint64_t tier_fixed_card_bytes(const KvTierConfig& c) {
     const uint64_t layer = align256((uint64_t) c.shape.rows() * 4 + (uint64_t) c.shape.lru * 4 + 16);
     const uint64_t slot = (uint64_t) c.layers * layer + align256((uint64_t) c.max_pages() * 4);
     return (uint64_t) c.slots * slot + align256((uint64_t) c.stage_rows * kTierRowBytes) + align256((uint64_t) c.stage_rows * 4) +
-           kvt_scratch_bytes(c.select_rows, c.shape) + align256((uint64_t) c.select_rows * c.shape.top_k * 4) + sizeof(TierStats);
+           (uint64_t) kMaxSelSegs * align256(kvt_scratch_bytes(c.select_rows, c.shape)) +
+           align256((uint64_t) std::max(c.select_rows, c.window_rows) * c.shape.top_k * 4) + kvt_union_bytes(c.max_positions, c.union_rows) +
+           sizeof(TierStats);
 }
 
 uint64_t tier_baseline_card_bytes(const KvTierConfig& c, int64_t positions) {
@@ -301,6 +304,7 @@ KvTier::~KvTier() {
     cudaFree(iota_);
     cudaFree(index_);
     cudaFree(scratch_);
+    cudaFree(union_mem_);
     cudaFree(stats_);
 }
 
@@ -328,9 +332,25 @@ bool KvTier::open(const KvTierConfig& c, std::string& err) {
     std::vector<int32_t> io((size_t) c.stage_rows);
     for (int i = 0; i < c.stage_rows; ++i) io[(size_t) i] = i;
     if (!cuda_ok(cudaMemcpy(iota_, io.data(), io.size() * 4, cudaMemcpyHostToDevice), "kv tier iota copy", err)) return false;
-    if (!cuda_ok(cudaMalloc(&p, (size_t) c.select_rows * s.top_k * 4), "kv tier index list", err)) return false;
+    if (c.window_rows <= 0 || c.union_rows <= 0) {
+        err = "kv tier: window_rows and union_rows must be positive";
+        return false;
+    }
+    if (!cuda_ok(cudaMalloc(&p, (size_t) std::max(c.select_rows, c.window_rows) * s.top_k * 4), "kv tier index list", err)) return false;
     index_ = static_cast<int32_t*>(p);
-    if (!cuda_ok(cudaMalloc(&scratch_, kvt_scratch_bytes(c.select_rows, s)), "kv tier scratch", err)) return false;
+    scratch_stride_ = (size_t) align256(kvt_scratch_bytes(c.select_rows, s));
+    if (!cuda_ok(cudaMalloc(&scratch_, scratch_stride_ * kMaxSelSegs), "kv tier scratch", err)) return false;
+    {   // the chunk path's union: bitmap and prefix words (a bit a position), the meta words, the rows
+        const size_t words = (size_t) ((c.max_positions + 31) / 32), wb = (size_t) align256(words * 4);
+        if (!cuda_ok(cudaMalloc(&p, kvt_union_bytes(c.max_positions, c.union_rows)), "kv tier union", err)) return false;
+        union_mem_ = static_cast<uint8_t*>(p);
+        union_.bitmap = reinterpret_cast<uint32_t*>(union_mem_);
+        union_.prefix = reinterpret_cast<uint32_t*>(union_mem_ + wb);
+        union_.meta = reinterpret_cast<int32_t*>(union_mem_ + 2 * wb);
+        union_.rows = union_mem_ + 2 * wb + 256;
+        union_.words = (int64_t) words;
+        union_.capacity = c.union_rows;
+    }
     if (!cuda_ok(cudaMalloc(&p, sizeof(TierStats)), "kv tier stats", err)) return false;
     stats_ = static_cast<TierStats*>(p);
     if (!cuda_ok(cudaMemset(stats_, 0, sizeof(TierStats)), "kv tier stats clear", err)) return false;

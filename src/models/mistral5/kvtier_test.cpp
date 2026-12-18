@@ -108,7 +108,10 @@ void bytes() {
     // an idle slot (<= 2K positions) costs little: that room goes back to the expert cache
     CHECK(tier_card_bytes(c, 2048) < (8ull << 20) * 2);
     const uint64_t fixed = tier_fixed_card_bytes(c);
-    CHECK(fixed > 4ull * 8 * (20544 * 8) && fixed < (64ull << 20));   // tags + stamps + staging + index list + scratch: tens of MiB at most
+    CHECK(fixed > 4ull * 8 * (20544 * 8) && fixed < (128ull << 20));   // tags + stamps + staging + index list + scratch + the chunk path's union (69 MiB)
+    CHECK(tier_card_bytes(c, 2048, 2u << 20) == 8ull * 3 * (2u << 20) + 8ull * 0 && tier_card_bytes(c, 2048, 2u << 20) == 48ull << 20);   // granule floor: 24 arrays
+    CHECK(tier_card_bytes(c, 32768, 2u << 20) == 160ull << 20 && tier_card_bytes(c, 65536, 2u << 20) == 192ull << 20);   // the gpu test's measured 160 / 192 MiB
+    CHECK(tier_card_bytes(c, 524288, 2u << 20) >= tier_card_bytes(c, 524288) && tier_card_bytes(c, 524288, 1) == tier_card_bytes(c, 524288, 0));
     // a slot at 512K costs under a quarter of the all-on-card KV (indexer keys stay: 132 of the 660 bytes a position and layer)
     CHECK(4 * tier_card_bytes(c, 524288) < tier_baseline_card_bytes(c, 524288));
 }

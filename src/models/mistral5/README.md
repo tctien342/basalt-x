@@ -178,3 +178,26 @@ Side effects: `HostKvPool::open` pins 8.25 GiB (`cudaHostAlloc`, mapped + portab
 - **Log**: every 512 window rows `KV tier: N tokens: X KiB/token fetched over PCIe (rows), hits sink/ring/LRU, misses`. `MISTRAL5_STATE_HASH=1` also logs state digests.
 - **Test**: CPU `mistral5_state_test` (tier budget in cells, card bytes, flags); GPU `mistral5_kvint_test` (tests/models/mistral5/kvint_gpu_test.py: identity
   against the card's own KV at 32K and 128K by the digest of the state after a chunk read, 4 slots filled together, the experts' copies, S1/S4x).
+
+### Speed of the tier (native2: the select as one launch over the slots, the chunk path as a union)
+
+- **First GPU numbers** (95e049403): a window of 4 slots x 8 layers x 16 rows = 64 `kvt_select` calls took 37.9 ms, one 8-row call 634 us. The test's window was 4x the
+  real one (a decode window is 4 rows a slot, one call) and the old kernel spent its time in dependent chains (16 serial entries a thread, three global round trips each),
+  in a four-pass radix over 256 bins in which all stamps share the top bytes (shared-memory atomics on ONE bin), in a one-thread scan of 256 bins and in the PCIe fetch itself.
+- **`kvt_select_batch`**: ONE launch a layer over all deferred segments, a thread block each (side by side on different SMs), no host sync, capturable (the descriptors are by value).
+  `Session::sdsa_batch` runs each segment's commit, indexer and top_k with its selection at its own rows of `w.sel` (`sel_off = row0`), collects the segments that take the select
+  (`sdsa_seg` returns true with `KvtSelSeg` filled) and then runs `kvt_select_batch` + each segment's `sdsa_seg_attend` (the tier's index list holds 16 rows: the segment's rows are at row0).
+  A layer whose segments do not all fit their pass, or a solo window, runs the old per-segment path (same kernel, one block).
+- **Kernel schedule** (the policy is unchanged; `HitCacheSim` is still the reference, bit for bit): a thread's 16 contiguous entries issue every load of a step before any is used; the owners list the
+  position to fetch (no re-reading `sel`); the victims come from a radix select over `stamp - lowest stamp` with only as many byte passes as the range needs (usually 1-2) and the scans in parallel;
+  the stamps stay in registers from the min/max pass to the victim list.
+- **Prompt chunk** (`kvt_union`, `Session::tier_attend_union`): a pass of more than `window_rows` (16) rows would have been `ceil(rows/8)` select+attend pairs a layer. Instead the union of the pass's
+  selected positions is marked in a bitmap, ranked by a prefix over its words, gathered ONCE from the pool (a warp a word, zero-copy loads) into the tier's union buffer (`union_rows` = 131,072
+  rows = 69 MiB) and `w.sel` is rewritten in place to the union's rows; `sdsa_attend` then reads the union. The traffic is at most the context's rows a pass (<= 270 MB a layer at 512K, usually far less)
+  and never more than once a pass. A union past the buffer (only possible when the keys bound exceeds it: the only read-back, the chunk path is not captured) leaves `sel` untouched and the pass is
+  split in halves down to 32 rows, then the hit-cache path.
+- **Card bytes**: each (slot, layer, kind) array backs whole allocation granules (2 MiB), so a slot costs 3 x 8 granules (48 MiB) even at 2K positions; `tier_card_bytes(c, positions, granule)` is the exact figure
+  (48 / 160 / 192 MiB at 2K / 32K / 64K measured and now expected). The waste is bounded (192 MiB for 4 slots) and removing it needs one array for several layers (a different addressing in
+  the indexer and attend kernels): not done.
+- **Test**: `kvtier_gpu_test` B times 4 slots x 8 layers windows of 4 rows (real) and 16 rows (old shape) for one launch a (slot, layer, group) against one a (layer, group) over the slots on two identical tiers
+  (same selections; the pre-uploaded inputs leave GPU time only), and fails unless the two end bit for bit equal and slot 0 matches the host reference.

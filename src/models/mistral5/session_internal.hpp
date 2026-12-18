@@ -223,8 +223,17 @@ private:
     /// the top_k and the attend (selected rows, hits and misses, a gather); nothing else of a layer's attention is per session.
     /// `tier_layer` >= 0: the cache is the host KV tier's (its layer): the rows go to the staging, are committed to the pool and the hit
     /// cache, and the attend runs over the hit cache through kvt_select's index list.
-    void sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, int row0, int rows, const int32_t* pos, int64_t keys,
-                  bool keys_only, cudaStream_t st);
+    /// `sel_off` rows of w.sel (and of the tier's index list) come before this segment's; `defer` (a tier, rows within one select): stop after top_k,
+    /// fill *defer for kvt_select_batch and return true, the attend following in sdsa_seg_attend (`defer_i`: the segment's ordinal, its select scratch).
+    bool sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, int row0, int rows, const int32_t* pos, int64_t keys,
+                  bool keys_only, cudaStream_t st, int sel_off, KvtSelSeg* defer, int defer_i);
+    void sdsa_seg_attend(Work& w, const SdsaWeights& s, int tier_layer, int row0, int rows, const int32_t* pos, int64_t keys, const KvtSelSeg& d,
+                         cudaStream_t st);
+    /// A prompt chunk's pass over the host KV tier: the union of the selections gathered once (kvt_union), the attend over it.
+    void tier_attend_union(Work& w, const SdsaWeights& s, int tier_layer, int g0, int n, const int32_t* pos, int32_t* sel, int64_t keys,
+                           cudaStream_t st);
+    /// A batch window's layer of attention over the segments (the tier's selects in one launch).
+    void sdsa_batch(Work& w, const BlockWeights& b, const BatchSeg* segs, int nsegs, const int32_t* pos);
     void sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                    bool keys_only);
     void moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, float* out);

@@ -46,6 +46,8 @@ struct KvTierConfig {
     int64_t pool_cells = 2097152;             ///< 2M cells = layers x 2M x 528 = 8.25 GiB pinned
     int stage_rows = 16384;                   ///< the largest commit (a prompt chunk)
     int select_rows = 8;                      ///< the largest kvt_select call (<= lru / top_k)
+    int window_rows = 16;                     ///< the rows of a decode window over all segments (the index list's rows, one select launch)
+    int64_t union_rows = 131072;              ///< a prompt chunk's union buffer (kvt_union): distinct positions one pass gathers at most (69 MiB)
     int64_t pool_bytes() const { return (int64_t) layers * pool_cells * kTierRowBytes; }
     int64_t max_pages() const { return (max_positions + shape.page_cells - 1) / shape.page_cells; }
 };
@@ -57,7 +59,13 @@ constexpr uint64_t kTierIdxRowBytes = 132;   ///< an indexer key: 128 fp8 codes 
 /// Card bytes a slot has when its attention keys bound is `positions` (the backed positions): the indexer keys of every layer,
 /// the position -> LRU-row map, and the hit-cache rows (the ring only below sinks + ring, all of it past that). Not counting
 /// the fixed per-slot part (tag, stamp, clock, page table): tier_fixed_card_bytes.
-uint64_t tier_card_bytes(const KvTierConfig& c, int64_t positions);
+///
+/// `granule` > 0: each of the 3 x layers arrays of the slot is a core::ElasticArray that backs whole allocation granules (one a step),
+/// so each array's bytes round up to it (2 MiB on the 5060 Ti): the real cost of a slot, which at short contexts is the floor of
+/// 3 x 8 x one granule = 48 MiB a slot (the map and the idx keys of a 2K context need 0.1-2 MiB an array, the rest of the granule is
+/// unused address range's backing). That rounding is by design (an array a (slot, layer) keeps every pointer stable for graphs); the
+/// room it wastes is bounded by 24 granules a slot, 192 MiB for four slots.
+uint64_t tier_card_bytes(const KvTierConfig& c, int64_t positions, uint64_t granule = 0);
 /// The card bytes that do not grow with positions: per slot the tags, stamps and clocks of every layer and the page table, once
 /// the staging rows, the position iota, the select scratch, the index list and the counters.
 uint64_t tier_fixed_card_bytes(const KvTierConfig& c);
@@ -242,8 +250,11 @@ public:
     // -- shared, used by one call at a time (windows run one after the other; give each concurrent stream its own KvTier scratch)
     uint8_t* staging() const { return staging_; }           ///< [stage_rows][528]: kv_store's output for kvt_commit
     const int32_t* iota() const { return iota_; }           ///< 0..stage_rows-1, the position array that makes kv_store write staging row r
-    int32_t* index_list() const { return index_; }          ///< [select_rows][top_k]: kvt_select's output, sdsa_attend's `sel`
-    void* scratch() const { return scratch_; }              ///< kvt_scratch_bytes(select_rows)
+    int32_t* index_list() const { return index_; }          ///< [max(select_rows, window_rows)][top_k]: kvt_select's output, sdsa_attend's `sel` (a window's segment: its row0 on)
+    /// kvt_scratch_bytes(select_rows) for segment `i` of a batched select (kMaxSelSegs of them)
+    void* scratch(int i = 0) const { return static_cast<uint8_t*>(scratch_) + (size_t) i * scratch_stride_; }
+    /// A prompt chunk's union buffer (kvt_union): bitmap, prefix, meta and `union_rows` rows.
+    const UnionBuf& union_buf() const { return union_; }
     TierStats* stats_dev() const { return stats_; }
     TierStats read_stats(void* stream = nullptr) const;     ///< a synchronising copy of the counters
     void clear_stats(void* stream = nullptr);
@@ -263,6 +274,9 @@ private:
     int32_t* iota_ = nullptr;
     int32_t* index_ = nullptr;
     void* scratch_ = nullptr;
+    size_t scratch_stride_ = 0;
+    uint8_t* union_mem_ = nullptr;
+    UnionBuf union_;
     TierStats* stats_ = nullptr;
     std::vector<int32_t> table_host_;
 };
