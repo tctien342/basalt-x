@@ -134,3 +134,21 @@ park/restore, EMB determinism and non-interference with the live conversation.
 `mistral5_multislot_test` (tests/models/mistral5/multislot_gpu_test.py): 2 and 4 slots at once each equal to the one-slot
 reference (`--diag-tier-frozen`), reuse per slot, a fifth conversation parking one and a parked one coming back, a small pool
 (`--kv-pool-mib 256`) refusing without an out-of-memory, optional slot lending (`--lend`).
+
+## Host KV tier building blocks (`kvtier*.hpp/.cpp`, `kernels/kvtier.cu`) - not yet wired into the session
+
+The K/V rows of the 8 sparse-attention layers can live in one pinned, mapped host pool (a cell = 8 layers x 528 B, 2M cells = 8.25 GiB) with
+the card keeping the indexer keys and a small hit cache per (slot, layer): 64 sinks, a 4,096-position ring and 16,384 LRU rows. Design:
+`multislot-design.md` "KV tier"; contract for the session hook: `~/.orch/qwen4/m5n/r-kvtier.md`. Nothing in `session*.cpp`, `model.cpp` or
+`sdsa.cu` changed: `sdsa_attend` over the hit cache with the index list `kvt_select` writes is bit-identical to attending over a full cache.
+
+| file | what |
+| --- | --- |
+| `include/basalt/models/mistral5/kvtier_kernels.hpp`, `kernels/kvtier.cu` | `kvt_commit` (write-through of new rows to the pool and the ring), `kvt_select` (classify + zero-copy gather into LRU victims, one block a call), `kvt_truncate/reset/refill` |
+| `kvtier.hpp/.cpp` | `CellPages` (pool page accounting, park tokens), `HostKvPool` (pinned memory), `ElasticRows` (per slot and layer `core::ElasticArray`s), `Lender` (the expert tier's lend/reclaim around a grow), `KvTier` (all of it per model), `tier_*_bytes` |
+| `kvtier_sim.hpp` | the policy as plain C++, the reference the tests and the GPU test compare the kernels with, bit for bit |
+| `kvtier_test.cpp` | CPU: page map, pool addressing, byte arithmetic, the policy, and (with `KVTIER_TOPK=<M5TOPK01 dump>`) the real selections' hit rate |
+| `kvtier_gpu_test.cpp` | GPU (the owner's window): kernels against the simulation and against a full on-card cache (bitwise attention), fork, park/unpark, elastic bytes, timing |
+
+Dependencies: `core::ElasticArray`, `core::ExpertTier` (only `make_tier_lender`), CUDA runtime. Threads: one engine thread mutates; `CellPages` locks for readers.
+Side effects: `HostKvPool::open` pins 8.25 GiB (`cudaHostAlloc`, mapped + portable); `KvTier::open` reserves address space and allocates ~14 MiB on the current card.
