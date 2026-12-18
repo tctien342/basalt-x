@@ -40,6 +40,9 @@ public:
     /// MISTRAL5_PEER_PROMPT=1 (read once): with a second card the prompt's routed experts are split between the cards (the
     /// model opens the second card's prompt share, the path computes the cards' split; prompt_split.hpp). Default off.
     static bool peer_wanted();
+    /// MISTRAL5_PROMPT_FUSE=1 (read once, default off): the experts' up product writes relu2 as MXFP8 planes in its epilogue
+    /// (prefill::mxfp8 Product::relu2_cap), so the FP32 rows [pairs][n_ff] are never held.
+    static bool fuse_wanted();
 
     explicit PromptPath(Mistral5Model& m);
     ~PromptPath();
@@ -115,6 +118,7 @@ private:
     // the second card's share (peer_ set by init when MISTRAL5_PEER_PROMPT=1 and the tier has a prompt share)
     prefill::PeerShare* share_ = nullptr;
     prefill::PeerShare::Layer lay_;                  // the layer's formats and the second card's products
+    bool fuse_ = false;                              // MISTRAL5_PROMPT_FUSE: no FP32 expert rows (h_ null)
     bool peer_ = false;
     int peer_dev_ = 0;
     double link_main_ = 1, link_peer_ = 1;           // the split of the RAM experts between the cards (weights)

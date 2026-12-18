@@ -40,6 +40,26 @@ uint64_t h_region_bytes(int64_t P, int64_t F) { return ((uint64_t) P * F * 4 + 2
 bool in_region(const Work& w, int64_t P, int64_t F) {
     return w.region_bytes >= h_region_bytes(P, F) + prefill::mxfp8::act_bytes(P, F);
 }
+// With the fused epilogue only the MXFP8 rows exist.
+bool act_in_region(const Work& w, int64_t P, int64_t F) { return w.region_bytes >= prefill::mxfp8::act_bytes(P, F); }
+
+// The up product and the step to the down product's input: fused (relu2 written as MXFP8 planes of `rows` rows by the
+// product's epilogue, no FP32 rows), or the FP32 rows h, relu2 and quantize_tokens. The same planes either way.
+void up_to_act(prefill::mxfp8::Product up, float* h, int64_t rows, int64_t F, float cap, void* act, bool fuse, cudaStream_t s) {
+    if (fuse) {
+        up.dst = nullptr;
+        up.relu2_cap = cap;
+        up.dst_act = act;
+        up.dst_act_rows = rows;
+        prefill::mxfp8::run(up, s);
+        return;
+    }
+    up.dst = h;
+    up.ld_dst = F;
+    prefill::mxfp8::run(up, s);
+    relu2(h, h, rows * F, cap, s);
+    prefill::mxfp8::quantize_tokens(h, rows, F, F, act, s);
+}
 
 }  // namespace
 
@@ -84,8 +104,18 @@ bool PromptPath::init(std::string& err) {
     blas_ = h;
     cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
     mmq_ = std::make_unique<mmq::Context>();
+    fuse_ = fuse_wanted() && m_.geo().clamp > 0.0f;
+    if (fuse_) basalt::log::info("basalt mistral5", "prompt path: relu2 fused into the experts' up product (MISTRAL5_PROMPT_FUSE)");
     if (peer_wanted() && !init_peer(err)) return false;
     return true;
+}
+
+bool PromptPath::fuse_wanted() {
+    static const bool on = [] {
+        const char* v = std::getenv("MISTRAL5_PROMPT_FUSE");
+        return v && *v && *v != '0';
+    }();
+    return on;
 }
 
 bool PromptPath::peer_wanted() {
@@ -159,6 +189,7 @@ bool PromptPath::init_peer(std::string& err) {
     auto zeroed = std::make_shared<std::set<const uint8_t*>>();
     // The second card's products of one launch: the same W4A8 kernels as the main card's, up (relu2) and down, the experts read
     // in place from the staged group.
+    const bool fuse = fuse_;
     lay_.run_launch = [=](const prefill::PeerShare::Launch& l, void* stream) {
         const cudaStream_t s = (cudaStream_t) stream;
         if (zeroed->insert(l.stage).second)   // the products read a little past a blob: the tails of a staged group are zero
@@ -177,12 +208,8 @@ bool PromptPath::init_peer(std::string& err) {
         up.blk_off = blk;
         up.blocks = prefill::mxfp8::max_blocks(l.rows, l.n);
         up.ids = l.tok;
-        up.dst = l.gu;
-        up.ld_dst = F;
         up.w_mxfp4 = true;
-        prefill::mxfp8::run(up, s);
-        relu2(l.gu, l.gu, l.rows * F, clamp, s);
-        prefill::mxfp8::quantize_tokens(l.gu, l.rows, F, F, l.hq, s);
+        up_to_act(up, l.gu, l.rows, F, clamp, l.hq, fuse, s);
         prefill::mxfp8::Product dn = up;
         dn.w_off = down_off;
         dn.w_rows = LT;
@@ -225,7 +252,11 @@ uint64_t PromptPath::work_bytes(int rows) const {
     sum += std::max(mmq::q8_bytes(R, wide), prefill::mxfp8::act_bytes(R, wide));
     sum += (uint64_t) (P + 2) * 4 + bk::moe_sort_scratch((int) P, g.n_expert) + (uint64_t) (g.n_expert + 1) * 4 + 3 * (uint64_t) P * 4;
     sum += prefill::mxfp8::act_bytes(R, LT) + (uint64_t) (g.n_expert + 1) * 4;
-    if (!in_region(w, P, F)) sum += prefill::mxfp8::act_bytes(P, F) + (uint64_t) P * F * 4;
+    if (fuse_) {
+        if (!act_in_region(w, P, F)) sum += prefill::mxfp8::act_bytes(P, F);
+    } else if (!in_region(w, P, F)) {
+        sum += prefill::mxfp8::act_bytes(P, F) + (uint64_t) P * F * 4;
+    }
     sum += 2 * (uint64_t) g.n_moe * g.n_expert * sizeof(void*);
     sum += (uint64_t) R * g.n_embd * 2 + kBlasWorkspace;
     if (peer_) sum += (uint64_t) P * 4 + (uint64_t) P * LT * 4 + (uint64_t) g.n_moe * g.n_expert * 4;   // ids, the second card's rows, ranks
@@ -251,7 +282,10 @@ bool PromptPath::alloc_all(std::string& err) {
         peer_rows_ = (float*) a((size_t) P * LT * 4);
         rank_ = (int32_t*) a((size_t) g.n_moe * g.n_expert * 4);
     }
-    if (in_region(*w_, P, F)) {   // the experts' rows in the mixer's region: the mixer runs after them
+    if (fuse_) {   // no FP32 rows: the MXFP8 rows in the mixer's region when they fit
+        h_ = nullptr;
+        xq_h_ = act_in_region(*w_, P, F) ? (uint8_t*) w_->region : a(prefill::mxfp8::act_bytes(P, F));
+    } else if (in_region(*w_, P, F)) {   // the experts' rows in the mixer's region: the mixer runs after them
         h_ = (float*) w_->region;
         xq_h_ = (uint8_t*) w_->region + h_region_bytes(P, F);
     } else {
@@ -519,12 +553,8 @@ void PromptPath::experts(int l, const float* lat, const int32_t* ids, int rows, 
     up.blk_off = blk_;
     up.blocks = prefill::mxfp8::max_blocks(P, NE);
     up.ids = tok_;
-    up.dst = h_;
-    up.ld_dst = F;
     up.w_mxfp4 = true;
-    prefill::mxfp8::run(up, st);
-    relu2(h_, h_, (int64_t) P * F, g.clamp, st);
-    prefill::mxfp8::quantize_tokens(h_, P, F, F, xq_h_, st);
+    up_to_act(up, h_, P, F, g.clamp, xq_h_, fuse_, st);
     prefill::mxfp8::Product dn = up;
     dn.blobs = reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE);
     dn.w_rows = LT;
@@ -595,12 +625,8 @@ void PromptPath::experts_peer(int l, const float* lat, const int32_t* ids, int r
         up.blk_off = blk_;
         up.blocks = prefill::mxfp8::max_blocks(mrows, me);
         up.ids = tok_;
-        up.dst = h_;
-        up.ld_dst = F;
         up.w_mxfp4 = true;
-        prefill::mxfp8::run(up, st);
-        relu2(h_, h_, (int64_t) mrows * F, g.clamp, st);
-        prefill::mxfp8::quantize_tokens(h_, mrows, F, F, xq_h_, st);
+        up_to_act(up, h_, mrows, F, g.clamp, xq_h_, fuse_, st);
         prefill::mxfp8::Product dn = up;
         dn.blobs = reinterpret_cast<const unsigned long long*>(dn_ptrs_ + (size_t) l * NE);
         dn.w_rows = LT;
