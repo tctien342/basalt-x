@@ -182,6 +182,7 @@ public:
     // session_prompt.cpp
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
     bool prefill_marks() const override;   // MISTRAL5_READ_MARK=1
+    model::Result prepare() override;       // MISTRAL5_PROMPT_WARM=1: slot 0 reads a prompt once at load
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid) override;
