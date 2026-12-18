@@ -452,6 +452,10 @@ bool Mistral5Model::open_tier(const model::LoadRequest& req, uint64_t need, uint
     s.pool_affinity_given = req.pool_affinity_given;
     s.expert_profile = req.expert_profile;
     s.lend_segment = 128ull << 20;   // a long prompt borrows part of the copies (PromptPath::begin)
+    if (PromptPath::peer_wanted()) {   // a second card's prompt share (its buffers are taken before its slots are sized)
+        s.share_max_tokens = PromptPath::kMaxChunk;
+        s.share_stride = slot + PromptPath::kShareTail;
+    }
     if (cudaHostAlloc((void**) &tier_rows_, (size_t) kMoePairs * g.n_latent * sizeof(float),
                       cudaHostAllocMapped | cudaHostAllocPortable) != cudaSuccess) {
         cudaGetLastError();

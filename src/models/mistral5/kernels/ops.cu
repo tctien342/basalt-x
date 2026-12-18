@@ -131,6 +131,10 @@ __global__ void relu2_kernel(const float* __restrict__ x, float* __restrict__ y,
     }
 }
 
+__global__ void remap_kernel(const int32_t* __restrict__ ids, const int32_t* __restrict__ table, int64_t n, int32_t* __restrict__ out) {
+    for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x) out[i] = table[ids[i]];
+}
+
 __global__ void add_kernel(const float* __restrict__ a, const float* __restrict__ b, float* __restrict__ y, int64_t n) {
     for (int64_t i = (int64_t) blockIdx.x * blockDim.x + threadIdx.x; i < n; i += (int64_t) gridDim.x * blockDim.x)
         y[i] = a[i] + b[i];
@@ -427,6 +431,12 @@ void relu2(const float* x, float* y, int64_t n, float cap, void* stream) {
     if (n <= 0) return;
     relu2_kernel<<<elems_grid(n), 256, 0, (cudaStream_t) stream>>>(x, y, n, cap);
     check("relu2");
+}
+
+void remap_i32(const int32_t* ids, const int32_t* table, int64_t n, int32_t* out, void* stream) {
+    if (n <= 0) return;
+    remap_kernel<<<elems_grid(n), 256, 0, (cudaStream_t) stream>>>(ids, table, n, out);
+    check("remap_i32");
 }
 
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,

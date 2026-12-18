@@ -182,6 +182,20 @@ void test_residual() {
     }
     expect(rel_err(host(d_y, r2.size()), r2, 1e-3) < 1e-5, "relu2");
 
+    // remap_i32: out[i] = table[ids[i]]
+    {
+        const int NT = 512, NI = 10000;
+        std::vector<int32_t> table((size_t) NT), ids((size_t) NI), want((size_t) NI);
+        for (int i = 0; i < NT; ++i) table[(size_t) i] = (i * 37 + 11) % NT;
+        for (int i = 0; i < NI; ++i) {
+            ids[(size_t) i] = (i * 7919) % NT;
+            want[(size_t) i] = table[(size_t) ids[(size_t) i]];
+        }
+        int32_t *d_t = dev(table), *d_i = dev(ids), *d_o = zeros<int32_t>((size_t) NI);
+        remap_i32(d_i, d_t, NI, d_o, nullptr);
+        expect(host(d_o, (size_t) NI) == want, "remap_i32");
+    }
+
     // latent_combine over k = 10 slots of 768
     const int K = 10, L = 768;
     auto e = rnd((size_t) R * K * L, -1, 1, 8), wr = rnd((size_t) R * K, 0, 1, 9), nm = rnd(L, 0.5f, 1.5f, 10);

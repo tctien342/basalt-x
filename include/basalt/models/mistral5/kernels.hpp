@@ -50,6 +50,8 @@ void relu2(const float* x, float* y, int64_t n, float cap, void* stream);
 /// out[r] = rms(sum_j w[r][j] e[r * k + j]) * norm (j in slot order): the routed experts' latent sum through its norm.
 void latent_combine(const float* e, const float* w, int rows, int k, int width, const float* norm, float eps, float* out,
                     void* stream);
+/// out[i] = table[ids[i]] over n ids (the routed experts' ids through the cards' split order).
+void remap_i32(const int32_t* ids, const int32_t* table, int64_t n, int32_t* out, void* stream);
 /// y = a + b over n values.
 void add(const float* a, const float* b, float* y, int64_t n, void* stream);
 /// out[r] = [rms(e[r]) * we | rms(h[r]) * wh]: the MTP block's input before its projection (e, h of `width` values).

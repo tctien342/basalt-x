@@ -8,7 +8,9 @@
 // when the conversation decodes again (end).
 #pragma once
 
+#include "basalt/prefill/peer_share.hpp"
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/prompt_split.hpp"
 
 #include <cuda_runtime.h>
 
@@ -33,6 +35,11 @@ class PromptPath {
 public:
     static constexpr int kMaxChunk = 16384;
     static constexpr int kMinChunk = 512;
+    /// Bytes after each blob in the second card's staging (the products read a little past a blob; the tails are zero).
+    static constexpr uint64_t kShareTail = 4096;
+    /// MISTRAL5_PEER_PROMPT=1 (read once): with a second card the prompt's routed experts are split between the cards (the
+    /// model opens the second card's prompt share, the path computes the cards' split; prompt_split.hpp). Default off.
+    static bool peer_wanted();
 
     explicit PromptPath(Mistral5Model& m);
     ~PromptPath();
@@ -48,6 +55,8 @@ public:
     /// The room back to the tier (its copies refilled); before a window decodes.
     bool end(cudaStream_t st, std::string& err);
     bool began() const { return began_; }
+    /// The cards split the prompt's experts (MISTRAL5_PEER_PROMPT=1 and a second card with a prompt share).
+    bool peer() const { return peer_; }
     Work& work() { return *w_; }
 
     /// The chunk's tokens (null: picture rows) and positions pos0.. to the work's io.
@@ -64,6 +73,9 @@ public:
 
 private:
     void issue(int l);
+    bool init_peer(std::string& err);
+    void experts_peer(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
+    SplitPlan plan_layer(int l) const;
     bool alloc_all(std::string& err);
     void free_all();
     uint64_t work_bytes(int R) const;
@@ -100,6 +112,20 @@ private:
         uint64_t bytes;
     };
     std::vector<std::vector<Staged>> ram_;           // [moe layer] the experts copied in, by staging slot
+    // the second card's share (peer_ set by init when MISTRAL5_PEER_PROMPT=1 and the tier has a prompt share)
+    prefill::PeerShare* share_ = nullptr;
+    prefill::PeerShare::Layer lay_;                  // the layer's formats and the second card's products
+    bool peer_ = false;
+    int peer_dev_ = 0;
+    double link_main_ = 1, link_peer_ = 1;           // the split of the RAM experts between the cards (weights)
+    int take_ = 0;                                   // the second card's percent of them
+    std::vector<SplitPlan> split_;                   // [moe layer] the cards' split, written in begin
+    int32_t* rank_ = nullptr;                        // [n_moe][n_expert] each expert's place in the split's order
+    int32_t* ids_r_ = nullptr;                       // [pairs] the router's ids through it
+    float* peer_rows_ = nullptr;                     // [pairs][n_latent] the second card's rows, in the sorted order
+    int32_t* route_h_ = nullptr;                     // pinned: bounds [n_expert + 1], tok [pairs], dst [pairs] of a layer
+    int32_t* blk_peer_ = nullptr;                    // the second card's launch plan
+    cudaEvent_t routed_ = nullptr;
 };
 
 }  // namespace basalt::models::mistral5

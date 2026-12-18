@@ -74,11 +74,21 @@ bool Session::prompt_end(std::string& err) {
     return ok;
 }
 
-// The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (47.9 GB
+// over the card's x8 link: 7.8 s whatever the rows, measured with 813 to 2,714 rows), a window read costs 5.4 ms a row
+// (813 rows in 4.4 s, 1,205 in 6.7 s): the two cross at about 1,450 rows, so with experts off the card from kCopiedFrom.
+// With the cards' split (MISTRAL5_PEER_PROMPT=1) a chunk costs ~2.3 s (pf2 window: 1,425 rows in 2.28 s, 1,911 in 2.33 s,
+// the path's opening included): the paths cross at ~420 rows, so from kSplitFrom.
+// MISTRAL5_CHUNK_FROM=N (read once, N >= 1) replaces both: a measurement knob for where the two paths cross.
 int Session::chunk_from() const {
-    constexpr int kCopiedFrom = 320;
-    return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
+    static const int kSet = [] {
+        const char* v = std::getenv("MISTRAL5_CHUNK_FROM");
+        const long n = v ? std::strtol(v, nullptr, 10) : 0;
+        return n >= 1 && n <= 1 << 20 ? (int) n : 0;
+    }();
+    constexpr int kCopiedFrom = 1400, kSplitFrom = 512;
+    if (!m_.experts()->off_card()) return 2 * kRows;
+    return kSet ? kSet : prompt_->peer() ? kSplitFrom : kCopiedFrom;
 }
 
 // A prompt piece: chunks of up to PromptPath::kMaxChunk rows (the path's buffers sized to the piece, or narrower when
@@ -102,8 +112,13 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
         const int left = r.n_tokens - t0;
-        int n = left > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
+        // With the cards' split the whole read decides, not this part of it: the server cuts a prompt at its checkpoints
+        // (a cold 1,585-token agent prompt came as 666 + 919 tokens, both under the threshold, and read in windows in 11.9 s).
+        const int rest = prompt_->peer() ? std::max(left, r.total_tokens - t0) : left;
+        int n = rest > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
+        if (n > kRows && rest > left && !prompt_->begin(stream_, std::min(PromptPath::kMaxChunk, rest), err))
+            return {model::Status::Error, "mistral5: " + err};   // buffers for the parts after this one: no reopening between them
         const bool ok = n > kRows ? chunk(r.tokens + t0, nullptr, n, at, err) : forward(r.tokens + t0, n, at, 0, nullptr, err);
         if (!ok) return {model::Status::Error, "mistral5: " + err};
         hist_.insert(hist_.end(), r.tokens + t0, r.tokens + t0 + n);
