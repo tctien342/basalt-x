@@ -30,6 +30,16 @@ static bool draft_cost_on() {
     return on;
 }
 
+// BASALT_EXP_DRAFT_COST_SOLO=1: DraftCost also prices the draft rows while ONE slot runs (and observes its windows); off, a lone
+// slot's rounds are as before. Needs the model's cost planner (use_draft_cost).
+static bool draft_cost_solo_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("BASALT_EXP_DRAFT_COST_SOLO");
+        return v != nullptr && v[0] == '1';
+    }();
+    return on;
+}
+
 namespace {
 
 // One microbatch in flight across a 2-card split pipeline: card 0 has finished decode_batch_stage0, and the
@@ -256,7 +266,7 @@ bool Runtime::batch_round() {
         rows.resize(slots_in.size());
         confident = false;
         const BSlot& s0 = bs[(size_t) slots_in[0]];
-        if (use_draft_cost(slot_session(slots_in[0])) && total_act > 1) {
+        if (use_draft_cost(slot_session(slots_in[0])) && (total_act > 1 || draft_cost_solo_on())) {
             // the draft rows the windows' cost model prices best, taken in order of their chance
             const int most = std::max(1, slot_session(slots_in[0]).max_window());
             std::vector<std::vector<double>> joint(slots_in.size());
@@ -573,6 +583,7 @@ bool Runtime::batch_round() {
     // rows is not held to a draft share
     const bool measured = slot_session(act[0]).measured_rounds() && !o.reproducible;   // --reproducible: the fixed rules
     const bool dcost_on = use_draft_cost(slot_session(act[0]));
+    const bool dcost_solo = dcost_on && n_act == 1 && draft_cost_solo_on();   // one slot's windows fit and price too
     if (dcost_on) {
         const std::pair<int, int> ex = slot_session(act[0]).routed_experts();
         dcost.set_experts(ex.first, ex.second);
@@ -666,7 +677,7 @@ bool Runtime::batch_round() {
     if (bandits && n_act > 1 && ++gp_rounds_ % 256 == 0)
         basalt::log::info("basalt batch", "round groups: %s; tokens a ms by slot class with drafts and without:%s",
                           gpolicy.describe().c_str(), spolicy.describe().c_str());
-    if (dcost_on && n_act > 1 && ++dc_rounds_ % 256 == 0)
+    if (dcost_on && (n_act > 1 || dcost_solo) && ++dc_rounds_ % 256 == 0)
         basalt::log::info("basalt batch", "draft cost: %s", dcost.describe().c_str());
     int round_tokens = 0, round_fin = 0;
     const bool full_windows = slot_session(act[0]).full_draft_windows();
@@ -720,7 +731,7 @@ bool Runtime::batch_round() {
         if (have_parts) gap_offload_ms += std::min(win_ms, std::max(0.0, gp.cpu_offload_ms));
         round_win_ms += std::chrono::duration<double, std::milli>(Clock::now() - t0).count();
         round_win_rows += group_rows;
-        if (dcost_on && n_act > 1 && group.size() > 1 && !group_busy_reading(group) && !ss[0]->window_cold()) {
+        if (dcost_on && ((n_act > 1 && group.size() > 1) || dcost_solo) && !group_busy_reading(group) && !ss[0]->window_cold()) {
             const double obs_ms = win_ms - ss[0]->window_capture_ms();
             if (obs_ms > 0.0) dcost.observe(group_rows, obs_ms);
         }
@@ -793,7 +804,7 @@ bool Runtime::batch_round() {
     if (bandits && n_act > 1 && !any_reading) gpolicy.observe_round(round_win_rows, round_win_ms);
     const double round_ms = std::chrono::duration<double, std::milli>(Clock::now() - round0).count();
     if (bandits) spolicy.observe(round_tokens, round_ms);
-    if (dcost_on && n_act > 1 && round_draft_ms > 0.0) dcost.observe_draft(round_draft_ms);
+    if (dcost_on && (n_act > 1 || dcost_solo) && round_draft_ms > 0.0) dcost.observe_draft(round_draft_ms);
     return true;
 }
 

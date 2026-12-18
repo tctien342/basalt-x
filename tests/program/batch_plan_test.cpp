@@ -580,6 +580,19 @@ int run_batch_plan_test() {
         // All-junk slots take 0 draft rows (no kSpecMin floor)
         const Joint junk = {{0.05, 0.02, 0.01}, {0.04, 0.01, 0.005}, {0.03, 0.01, 0.005}, {0.02, 0.01, 0.002}};
         check(dc.shares(junk, 6, 64) == Rows({1, 1, 1, 1}), "DraftCost: all low-confidence slots prune to 1 row each");
+        // One running slot (BASALT_EXP_DRAFT_COST_SOLO): rows of the window cost ~uniq(R) (2 ms + 0.1 ms/row + 1 ms/expert, 3 ms drafter)
+        basalt::program::serve::DraftCost solo;
+        solo.set_experts(512, 8);
+        const auto solo_ms = [&](int r) { return 2.0 + 0.1 * r + 1.0 * solo.uniq(r); };
+        check(solo.shares(Joint({{0.9, 0.8, 0.7}}), 4, 64).size() == 1, "DraftCost solo: uncalibrated lone slot plans one entry");
+        for (int i = 0; i < 40; ++i) {
+            const int r = 1 + (i % 4);   // the 1..4-row windows of one slot (MTP, 3 drafts)
+            solo.observe(r, solo_ms(r));
+        }
+        solo.observe_draft(3.0);
+        check(solo.ready() && std::fabs(solo.predict(4) - solo_ms(4)) / solo_ms(4) < 0.05, "DraftCost solo: fits 1..4-row windows of one slot");
+        check(solo.shares(Joint({{0.40, 0.16, 0.06}}), 4, 64) == Rows({1}), "DraftCost solo: low draft chances prune a lone slot to 1 row");
+        check(solo.shares(Joint({{0.95, 0.90, 0.85}}), 4, 64) == Rows({4}), "DraftCost solo: high draft chances keep a lone slot's drafts");
         // Dense model (0 experts): uniq(R) == 0, NNLS converges without NaN or div-by-zero
         basalt::program::serve::DraftCost dense;
         dense.set_experts(0, 0);
