@@ -71,6 +71,20 @@ void cap_and_rounding() {
     CHECK(d.order.empty());
     whole(a, 100); whole(b, 100); whole(c, 100);
 }
+
+void unreadable_ram() {   // RAM experts the second card cannot read stay with the main card, and the share is of all the RAM experts
+    std::vector<uint8_t> m(10, 0), s(10, 0), ok(10, 1);
+    ok[0] = ok[1] = 0;   // two of the ten cannot be taken
+    const SplitPlan p = plan_split(m, s, 1, 1, -1, &ok);
+    whole(p, 10);
+    CHECK(p.peer_stage == 5 && p.main_stage == 5);
+    CHECK(p.order[0] == 0 && p.order[1] == 1);                       // the unreadable ones are the main card's, first of its staged
+    for (int i = p.main_experts() + p.peer_res; i < 10; ++i) CHECK(ok[(size_t) p.order[(size_t) i]]);
+    ok.assign(10, 0);                                                // none readable: nothing goes to the second card
+    const SplitPlan q = plan_split(m, s, 1, 1, -1, &ok);
+    whole(q, 10);
+    CHECK(q.peer_stage == 0 && q.main_stage == 10);
+}
 }  // namespace
 
 int main() {
@@ -78,6 +92,7 @@ int main() {
     both_cards_hold();
     no_peer();
     cap_and_rounding();
+    unreadable_ram();
     std::printf(failures == 0 ? "mistral5 split_test: PASS\n" : "mistral5 split_test: FAIL (%d)\n", failures);
     return failures == 0 ? 0 : 1;
 }

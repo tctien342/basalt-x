@@ -56,7 +56,12 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go. Shorter reads run
   as decode windows (with experts off the card, a read of up to 320 rows; `MISTRAL5_CHUNK_FROM=N` sets that length, read
-  once at start).
+  once at start). With `MISTRAL5_PEER_PROMPT=1` (read once, default off) and `--gpu a,b` the second card also computes
+  prompt experts: the ones it holds, and a share of the RAM experts that it reads over its own link (`MISTRAL5_PEER_TAKE=P`
+  sets its percent of them; default the links' ratio). The model then opens the card's prompt share at load (a few
+  hundred MiB taken before its decode slots are sized), the main card stages only its own RAM experts, and each layer's
+  rows of the second card come back in one block and are put in the pairs' places. Each row is the same W4A8 product as on
+  one card; the routing is read back to the host once a MoE layer.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.

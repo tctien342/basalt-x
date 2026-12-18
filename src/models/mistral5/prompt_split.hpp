@@ -27,32 +27,35 @@ struct SplitPlan {
 
 /// `on_main[e]` / `on_peer[e]`: expert e has a copy on that card. The experts on neither are RAM experts: the second card takes
 /// `link_peer / (link_main + link_peer)` of them (rounded to nearest, so both links end together), at most `peer_stage_cap`
-/// (its staging room, in experts; < 0: no cap). `link_*` are bytes per second of each card's host link; a non-positive
+/// (its staging room, in experts; < 0: no cap) and only among those `ram_ok` marks (the RAM experts it can read: null = all). `link_*` are bytes per second of each card's host link; a non-positive
 /// `link_peer` or `peer_stage_cap == 0` leaves every RAM expert to the main card.
 inline SplitPlan plan_split(const std::vector<uint8_t>& on_main, const std::vector<uint8_t>& on_peer, double link_main, double link_peer,
-                            int peer_stage_cap = -1) {
+                            int peer_stage_cap = -1, const std::vector<uint8_t>* ram_ok = nullptr) {
     const int n = (int) on_main.size();
     SplitPlan p;
-    std::vector<int32_t> mres, ram, pres;
+    std::vector<int32_t> mres, mram, ram, pres;
     for (int e = 0; e < n; ++e) {
         if (on_main[(size_t) e]) mres.push_back(e);
         else if (e < (int) on_peer.size() && on_peer[(size_t) e]) pres.push_back(e);
+        else if (ram_ok && !(*ram_ok)[(size_t) e]) mram.push_back(e);
         else ram.push_back(e);
     }
     int take = 0;
     if (link_peer > 0 && link_main > 0 && !ram.empty() && peer_stage_cap != 0) {
-        take = (int) (ram.size() * link_peer / (link_main + link_peer) + 0.5);
+        take = (int) ((double) (ram.size() + mram.size()) * link_peer / (link_main + link_peer) + 0.5);
         if (peer_stage_cap > 0) take = std::min(take, peer_stage_cap);
         take = std::max(0, std::min(take, (int) ram.size()));
     }
-    // the second card's staged share: the last `take` RAM experts by id (a fixed rule: the same chunk always splits the same way)
+    // the second card's staged share: the last `take` of the RAM experts it can read, by id (a fixed rule: the same chunk always
+    // splits the same way)
     const int keep = (int) ram.size() - take;
     p.main_res = (int) mres.size();
-    p.main_stage = keep;
+    p.main_stage = (int) mram.size() + keep;
     p.peer_res = (int) pres.size();
     p.peer_stage = take;
     p.order.reserve((size_t) n);
     p.order.insert(p.order.end(), mres.begin(), mres.end());
+    p.order.insert(p.order.end(), mram.begin(), mram.end());
     p.order.insert(p.order.end(), ram.begin(), ram.begin() + keep);
     p.order.insert(p.order.end(), pres.begin(), pres.end());
     p.order.insert(p.order.end(), ram.begin() + keep, ram.end());
