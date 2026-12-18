@@ -45,6 +45,7 @@ model::Result Session::decode_window(const model::DecodeRequest& r) {
     }
     if (core::window_sync::host_sync(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window failed"};
     stale_ = false;
+    m_.tier_note(r.n_tokens);
     return {};
 }
 

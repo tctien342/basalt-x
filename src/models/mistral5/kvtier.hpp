@@ -220,6 +220,10 @@ public:
     /// Gives back what lies past `positions` on the card (and in the pool when `host_too`); the tier takes the room back via `lender`.
     void trim(int slot, int64_t positions, bool host_too, const Lender* lender, void* stream);
     uint64_t card_bytes(int slot) const;   ///< the slot's backed elastic card bytes now (what a KvBudget would hold for it)
+    /// The card bytes ensure(slot, positions) would add (granule rounding included): what the session asks the expert tier to make room for.
+    uint64_t growth(int slot, int64_t positions) const;
+    /// The hit cache forgotten and filled for a conversation of `length` positions that sits in the pool (a restore from a checkpoint's rows).
+    void refill(int slot, int64_t length, void* stream);
 
     // -- park: the cells stay in the pool, the card state goes. The indexer keys are NOT in the pool (card only): the session saves
     //    them with its cells_* path before park() and restores them after unpark() (see the integration contract).

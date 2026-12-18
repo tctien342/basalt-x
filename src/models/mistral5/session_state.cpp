@@ -17,6 +17,7 @@
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 #include <functional>
 
@@ -34,6 +35,35 @@ bool state_hash_on() {
         return v && v[0] == '1';
     }();
     return on;
+}
+
+// Moves bytes [at, at + n) of a sparse-attention layer's rows by position (kTierRowBytes a position, as a parked conversation holds them)
+// between a buffer's chunk and the host KV pool: whole rows straight, a row cut by the chunk's edge through a copy of it.
+template <bool Out>
+bool pool_span(HostKvPool& pool, int slot, int layer, size_t at, size_t n, uint8_t* chunk) {
+    constexpr size_t R = kTierRowBytes;
+    uint8_t row[R];
+    for (size_t done = 0; done < n;) {
+        const int64_t p = (int64_t) ((at + done) / R);
+        const size_t off = (at + done) % R;
+        if (off == 0 && n - done >= R) {
+            const size_t rows = (n - done) / R;
+            if (!(Out ? pool.copy_out(slot, layer, p, (int64_t) rows, chunk + done) : pool.copy_in(slot, layer, p, (int64_t) rows, chunk + done)))
+                return false;
+            done += rows * R;
+            continue;
+        }
+        const size_t take = std::min(R - off, n - done);
+        if (!pool.copy_out(slot, layer, p, 1, row)) return false;
+        if (Out) {
+            std::memcpy(chunk + done, row + off, take);
+        } else {
+            std::memcpy(row + off, chunk + done, take);
+            if (!pool.copy_in(slot, layer, p, 1, row)) return false;
+        }
+        done += take;
+    }
+    return true;
 }
 
 uint64_t digest_dev(uint64_t h, const void* dev, size_t bytes) {
@@ -164,7 +194,10 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
             return core::device_copy(p, dev + at, n, cudaMemcpyDeviceToHost) == cudaSuccess;
         });
     };
-    for (const CellLayer& l : layers) {
+    KvTier* const kt = m_.kv_tier();
+    for (size_t li = 0; li < layers.size(); ++li) {
+        const CellLayer& l = layers[li];
+        const bool tiered = li < caches_.size() && tier_layer((int) li) >= 0;   // its rows are in the host pool
         core::ConversationKv k;
         k.format = cell_format(l.fmt);
         k.page_size = 1;
@@ -174,7 +207,9 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
         k.idx_dim = kIdxDim;
         k.k.resize_for_overwrite((size_t) positions * kv_row_bytes(l.fmt));
         k.v.resize_for_overwrite((size_t) positions * kIdxRowBytes);
-        if (!down(l.c->kv, k.k) || !down(l.c->idx, k.v)) return {model::Status::Error, "mistral5: reading a cache back failed"};
+        const bool rows_ok = tiered ? k.k.visit(0, k.k.size(), [&](uint8_t* p, size_t n, size_t at) { return pool_span<true>(kt->pool(), id_, (int) li, at, n, p); })
+                                    : down(l.c->kv, k.k);
+        if (!rows_ok || !down(l.c->idx, k.v)) return {model::Status::Error, "mistral5: reading a cache back failed"};
         kv.push_back(std::move(k));
     }
     return {};
@@ -195,8 +230,10 @@ bool Session::upload_cells(const std::vector<core::ConversationKv>& kv, int64_t 
             return core::device_copy(dev + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
         });
     };
+    KvTier* const kt = m_.kv_tier();
     for (size_t i = 0; i < want; ++i) {
         const bool mtp = i >= caches_.size();
+        const bool tiered = !mtp && tier_layer((int) i) >= 0;   // its rows go to the host pool
         const SdsaCache& c = mtp ? mtp_cache_ : caches_[i];
         const KvFmt fmt = mtp ? KvFmt::Bf16 : m_.kv_fmt();
         const core::ConversationKv& k = kv[i];
@@ -205,11 +242,16 @@ bool Session::upload_cells(const std::vector<core::ConversationKv>& kv, int64_t 
             err = "a parked conversation has other caches";
             return false;
         }
-        if (!up(c.kv, k.k) || !up(c.idx, k.v)) {
+        const bool rows_ok = tiered ? k.k.visit(0, k.k.size(), [&](const uint8_t* p, size_t n, size_t at) {
+                                 return pool_span<false>(kt->pool(), id_, (int) i, at, n, const_cast<uint8_t*>(p));
+                             })
+                                    : up(c.kv, k.k);
+        if (!rows_ok || !up(c.idx, k.v)) {
             err = "writing a cache back failed";
             return false;
         }
     }
+    if (kt) kt->refill(id_, positions, stream_);   // the hit caches forgotten and filled (the sinks and the ring) from the pool's rows
     return true;
 }
 
@@ -304,8 +346,9 @@ model::Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int
         if (m_.mtp() && mtp_next_ > 0) d = digest_dev(d, h_last_, (size_t) g_.n_embd * sizeof(float));
         {
             const int64_t cells = std::min<int64_t>(win_pos_, elastic_ ? backed_ : m_.context());
-            for (const SdsaCache& c : caches_) {
-                d = digest_dev(d, c.kv, (size_t) cells * kv_row_bytes(c.fmt));
+            for (size_t l = 0; l < caches_.size(); ++l) {
+                const SdsaCache& c = caches_[l];
+                if (tier_layer((int) l) < 0) d = digest_dev(d, c.kv, (size_t) cells * kv_row_bytes(c.fmt));   // (a tier's rows are the pool's: its hit cache is not the conversation)
                 d = digest_dev(d, c.idx, (size_t) cells * kIdxRowBytes);
             }
             if (m_.mtp() && mtp_cache_.kv) {

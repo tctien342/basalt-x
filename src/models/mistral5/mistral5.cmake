@@ -42,15 +42,21 @@ if(BUILD_TESTING)
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/batch_gpu_test.py
                             $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} -- ${BASALT_MISTRAL5_ARGS})
     set_tests_properties(mistral5_batch_test PROPERTIES TIMEOUT 7200)
+    # the host KV tier (--kv-host-cells): identity against the card's own KV at 32K and 128K, 4 slots filled together, the experts' copies, speed (GPU)
+    basalt_gpu_test(NAME mistral5_kvint_test
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/kvint_gpu_test.py
+                            $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} -- ${BASALT_MISTRAL5_ARGS})
+    set_tests_properties(mistral5_kvint_test PROPERTIES TIMEOUT 14400)
   endif()
 endif()
 
-# the host KV tier (src/models/mistral5/kvtier.hpp): its kernels join mistral5_kernels, its host side is its own library (not yet in
-# model_mistral5); the CPU test replays the policy, the GPU test (the owner's window) checks the kernels against it
+# the host KV tier (src/models/mistral5/kvtier.hpp): its kernels join mistral5_kernels, its host side is its own library (linked into
+# model_mistral5: --kv-host-cells); the CPU test replays the policy, the GPU test (the owner's window) checks the kernels against it
 target_sources(mistral5_kernels PRIVATE src/models/mistral5/kernels/kvtier.cu)
 add_library(mistral5_kvtier STATIC src/models/mistral5/kvtier.cpp)
 target_include_directories(mistral5_kvtier PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src PRIVATE ${_gpu_include_directories})
 target_link_libraries(mistral5_kvtier PUBLIC mistral5_kernels core expert_tier ${_gpu_runtime_target})
+target_link_libraries(model_mistral5 PUBLIC mistral5_kvtier)
 if(BUILD_TESTING)
   add_executable(mistral5_kvtier_test src/models/mistral5/kvtier_test.cpp)
   target_link_libraries(mistral5_kvtier_test PRIVATE mistral5_kvtier)

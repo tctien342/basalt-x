@@ -215,12 +215,40 @@ void segs() {
     CHECK(!full.build(q, 5, kRows, 1 << 20, err));
 }
 
+// ---- the host KV tier: the budget counts cells (positions), the card side is elastic per slot and small
+void tier() {
+    constexpr uint64_t MiB = 1ull << 20;
+    constexpr int64_t ctx = 524288;
+    const Geometry g = nano_full();
+    // the tier's slots start from nothing like a pool's: the session's own bytes are the pool's (the sparse layers' caches are the tier's)
+    for (int n = 1; n <= 4; ++n) CHECK(session_bytes(g, ctx, KvFmt::Fp8, true, 256, n, true, true) == session_bytes(g, ctx, KvFmt::Fp8, true, 256, n, true));
+    // the budget is the pool's cells: 4 slots reach 512K each in 2,097,152 cells, a fifth position does not fit
+    KvBudget b;
+    b.open(2097152, 4);
+    for (int i = 0; i < 3; ++i) b.set(i, (uint64_t) backed_target(ctx, 4096, ctx));
+    CHECK(b.fits(3, 524288) && !b.fits(3, 524289) && b.free() == 524288);
+    b.set(0, 4096);   // a short conversation takes 4,096 cells, the rest is another slot's
+    CHECK(b.room(3) == 524288 + 524288 - 4096 && !b.fits(3, 2 * 524288 - 4096 + 1));
+    // the card per slot: the indexer keys (132 bytes a position and layer), the position map and the hit cache's rows, at 512K about 0.6 GiB
+    // against the 2.6 GiB the rows and keys take without the tier; an idle slot gives its elastic bytes back
+    KvTierConfig c;
+    c.max_positions = ctx;
+    const uint64_t at512 = tier_card_bytes(c, ctx), at4k = tier_card_bytes(c, 4096), base512 = tier_baseline_card_bytes(c, ctx);
+    std::printf("tier card bytes a slot: 4K %.1f MiB, 512K %.1f MiB (without the tier %.1f MiB), fixed %.1f MiB, host %.2f GiB\n", (double) at4k / MiB,
+                (double) at512 / MiB, (double) base512 / MiB, (double) tier_fixed_card_bytes(c) / MiB, (double) c.pool_bytes() / (double) (1ull << 30));
+    CHECK(at512 > 500 * MiB && at512 < 700 * MiB && base512 > 2500 * MiB && at512 * 4 < base512);
+    CHECK(at4k < 40 * MiB && tier_card_bytes(c, 0) == 0);
+    CHECK(4 * at512 + tier_fixed_card_bytes(c) < 3 * 1024 * MiB);   // four slots at 512K inside 3 GiB of the card
+    CHECK(c.pool_bytes() == 8ll * 2097152 * 528 && c.pool_bytes() / (1ll << 30) == 8);   // 2M cells: 8.25 GiB pinned
+}
+
 int main() {
     segs();
     layout();
     pool();
     budget();
     plan();
+    tier();
     flags();
     if (failures) {
         std::printf("mistral5_state_test: %d failures\n", failures);

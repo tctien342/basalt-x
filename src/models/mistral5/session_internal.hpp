@@ -180,7 +180,15 @@ private:
     /// ensure_positions without the lent conversation's return (the return itself backs its cells through this).
     bool grow_positions(int64_t positions, std::string& err);
     /// The positions a session backs first (kPoolBase with a pool, else kKvBase).
-    int64_t kv_base() const { return m_.kv_pooled() ? kPoolBase : kKvBase; }
+    int64_t kv_base() const { return m_.kv_pooled() || m_.kv_tier() ? kPoolBase : kKvBase; }
+    /// What a grow or a shrink of the host KV tier's card state does with the expert tier (empty without one).
+    Lender tier_lender();
+    /// The sparse-attention layer `state`'s index in the host KV tier when its cache is the tier's (-1: a plain cache: no tier, or the
+    /// notes embedding's private pass).
+    int tier_layer(int state) const {
+        const KvTier* kt = m_.kv_tier();
+        return kt && caches_[(size_t) state].kv == kt->cache_rows(id_, state) ? state : -1;
+    }
     /// The bytes of cells every cache backs now.
     uint64_t backed_bytes() const;
     /// A lent conversation's cells back from the shelf (kv_lend); false with `err` leaves it lent.
@@ -206,14 +214,16 @@ private:
     /// This session's window rows [row0, row0 + rows) of a DeltaProduct layer: from its kept state, its records and its window's
     /// end state, on `st` (a batch window's leader's stream).
     void gdp_record(Work& w, const BlockWeights& b, int row0, int rows, cudaStream_t st);
-    void sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos, int64_t keys,
-              float* out);
+    void sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, const float* x, int rows, const int32_t* pos,
+              int64_t keys, float* out);
     /// The products of the rows' attention inputs `x`, once over all rows (the keys', values', indexer's).
     void sdsa_project(Work& w, const SdsaWeights& s, const float* x, int rows, bool keys_only);
     /// The ONE launch group of a layer's attention for a session's rows [row0, row0 + rows) (positions `pos` + row0): the rows'
     /// keys into this session's cache `c`, the indexer's scores, top_k and the attend over `keys`. A host KV tier hooks between
     /// the top_k and the attend (selected rows, hits and misses, a gather); nothing else of a layer's attention is per session.
-    void sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int row0, int rows, const int32_t* pos, int64_t keys,
+    /// `tier_layer` >= 0: the cache is the host KV tier's (its layer): the rows go to the staging, are committed to the pool and the hit
+    /// cache, and the attend runs over the hit cache through kvt_select's index list.
+    void sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, int row0, int rows, const int32_t* pos, int64_t keys,
                   bool keys_only, cudaStream_t st);
     void sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                    bool keys_only);

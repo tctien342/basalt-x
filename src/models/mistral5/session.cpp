@@ -91,9 +91,10 @@ struct Own {
     int32_t* pick = nullptr;
 };
 
-// `cache` (bytes a position -> the cache's rows over the context) takes the attention caches.
+// `cache` (bytes a position -> the cache's rows over the context) takes the attention caches; `tiered` (the host KV tier): the
+// sparse-attention layers' caches are the tier's, so only the MTP block's are asked of `cache`.
 template <class A, class C>
-void lay_own(Own& o, const Geometry& g, int64_t context, KvFmt kv, bool mtp, int lrows, A&& a, C&& cache) {
+void lay_own(Own& o, const Geometry& g, int64_t context, KvFmt kv, bool mtp, int lrows, A&& a, C&& cache, bool tiered = false) {
     (void) context;
     const int64_t E = g.n_embd, cc = g.gdp.conv_cols(), ab = (int64_t) g.gdp.heads * (1 + g.gdp.n);
     const int ng = g.gdp_layers(), ns = g.sdsa_layers();
@@ -101,6 +102,7 @@ void lay_own(Own& o, const Geometry& g, int64_t context, KvFmt kv, bool mtp, int
     o.caches.assign((size_t) ns, SdsaCache{});
     for (SdsaCache& c : o.caches) {
         c.fmt = kv;
+        if (tiered) continue;
         c.kv = (uint8_t*) cache(kv_row_bytes(kv));
         c.idx = (uint8_t*) cache(kIdxRowBytes);
     }
@@ -147,7 +149,7 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector
     return ok;
 }
 
-uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap, int slots, bool pooled) {
+uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap, int slots, bool pooled, bool tiered) {
     constexpr uint64_t kGraphsMiB = 128, kSlotGraphsMiB = 64;   // the first session's graphs; each further slot's (estimates)
     const int n = std::max(slots, 1);
     alignas(16) static uint8_t mark[16];
@@ -165,7 +167,7 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, i
     // a pooled slot's caches take no start positions: their pages are the pool's floor, held apart
     lay_own(o, g, context, kv, mtp, logit_rows_for(n), count(own), [&](size_t row) {
         return pooled ? (void*) mark : count(own)((size_t) start * row);
-    });
+    }, tiered);
     if (mtp) {
         Drafts d;
         lay_drafts(d, g, context, count(own));
@@ -206,7 +208,8 @@ bool Session::init(std::string& err) {
     bool ok = true;
     const auto a = [&](size_t b) { return alloc(b, ok); };
     Own o;
-    elastic_ = elastic_kv(m_.context());
+    KvTier* const tier = m_.kv_tier();
+    elastic_ = tier || elastic_kv(m_.context());
     std::string kv_err;
     lay_own(o, g_, m_.context(), m_.kv_fmt(), m_.mtp() != nullptr, logit_rows_, a, [&](size_t row) -> void* {
         if (!elastic_) return a((size_t) m_.context() * row);
@@ -219,7 +222,7 @@ bool Session::init(std::string& err) {
         kv_ea_.push_back(std::move(ea));
         kv_row_.push_back(row);
         return p;
-    });
+    }, tier != nullptr);
     if (!kv_err.empty()) {
         err = "mistral5: elastic KV: " + kv_err;
         return false;
@@ -231,6 +234,11 @@ bool Session::init(std::string& err) {
         return false;
     }
     caches_ = o.caches;
+    if (tier)   // the sparse-attention layers' rows are the hit caches, their indexer keys the tier's (a slot's own, elastic)
+        for (size_t l = 0; l < caches_.size(); ++l) {
+            caches_[l].kv = tier->cache_rows(id_, (int) l);
+            caches_[l].idx = tier->idx_keys(id_, (int) l);
+        }
     mtp_cache_ = o.mtp;
     gs_ = o.gs, gs_win_ = o.gs_win, gconv_ = o.gconv, rec_in_ = o.rec_in, rec_conv_ = o.rec_conv, rec_ab_ = o.rec_ab;
     gs_floats_ = (size_t) g_.gdp_layers() * g_.gdp.heads * kGdpV * kGdpK;
@@ -239,7 +247,7 @@ bool Session::init(std::string& err) {
     // finite
     // (elastic: each position's cells are zeroed as they are backed)
     if (elastic_) {
-        if (!m_.kv_pooled() && !ensure_positions(kv_start_positions(m_.context()), err)) return false;   // (a pool's slots back from nothing)
+        if (!m_.kv_pooled() && !tier && !ensure_positions(kv_start_positions(m_.context()), err)) return false;   // (a pool's or a tier's slots back from nothing)
     } else {
         for (const SdsaCache& c : caches_) {
             cudaMemsetAsync(c.kv, 0, (size_t) m_.context() * kv_row_bytes(c.fmt), stream_);
@@ -318,13 +326,28 @@ bool Session::grow_positions(int64_t positions, std::string& err) {
     const int64_t target = backed_target(positions, kv_base(), m_.context());
     core::ExpertTier* tier = m_.tier();
     const uint64_t keep = tier ? tier->free_floor() : (256ull << 20);
-    core::KvReservoir* pages = m_.kv_pooled() ? &m_.kv_reservoir() : nullptr;
+    core::KvReservoir* pages = m_.kv_floor() ? &m_.kv_reservoir() : nullptr;
+    KvTier* const kt = m_.kv_tier();
     uint64_t total = 0, need = 0;
     for (size_t i = 0; i < kv_ea_.size(); ++i) {
         total += kv_ea_[i]->span((uint64_t) target * kv_row_[i]);
         need += kv_ea_[i]->growth((uint64_t) target * kv_row_[i]);
     }
-    if (!m_.kv_budget().fits(id_, total)) {
+    if (kt) {   // the host tier: the budget is the pool's cells (positions); the sparse-attention rows land there, the card side lends the tier
+        if (!m_.kv_budget().fits(id_, (uint64_t) target)) {
+            err = "the host KV pool cannot back " + std::to_string((long long) target) + " positions for this slot (" +
+                  std::to_string((long long) m_.kv_budget().used()) + " of " + std::to_string((long long) m_.kv_budget().budget()) +
+                  " cells backed by the slots)";
+            return false;
+        }
+        const Lender lender = tier_lender();
+        std::string te;
+        if (!kt->ensure(id_, target, lender ? &lender : nullptr, stream_, te)) {
+            err = te;
+            return false;
+        }
+        cudaStreamSynchronize(stream_);   // (the page table's upload: another stream's window reads it next)
+    } else if (!m_.kv_budget().fits(id_, total)) {
         err = "the KV pool cannot back " + std::to_string((long long) target) + " positions for this slot (" +
               std::to_string(total >> 20) + " MiB of the pool's " + std::to_string(m_.kv_budget().budget() >> 20) + " MiB, " +
               std::to_string(m_.kv_budget().used() >> 20) + " MiB backed by the slots)";
@@ -363,6 +386,7 @@ bool Session::grow_positions(int64_t positions, std::string& err) {
     }
     if (!ok) {
         for (size_t i = 0; i < kv_ea_.size(); ++i) kv_ea_[i]->trim((uint64_t) backed_ * kv_row_[i]);   // nothing changed
+        if (kt) kt->trim(id_, backed_, true, nullptr, stream_);
         err = "elastic KV cannot back " + std::to_string((long long) target) + " positions: " + e;
         return false;
     }
@@ -370,8 +394,26 @@ bool Session::grow_positions(int64_t positions, std::string& err) {
         basalt::log::info("basalt mistral5", "elastic KV (slot %d): %lld -> %lld positions backed (%.0f MiB more)", id_,
                           (long long) backed_, (long long) target, (double) need / (1024.0 * 1024.0));
     backed_ = target;
-    m_.kv_budget().set(id_, backed_bytes());
+    m_.kv_budget().set(id_, kt ? (uint64_t) backed_ : backed_bytes());
     return true;
+}
+
+// What a grow or a shrink of the host tier's card state does with the expert tier (kvtier.hpp Lender): the window's experts drained
+// and the tables written, the tier lends what the cells need, takes back what fits.
+Lender Session::tier_lender() {
+    if (!m_.tier() || !m_.experts()) return {};
+    return make_tier_lender(
+        m_.tier(),
+        [this](std::string& err) {
+            if (prompt_->began() && !prompt_end(err)) return false;
+            return cudaStreamSynchronize(stream_) == cudaSuccess && m_.experts()->prompt_begin(stream_, err) &&
+                   cudaStreamSynchronize(stream_) == cudaSuccess;
+        },
+        [this] {
+            std::string e;
+            m_.experts()->prompt_begin(stream_, e);
+            cudaStreamSynchronize(stream_);
+        });
 }
 
 void Session::trim_positions(int64_t positions) {
@@ -384,7 +426,8 @@ void Session::trim_positions(int64_t positions) {
         }
         return;
     }
-    const bool pool = m_.kv_pooled();
+    KvTier* const kt = m_.kv_tier();
+    const bool pool = m_.kv_pooled() || kt;   // (backs from nothing)
     const int64_t target = positions <= 0 && !pool ? std::min<int64_t>(kKvBase, m_.context())
                                                    : backed_target(positions, kv_base(), m_.context());
     if (backed_ <= target) return;
@@ -393,8 +436,13 @@ void Session::trim_positions(int64_t positions) {
     basalt::log::info("basalt mistral5", "elastic KV (slot %d): %lld -> %lld positions backed", id_, (long long) backed_,
                       (long long) target);
     backed_ = target;
-    m_.kv_budget().set(id_, backed_bytes());
-    if (pool) return;   // the pages went back to the floor: no expert copy can use them
+    m_.kv_budget().set(id_, kt ? (uint64_t) backed_ : backed_bytes());
+    if (kt) {   // the cells go back to the host pool, the card state to the expert tier (the MTP block's arrays were trimmed above)
+        const Lender lender = tier_lender();
+        kt->trim(id_, target, true, lender ? &lender : nullptr, stream_);
+        return;
+    }
+    if (m_.kv_floor()) return;   // the pages went back to the floor: no expert copy can use them
     core::ExpertTier* tier = m_.tier();
     if (!tier || !m_.experts()) return;
     std::string e;
@@ -423,6 +471,10 @@ std::string Session::kv_pool_line() const {
     char line[256];
     if (!elastic_)
         std::snprintf(line, sizeof line, "kv fixed: %d slot(s) of %lld positions", m_.slots(), (long long) m_.context());
+    else if (const KvTier* kt = m_.kv_tier())
+        std::snprintf(line, sizeof line, "kv host tier %lld cells: %lld backed by %d slot(s), %lld free; slot %d backs %lld positions (%llu MiB on the card)",
+                      (long long) b.budget(), (long long) b.used(), b.slots(), (long long) b.free(), id_, (long long) (lent_ > 0 ? 0 : backed_),
+                      (unsigned long long) ((kt->card_bytes(id_) + backed_bytes()) >> 20));
     else if (b.limited())
         std::snprintf(line, sizeof line, "kv pool %llu MiB: %llu MiB backed by %d slot(s), %llu MiB free; slot %d backs %lld positions",
                       (unsigned long long) (b.budget() >> 20), (unsigned long long) (b.used() >> 20), b.slots(),
@@ -439,7 +491,8 @@ uint64_t Session::kv_room_wanted(int64_t positions) {
     const int64_t target = backed_target(positions, kv_base(), m_.context());
     uint64_t grow = 0;
     for (size_t i = 0; i < kv_ea_.size(); ++i) grow += kv_ea_[i]->growth((uint64_t) target * kv_row_[i]);
-    const uint64_t floor_free = m_.kv_pooled() ? m_.kv_reservoir().free_bytes() : 0;
+    if (const KvTier* kt = m_.kv_tier()) grow += kt->growth(id_, target);
+    const uint64_t floor_free = m_.kv_floor() ? m_.kv_reservoir().free_bytes() : 0;
     const uint64_t fresh = grow > floor_free ? grow - floor_free : 0;
     if (fresh == 0) return 0;
     size_t free_b = 0, total_b = 0;

@@ -179,26 +179,51 @@ void Session::sdsa_project(Work& w, const SdsaWeights& s, const float* x, int ro
 // The rows [row0, row0 + rows) of the products above (positions pos[row0 ..)): their keys and values into the cache `c`, the
 // indexer's keys into it and (unless `keys_only`) the indexer's query codes and head weights into w.qf and w.qw.
 // With `keys_only` nothing else of the attention runs: the MTP block's cache rows.
-void Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int row0, int rows, const int32_t* pos, int64_t keys,
-                       bool keys_only, cudaStream_t st) {
+void Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, int row0, int rows, const int32_t* pos,
+                       int64_t keys, bool keys_only, cudaStream_t st) {
     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows, kwr = s.idx_kw.rows;
     const int H = g_.idx_heads;
     const int32_t* p = pos + row0;
     const float* proj = w.proj + (size_t) row0 * ld;
-    kv_store(proj + qd, proj + qd + g_.head_dim, ld, p, rows, c, st);
+    // The host KV tier (kvtier.hpp): the layer's K/V rows live in the pinned pool and in a per-slot hit cache; its indexer keys are the
+    // slot's own on the card (`c.idx`). The rows are stored into the tier's staging (kv_store at positions 0..rows-1), written through to
+    // the pool and the hit cache by kvt_commit; after top_k, kvt_select maps the selected positions to hit-cache rows (a miss is fetched
+    // from the pool) and the attend reads the hit cache through that list.
+    KvTier* const T = tier_layer >= 0 ? m_.kv_tier() : nullptr;
+    if (T) {
+        const SdsaCache stage{T->staging(), nullptr, KvFmt::Fp8};
+        kv_store(proj + qd, proj + qd + g_.head_dim, ld, T->iota(), rows, stage, st);
+        kvt_commit(T->staging(), p, rows, tier_layer, T->shape(), T->pool_view(id_), T->cache(id_, tier_layer), T->stats_dev(), st);
+    } else {
+        kv_store(proj + qd, proj + qd + g_.head_dim, ld, p, rows, c, st);
+    }
     const float head_scale = 1.0f / (std::sqrt((float) g_.idx_dim) * std::sqrt((float) g_.idx_heads));
     idx_prepare(w.iq + (size_t) row0 * H * g_.idx_dim, w.kw + (size_t) row0 * kwr, kwr, s.k_norm, s.k_norm_b, g_.idx_eps, p, rows,
                 keys_only ? 0 : H, head_scale, c, w.qf + (size_t) row0 * H * g_.idx_dim, w.qw + (size_t) row0 * H, st);
     if (keys_only) return;
     const float scale = 1.0f / std::sqrt((float) g_.head_dim);
     const int pass = (int) std::max<int64_t>(1, std::min<int64_t>(w.pass, w.score_cap / std::max<int64_t>(keys, 1)));
+    // contexts inside the sinks and the ring: a hit-cache row IS its position, the attend reads the top_k list as it stands
+    const bool select = T && keys > T->shape().sinks + T->shape().ring;
     for (int r0 = 0; r0 < rows; r0 += pass) {   // the scores' scratch holds a pass
         const int n = std::min(pass, rows - r0);
         const int g0 = row0 + r0;
         idx_scores(w.qf + (size_t) g0 * H * g_.idx_dim, w.qw + (size_t) g0 * H, pos + g0, n, H, g_.top_k, c, keys, w.scores, keys, st);
         idx_topk(w.scores, keys, pos + g0, n, g_.top_k, keys, w.sel, st);
-        sdsa_attend(w.proj + (size_t) g0 * ld, ld, pos + g0, w.sel, n, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr,
-                    w.att + (size_t) g0 * qd, st);
+        if (!select) {
+            sdsa_attend(w.proj + (size_t) g0 * ld, ld, pos + g0, w.sel, n, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr,
+                        w.att + (size_t) g0 * qd, st);
+            continue;
+        }
+        // the simplest correct path for a prompt chunk too: groups of select_rows rows, each classified and gathered, then attended
+        const SdsaCache hit{T->cache_rows(id_, tier_layer), T->idx_keys(id_, tier_layer), KvFmt::Fp8};
+        for (int r1 = 0; r1 < n; r1 += T->config().select_rows) {
+            const int m = std::min(T->config().select_rows, n - r1);
+            kvt_select(pos + g0 + r1, w.sel + (size_t) r1 * g_.top_k, m, tier_layer, T->shape(), T->pool_view(id_), T->cache(id_, tier_layer),
+                       T->index_list(), T->scratch(), T->stats_dev(), st);
+            sdsa_attend(w.proj + (size_t) (g0 + r1) * ld, ld, pos + g0 + r1, T->index_list(), m, g_.n_head, g_.top_k, scale, hit, keys,
+                        w.attn_scr, w.att + (size_t) (g0 + r1) * qd, st);
+        }
     }
 }
 
@@ -207,14 +232,14 @@ void Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int ro
 void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                         bool keys_only) {
     sdsa_project(w, s, x, rows, keys_only);
-    sdsa_seg(w, s, c, 0, rows, pos, 0, keys_only, stream_);   // (`keys` only bounds the attend a keys_only call does not run)
+    sdsa_seg(w, s, c, -1, 0, rows, pos, 0, keys_only, stream_);   // (`keys` only bounds the attend a keys_only call does not run)
 }
 
 // The sparse attention of the rows' inputs `x` (positions `pos`, keys below `keys`) into `out`.
-void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
+void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, const float* x, int rows, const int32_t* pos,
                    int64_t keys, float* out) {
     sdsa_project(w, s, x, rows, false);
-    sdsa_seg(w, s, c, 0, rows, pos, keys, false, stream_);
+    sdsa_seg(w, s, c, tier_layer, 0, rows, pos, keys, false, stream_);
     mx8(w, s.out, w.att, rows, out);
 }
 
@@ -297,11 +322,11 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, const
         } else if (segs) {   // each segment's rows into and out of its own session's cache; the products once over all rows
             sdsa_project(w, b.sdsa, w.xa, rows, false);
             for (int i = 0; i < nsegs; ++i)
-                segs[i].s->sdsa_seg(w, b.sdsa, segs[i].s->caches_[(size_t) b.state], segs[i].row0, segs[i].rows, pos, segs[i].keys,
-                                    false, stream_);
+                segs[i].s->sdsa_seg(w, b.sdsa, segs[i].s->caches_[(size_t) b.state], segs[i].s->tier_layer(b.state), segs[i].row0,
+                                    segs[i].rows, pos, segs[i].keys, false, stream_);
             mx8(w, b.sdsa.out, w.att, rows, w.upd);
         } else {
-            sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd);
+            sdsa(w, b.sdsa, caches_[(size_t) b.state], tier_layer(b.state), w.xa, rows, pos, keys, w.upd);
         }
         write_streams(w.streams, w.upd, b.attn.write, b.attn.retain, g_.max_forget, rows, E, stream_);
         if (b.moe.layer < 0) continue;

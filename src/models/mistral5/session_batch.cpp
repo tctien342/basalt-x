@@ -69,6 +69,7 @@ bool Session::batch_stage(const model::BatchView& v, model::GraphLru<core::Captu
     if (!ex->begin_window(stream_, err)) return false;
     stage_rows(w_, v.w.tokens.data(), v.w.positions.data(), v.w.rows);
     lookups_ += (int64_t) v.w.rows * g_.n_used * g_.n_moe;
+    m_.tier_note(v.w.rows);
     return true;
 }
 

@@ -9,6 +9,7 @@
 #include "basalt/model/batch_driver.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/kv_budget.hpp"
+#include "models/mistral5/kvtier.hpp"
 #include "models/mistral5/pack.hpp"
 #include "models/mistral5/vision.hpp"
 
@@ -130,6 +131,16 @@ public:
     /// The KV budget of the slots (--kv-pool-mib): `kv_pooled()` when a floor of pages is held for it, else caches that lend
     /// the expert copies as they grow.
     bool kv_pooled() const { return pooled_; }
+    /// MISTRAL5_KV_FLOOR=1 (the pool of before, for an A/B): the budget's bytes are held as a floor of pages from the start. Without it (the default)
+    /// the budget only CAPS what the slots back together: a slot's cache grows as its positions are reached, from the card's free memory or
+    /// by lending the expert copies, and gives the room back as it trims (what a prompt read or the experts can use meanwhile).
+    bool kv_floor() const { return floor_; }
+    /// --kv-host-cells: the host KV tier (null: off). With it the budget counts POSITIONS (the pool's cells), not bytes, and no floor of
+    /// pages is held: the tier's card state grows elastically, lending the expert copies (kvtier.hpp).
+    KvTier* kv_tier() const { return kvt_.get(); }
+    /// `tokens` rows went through a window: every few thousand, the engine log says how the hit caches did (hits, rows fetched from the
+    /// pool: the PCIe bytes a token costs). No-op without the tier.
+    void tier_note(int tokens) const;
     KvBudget& kv_budget() const { return kv_budget_; }
     core::KvReservoir& kv_reservoir() const { return kv_res_; }
     uint64_t kv_per_position() const { return kv_per_pos_; }
@@ -180,9 +191,12 @@ private:
     float* bt_logits_ = nullptr;
     mutable model::BatchShared bshared_;
     std::unique_ptr<PromptPath> path_;
-    bool pooled_ = false, lend_ = false, batch_on_ = true;
+    bool pooled_ = false, floor_ = false, lend_ = false, batch_on_ = true;
     uint64_t kv_per_pos_ = 0;
     mutable KvBudget kv_budget_;
+    std::unique_ptr<KvTier> kvt_;
+    mutable int64_t tier_tokens_ = 0;
+    mutable TierStats tier_last_{};
     mutable core::KvReservoir kv_res_;
     mutable Session* drafting_ = nullptr;
 };
@@ -192,8 +206,9 @@ std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, int id, 
 /// The device bytes `slots` sessions take for `context` positions beside the weights: what they share once (the window
 /// scratch, the graphs, the notes embedding's scratch for texts of `embed_cap` tokens when above 0) and what each one has
 /// (its states, records, logits, drafter and, unless `pooled`, its caches' first positions: with a KV pool they come from the
-/// pool's floor instead, which the model holds apart).
+/// pool's floor instead, which the model holds apart). `tiered` (the host KV tier): the sparse-attention layers' caches are the
+/// tier's (its own bytes), only the MTP block's are the session's, and they too start from nothing.
 uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap = 0, int slots = 1,
-                       bool pooled = false);
+                       bool pooled = false, bool tiered = false);
 
 }  // namespace basalt::models::mistral5

@@ -73,19 +73,23 @@ another slot's window starts to be built), `tap_`, `h_last_`, the caches, the CU
 slots, pooled)` = shared once + slots x own; at 512K 360 MiB for one slot, 543 for two and 182 MiB for each slot beyond the second (CPU-tested
 linear). The graphs' 128 MiB and 64 MiB for each further slot are estimates, not measured.
 
-**The KV pool (`--kv-pool-mib N`, default 5120, mistral5 only; 0 = none).** The slots' sparse-attention and MTP caches are
-`ElasticArray`s (the address range of the whole context reserved, backed as the conversation grows). With a pool, `plan()` holds a
-floor of `N` MiB of physical pages (`core::KvReservoir`, capped at every slot at the whole context) **before the expert tier
-sizes its copies**, so the copies shrink by it at load, and every slot's caches back from those pages: a grow inside the pool maps
-pages and asks the card for nothing, a trim gives them back to the floor. `KvBudget` is the admission over the slots: a slot
-backs a power of two of positions from 4,096 (`kPoolBase`, at most the context; 6,436 B a position with the MTP block), and
-`kv_back(positions)` is **Refused, with nothing changed,** when its growth would pass the budget; the engine then parks the longest
-idle conversation (`pool_park`: `save_cells` + `running_state`, then `kv_trim(0)`, which backs 0 positions) or the request waits
-(`BWAIT`). One slot reaches 512K (3.14 GiB); a second 512K does not fit in 5 GiB. `kv_trim(p)` backs the power of two that holds
-`p`; `kv_pool_line()` reports the budget, the bytes backed and this slot's positions, and being non-empty makes the engine
-`continuous`. `kv_room_wanted(p)` is the bytes beyond the pool's free pages and the card's free memory; with a pool it is 0.
-Without a pool (`--kv-pool-mib 0`, or a context of 32,768 or less, which backs the caches whole) the caches grow as before: the
-tier lends its copies, and each slot backs 32,768 positions at start. The shared `--kv-pool` (a token floor) is refused.
+**The KV budget (`--kv-pool-mib N`, default 5120, mistral5 only; 0 = none).** The slots' sparse-attention and MTP caches are
+`ElasticArray`s (the address range of the whole context reserved, backed as the conversation grows). The budget is a CAP, not a
+reservation: nothing is held at load, so the expert tier sizes its copies beside the sessions only and the prompt path finds the whole
+free card to borrow (a 64K prefill keeps its 8,192-row chunks; holding the pool at load cost 835 -> 485 tok/s with chunks halved to 4,096).
+A slot backs a power of two of positions from 4,096 (`kPoolBase`, at most the context; 6,436 B a position with the MTP block) from the card's
+free memory above the tier's floor, and when the card is short the tier lends its copies (the window's experts drained, the tables written, then
+`reclaim` + `grow` after) exactly as `--kv-pool-mib 0` always did; a trim gives the pages back to the card and the tier takes them (`trim_positions`).
+`KvBudget` is the admission over the slots: `kv_back(positions)` is **Refused, with nothing changed,** when the slot's growth would pass the budget;
+the engine then parks the longest idle conversation (`pool_park`: `save_cells` + `running_state`, then `kv_trim(0)`, which backs 0 positions)
+or the request waits (`BWAIT`). One slot reaches 512K (3.14 GiB); a second 512K does not fit in 5 GiB. `kv_trim(p)` backs the power of two
+that holds `p`; `kv_pool_line()` reports the budget, the bytes backed and this slot's positions, and being non-empty makes the engine
+`continuous`. `kv_room_wanted(p)` is the bytes the growth takes beyond the card's free memory above the tier's floor (above 0 the experts'
+copies would go for them, so idle conversations leave first). `MISTRAL5_KV_FLOOR=1` restores the held floor of pages
+(`core::KvReservoir`, taken BEFORE the tier sizes its copies: a grow maps pages and asks the card for nothing) for an A/B. With
+`--kv-host-cells` the card side is the tier's elastic arrays and the budget counts the host pool's cells (below). Without a budget
+(`--kv-pool-mib 0`, or a context of 32,768 or less, which backs the caches whole) the caches grow as before: each slot backs 32,768 positions at
+start. The shared `--kv-pool` (a token floor) is refused.
 **Slot lending** (`MISTRAL5_SLOT_LEND=1`, off by default): an idle slot (`kv_lendable`: slot 1 or more, backed, not stale) puts its
 cells on a RAM shelf (`save_cells`) and backs 0 positions; the next `kv_back` or any use that backs positions writes them back
 (`unlend`). The running state stays on the card (30 MiB).
@@ -135,12 +139,12 @@ park/restore, EMB determinism and non-interference with the live conversation.
 reference (`--diag-tier-frozen`), reuse per slot, a fifth conversation parking one and a parked one coming back, a small pool
 (`--kv-pool-mib 256`) refusing without an out-of-memory, optional slot lending (`--lend`).
 
-## Host KV tier building blocks (`kvtier*.hpp/.cpp`, `kernels/kvtier.cu`) - not yet wired into the session
+## Host KV tier (`kvtier*.hpp/.cpp`, `kernels/kvtier.cu`; wired in by `--kv-host-cells`)
 
 The K/V rows of the 8 sparse-attention layers can live in one pinned, mapped host pool (a cell = 8 layers x 528 B, 2M cells = 8.25 GiB) with
 the card keeping the indexer keys and a small hit cache per (slot, layer): 64 sinks, a 4,096-position ring and 16,384 LRU rows. Design:
-`multislot-design.md` "KV tier"; contract for the session hook: `~/.orch/qwen4/m5n/r-kvtier.md`. Nothing in `session*.cpp`, `model.cpp` or
-`sdsa.cu` changed: `sdsa_attend` over the hit cache with the index list `kvt_select` writes is bit-identical to attending over a full cache.
+`multislot-design.md` "KV tier"; contract for the session hook: `~/.orch/qwen4/m5n/r-kvtier.md`. `sdsa.cu` is unchanged: `sdsa_attend` over the hit
+cache with the index list `kvt_select` writes is bit-identical to attending over a full cache (below).
 
 | file | what |
 | --- | --- |
@@ -152,3 +156,25 @@ the card keeping the indexer keys and a small hit cache per (slot, layer): 64 si
 
 Dependencies: `core::ElasticArray`, `core::ExpertTier` (only `make_tier_lender`), CUDA runtime. Threads: one engine thread mutates; `CellPages` locks for readers.
 Side effects: `HostKvPool::open` pins 8.25 GiB (`cudaHostAlloc`, mapped + portable); `KvTier::open` reserves address space and allocates ~14 MiB on the current card.
+
+### Wired into the model and the session (`--kv-host-cells N`, default 0 = off: the card's KV, inside `--kv-pool-mib`, byte-identical to before)
+
+- **Load** (`Mistral5Model::plan`): with N > 0 (fp8 KV only) the model opens one `KvTier` on card 0 BEFORE the expert copies are sized (its fixed card bytes
+  count against the start, its pool is pinned RAM), and holds no KV floor: `--kv-pool-mib` is not used. `kv_budget()` counts POSITIONS: the sum of the
+  slots' backed positions <= the pool's cells (`min(N, slots x context)`). A slot backs from nothing in powers of two from 4,096.
+- **What is where**: the sparse layers' K/V rows are in the host pool (write-through on every window and chunk); on the card per slot: the indexer keys
+  (132 B x positions x 8 layers), the position -> LRU-row map and the hit cache rows, each an elastic array backed as the slot grows and given back as it
+  trims (at 512K a slot is 627 MiB against 2.6 GiB without the tier; `KvTier::ensure/trim`). The MTP block's own cache (BF16 rows + keys, 1,156 B a
+  position) is NOT in the tier: it stays elastic on the card, full context (0.57 GiB at 512K a slot; the "recent window" idea is not built).
+  Growth and shrink go through `Session::tier_lender()` (the expert tier lends its copies when the card is short and takes them back when it is not).
+- **The hook** (`Session::sdsa_seg`, `tier_layer >= 0`): `kv_store` into the tier's staging (positions 0..rows-1) -> `kvt_commit` (pool + ring) ->
+  `idx_prepare/scores/topk` over the slot's keys -> for contexts of at most 4,160 keys (sinks + ring: a hit-cache row is its position) the attend runs
+  as before; beyond that, groups of 8 rows: `kvt_select` (hits; misses fetched from the pool into LRU victims) then `sdsa_attend` over the hit cache with
+  its index list. A prompt chunk takes the same path (the simplest correct one; its cost is unmeasured). The notes embedding's private caches are not the
+  tier's (`tier_layer` is -1 there). Graph captures freeze `map_positions` of the cache view (only positions below the keys bound are ever read).
+- **Cells and parking**: `save_cells` reads the rows from the pool (`HostKvPool::copy_out`, no device copy), the indexer keys and the MTP rows from the
+  card; `restore_cells` writes the rows into the pool, the keys and MTP rows to the card, then `KvTier::refill` (sinks and ring from the pool). Lending
+  (`MISTRAL5_SLOT_LEND=1`) takes this path too (the `Parked` token of the tier is not used: its cells go to the RAM shelf).
+- **Log**: every 512 window rows `KV tier: N tokens: X KiB/token fetched over PCIe (rows), hits sink/ring/LRU, misses`. `MISTRAL5_STATE_HASH=1` also logs state digests.
+- **Test**: CPU `mistral5_state_test` (tier budget in cells, card bytes, flags); GPU `mistral5_kvint_test` (tests/models/mistral5/kvint_gpu_test.py: identity
+  against the card's own KV at 32K and 128K by the digest of the state after a chunk read, 4 slots filled together, the experts' copies, S1/S4x).

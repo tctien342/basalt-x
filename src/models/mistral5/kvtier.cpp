@@ -378,6 +378,15 @@ void KvTier::reset_cache(int slot, void* stream) { reset_meta(slot, stream); }
 
 uint64_t KvTier::card_bytes(int slot) const { return idx_.backed_bytes(slot) + map_.backed_bytes(slot) + rows_.backed_bytes(slot); }
 
+uint64_t KvTier::growth(int slot, int64_t positions) const {
+    return idx_.growth(slot, positions) + map_.growth(slot, positions) + rows_.growth(slot, kvt_rows_for(positions, cfg_.shape));
+}
+
+void KvTier::refill(int slot, int64_t length, void* stream) {
+    reset_meta(slot, stream);
+    for (int l = 0; l < cfg_.layers; ++l) kvt_refill(length, l, cfg_.shape, pool_view(slot), cache(slot, l), stats_, stream);
+}
+
 bool KvTier::grow_card(int slot, int64_t positions, uint64_t keep, void* stream, std::string& e) {
     const int64_t pi = idx_.backed_rows(slot), pm = map_.backed_rows(slot), pr = rows_.backed_rows(slot);
     if (idx_.ensure(slot, positions, keep, stream, e) && map_.ensure(slot, positions, keep, stream, e) &&
@@ -404,7 +413,7 @@ bool KvTier::ensure(int slot, int64_t positions, const Lender* lender, void* str
     std::string e;
     bool ok = grow_card(slot, positions, keep, stream, e);
     if (!ok && lender && *lender) {
-        const uint64_t need = idx_.growth(slot, positions) + map_.growth(slot, positions) + rows_.growth(slot, kvt_rows_for(positions, cfg_.shape));
+        const uint64_t need = growth(slot, positions);
         if (!lender->drain || !lender->drain(err)) {
             pool_.pages().trim(slot, prev_cells);
             if (err.empty()) err = "kv tier: the tier could not be drained";
@@ -475,8 +484,7 @@ bool KvTier::unpark(int slot, CellPages::Parked&& cells, int64_t length, int64_t
         upload_table(slot, stream);
         return false;
     }
-    reset_meta(slot, stream);
-    for (int l = 0; l < cfg_.layers; ++l) kvt_refill(length, l, cfg_.shape, pool_view(slot), cache(slot, l), stats_, stream);
+    refill(slot, length, stream);
     return true;
 }
 
