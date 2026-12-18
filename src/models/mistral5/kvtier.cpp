@@ -287,6 +287,26 @@ Lender make_tier_lender(core::ExpertTier* tier, std::function<bool(std::string&)
     return l;
 }
 
+LendGrow lend_and_grow(const Lender* lender, const std::function<uint64_t()>& need, const std::function<bool()>& grow, std::string& err) {
+    if (grow()) return LendGrow::Grown;
+    if (!lender || !*lender) return LendGrow::Failed;
+    const uint64_t n = need();
+    if (!lender->drain || !lender->drain(err)) return LendGrow::NotDrained;
+    lender->lend(n);
+    bool ok = grow();
+    if (!ok && lender->lend_all) {
+        lender->lend_all();
+        ok = grow();
+    }
+    if (lender->restore) lender->restore();
+    return ok ? LendGrow::Grown : LendGrow::Failed;
+}
+
+void give_back(const Lender* lender, bool shrank) {
+    std::string e;
+    if (shrank && lender && *lender && lender->drain && lender->drain(e) && lender->restore) lender->restore();
+}
+
 // ---- KvTier ----------------------------------------------------------------------------------------------------------------
 
 namespace {
@@ -431,25 +451,19 @@ bool KvTier::ensure(int slot, int64_t positions, const Lender* lender, void* str
     }
     const uint64_t keep = lender && lender->keep_free ? lender->keep_free() : (256ull << 20);
     std::string e;
-    bool ok = grow_card(slot, positions, keep, stream, e);
-    if (!ok && lender && *lender) {
-        const uint64_t need = growth(slot, positions);
-        if (!lender->drain || !lender->drain(err)) {
-            pool_.pages().trim(slot, prev_cells);
-            if (err.empty()) err = "kv tier: the tier could not be drained";
-            return false;
-        }
-        lender->lend(need);
-        e.clear();
-        ok = grow_card(slot, positions, keep, stream, e);
-        if (!ok && lender->lend_all) {
-            lender->lend_all();
+    const LendGrow r = lend_and_grow(
+        lender, [&] { return growth(slot, positions); },
+        [&] {
             e.clear();
-            ok = grow_card(slot, positions, keep, stream, e);
-        }
-        if (lender->restore) lender->restore();
+            return grow_card(slot, positions, keep, stream, e);
+        },
+        err);
+    if (r == LendGrow::NotDrained) {
+        pool_.pages().trim(slot, prev_cells);
+        if (err.empty()) err = "kv tier: the tier could not be drained";
+        return false;
     }
-    if (!ok) {
+    if (r == LendGrow::Failed) {
         pool_.pages().trim(slot, prev_cells);
         err = "kv tier cannot back " + std::to_string((long long) positions) + " positions on the card: " + e;
         return false;
@@ -482,8 +496,7 @@ void KvTier::trim(int slot, int64_t positions, bool host_too, const Lender* lend
         upload_table(slot, stream);
     }
     cudaStreamSynchronize((cudaStream_t) stream);
-    std::string e;
-    if (lender && *lender && card_bytes(slot) < before && lender->drain && lender->drain(e) && lender->restore) lender->restore();
+    give_back(lender, card_bytes(slot) < before);
 }
 
 CellPages::Parked KvTier::park(int slot, const Lender* lender, void* stream) {

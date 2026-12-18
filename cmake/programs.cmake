@@ -43,6 +43,8 @@ basalt_ship_to_bin(basalt)
 # so it cannot start there; the Linux run covers the flag for every platform
 if(BUILD_TESTING AND NOT WIN32)
   string(REPLACE "." "\\." _version_regex "${PROJECT_VERSION}")
+  add_executable(embed_stop_test src/program/serve/embed_stop_test.cpp)
+  basalt_cpu_test(NAME embed_stop_test COMMAND embed_stop_test)
   add_executable(flag_rules_test src/program/cli/flag_rules_test.cpp)
   target_include_directories(flag_rules_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   basalt_cpu_test(NAME flag_rules_test COMMAND flag_rules_test)
