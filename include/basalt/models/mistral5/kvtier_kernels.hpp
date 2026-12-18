@@ -96,6 +96,11 @@ constexpr int kMaxSelSegs = 8;
 /// run side by side on different multiprocessors. No host synchronisation; every argument is by value or a stable pointer (capturable).
 /// The result of each segment is what kvt_select gives for it alone.
 void kvt_select_batch(const KvtSelSeg* segs, int n, int layer, const TierShape& s, TierStats* stats, void* stream);
+/// Which select kernel kvt_select and kvt_select_batch launch: 1 = the first kernel, a launch a segment (GPU-verified); 2 = the rewritten
+/// schedule, one launch over the segments. Both give the same index lists and caches bit for bit. Read once from MISTRAL5_KVT_SELECT
+/// (unset or not 2: 1); set it before a graph is captured (a captured graph keeps the kernel it saw).
+int kvt_select_version();
+void kvt_set_select_version(int v);   ///< (the GPU test's arms)
 
 /// The chunk path (a prompt chunk's rows, far more than kvt_max_rows): instead of a hit cache the union of every selected position of the
 /// rows is gathered ONCE from the pool into `union_rows` (a row of the union per distinct position, in position order) and `sel` is

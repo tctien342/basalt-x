@@ -205,6 +205,14 @@ struct Lender {
 /// `resume`: experts()->prompt_begin + sync, after reclaim and grow).
 Lender make_tier_lender(core::ExpertTier* tier, std::function<bool(std::string&)> drain, std::function<void()> resume);
 
+/// The order KvTier::ensure and trim use the lender in (pure, CPU-tested). lend_and_grow: `grow` as the card stands; if that fails and a
+/// lender is given: drain, lend(need()), grow, then lend_all, grow, and restore in every case after a lend (the tier takes back what
+/// the growth left free). NotDrained: the drain failed (its message in `err`), nothing lent.
+enum class LendGrow { Grown, Failed, NotDrained };
+LendGrow lend_and_grow(const Lender* lender, const std::function<uint64_t()>& need, const std::function<bool()>& grow, std::string& err);
+/// After a trim: when the card bytes went down, drain and restore so the expert tier takes the room back.
+void give_back(const Lender* lender, bool shrank);
+
 // ---- the tier ---------------------------------------------------------------------------------------------------------------
 
 class KvTier {
