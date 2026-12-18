@@ -64,6 +64,10 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   the same W4A8 product as on one card (the second card reads the gateless expert layout, as the main card does); the
   routing is read back to the host once a MoE layer. With the split a read runs as chunks from 512 rows, and the whole
   read decides (the server hands a prompt over in parts cut at its checkpoints): the path opens once for all its parts.
+  Two measurement switches, read once, default off: `MISTRAL5_PROMPT_FUSE=1` has the experts' up product write relu2 as
+  MXFP8 rows in its epilogue (no FP32 rows: 1.3 GB less at 8,192 rows, more room for wider chunks), and
+  `BASALT_MXFP8_E2M1=1` feeds the MXFP4 codes straight to the block-scaled MMA (e4m3.e2m1) instead of widening them in
+  shared memory. Both give the same bits as the default path.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.
