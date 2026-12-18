@@ -7,7 +7,7 @@ set_target_properties(mistral5_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CU
 add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/pack.cpp src/models/mistral5/model.cpp
   src/models/mistral5/prompt.cpp src/models/mistral5/experts.cpp src/models/mistral5/session.cpp src/models/mistral5/session_decode.cpp
   src/models/mistral5/session_forward.cpp src/models/mistral5/session_mtp.cpp src/models/mistral5/session_prompt.cpp
-  src/models/mistral5/vision.cpp)
+  src/models/mistral5/session_state.cpp src/models/mistral5/vision.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
   PRIVATE ${_gpu_include_directories} ${CMAKE_CURRENT_SOURCE_DIR}/src/program/tokenizer)
 target_link_libraries(model_mistral5 PUBLIC model tokenizer engine_session mistral5_kernels expert_tier tiers session_core kernels
@@ -21,4 +21,16 @@ if(BUILD_TESTING)
   add_executable(mistral5_vision_test src/models/mistral5/vision_test.cpp)
   target_link_libraries(mistral5_vision_test PRIVATE model_mistral5)
   basalt_cpu_test(NAME mistral5_vision_test COMMAND mistral5_vision_test)
+  add_executable(mistral5_state_test src/models/mistral5/state_test.cpp)
+  target_link_libraries(mistral5_state_test PRIVATE model_mistral5)
+  basalt_cpu_test(NAME mistral5_state_test COMMAND mistral5_state_test)
+  # the session's checkpoints, parked cells and EMB on a real pack (GPU; the owner's window): configure with
+  # -DBASALT_MISTRAL5_MODEL=/path/to/pack.basalt and optional -DBASALT_MISTRAL5_ARGS="--gpu;0,1;--gpu-mode;peer;..."
+  find_package(Python3 3.12 COMPONENTS Interpreter QUIET)
+  if(BASALT_MISTRAL5_MODEL AND Python3_Interpreter_FOUND)
+    basalt_gpu_test(NAME mistral5_session_state_test
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/session_state_gpu_test.py
+                            $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} ${BASALT_MISTRAL5_ARGS})
+    set_tests_properties(mistral5_session_state_test PROPERTIES TIMEOUT 3600)
+  endif()
 endif()

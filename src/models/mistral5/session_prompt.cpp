@@ -29,7 +29,7 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
             embed_streams(m_.embedding(), w.io, rows, E, w.streams, stream_);
         }
         body(w, rows, 0, keys_of(pos0 + rows - 1), false);
-        if (m_.mtp()) {
+        if (m_.mtp() && !no_mtp_) {
             std::vector<int32_t> next((size_t) rows);
             for (int i = 0; i < rows; ++i) next[(size_t) i] = tokens ? tokens[i] : g_.img_token;
             if (pos0 > 0 && mtp_next_ == pos0 - 1) {   // the row before: its state is h_last_

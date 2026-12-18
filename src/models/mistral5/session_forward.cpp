@@ -224,7 +224,9 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
+    int block = 0;
     for (const BlockWeights& b : m_.blocks()) {
+        if (block++ == cut_blocks_) break;   // EMB: the hidden state after the first cut_blocks_ blocks, read out like the last
         if (b.b.kind == Kind::Mlp) {
             read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
             mx8(w, b.up, w.xf, rows, w.ffh);

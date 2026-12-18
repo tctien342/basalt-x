@@ -171,7 +171,7 @@
     "short-read": {"type": ["string", "number"], "description": "Flash-Next only. A fresh part of at most N tokens is read through decode windows."},
     "decision-batch": {"type": ["string", "number"], "description": "--serve: read up to N decisions (lpids=, plain profile, a stored system-prompt root) in one slotless pass of the prompt path (default {default} = off, at most 16)"},
     "decision-cap": {"type": ["string", "number"], "description": "--serve: the cells of a decision's pocket, its whole prompt (default {default}, 64..2048)"},
-    "embed-batch": {"type": ["string", "number"], "description": "--serve: the EMB command (prefill-only embeddings, base weights) takes up to N texts a call on the decision pockets (default {default} = off, at most 16)"},
+    "embed-batch": {"type": ["string", "number"], "description": "--serve: the EMB command (prefill-only embeddings, base weights) takes up to N texts a call (default {default} = off, at most 16)"},
     "embed-cap": {"type": ["string", "number"], "description": "--serve: the most tokens of an EMB text (default {default}, 16..1024)"},
     "suffix-draft": {"type": ["string", "number"], "description": "Every model but GLM. Prompt lookup: fill a window from an earlier repeat of at least N tokens. Its index takes host RAM by `max-context`: 64 MiB per slot at 262,144 tokens."},
     "spec": {"type": ["string", "number"], "description": "Verify windows of at most N tokens (Qwen3.8-27B: up to 16). `0` or `1` turns it off."},

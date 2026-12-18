@@ -12,6 +12,7 @@
 #include "basalt/log.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
+#include "models/mistral5/state_layout.hpp"
 
 #include <algorithm>
 #include <cstdlib>
@@ -144,7 +145,7 @@ bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector
     return ok;
 }
 
-uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
+uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap) {
     uint64_t sum = 0;
     alignas(16) static uint8_t mark[16];
     const auto count = [&](size_t bytes) -> void* {
@@ -160,7 +161,8 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp) {
         Drafts d;
         lay_drafts(d, g, context, count);
     }
-    return sum + PromptPath::bytes(g, context) + (128ull << 20);   // and the graphs
+    // and the graphs, the notes embedding's scratch (--embed-batch)
+    return sum + PromptPath::bytes(g, context) + (128ull << 20) + (embed_cap > 0 ? embed_scratch_bytes(g, kv, embed_cap) : 0);
 }
 
 Session::~Session() {
@@ -272,6 +274,7 @@ bool Session::init(std::string& err) {
     prompt_ = new PromptPath(m_, *this);
     if (!prompt_->init(err)) return false;
     m_.set_prompt(prompt_);
+    if (!embed_init(err)) return false;
     if (cudaStreamSynchronize(stream_) != cudaSuccess) {
         err = "the session's setup failed";
         return false;

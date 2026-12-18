@@ -4,6 +4,7 @@
 #include "models/mistral5/model.hpp"
 
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/state_layout.hpp"
 
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -288,7 +289,7 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     // a picture's buffers borrow from the tier while it is read (Session::encode_image); MISTRAL5_VISION_RESERVE=1
     // keeps the reservation beside the tier
     const char* vr = std::getenv("MISTRAL5_VISION_RESERVE");
-    const uint64_t need = session_bytes(g, want, kv_, mtp_) + ((vr && vr[0] == '1') ? vision_room : 0);
+    const uint64_t need = session_bytes(g, want, kv_, mtp_, req.embed_batch > 0 ? std::min<int64_t>(req.embed_cap, kEmbedMaxCap) : 0) + ((vr && vr[0] == '1') ? vision_room : 0);
     reserve_mib_ = reserve.mib;
     if (need + (uint64_t) reserve.mib * kMiB > free_b)
         return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " needs " + std::to_string(need >> 20) +

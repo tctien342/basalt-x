@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 8ca12aa1e4dcfdcafa87444a45d77cc4e32472fe8dffae08beb3766133ca3f3d
+// table sha256 2167f547d5c3637c941d2b05f40f22696361ef9c5c3cb930191e20ebef028744
 // models sha256 ddf978cf5d9b0b167416fe91f83a875e193b79a6912acdb76b4f195db56ed846
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -60,8 +60,8 @@ BASALT_FLAG(dump_final_r, "--dump-final-r", String, false, false, 0x1, 0x0, 0, "
 BASALT_FLAG(dump_mixed, "--dump-mixed", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(dump_residual, "--dump-residual", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(dump_routing, "--dump-routing", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
-BASALT_FLAG(embed_batch, "--embed-batch", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
-BASALT_FLAG(embed_cap, "--embed-cap", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(embed_batch, "--embed-batch", I64, false, false, 0x201, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(embed_cap, "--embed-cap", I64, false, false, 0x201, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(eos_ids, "--eos-ids", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(exp, "--exp", Custom, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(expert_cache, "--expert-cache", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")

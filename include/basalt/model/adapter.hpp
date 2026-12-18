@@ -125,6 +125,8 @@ struct LoadRequest {
     int64_t kv_floor = 0;             ///< --kv-pool: the KV held from start as a floor, in tokens (core::kKvFloorFull: all of it); 0: none, the pool is elastic
     int diag_rows = 0;                ///< diagnostic: rows of one forward call of a prompt (0: the model's own chunk)
     bool diag_mtp_drafter = false;    ///< diagnostic: a dense pack's MTP layer drafts even where it also has a block drafter
+    int64_t embed_batch = 0;          ///< --embed-batch: texts an EMB call takes at most (0: EMB off), for a model that has EMB
+    int64_t embed_cap = 256;          ///< --embed-cap: tokens of an EMB text at most
 };
 
 struct DecodeRequest {

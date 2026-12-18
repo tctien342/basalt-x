@@ -226,9 +226,9 @@ decision-batch.flag = {value = "N", type = "i64", default = 0, models = ["qwen4e
 decision-batch.help = "--serve: read up to N decisions (lpids=, plain profile, a stored system-prompt root)\nin one slotless pass of the prompt path (default {default} = off, at most 16)"
 decision-cap.flag = {value = "N", type = "i64", default = 256, models = ["qwen4exp"]}
 decision-cap.help = "--serve: the cells of a decision's pocket, its whole prompt (default {default}, 64..2048)"
-embed-batch.flag = {value = "N", type = "i64", default = 0, models = ["qwen4exp"]}
-embed-batch.help = "--serve: the EMB command (prefill-only embeddings, base weights) takes up to N texts a call\non the decision pockets (default {default} = off, at most 16)"
-embed-cap.flag = {value = "N", type = "i64", default = 256, models = ["qwen4exp"]}
+embed-batch.flag = {value = "N", type = "i64", default = 0, models = ["qwen4exp", "mistral5"]}
+embed-batch.help = "--serve: the EMB command (prefill-only embeddings, base weights) takes up to N texts a call\n(default {default} = off, at most 16)"
+embed-cap.flag = {value = "N", type = "i64", default = 256, models = ["qwen4exp", "mistral5"]}
 embed-cap.help = "--serve: the most tokens of an EMB text (default {default}, 16..1024)"
 suffix-draft.flag = {value = "N", type = "int", min_models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "ernie55"], default = 3, models = ["qwen4exp", "deepseek41", "qwen35", "qwen35moe", "hy4flash", "inkling2", "ernie55", "gemma4"]}
 suffix-draft.help = "prompt lookup: draft from an earlier repeat of the last N+ tokens of context\nwhen it pays (default {default}; 0 = MTP only)"

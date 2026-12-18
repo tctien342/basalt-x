@@ -69,6 +69,10 @@ struct CommonOptions {
     /// for the models with an n-gram table
     std::string ple_io = model::flag_default::ple_io;
     int diag_rows = model::flag_default::diag_rows;
+    /// --embed-batch N / --embed-cap C: the EMB command (prefill-only embeddings of up to N texts of at most C tokens, base weights,
+    /// nothing kept; 0 = off), for the models that have it
+    int64_t embed_batch = model::flag_default::embed_batch;
+    int64_t embed_cap = model::flag_default::embed_cap;
     /// --diag-gpu-cut N: diagnostic, a two-card split's second card from layer N on, whatever the shares give (0: off)
     int diag_gpu_cut = model::flag_default::diag_gpu_cut;
     /// The engine's expert profile for the model (--expert-profile, else data/profiles/<key>.prof, cli::profile_key),

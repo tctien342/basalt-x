@@ -1,0 +1,306 @@
+// src/models/mistral5/session_state.cpp - a Mistral 5 session's conversation as the engine keeps it: the running state at a
+// position (a checkpoint: prompt-cache, turn and tail checkpoints, the rewind of a cancelled read), the positional cells below
+// a position (a conversation parked to RAM or disk), and the notes embedding's private pass.
+//
+// All of it is the Session's own (no model-global state): a session per slot carries it over.
+#include "models/mistral5/session_internal.hpp"
+
+#include "basalt/core/checkpoint_regions.hpp"
+#include "basalt/core/conversation_cache.hpp"
+#include "basalt/core/conversation_store.hpp"
+#include "basalt/core/device_copy.hpp"
+#include "basalt/log.hpp"
+#include "models/mistral5/embed_pool.hpp"
+#include "models/mistral5/prompt.hpp"
+#include "models/mistral5/state_layout.hpp"
+
+#include <algorithm>
+#include <cstdio>
+#include <functional>
+
+namespace basalt::models::mistral5 {
+
+// ---- the running state ----------------------------------------------------------------------------------------------------
+//
+// What a checkpoint at `pos` holds is what the next window reads and cannot be rewound: the kept DeltaProduct states (gs_),
+// their convolution histories (gconv_), and the final state of the row before the MTP's next one (h_last_), with the head's
+// mtp_next_. The wide residual's streams, the window's records (gs_win_, rec_*), tap_ and the logits are a window's own: a
+// window starts from the embedding and reads nothing of the last one but the kept state, so they are not kept.
+// The caches (the attention's rows and indexer keys, the MTP block's) are positional: a row below `pos` is the conversation's
+// as long as the tokens below it are, a row from `pos` on is written again before it is read (every attention row reads the
+// keys 0..its position only, idx_scores/idx_topk/sdsa_attend: pos[r] + 1), so a checkpoint restored beside a longer
+// conversation with the same first `pos` tokens needs none of them. The MTP block's rows below mtp_next_ are written, those
+// from it on are written by settle() or the next prompt chunk before they are read.
+
+size_t Session::running_bytes() const { return running_state_bytes(g_); }
+
+model::Result Session::running_state(int64_t pos, bool save, core::RunningState& s) {
+    if (pos < 0) return {model::Status::Error, "mistral5: a negative checkpoint position"};
+    s.regions.clear();
+    s.peer_regions.clear();
+    s.further.clear();
+    s.peer_stream = nullptr;
+    s.peer_device = -1;
+    s.stream = stream_;
+    if (save) {
+        // the kept state moves on to `pos` (the last window's first rows, the MTP's rows up to it), then it is what the
+        // regions hold
+        if (stale_) return stale();
+        std::string err;
+        if (pos == 0 || !settle(pos, err)) return {model::Status::Error, "mistral5: no checkpoint at " + std::to_string((long long) pos) + (err.empty() ? "" : ": " + err)};
+        StateHead h;
+        h.mtp_next = mtp_next_;
+        h.has_mtp = m_.mtp() ? 1 : 0;
+        put_state_head(s.head, h);
+    } else {
+        s.head.assign(kStateHeadBytes, 0);
+    }
+    s.regions.push_back({gs_, gdp_state_floats(g_) * sizeof(float)});
+    s.regions.push_back({gconv_, gdp_conv_floats(g_) * sizeof(float)});
+    s.regions.push_back({h_last_, (size_t) g_.n_embd * sizeof(float)});
+    return {};
+}
+
+model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
+    if (pos < 0 || pos > m_.context()) return {model::Status::Error, "mistral5: a restored position outside the context"};
+    const StateHead h = get_state_head(head);
+    if (h.has_mtp != (m_.mtp() ? 1 : 0)) return {model::Status::Error, "mistral5: a checkpoint of a session with another MTP setting"};
+    if (h.mtp_next < 0 || h.mtp_next > pos) return {model::Status::Error, "mistral5: a checkpoint's MTP position is past it"};
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the copies of a restore failed"};
+    win_pos_ = pos;
+    win_rows_ = 0;
+    mtp_next_ = h.mtp_next;
+    stale_ = false;
+    head_rows_ = 0;
+    ds_.pending = 0;
+    hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
+    return {};
+}
+
+// ---- the parked cells -----------------------------------------------------------------------------------------------------
+//
+// One ConversationKv a sparse-attention layer (the MTP block's last): `k` its rows by position (kv_row_bytes), `v` its indexer
+// keys (kIdxRowBytes), a page a position, no pooled rows.
+
+size_t Session::cells_bytes(int64_t positions) const {
+    return positions <= 0 ? 0 : (size_t) positions * cell_bytes_a_position(g_, m_.kv_fmt(), m_.mtp() != nullptr);
+}
+
+namespace {
+
+struct CellLayer {
+    const SdsaCache* c;
+    KvFmt fmt;
+};
+
+}  // namespace
+
+model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) {
+    kv.clear();
+    if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
+    if (positions == 0) return {};
+    if (elastic_ && positions > backed_) return {model::Status::Error, "mistral5: the cells to save are not backed"};
+    if (stale_) return stale();
+    std::string err;
+    if (win_rows_ > 0 && !settle(positions, err)) return {model::Status::Error, "mistral5: " + err};   // (the checkpoint's save settled it)
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window before a save failed"};
+    std::vector<CellLayer> layers;
+    for (const SdsaCache& c : caches_) layers.push_back({&c, m_.kv_fmt()});
+    if (m_.mtp()) layers.push_back({&mtp_cache_, KvFmt::Bf16});
+    const auto down = [](const uint8_t* dev, core::ConversationBuffer& to) {
+        return to.visit(0, to.size(), [&](uint8_t* p, size_t n, size_t at) {
+            return core::device_copy(p, dev + at, n, cudaMemcpyDeviceToHost) == cudaSuccess;
+        });
+    };
+    for (const CellLayer& l : layers) {
+        core::ConversationKv k;
+        k.format = cell_format(l.fmt);
+        k.page_size = 1;
+        k.cells = positions;
+        k.heads = 1;
+        k.head_dim = kSdsaHeadDim;
+        k.idx_dim = kIdxDim;
+        k.k.resize_for_overwrite((size_t) positions * kv_row_bytes(l.fmt));
+        k.v.resize_for_overwrite((size_t) positions * kIdxRowBytes);
+        if (!down(l.c->kv, k.k) || !down(l.c->idx, k.v)) return {model::Status::Error, "mistral5: reading a cache back failed"};
+        kv.push_back(std::move(k));
+    }
+    return {};
+}
+
+model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) {
+    if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
+    const size_t want = caches_.size() + (m_.mtp() ? 1 : 0);
+    if (positions == 0) return {};
+    if (kv.size() != want) return {model::Status::Error, "mistral5: a parked conversation has other caches"};
+    std::string err;
+    stale_ = true;   // the state's restore (running_restored) says the conversation stands again
+    if (!prompt_end(err)) return {model::Status::Error, "mistral5: " + err};
+    if (!ensure_positions(positions, err)) return {model::Status::Refused, "mistral5: " + err};
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the window before a restore failed"};
+    const auto up = [](uint8_t* dev, const core::ConversationBuffer& from) {
+        return from.visit(0, from.size(), [&](const uint8_t* p, size_t n, size_t at) {
+            return core::device_copy(dev + at, p, n, cudaMemcpyHostToDevice) == cudaSuccess;
+        });
+    };
+    for (size_t i = 0; i < want; ++i) {
+        const bool mtp = i >= caches_.size();
+        const SdsaCache& c = mtp ? mtp_cache_ : caches_[i];
+        const KvFmt fmt = mtp ? KvFmt::Bf16 : m_.kv_fmt();
+        const core::ConversationKv& k = kv[i];
+        if (k.format != cell_format(fmt) || k.page_size != 1 || k.cells != positions || k.pooled_rows != 0 ||
+            k.k.size() != (size_t) positions * kv_row_bytes(fmt) || k.v.size() != (size_t) positions * kIdxRowBytes)
+            return {model::Status::Error, "mistral5: a parked conversation has other caches"};
+        if (!up(c.kv, k.k) || !up(c.idx, k.v)) return {model::Status::Error, "mistral5: writing a cache back failed"};
+    }
+    return {};
+}
+
+// ---- EMB: the notes' embeddings --------------------------------------------------------------------------------------------
+//
+// `layer` L (1 .. embed_info().layers, 0 = the last): the hidden state after the first L BLOCKS of the forward, read through
+// the output norm like the last one. A block is a mixer (a DeltaProduct or a sparse attention) with its shortcut MoE, or a dense
+// MLP: the pattern's 72 sublayers are 44 blocks, so layers = 44. Each text is read from an EMPTY sequence on the prompt path
+// into private scratch (its own DeltaProduct states and attention caches: the conversation's are swapped out of the members
+// the forward reads for the pass and put back after), without the MTP block, and its rows are pooled (last or mean) and
+// L2-normalised on the host.
+
+bool Session::embed_info(EmbedInfo& info) const {
+    if (m_.flags().embed_batch <= 0 || emb_gs_ == nullptr) return false;
+    info.batch = (int) m_.flags().embed_batch;
+    info.cap = std::min<int64_t>(m_.flags().embed_cap, kEmbedMaxCap);
+    info.dim = g_.n_embd;
+    info.layers = (int) m_.blocks().size();
+    info.tag = emb_tag_;
+    return true;
+}
+
+bool Session::embed_init(std::string& err) {
+    if (m_.flags().embed_batch <= 0) return true;
+    const int64_t cap = std::min<int64_t>(m_.flags().embed_cap, kEmbedMaxCap);
+    const int64_t pos = embed_positions(cap);
+    bool ok = true;
+    emb_gs_ = (float*) alloc(gdp_state_floats(g_) * sizeof(float), ok);
+    emb_gconv_ = (float*) alloc(gdp_conv_floats(g_) * sizeof(float), ok);
+    emb_caches_.assign(caches_.size(), SdsaCache{});
+    for (SdsaCache& c : emb_caches_) {
+        c.fmt = m_.kv_fmt();
+        c.kv = (uint8_t*) alloc((size_t) pos * kv_row_bytes(c.fmt), ok);
+        c.idx = (uint8_t*) alloc((size_t) pos * kIdxRowBytes, ok);
+        if (c.kv) cudaMemsetAsync(c.kv, 0, (size_t) pos * kv_row_bytes(c.fmt), stream_);
+        if (c.idx) cudaMemsetAsync(c.idx, 0, (size_t) pos * kIdxRowBytes, stream_);
+    }
+    if (!ok) {
+        cudaGetLastError();
+        emb_gs_ = nullptr;
+        err = "out of device memory for the embedding scratch";
+        return false;
+    }
+    char tag[24];
+    std::snprintf(tag, sizeof tag, "%016llx", (unsigned long long) core::conversation_store_hash_file(m_.pack().file.path(), 1));
+    emb_tag_ = tag;
+    basalt::log::info("basalt mistral5", "EMB on: up to %lld texts of %lld tokens, dim %d, %d layers (blocks), pack %s, %.0f MiB of scratch",
+                      (long long) m_.flags().embed_batch, (long long) cap, g_.n_embd, (int) m_.blocks().size(), emb_tag_.c_str(),
+                      (double) embed_scratch_bytes(g_, m_.kv_fmt(), cap) / (1024.0 * 1024.0));
+    return true;
+}
+
+model::Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
+                             std::vector<float>& out) {
+    if (!emb_gs_) return {model::Status::NotImplemented, "mistral5: the engine runs without --embed-batch"};
+    const int64_t cap = std::min<int64_t>(m_.flags().embed_cap, kEmbedMaxCap);
+    std::vector<int64_t> lens;
+    for (const auto& t : texts) lens.push_back((int64_t) t.size());
+    std::string err;
+    if (!embed_fits(lens, m_.flags().embed_batch, cap, err)) return {model::Status::Error, "mistral5: " + err};
+    const int blocks = (int) m_.blocks().size();
+    if (layer < 0 || layer > blocks) return {model::Status::Error, "mistral5: layer " + std::to_string(layer) + " is outside 0.." + std::to_string(blocks)};
+    for (const auto& t : texts)
+        for (const int32_t id : t)
+            if (id < 0 || id >= g_.n_vocab) return {model::Status::Error, "mistral5: a token id is outside the vocabulary"};
+    // the conversation stays as it is: what the pass changes (the members the forward reads, the window's position) is put back
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
+    struct Saved {
+        float *gs, *gconv;
+        std::vector<SdsaCache> caches;
+        int64_t win_pos;
+        int win_rows, cut;
+        bool no_mtp;
+    } const saved{gs_, gconv_, caches_, win_pos_, win_rows_, cut_blocks_, no_mtp_};
+    gs_ = emb_gs_;
+    gconv_ = emb_gconv_;
+    caches_ = emb_caches_;
+    no_mtp_ = true;
+    cut_blocks_ = layer == 0 || layer == blocks ? -1 : layer;
+    const auto restore = [&] {
+        cudaStreamSynchronize(stream_);
+        gs_ = saved.gs, gconv_ = saved.gconv, caches_ = saved.caches;
+        win_pos_ = saved.win_pos, win_rows_ = saved.win_rows;
+        cut_blocks_ = saved.cut, no_mtp_ = saved.no_mtp;
+    };
+    const int E = g_.n_embd;
+    out.assign(texts.size() * (size_t) E, 0.0f);
+    model::Result res;
+    for (size_t i = 0; i < texts.size() && res.ok(); ++i) {
+        if (!embed_text(texts[i], mean, stop, out.data() + i * (size_t) E, err)) res = {model::Status::Error, "mistral5: " + err};
+    }
+    restore();
+    std::string e2;
+    if (!prompt_end(e2) && res.ok()) res = {model::Status::Error, "mistral5: " + e2};   // the tier's room back
+    return res;
+}
+
+// One text from an empty sequence into `out` (n_embd floats): its rows in chunks of the prompt path (at least kEmbedMinRows
+// each: the text padded with its last token, the pad's rows not pooled), the hidden rows pooled.
+bool Session::embed_text(const std::vector<int32_t>& text, bool mean, const std::function<bool()>& stop, float* out, std::string& err) {
+    const int E = g_.n_embd;
+    const int n = (int) text.size();
+    const int total = std::max(n, kEmbedMinRows);
+    std::vector<int32_t> ids(text);
+    ids.resize((size_t) total, text.back());
+    cudaMemsetAsync(gs_, 0, gdp_state_floats(g_) * sizeof(float), stream_);
+    cudaMemsetAsync(gconv_, 0, gdp_conv_floats(g_) * sizeof(float), stream_);
+    std::vector<float> host;   // the pooled rows: all of the text's with `mean`, else its last
+    if (mean) host.resize((size_t) n * E);
+    else host.resize((size_t) E);
+    int done = 0;
+    while (done < total) {
+        if (stop && stop()) {
+            err = "EMB stopped";
+            return false;
+        }
+        int rows = total - done;
+        if (!prompt_->begin(stream_, rows, err)) return false;
+        const int room = prompt_->chunk_rows();
+        if (room < 2 * kEmbedMinRows) {
+            err = "the prompt path's buffers are too narrow for a text";
+            return false;
+        }
+        rows = std::min(rows, room);
+        if (total - done - rows > 0 && total - done - rows < kEmbedMinRows) rows -= kEmbedMinRows - (total - done - rows);   // no short tail
+        const int32_t* tok = ids.data() + done;
+        if (!chunk(tok, nullptr, rows, done, err)) return false;
+        Work& w = prompt_->work();
+        // the chunk's rows of the text (not the pad's): to the host
+        const int from = mean ? 0 : n - 1, to = std::min(done + rows, n);
+        for (int r = std::max(from, done); r < to; ++r) {
+            float* dst = host.data() + (mean ? (size_t) r * E : 0);
+            if (cudaMemcpyAsync(dst, w.hn + (size_t) (r - done) * E, (size_t) E * sizeof(float), cudaMemcpyDeviceToHost, stream_) != cudaSuccess) {
+                err = "copying a hidden row failed";
+                return false;
+            }
+        }
+        if (cudaStreamSynchronize(stream_) != cudaSuccess) {
+            err = std::string("the embedding pass failed: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+        done += rows;
+    }
+    if (!embed_pool(host.data(), mean ? n : 1, E, mean, out)) {
+        err = "a degenerate vector";
+        return false;
+    }
+    return true;
+}
+
+}  // namespace basalt::models::mistral5

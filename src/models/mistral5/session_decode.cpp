@@ -87,7 +87,11 @@ model::Result Session::set_history(const int32_t* tokens, int64_t n) {
 
 std::string Session::info_words() const {
     core::ExpertTier* t = m_.tier();
-    return core::tier_info_words({&t, 1}, m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8");
+    std::string words = core::tier_info_words({&t, 1}, m_.kv_fmt() == KvFmt::Fp8 ? "kv=fp8" : "kv=int8");
+    if (EmbedInfo e; embed_info(e))   // EMB is on: <texts per call>,<tokens per text>,<dim>,<layers>,<pack tag>
+        words += " embed=" + std::to_string(e.batch) + "," + std::to_string(e.cap) + "," + std::to_string(e.dim) + "," +
+                 std::to_string(e.layers) + "," + e.tag;
+    return words;
 }
 
 Session::ExpertCounts Session::expert_counts() const {

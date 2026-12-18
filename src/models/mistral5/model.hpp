@@ -146,6 +146,7 @@ private:
 /// A session over `model`; null with `err` set.
 std::unique_ptr<model::ModelSession> make_session(Mistral5Model& model, std::string& err);
 /// The device bytes a session takes for `context` positions beside the weights: its caches, its states and its scratch.
-uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp);
+/// `embed_cap` > 0 (--embed-batch): the notes embedding's scratch for texts of that many tokens too.
+uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, int64_t embed_cap = 0);
 
 }  // namespace basalt::models::mistral5

@@ -125,7 +125,7 @@
 "                       in one slotless pass of the prompt path (default 0 = off, at most 16)\n"
 "  --decision-cap N     --serve: the cells of a decision's pocket, its whole prompt (default 256, 64..2048)\n"
 "  --embed-batch N      --serve: the EMB command (prefill-only embeddings, base weights) takes up to N texts a call\n"
-"                       on the decision pockets (default 0 = off, at most 16)\n"
+"                       (default 0 = off, at most 16)\n"
 "  --embed-cap N        --serve: the most tokens of an EMB text (default 256, 16..1024)\n"
 "  --suffix-draft N     prompt lookup: draft from an earlier repeat of the last N+ tokens of context\n"
 "                       when it pays (default 3; 0 = MTP only)\n"

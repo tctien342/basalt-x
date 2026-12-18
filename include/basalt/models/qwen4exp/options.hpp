@@ -159,10 +159,8 @@ struct Options : CommonOptions {
     /// pocket holds (its prompt, the shared prefix included); a longer one takes the ordinary path.
     int64_t decision_batch = 0;
     int64_t decision_cap = 256;
-    /// --serve: the EMB command (prefill-only embeddings of up to N texts of at most `embed_cap` tokens each, base weights, nothing kept;
-    /// qfn_embed.cpp) reads on the decision pockets: with --embed-batch the pockets are made even without --decision-batch (0 = off).
-    int64_t embed_batch = 0;
-    int64_t embed_cap = 256;
+    // --embed-batch / --embed-cap (CommonOptions): the EMB command (qfn_embed.cpp) reads on the decision pockets; with --embed-batch the
+    // pockets are made even without --decision-batch.
     /// A control vector on the residual stream (basalt/kernels/cvec.hpp), with llama.cpp's flags: the
     /// `experimental-speed-projection` profile passes `--control-vector-scaled FILE:1.0 --control-vector-layer-range
     /// 4 44 --cvec-mode project --cvec-dir per-layer`.  None by default; --serve switches a loaded one per request.

@@ -16,9 +16,11 @@
 #include "basalt/model/adapter.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/state_layout.hpp"
 
 #include <cuda_runtime.h>
 
+#include <functional>
 #include <map>
 #include <memory>
 #include <set>
@@ -111,6 +113,17 @@ public:
     model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;
     model::Result draft_end(int32_t* ids, float* conf, int max_n, int& n, const DraftNeed& need) override;
 
+    // session_state.cpp: the conversation as the engine keeps it (checkpoints, parked cells) and the notes embedding
+    size_t running_bytes() const override;
+    model::Result running_state(int64_t pos, bool save, core::RunningState& s) override;
+    model::Result running_restored(int64_t pos, const uint8_t* head) override;
+    size_t cells_bytes(int64_t positions) const override;
+    model::Result save_cells(std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    model::Result restore_cells(const std::vector<core::ConversationKv>& kv, int64_t positions) override;
+    bool embed_info(EmbedInfo& info) const override;
+    model::Result embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
+                        std::vector<float>& out) override;
+
     // session_prompt.cpp
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
@@ -155,6 +168,9 @@ private:
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out);
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, std::string& err);
+    // session_state.cpp
+    bool embed_init(std::string& err);
+    bool embed_text(const std::vector<int32_t>& text, bool mean, const std::function<bool()>& stop, float* out, std::string& err);
     // session_mtp.cpp
     bool mtp_history(Work& w, int64_t pos0, int rows, const int32_t* next, const float* h, std::string& err);
     void draft_chain(int n);
@@ -200,6 +216,13 @@ private:
     std::vector<size_t> kv_row_;                                // their bytes a position
     int64_t backed_ = 0;                                        // positions every cache backs
     bool elastic_ = false;
+    // EMB (--embed-batch): the pass's own DeltaProduct states and attention caches (gs_, gconv_ and caches_ stand in for the
+    // conversation's while it runs); body() stops after cut_blocks_ blocks (-1: all); no_mtp_: chunk() leaves the MTP block's rows
+    float *emb_gs_ = nullptr, *emb_gconv_ = nullptr;
+    std::vector<SdsaCache> emb_caches_;
+    std::string emb_tag_;
+    int cut_blocks_ = -1;
+    bool no_mtp_ = false;
 };
 
 }  // namespace basalt::models::mistral5

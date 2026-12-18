@@ -137,8 +137,6 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::short_read: o.short_read = value.number; break;
     case Flag::decision_batch: o.decision_batch = std::clamp<long long>(value.number, 0LL, 16LL); break;
     case Flag::decision_cap: o.decision_cap = std::clamp<long long>(value.number, 64LL, 2048LL); break;
-    case Flag::embed_batch: o.embed_batch = std::clamp<long long>(value.number, 0LL, 16LL); break;
-    case Flag::embed_cap: o.embed_cap = std::clamp<long long>(value.number, 16LL, 1024LL); break;
     case Flag::drafter: o.drafter = text; break;
     case Flag::dmtp_weights: o.dmtp_weights = text; break;
     case Flag::mtp_max_t: o.mtp_max_t = (int) value.number; break;
