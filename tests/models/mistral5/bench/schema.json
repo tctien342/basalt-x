@@ -19,11 +19,13 @@
     "phase": {"type": "object", "required": ["n", "windows", "sum_ms", "p50_ms", "p90_ms", "max_ms", "share_wall"]},
     "entry": {
       "type": "object",
-      "required": ["name", "scenario", "arm", "status", "metrics", "validity", "phases", "counters", "gauges", "derived", "valid", "delta", "qfn", "phase", "ref_arm", "info"],
+      "required": ["name", "scenario", "arm", "status", "metrics", "validity", "phases", "counters", "gauges", "derived", "valid", "delta", "qfn", "phase", "ref_arm", "info", "xarm", "vs_base"],
       "properties": {
         "status": {"enum": ["OK", "SKIP", "ERROR"]},
         "phase": {"enum": ["on", "off"], "description": "the phase recorder was on / off in the arm that measured the row; only phase-off decode rows feed the headline and the QFN deltas"},
-        "ref_arm": {"type": "boolean"},
+        "xarm": {"type": "boolean", "description": "a row of the plan's extra-arms table (key name@<arm>): never a headline / QFN number"},
+    "vs_base": {"type": "object", "description": "extra arm vs the base phase-off row of the same slots/spec in this run: {metric: {base, now, pct}}"},
+    "ref_arm": {"type": "boolean"},
         "valid": {"type": "boolean"},
         "phases": {"type": "object", "additionalProperties": {"$ref": "#/$defs/phase"}},
         "validity": {"type": ["object", "null"], "properties": {"verdict": {"enum": ["PASS", "FAIL"]}, "reasons": {"type": "array"}, "info": {"type": "array", "description": "recorded, never a verdict: e.g. together != alone in a timing arm (adaptive tier)"}, "hash": {"type": ["string", "null"]}, "head": {"type": "string"}}}

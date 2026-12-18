@@ -12,6 +12,7 @@ step returns (the plan frees the GPU first and never runs a second engine). Outp
 Scenarios (one engine per `run`; the plan picks the engine arguments):
   prefill  cold + warm re-send of a 4K and a 64K prompt (steps cold4k,warm4k,cold64k,warm64k; --steps to pick). Each request is greedy, 32 new tokens: the timing and the validity reference in one.
   decode   --slots 1,2,4 (default): 3 x (256 tokens, temperature 1.0, min_p 0.005, seed fixed) of 1024-token fixture prompts, one per slot; then the greedy 32-token alone and together (INFO only).
+  --xrun NAME|OWNER|SLOTS|TEMP|SEED (repeatable; --scenario - for none): after the scenarios, decode again in the same engine for an extra arm of the plan's table (arms.py): rows keep their name, arm = NAME, xarm = true, owner = OWNER.
   identity --id-slots 2,4: ONLY in an engine run with `--diag-tier-frozen --diag-tier-vram 100` (the repo's batch_gpu_test pinning: one expert placement for alone and together): the greedy 32-token
            reference of each prompt alone, then the slots together; FAIL when any slot differs. This is the only together = alone verdict.
   long     one slot at 256K (cold greedy, warm sampled decode with the tier counters, warm greedy) + 4 slots filled to 128K each (greedy 256 tokens). Needs `--kv-host-cells` in the engine args.
@@ -30,6 +31,7 @@ HERE = Path(__file__).resolve().parent
 ROOT = Path(os.environ.get("BENCH_REPO") or HERE.parents[3])   # the source tree: tools/batch_identity.py, data/bench/mistral5
 VOCAB, UNK, CONTROL_MAX = 262144, 0, 1000
 GREEDY, SAMPLED = "temperature=0", "temperature=1.0 min_p=0.005 seed=%d"
+SAMPLED_NS = "temperature=1.0 min_p=0.005"   # no seed in the request (MISTRAL5_DRAWN only runs unseeded)
 NSYS = "/usr/local/bin/nsys"
 _ENGINES = []
 
@@ -259,21 +261,26 @@ class Bench:
         self.deadline = self.t_start + a.budget_s if getattr(a, "budget_s", 0) else None
         self.pf_rate = None; self.refs_out = {}
         self.refs_in = {}
+        self.xarm = None   # (name, owner) while an extra-arm run (--xrun) is measured: its rows get arm = name, no stored reference
 
     def ref(self, scenario, name):
         d = getattr(self.a, "ref_dir", "")
+        if self.xarm:
+            return None
         if d and scenario not in self.refs_in:
             p = Path(d) / (scenario + ".json")
             self.refs_in[scenario] = json.loads(p.read_text()) if p.exists() else {}
         return self.refs_in.get(scenario, {}).get(name)
 
     def emit(self, name, scenario, params, metrics, validity=None, log=None, status="OK", note=""):
-        row = {"name": name, "scenario": scenario, "arm": self.a.arm, "phase": getattr(self.a, "phase", "on"), "status": status, "note": note, "params": params, "metrics": metrics,
+        row = {"name": name, "scenario": scenario, "arm": self.xarm[0] if self.xarm else self.a.arm, "phase": getattr(self.a, "phase", "on"), "status": status, "note": note, "params": params, "metrics": metrics,
                "validity": validity, "log": log, "t": round(time.time(), 1)}
+        if self.xarm:
+            row["xarm"] = True; row["owner"] = self.xarm[1]
         self.rows.write(json.dumps(row) + "\n"); self.rows.flush()
         v = validity["verdict"] if validity else "-"
         print("ROW\t%s\t%s\t%s %s" % (name, status if status != "OK" else ("FAIL" if v == "FAIL" else "INFO"), json.dumps(metrics)[:220], ("; ".join(validity["reasons"]) if validity and validity["reasons"] else "")), flush=True)
-        if validity and validity.get("hash") and validity["verdict"] == "PASS" and scenario in ("prefill", "decode", "long", "identity"):
+        if validity and validity.get("hash") and validity["verdict"] == "PASS" and not self.xarm and scenario in ("prefill", "decode", "long", "identity"):
             self.refs_out.setdefault(scenario, {})[name] = validity["hash"]
 
     def can_afford(self, secs):
@@ -336,10 +343,14 @@ def sc_prefill(b, eng, a, pool):
     b.residency(eng, "after_prefill")
 
 
-def sc_decode(b, eng, a, pool, bi):
+RUN_NO = [0]
+
+
+def sc_decode(b, eng, a, pool, bi, resid=True):
     names = ("conv", "struct", "prose")
     eng.solo(fixture_prompt(a.fixtures, "prose", 256, 99), 16)   # warm-up (graphs, the tier), not recorded
-    run_no = [0]
+    run_no = RUN_NO   # one counter per process: an extra-arm run in the same engine must not re-send the base run's prompts (prefix cache)
+    kvs = (lambda s: GREEDY) if a.temp == 0 else (lambda s: SAMPLED_NS) if a.seed_mode == "none" else (lambda s: SAMPLED % (1000 + s))
     for n in [int(x) for x in a.slots.split(",")]:
         def fn(n=n):
             base = [fixture_prompt(a.fixtures, names[j % 3], a.prompt_tokens, 0) for j in range(n)]
@@ -348,7 +359,7 @@ def sc_decode(b, eng, a, pool, bi):
             for _ in range(a.repeats):
                 run_no[0] += 1
                 jobs = [(j, fixture_prompt(a.fixtures, names[j % 3], a.prompt_tokens, run_no[0] * 4 + j + 1)) for j in range(n)]   # a unique prompt each run: no prefix reuse in the timing
-                toks, st = eng.batch(bi, jobs, a.max_new, lambda s: SAMPLED % (1000 + s))
+                toks, st = eng.batch(bi, jobs, a.max_new, kvs)
                 for s, t in toks.items():
                     reasons += ["sampled slot %d: %s" % (s, x) for x in check_ids(t)]
                 runs.append(st); acc += st["drafts_accepted"]; off += st["drafts_offered"]
@@ -366,8 +377,9 @@ def sc_decode(b, eng, a, pool, bi):
                 info.append("greedy hash %s differs from the stored reference %s (adaptive tier, not a verdict)" % (v["hash"], ref))
             v["info"] = info
             return m, v
-        b.timed(eng, "decode.slots%d.spec%s" % (n, a.spec), "decode", {"slots": n, "spec": a.spec, "temperature": 1.0, "min_p": 0.005}, fn, est_s=30 * n)
-    b.residency(eng, "after_decode")
+        b.timed(eng, "decode.slots%d.spec%s" % (n, a.spec), "decode", {"slots": n, "spec": a.spec, "temperature": a.temp, "min_p": 0.005, "seed": a.seed_mode}, fn, est_s=30 * n)
+    if resid:
+        b.residency(eng, "after_decode")
 
 
 def sc_identity(b, eng, a, pool, bi):
@@ -637,7 +649,7 @@ def run_engine(a, extra):
     b.emit("load." + a.arm, "load", {"cmd": " ".join(shlex.quote(c) for c in cmd[:40])}, {"load_s": round(time.monotonic() - t0, 1)}, None, {"file": os.path.basename(eng.log_path), "start": 0, "end": os.path.getsize(eng.log_path)})
     b.residency(eng, "after_load")
     try:
-        for sc in a.scenario.split(","):
+        for sc in [x for x in a.scenario.split(",") if x != "-"]:
             a.scenario_cur = sc
             if sc == "prefill":
                 sc_prefill(b, eng, a, pool)
@@ -651,6 +663,11 @@ def run_engine(a, extra):
                 sc_nsys(b, eng, a, pool)
             else:
                 raise SystemExit("unknown scenario " + sc)
+        for xr in a.xrun:    # extra arms of the table (arms.py): the same engine, rows under their own arm name
+            name, owner, slots, temp, seed = xr.split("|")
+            a.slots, a.temp, a.seed_mode, b.xarm, a.scenario_cur = slots, float(temp), seed, (name, owner), "decode"
+            sc_decode(b, eng, a, pool, bi, resid=False)
+            b.xarm = None
     finally:
         eng.stop(); b.save_refs()
 
@@ -665,6 +682,8 @@ def main():
     r = sub.add_parser("run"); r.add_argument("--scenario", required=True); r.add_argument("--arm", required=True); r.add_argument("--out-dir", required=True)
     r.add_argument("--engine"); r.add_argument("--model"); r.add_argument("--mock", action="store_true"); r.add_argument("--spec", type=int)
     r.add_argument("--max-context", type=int, default=131072); r.add_argument("--max-running", type=int, default=4); r.add_argument("--slots", default="1,2,4"); r.add_argument("--id-slots", default="2,4")
+    r.add_argument("--temp", type=float, default=1.0); r.add_argument("--seed-mode", default="fixed", choices=("fixed", "none"), help="decode requests: the fixed bench seed, or no seed (unseeded)")
+    r.add_argument("--xrun", action="append", default=[], help="extra decode run in the same engine: NAME|OWNER|SLOTS|TEMP|SEED (from the plan's arms table)")
     r.add_argument("--repeats", type=int, default=3); r.add_argument("--max-new", type=int, default=256); r.add_argument("--prompt-tokens", type=int, default=1024)
     r.add_argument("--steps", default="cold4k,warm4k,cold64k,warm64k"); r.add_argument("--budget-s", type=float, default=0); r.add_argument("--ref-dir", default="")
     r.add_argument("--scale", type=float, default=1.0, help="multiplies every prompt size (the dry run uses a small one)"); r.add_argument("--seed", type=int, default=5150)

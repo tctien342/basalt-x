@@ -9,7 +9,7 @@ aggregate() returns {"lines","bad","kinds":{k:{"lines","wall_ms"}},"phases":{id:
 "counters":{id:sum},"gauges":{id:last},"gauges_max":{id:max},"unknown":[ids not in KNOWN]}.
 share_wall = sum_ms / the wall_ms of the lines of the kinds the id's group is measured in (GROUP_KINDS); nested phases do not add up to 1.
 """
-import argparse, json, sys
+import argparse, json, re, sys
 
 PREFIX = "M5PH "
 KNOWN = set("""pf.begin pf.lend pf.stage_h2d pf.peer_launch pf.peer_join pf.p2p_rows pf.router pf.expert_gemm pf.gdp pf.sdsa pf.dense
@@ -82,6 +82,19 @@ def parse_range(path, start=0, end=None):
         data = f.read() if end is None else f.read(max(0, end - start))
     recs, bad = records(data)
     return aggregate(recs, bad)
+
+
+DRAFTS = re.compile(rb"drafts accepted (\d+) of (\d+)")
+
+
+def drafts_in_range(path, start=0, end=None):
+    """the engine's per-request `drafts accepted X of Y` lines of the byte range, summed: {"requests","accepted","offered","accept"}"""
+    with open(path, "rb") as f:
+        f.seek(start)
+        data = f.read() if end is None else f.read(max(0, end - start))
+    ms = DRAFTS.findall(data)
+    acc, off = sum(int(a) for a, _ in ms), sum(int(b) for _, b in ms)
+    return {"requests": len(ms), "accepted": acc, "offered": off, "accept": round(acc / off, 4) if off else None}
 
 
 def main():

@@ -103,7 +103,8 @@ def main():
                 sys.stdout.write("BT %d %s\n" % (b, " ".join(map(str, s["out"][-k:]))))
                 window(b, 4, len(s["ids"]) + s["n"])
                 if s["left"] <= 0:
-                    sys.stdout.write("BDONE %d %d length %.1f %d %d %d\n" % (b, s["n"], s["win"] * 13.0, s["acc"], s["off"], s["win"])); del live[b]
+                    sys.stdout.write("BDONE %d %d length %.1f %d %d %d\n" % (b, s["n"], s["win"] * 13.0, s["acc"], s["off"], s["win"]))
+                    sys.stderr.write("basalt serve: finished, %d generated in 1 ms (1.0 tok/s), drafts accepted %d of %d, 0 checkpoints\n" % (s["n"], s["acc"], s["off"])); sys.stderr.flush(); del live[b]
             sys.stdout.flush()
             continue
         if line == "QUIT":
@@ -128,6 +129,7 @@ def main():
                     sys.stdout.write("T %d\n" % t)
                 window(0, 4, len(ids) + i)
             sys.stdout.write("DONE %d %d %.1f %.1f length %d %d %d\n" % (max_new, len(ids), pms, (time.time() - t0) * 1000, max_new * 2 // 3, max_new, resume))
+            sys.stderr.write("basalt serve: finished, %d generated in 1 ms (1.0 tok/s), drafts accepted %d of %d, 0 checkpoints\n" % (max_new, max_new * 2 // 3, max_new)); sys.stderr.flush()
         else:
             sys.stdout.write("T %d\nBADM %d 1\n" % (out[0], slot))
             if DIVERGE and slot == 1 and float(kv.get("temperature", "1")) == 0:

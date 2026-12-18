@@ -9,6 +9,7 @@ Python stdlib only. No GPU is needed except for `bench.py run` against a real en
 |---|---|
 | `bench.py` | driver. `run` (engine-direct stdin protocol: GEN / BGEN; scenarios prefill, decode, long, long512, nsys), `bridge` (1.5K agent prompt cold+warm through the bridge), `detok` (output heads through the bridge's `/detokenize`), `snap` (a residency row), `selftest`. `--mock` uses `mock_engine.py` and an in-process mock bridge |
 | `phase_parse.py` | `M5PH {json}` lines of an engine log byte range -> per phase id n / windows / sum / p50 / p90 / max / share of wall, counters, gauges. Unknown ids are kept |
+| `arms.py` | `plan`: the extra-arms table -> engine groups and the rows shed to fit the window |
 | `slice.py` | `meta` (candidate identity), `build` (run.json + `slices/{A,B,C,lead}.{json,md}`, `runs/INDEX.tsv`, `runs/latest`), `show` |
 | `schema.json` | JSON Schema (2020-12) of run.json |
 | `mock_engine.py` | CPU stand-in for the engine protocol writing M5PH lines (dry runs and the selftest only) |
@@ -33,6 +34,17 @@ The phase recorder (`--exp phase_log=1`, `MISTRAL5_PHASE=1`) adds graph event no
 - **phase-ON** (arm A: prefill + decode spec 4 with 1 repeat; C long; the bridge arm; f2off; long512; nsys): the per-window breakdown and each row's delta against the previous run's same row. A phase-on decode row is keyed `decode.slotsN.specS@phase-on` in run.json
   and never gets a QFN delta or a headline slot. Prefill rows stay phase-on in A and f2off (matched) and say so in the slices (`[phase-on]`); the same for the long and bridge rows.
 
+## Extra arms of the owners (arms table)
+Owners ask for env-flag decode arms per candidate. One mechanism: `/root/Strata/m5n/bench/arms-extra.tsv` (env `BENCH_ARMS` overrides, a missing file = none), read by `plan-bench.sh` through `arms.py plan`. Columns (tab-separated, `#` comments):
+`name owner(A|B|C|lead) scenario(decode) env(KEY=V,KEY=V|-) slots(1,2,4) spec(4|1) temp(1.0|0) seed(fixed|none) phase(on|off) priority`.
+- One engine load per distinct (env, spec, phase): rows that share them run in the same engine (`bench.py run --scenario - --xrun NAME|OWNER|SLOTS|TEMP|SEED`, repeatable); env `-` + phase off + spec 4 (1) runs inside the B4 (B1) arm, no load. Groups run after B1 in the order of their best priority.
+- When the window is short the lowest priority rows are shed first (a SKIP row `arm_<name>` in plan.tsv); the plan allows TMAX - base estimate - 120 s (no options: 738 s; `--long`: none fits).
+- Rows: scenario decode, same name as the base row, key `decode.slotsN.specS@<name>`, arm = name, `xarm: true`, owner from the table (slices of that owner and lead). Own agg / decode tok/s and mtp accept, `vs base` = delta against the base phase-off row of the same slots/spec in this run, delta vs the previous run's same key,
+  `derived.drafts` = the engine's `drafts accepted X of Y` lines of the row's log range summed (requests, accepted, offered). Never a headline or QFN number; an extra-arm SKIP does not make the run incomplete.
+- `seed none`: the requests carry no seed (MISTRAL5_DRAWN only runs unseeded): garbage checks only, labeled `[unseeded]`. `temp 0`: greedy requests. Extra rows never store or compare a reference hash.
+- The plan logs the env names (INFO when one is not in the native: the arm would equal the base) and, if the candidate has a source tree, whether it contains `eb802504b` (`BENCH_NEEDS`).
+- Unit tests: `BENCH_UNITS` (default the phase recorder test + `build-m5n-dec/mistral5_mtp_draw_gpu_test`, SKIP when a binary is missing) run before the first engine, one plan row each (`phase_gpu_test`, `mtp_draw_gpu_test`).
+
 ## Rows, definitions
 `rows.jsonl`: one JSON object per step: name (`prefill.cold4k`, `decode.slots2.spec4`, `long.s256k.decode`, `long.fill4x128k`, `prefill.agent1k5.cold`, ...), scenario, arm, status OK|SKIP|ERROR,
 metrics, validity, and `log` = the engine log file + byte range of the step (the M5PH lines in that range belong to the step; a window's line may be written when the next one begins, so the edges are +-1 window).
@@ -54,4 +66,4 @@ metrics, validity, and `log` = the engine log file + byte range of the step (the
 
 ## Side effects
 `bench.py run` starts the engine (GPU, pinned RAM) and stops it before it returns (also on SIGTERM; the child dies with the parent). `slice.py build` writes run.json, slices/, `runs/INDEX.tsv` and the `runs/latest` symlink next to the run dir.
-Nothing else is touched. Seven engine loads in a default window (A, B4, B1, C, D, f2off, ID; with `--long` f2off is replaced by long512): the estimate is 41 min, and with `--long` the ID arm is guarded by the late check and is the arm skipped first (55 min cap; the identity group is then missing and the run is not `complete`); see the top of the plan.
+Nothing else is touched. Seven engine loads in a default window (A, B4, B1, C, D, f2off, ID; with `--long` f2off is replaced by long512) plus the extra arms of the table (owner B's: p2m + p2m-ns and drawn fit, 2 more loads): the estimate is 41 min + 11.6 = 52 min, and with `--long` the ID arm is guarded by the late check and is the arm skipped first (55 min cap; the identity group is then missing and the run is not `complete`); see the top of the plan.

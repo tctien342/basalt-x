@@ -23,6 +23,7 @@ DEFS = {"S1": "decode.slots1.spec4 agg_tok_s: 1 slot, tokens over the wall time 
         "S2m": "decode.slots2.spec4 agg_tok_s: 2 slots, ALL slots' tokens over the wall time (aggregate, not per slot; QFN 114.4 is greater than its S1 75.5)",
         "S4x": "decode.slots4.spec4 agg_tok_s: 4 slots aggregate",
         "phase": "every prefill/decode/long row says phase-on or phase-off: the recorder (--exp phase_log=1) adds graph event nodes that break PDL edges, so phase-on speeds are not comparable with QFN or a clean candidate. Headline S1/S2m/S4x, MTP accept and the QFN decode deltas use phase-OFF decode rows only (arms B4 spec 4, B1 spec 1); phase-on decode rows (arm A, key name@phase-on) give the per-window breakdown and a delta against the previous run's same row. Prefill rows are phase-on in A and f2off (matched), the bridge arm and the long arm are phase-on too (tier counters)",
+        "xarm": "an extra decode arm of the plan's arms table (arms.py; rows keyed decode.slotsN.specS@<name>, owner from the table): own tok/s and mtp accept, delta vs the base phase-off row of the same slots/spec in this run (vs_base) and vs the previous run's same key; never a headline or QFN number; shed by priority when the window is short. drafts = the engine's `drafts accepted X of Y` lines of the row's log range, summed. [unseeded] = the requests carry no seed: garbage checks only",
         "identity": "scenario identity (arm ID: its own engine, --diag-tier-frozen --diag-tier-vram 100, phase off): greedy 32 tokens alone vs together at 2 and 4 slots with ONE pinned expert placement: the only together = alone VERDICT. In the timing arms (A, B4, B1) the tier adapts, greedy diverges legitimately: validity.info records the mismatch and never makes a row INVALID",
         "agent1k5": "bridge arm rows: _first = the first send of the 1.5K prompt (the bridge prefix / warm-up tokens may be reused), _cold = a TRUE prefix miss (a nonce first in the system message; INVALID if the engine reports any reused token), .warm = the re-send of the first prompt",
         "decode_tok_s": "tokens after the last slot was admitted over the time to the last slot's end (the prompt read is not in it); per_slot_tok_s = decode_tok_s / slots",
@@ -137,8 +138,9 @@ def cmd_build(a):
             continue
         ph_on = r.get("phase", "on") != "off"   # a row without the field counts as phase-on: never a headline
         ref = r["arm"] in ref_arms
-        key = r["name"] + ("@" + r["arm"] if ref else "@phase-on" if (r["scenario"] == "decode" and ph_on) else "")
-        e = {"name": r["name"], "scenario": r["scenario"], "arm": r["arm"], "phase": "on" if ph_on else "off", "ref_arm": ref, "status": r["status"], "note": r.get("note", ""), "params": r["params"], "metrics": r["metrics"],
+        xa = bool(r.get("xarm"))   # a row of the plan's extra-arms table: its own key name@<arm>, owner from the table, never a headline / QFN number
+        key = r["name"] + ("@" + r["arm"] if (ref or xa) else "@phase-on" if (r["scenario"] == "decode" and ph_on) else "")
+        e = {"name": r["name"], "scenario": r["scenario"], "arm": r["arm"], "phase": "on" if ph_on else "off", "ref_arm": ref, "xarm": xa, "owner": r.get("owner") if xa else None, "unseeded": (r.get("params") or {}).get("seed") == "none", "status": r["status"], "note": r.get("note", ""), "params": r["params"], "metrics": r["metrics"],
              "validity": r.get("validity"), "info": list((r.get("validity") or {}).get("info") or []), "phases": {}, "counters": {}, "gauges": {}, "kinds": {}, "unknown": [], "derived": {}}
         if r["status"] == "ERROR":
             errors.append(key)
@@ -147,7 +149,11 @@ def cmd_build(a):
         lg = r.get("log")
         if lg and r["status"] == "OK" and (run / lg["file"]).exists():
             ph = phase_parse.parse_range(run / lg["file"], lg["start"], lg["end"])
-            e.update(phases=ph["phases"], counters=ph["counters"], gauges=ph["gauges"], kinds=ph["kinds"], unknown=ph["unknown"], derived=derived(ph, r["metrics"]), m5ph_lines=ph["lines"], m5ph_bad=ph["bad"])
+            e["derived"] = derived(ph, r["metrics"])
+            dr = phase_parse.drafts_in_range(run / lg["file"], lg["start"], lg["end"])
+            if dr["requests"]:
+                e["derived"]["drafts"] = dr
+            e.update(phases=ph["phases"], counters=ph["counters"], gauges=ph["gauges"], kinds=ph["kinds"], unknown=ph["unknown"], m5ph_lines=ph["lines"], m5ph_bad=ph["bad"])
         e["valid"] = r["status"] == "OK" and (not e["validity"] or e["validity"]["verdict"] == "PASS")
         ent[key] = e
     for k, e in list(ent.items()):   # a reference arm (feature off) of the same run: the main row's greedy hash must equal it
@@ -157,7 +163,7 @@ def cmd_build(a):
                 main["validity"]["verdict"] = "FAIL"; main["valid"] = False
                 main["validity"]["reasons"].append("greedy hash %s differs from the %s arm's %s" % (main["validity"]["hash"], e["arm"], e["validity"]["hash"]))
     for arm in list(logs):
-        f = next((str(p) for p in run.glob("engine-%s*.log" % arm)), None)
+        f = str(run / ("engine-%s.log" % arm)) if (run / ("engine-%s.log" % arm)).exists() else None
         logs[arm]["facts"] = facts(f) if f else {}
     prev_path = Path(a.prev) if a.prev and a.prev != "auto" else (runs_root / "latest" / "run.json")
     prev = jload(prev_path) if a.prev != "none" and prev_path.exists() else None
@@ -177,6 +183,13 @@ def cmd_build(a):
         qk = {"decode.slots1.spec4": ("S1", "agg_tok_s"), "decode.slots2.spec4": ("S2m", "agg_tok_s"), "prefill.cold64k": ("prefill_long_tok_s", "read_tok_s"), "long.s256k.prefill": ("prefill_long_tok_s", "read_tok_s")}.get(k)
         if qk and e["valid"] and not e["ref_arm"] and isinstance(e["metrics"].get(qk[1]), (int, float)) and (e["scenario"] != "decode" or e["phase"] == "off"):
             e["qfn"] = {"metric": qk[0], "qfn": QFN[qk[0]], "now": e["metrics"][qk[1]], "pct": pct(QFN[qk[0]], e["metrics"][qk[1]]), "phase": e["phase"]}
+    for k, e in ent.items():   # an extra arm against the base row (phase-off B4 / B1) of the same slots / spec in this run
+        e["vs_base"] = {}
+        base = ent.get(e["name"]) if e["xarm"] else None
+        if base and base["valid"] and base["phase"] == "off" and e["valid"]:
+            for mk in ("agg_tok_s", "decode_tok_s", "mtp_accept"):
+                if isinstance(e["metrics"].get(mk), (int, float)) and isinstance(base["metrics"].get(mk), (int, float)):
+                    e["vs_base"][mk] = {"base": base["metrics"][mk], "now": e["metrics"][mk], "pct": pct(base["metrics"][mk], e["metrics"][mk])}
     g = lambda k, m: (ent.get(k) or {}).get("metrics", {}).get(m) if (ent.get(k) or {}).get("valid") else None
     head = {"S1": g("decode.slots1.spec4", "agg_tok_s"), "S2m": g("decode.slots2.spec4", "agg_tok_s"), "S4x": g("decode.slots4.spec4", "agg_tok_s"),
             "S1_spec1": g("decode.slots1.spec1", "agg_tok_s"), "S2m_spec1": g("decode.slots2.spec1", "agg_tok_s"), "S4x_spec1": g("decode.slots4.spec1", "agg_tok_s"),
@@ -187,8 +200,8 @@ def cmd_build(a):
     bad = [{"name": k, "reasons": e["validity"]["reasons"]} for k, e in ent.items() if e["validity"] and e["validity"]["verdict"] == "FAIL"]
     h = hw(a.trace)
     expect = meta.get("expect") or []
-    groups_ok = all(any(e["scenario"] == s and e["status"] == "OK" for e in ent.values()) for s in expect)
-    skip_in = [k for k in skips if ent[k]["scenario"] in expect]
+    groups_ok = all(any(e["scenario"] == s and e["status"] == "OK" and not e["xarm"] for e in ent.values()) for s in expect)
+    skip_in = [k for k in skips if ent[k]["scenario"] in expect and not ent[k]["xarm"]]
     complete = bool(ent) and not errors and not skip_in and groups_ok and not h["xid"]
     run_id = run.name
     doc = {"v": 1, "run_id": run_id, "created_utc": time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime()), "cand": meta.get("cand", {}), "env": meta.get("env", {}), "flags": meta.get("flags", ""),
@@ -220,6 +233,8 @@ def cmd_build(a):
 # ------------------------------------------------------------------ slices
 def mine(owner, e):
     grp = OWNERS[owner][0]
+    if grp is not None and e.get("xarm"):
+        return e["owner"] == owner     # an extra-arm row goes to the owner the table names (and to lead)
     return grp is None or e["name"].startswith(grp)
 
 
@@ -245,13 +260,13 @@ def make_slice(doc, owner):
                  key=lambda x: -x["sum_ms"])[:5]
     sj = {"owner": owner, "run_id": doc["run_id"], "prev_run_id": doc["prev_run_id"], "complete": doc["complete"], "cand": doc["cand"].get("name"), "top5_phases": top, "entries": {}}
     for k, e in ents.items():
-        sj["entries"][k] = {"status": e["status"], "valid": e["valid"], "metrics": e["metrics"], "validity": e["validity"], "delta": e["delta"], "qfn": e["qfn"], "derived": e["derived"],
+        sj["entries"][k] = {"status": e["status"], "valid": e["valid"], "metrics": e["metrics"], "validity": e["validity"], "delta": e["delta"], "qfn": e["qfn"], "derived": e["derived"], "phase": e["phase"], "xarm": e["xarm"], "owner": e["owner"], "vs_base": e["vs_base"],
                             "phases": own_phases(owner, e), "delta_phases": {p: d for p, d in e.get("delta_phases", {}).items() if p in own_phases(owner, e)},
                             "counters": {c: v for c, v in e["counters"].items() if OWNERS[owner][1] is None or c.startswith(OWNERS[owner][1])}, "unknown_ids": e["unknown"]}
     if owner == "lead":
         sj.update(headline=doc["headline"], validity=doc["validity"], hw=doc["hw"], residency=doc["residency"], errors=doc["errors"], skipped=doc["skipped"])
     L = ["# slice %s: run %s, cand %s, vs %s%s" % (owner, doc["run_id"], doc["cand"].get("name"), doc["prev_run_id"] or "no previous run", "" if doc["complete"] else "  [INCOMPLETE run]")]
-    bad = [b for b in doc["validity"]["failed"] if owner == "lead" or b["name"].startswith(OWNERS[owner][0])]
+    bad = [b for b in doc["validity"]["failed"] if b["name"] in ents]
     L.append("validity: %d rows judged, %d INVALID%s" % (sum(1 for e in ents.values() if e["validity"]), len(bad), " (no delta, no QFN comparison, never a win)" if bad else ""))
     for b in bad[:6]:
         L.append("  INVALID %s: %s" % (b["name"], "; ".join(b["reasons"])[:150]))
@@ -263,7 +278,7 @@ def make_slice(doc, owner):
             L.append("%-30s INVALID  (%s)" % (k, fmt_m(e))); continue
         d = e["delta"]; dk = next((x for x in DELTA_KEYS if x in d), None)
         extra = (" | vs prev %s %+.1f%%" % (dk, d[dk]["pct"]) if dk and d[dk]["pct"] is not None else "") + (" | vs QFN %s %+.1f%%" % (e["qfn"]["metric"], e["qfn"]["pct"]) if e["qfn"] and e["qfn"]["pct"] is not None else "")
-        L.append("%-30s %s%s%s" % (k, fmt_m(e), extra, " [phase-%s]" % e["phase"] if e["scenario"] in ("prefill", "decode", "long", "identity") else "") + (" | info: %s" % "; ".join(i[:60] for i in e["info"][:2]) + (" (+%d)" % (len(e["info"]) - 2) if len(e["info"]) > 2 else "") if e["info"] else ""))
+        L.append("%-30s %s%s%s" % (k, fmt_m(e), extra, " [phase-%s]" % e["phase"] if e["scenario"] in ("prefill", "decode", "long", "identity") else "") + (" | vs base agg %+.1f%%" % e["vs_base"]["agg_tok_s"]["pct"] if e.get("vs_base", {}).get("agg_tok_s", {}).get("pct") is not None else "") + (" | drafts %d of %d" % (e["derived"]["drafts"]["accepted"], e["derived"]["drafts"]["offered"]) if e["xarm"] and e["derived"].get("drafts") else "") + (" [unseeded]" if e["unseeded"] else "") + (" [extra arm, owner %s]" % e["owner"] if e["xarm"] else "") + (" | info: %s" % "; ".join(i[:60] for i in e["info"][:2]) + (" (+%d)" % (len(e["info"]) - 2) if len(e["info"]) > 2 else "") if e["info"] else ""))
     if owner != "lead":
         L.append("## top 5 phases by ms (%s ids)" % "/".join(OWNERS[owner][1]))
         for t in top:

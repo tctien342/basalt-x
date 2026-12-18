@@ -87,6 +87,11 @@ def make_run(root, rid, boost=1.0, error=False, f2off_hash=None, no_off=False, i
                 if name == "decode.slots2.spec4":   # the unpinned timing arm: together != alone is INFO, the row stays valid
                     v["info"] = ["slot 1 together != alone (greedy 32 tokens; adaptive tier, not a verdict)"]
                 f.write(json.dumps({"name": name, "scenario": "decode", "arm": "B4", "phase": "off", "status": "OK", "note": "", "params": {}, "metrics": m, "validity": v, "log": None, "t": 0}) + "\n")
+        xm = lambda nm, owner, sc_name, agg, seed, st="OK": {"name": sc_name, "scenario": "decode", "arm": nm, "xarm": True, "owner": owner, "phase": "off", "status": st, "note": "budget" if st == "SKIP" else "", "params": {"seed": seed},
+                                                              "metrics": {} if st == "SKIP" else {"slots": 1, "spec": 4, "agg_tok_s": agg * boost, "decode_tok_s": agg * boost + 3, "mtp_accept": 0.7, "tokens": 256},
+                                                              "validity": None if st == "SKIP" else PASS_V("zzz"), "log": None if st == "SKIP" else log("decode.slots1.spec4"), "t": 0}
+        for xr in (xm("p2m", "B", "decode.slots1.spec4", 90.0, "fixed"), xm("p2m-ns", "B", "decode.slots1.spec4", 88.0, "none"), xm("pa", "A", "decode.slots1.spec4", 85.0, "fixed"), xm("drawn", "B", "decode.slots4.spec4", 0, "none", "SKIP")):
+            f.write(json.dumps(xr) + "\n")   # the extra arms of the plan's table (owner from the table, an extra-arm SKIP never makes the run incomplete)
         for n, bad in ((2, id_fail), (4, False)):   # arm ID: the pinned identity rows, a mismatch there is a FAIL
             v = PASS_V("iii"); v["verdict"] = "FAIL" if bad else "PASS"; v["reasons"] = ["slot 1 together != alone (greedy 32 tokens, pinned tier)"] if bad else []
             f.write(json.dumps({"name": "identity.slots%d" % n, "scenario": "identity", "arm": "ID", "phase": "off", "status": "OK", "note": "", "params": {}, "metrics": {"slots": n, "slots_differ": int(bad)}, "validity": v, "log": None, "t": 0}) + "\n")
@@ -132,6 +137,16 @@ def main():
         dn = json.loads((no_off / "run.json").read_text())
         check(dn["headline"]["S1"] is None and dn["headline"]["S2m"] is None and dn["scenarios"]["decode.slots1.spec4@phase-on"]["qfn"] == {}, "no phase-off decode row: no headline S1, no QFN delta from the phase-on row")
         check(d1["residency"]["engine"]["A"]["facts"].get("vram_expert_tier_last") == 105 and d1["residency"]["engine"]["A"]["facts"].get("experts_per_layer") == 512, "the real engine line 'VRAM expert tier 9.48 GiB, 105 of 512 experts per layer' is parsed", str(d1["residency"]["engine"]["A"]["facts"]))
+        xa, xn, xo = (d1["scenarios"].get("decode.slots1.spec4@" + n) or {} for n in ("p2m", "p2m-ns", "pa"))
+        check(xa.get("xarm") and xa["owner"] == "B" and xa["phase"] == "off" and xa["valid"] and "decode.slots1.spec4" in d1["scenarios"] and d1["scenarios"]["decode.slots1.spec4"]["xarm"] is False,
+              "an extra-arm row has its own key name@<arm> next to the base key", str(sorted(d1["scenarios"])))
+        check(d1["headline"]["S1"] == 80.0 and d1["headline"]["mtp_accept_s1"] == 0.62 and xa["qfn"] == {} and xn["qfn"] == {}, "an extra-arm row is never a headline or QFN number (S1 stays the base 80.0)")
+        check(xa["vs_base"]["agg_tok_s"]["pct"] == 12.5 and xa["vs_base"]["agg_tok_s"]["base"] == 80.0 and xa["derived"]["drafts"] == {"requests": 2, "accepted": 5, "offered": 9, "accept": round(5 / 9, 4)},
+              "extra arm: delta vs the base row of the same slots/spec in this run, drafts accepted X of Y summed from its engine-log range", str((xa["vs_base"], xa["derived"].get("drafts"))))
+        mdb, mda, mdl = ((r1 / "slices" / (o + ".md")).read_text() for o in ("B", "A", "lead"))
+        check("decode.slots1.spec4@p2m " in mdb and "vs base agg +12.5%" in mdb and "drafts 5 of 9" in mdb and "[unseeded]" in mdb and "[extra arm, owner B]" in mdb and "decode.slots1.spec4@pa" not in mdb
+              and "decode.slots1.spec4@pa" in mda and "@p2m" not in mda and "decode.slots1.spec4@p2m" in mdl and "decode.slots1.spec4@pa" in mdl, "extra-arm rows go to the owner the table names (and lead); unseeded / vs base / drafts are shown")
+        check(d1["complete"] and "decode.slots4.spec4@drawn" in d1["skipped"], "an extra-arm SKIP row is listed but does not make the run incomplete")
         i2 = d1["scenarios"]["decode.slots2.spec4"]
         check(i2["valid"] and i2["validity"]["verdict"] == "PASS" and i2["info"] and "info:" in (r1 / "slices" / "B.md").read_text() and d1["validity"]["failed"] and all(not x["name"].startswith("decode.slots2.spec4") for x in d1["validity"]["failed"]),
               "a together != alone mismatch in a timing arm is INFO: the row stays valid, the slice shows it, it is not in the INVALID list", str(i2["info"]))
@@ -143,7 +158,8 @@ def main():
               "a together != alone mismatch in the ID arm is a FAIL: identity.slots2 INVALID", str(di["validity"]["failed"])[:160])
         check("[phase-off]" in (r1 / "slices" / "B.md").read_text() and "[phase-on]" in (r1 / "slices" / "B.md").read_text() and "[phase-on]" in (r1 / "slices" / "A.md").read_text(), "step lines are labeled phase-on / phase-off")
         sl = {o: json.loads((r1 / "slices" / (o + ".json")).read_text()) for o in ("A", "B", "C", "lead")}
-        check(all(k.startswith("prefill") for k in sl["A"]["entries"]) and all(k.startswith(("decode", "identity")) for k in sl["B"]["entries"]) and all(k.startswith("long") for k in sl["C"]["entries"]), "slice entries by owner scenario")
+        own = lambda o, pre: all(e["owner"] == o if e["xarm"] else k.startswith(pre) for k, e in sl[o]["entries"].items())
+        check(own("A", "prefill") and own("B", ("decode", "identity")) and own("C", "long"), "slice entries by owner scenario (an extra-arm row by the owner of the table)")
         ids = lambda o: {i for e in sl[o]["entries"].values() for i in e["phases"]}
         check(ids("A") and all(i.startswith("pf.") for i in ids("A")) and all(i.startswith("dw.") for i in ids("B")) and ids("C") and all(i.startswith(("kv.", "ex.")) for i in ids("C")), "slice phase ids by owner prefix", "%s %s %s" % (sorted(ids("A"))[:2], sorted(ids("B"))[:2], sorted(ids("C"))[:2]))
         check(len(sl["A"]["top5_phases"]) == 5 and sl["A"]["top5_phases"][0]["id"] == "pf.chunk", "top 5 phases by ms", str(sl["A"]["top5_phases"][:2]))
@@ -157,6 +173,7 @@ def main():
         dl = d2["scenarios"]["decode.slots1.spec4"]["delta"]["agg_tok_s"]
         check(d2["prev_run_id"] == r1.name and dl["pct"] == 10.0, "run 2: delta vs runs/latest (+10.0% agg tok/s)", str(dl))
         check(d2["scenarios"]["decode.slots1.spec4@phase-on"]["delta"]["agg_tok_s"]["pct"] == 10.0 and d2["scenarios"]["decode.slots1.spec4@phase-on"]["qfn"] == {}, "run 2: the phase-on row has its own delta vs the previous phase-on row, and still no QFN delta")
+        check(d2["scenarios"]["decode.slots1.spec4@p2m"]["delta"]["agg_tok_s"]["pct"] == 10.0, "run 2: an extra-arm row has a delta vs the previous run's same key (+10.0%)")
         check(d2["scenarios"]["prefill.cold64k"]["delta"] == {}, "run 2: the INVALID row still has no delta")
         check(os.readlink(root / "latest") == r2.name and (root / "INDEX.tsv").read_text().count("\n") == 3, "runs/latest -> run 2, INDEX.tsv 2 rows")
         r3 = make_run(root, "cand-3-20261218T020000Z", error=True); p = build(r3)
@@ -168,6 +185,34 @@ def main():
         p = build(r2)
         check(json.loads((r2 / "run.json").read_text())["prev_run_id"] == r1.name or json.loads((r2 / "run.json").read_text())["prev_run_id"] is None, "re-slicing the latest run does not compare it with itself")
 
+        # arms.py: the extra-arms table of the plan
+        import importlib.util
+        sp = importlib.util.spec_from_file_location("arms", HERE / "arms.py"); arms = importlib.util.module_from_spec(sp); sp.loader.exec_module(arms)
+        tb = Path(td) / "arms.tsv"
+        T = "\t".join
+        E1, E2, E3 = "MISTRAL5_DRAFT_BATCH=1,MISTRAL5_SETTLE_BATCH=1", "MISTRAL5_DRAFT_BATCH=1,MISTRAL5_SETTLE_BATCH=1,MISTRAL5_MEASURED=1", "MISTRAL5_DRAWN=1,MISTRAL5_MEASURED=1"
+        tb.write_text("\n".join(["# comment", T(["greedy", "B", "decode", "-", "1", "4", "0", "fixed", "off", "1"]), T(["p2", "B", "decode", E1, "2,4", "4", "1.0", "fixed", "off", "2"]),
+                                  T(["p2m", "B", "decode", E2, "1,2,4", "4", "1.0", "fixed", "off", "5"]), T(["p2m-ns", "B", "decode", E2, "1,2,4", "4", "1.0", "none", "off", "5"]),
+                                  T(["drawn", "B", "decode", E3, "1,2,4", "4", "1.0", "none", "off", "4"]), T(["drawn-t", "B", "decode", E3 + ",MISTRAL5_DRAW_TEMP=0.7", "1", "4", "1.0", "none", "off", "3"]),
+                                  T(["bad", "B", "decode", "-", "1", "4", "1.0", "maybe", "off", "1"]), T(["A", "B", "decode", "-", "1", "4", "1.0", "fixed", "off", "1"]), "short\trow"]) + "\n")
+        rows_, errs_ = arms.parse(str(tb))
+        check([r["name"] for r in rows_] == ["greedy", "p2", "p2m", "p2m-ns", "drawn", "drawn-t"] and len(errs_) == 3, "arms table: comments skipped, 6 rows read, 3 bad rows (seed, reserved name, columns) reported not fatal", str(errs_))
+        gs, dr = arms.plan(rows_, 100000)
+        check(len(gs) == 5 and [g["into"] for g in gs].count("B4") == 1 and next(g for g in gs if g["into"] == "B4")["rows"][0]["name"] == "greedy"
+              and next(len(g["rows"]) for g in gs if g["env"] and "MISTRAL5_MEASURED=1" in g["env"] and "MISTRAL5_DRAWN=1" not in g["env"]) == 2 and not dr,
+              "arms: greedy (env -, phase off, spec 4) runs inside B4; p2m + p2m-ns share ONE engine load; 5 groups for 6 rows")
+        check([g["best"] for g in gs] == sorted((g["best"] for g in gs), reverse=True), "arms: groups run in the order of their best priority (highest first)")
+        gs, dr = arms.plan(rows_, 738)
+        check(sorted(r["name"] for r in dr) == ["drawn-t", "greedy", "p2"] and sorted(r["name"] for g in gs for r in g["rows"]) == ["drawn", "p2m", "p2m-ns"] and sum(g["est"] for g in gs) <= 738,
+              "arms: 738 s (no options): the lowest priorities are shed first (greedy 1, p2 2, drawn-t 3); p2m, p2m-ns, drawn stay", str([r["name"] for r in dr]))
+        gs, dr = arms.plan(rows_, 72)
+        check(not gs and len(dr) == 6, "arms: 72 s (--long): nothing fits, every row is a SKIP")
+        p = subprocess.run([sys.executable, str(HERE / "arms.py"), "plan", "--table", str(tb), "--allow-s", "738"], capture_output=True, text=True)
+        check(p.returncode == 0 and sum(1 for ln in p.stdout.splitlines() if ln.startswith("GROUP\t")) == 2 and "SKIP\tgreedy" in p.stdout and "ENV\tMISTRAL5_DRAWN" in p.stdout and p.stdout.count("ERR\t") == 3 and "EST\t" in p.stdout,
+              "arms.py plan prints GROUP / SKIP / ENV / ERR / EST lines", p.stdout[-200:])
+        p = subprocess.run([sys.executable, str(HERE / "arms.py"), "plan", "--table", str(Path(td) / "nope.tsv"), "--allow-s", "738"], capture_output=True, text=True)
+        check(p.returncode == 0 and p.stdout.strip().startswith("EST\t0"), "arms: a missing table = no extra arms")
+
         if (ROOT / "tools" / "batch_identity.py").exists() and (ROOT / "data" / "bench" / "mistral5" / "prefill.ids").exists():
             out = Path(td) / "mock"; (out).mkdir()
             run = out / "mockcand-20261218T030000Z"
@@ -177,6 +222,14 @@ def main():
             offb = [sys.executable, str(HERE / "bench.py"), "run", "--mock", "--arm", "B4", "--phase", "off", "--spec", "4", "--scale", "0.01", "--repeats", "1", "--max-new", "24", "--out-dir", str(run), "--scenario", "decode"]
             p = subprocess.run(offb, capture_output=True, text=True, timeout=300)
             check(p.returncode == 0 and "M5PH" not in (run / "engine-B4.log").read_text() and "M5PH" in (run / "engine-A.log").read_text(), "bench.py --mock run, phase OFF arm B4: no M5PH lines in its log, some in arm A's", (p.stdout + p.stderr)[-200:])
+            xr = [sys.executable, str(HERE / "bench.py"), "run", "--mock", "--arm", "x_greedy", "--phase", "off", "--spec", "4", "--scale", "0.01", "--repeats", "1", "--max-new", "24", "--out-dir", str(run), "--scenario", "-",
+                  "--xrun", "greedy|B|1|0|fixed", "--xrun", "p2m-ns|B|1,2|1.0|none"]
+            p = subprocess.run(xr, capture_output=True, text=True, timeout=300)
+            rows_x = [json.loads(ln) for ln in (run / "rows.jsonl").read_text().splitlines()]
+            gx = [r for r in rows_x if r.get("xarm") and r["arm"] == "greedy"]; nx = [r for r in rows_x if r.get("xarm") and r["arm"] == "p2m-ns"]
+            check(p.returncode == 0 and len(gx) == 1 and len(nx) == 2 and gx[0]["owner"] == "B" and gx[0]["params"]["temperature"] == 0.0 and nx[0]["params"]["seed"] == "none" and all(r["validity"]["verdict"] == "PASS" for r in gx + nx)
+                  and not any(r["scenario"] == "residency" and r["arm"] in ("greedy", "p2m-ns") for r in rows_x), "bench.py --xrun (scenario -): extra-arm rows under their own arm, temp 0 / unseeded recorded, validity PASS, no extra residency rows", (p.stdout + p.stderr)[-250:])
+            check(not any("greedy" in k or "p2m" in k for sc in ("decode",) for k in json.loads((run / "refs-out" / "decode.json").read_text())) , "extra-arm rows never write a stored reference hash")
             p = subprocess.run(offb[:-4] + ["--arm", "Bx", "--out-dir", str(run), "--scenario", "decode", "--", "--exp", "phase_log=1"], capture_output=True, text=True, timeout=60)
             check(p.returncode != 0 and "phase off" in (p.stdout + p.stderr), "--phase off refuses phase_log in the engine arguments", (p.stdout + p.stderr)[-120:])
             p = subprocess.run([sys.executable, str(HERE / "bench.py"), "bridge", "--mock", "--out-dir", str(run), "--arm", "bridge"], capture_output=True, text=True, timeout=120)
@@ -202,6 +255,8 @@ def main():
             subprocess.run([sys.executable, str(HERE / "slice.py"), "meta", "--run-dir", str(run), "--cand", str(root), "--expect", "prefill,decode,long,identity"], check=True)
             p = build(run)
             md = json.loads((run / "run.json").read_text())
+            xg = md["scenarios"].get("decode.slots1.spec4@greedy") or {}
+            check(xg.get("xarm") and xg["vs_base"] and xg["derived"].get("drafts", {}).get("requests", 0) > 0 and md["headline"]["S1"] == md["scenarios"]["decode.slots1.spec4"]["metrics"]["agg_tok_s"], "mock run: the greedy extra row has vs_base and drafts from the engine log, the headline stays the base row", str(xg.get("derived")))
             check(p.returncode == 0 and md["complete"] and md["headline"]["S1"] and md["scenarios"]["decode.slots2.spec4@phase-on"]["phases"].get("dw.router") and not md["scenarios"]["decode.slots2.spec4"]["phases"], "mock run slices (complete, S1 from the phase-off arm, dw phases from the phase-on arm)", p.stdout.strip()[-150:])
             cr = Path(td) / "mockcr" / "mockcr-20261218T050000Z"; cr.parent.mkdir()
             p = subprocess.run([sys.executable, str(HERE / "bench.py"), "bridge", "--mock", "--out-dir", str(cr), "--arm", "bridge"], capture_output=True, text=True, env=dict(os.environ, MOCK_COLD_REUSE="1"), timeout=120)
