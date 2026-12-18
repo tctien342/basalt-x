@@ -139,7 +139,11 @@ public:
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
     int prefill_decode_share_pct() const override { return 15; }
     bool copy_drafts() const override { return true; }
-    std::pair<int, int> routed_experts() const override { return {g_.n_used, g_.n_expert}; }
+    /// {experts a layer has, experts a token picks} (adapter.hpp's order: DraftCost's uniq(rows) reads them so).
+    std::pair<int, int> routed_experts() const override { return {g_.n_expert, g_.n_used}; }
+    /// MISTRAL5_MEASURED=1: the engine plans the batch rounds by measured windows, DraftCost pricing each draft row by its
+    /// distinct experts (a verify row costs nearly a token's experts here); default off (main's rounds: every slot drafts).
+    bool measured_rounds() const override;
 
     // session_mtp.cpp
     model::Result draft_begin(int32_t anchor, int64_t pos, int n) override;

@@ -30,6 +30,11 @@ bool settle_batch_on() {
     static const bool on = env_int("MISTRAL5_SETTLE_BATCH") > 0;
     return on;
 }
+// MISTRAL5_MEASURED=1: measured_rounds (the engine's DraftCost planner); default off.
+bool measured_on() {
+    static const bool on = env_int("MISTRAL5_MEASURED") > 0;
+    return on;
+}
 // Either batched path (MISTRAL5_DRAFT_BATCH too) leaves work on another session's stream: a window first waits for it (quiesce).
 bool batched_paths() {
     static const bool on = settle_batch_on() || env_int("MISTRAL5_DRAFT_BATCH") > 0;
@@ -40,6 +45,8 @@ bool batched_paths() {
 // What decode_window does before its window, for this session's request: its prompt path ended, its positions backed, the last
 // window's kept rows settled. Every session's runs on its own stream before the driver waits on any, so a settle (which runs the
 // MTP block's history on the model's window scratch) is synced here: the sessions' take it one at a time.
+bool Session::measured_rounds() const { return measured_on(); }
+
 bool Session::batch_reserve(const model::DecodeRequest& r, std::string& err) {
     if (stale_ && r.pos > 0) {
         err = "a failed read left the conversation's state unknown: start it over";
