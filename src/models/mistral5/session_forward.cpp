@@ -520,8 +520,19 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
                         st);
     }
     sampling_ = sp;
+    // MISTRAL5_DRAWN: the drafts this window verifies were drawn by this session's chain: each row keeps its draft by the proposal
+    // (min(1, p/q), else a draw from max(p - q, 0)), the row's token still of p exactly (sampler.hpp); sampling_ stays without them
+    bk::SamplerParams use = sp;
+    if (ds_.drawn && r.drawn_drafts && t0 == 0 && rows > 1 && r.tokens && r.pos == ds_.drawn_pos && r.tokens[0] == ds_.drawn_anchor &&
+        sp.draw_drafts && !sp.greedy && sp.temperature > 0.0f) {
+        int n = 0;
+        const int lim = std::min(rows - 1, ds_.drawn_n);
+        while (n < lim && r.tokens[1 + n] == ds_.drawn_ids[n]) ++n;
+        if (n > 0) use.drafts = ds_.io + kMaxDrafts + 1, use.q_ids = ds_.q_ids, use.q_p = ds_.q_p, use.q_n = kMtpQ, use.n_drawn = n;
+    }
+    ds_.drawn = false;
     M5_PHASE(dw_sample, st);
-    bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, st);
+    bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, use, pick_, st);
     if (cudaMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess) {
         err = "the pick failed";
         return nullptr;

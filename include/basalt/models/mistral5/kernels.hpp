@@ -55,6 +55,19 @@ void remap_i32(const int32_t* ids, const int32_t* table, int64_t n, int32_t* out
 /// y = a + b over n values.
 void add(const float* a, const float* b, float* y, int64_t n, void* stream);
 /// out[r] = [rms(e[r]) * we | rms(h[r]) * wh]: the MTP block's input before its projection (e, h of `width` values).
+/// A drawn MTP draft's sampling, one a row: temperature <= 0 picks the best logit (q one-hot on it); above 0 a draw on Philox's
+/// draft stream at (seed, the drafted position) from the softmax at `temperature` over the row's kMtpQ best logits, those
+/// under min_p of the best left out (q 0). The proposal q is what speculative sampling keeps the draft by.
+constexpr int kMtpQ = 16;
+struct MtpDraw {
+    float temperature = 0.0f;
+    float min_p = 0.0f;
+    uint64_t seed = 0;
+};
+/// rows of `logits` [rows][n_vocab], row r drafting the token after position pos[r] with draw[r]: the pick into pick[r], the
+/// proposal into q_ids[r][kMtpQ] (best first) and q_p[r][kMtpQ].
+void mtp_draw(const float* logits, int rows, int64_t n_vocab, const MtpDraw* draw, const int32_t* pos, int32_t* pick, int32_t* q_ids,
+              float* q_p, void* stream);
 void mtp_concat(const float* e, const float* h, const float* we, const float* wh, float eps, int rows, int width,
                 float* out, void* stream);
 

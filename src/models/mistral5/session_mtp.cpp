@@ -36,6 +36,20 @@ bool batched_paths() {
     static const bool on = draft_batch_mode() > 0 || env_int("MISTRAL5_SETTLE_BATCH") > 0;
     return on;
 }
+// MISTRAL5_DRAWN=1: drawn drafts (speculative sampling) for sampled requests that allow them; MISTRAL5_DRAW_TEMP scales the request's
+// temperature for the draw (default 1).
+bool drawn_on() {
+    static const bool on = env_int("MISTRAL5_DRAWN") > 0;
+    return on;
+}
+float draw_scale() {
+    static const float f = [] {
+        const char* v = std::getenv("MISTRAL5_DRAW_TEMP");
+        const float x = v ? (float) std::atof(v) : 1.0f;
+        return x > 0.0f ? x : 1.0f;
+    }();
+    return f;
+}
 constexpr int kTokOff = kMaxDrafts * kMaxSlots;   // draft_batch's io: positions [kMaxDrafts][nb], tokens from here [kMaxDrafts + 1][nb]
 }  // namespace
 
@@ -85,7 +99,11 @@ void Session::draft_chain(int n) {
         add(w.upd, ds_.res, w.upd, E, stream_);
         bk::rms_norm_rows(w.upd, mt.norm, 1, E, eps, w.hn, stream_);
         mx8(w, m_.head(), w.hn, 1, ds_.logits);
-        bk::sample_tokens(ds_.logits, 1, g_.n_vocab, nullptr, 0, greedy, ds_.io + kMaxDrafts + 1 + j, stream_);
+        if (ds_.drawing)
+            mtp_draw(ds_.logits, 1, g_.n_vocab, ds_.dp, pos, ds_.io + kMaxDrafts + 1 + j, ds_.q_ids + (size_t) j * kMtpQ,
+                     ds_.q_p + (size_t) j * kMtpQ, stream_);
+        else
+            bk::sample_tokens(ds_.logits, 1, g_.n_vocab, nullptr, 0, greedy, ds_.io + kMaxDrafts + 1 + j, stream_);
         bk::row_logprobs(ds_.logits, 1, g_.n_vocab, ds_.io + kMaxDrafts + 1 + j, 0, ds_.lp + (size_t) j * bk::kLogprobStride,
                          ds_.lp_scr, stream_);
     }
@@ -105,22 +123,30 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     for (int j = 0; j < kMaxDrafts; ++j) ds_.io_h[j] = (int32_t) (pos - 1 + j);
     ds_.io_h[kMaxDrafts] = anchor;
     cudaMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4, cudaMemcpyHostToDevice, stream_);
+    ds_.drawn = false;
+    ds_.drawing = draws_drafts();
+    if (ds_.drawing) {
+        *ds_.dp_h = MtpDraw{sampling_.temperature * draw_scale(), sampling_.min_p, sampling_.seed};
+        cudaMemcpyAsync(ds_.dp, ds_.dp_h, sizeof(MtpDraw), cudaMemcpyHostToDevice, stream_);
+        ds_.drawn_pos = pos, ds_.drawn_anchor = anchor;
+    }
+    const int gkey = n + (ds_.drawing ? 16 : 0);   // the drawing chain's graphs apart
     cudaMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
     if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
     M5_GRAPH_TAG(phase::tag_of((uint64_t) (uintptr_t) this, 0x4d5450, (uint64_t) n));   // (spans counted in the window that ends next)
     M5_PHASE(dw_mtp_draft, stream_);
     try {
-        auto it = ds_.graphs.find(n);
+        auto it = ds_.graphs.find(gkey);
         if (it != ds_.graphs.end()) {
             if (!it->second.launch(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
-        } else if (ds_.direct.insert(n).second) {
+        } else if (ds_.direct.insert(gkey).second) {
             draft_chain(n);
         } else {
             core::CapturedGraph gr;
             if (!gr.begin(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
             draft_chain(n);
             if (!gr.end(stream_, err) || !gr.launch(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
-            ds_.graphs.emplace(n, std::move(gr));
+            ds_.graphs.emplace(gkey, std::move(gr));
         }
     } catch (const std::exception& e) {
         return {model::Status::Error, std::string("mistral5: the drafter: ") + e.what()};
@@ -146,6 +172,12 @@ model::Result Session::draft_end(int32_t* ids, float* conf, int max_n, int& n, c
         ids[i] = ds_.io_h[kMaxDrafts + 1 + i];
         conf[i] = std::exp(ds_.lp_h[(size_t) i * bk::kLogprobStride]);
     }
+    if (ds_.drawing) {   // the next window may keep them by their proposal (draw())
+        ds_.drawn = true;
+        ds_.drawn_n = ds_.pending;
+        for (int i = 0; i < ds_.pending; ++i) ds_.drawn_ids[i] = ds_.io_h[kMaxDrafts + 1 + i];
+        ds_.drawing = false;
+    }
     ds_.pending = 0;
     return {};
 }
@@ -164,6 +196,8 @@ void Session::draft_chain_batch(Session* const* ss, int nb, int n) {
     float* const x = w.streams;
     float* const res = w.streams + NE;
     float* const logits = m_.batch_logits();
+    bool drawing = false;   // any row draws: every row through mtp_draw (a greedy row's draw is its best logit)
+    for (int i = 0; i < nb; ++i) drawing = drawing || ss[i]->ds_.drawing;
     bk::SamplerParams greedy;
     greedy.greedy = true;
     greedy.temperature = 0.f;
@@ -188,7 +222,11 @@ void Session::draft_chain_batch(Session* const* ss, int nb, int n) {
         add(w.upd, res, w.upd, NE, stream_);
         bk::rms_norm_rows(w.upd, mt.norm, nb, E, eps, w.hn, stream_);
         mx8(w, m_.head(), w.hn, nb, logits);
-        bk::sample_tokens(logits, nb, g_.n_vocab, nullptr, 0, greedy, pick, stream_);
+        if (drawing)
+            mtp_draw(logits, nb, g_.n_vocab, ds_.bdp, pos, pick, ds_.bq_ids + (size_t) j * nb * kMtpQ, ds_.bq_p + (size_t) j * nb * kMtpQ,
+                     stream_);
+        else
+            bk::sample_tokens(logits, nb, g_.n_vocab, nullptr, 0, greedy, pick, stream_);
         bk::row_logprobs(logits, nb, g_.n_vocab, pick, 0, ds_.blp + (size_t) j * nb * bk::kLogprobStride, ds_.blp_scr, stream_);
     }
 }
@@ -217,7 +255,10 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
     }
     if (nc == 0) return {};
     bool ok[kMaxSlots];
-    if (!settle_batch(cand, cpos, nc, ok, err)) return {model::Status::Error, "mistral5: settling the windows: " + err};
+    {
+        M5_PHASE(dw_settle, stream_);
+        if (!settle_batch(cand, cpos, nc, ok, err)) return {model::Status::Error, "mistral5: settling the windows: " + err};
+    }
     Session* ss[kMaxSlots];
     int ks[kMaxSlots], idx[kMaxSlots];
     int nb = 0, steps = 0;
@@ -252,9 +293,42 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
         cudaMemcpyAsync(w_.hn + (size_t) i * E, ss[i]->h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
     }
     cudaMemcpyAsync(ds_.bio, ds_.bio_h, (size_t) (kTokOff + nb) * 4, cudaMemcpyHostToDevice, stream_);
+    bool drawing = false;
+    for (int i = 0; i < nb; ++i) {
+        Session& s = *ss[i];
+        s.ds_.drawn = false;
+        s.ds_.drawing = s.draws_drafts();
+        drawing = drawing || s.ds_.drawing;
+    }
+    if (drawing && !ds_.bdp) {
+        bool a = true;
+        ds_.bdp = (MtpDraw*) alloc(sizeof(MtpDraw) * kMaxSlots, a);
+        ds_.bq_ids = (int32_t*) alloc((size_t) kMaxDrafts * kMaxSlots * kMtpQ * 4, a);
+        ds_.bq_p = (float*) alloc((size_t) kMaxDrafts * kMaxSlots * kMtpQ * 4, a);
+        void* h = nullptr;
+        if (!a || cudaHostAlloc(&h, sizeof(MtpDraw) * kMaxSlots, cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            ds_.bdp = nullptr;
+            for (int i = 0; i < nb; ++i) ss[i]->ds_.drawing = false;
+            drawing = false;
+        } else {
+            pinned_.push_back(h);
+            ds_.bdp_h = (MtpDraw*) h;
+        }
+    }
+    if (drawing) {
+        for (int i = 0; i < nb; ++i) {
+            Session& s = *ss[i];
+            ds_.bdp_h[i] = s.ds_.drawing ? MtpDraw{s.sampling_.temperature * draw_scale(), s.sampling_.min_p, s.sampling_.seed} : MtpDraw{};
+            if (s.ds_.drawing) s.ds_.drawn_pos = pos[idx[i]], s.ds_.drawn_anchor = anchors[idx[i]];
+        }
+        cudaMemcpyAsync(ds_.bdp, ds_.bdp_h, sizeof(MtpDraw) * nb, cudaMemcpyHostToDevice, stream_);
+    }
     if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
-    uint64_t key = (uint64_t) steps | (uint64_t) nb << 4;
+    uint64_t key = (uint64_t) steps | (uint64_t) nb << 4 | (uint64_t) drawing << 48;
     for (int i = 0; i < nb; ++i) key |= (uint64_t) (ss[i]->id_ & 0xff) << (8 + 8 * i);
+    M5_GRAPH_TAG(phase::tag_of((uint64_t) (uintptr_t) this, 0x4d5442, key));   // (spans counted in the window that ends next)
+    M5_PHASE(dw_mtp_draft, stream_);
     try {
         auto it = ds_.bgraphs.find(key);
         if (it != ds_.bgraphs.end()) {
@@ -279,6 +353,14 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
         cudaMemcpy2DAsync(s.ds_.lp_h, (size_t) bk::kLogprobStride * 4, ds_.blp + (size_t) i * bk::kLogprobStride,
                           (size_t) nb * bk::kLogprobStride * 4, (size_t) bk::kLogprobStride * 4, (size_t) ks[i], cudaMemcpyDeviceToHost,
                           stream_);
+        if (s.ds_.drawing) {   // its drafts and their proposals where its own chain leaves them (draw() reads them there)
+            cudaMemcpy2DAsync(s.ds_.io + kMaxDrafts + 1, 4, ds_.bio + kTokOff + nb + i, (size_t) nb * 4, 4, (size_t) ks[i],
+                              cudaMemcpyDeviceToDevice, stream_);
+            cudaMemcpy2DAsync(s.ds_.q_ids, (size_t) kMtpQ * 4, ds_.bq_ids + (size_t) i * kMtpQ, (size_t) nb * kMtpQ * 4, (size_t) kMtpQ * 4,
+                              (size_t) ks[i], cudaMemcpyDeviceToDevice, stream_);
+            cudaMemcpy2DAsync(s.ds_.q_p, (size_t) kMtpQ * 4, ds_.bq_p + (size_t) i * kMtpQ, (size_t) nb * kMtpQ * 4, (size_t) kMtpQ * 4,
+                              (size_t) ks[i], cudaMemcpyDeviceToDevice, stream_);
+        }
         s.ds_.pending = ks[i];
     }
     if (!check(err)) return {model::Status::Error, "mistral5: the drafter: " + err};
@@ -314,6 +396,24 @@ model::Result Session::draft_batch(model::ModelSession* const* peers, const int3
         if (c % 256 == 0) basalt::log::info("basalt mistral5", "draft_batch check: %ld chains, %ld differ", c, differ.load());
     }
     return {};
+}
+
+bool Session::draws_drafts() {
+    if (!drawn_on() || !sampling_.draw_drafts || sampling_.greedy || !(sampling_.temperature > 0.0f)) return false;
+    if (ds_.dp) return true;
+    bool a = true;
+    ds_.dp = (MtpDraw*) alloc(sizeof(MtpDraw), a);
+    ds_.q_ids = (int32_t*) alloc((size_t) kMaxDrafts * kMtpQ * 4, a);
+    ds_.q_p = (float*) alloc((size_t) kMaxDrafts * kMtpQ * 4, a);
+    void* h = nullptr;
+    if (!a || cudaHostAlloc(&h, sizeof(MtpDraw), cudaHostAllocDefault) != cudaSuccess) {
+        cudaGetLastError();
+        ds_.dp = nullptr;
+        return false;
+    }
+    pinned_.push_back(h);
+    ds_.dp_h = (MtpDraw*) h;
+    return true;
 }
 
 }  // namespace basalt::models::mistral5

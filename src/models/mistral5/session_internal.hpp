@@ -109,6 +109,20 @@ struct Drafts {
     int32_t* bio_h = nullptr;   // pinned, as bio
     std::map<uint64_t, core::CapturedGraph> bgraphs;   // by (draft count, peers, their slots)
     std::set<uint64_t> bdirect;
+    // drawn drafts (MISTRAL5_DRAWN): the chain draws at the request's temperature (mtp_draw) and keeps its proposal, by which the
+    // next window keeps or replaces each draft (speculative sampling); taken at the first use
+    MtpDraw *dp = nullptr, *dp_h = nullptr;     // [1] the chain's draw, device and pinned
+    int32_t* q_ids = nullptr;                   // [kMaxDrafts][kMtpQ]
+    float* q_p = nullptr;                       // [kMaxDrafts][kMtpQ]
+    bool drawing = false;                       // the chain in flight draws
+    bool drawn = false;                         // draft_end read drawn drafts: the next window may verify them by q (once)
+    int64_t drawn_pos = -1;
+    int32_t drawn_anchor = -1;
+    int drawn_n = 0;
+    int32_t drawn_ids[kMaxDrafts] = {};
+    MtpDraw *bdp = nullptr, *bdp_h = nullptr;   // draft_batch's: a draw a row [kMaxSlots]
+    int32_t* bq_ids = nullptr;                  // [kMaxDrafts][kMaxSlots][kMtpQ]
+    float* bq_p = nullptr;
 };
 
 class Session;
@@ -296,6 +310,8 @@ private:
     void draft_chain(int n);
     /// The chains of ss[0..nb) as one chain of `n` steps, a row a session, on the model's window scratch and this session's stream.
     void draft_chain_batch(Session* const* ss, int nb, int n);
+    /// MISTRAL5_DRAWN: whether this session's next chain draws (its last window sampled and lets drafts be drawn), with its buffers.
+    bool draws_drafts();
 
     Mistral5Model& m_;
     const Geometry& g_;

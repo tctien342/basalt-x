@@ -310,6 +310,7 @@ model::Result Session::decode_kept(model::ModelSession* const* sessions, const i
     if (m == 0) return {};
     quiesce();
     std::string err;
+    M5_PHASE(dw_settle, stream_);   // (after the window: counted in the window that ends next)
     if (!settle_batch(ss, pos, m, ok, err)) {
         for (int i = 0; i < m; ++i) ss[i]->stale_ = true;
         return {model::Status::Error, "mistral5: settling the windows: " + err};

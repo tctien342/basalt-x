@@ -4,10 +4,13 @@
 #include "basalt/models/mistral5/kernels.hpp"
 
 #include "basalt/kernels/doorbell.cuh"
+#include "../../../kernels/cuda/philox.cuh"
 
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <climits>
+#include <cmath>
 
 #include <stdexcept>
 #include <string>
@@ -383,6 +386,92 @@ __global__ void __launch_bounds__(kRingThreads) moe_merge_kernel(const int32_t* 
 
 unsigned elems_grid(int64_t n) { return (unsigned) std::min<int64_t>((n + 255) / 256, 65535); }
 
+// mtp_draw: a block a row. Each thread keeps its kMtpQ best (value, index) of its strided columns, sorted; kMtpQ block-wide
+// argmax rounds (ties: the lower index) pop the row's best kMtpQ in order; thread 0 weighs them and draws (mtp_draw in kernels.hpp).
+constexpr int kDrawThreads = 256;
+__device__ __forceinline__ void draw_max(float& v, int& id) {
+    for (int o = 16; o > 0; o >>= 1) {
+        const float ov = __shfl_xor_sync(0xffffffffu, v, o);
+        const int oi = __shfl_xor_sync(0xffffffffu, id, o);
+        if (ov > v || (ov == v && oi < id)) v = ov, id = oi;
+    }
+}
+__global__ void __launch_bounds__(kDrawThreads) mtp_draw_kernel(const float* __restrict__ logits, int64_t V, const MtpDraw* __restrict__ draw,
+                                                                const int32_t* __restrict__ pos, int32_t* __restrict__ pick,
+                                                                int32_t* __restrict__ q_ids, float* __restrict__ q_p) {
+    const int r = blockIdx.x;
+    const float* l = logits + (size_t) r * V;
+    float bv[kMtpQ];
+    int bi[kMtpQ];
+    for (int j = 0; j < kMtpQ; ++j) bv[j] = -INFINITY, bi[j] = INT_MAX;
+    for (int64_t i = threadIdx.x; i < V; i += kDrawThreads) {
+        const float x = l[i];
+        if (!(x > bv[kMtpQ - 1])) continue;   // (a NaN never enters)
+        int j = kMtpQ - 1;
+        while (j > 0 && x > bv[j - 1]) {
+            bv[j] = bv[j - 1], bi[j] = bi[j - 1];
+            --j;
+        }
+        bv[j] = x, bi[j] = (int) i;
+    }
+    __shared__ float sv[kMtpQ];
+    __shared__ int si[kMtpQ];
+    __shared__ float wv[kDrawThreads / 32];
+    __shared__ int wi[kDrawThreads / 32];
+    int h = 0;
+    for (int q = 0; q < kMtpQ; ++q) {
+        float v = h < kMtpQ ? bv[h] : -INFINITY;
+        int id = h < kMtpQ ? bi[h] : INT_MAX;
+        draw_max(v, id);
+        if ((threadIdx.x & 31) == 0) wv[threadIdx.x >> 5] = v, wi[threadIdx.x >> 5] = id;
+        __syncthreads();
+        if (threadIdx.x < 32) {
+            v = threadIdx.x < kDrawThreads / 32 ? wv[threadIdx.x] : -INFINITY;
+            id = threadIdx.x < kDrawThreads / 32 ? wi[threadIdx.x] : INT_MAX;
+            draw_max(v, id);
+            if (threadIdx.x == 0) sv[q] = v, si[q] = id;
+        }
+        __syncthreads();
+        if (h < kMtpQ && bi[h] == si[q] && si[q] != INT_MAX) ++h;   // the winner pops its head (a column is one thread's)
+        __syncthreads();
+    }
+    if (threadIdx.x != 0) return;
+    const MtpDraw d = draw[r];
+    const bool sampled = d.temperature > 0.0f && si[0] != INT_MAX && isfinite(sv[0]);
+    float w[kMtpQ];
+    float z = 0.0f;
+    int last = 0;
+    for (int j = 0; j < kMtpQ; ++j) {
+        float x = j == 0 ? 1.0f : 0.0f;
+        if (sampled && j > 0 && si[j] != INT_MAX && isfinite(sv[j])) {
+            x = expf((sv[j] - sv[0]) / d.temperature);
+            if (x < d.min_p) x = 0.0f;   // (p_j / p_max = x: the best weighs 1)
+        }
+        w[j] = x;
+        z += x;
+        if (x > 0.0f) last = j;
+    }
+    int pk = 0;
+    if (sampled) {
+        const float u = basalt::kernels::philox_uniform(d.seed, (uint64_t) pos[r] + 1, basalt::kernels::kPhiloxDraft) * z;
+        float c = 0.0f;
+        pk = last;
+        for (int j = 0; j <= last; ++j) {
+            c += w[j];
+            if (u < c && w[j] > 0.0f) {
+                pk = j;
+                break;
+            }
+        }
+    }
+    const int best = si[0] == INT_MAX ? 0 : si[0];
+    pick[r] = si[pk] == INT_MAX ? best : si[pk];
+    for (int j = 0; j < kMtpQ; ++j) {
+        q_ids[(size_t) r * kMtpQ + j] = si[j] == INT_MAX ? best : si[j];
+        q_p[(size_t) r * kMtpQ + j] = w[j] / z;
+    }
+}
+
 }  // namespace
 
 void embed_streams(const uint16_t* table, const int32_t* tokens, int rows, int width, float* streams, void* stream) {
@@ -450,6 +539,13 @@ void add(const float* a, const float* b, float* y, int64_t n, void* stream) {
     if (n <= 0) return;
     add_kernel<<<elems_grid(n), 256, 0, (cudaStream_t) stream>>>(a, b, y, n);
     check("add");
+}
+
+void mtp_draw(const float* logits, int rows, int64_t n_vocab, const MtpDraw* draw, const int32_t* pos, int32_t* pick, int32_t* q_ids,
+              float* q_p, void* stream) {
+    if (rows <= 0) return;
+    mtp_draw_kernel<<<rows, kDrawThreads, 0, (cudaStream_t) stream>>>(logits, n_vocab, draw, pos, pick, q_ids, q_p);
+    check("mtp_draw");
 }
 
 void mtp_concat(const float* e, const float* h, const float* we, const float* wh, float eps, int rows, int width,
