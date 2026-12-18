@@ -15,6 +15,7 @@
 #include "models/mistral5/state_layout.hpp"
 
 #include <algorithm>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -98,6 +99,7 @@ size_t Session::running_bytes() const { return running_state_bytes(g_); }
 
 model::Result Session::running_state(int64_t pos, bool save, core::RunningState& s) {
     if (pos < 0) return {model::Status::Error, "mistral5: a negative checkpoint position"};
+    if (save && synth_) return {model::Status::Refused, "mistral5: a synthetic conversation (MISTRAL5_DIAG_KV_FILL) is not kept"};
     s.regions.clear();
     s.peer_regions.clear();
     s.further.clear();
@@ -167,6 +169,7 @@ model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
     win_rows_ = 0;
     mtp_next_ = h.mtp_next;
     stale_ = false;
+    synth_ = false;
     snap_pos_ = -1;
     head_rows_ = 0;
     ds_.pending = 0;
@@ -204,6 +207,7 @@ model::Result Session::save_cells(std::vector<core::ConversationKv>& kv, int64_t
     kv.clear();
     if (positions < 0 || positions > m_.context()) return {model::Status::Error, "mistral5: positions past the context"};
     if (positions == 0) return {};
+    if (synth_) return {model::Status::Refused, "mistral5: a synthetic conversation (MISTRAL5_DIAG_KV_FILL) is not kept"};
     std::string err;
     if (lent_ > 0 && !unlend(err)) return {model::Status::Refused, "mistral5: " + err};   // (the cells are on the shelf: back them first)
     if (elastic_ && positions > backed_) return {model::Status::Error, "mistral5: the cells to save are not backed"};
@@ -295,7 +299,112 @@ model::Result Session::restore_cells(const std::vector<core::ConversationKv>& kv
     }
     if (!grow_positions(positions, err)) return {model::Status::Refused, "mistral5: " + err};
     if (!upload_cells(kv, positions, err)) return {model::Status::Error, "mistral5: " + err};
+    synth_ = false;
     return {};
+}
+
+// ---- MISTRAL5_DIAG_KV_FILL: synthetic rows, a decode measurement at long context without reading its prompt ------------------
+
+int diag_fill_token() {
+    static const int t = [] {
+        const char* v = std::getenv("MISTRAL5_DIAG_KV_FILL");
+        if (!v || !*v) return -1;
+        char* e = nullptr;
+        const long n = std::strtol(v, &e, 10);
+        return *e == 0 && n >= 0 && n < (1L << 30) ? (int) n : -1;
+    }();
+    return t;
+}
+
+namespace {
+
+uint64_t mix64(uint64_t x) {   // splitmix64's finalizer
+    x += 0x9e3779b97f4a7c15ull;
+    x = (x ^ (x >> 30)) * 0xbf58476d1ce4e5b9ull;
+    x = (x ^ (x >> 27)) * 0x94d049bb133111ebull;
+    return x ^ (x >> 31);
+}
+
+// `rows` rows of `bytes` from position p0 of cache `layer`: codes that are finite as FP8 E4M3 (exponent field 0, 2, 4 or 6: |x| < 1) and
+// small as int8, BF16 values of 2^-7 .. 2^-5, and every row's trailing FP32 scales (FP8/int8 rows: 4, indexer keys: 1) 1/16.
+void synth_rows(uint8_t* out, size_t bytes, int scales, bool bf16, int layer, int64_t p0, int64_t rows, uint64_t seed) {
+    const size_t codes = bytes - (size_t) scales * 4;
+    for (int64_t r = 0; r < rows; ++r) {
+        uint8_t* row = out + (size_t) r * bytes;
+        uint64_t s = mix64(seed ^ ((uint64_t) layer << 48) ^ (uint64_t) (p0 + r));
+        for (size_t i = 0; i < codes; i += 8) {
+            s = mix64(s);
+            uint64_t w = s;
+            if (bf16) {   // 4 values a word: sign, exponent 120 .. 122, mantissa
+                uint64_t m = 0;
+                for (int k = 0; k < 4; ++k) {
+                    const uint64_t b = (w >> (16 * k)) & 0xffff;
+                    m |= ((b & 0x807f) | ((0x78 + ((b >> 7) % 3)) << 7)) << (16 * k);
+                }
+                w = m;
+            } else {
+                w &= 0xb7b7b7b7b7b7b7b7ull;
+            }
+            std::memcpy(row + i, &w, std::min<size_t>(8, codes - i));
+        }
+        const float sc = 1.0f / 16.0f;
+        for (int k = 0; k < scales; ++k) std::memcpy(row + codes + 4 * (size_t) k, &sc, 4);
+    }
+}
+
+}  // namespace
+
+bool Session::diag_fill(int64_t pos0, int n, std::string& err) {
+    const auto t0 = std::chrono::steady_clock::now();
+    const int64_t p1 = pos0 + n;
+    if (n <= 0 || p1 > m_.context() || (elastic_ && p1 > backed_)) {
+        err = "diag kv fill: positions not backed";
+        return false;
+    }
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) {
+        err = "diag kv fill: the window before it failed";
+        return false;
+    }
+    KvTier* const kt = m_.kv_tier();
+    const size_t layers = caches_.size() + (m_.mtp() ? 1 : 0);
+    const uint64_t seed = 0x6d356e6b76ull ^ (uint64_t) diag_fill_token();
+    constexpr int64_t kStep = 4096;   // positions a host buffer
+    std::vector<uint8_t> buf;
+    for (size_t i = 0; i < layers; ++i) {
+        const bool mtp = i >= caches_.size();
+        const SdsaCache& c = mtp ? mtp_cache_ : caches_[i];
+        const KvFmt fmt = mtp ? KvFmt::Bf16 : m_.kv_fmt();
+        const bool tiered = !mtp && tier_layer((int) i) >= 0;   // its rows go to the host pool
+        const size_t rb = kv_row_bytes(fmt);
+        for (int64_t p = pos0; p < p1; p += kStep) {
+            const int64_t m = std::min(kStep, p1 - p);
+            buf.resize((size_t) m * rb);
+            synth_rows(buf.data(), rb, fmt == KvFmt::Bf16 ? 0 : 4, fmt == KvFmt::Bf16, (int) i, p, m, seed);
+            const bool rows_ok = tiered ? kt->pool().copy_in(id_, (int) i, p, m, buf.data())
+                                        : core::device_copy(c.kv + (size_t) p * rb, buf.data(), buf.size(), cudaMemcpyHostToDevice) == cudaSuccess;
+            buf.resize((size_t) m * kIdxRowBytes);
+            synth_rows(buf.data(), kIdxRowBytes, 1, false, 64 + (int) i, p, m, seed);
+            if (!rows_ok || core::device_copy(c.idx + (size_t) p * kIdxRowBytes, buf.data(), buf.size(), cudaMemcpyHostToDevice) != cudaSuccess) {
+                err = "diag kv fill: writing a cache failed";
+                return false;
+            }
+        }
+    }
+    if (kt) kt->refill(id_, p1, stream_);   // the hit caches forgotten and filled (the sinks and the ring) from the pool's rows
+    if (m_.mtp()) {   // the MTP block's rows below p1 - 1 are written; the row before it (h_last_) a zero state
+        cudaMemsetAsync(h_last_, 0, (size_t) g_.n_embd * 4, stream_);
+        mtp_next_ = p1 - 1;
+    }
+    win_pos_ = p1;
+    win_rows_ = 0;
+    synth_ = true;
+    if (cudaStreamSynchronize(stream_) != cudaSuccess) {
+        err = "diag kv fill: the hit caches' refill failed";
+        return false;
+    }
+    basalt::log::info("basalt mistral5", "diag kv fill (slot %d): %lld positions in %.0f ms", id_, (long long) p1,
+                      std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
+    return true;
 }
 
 // ---- EMB: the notes' embeddings --------------------------------------------------------------------------------------------

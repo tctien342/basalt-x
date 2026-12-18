@@ -80,6 +80,12 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   MXFP8 rows in its epilogue (no FP32 rows: 1.3 GB less at 8,192 rows, more room for wider chunks), and
   `BASALT_MXFP8_E2M1=1` feeds the MXFP4 codes straight to the block-scaled MMA (e4m3.e2m1) instead of widening them in
   shared memory. Both give the same bits as the default path.
+  `MISTRAL5_DIAG_KV_FILL=T` (a token id; default off), a decode measurement at long context without its prompt: a run of T at
+  the start of a prompt piece (from position 0, or going on with a synthetic conversation) is not read; its positions get
+  synthetic rows (every cache's rows and indexer keys pseudo-random by layer and position, in the host KV pool with the tier),
+  the DeltaProduct states stay zero, the tier's hit caches are filled from the pool as a restore does, and the tokens after
+  the run are read normally. The log says `diag kv fill (slot S): P positions in X ms`. A synthetic conversation is never
+  kept: its checkpoints and parked cells are refused. No text from it means anything.
 - **Decode:** windows of up to 16 rows. The projections read their weights once a window, the experts run grouped by
   expert, the attention splits each row's chosen keys in chunks and merges them, so a row's result does not depend on the
   rows beside it: drafting gives plain decoding's tokens.

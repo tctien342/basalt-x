@@ -177,7 +177,19 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     }
     hist_.resize((size_t) std::min<int64_t>(r.pos, (int64_t) hist_.size()));
     int done = 0;
-    for (int t0 = 0; t0 < r.n_tokens;) {
+    // MISTRAL5_DIAG_KV_FILL=T: a run of T from the conversation's start (or going on with a synthetic one) is not read: its positions
+    // get synthetic rows (diag_fill), the rest of the piece is read after them
+    if (const int T = diag_fill_token(); T >= 0 && (r.pos == 0 || synth_)) {
+        int n = 0;
+        while (n < r.n_tokens && r.tokens[n] == T) ++n;
+        if (n > 0) {
+            if (!prompt_end(err) || !diag_fill(r.pos, n, err)) return {model::Status::Error, "mistral5: " + err};
+            hist_.insert(hist_.end(), r.tokens, r.tokens + n);
+            done = n;
+            if (r.progress) r.progress(n);
+        }
+    }
+    for (int t0 = done; t0 < r.n_tokens;) {
         if (r.stop && r.stop()) break;
         const int64_t at = r.pos + t0;
         const int left = r.n_tokens - t0;
