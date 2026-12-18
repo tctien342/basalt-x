@@ -444,6 +444,7 @@ private:
     bool checkpoint_mount(const ConvCheckpoint& c) override;
     Flow set_sampling() override;
     Flow read_to(int64_t to) override;
+    bool read_through(int64_t at) const override;
     Flow read_windows(int64_t to, int fw);
     basalt::model::Result read_beside(basalt::model::PrefillRequest& pr, bool& failed);
     bool yield_admission();

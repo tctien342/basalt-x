@@ -104,6 +104,12 @@ Flow SessionRequest::prepare_image() {
 
 // Positions at..to: text through the model's prompt path, or a short part before the last token as decode windows,
 // pictures as rows, then the checkpoint of a turn or root part.
+// A model that keeps a mark's state (prefill_marks) reads through a checkpoint, except where the rest is read in windows.
+bool SessionRequest::read_through(int64_t from) const {
+    basalt::model::ModelSession& s = rt_.session();
+    return s.prefill_marks() && !(s.prompt_fold_window() > 1 && n - 1 - from <= kWindowReadMax && req_wread != 0);
+}
+
 Flow SessionRequest::read_to(int64_t to) {
     if (at == read_from) rt_.prefault_during_prefill(n, rt_.active_slot());
     // A shorter admitted request can still owe its first windows. Give it a bounded turn before the parked read.
@@ -293,6 +299,7 @@ Flow SessionRequest::read_to(int64_t to) {
             // beside running slots the chunk reads while their windows go on (read_beside); alone, or a chunk shorter than
             // the model reads beside, it reads at once and the windows run after it
             const bool beside = gs.beside;
+            if (inner_mark > at && inner_mark < end && !beside) pr.mark = inner_mark;
             pr.between = gs.between;
             pr.others = rt_.batch_running();
             pr.whole = req_wread == 0;
@@ -302,6 +309,18 @@ Flow SessionRequest::read_to(int64_t to) {
                 r = beside ? read_beside(pr, failed) : rt_.session().prefill_chunk(pr);
             }
             if (failed) return Flow::error;
+            // the read passed the checkpoint it reads through (the model's kept state there, or the live one at this
+            // chunk's end): taken now, before the next chunk moves it on
+            if (inner_mark > at && inner_mark <= end && r.ok() && !runtime_.halted() &&
+                (give_way.tokens == 0 || at + give_way.tokens >= inner_mark)) {
+                const int64_t m = inner_mark;
+                inner_mark = -1;
+                if (!rt_.checkpoint_at(m, m == root_at ? ConvCheckpoint::kRoot : ConvCheckpoint::kTurnEnd, ids)) {
+                    std::printf("ERR saving a conversation checkpoint failed: %s\n", runtime_.err.c_str());
+                    return Flow::error;
+                }
+                if (m == turn_at && m != root_at && turn_anchor) mark_turn_anchor(runtime_.checks, m);
+            }
             if (r.ok() && give_way.tokens > 0 && !runtime_.halted()) {
                 at = base + give_way.tokens;
                 return park_prompt(give_way.chunk_rows);

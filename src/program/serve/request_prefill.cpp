@@ -116,9 +116,23 @@ Flow Request::read_prompt() {
     prompt_parts_begin();
     std::array<int64_t, 8> stops{root_at, media_prefix_at, media_at, tail_at[0], tail_at[1], mark_at, turn_at, n - 1};
     std::sort(stops.begin(), stops.end());   // (the mark can fall between any two of the others)
-    for (const int64_t to : stops) {
+    // A model that keeps a mark's state (prefill_marks) reads through a text checkpoint stop to the next stop in one pass:
+    // each part's chunk stages the experts off the card again. Not a client's mark (a decision's root is captured there),
+    // and not where the rest is read in windows.
+    const bool marks = runtime_.req_imgs.empty() && ppl == nullptr;
+    for (size_t i = 0; i < stops.size(); ++i) {
+        int64_t to = stops[i];
         if (to <= at) continue;
+        inner_mark = -1;
+        size_t j = i + 1;
+        while (j < stops.size() && stops[j] <= to) ++j;
+        if (marks && j < stops.size() && to != n - 1 && to != mark_at && part_checkpoint(to) && read_through(at)) {
+            inner_mark = to;
+            to = stops[j];
+            i = j;
+        }
         const Flow flow = read_to(to);
+        inner_mark = -1;
         if (flow == Flow::quit) break;   // stopped while reading: the rest of the request runs, and ends as cancelled
         if (flow != Flow::proceed) return flow;
     }

@@ -57,7 +57,7 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go. Shorter reads run
   as decode windows (with experts off the card, a read of up to 1,400 rows; `MISTRAL5_CHUNK_FROM=N` sets that length, read
   once at start). With `MISTRAL5_PEER_PROMPT=1` (read once, default off) and `--gpu a,b` the second card also computes
-  prompt experts: the ones it holds, and a share of the RAM experts that it reads over its own link (`MISTRAL5_PEER_TAKE=P`
+  prompt experts: the ones it holds, and a share of the RAM experts that it reads over its own link (`MISTRAL5_PEER_TAKE=P`, default 50
   sets its percent of them; default 65, measured better than the links' 50 : 50). The model then opens the card's prompt
   share at load (a few hundred MiB taken before its decode slots are sized), the main card stages only its own RAM
   experts, and each layer's rows of the second card come back in one block and are put in the pairs' places. Each row is
@@ -68,6 +68,10 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   its share D layers ahead into a ring of its own tier's slots, lent for the read (`PeerExperts::lend`, given back at
   the read's end), as the main card stages two layers ahead; without it the second card copies a layer's share only
   once that layer's routing is on the host. A layer's share past the ring is copied as before.
+  `MISTRAL5_READ_MARK=1` (default off): a read goes on past a text checkpoint stop in one pass (PrefillRequest::mark):
+  the chunk that holds the stop splits its DeltaProduct scans there and keeps the state at the stop beside the live one,
+  and the server takes the checkpoint from it once the read has passed it; windows stop at the mark. A cold prompt cut
+  at its system prefix then stages the experts off the card once instead of once a part.
   Two measurement switches, read once, default off: `MISTRAL5_PROMPT_FUSE=1` has the experts' up product write relu2 as
   MXFP8 rows in its epilogue (no FP32 rows: 1.3 GB less at 8,192 rows, more room for wider chunks), and
   `BASALT_MXFP8_E2M1=1` feeds the MXFP4 codes straight to the block-scaled MMA (e4m3.e2m1) instead of widening them in

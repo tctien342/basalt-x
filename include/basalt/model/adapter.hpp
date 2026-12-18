@@ -180,6 +180,10 @@ struct PrefillRequest {
     /// Positions between these tokens and the read's stop, -1 unknown. State is saved or resumed only at that stop: a model
     /// may leave rows further back short of its last layers.
     int64_t rows_after = -1;
+    /// Optional, for a model whose prefill_marks() is true: a position inside (pos, pos + n_tokens) whose running state the
+    /// model keeps beside the live one until its next read, for running_state(mark, true): the read goes on past a
+    /// checkpoint in one pass. -1: none.
+    int64_t mark = -1;
     std::function<void(int)> progress;   ///< optional: called with the tokens of this request read so far
     std::function<void(int)> live;       ///< optional: an estimate of the same, from a driver thread, inside a chunk
     std::function<bool()> stop;          ///< optional: true ends the read at a chunk's end; nothing can continue from there
@@ -229,6 +233,8 @@ public:
     virtual int64_t prefill_between_min_rows() const { return 0; }
     /// A text read can return at a committed boundary, keeping the session's KV, running state and draft context.
     virtual bool prefill_yieldable() const { return false; }
+    /// The model keeps the running state at PrefillRequest::mark (a checkpoint the read need not stop at).
+    virtual bool prefill_marks() const { return false; }
     /// True when prefill_chunk accepts mixed text + PrefillImageSpan blocks in a single call.
     virtual bool prefill_mixed_images() const { return false; }
     /// Preferred token span when coalescing mixed text + image blocks (0: engine default).

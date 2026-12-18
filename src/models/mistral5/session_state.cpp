@@ -104,6 +104,30 @@ model::Result Session::running_state(int64_t pos, bool save, core::RunningState&
     s.peer_stream = nullptr;
     s.peer_device = -1;
     s.stream = stream_;
+    if (snap_pos_ >= 0 && pos == snap_pos_) {   // a read's mark that the read went past (PrefillRequest::mark): its kept state
+        if (save) {
+            quiesce();
+            StateHead h;
+            h.mtp_next = snap_mtp_next_;
+            h.has_mtp = m_.mtp() ? 1 : 0;
+            put_state_head(s.head, h);
+            if (state_hash_on()) {
+                cudaStreamSynchronize(stream_);
+                uint64_t d = 1469598103934665603ull;
+                d = digest_dev(d, snap_gs_, gdp_state_floats(g_) * sizeof(float));
+                d = digest_dev(d, snap_conv_, gdp_conv_floats(g_) * sizeof(float));
+                if (m_.mtp() && snap_mtp_next_ > 0) d = digest_dev(d, snap_h_, (size_t) g_.n_embd * sizeof(float));
+                basalt::log::info("basalt mistral5", "state hash: checkpoint saved at %lld: %016llx (mtp_next %lld, the read's mark)",
+                                  (long long) pos, (unsigned long long) d, (long long) snap_mtp_next_);
+            }
+        } else {
+            s.head.assign(kStateHeadBytes, 0);
+        }
+        s.regions.push_back({snap_gs_, gdp_state_floats(g_) * sizeof(float)});
+        s.regions.push_back({snap_conv_, gdp_conv_floats(g_) * sizeof(float)});
+        s.regions.push_back({snap_h_, (size_t) g_.n_embd * sizeof(float)});
+        return {};
+    }
     if (save) {
         // the kept state moves on to `pos` (the last window's first rows, the MTP's rows up to it), then it is what the
         // regions hold
@@ -143,6 +167,7 @@ model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
     win_rows_ = 0;
     mtp_next_ = h.mtp_next;
     stale_ = false;
+    snap_pos_ = -1;
     head_rows_ = 0;
     ds_.pending = 0;
     hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
@@ -289,6 +314,33 @@ bool Session::embed_info(EmbedInfo& info) const {
     info.dim = g_.n_embd;
     info.layers = (int) m_.blocks().size();
     info.tag = emb_tag_;
+    return true;
+}
+
+// The kept state at a read's mark (PrefillRequest::mark), allocated at the first mark.
+bool Session::snap_alloc(std::string& err) {
+    if (snap_gs_ && snap_conv_ && snap_h_) return true;
+    bool ok = true;
+    snap_gs_ = (float*) alloc(gdp_state_floats(g_) * sizeof(float), ok);
+    snap_conv_ = (float*) alloc(gdp_conv_floats(g_) * sizeof(float), ok);
+    snap_h_ = (float*) alloc((size_t) g_.n_embd * sizeof(float), ok);
+    if (!ok) {
+        cudaGetLastError();
+        snap_gs_ = snap_conv_ = snap_h_ = nullptr;
+        err = "out of device memory for the running state at a read's mark";
+        return false;
+    }
+    return true;
+}
+
+// The live state, settled at the mark (a read in windows stops there), as the mark's.
+bool Session::snap_live(std::string& err) {
+    if (!snap_alloc(err)) return false;
+    cudaMemcpyAsync(snap_gs_, gs_, gdp_state_floats(g_) * sizeof(float), cudaMemcpyDeviceToDevice, stream_);
+    cudaMemcpyAsync(snap_conv_, gconv_, gdp_conv_floats(g_) * sizeof(float), cudaMemcpyDeviceToDevice, stream_);
+    cudaMemcpyAsync(snap_h_, h_last_, (size_t) g_.n_embd * sizeof(float), cudaMemcpyDeviceToDevice, stream_);
+    snap_mtp_next_ = mtp_next_;
+    snap_pos_ = mark_;
     return true;
 }
 

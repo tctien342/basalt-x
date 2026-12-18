@@ -163,10 +163,10 @@ bool PromptPath::init_peer(std::string& err) {
     peer_dev_ = tier->peers()[0]->device();
     link_main_ = core::device_rates(main_dev).link_bytes;
     link_peer_ = core::device_rates(peer_dev_).link_bytes;
-    // The second card's percent of the RAM experts: 65 by default (pf2 window, 2026-12-18: the link ratio 50 : 50 read 4K
-    // at 1,865 and 64K at 2,259 tok/s, 35 % 1,317 / 2,021, 65 % 2,401 / 2,367: the main card has the layers' other work and
-    // the rows coming back). MISTRAL5_PEER_TAKE=P (0-100) sets it; anything else keeps 65.
-    long take = 65;
+    // The second card's percent of the RAM experts: 50 by default (pf4 window, 2026-12-18, with the gateless fix: 50 % read
+    // 64K at 1,657 tok/s and 4K at 1,373 against 65 %'s 1,537 / 1,259; pf3: 80 % 1,406 at 64K). MISTRAL5_PEER_TAKE=P
+    // (0-100) sets it; anything else keeps 50.
+    long take = 50;
     if (const char* t = std::getenv("MISTRAL5_PEER_TAKE")) {
         const long p = std::strtol(t, nullptr, 10);
         if (p >= 0 && p <= 100) take = p;
