@@ -3,18 +3,24 @@
 
     session_state_gpu_test.py ENGINE MODEL.basalt [--fixtures DIR] [--tokens N] [--max-new N] [-- ENGINE ARGS...]
 
-Two engine runs, greedy (temperature 0) throughout:
+Greedy (temperature 0), `--diag-tier-frozen` added unless the engine arguments give it (which experts sit on the card never
+changes: the only way two runs of a prompt can give the same bits). Why four engines: a prompt read in chunks (tensor cores) and
+the same rows read in windows (mmvq, a short tail, a continuation) are NOT bit-identical on this model, so a reply after a
+checkpoint, a park or a continuation can differ from a whole-prompt read's by a near-tie flip with nothing wrong in the state.
+The checks that fail the test therefore compare runs that take the SAME reads; the whole-read reference is information.
 
-  REF  `--prompt-cache 0 --conversation-cache-mib 0`: every request reads its whole prompt (nothing restored).
-       A (N tokens), A's next turn (A + A's reply + a question), and B (A's first M tokens + another tail).
-  TEST `--prompt-cache 6 --conversation-cache-mib 2048 --embed-batch 4 --embed-cap 512`:
-       1. A with `mark=M`           a checkpoint at M (the tail of the prompt; N > 8192 also takes the natural tail stops)
+  REF  `--prompt-cache 0 --conversation-cache-mib 0`: A and B read whole (INFO only: how the reads' numerics differ).
+  CTLA `--prompt-cache 6 --conversation-cache-mib 2048 --embed-batch 4 --embed-cap 512`, nothing disturbs it:
+       A with `mark=M` (chunk to M, a tail in windows), then A's next turn live (reuses A + reply).
+  CTLB the same flags, fresh: B (A's first M tokens + another tail) with `mark=M`: the chunk to M and the tail in windows.
+  TEST the same flags:
+       1. A with `mark=M`           = CTLA's reply (the same reads)
        2. EMB probes                the conversation must not notice: ...
-       3. A's next turn (live)      ... its reply equals REF's (embed left the live state alone)
-       4. B                         continues from the checkpoint at M beside A's longer conversation (fork): REUSED >= M,
-                                    reply equals REF's B (running_state/running_restored at a tail checkpoint, positional rows <= M)
+       3. A's next turn (live)      ... its reply = CTLA's (embed left the live state alone), REUSED >= len(A) + len(reply) - 1
+       4. B                         continues from the checkpoint at M beside A's longer conversation (fork): REUSED >= M, its reply
+                                    = CTLB's (the restored checkpoint is the state a read to M leaves)
        5. A's next turn again       B took the session, A was parked (save_cells) and comes back (restore_cells +
-                                    running_restored): REUSED >= len(A) + len(reply), reply equals REF's
+                                    running_restored): REUSED >= len(A) + len(reply) - 1, reply = step 3's
   EMB  determinism (the same text twice: identical), batch vs single (cosine >= 0.999), unit norm, a near-copy closer than an
        unrelated text; prints the cosine table of the layers 1, 11, 22, 33 and 44 (the notes' layer probe: `layer=L` is the state
        after the first L blocks, 44 = the last; 0 = the last).
@@ -152,23 +158,45 @@ def main() -> int:
     question = ids_of(fx / "struct.ids")[:40]
     common = [args.engine, "--model", args.model, "--serve", "--max-context", str(max(16384, n + 4096)), *extra]
 
+    if not any(x == "--diag-tier-frozen" for x in extra):
+        common.append("--diag-tier-frozen")
+    cached = ["--prompt-cache", "6", "--conversation-cache-mib", "2048", "--embed-batch", "4", "--embed-cap", "512"]
+
+    def agree(x: list[int], y: list[int]) -> str:
+        return f"{sum(1 for p, q in zip(x, y) if p == q)} of {max(len(x), len(y))} tokens agree" + ("" if x == y else "; " + first_diff(x, y))
+
     with tempfile.TemporaryDirectory(prefix="basalt_mistral5_state_") as tmp:
         info(f"REF engine: every request reads its whole prompt ({n} tokens)")
         ref = Engine(common + ["--prompt-cache", "0", "--conversation-cache-mib", "0"], Path(tmp) / "ref.log")
         try:
             a_ref, _ = ref.gen(a, k)
-            a2_ref, _ = ref.gen(a + a_ref + question, k)
             b_ref, _ = ref.gen(b, k)
         finally:
             ref.stop()
 
+        info("CTLA engine: A with mark, then A's next turn, nothing else")
+        ctl = Engine(common + cached, Path(tmp) / "ctla.log")
+        try:
+            a_c, _ = ctl.gen(a, k, mark=m)
+            a2_c, rc = ctl.gen(a + a_c + question, k)
+        finally:
+            ctl.stop()
+        info(f"CTLA: A's next turn reused {rc} of {len(a) + len(a_c) + len(question)}")
+
+        info("CTLB engine: B with mark, fresh")
+        ctl = Engine(common + cached, Path(tmp) / "ctlb.log")
+        try:
+            b_c, _ = ctl.gen(b, k, mark=m)
+        finally:
+            ctl.stop()
+
         info("TEST engine: checkpoints, parked conversations, EMB")
-        eng = Engine(common + ["--prompt-cache", "6", "--conversation-cache-mib", "2048", "--embed-batch", "4", "--embed-cap", "512"],
-                     Path(tmp) / "test.log")
+        eng = Engine(common + cached, Path(tmp) / "test.log")
         try:
             check("embed=4,512,3072,44," in eng.info, "INFO announces EMB (batch, cap, dim, 44 blocks, tag)", eng.info.strip()[-80:])
             a0, r0 = eng.gen(a, k, mark=m)
-            check(a0 == a_ref, "A: the first read (with mark) writes the reference's reply", "" if a0 == a_ref else first_diff(a0, a_ref))
+            check(a0 == a_c, "A: the first read (with mark) writes what an undisturbed engine's does", "" if a0 == a_c else first_diff(a0, a_c))
+            info("A against the whole-prompt read: " + agree(a0, a_ref))
 
             # EMB beside the live conversation
             t1, t2, t3 = ids_of(fx / "conv.ids")[:64], ids_of(fx / "prose.ids")[:64], ids_of(fx / "struct.ids")[:64]
@@ -190,16 +218,18 @@ def main() -> int:
             check(cos(last44, v1) > 0.9999, "EMB: layer 44 is the last (layer 0)", f"cos {cos(last44, v1):.6f}")
 
             a2, r2 = eng.gen(a + a0 + question, k)
-            check(a2 == a2_ref and r2 >= len(a) + len(a0) - 1, "A's next turn after EMB: live state untouched, reply equals the reference's",
-                  f"reused {r2}" + ("" if a2 == a2_ref else "; " + first_diff(a2, a2_ref)))
+            check(a2 == a2_c and r2 == rc, "A's next turn after EMB: live state untouched, reply equals an undisturbed engine's",
+                  f"reused {r2} (undisturbed {rc})" + ("" if a2 == a2_c else "; " + first_diff(a2, a2_c)))
+            check(r2 >= len(a) + len(a0) - 1, "A's next turn after EMB: continues the live conversation", f"reused {r2}")
 
             bf, rb = eng.gen(b, k)
             check(rb >= m, "B: continues from the checkpoint at the mark", f"reused {rb} of {len(b)}, mark {m}")
-            check(bf == b_ref, "B: the reply from the checkpoint equals a full read's", "" if bf == b_ref else first_diff(bf, b_ref))
+            check(bf == b_c, "B: the reply from the checkpoint equals a read to the mark's", "" if bf == b_c else first_diff(bf, b_c))
+            info("B against the whole-prompt read: " + agree(bf, b_ref))
 
             a3, r3 = eng.gen(a + a0 + question, k)
             check(r3 >= len(a) + len(a0) - 1, "A's next turn after B: the parked conversation comes back", f"reused {r3} of {len(a) + len(a0) + len(question)}")
-            check(a3 == a2_ref, "A's next turn after B: the reply equals the reference's", "" if a3 == a2_ref else first_diff(a3, a2_ref))
+            check(a3 == a2, "A's next turn after B: the reply equals the one before it", "" if a3 == a2 else first_diff(a3, a2))
         finally:
             eng.stop()
     print("session_state_gpu_test: " + ("PASS" if fails == 0 else f"FAIL ({fails})"))
