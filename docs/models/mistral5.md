@@ -55,7 +55,7 @@ The `mistral5` architecture (code in `src/models/mistral5`):
 - **Prompt:** a read longer than 32 rows runs in chunks of up to 2,048 rows. The MXFP8 projections are W8A8 products on
   the FP8 block-scaled tensor cores (activations rounded to E4M3 per 32 values); the experts are grouped by expert on the
   int8 tensor cores against their MXFP4 bytes in place; the DeltaProduct state is kept as the rows go. Shorter reads run
-  as decode windows (with experts off the card, a read of up to 320 rows; `MISTRAL5_CHUNK_FROM=N` sets that length, read
+  as decode windows (with experts off the card, a read of up to 1,400 rows; `MISTRAL5_CHUNK_FROM=N` sets that length, read
   once at start). With `MISTRAL5_PEER_PROMPT=1` (read once, default off) and `--gpu a,b` the second card also computes
   prompt experts: the ones it holds, and a share of the RAM experts that it reads over its own link (`MISTRAL5_PEER_TAKE=P`
   sets its percent of them; default the links' ratio). The model then opens the card's prompt share at load (a few

@@ -56,14 +56,15 @@ bool Session::prompt_end(std::string& err) {
     return prompt_->end(stream_, err);
 }
 
-// The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about
-// a second when most are off it, the time of some 300 rows in windows), so with experts off the card from kCopiedFrom.
+// The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (47.9 GB
+// over the card's x8 link: 7.8 s whatever the rows, measured with 813 to 2,714 rows), a window read costs 5.4 ms a row
+// (813 rows in 4.4 s, 1,205 in 6.7 s): the two cross at about 1,450 rows, so with experts off the card from kCopiedFrom.
 // MISTRAL5_CHUNK_FROM=N (read once, N >= 1) replaces kCopiedFrom: a measurement knob for where the two paths cross.
 int Session::chunk_from() const {
     static const int kCopiedFrom = [] {
         const char* v = std::getenv("MISTRAL5_CHUNK_FROM");
         const long n = v ? std::strtol(v, nullptr, 10) : 0;
-        return n >= 1 && n <= 1 << 20 ? (int) n : 320;
+        return n >= 1 && n <= 1 << 20 ? (int) n : 1400;
     }();
     return m_.experts()->off_card() ? kCopiedFrom : 2 * kRows;
 }
