@@ -221,21 +221,24 @@ def main() -> int:
               f"copies a layer: off {c_off}, on {c_on}")
 
         # ---- FILL: 4 slots grow together
-        info(f"FILL engine: 4 slots, --max-context 524288, the tier at 2,097,152 cells, {args.fill} tokens each")
+        fill = min(args.fill, 524288 - k)   # prompt + max_new must fit the slot's context
+        info(f"FILL engine: 4 slots, --max-context 524288, the tier at 2,097,152 cells, {fill} tokens each")
         e = None
         try:
             e = Engine(base + ["--max-context", "524288", "--max-running", "4", *on, *cached], tmp / "fill.log")
             logs.append(e.log_path)
             start_copies = copies(e.text())
-            jobs = [(i, prompt(10 + i, args.fill)) for i in range(4)]
+            jobs = [(i, prompt(10 + i, fill)) for i in range(4)]
             toks, secs = e.run(jobs, k)
             check(all(len(toks.get(i, [])) > 0 for i in range(4)), "FILL: every slot's reply is there", f"{secs:.0f} s")
             text = e.text()
             bad = re.findall(r"(?i)out of (?:device |host )?memory|CUDA error|illegal memory|cannot back", text)
             check(not bad, "FILL: no out-of-memory or CUDA error in the engine's log", ", ".join(sorted(set(bad))))
             grown = re.findall(r"elastic KV \(slot (\d): \d+ -> (\d+) positions backed", text)
-            top = {int(s): int(p) for s, p in grown}
-            check(all(top.get(i, 0) >= args.fill for i in range(4)), "FILL: every slot backed its positions", str(top))
+            top: dict[int, int] = {}
+            for s, p in grown:   # the most a slot backed (a later shrink also prints this line)
+                top[int(s)] = max(top.get(int(s), 0), int(p))
+            check(all(top.get(i, 0) >= fill for i in range(4)), "FILL: every slot backed its positions", str(top))
             info("KV tier lines: " + " | ".join(re.findall(r"KV tier: [^\n]*", text)[-2:]))
             full_copies = copies(text, "last")
             # the conversations leave: a short request in every slot trims them
