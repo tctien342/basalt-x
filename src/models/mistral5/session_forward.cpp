@@ -221,7 +221,7 @@ bool Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int ti
     for (int r0 = 0; r0 < rows; r0 += pass) {   // the scores' scratch holds a pass
         const int n = std::min(pass, rows - r0);
         const int g0 = row0 + r0;
-        int32_t* const sel = sel0;   // every pass reuses the same rows: w.sel holds w.pass rows, not a chunk's
+        int32_t* const sel = pass_sel(w.sel, w.pass, g_.top_k, sel_off, rows, pass);   // every pass reuses the segment's rows of w.sel
         idx_scores(w.qf + (size_t) g0 * H * g_.idx_dim, w.qw + (size_t) g0 * H, pos + g0, n, H, g_.top_k, c, keys, w.scores, keys, st);
         idx_topk(w.scores, keys, pos + g0, n, g_.top_k, keys, sel, st);
         if (!select) {

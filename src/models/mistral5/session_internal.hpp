@@ -65,6 +65,15 @@ struct Work {
     size_t region_bytes = 0;
 };
 
+/// The rows of w.sel (`sel`, `sel_rows` = w.pass rows of `top_k`) a sparse-attention pass writes its selection into: every pass of a
+/// segment reuses the segment's rows [sel_off, sel_off + min(rows, pass)) - a prompt chunk runs ceil(rows / pass) passes, and an offset
+/// by each pass's first row wrote past w.sel (C1, Xid 31). nullptr when the segment's rows do not fit w.sel. Pure (state_test).
+inline int32_t* pass_sel(int32_t* sel, int sel_rows, int top_k, int sel_off, int rows, int pass) {
+    const int n = rows < pass ? rows : pass;
+    if (sel_off < 0 || n < 0 || sel_off + n > sel_rows) return nullptr;
+    return sel + (size_t) sel_off * top_k;
+}
+
 /// Elastic KV (default; MISTRAL5_ELASTIC_KV=0 turns it off): the attention caches reserve the whole context's addresses
 /// and back the positions a conversation reaches, in powers of two from kKvBase (an attention row reads every key below
 /// keys_of(), a power of two), lending the tier's copies as they grow; a new conversation gives them back.

@@ -6,11 +6,14 @@
 #include "models/mistral5/embed_pool.hpp"
 #include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/model.hpp"
+#include "models/mistral5/session_internal.hpp"
 #include "models/mistral5/state_layout.hpp"
 
+#include <algorithm>
 #include <cmath>
 #include <cstdio>
 #include <cstring>
+#include <vector>
 
 namespace {
 using namespace basalt::models::mistral5;
@@ -266,7 +269,37 @@ void tier() {
     CHECK(c.pool_bytes() == 8ll * 2097152 * 528 && c.pool_bytes() / (1ll << 30) == 8);   // 2M cells: 8.25 GiB pinned
 }
 
+// The selection rows of a sparse-attention pass (pass_sel): inside w.sel for every pass of a segment that fits, refused otherwise; the
+// pre-fix offset (r0 rows on) runs past w.sel from the second pass of a prompt chunk (C1: 7168 rows, passes of 1024).
+void pass_rows() {
+    constexpr int K = 2048;
+    std::vector<int32_t> buf((size_t) 1024 * K);
+    int checked = 0;
+    for (const int w_pass : {16, 1024})
+        for (const int pass : {1, 4, 16, 1024})
+            for (const int rows : {1, 4, 16, 17, 1024, 1025, 4096, 7168})
+                for (const int sel_off : {0, 4, 12, 13, 1000}) {
+                    if (pass > w_pass) continue;   // (the session's pass is min(w.pass, ...))
+                    int32_t* s = pass_sel(buf.data(), w_pass, K, sel_off, rows, pass);
+                    const bool fits = sel_off + std::min(rows, pass) <= w_pass;
+                    CHECK((s != nullptr) == fits);
+                    if (!s) continue;
+                    for (int r0 = 0; r0 < rows; r0 += pass) {   // each pass's rows [s, s + n * K) inside w.sel's w_pass rows
+                        const int n = std::min(pass, rows - r0);
+                        CHECK(s >= buf.data() && s + (size_t) n * K <= buf.data() + (size_t) w_pass * K);
+                        ++checked;
+                    }
+                }
+    // the C1 shape with the old offset: the second pass already starts at w.sel's end
+    const int w_pass = 1024, rows = 7168, pass = 1024;
+    int past = 0;
+    for (int r0 = 0; r0 < rows; r0 += pass) past += (size_t) r0 * K + (size_t) pass * K > (size_t) w_pass * K;
+    CHECK(past == 6);
+    std::printf("pass rows: %d passes inside w.sel; the old r0 offset runs past it in %d of 7 passes of a 7168-row chunk\n", checked, past);
+}
+
 int main() {
+    pass_rows();
     segs();
     layout();
     pool();
