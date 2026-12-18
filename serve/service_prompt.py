@@ -353,6 +353,12 @@ class ServicePrompt:
             more = type(prompt)(self.tok, prompt.body + line + "\n", plain=[*prompt.plain, (size, size + len(line) + 1)],
                                 clip=prompt.clip, cuts=prompt.cuts)
             more.max_new = prompt.max_new
+            if k0 > 0:
+                # The line is gone from the next turn's prompt, which shares the conversation only up to the generation
+                # prompt: the engine keeps its state there (`mark=`), or the follow-up re-reads back to an older checkpoint.
+                if k0 not in more.cuts:
+                    more.cuts.append(k0)
+                prepared["block_mark"] = len(prompt.body[:k0].encode("utf-8"))
             return more
         except Exception as exc:
             prepared.pop("ctx_line", None)
