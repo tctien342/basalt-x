@@ -95,8 +95,9 @@ class Engine:
             raise RuntimeError(f"engine exited unexpectedly (see {self.log_path})")
         line = line.rstrip("\n")
         f = line.split()
-        if f and f[0] == "BDONE" and len(f) >= 6:
-            self.drafts[int(f[1])] = (int(f[4]), int(f[5]))
+        # BDONE slot produced finish ms drafts_accepted drafts_offered windows ... (ms is a float: "857.9")
+        if f and f[0] == "BDONE" and len(f) >= 7:
+            self.drafts[int(f[1])] = (int(f[5]), int(f[6]))
         if f and f[0] == "REUSED" and len(f) >= 2 and self.admitting >= 0:
             self.reused[self.admitting] = int(f[1])
         return line

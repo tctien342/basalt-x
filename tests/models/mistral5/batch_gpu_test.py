@@ -7,7 +7,8 @@
      composition bitwise its alone run from a fresh start, and the control pass; PASS only on "PASSED" and exit code 0.
   2. tools/batch_identity.py, 1, 2 and 4 slots: every slot's tokens equal its one-slot run (identity of the served tokens), with the
      batch window (default) and with MISTRAL5_BATCH=0 (the slots in turns, P0): INFO the tokens per second of each: S1, S2m, S4x
-     and the batch window's gain over turns. The identity lines are PASS/FAIL; the speed lines are measurements only.
+     and the batch window's gain over turns. The identity lines are PASS/FAIL; the speed lines are measurements only. The identity engines
+     all get `--diag-tier-vram 100` (`--tier-vram N`): without one placement for 1, 2 and 4 slots even a single slot "differs" from its reference.
 
 The engine arguments (after `--`) go to every engine run (e.g. `--gpu 0,1 --gpu-mode peer`); `--diag-tier-frozen` is added to each.
 Exit 0 only when every PASS/FAIL line passes.
@@ -56,11 +57,15 @@ def main() -> int:
     ap.add_argument("--check-tokens", type=int, default=600, help="the prompt of --diag-batch-check")
     ap.add_argument("--tokens", type=int, default=64, help="new tokens a slot in the identity runs")
     ap.add_argument("--prompt-tokens", type=int, default=1024, help="each fixture's first N tokens in the identity runs")
+    ap.add_argument("--tier-vram", type=int, default=100, help="--diag-tier-vram of the identity runs (the same expert placement in every engine)")
     args, extra = ap.parse_known_args()
     if extra and extra[0] == "--":
         extra = extra[1:]
     if "--diag-tier-frozen" not in extra:
         extra = extra + ["--diag-tier-frozen"]
+    # The identity runs compare engines of 1, 2 and 4 slots: pin the VRAM expert copies to the same count in all of them (a different slot count
+    # sizes the tier differently, the experts that sit on the card differ and so do the last bits: a false "DIFFERS" even at one slot).
+    id_extra = extra if "--diag-tier-vram" in extra else extra + ["--diag-tier-vram", str(args.tier_vram)]
     fx = Path(args.fixtures)
 
     with tempfile.TemporaryDirectory(prefix="basalt_mistral5_batch_") as tmp:
@@ -83,7 +88,7 @@ def main() -> int:
             logdir.mkdir()
             rc, out = run([sys.executable, str(ROOT / "tools" / "batch_identity.py"), args.engine, "--model", args.model, "--slots", "1,2,4",
                            "--tokens", str(args.tokens), "--prompt-tokens", str(args.prompt_tokens), "--fixtures", str(fx),
-                           "--log-dir", str(logdir), "--", *extra], env)
+                           "--log-dir", str(logdir), "--", *id_extra], env)
             for line in out.splitlines():
                 if " slots: " in line or "IDENTICAL" in line or "DIFFERS" in line:
                     info(line.strip()[:300])
