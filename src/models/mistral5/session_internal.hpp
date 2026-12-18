@@ -128,6 +128,7 @@ public:
     // the slots take turns (each window is its own decode_window, ModelSession::decode_batch's default), a read goes in parts
     // with the other slots' windows between them (qwen4exp's recipe: two chunks a part, windows for 15% of a part's time)
     int batch_rows() const override { return kRows; }
+    bool slot_logit_bias() const override { return true; }   // each slot is its own Session: its draws_ keep the request's bias (set_logit_bias, active slot at admission)
     int prefill_window_rows() const override { return 2 * PromptPath::kMaxChunk; }
     int prefill_alone_rows() const override { return 0; }
     int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
