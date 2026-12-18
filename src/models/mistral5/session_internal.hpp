@@ -84,6 +84,9 @@ constexpr int64_t kPoolBase = 4096;
 bool elastic_kv(int64_t context);
 /// The positions the caches back at start: the whole context, or kKvBase when elastic.
 int64_t kv_start_positions(int64_t context);
+/// MISTRAL5_DIAG_KV_FILL=T (read once; default off, -1): the token whose run at the start of a prompt piece is filled with synthetic
+/// rows instead of read (Session::diag_fill), a decode measurement at long context without its prompt.
+int diag_fill_token();
 
 /// The forward's scratch of `R` rows for `context` positions: taken into `bufs`, or (bufs null) only counted into `bytes`.
 bool work_layout(Work& w, const Geometry& g, int R, int64_t context, std::vector<void*>* bufs, uint64_t* bytes);
@@ -236,6 +239,10 @@ private:
     bool unlend(std::string& err);
     /// `kv`'s cells (positions of each layer) written into the backed caches.
     bool upload_cells(const std::vector<core::ConversationKv>& kv, int64_t positions, std::string& err);
+    /// MISTRAL5_DIAG_KV_FILL: positions [pos0, pos0 + n) (backed) written with synthetic rows (every cache's rows and indexer keys,
+    /// pseudo-random by layer and position, no NaN), the DeltaProduct states as they stand (zero from a conversation's start), the
+    /// hit caches filled from the pool as a restore does: the conversation stands at pos0 + n, marked synthetic (synth_).
+    bool diag_fill(int64_t pos0, int n, std::string& err);
     /// Waits for another session's drafter chain still running on the shared doorbell and tier (their results stay in its
     /// ds_): the sessions' windows, reads and drafts take turns.
     void quiesce();
@@ -348,6 +355,7 @@ private:
     uint64_t stage_n_ = 0;
     std::vector<int32_t> hist_;
     bool stale_ = false;
+    bool synth_ = false;   // MISTRAL5_DIAG_KV_FILL: rows of the conversation are synthetic: no checkpoint, no parked cells (Refused)
     core::HeadDraws draws_;
     int32_t* d_hist_ = nullptr;
     size_t d_hist_len_ = 0;
