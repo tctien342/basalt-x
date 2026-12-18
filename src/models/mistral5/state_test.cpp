@@ -175,6 +175,12 @@ void flags() {
     }
     CHECK(basalt::model::find_flag("--kv-pool-mib", "mistral5") != nullptr);
     CHECK(basalt::model::find_flag("--kv-pool-mib", "qwen4exp") == nullptr);   // mistral5's own
+    // the slots' own flag: the engine refuses an unknown flag at once, so a table that left mistral5 out (it batches since the slots
+    // landed) fails every `--max-running N` start before it loads
+    CHECK(basalt::model::find_flag("--max-running", "mistral5") != nullptr);
+    CHECK(basalt::model::find_flag("--max-running", "glm5next") == nullptr);   // a model of one slot has no slot flags
+    CHECK(basalt::model::find_flag("--kv-host-cells", "mistral5") != nullptr);
+    CHECK(basalt::model::find_flag("--kv-host-cells", "qwen4exp") == nullptr);
 }
 
 }  // namespace
