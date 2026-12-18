@@ -236,16 +236,17 @@ class ServiceCore:
         return row
 
     def think_close_id(self) -> int:
-        """The token id that closes a thinking block (`</think>`): one token in this vocabulary."""
-        ids = self.tok.encode("</think>", parse_special=True)
+        """The token id that closes a thinking block (the dialect's `reasoning_close`, `</think>` for Qwen): one token in this vocabulary."""
+        close = self.dialect.reasoning_close.strip() or "</think>"
+        ids = self.tok.encode(close, parse_special=True)
         if not ids:
-            raise ValueError("thinking_temperature: </think> does not encode to any token")
+            raise ValueError(f"thinking_temperature: {close} does not encode to any token")
         return int(ids[-1])
 
     def think_close_seq(self) -> list[int]:
-        """The closing tag spelled as ordinary tokens (`</think>` with parse_special off), for a
+        """The closing tag spelled as ordinary tokens (parse_special off), for a
         model that writes the tag with its own pieces rather than one added special token."""
-        return list(self.tok.encode("</think>", parse_special=False))
+        return list(self.tok.encode(self.dialect.reasoning_close.strip() or "</think>", parse_special=False))
 
     @property
     def tok(self):

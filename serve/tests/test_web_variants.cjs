@@ -25,6 +25,12 @@ assert.deepEqual(split("qwen4-35b-uncen-writer:looped", Q4), { name: "uncen-writ
 assert.deepEqual(split(Q4, Q4), { name: "base", parts: ["base"], tag: "", ctx: "" });
 assert.deepEqual(split("qwen4", Q4), { name: "qwen4", parts: ["qwen4"], tag: "", ctx: "" });
 assert.deepEqual(split("qwen4-35b-base:looped", Q4), { name: "base", parts: ["base"], tag: "looped", ctx: "" });
+// Mistral 5 Nano aliases split the same way: the stem is the engine model's own
+const M5 = "mistral5-nano-base";
+assert.deepEqual(split(M5, M5), { name: "base", parts: ["base"], tag: "", ctx: "" });
+assert.deepEqual(split("mistral5-nano-base-256k", M5), { name: "base", parts: ["base"], tag: "", ctx: "256k" });
+assert.deepEqual(split("mistral5-nano-writer", M5), { name: "writer", parts: ["writer"], tag: "", ctx: "" });
+assert.deepEqual(split("qwen4-35b-base", M5), { name: "qwen4-35b-base", parts: ["qwen4-35b-base"], tag: "", ctx: "" });
 // no engine model yet: the id as it is
 assert.deepEqual(split("qwen4-35b-multi", undefined), { name: "qwen4-35b-multi", parts: ["qwen4-35b-multi"], tag: "", ctx: "" });
 console.log("ok");
