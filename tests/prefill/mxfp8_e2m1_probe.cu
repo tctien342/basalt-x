@@ -20,6 +20,7 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <set>
 #include <vector>
 
 #if __has_include("basalt/prefill/moe_mxfp8.hpp")
@@ -256,6 +257,30 @@ bool phase3() {
         }
         std::printf("phase 3 trial %d: n=%d %s [%lld x %lld] pairs=%lld: %zu words differ, %zu unwritten\n", trial, n,
                     gather ? "gather" : "rows  ", (long long) w_rows, (long long) w_cols, (long long) m.pairs, diff, unwritten);
+        // where they differ and by how much: ulps apart (a sum's order) or far (a wrong operand)
+        {
+            int64_t most = 0;
+            int shown = 0;
+            std::set<int64_t> pairs_hit, cols_hit;
+            for (size_t i = 0; i < cnt; ++i) {
+                if (h0[i] == h1[i] || h0[i] == 0xFFFFFFFFu || h1[i] == 0xFFFFFFFFu) continue;
+                const int64_t a = (int32_t) h0[i] < 0 ? (int64_t) 0x80000000u - (int64_t) h0[i] : (int64_t) h0[i];
+                const int64_t b = (int32_t) h1[i] < 0 ? (int64_t) 0x80000000u - (int64_t) h1[i] : (int64_t) h1[i];
+                const int64_t ulp = a > b ? a - b : b - a;
+                most = std::max(most, ulp);
+                pairs_hit.insert((int64_t) (i / (size_t) w_rows));
+                cols_hit.insert((int64_t) (i % (size_t) w_rows));
+                if (shown++ < 6) {
+                    float x, y;
+                    std::memcpy(&x, &h0[i], 4);
+                    std::memcpy(&y, &h1[i], 4);
+                    std::printf("  pair %lld col %lld (col %% 128 = %lld): widen %.9g direct %.9g, %lld ulp\n", (long long) (i / (size_t) w_rows),
+                                (long long) (i % (size_t) w_rows), (long long) (i % (size_t) w_rows % 128), x, y, (long long) ulp);
+                }
+            }
+            if (diff)
+                std::printf("  most %lld ulp; %zu pairs, %zu columns hit\n", (long long) most, pairs_hit.size(), cols_hit.size());
+        }
         bad_total += (diff != 0) + (unwritten != 0) + (cnt == 0);
     }
     std::printf("phase 3: %s\n", bad_total ? "FAIL" : "ok");
