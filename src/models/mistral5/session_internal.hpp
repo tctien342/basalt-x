@@ -15,7 +15,9 @@
 #include "basalt/core/head_draws.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "basalt/model/adapter.hpp"
+#include "basalt/model/batch_driver.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
+#include "models/mistral5/batch_segs.hpp"
 #include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/model.hpp"
 #include "models/mistral5/prompt.hpp"
@@ -94,7 +96,16 @@ struct Drafts {
     int pending = 0;
 };
 
-class Session final : public model::ModelSession {
+class Session;
+
+/// One segment of the batch window being launched: its session, its rows (row0 ..), the rows that take the head and its keys' bound.
+struct BatchSeg {
+    Session* s = nullptr;
+    int row0 = 0, rows = 0, head = 0;
+    int64_t keys = 0;
+};
+
+class Session final : public model::BatchSession {
 public:
     /// Slot `id` of the model's sessions; its window scratch is the model's (windows of the sessions run one at a time).
     Session(Mistral5Model& m, int id) : m_(m), g_(m.geo()), id_(id), w_(m.window_work()), logit_rows_(m.logit_rows()) {}
@@ -169,7 +180,15 @@ private:
     /// ensure_positions without the lent conversation's return (the return itself backs its cells through this).
     bool grow_positions(int64_t positions, std::string& err);
     /// The positions a session backs first (kPoolBase with a pool, else kKvBase).
-    int64_t kv_base() const { return m_.kv_pooled() ? kPoolBase : kKvBase; }
+    int64_t kv_base() const { return m_.kv_pooled() || m_.kv_tier() ? kPoolBase : kKvBase; }
+    /// What a grow or a shrink of the host KV tier's card state does with the expert tier (empty without one).
+    Lender tier_lender();
+    /// The sparse-attention layer `state`'s index in the host KV tier when its cache is the tier's (-1: a plain cache: no tier, or the
+    /// notes embedding's private pass).
+    int tier_layer(int state) const {
+        const KvTier* kt = m_.kv_tier();
+        return kt && caches_[(size_t) state].kv == kt->cache_rows(id_, state) ? state : -1;
+    }
     /// The bytes of cells every cache backs now.
     uint64_t backed_bytes() const;
     /// A lent conversation's cells back from the shelf (kv_lend); false with `err` leaves it lent.
@@ -188,10 +207,33 @@ private:
     void mx8(Work& w, const Mx8& m, const float* x, int rows, float* y, bool quantize = true);
     /// y [rows][ld_y] = x [rows][K] . w^T, w BF16 [n_out][K]: a window's on the BF16 GEMV, a prompt chunk's on the tensor cores.
     void bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* x, int rows, float* y, int64_t ld_y);
-    void body(Work& w, int rows, int head, int64_t keys, bool window);
-    void gdp(Work& w, const BlockWeights& b, int rows, bool window);
-    void sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos, int64_t keys,
-              float* out);
+    /// The blocks and the head over `rows` rows; with `segs` (a batch window) the launches of the sessions' own state run a
+    /// segment each and the head's rows go to the model's batch logits, every other launch is once over all rows.
+    void body(Work& w, int rows, int head, int64_t keys, bool window, const BatchSeg* segs = nullptr, int nsegs = 0);
+    void gdp(Work& w, const BlockWeights& b, int rows, bool window, const BatchSeg* segs = nullptr, int nsegs = 0);
+    /// This session's window rows [row0, row0 + rows) of a DeltaProduct layer: from its kept state, its records and its window's
+    /// end state, on `st` (a batch window's leader's stream).
+    void gdp_record(Work& w, const BlockWeights& b, int row0, int rows, cudaStream_t st);
+    void sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, const float* x, int rows, const int32_t* pos,
+              int64_t keys, float* out);
+    /// The products of the rows' attention inputs `x`, once over all rows (the keys', values', indexer's).
+    void sdsa_project(Work& w, const SdsaWeights& s, const float* x, int rows, bool keys_only);
+    /// The ONE launch group of a layer's attention for a session's rows [row0, row0 + rows) (positions `pos` + row0): the rows'
+    /// keys into this session's cache `c`, the indexer's scores, top_k and the attend over `keys`. A host KV tier hooks between
+    /// the top_k and the attend (selected rows, hits and misses, a gather); nothing else of a layer's attention is per session.
+    /// `tier_layer` >= 0: the cache is the host KV tier's (its layer): the rows go to the staging, are committed to the pool and the hit
+    /// cache, and the attend runs over the hit cache through kvt_select's index list.
+    /// `sel_off` rows of w.sel (and of the tier's index list) come before this segment's; `defer` (a tier, rows within one select): stop after top_k,
+    /// fill *defer for kvt_select_batch and return true, the attend following in sdsa_seg_attend (`defer_i`: the segment's ordinal, its select scratch).
+    bool sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, int row0, int rows, const int32_t* pos, int64_t keys,
+                  bool keys_only, cudaStream_t st, int sel_off, KvtSelSeg* defer, int defer_i);
+    void sdsa_seg_attend(Work& w, const SdsaWeights& s, int tier_layer, int row0, int rows, const int32_t* pos, int64_t keys, const KvtSelSeg& d,
+                         cudaStream_t st);
+    /// A prompt chunk's pass over the host KV tier: the union of the selections gathered once (kvt_union), the attend over it.
+    void tier_attend_union(Work& w, const SdsaWeights& s, int tier_layer, int g0, int n, const int32_t* pos, int32_t* sel, int64_t keys,
+                           cudaStream_t st);
+    /// A batch window's layer of attention over the segments (the tier's selects in one launch).
+    void sdsa_batch(Work& w, const BlockWeights& b, const BatchSeg* segs, int nsegs, const int32_t* pos);
     void sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                    bool keys_only);
     void moe(Work& w, const MoeWeights& mw, const float* x, int rows, bool ring, float* out);
@@ -203,7 +245,20 @@ private:
     bool chunk(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, std::string& err);
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out);
-    const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, std::string& err);
+    const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, std::string& err, cudaStream_t st = nullptr);
+    void stage_rows(Work& w, const int32_t* tokens, const int32_t* positions, int rows);
+    // session_batch.cpp: the BatchSession hooks (model::batch_driver.hpp)
+    const char* batch_name() const override { return "mistral5"; }
+    int64_t batch_context() const override { return m_.context(); }
+    model::BatchShared& batch_shared() override { return m_.batch_shared(); }
+    cudaStream_t batch_stream() const override { return stream_; }
+    bool batch_ready() const override { return m_.batch_on(); }
+    bool batch_reserve(const model::DecodeRequest& r, std::string& err) override;
+    bool batch_stage(const model::BatchView& v, model::GraphLru<core::CapturedGraph>::Key& key, std::string& err) override;
+    bool batch_forward(const model::BatchView& v, std::string& err) override;
+    void batch_take(const model::BatchView& v, int i) override;
+    const int32_t* batch_draw(const model::BatchView& v, int i, std::string& err) override;
+    bool batch_end(std::optional<cudaError_t> synced) override;
     // session_state.cpp
     bool embed_init(std::string& err);
     bool embed_text(const std::vector<int32_t>& text, bool mean, const std::function<bool()>& stop, float* out, std::string& err);
@@ -263,6 +318,7 @@ private:
     std::string emb_tag_;
     int cut_blocks_ = -1;
     bool no_mtp_ = false;
+    std::vector<BatchSeg> bsegs_;             // the batch window in flight, on its leader
 };
 
 }  // namespace basalt::models::mistral5

@@ -8,6 +8,7 @@
 #include "models/mistral5/session_internal.hpp"
 #include "models/mistral5/state_layout.hpp"
 
+#include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -59,7 +60,12 @@ model::PeerHooks* Mistral5Model::peer() const { return tier_.get(); }
 // and a window keeps nothing in it past its own call.
 bool Mistral5Model::window_init(std::string& err) {
     if (win_->streams) return true;
-    if (!work_layout(*win_, pack_.geo, kRows, ctx_, &win_bufs_, nullptr)) {
+    bool ok = work_layout(*win_, pack_.geo, kRows, ctx_, &win_bufs_, nullptr);
+    if (ok && slots_ > 1) {   // the batch window's head rows (a lone slot never batches)
+        bt_logits_ = (float*) core::device_take(win_bufs_, (size_t) kRows * pack_.geo.n_vocab * 4, ok);
+    }
+    if (!ok) {
+        cudaGetLastError();
         *win_ = Work{};
         err = "out of device memory for the forward's scratch";
         return false;
@@ -311,29 +317,66 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     kv_per_pos_ = cell_bytes_a_position(g, kv_, mtp_);
     const char* sl = std::getenv("MISTRAL5_SLOT_LEND");
     lend_ = sl && sl[0] == '1';
+    const char* bt = std::getenv("MISTRAL5_BATCH");
+    batch_on_ = !(bt && bt[0] == '0');
+    // the host KV tier (--kv-host-cells): the attention rows of every slot in one pinned pool, the card keeping the indexer keys and a
+    // hit cache; it takes the place of the KV pool (the budget counts its cells)
+    const bool tier_on = req.kv_host_cells > 0;
+    if (tier_on && kv_ != KvFmt::Fp8) return fail("--kv-host-cells needs the fp8 KV (not --kv int8)");
+    if (tier_on && !core::vmm::supported()) return fail("--kv-host-cells needs virtual memory management");
+    KvTierConfig tc;
+    if (tier_on) {
+        const int64_t page = tc.shape.page_cells;
+        tc.layers = g.sdsa_layers();
+        tc.slots = slots_;
+        tc.max_positions = want;
+        tc.pool_cells = std::min<int64_t>(req.kv_host_cells, (int64_t) slots_ * ((want + page - 1) / page * page));
+        tc.stage_rows = PromptPath::kMaxChunk;
+    }
     uint64_t pool = 0;   // every slot at the whole context is the most it can hold
-    if (elastic_kv(want) && req.kv_pool_mib > 0)
-        pool = std::min<uint64_t>((uint64_t) req.kv_pool_mib * kMiB, (uint64_t) slots_ * (uint64_t) want * kv_per_pos_);
+    if (!tier_on && elastic_kv(want) && req.kv_pool_mib > 0)   // (the clamp counts each cache array's granule rounding: state_layout.hpp)
+        pool = kv_pool_cap((uint64_t) req.kv_pool_mib, slots_, g, kv_, mtp_, want, core::vmm::supported() ? core::vmm::granularity() : 0);
     const uint64_t need = session_bytes(g, want, kv_, mtp_, req.embed_batch > 0 ? std::min<int64_t>(req.embed_cap, kEmbedMaxCap) : 0,
-                                        slots_, pool > 0) + ((vr && vr[0] == '1') ? vision_room : 0);
+                                        slots_, pool > 0 || tier_on, tier_on) + ((vr && vr[0] == '1') ? vision_room : 0);
     reserve_mib_ = reserve.mib;
-    if (need + pool + (uint64_t) reserve.mib * kMiB > free_b)
+    const uint64_t tier_fixed = tier_on ? tier_fixed_card_bytes(tc) : 0;
+    const char* kf = std::getenv("MISTRAL5_KV_FLOOR");
+    floor_ = pool > 0 && kf && kf[0] == '1';
+    const uint64_t held = floor_ ? pool : 0;   // (only a floor takes the card's bytes at the start)
+    if (need + held + tier_fixed + (uint64_t) reserve.mib * kMiB > free_b)
         return {model::Status::Error, core::refuse_settings("--max-context " + std::to_string(want) + " with " + std::to_string(slots_) +
                                                             " slot(s) needs " + std::to_string(need >> 20) + " MiB" +
-                                                            (pool > 0 ? " and a KV pool of " + std::to_string(pool >> 20) + " MiB" : std::string()) + ", " +
+                                                            (held > 0 ? " and a KV pool of " + std::to_string(held >> 20) + " MiB" : std::string()) + ", " +
                                                             std::to_string(free_b >> 20) +
                                                             " MiB available; lower --max-context, --max-running or --kv-pool-mib, or use --kv int8")};
     ctx_ = want;
     if (pool > 0) {   // a floor of pages for the slots' caches: the tier then sizes its copies beside it
         const uint64_t gran = core::vmm::supported() ? core::vmm::granularity() : 0;
         if (gran == 0) return fail("--kv-pool-mib needs virtual memory management (use --kv-pool-mib 0)");
-        if (!kv_res_.hold(pool, gran, core::vmm_page_source(), err)) return fail("the KV pool: " + err);
         pooled_ = true;
-        basalt::log::info("basalt mistral5", "KV pool: %.0f MiB held for %d slot(s) (%.0f thousand positions at %llu bytes)",
-                          (double) kv_res_.floor_bytes() / (double) kMiB, slots_,
-                          (double) kv_res_.floor_bytes() / (double) kv_per_pos_ / 1000.0, (unsigned long long) kv_per_pos_);
+        if (floor_) {
+            if (!kv_res_.hold(pool, gran, core::vmm_page_source(), err)) return fail("the KV pool: " + err);
+            basalt::log::info("basalt mistral5", "KV pool: %.0f MiB held for %d slot(s) (%.0f thousand positions at %llu bytes)",
+                              (double) kv_res_.floor_bytes() / (double) kMiB, slots_,
+                              (double) kv_res_.floor_bytes() / (double) kv_per_pos_ / 1000.0, (unsigned long long) kv_per_pos_);
+        } else {
+            basalt::log::info("basalt mistral5", "KV budget: %.0f MiB for %d slot(s) (%.0f thousand positions at %llu bytes), backed as positions are "
+                              "reached, nothing held at start", (double) pool / (double) kMiB, slots_,
+                              (double) pool / (double) kv_per_pos_ / 1000.0, (unsigned long long) kv_per_pos_);
+        }
     }
-    kv_budget_.open(pooled_ ? kv_res_.floor_bytes() : 0, slots_);
+    if (tier_on) {   // before the expert copies are sized: its fixed card bytes and 8 GiB of page-locked RAM
+        kvt_ = std::make_unique<KvTier>();
+        if (!kvt_->open(tc, err)) {
+            kvt_.reset();
+            return fail("the host KV tier: " + err);
+        }
+        basalt::log::info("basalt mistral5", "KV tier: %.2f GiB of page-locked RAM (%lld cells of %d layers), hit cache %d sinks + %d ring + %d "
+                          "LRU rows a layer and slot, %.0f MiB fixed on the card (--kv-pool-mib is not used)",
+                          (double) kvt_->pool().bytes() / (double) kGiB, (long long) tc.pool_cells, tc.layers, tc.shape.sinks, tc.shape.ring,
+                          tc.shape.lru, (double) tier_fixed / (double) kMiB);
+    }
+    kv_budget_.open(tier_on ? (uint64_t) tc.pool_cells : pooled_ ? pool : 0, slots_);   // (the tier's budget is in positions)
     if (!open_tier(req, need, free_b, reads, err)) return fail(err);
     uint64_t on_card = 0;
     for (const core::ExpertTier::CardSlots& c : tier_->slots_by_card()) on_card += c.bytes;
@@ -345,6 +388,24 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
                       (double) V * E * 2 / (double) kGiB, embd_host_ ? "RAM" : "VRAM", (long long) ctx_,
                       kv_ == KvFmt::Fp8 ? "fp8" : "int8", mtp_ ? (", MTP drafts " + std::to_string(drafts_)).c_str() : "");
     return {};
+}
+
+void Mistral5Model::tier_note(int tokens) const {
+    if (!kvt_) return;
+    tier_tokens_ += tokens;
+    if (tier_tokens_ < 512) return;
+    const TierStats s = kvt_->read_stats();
+    const TierStats d{s.calls - tier_last_.calls,       s.entries - tier_last_.entries,           s.sink_hits - tier_last_.sink_hits,
+                      s.ring_hits - tier_last_.ring_hits, s.lru_hits - tier_last_.lru_hits,       s.miss_entries - tier_last_.miss_entries,
+                      s.fetched_rows - tier_last_.fetched_rows, s.errors - tier_last_.errors};
+    const double e = std::max<double>(1.0, (double) d.entries);
+    basalt::log::info("basalt mistral5", "KV tier: %lld tokens: %.1f KiB/token fetched over PCIe (%llu rows), hits sink %.1f%% ring %.1f%% LRU %.1f%%, "
+                      "misses %.2f%%, %llu errors",
+                      (long long) tier_tokens_, (double) d.fetched_rows * kTierRowBytes / 1024.0 / (double) tier_tokens_,
+                      (unsigned long long) d.fetched_rows, 100.0 * (double) d.sink_hits / e, 100.0 * (double) d.ring_hits / e,
+                      100.0 * (double) d.lru_hits / e, 100.0 * (double) d.miss_entries / e, (unsigned long long) d.errors);
+    tier_last_ = s;
+    tier_tokens_ = 0;
 }
 
 // The tier: copies of the experts on the card beside what the context needs (every expert in RAM where it holds them),
@@ -415,6 +476,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest&, std::vector<std::
     std::string err;
     if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err)))
         return {model::Status::Error, "mistral5: " + err};
+    bshared_.set_slots(slots_);
     // one prompt path for the slots; each session takes its turn on it and ends it before it decodes (Session::prompt_end)
     path_ = std::make_unique<PromptPath>(*this);
     if (!path_->init(err)) return {model::Status::Error, "mistral5: " + err};

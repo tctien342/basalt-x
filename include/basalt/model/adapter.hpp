@@ -127,6 +127,7 @@ struct LoadRequest {
     bool diag_mtp_drafter = false;    ///< diagnostic: a dense pack's MTP layer drafts even where it also has a block drafter
     int64_t embed_batch = 0;          ///< --embed-batch: texts an EMB call takes at most (0: EMB off), for a model that has EMB
     int64_t embed_cap = 256;          ///< --embed-cap: tokens of an EMB text at most
+    int64_t kv_host_cells = 0;        ///< --kv-host-cells: cells of the host KV tier's pool (0: no tier), for a model that takes it
     int64_t kv_pool_mib = 5120;       ///< --kv-pool-mib: the MiB of KV all slots back together (0: no budget), for a model that takes it
 };
 

@@ -10,8 +10,8 @@ checkpoint, a park or a continuation can differ from a whole-prompt read's by a 
 The checks that fail the test therefore compare runs that take the SAME reads; the whole-read reference is information.
 
   REF  `--prompt-cache 0 --conversation-cache-mib 0`: A and B read whole (INFO only: how the reads' numerics differ).
-  CTLA `--prompt-cache 6 --conversation-cache-mib 2048 --embed-batch 4 --embed-cap 512`, nothing disturbs it:
-       A with `mark=M` (chunk to M, a tail in windows), then A's next turn live (reuses A + reply).
+  CTLA `--prompt-cache 6 --conversation-cache-mib 2048 --embed-batch 4 --embed-cap 512`: A with `mark=M` (chunk to M, a tail in
+       windows), the same EMB requests as TEST, then A's next turn live (reuses A + reply).
   CTLB the same flags, fresh: B (A's first M tokens + another tail) with `mark=M`: the chunk to M and the tail in windows.
   TEST the same flags:
        1. A with `mark=M`           = CTLA's reply (the same reads)
@@ -26,6 +26,11 @@ The checks that fail the test therefore compare runs that take the SAME reads; t
        after the first L blocks, 44 = the last; 0 = the last).
 
 The fixtures are the token ids of data/bench/mistral5 (conv, prose, struct, prefill); the prompt is their ids cycled to N tokens.
+What can fail the test is the STATE, through digests the engine logs (MISTRAL5_STATE_HASH, set here): the running state (and the cells
+around EMB) is the same after EMB as before, the checkpoint a fork restores is the one saved at the mark, and equals a fresh read's.
+The replies are compared as INFO with which experts sat on the card after each read: the prompt path's lend and take-back moves them
+(--diag-tier-frozen only stops promotions), an expert off the card is computed on the CPU, so two runs of one prompt agree to the bit
+only where the placement does.
 Exit 0 only when every check passes; each line says PASS, FAIL or INFO.
 """
 from __future__ import annotations
@@ -33,6 +38,8 @@ from __future__ import annotations
 import argparse
 import base64
 import math
+import os
+import re
 import struct
 import subprocess
 import sys
@@ -62,8 +69,11 @@ def ids_of(path: Path) -> list[int]:
 
 class Engine:
     def __init__(self, cmd: list[str], log_path: Path):
+        self.log_path = log_path
         self.log = open(log_path, "w")
-        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1)
+        # MISTRAL5_STATE_HASH: the engine logs a digest of the running state at a checkpoint's save and restore and around EMB
+        self.p = subprocess.Popen(cmd, stdin=subprocess.PIPE, stdout=subprocess.PIPE, stderr=self.log, text=True, bufsize=1,
+                                  env={**os.environ, "MISTRAL5_STATE_HASH": "1"})
         self.info = ""
         while True:
             line = self.p.stdout.readline()
@@ -118,6 +128,19 @@ class Engine:
             vecs.append(list(struct.unpack(f"<{len(raw) // 4}f", raw)))
         return vecs
 
+    def hashes(self, what: str, pos: int | None = None) -> list[str]:
+        """The state digests the engine logged for `what` ("checkpoint saved", "checkpoint restored") at `pos`, in order."""
+        pat = re.compile(r"state hash: " + what + (r" at %d: ([0-9a-f]{16})" % pos if pos is not None else r" at \d+: ([0-9a-f]{16})"))
+        return [m.group(1) for line in self.log_path.read_text(errors="replace").splitlines() if (m := pat.search(line))]
+
+    def embed_states(self) -> list[str]:
+        """What the engine logged after each EMB: "same" or "DIFFERENT" (its live state before and after)."""
+        return re.findall(r"state hash: embed live state .* \((same|DIFFERENT)\)", self.log_path.read_text(errors="replace"))
+
+    def placements(self) -> list[str]:
+        """Which experts sat on the card after each read (the prompt path's lend and take-back moves them)."""
+        return re.findall(r"state hash: prompt path ended, (\d+) experts on the card, placement ([0-9a-f]{16})", self.log_path.read_text(errors="replace"))
+
     def stop(self) -> None:
         try:
             self.send("QUIT")
@@ -135,6 +158,28 @@ def cos(a: list[float], b: list[float]) -> float:
 def first_diff(a: list[int], b: list[int]) -> str:
     n = next((i for i, (x, y) in enumerate(zip(a, b)) if x != y), min(len(a), len(b)))
     return f"first difference at token {n}: {a[n:n + 6]} against {b[n:n + 6]}"
+
+
+def emb_probes(eng: "Engine", fx: Path, verify: bool) -> None:
+    """The EMB requests of the test (the same on every engine of one history); with `verify` their checks run too."""
+    t1, t2, t3 = ids_of(fx / "conv.ids")[:64], ids_of(fx / "prose.ids")[:64], ids_of(fx / "struct.ids")[:64]
+    v1 = eng.emb([t1])[0]
+    v1b = eng.emb([t1])[0]
+    pair = eng.emb([t1, t2])
+    near = eng.emb([t1[:-3]])[0]
+    far = eng.emb([t3])[0]
+    layers = {layer: eng.emb([t1, t2, t3], layer=layer) for layer in (1, 11, 22, 33, 44)}
+    last44 = eng.emb([t1], layer=44)[0]
+    if not verify:
+        return
+    check(v1 == v1b, "EMB: the same text twice gives the same vector")
+    check(abs(math.sqrt(sum(x * x for x in v1)) - 1.0) < 1e-4, "EMB: unit norm")
+    check(cos(pair[0], v1) >= 0.999, "EMB: a text in a batch of two matches its own", f"cos {cos(pair[0], v1):.6f}")
+    check(cos(v1, near) > cos(v1, far), "EMB: a near-copy is closer than an unrelated text", f"near {cos(v1, near):.4f} far {cos(v1, far):.4f}")
+    for layer, vl in layers.items():
+        info(f"layer {layer:2d}: cos(conv,prose) {cos(vl[0], vl[1]):.4f}  cos(conv,struct) {cos(vl[0], vl[2]):.4f}  "
+             f"cos(prose,struct) {cos(vl[1], vl[2]):.4f}")
+    check(cos(last44, v1) > 0.9999, "EMB: layer 44 is the last (layer 0)", f"cos {cos(last44, v1):.6f}")
 
 
 def main() -> int:
@@ -178,7 +223,9 @@ def main() -> int:
         ctl = Engine(common + cached, Path(tmp) / "ctla.log")
         try:
             a_c, _ = ctl.gen(a, k, mark=m)
+            emb_probes(ctl, fx, False)   # (the same history as the TEST engine's: its EMB requests move which experts sit on the card)
             a2_c, rc = ctl.gen(a + a_c + question, k)
+            mark_ctla = ctl.hashes("checkpoint saved", m)
         finally:
             ctl.stop()
         info(f"CTLA: A's next turn reused {rc} of {len(a) + len(a_c) + len(question)}")
@@ -187,6 +234,7 @@ def main() -> int:
         ctl = Engine(common + cached, Path(tmp) / "ctlb.log")
         try:
             b_c, _ = ctl.gen(b, k, mark=m)
+            mark_ctlb = ctl.hashes("checkpoint saved", m)
         finally:
             ctl.stop()
 
@@ -198,34 +246,33 @@ def main() -> int:
             check(a0 == a_c, "A: the first read (with mark) writes what an undisturbed engine's does", "" if a0 == a_c else first_diff(a0, a_c))
             info("A against the whole-prompt read: " + agree(a0, a_ref))
 
-            # EMB beside the live conversation
-            t1, t2, t3 = ids_of(fx / "conv.ids")[:64], ids_of(fx / "prose.ids")[:64], ids_of(fx / "struct.ids")[:64]
-            v1 = eng.emb([t1])[0]
-            v1b = eng.emb([t1])[0]
-            check(v1 == v1b, "EMB: the same text twice gives the same vector")
-            check(abs(math.sqrt(sum(x * x for x in v1)) - 1.0) < 1e-4, "EMB: unit norm")
-            pair = eng.emb([t1, t2])
-            check(cos(pair[0], v1) >= 0.999, "EMB: a text in a batch of two matches its own", f"cos {cos(pair[0], v1):.6f}")
-            near = eng.emb([t1[:-3]])[0]
-            far = eng.emb([t3])[0]
-            check(cos(v1, near) > cos(v1, far), "EMB: a near-copy is closer than an unrelated text",
-                  f"near {cos(v1, near):.4f} far {cos(v1, far):.4f}")
-            for layer in (1, 11, 22, 33, 44):
-                vl = eng.emb([t1, t2, t3], layer=layer)
-                info(f"layer {layer:2d}: cos(conv,prose) {cos(vl[0], vl[1]):.4f}  cos(conv,struct) {cos(vl[0], vl[2]):.4f}  "
-                     f"cos(prose,struct) {cos(vl[1], vl[2]):.4f}")
-            last44 = eng.emb([t1], layer=44)[0]
-            check(cos(last44, v1) > 0.9999, "EMB: layer 44 is the last (layer 0)", f"cos {cos(last44, v1):.6f}")
+            # EMB beside the live conversation (the engine's digests of the live state, cells included, before and after each request)
+            mark_a = eng.hashes("checkpoint saved", m)
+            emb_probes(eng, fx, True)
+            es = eng.embed_states()
+            check(len(es) > 0 and all(x == "same" for x in es), "EMB: the live state (running state and cells) is untouched",
+                  f"{len(es)} requests, " + ("every digest the same" if all(x == "same" for x in es) else str(es)))
 
             a2, r2 = eng.gen(a + a0 + question, k)
-            check(a2 == a2_c and r2 == rc, "A's next turn after EMB: live state untouched, reply equals an undisturbed engine's",
-                  f"reused {r2} (undisturbed {rc})" + ("" if a2 == a2_c else "; " + first_diff(a2, a2_c)))
+            check(r2 == rc, "A's next turn after EMB: reuses what an undisturbed engine does", f"reused {r2} (undisturbed {rc})")
+            info("A's next turn after EMB against the control with the same EMB history: " + agree(a2, a2_c))
             check(r2 >= len(a) + len(a0) - 1, "A's next turn after EMB: continues the live conversation", f"reused {r2}")
 
             bf, rb = eng.gen(b, k)
             check(rb >= m, "B: continues from the checkpoint at the mark", f"reused {rb} of {len(b)}, mark {m}")
-            check(bf == b_c, "B: the reply from the checkpoint equals a read to the mark's", "" if bf == b_c else first_diff(bf, b_c))
+            # the state, not its numerics: the digest of the state the checkpoint restored is the one saved at the mark, and the one a
+            # fresh read of B leaves at the mark (the prompt path reads every expert from the same bytes: placement cannot move it)
+            mark_restored = eng.hashes("checkpoint restored", m)
+            check(bool(mark_a) and bool(mark_restored) and mark_restored[-1] == mark_a[0],
+                  "B: the restored checkpoint is the state saved at the mark", f"saved {mark_a[:1]}, restored {mark_restored[-1:]}")
+            check(bool(mark_ctlb) and bool(mark_a) and mark_ctlb[0] == mark_a[0] and bool(mark_ctla) and mark_ctla[0] == mark_a[0],
+                  "B: the state at the mark equals a fresh read's (A's, CTLA's, CTLB's saves)",
+                  f"TEST {mark_a[:1]}, CTLA {mark_ctla[:1]}, CTLB {mark_ctlb[:1]}")
+            # the replies: bitwise only where the expert placement is the same (a read's lend and take-back moves it, and an expert
+            # off the card is computed on the CPU), so INFO with the placements
+            info("B's reply from the checkpoint against a fresh read's: " + agree(bf, b_c))
             info("B against the whole-prompt read: " + agree(bf, b_ref))
+            info("experts on the card after each read (count, placement), TEST: " + ", ".join(f"{n}/{h[:6]}" for n, h in eng.placements()))
 
             a3, r3 = eng.gen(a + a0 + question, k)
             check(r3 >= len(a) + len(a0) - 1, "A's next turn after B: the parked conversation comes back", f"reused {r3} of {len(a) + len(a0) + len(question)}")

@@ -2,6 +2,7 @@
 // EMB pass's limits and pooling (embed_pool.hpp), the slots' KV budget (kv_budget.hpp), the device bytes `slots` sessions take
 // (session_bytes), and the table rows that let mistral5 take --embed-batch / --embed-cap / --kv-pool-mib. CPU only.
 #include "basalt/model/flag_table.hpp"
+#include "models/mistral5/batch_segs.hpp"
 #include "models/mistral5/embed_pool.hpp"
 #include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/model.hpp"
@@ -149,7 +150,7 @@ void plan() {
                 (unsigned long long) (pooled[1] / MiB), (unsigned long long) (pooled[2] / MiB), (unsigned long long) (pooled[3] / MiB),
                 (unsigned long long) (pooled[4] / MiB), (unsigned long long) (slot / MiB), (unsigned long long) (fixed[1] / MiB));
     // linear in the slots: the shared part once, each slot's own beside it (one slot keeps the whole window's logits)
-    CHECK(slot > 0 && pooled[4] - pooled[3] == slot && pooled[2] > pooled[1] && pooled[2] - pooled[1] < slot);
+    CHECK(slot > 0 && pooled[4] - pooled[3] == slot && pooled[2] > pooled[1] && pooled[2] - pooled[1] <= slot + 16 * MiB);   // (the second slot adds the batch window's head rows once)
     CHECK(pooled[1] > 0 && pooled[2] > slot);         // a shared part exists (the window scratch, the graphs)
     CHECK(slot > 100 * MiB && slot < 300 * MiB);      // states, records, the window's logits, the drafter, a slot's graphs
     // one slot is the session of before (the logits keep the whole window), the pool takes the start positions out of every slot
@@ -157,6 +158,30 @@ void plan() {
     const uint64_t start = fixed[1] - pooled[1];
     CHECK(start >= 200 * MiB && start < 240 * MiB);   // 32,768 positions x 6,436 bytes
     for (int n = 2; n <= 4; ++n) CHECK(fixed[n] - pooled[n] == (uint64_t) n * start);
+    // the KV cap clamps to what the slots can back at the whole context WITH each array's granule rounding (one slot, 131,072 positions, 2 MiB
+    // granule: 818 MiB backed against 804.5 MiB unrounded - the cap that refused the slot's own last growth step)
+    {
+        constexpr uint64_t gran = 2 * MiB;
+        const uint64_t per = cell_bytes_a_position(g, KvFmt::Fp8, true);
+        const uint64_t span = cell_span_bytes(g, KvFmt::Fp8, true, 131072, gran);
+        std::printf("KV span at 131072: %.1f MiB rounded (%.1f unrounded)\n", (double) span / MiB, (double) (131072 * per) / MiB);
+        CHECK(per == 6436 && span > 131072 * per && span == 818 * MiB);
+        CHECK(cell_span_bytes(g, KvFmt::Fp8, true, 131072, 0) == 131072 * per);
+        const uint64_t cap = kv_pool_cap(5120, 1, g, KvFmt::Fp8, true, 131072, gran);   // the default --kv-pool-mib on one slot
+        CHECK(cap == span);
+        KvBudget b1;
+        b1.open(cap, 1);
+        CHECK(b1.fits(0, span));                                  // the slot reaches its whole context
+        KvBudget old;
+        old.open(131072 * per, 1);
+        CHECK(!old.fits(0, span));                                // the unrounded cap that failed
+        // a small request stays the request; several slots scale; 0 is no cap; the tier-off 512K 4-slot case is far above the default 5 GiB
+        CHECK(kv_pool_cap(100, 4, g, KvFmt::Fp8, true, 524288, gran) == 100 * MiB && kv_pool_cap(0, 4, g, KvFmt::Fp8, true, 524288, gran) == 0);
+        CHECK(kv_pool_cap(1 << 30, 3, g, KvFmt::Fp8, true, 131072, gran) == 3 * span);
+        // the sum over slots of a slot's step-wise spans never passes the cap at any power-of-two step either
+        for (int64_t p = 4096; p <= 131072; p <<= 1) CHECK(cell_span_bytes(g, KvFmt::Fp8, true, p, gran) <= span);
+        CHECK(cell_span_bytes(g, KvFmt::Fp8, false, 131072, gran, true) == 0);   // tiered, no MTP block: nothing on the card
+    }
     // the embedding scratch is counted once however many slots
     const uint64_t emb = pooled[1] - noemb[1];
     CHECK(emb > 0);
@@ -174,15 +199,80 @@ void flags() {
     }
     CHECK(basalt::model::find_flag("--kv-pool-mib", "mistral5") != nullptr);
     CHECK(basalt::model::find_flag("--kv-pool-mib", "qwen4exp") == nullptr);   // mistral5's own
+    // the slots' own flag: the engine refuses an unknown flag at once, so a table that left mistral5 out (it batches since the slots
+    // landed) fails every `--max-running N` start before it loads
+    CHECK(basalt::model::find_flag("--max-running", "mistral5") != nullptr);
+    CHECK(basalt::model::find_flag("--max-running", "glm5next") == nullptr);   // a model of one slot has no slot flags
+    CHECK(basalt::model::find_flag("--kv-host-cells", "mistral5") != nullptr);
+    CHECK(basalt::model::find_flag("--kv-host-cells", "qwen4exp") == nullptr);
 }
 
 }  // namespace
 
+// A batch window's segments: rows, the keys bound of each segment's last position, the head's rows.
+void segs() {
+    CHECK(keys_bound(0, 1 << 20) == 1024 && keys_bound(1023, 1 << 20) == 1024 && keys_bound(1024, 1 << 20) == 2048);
+    CHECK(keys_bound(70000, 1 << 20) == 131072 && keys_bound(70000, 100000) == 100000);   // within the context
+    const int32_t t[] = {5, 6, 7, 8, 9, 10, 11};
+    basalt::model::DecodeRequest r[3];
+    r[0].tokens = t, r[0].n_tokens = 1, r[0].pos = 2000;
+    r[1].tokens = t + 1, r[1].n_tokens = 4, r[1].pos = 1020;   // crosses 1024: its bound is the last row's
+    r[2].tokens = t + 5, r[2].n_tokens = 2, r[2].pos = 0;
+    basalt::model::BatchWindow w;
+    std::string err;
+    CHECK(w.build(r, 3, kRows, 1 << 20, err) && w.rows == 7);
+    CHECK(w.positions[1] == 1020 && w.positions[4] == 1023 && w.positions[5] == 0 && w.positions[6] == 1);
+    const int head[3] = {1, 4, 0};
+    const std::vector<SegPlan> p = plan_segs(w, head, 1 << 20);
+    CHECK(p.size() == 3 && p[0].row0 == 0 && p[1].row0 == 1 && p[2].row0 == 5 && p[2].rows == 2);
+    CHECK(p[0].keys == 2048 && p[1].keys == 1024 && p[2].keys == 1024);
+    CHECK(head_rows(p, w.rows) == 7);   // from the first row that takes the head (segment 0's) to the end
+    const int none[3] = {0, 0, 0};
+    CHECK(head_rows(plan_segs(w, none, 1 << 20), w.rows) == 0);
+    const int tail[3] = {0, 0, 1};
+    CHECK(head_rows(plan_segs(w, tail, 1 << 20), w.rows) == 1);
+    // 4 slots of a full window (an anchor and 3 drafts) fill kRows exactly; a fifth segment does not fit
+    basalt::model::DecodeRequest q[5];
+    for (int i = 0; i < 5; ++i) q[i].tokens = t, q[i].n_tokens = 4, q[i].pos = 100 * i;
+    basalt::model::BatchWindow full;
+    CHECK(full.build(q, 4, kRows, 1 << 20, err) && full.rows == kRows);
+    CHECK(!full.build(q, 5, kRows, 1 << 20, err));
+}
+
+// ---- the host KV tier: the budget counts cells (positions), the card side is elastic per slot and small
+void tier() {
+    constexpr uint64_t MiB = 1ull << 20;
+    constexpr int64_t ctx = 524288;
+    const Geometry g = nano_full();
+    // the tier's slots start from nothing like a pool's: the session's own bytes are the pool's (the sparse layers' caches are the tier's)
+    for (int n = 1; n <= 4; ++n) CHECK(session_bytes(g, ctx, KvFmt::Fp8, true, 256, n, true, true) == session_bytes(g, ctx, KvFmt::Fp8, true, 256, n, true));
+    // the budget is the pool's cells: 4 slots reach 512K each in 2,097,152 cells, a fifth position does not fit
+    KvBudget b;
+    b.open(2097152, 4);
+    for (int i = 0; i < 3; ++i) b.set(i, (uint64_t) backed_target(ctx, 4096, ctx));
+    CHECK(b.fits(3, 524288) && !b.fits(3, 524289) && b.free() == 524288);
+    b.set(0, 4096);   // a short conversation takes 4,096 cells, the rest is another slot's
+    CHECK(b.room(3) == 524288 + 524288 - 4096 && !b.fits(3, 2 * 524288 - 4096 + 1));
+    // the card per slot: the indexer keys (132 bytes a position and layer), the position map and the hit cache's rows, at 512K about 0.6 GiB
+    // against the 2.6 GiB the rows and keys take without the tier; an idle slot gives its elastic bytes back
+    KvTierConfig c;
+    c.max_positions = ctx;
+    const uint64_t at512 = tier_card_bytes(c, ctx), at4k = tier_card_bytes(c, 4096), base512 = tier_baseline_card_bytes(c, ctx);
+    std::printf("tier card bytes a slot: 4K %.1f MiB, 512K %.1f MiB (without the tier %.1f MiB), fixed %.1f MiB, host %.2f GiB\n", (double) at4k / MiB,
+                (double) at512 / MiB, (double) base512 / MiB, (double) tier_fixed_card_bytes(c) / MiB, (double) c.pool_bytes() / (double) (1ull << 30));
+    CHECK(at512 > 500 * MiB && at512 < 700 * MiB && base512 > 2500 * MiB && at512 * 4 < base512);
+    CHECK(at4k < 40 * MiB && tier_card_bytes(c, 0) == 0);
+    CHECK(4 * at512 + tier_fixed_card_bytes(c) < 3 * 1024 * MiB);   // four slots at 512K inside 3 GiB of the card
+    CHECK(c.pool_bytes() == 8ll * 2097152 * 528 && c.pool_bytes() / (1ll << 30) == 8);   // 2M cells: 8.25 GiB pinned
+}
+
 int main() {
+    segs();
     layout();
     pool();
     budget();
     plan();
+    tier();
     flags();
     if (failures) {
         std::printf("mistral5_state_test: %d failures\n", failures);

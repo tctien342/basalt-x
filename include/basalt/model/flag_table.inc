@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 54fc4a5096286cf2557cb8402b378d081f2bf6c07e33be8c6cd60e5282e55a35
+// table sha256 5945ff597e7b21c82dc53aafbfb2953fad3c461087b7c6fa617139bf15887fd5
 // models sha256 ddf978cf5d9b0b167416fe91f83a875e193b79a6912acdb76b4f195db56ed846
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -84,6 +84,7 @@ BASALT_FLAG(image, "--image", String, true, false, 0x0, 0x0, 0, "", "", "basalt"
 BASALT_FLAG(image_at, "--image-at", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(image_pad_id, "--image-pad-id", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv, "--kv", String, false, false, 0x2ff, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(kv_host_cells, "--kv-host-cells", I64, false, false, 0x200, 0x3ff, 0, "", "", "basalt")
 BASALT_FLAG(kv_pool, "--kv-pool", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_pool_cells, "--kv-pool-cells", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_pool_mib, "--kv-pool-mib", I64, false, false, 0x200, 0x3ff, 0, "", "", "basalt")
@@ -96,7 +97,7 @@ BASALT_FLAG(loop_seats, "--loop-seats", Int, false, false, 0x1, 0x0, 0, "", "", 
 BASALT_FLAG(lora, "--lora", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(max_context, "--max-context", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(max_new, "--max-new", I64, true, false, 0x0, 0x0, 0, "", "", "basalt")
-BASALT_FLAG(max_running, "--max-running", Int, true, false, 0x340, 0x3ff, 0, "", "", "basalt")
+BASALT_FLAG(max_running, "--max-running", Int, true, false, 0x140, 0x3ff, 0, "", "", "basalt")
 BASALT_FLAG(mmap_experts, "--mmap-experts", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(model, "--model", String, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(more_samplers, "--more-samplers", Choice, true, false, 0x0, 0x0, 0, "on|off", "--more-samplers: on or off", "basalt")
