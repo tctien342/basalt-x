@@ -53,6 +53,7 @@ void Session::topk_init() {
     }
     if (cudaMallocHost((void**) &t->stage, (size_t) t->n_layers * kRows * t->top_k * 4) != cudaSuccess) return;
     if (t->prefill && cudaMallocHost((void**) &t->pstage, (size_t) TopkLog::kPSlots * t->top_k * 4) != cudaSuccess) return;
+    std::fseek(t->f, 0, SEEK_END);
     if (std::ftell(t->f) == 0) {
         const uint32_t h[2] = {(uint32_t) t->top_k, (uint32_t) t->n_layers};
         std::fwrite("M5TOPK01", 1, 8, t->f);
