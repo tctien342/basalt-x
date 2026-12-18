@@ -69,6 +69,12 @@ struct Product {
     float gate_softcap = 0.0f;          ///< > 0: cg * tanh(g / cg) * sigmoid(g) * cu * tanh(u / cu)
     float up_softcap = 0.0f;
     bool w_mxfp4 = false;               ///< the weights in MXFP4 blocks (17 bytes a 32 values), the plain product only
+    int w4_direct = -1;                 ///< w_mxfp4: 1 the MMA reads the E2M1 codes as they are (e4m3.e2m1, no widened copy), 0
+                                        ///< widens to E4M3 in smem; -1 env BASALT_MXFP8_E2M1=1 (read once), else widen. Same results
+    float relu2_cap = 0.0f;             ///< > 0 (w_mxfp4, plain): the epilogue writes relu2(acc, cap) = (max(cap tanh(acc / cap), 0))^2
+                                        ///< as MXFP8 planes in dst_act (what quantize_tokens makes of the relu2 rows), not FP32 in dst
+    void* dst_act = nullptr;            ///< relu2_cap: act_bytes(dst_act_rows, w_rows) bytes; the product's row i is plane row i
+    int64_t dst_act_rows = 0;           ///< relu2_cap: rows of the planes (>= the product's rows; the scales' offset)
 };
 
 void run(const Product& p, void* stream);
