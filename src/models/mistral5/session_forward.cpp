@@ -147,9 +147,24 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, const B
         float* st = gs_ + (size_t) b.state * sf;
         float* cst = gconv_ + (size_t) b.state * (s.conv - 1) * cc;
         gdp_conv(w.proj, P, b.gdp.conv, cst, rows, s, w.conv, stream_);
+        // a read's mark in these rows (mark_row_): the history and the state there kept beside (snap_*), the scan split at it
+        const int mr = mark_row_;
+        float* ss = mr > 0 ? snap_gs_ + (size_t) b.state * sf : nullptr;
+        if (mr > 0) {
+            float* sc = snap_conv_ + (size_t) b.state * (s.conv - 1) * cc;
+            cudaMemcpyAsync(sc, cst, (size_t) (s.conv - 1) * cc * sizeof(float), cudaMemcpyDeviceToDevice, stream_);
+            gdp_conv_commit(w.proj, P, 0, sc, 1, mr, s, stream_);
+        }
         gdp_conv_commit(w.proj, P, 0, cst, 1, rows, s, stream_);
         gdp_prep(w.conv, ab, abw, b.gdp.a_log, b.gdp.dt_bias, rows, s, stream_);
-        gdp_scan(w.conv, ab, abw, st, st, rows, s, w.go, stream_);
+        if (mr > 0 && mr < rows) {
+            gdp_scan(w.conv, ab, abw, st, ss, mr, s, w.go, stream_);
+            gdp_scan(w.conv + (size_t) mr * cc, ab + (size_t) mr * abw, abw, ss, st, rows - mr, s, w.go + (size_t) mr * s.out_cols(),
+                     stream_);
+        } else {
+            gdp_scan(w.conv, ab, abw, st, st, rows, s, w.go, stream_);
+            if (mr == rows) cudaMemcpyAsync(ss, st, sf * sizeof(float), cudaMemcpyDeviceToDevice, stream_);
+        }
     }
     gdp_gate_norm(w.go, w.proj + cc, P, b.gdp.norm, g_.rms_eps, rows, s, w.gn, stream_);
     mx8(w, b.gdp.out, w.gn, rows, w.upd);

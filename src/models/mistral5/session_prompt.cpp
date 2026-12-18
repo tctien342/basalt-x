@@ -23,6 +23,9 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
         if (!prompt_->begin(stream_, rows, err)) return false;
     }
     rows = std::min(rows, prompt_->chunk_rows());
+    // a read's mark in these rows: gdp() keeps the state there beside the live one (snap_*), the MTP's row before it below
+    const int mark_row = mark_ > pos0 && mark_ <= pos0 + rows ? (int) (mark_ - pos0) : 0;
+    if (mark_row > 0 && !snap_alloc(err)) return false;
     Work& w = prompt_->work();
     const int E = g_.n_embd;
     prompt_->stage(tokens, rows, pos0, stream_);
@@ -34,7 +37,16 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
         } else {
             embed_streams(m_.embedding(), w.io, rows, E, w.streams, stream_);
         }
+        mark_row_ = mark_row;
         body(w, rows, 0, keys_of(pos0 + rows - 1), false);
+        mark_row_ = 0;
+        if (mark_row > 0) {   // a two-part read would have h_last_ at the mark's row before it, the MTP's next one
+            const bool mtp = m_.mtp() && !no_mtp_;
+            cudaMemcpyAsync(snap_h_, mtp ? w.hn + (size_t) (mark_row - 1) * E : h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice,
+                            stream_);
+            snap_mtp_next_ = mtp ? pos0 + mark_row - 1 : mtp_next_;
+            snap_pos_ = mark_;
+        }
         if (m_.mtp() && !no_mtp_) {
             M5_PHASE(pf_mtp, stream_);
             std::vector<int32_t> next((size_t) rows);
@@ -48,6 +60,7 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
             mtp_next_ = pos0 + rows - 1;
         }
     } catch (const std::exception& e) {
+        mark_row_ = 0;
         err = e.what();
         return false;
     }
@@ -100,6 +113,16 @@ int Session::chunk_from() const {
     return kSet ? kSet : prompt_->peer() ? kSplitFrom : kCopiedFrom;
 }
 
+// MISTRAL5_READ_MARK=1 (read once, default off): a read goes on past a checkpoint in one pass, the state there kept beside
+// (PrefillRequest::mark): a cold prompt cut at its system prefix's checkpoint then stages the experts off the card once.
+bool Session::prefill_marks() const {
+    static const bool on = [] {
+        const char* v = std::getenv("MISTRAL5_READ_MARK");
+        return v && v[0] == '1' && v[1] == 0;
+    }();
+    return on;
+}
+
 // A prompt piece: chunks of up to PromptPath::kMaxChunk rows (the path's buffers sized to the piece, or narrower when
 // the card is short), a short tail in windows of kRows rows (each window's rows kept before the next one).
 model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
@@ -109,6 +132,14 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
     quiesce();
     stale_ = true;   // until the rows are in (an error or an exception leaves it set)
     if (!settle(r.pos, err)) return {model::Status::Error, "mistral5: " + err};
+    // a mark inside this read (PrefillRequest::mark): its state kept for running_state(mark) after the read; a chunk keeps
+    // it inside (gdp splits its scan), windows stop there
+    struct Unmark {
+        int64_t& m;
+        ~Unmark() { m = -1; }
+    } unmark{mark_};
+    mark_ = r.mark > r.pos && r.mark < r.pos + r.n_tokens ? r.mark : -1;
+    snap_pos_ = -1;
     if (elastic_) {   // the whole prompt's positions backed before its chunks borrow from the tier
         const int64_t need = std::min<int64_t>(m_.context(), r.pos + std::max(r.total_tokens, r.n_tokens));
         if (!prompt_->began() && r.pos == 0) trim_positions(need);
@@ -125,8 +156,10 @@ model::Result Session::prefill_chunk(const model::PrefillRequest& r) {
         // (a cold 1,585-token agent prompt came as 666 + 919 tokens, both under the threshold, and read in windows in 11.9 s).
         const int rest = prompt_->peer() ? std::max(left, r.total_tokens - t0) : left;
         int n = rest > chunk_from() ? std::min(PromptPath::kMaxChunk, left) : std::min(kRows, left);
+        if (mark_ > at && mark_ < at + n && n <= kRows) n = (int) (mark_ - at);
         M5_WINDOW_BEGIN(pf, stream_, id_, at);
         if (t0 > 0 && !settle(at, err)) return {model::Status::Error, "mistral5: " + err};
+        if (at == mark_ && snap_pos_ != mark_ && !snap_live(err)) return {model::Status::Error, "mistral5: " + err};
         if (n > kRows && rest > left) {   // buffers for the parts after this one: no reopening between them
             M5_PHASE_HOST(pf_begin);
             if (!prompt_->begin(stream_, std::min(PromptPath::kMaxChunk, rest), err)) return {model::Status::Error, "mistral5: " + err};

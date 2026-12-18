@@ -181,6 +181,7 @@ public:
 
     // session_prompt.cpp
     model::Result prefill_chunk(const model::PrefillRequest& r) override;
+    bool prefill_marks() const override;   // MISTRAL5_READ_MARK=1
     model::Result encode_image(const uint8_t* data, size_t bytes, std::vector<float>& rows, int& n_rows,
                                model::ImageGrid& grid) override;
     model::Result prefill_embeddings(const float* rows, int n_rows, int64_t pos, model::ImageGrid grid) override;
@@ -264,6 +265,8 @@ private:
     int chunk_from() const;
     /// Up to `rows` rows through the prompt path; `rows` comes back as those taken (the path's buffers may hold fewer).
     bool chunk(const int32_t* tokens, const float* embeds, int& rows, int64_t pos0, std::string& err);
+    bool snap_alloc(std::string& err);
+    bool snap_live(std::string& err);   // the live state (settled at mark_) as the mark's
     bool prompt_end(std::string& err);
     void shared_expert(Work& w, const MoeWeights& mw, const float* x, int rows, float* out);
     const int32_t* draw(const model::DecodeRequest& r, int t0, int rows, std::string& err, cudaStream_t st = nullptr);
@@ -345,6 +348,12 @@ private:
     std::string emb_tag_;
     int cut_blocks_ = -1;
     bool no_mtp_ = false;
+    // a read's mark (PrefillRequest::mark): the running state at mark_ kept beside the live one (snap_*: gs_, gconv_ and
+    // h_last_'s shapes) for running_state(snap_pos_) after the read went on; mark_row_: the mark's row in the chunk being read
+    // (gdp() splits its scan there; 0: none)
+    int64_t mark_ = -1, snap_pos_ = -1, snap_mtp_next_ = 0;
+    int mark_row_ = 0;
+    float *snap_gs_ = nullptr, *snap_conv_ = nullptr, *snap_h_ = nullptr;
     std::vector<BatchSeg> bsegs_;             // the batch window in flight, on its leader
 };
 
