@@ -469,6 +469,9 @@ bool KvTier::ensure(int slot, int64_t positions, const Lender* lender, void* str
         return false;
     }
     upload_table(slot, stream);
+    if (positions > prev_cells)
+        basalt::log::info("basalt mistral5", "kv tier (slot %d): %lld positions backed, %.0f MiB on the card", slot, (long long) positions,
+                          (double) card_bytes(slot) / (1024.0 * 1024.0));
     return true;
 }
 

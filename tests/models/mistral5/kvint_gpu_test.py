@@ -10,6 +10,7 @@ so the tier's smaller card footprint does not give it more copies than the basel
 MISTRAL5_STATE_HASH=1. Greedy throughout.
 
   IDENT  (32K, 128K) two engines, `--kv-host-cells 0` (the card's KV, today's path) and `--kv-host-cells 2097152`, the same prompt read
+         (each size its own prompt: no prefix of one is restored into the next)
          with `mark=M`: the digest the engine logs for the checkpoint at M (the running state after a chunk read of the prompt: the
          attention through the hit caches must leave the state bit for bit as the card's own rows do; the prompt path reads every
          expert from the same bytes, so the placement cannot move it) is equal. The replies are compared too: equal is PASS, a
@@ -145,6 +146,12 @@ def copies(text: str, which: str = "first") -> int:
     return int(ms[-1]) if ms else -1
 
 
+def lent_gib(text: str) -> float:
+    """The VRAM expert tier's GiB still lent after its last take-back ('takes back B of its C GiB lent': C - B); 0 when it never lent."""
+    ms = re.findall(r"VRAM expert tier takes back ([0-9.]+) of its ([0-9.]+) GiB lent", text)
+    return float(ms[-1][1]) - float(ms[-1][0]) if ms else 0.0
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("engine")
@@ -187,9 +194,9 @@ def main() -> int:
                     check("KV tier:" in e.text(), "the tier announces itself in the log", "")
                 r: dict[int, tuple[list[int], list[str]]] = {}
                 res[tag] = {"r": r, "pl": [], "text": e.text()}
-                for n in (args.short, args.long):
-                    try:
-                        p = prompt(1, n)
+                for i, n in enumerate((args.short, args.long)):
+                    try:   # a prompt of its own a size: a shared prefix would restore the first request's checkpoint, whose tail ran
+                        p = prompt(1 + i, n)   # in windows (experts off the card on the CPU, placement-dependent), into the second
                         m = n - 64
                         toks, _ = e.gen(p, k, mark=m)
                         r[n] = (toks, e.mark_digest(m))
@@ -234,19 +241,21 @@ def main() -> int:
             text = e.text()
             bad = re.findall(r"(?i)out of (?:device |host )?memory|CUDA error|illegal memory|cannot back", text)
             check(not bad, "FILL: no out-of-memory or CUDA error in the engine's log", ", ".join(sorted(set(bad))))
-            grown = re.findall(r"elastic KV \(slot (\d): \d+ -> (\d+) positions backed", text)
+            grown = re.findall(r"elastic KV \(slot (\d): \d+ -> (\d+) positions backed", text) + \
+                re.findall(r"kv tier \(slot (\d)\): (\d+) positions backed", text)
             top: dict[int, int] = {}
             for s, p in grown:   # the most a slot backed (a later shrink also prints this line)
                 top[int(s)] = max(top.get(int(s), 0), int(p))
             check(all(top.get(i, 0) >= fill for i in range(4)), "FILL: every slot backed its positions", str(top))
             info("KV tier lines: " + " | ".join(re.findall(r"KV tier: [^\n]*", text)[-2:]))
-            full_copies = copies(text, "last")
+            full_lent = lent_gib(text)
             # the conversations leave: a short request in every slot trims them
             toks, _ = e.run([(i, prompt(20 + i, 512)) for i in range(4)], 8)
-            idle_copies = copies(e.text(), "last")
-            info(f"EXPERTS: copies a layer at the start {start_copies}, after the fill {full_copies}, after the short requests {idle_copies}")
-            check(idle_copies >= full_copies, "EXPERTS: the card's copies of the experts go up again when the slots are short",
-                  f"{full_copies} -> {idle_copies}")
+            idle_lent = lent_gib(e.text())
+            info(f"EXPERTS: copies a layer at the start {start_copies}; GiB of copies still lent after the fill {full_lent:.2f}, "
+                 f"after the short requests {idle_lent:.2f}")
+            check(idle_lent <= full_lent, "EXPERTS: the card's copies of the experts go up again when the slots are short",
+                  f"{full_lent:.2f} -> {idle_lent:.2f} GiB lent")
         except RuntimeError as ex:
             check(False, "FILL: the engine and its requests", str(ex)[:300])
         finally:
