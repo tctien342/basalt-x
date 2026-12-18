@@ -9,13 +9,33 @@
 // other rows of its call (session_internal.hpp), so every slot's window is bitwise the one it would run alone: --diag-batch-check.
 #include "models/mistral5/session_internal.hpp"
 
+#include "basalt/kernels/row_norm.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 
 namespace basalt::models::mistral5 {
+namespace bk = basalt::kernels;
+
+namespace {
+int env_int(const char* name) {
+    const char* v = std::getenv(name);
+    return v ? std::atoi(v) : 0;
+}
+// MISTRAL5_SETTLE_BATCH=1: decode_kept settles the group's windows at once (settle_batch); default off.
+bool settle_batch_on() {
+    static const bool on = env_int("MISTRAL5_SETTLE_BATCH") > 0;
+    return on;
+}
+// Either batched path (MISTRAL5_DRAFT_BATCH too) leaves work on another session's stream: a window first waits for it (quiesce).
+bool batched_paths() {
+    static const bool on = settle_batch_on() || env_int("MISTRAL5_DRAFT_BATCH") > 0;
+    return on;
+}
+}  // namespace
 
 // What decode_window does before its window, for this session's request: its prompt path ended, its positions backed, the last
 // window's kept rows settled. Every session's runs on its own stream before the driver waits on any, so a settle (which runs the
@@ -33,6 +53,7 @@ bool Session::batch_reserve(const model::DecodeRequest& r, std::string& err) {
         err = "a window of " + std::to_string(r.n_tokens) + " rows takes every row's logits (at most " + std::to_string(logit_rows_) + ")";
         return false;
     }
+    if (batched_paths()) quiesce();   // (decode_kept's settle or a batched drafter chain on another session's stream)
     if (!prompt_end(err)) return false;
     if (!ensure_positions(r.pos + r.n_tokens, err)) return false;
     if (!settle(r.pos, err)) {
@@ -127,6 +148,145 @@ bool Session::batch_end(std::optional<cudaError_t> synced) {
         for (const BatchSeg& sg : bsegs_) sg.s->stale_ = false;
     bsegs_.clear();
     return ok && !failed;
+}
+
+// settle() of several sessions as one pass on this session's stream: no sync between them, the MTP block's history of every
+// session's kept rows in one embed/projection pass (a row's bits do not depend on the rows beside it), each segment's keys into
+// its own session's MTP cache. The other sessions' streams are idle (their windows were synced); quiesce() orders what follows.
+bool Session::settle_batch(Session* const* ss, const int64_t* pos, int n, bool* ok, std::string& err) {
+    const GdpShape& gs = g_.gdp;
+    const int64_t cc = gs.conv_cols(), abw = (int64_t) gs.heads * (1 + gs.n);
+    const size_t sf = (size_t) gs.heads * kGdpV * kGdpK;
+    const int E = g_.n_embd;
+    struct Hist {
+        Session* s;
+        int64_t from, to;
+    };
+    if (n > kMaxSlots) {
+        err = "too many sessions to settle at once";
+        return false;
+    }
+    Hist hs[kMaxSlots];
+    int nh = 0;
+    int keep[kMaxSlots];
+    for (int i = 0; i < n; ++i) {
+        Session& s = *ss[i];
+        const int64_t p = pos[i];
+        keep[i] = 0;
+        if (p == 0 || s.win_rows_ == 0) {   // nothing to move on (a new conversation, or settled): settle() as it is
+            ok[i] = s.settle(p, err);
+            continue;
+        }
+        const int64_t k = p - s.win_pos_;
+        if (k < 1 || k > s.win_rows_) {
+            err = "position " + std::to_string((long long) p) + " is not reachable from the last window";
+            ok[i] = false;
+            continue;
+        }
+        ok[i] = true;
+        keep[i] = (int) k;
+        if (k == s.win_rows_) {
+            cudaMemcpyAsync(s.gs_, s.gs_win_, s.gs_floats_ * 4, cudaMemcpyDeviceToDevice, stream_);
+        } else {
+            for (const BlockWeights& b : m_.blocks())
+                if (b.b.kind == Kind::Gdp)
+                    gdp_scan(s.rec_conv_ + (size_t) b.state * kRows * cc, s.rec_ab_ + (size_t) b.state * kRows * abw, abw,
+                             s.gs_ + (size_t) b.state * sf, s.gs_ + (size_t) b.state * sf, (int) k, gs, nullptr, stream_);
+        }
+        gdp_conv_commit(s.rec_in_, cc, (int64_t) kRows * cc, s.gconv_, g_.gdp_layers(), (int) k, gs, stream_);
+        if (m_.mtp()) {
+            const int64_t from = std::max(s.mtp_next_, s.win_pos_ - 1), to = s.win_pos_ + k - 1;
+            if (from < to) hs[nh++] = {&s, from, to};
+        }
+    }
+    // the MTP block's history: passes of up to w_.R rows, a session's rows never split (at most its window's)
+    if (m_.mtp() && nh > 0) {
+        const MtpWeights& mt = *m_.mtp();
+        Work& w = w_;
+        int32_t tok[kRows], ps[kRows];
+        for (int h0 = 0; h0 < nh;) {
+            int rows = 0, h1 = h0;
+            while (h1 < nh) {
+                const int c = (int) (hs[h1].to - hs[h1].from);
+                if (rows + c > std::min(w.R, kRows)) break;
+                rows += c;
+                ++h1;
+            }
+            if (h1 == h0) {
+                err = "a window's kept rows do not fit the MTP history's pass";
+                return false;
+            }
+            int r = 0;
+            for (int j = h0; j < h1; ++j) {
+                Session& s = *hs[j].s;
+                const int64_t from = hs[j].from, to = hs[j].to;
+                for (int64_t q = from; q < to; ++q) {
+                    tok[r + (int) (q - from)] = s.win_tok_[(size_t) (q + 1 - s.win_pos_)];
+                    ps[r + (int) (q - from)] = (int32_t) q;
+                }
+                // the rows' states: the row before the window is h_last_, the others the window's tap
+                int t = 0;
+                if (from == s.win_pos_ - 1) {
+                    cudaMemcpyAsync(w.hn + (size_t) r * E, s.h_last_, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
+                    t = 1;
+                }
+                if (to - from > t)
+                    cudaMemcpyAsync(w.hn + (size_t) (r + t) * E, s.tap_ + (size_t) (from + t - s.win_pos_) * E,
+                                    (size_t) (to - from - t) * E * 4, cudaMemcpyDeviceToDevice, stream_);
+                r += (int) (to - from);
+            }
+            stage_rows(w, tok, ps, rows);
+            embed_rows(m_.embedding(), w.io, rows, E, w.xr, stream_);
+            mtp_concat(w.xr, w.hn, mt.enorm, mt.hnorm, g_.rms_eps, rows, E, w.ffh, stream_);
+            mx8(w, mt.eh, w.ffh, rows, w.xf);
+            bk::rms_norm_rows(w.xf, mt.attn_norm, rows, E, g_.rms_eps, w.xa, stream_);
+            sdsa_project(w, mt.sdsa, w.xa, rows, true);
+            r = 0;
+            for (int j = h0; j < h1; ++j) {
+                Session& s = *hs[j].s;
+                const int c = (int) (hs[j].to - hs[j].from);
+                s.sdsa_seg(w, mt.sdsa, s.mtp_cache_, -1, r, c, w.io + w.R, 0, true, stream_, 0, nullptr, 0);
+                r += c;
+            }
+            h0 = h1;
+        }
+    }
+    for (int i = 0; i < n; ++i) {
+        if (keep[i] == 0) continue;
+        Session& s = *ss[i];
+        if (m_.mtp()) {
+            cudaMemcpyAsync(s.h_last_, s.tap_ + (size_t) (keep[i] - 1) * E, (size_t) E * 4, cudaMemcpyDeviceToDevice, stream_);
+            s.mtp_next_ = s.win_pos_ + keep[i] - 1;
+        }
+        s.win_pos_ = pos[i];
+        s.win_rows_ = 0;
+    }
+    return check(err);
+}
+
+// MISTRAL5_SETTLE_BATCH=1: the group's windows settled here, at once, on this session's stream (the next window's settle finds
+// nothing to do); the work is quiesced by the next window, read or drafter of another session.
+model::Result Session::decode_kept(model::ModelSession* const* sessions, const int* kept, int n) {
+    if (!settle_batch_on() || n < 1 || n > kMaxSlots) return {};
+    Session* ss[kMaxSlots];
+    int64_t pos[kMaxSlots];
+    bool ok[kMaxSlots];
+    int m = 0;
+    for (int i = 0; i < n; ++i) {
+        Session* s = static_cast<Session*>(sessions[i]);
+        if (s->stale_ || s->win_rows_ == 0 || kept[i] < 1) continue;   // (the next window's settle reports what is wrong)
+        ss[m] = s, pos[m] = s->win_pos_ + kept[i];
+        ++m;
+    }
+    if (m == 0) return {};
+    quiesce();
+    std::string err;
+    if (!settle_batch(ss, pos, m, ok, err)) {
+        for (int i = 0; i < m; ++i) ss[i]->stale_ = true;
+        return {model::Status::Error, "mistral5: settling the windows: " + err};
+    }
+    m_.set_drafting(this);   // (settle's writes run on this stream: quiesce() of another session waits for them)
+    return {};
 }
 
 }  // namespace basalt::models::mistral5
