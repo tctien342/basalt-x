@@ -44,7 +44,7 @@ asynchronous thing that outlives a call: `draft_begin` of slot A, then A's picks
 Per session: the DeltaProduct states `gs_`/`gs_win_`/`gconv_` and the records `rec_*` (24 + 24 + 6.2 + 66 MiB), the logits (a
 slot's window: 4 rows with several slots, 16 with one), the drafter's `ds_` (own scratch and graphs: its chain is in flight while
 another slot's window starts to be built), `tap_`, `h_last_`, the caches, the CUDA graphs. `session_bytes(g, ctx, kv, mtp, embed,
-slots, pooled)` = shared once + slots x own; at 512K about 360 MiB for one slot and 197 MiB for each further one (CPU-tested
+slots, pooled)` = shared once + slots x own; at 512K 360 MiB for one slot, 543 for two and 182 MiB for each slot beyond the second (CPU-tested
 linear). The graphs' 128 MiB and 64 MiB for each further slot are estimates, not measured.
 
 **The KV pool (`--kv-pool-mib N`, default 5120, mistral5 only; 0 = none).** The slots' sparse-attention and MTP caches are
