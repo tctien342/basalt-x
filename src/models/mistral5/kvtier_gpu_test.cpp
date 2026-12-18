@@ -78,14 +78,15 @@ struct Dev {
 struct Selector {
     std::mt19937 g;
     std::vector<int32_t> hot;
-    explicit Selector(uint32_t seed) : g(seed) {}
+    unsigned churn = 12;   // percent of the hot set replaced a window
+    explicit Selector(uint32_t seed, unsigned churn_pct = 12) : g(seed), churn(churn_pct) {}
     void drift(int64_t n) {
         std::uniform_int_distribution<int64_t> any(0, n - 1);
         if (hot.empty()) {
             while (hot.size() < 3500) hot.push_back((int32_t) any(g));
         }
         for (size_t i = 0; i < hot.size(); ++i)
-            if (g() % 100 < 12) hot[i] = (int32_t) any(g);   // ~88% of the hot set survives a step
+            if (g() % 100 < churn) hot[i] = (int32_t) any(g);   // (12: ~88% of the hot set survives a step)
     }
     void pick(int64_t pos, int K, int32_t* out) {
         const int64_t n = pos + 1;
@@ -446,9 +447,9 @@ void correctness() {
 // first kernel (MISTRAL5_KVT_SELECT=1) a (slot, layer, group) - the shape the engine had - A the rewritten kernel the same way and B the
 // rewritten kernel once a (layer, group) over the 4 slots (kvt_select_batch, MISTRAL5_KVT_SELECT=2). They must end bit for bit equal. Everything the window reads (positions, selections) is uploaded before the timed part: the numbers are GPU time only.
 // Before this rewrite (synthetic 85% hit, 16 rows a slot, the hit 'median 37.9 ms' per window, 634 us for one host-synchronised 8-row call).
-void timing(int rows_per_slot, int windows) {
-    std::printf("== B. timing: windows of 4 slots x 8 layers x %d rows a slot (%s), synthetic drifting hot set\n", rows_per_slot,
-                rows_per_slot <= 8 ? "a real decode window has 4 rows a slot" : "the shape of the first timing run");
+void timing(int rows_per_slot, int windows, unsigned churn = 12) {
+    std::printf("== B. timing: windows of 4 slots x 8 layers x %d rows a slot (%s), synthetic drifting hot set, churn %u%%\n", rows_per_slot,
+                rows_per_slot <= 8 ? "a real decode window has 4 rows a slot" : "the shape of the first timing run", churn);
     KvTierConfig c;
     c.slots = 4;
     c.pool_cells = 160 * 4096;   // 640K cells: four slots of 160K positions
@@ -460,11 +461,12 @@ void timing(int rows_per_slot, int windows) {
     const int K = s.top_k, L = c.layers, S = 4;
     const int groups = (rows_per_slot + 7) / 8;
     std::string err;
-    constexpr int kArms = 3;
-    KvTier tier_v1, tier_a, tier_b;
+    constexpr int kArms = 4;
+    KvTier tier_v1, tier_a, tier_b, tier_c;
     cudaStream_t st;
     CU(cudaStreamCreate(&st));
-    KvTier* tiers[kArms] = {&tier_v1, &tier_a, &tier_b};
+    KvTier* tiers[kArms] = {&tier_v1, &tier_a, &tier_b, &tier_c};
+    const int version[kArms] = {1, 2, 2, 3};
     const int64_t kBound = 163840, ctx = 150000;
     for (KvTier* t : tiers) {
         if (!t->open(c, err)) {
@@ -484,7 +486,7 @@ void timing(int rows_per_slot, int windows) {
     int32_t* d_out = dev.alloc<int32_t>((size_t) S * groups * sel_group);
     std::vector<Selector> selectors;
     for (int sl = 0; sl < S; ++sl)
-        for (int l = 0; l < L; ++l) selectors.emplace_back(5000 + sl * 16 + l);
+        for (int l = 0; l < L; ++l) selectors.emplace_back(5000 + sl * 16 + l, churn);
     // slot 0 of tier A is also run through the host reference for the first windows
     std::vector<std::unique_ptr<HitCacheSim>> sim;
     for (int l = 0; l < L; ++l) {
@@ -520,7 +522,7 @@ void timing(int rows_per_slot, int windows) {
         CU(cudaMemcpy(d_sel, hsel.data(), hsel.size() * 4, cudaMemcpyHostToDevice));
         for (int v = 0; v < kArms; ++v) {
             KvTier& t = *tiers[v];
-            kvt_set_select_version(v == 0 ? 1 : 2);
+            kvt_set_select_version(version[v]);
             CU(cudaStreamSynchronize(st));
             CU(cudaEventRecord(e0[v], st));
             for (int l = 0; l < L; ++l) {
@@ -579,32 +581,33 @@ void timing(int rows_per_slot, int windows) {
             const LayerCacheView ca = tier_a.cache(sl, l);
             CU(cudaMemcpy(ta.data(), ca.tag, ta.size() * 4, cudaMemcpyDeviceToHost));
             CU(cudaMemcpy(sa.data(), ca.stamp, sa.size() * 4, cudaMemcpyDeviceToHost));
-            for (KvTier* o : {&tier_v1, &tier_b}) {
+            for (KvTier* o : {&tier_v1, &tier_b, &tier_c}) {
                 const LayerCacheView cb = o->cache(sl, l);
                 CU(cudaMemcpy(tb.data(), cb.tag, tb.size() * 4, cudaMemcpyDeviceToHost));
                 CU(cudaMemcpy(sb.data(), cb.stamp, sb.size() * 4, cudaMemcpyDeviceToHost));
                 bad_ab += ta != tb || sa != sb;
             }
         }
-    const TierStats t1 = tier_v1.read_stats(st), ta = tier_a.read_stats(st), tb = tier_b.read_stats(st);
+    const TierStats t1 = tier_v1.read_stats(st), ta = tier_a.read_stats(st), tb = tier_b.read_stats(st), tc = tier_c.read_stats(st);
     for (int v = 0; v < kArms; ++v) std::sort(us[v].begin(), us[v].end());
     const double rows_total = (double) ta.entries / K;
     std::printf("  hit %.2f%% (sink %.2f ring %.2f lru %.2f) | fetched %.1f rows per layer-row = %.3f MB per token-row (8 layers) | errors %llu/%llu\n",
                 100.0 * (ta.sink_hits + ta.ring_hits + ta.lru_hits) / (double) ta.entries, 100.0 * ta.sink_hits / (double) ta.entries,
                 100.0 * ta.ring_hits / (double) ta.entries, 100.0 * ta.lru_hits / (double) ta.entries, (double) ta.fetched_rows / rows_total,
-                8.0 * ta.fetched_rows / rows_total * kTierRowBytes / 1e6, ta.errors, tb.errors + t1.errors);
+                8.0 * ta.fetched_rows / rows_total * kTierRowBytes / 1e6, ta.errors, tb.errors + t1.errors + tc.errors);
     const char* name[kArms] = {"V1 first kernel, one launch a (slot, layer, group)", "A rewritten kernel, one launch a (slot, layer, group)",
-                               "B rewritten kernel, one launch a (layer, group) over the slots"};
+                               "B rewritten kernel, one launch a (layer, group) over the slots",
+                               "C version 3: B + the fetch as a second launch of many blocks"};
     for (int v = 0; v < kArms; ++v)
         if (!us[v].empty())
             std::printf("  window, %s: median %.0f us, p10 %.0f, p90 %.0f (%d launches)\n", name[v], us[v][us[v].size() / 2], us[v][us[v].size() / 10],
-                        us[v][us[v].size() * 9 / 10], v < 2 ? S * L * groups : L * groups);
-    std::printf("  caches of V1, A and B identical after the run: %s; slot 0 against the host reference (first %d windows): %s\n",
+                        us[v][us[v].size() * 9 / 10], v < 2 ? S * L * groups : (v == 3 ? 2 : 1) * L * groups);
+    std::printf("  caches of V1, A, B and C identical after the run: %s; slot 0 against the host reference (first %d windows): %s\n",
                 bad_ab == 0 ? "yes" : "NO", kSimWindows, bad_sim == 0 ? "yes" : "NO");
-    CHECK(bad_ab == 0 && bad_sim == 0 && t1.errors == 0 && ta.errors == 0 && tb.errors == 0 && ta.fetched_rows == tb.fetched_rows &&
-          t1.fetched_rows == ta.fetched_rows);
+    CHECK(bad_ab == 0 && bad_sim == 0 && t1.errors == 0 && ta.errors == 0 && tb.errors == 0 && tc.errors == 0 &&
+          ta.fetched_rows == tb.fetched_rows && t1.fetched_rows == ta.fetched_rows && tc.fetched_rows == ta.fetched_rows);
     // one call alone, host-synchronised (the first run's 634 us), each kernel
-    for (int ver = 1; ver <= 2; ++ver) {
+    for (int ver = 1; ver <= 3; ++ver) {
         kvt_set_select_version(ver);
         std::vector<double> one;
         cudaEvent_t k0, k1;
@@ -646,12 +649,13 @@ int main(int argc, char** argv) {
         else if (!std::strcmp(argv[i], "--device") && i + 1 < argc) device = std::atoi(argv[++i]);
     }
     CU(cudaSetDevice(device));
-    for (int ver = 1; ver <= 2; ++ver) {   // A. with each select kernel (MISTRAL5_KVT_SELECT)
+    for (int ver = 1; ver <= 3; ++ver) {   // A. with each select kernel (MISTRAL5_KVT_SELECT)
         kvt_set_select_version(ver);
         std::printf("-- select kernel %d\n", ver);
         correctness();
     }
     timing(4, windows);    // a decode window's rows a slot
+    timing(4, windows, 2);   // the same with a slower drift (a hit rate nearer the real dump's ~96%)
     timing(16, windows);   // the shape of the first timing run (2 x 8 rows)
     if (g_fail) {
         std::printf("kvtier_gpu_test: %d FAILED\n", g_fail);

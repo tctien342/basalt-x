@@ -144,6 +144,10 @@ struct SelArgs {
 // is different from a plain port is the schedule: every thread issues all of its loads of a step before it uses one (a step's
 // dependent chain is a few global round trips, not 16), the victims are found by a radix select over the stamps' RANGE (a few passes
 // of a few buckets, not four of 256 on mostly equal bytes), and the stamps stay in registers from the first scan to the last.
+// kSplit (version 3): step 4 writes only the cache's tags, stamps and map and leaves a fetch list in the scratch (owners[i] = the pool cell,
+// victims[i] = the LRU row, the count after both lists); fetch_kernel moves the bytes with many blocks a segment. One block alone moves
+// pool rows at ~1.7 GB/s (c1 window: 626 us an 8-row call, 8.6 ms a 4-slot x 4-row window at 80% hit); the link takes ~5 GB/s.
+template <bool kSplit>
 __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int layer, TierShape s, TierStats* st) {
     __shared__ uint32_t hist[256];
     __shared__ int wsum[32];
@@ -351,8 +355,20 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int l
         __syncthreads();
 
         // 4. the fetch: owner i takes victim i; a warp moves four rows at a time from the pool (zero-copy loads)
+        if constexpr (kSplit) {   // the cache's bookkeeping here, the bytes in fetch_kernel
+            for (int i = tid; i < n_u; i += T) {
+                const int32_t p = owners[i];
+                const int row = lru0 + victims[i];
+                const int64_t cell = cell_of(pool, s, p);
+                c.tag[row] = cell >= 0 ? p : -1;
+                c.stamp[row - lru0] = now;
+                c.map[p] = row;
+                if (cell < 0) atomicAdd(&cnt[5], 1u);
+                owners[i] = (int32_t) cell;
+            }
+        }
         const int warp = tid >> 5, lane = tid & 31, nwarps = T >> 5;
-        for (int i0 = warp * 4; i0 < n_u; i0 += nwarps * 4) {
+        for (int i0 = warp * 4; i0 < (kSplit ? 0 : n_u); i0 += nwarps * 4) {
             uint4 a[4], b[4];
             int32_t pp[4];
             int64_t cell[4];
@@ -398,6 +414,7 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel(SelArgs args, int l
     }
     __syncthreads();
     if (tid == 0) {
+        if (kSplit) owners[(size_t) N + s.lru] = n_u;   // the fetch list's length
         *c.clock = now;
         if (st) {
             atomicAdd(&st->calls, 1ull);
@@ -616,6 +633,38 @@ __global__ void __launch_bounds__(kSelThreads) select_kernel_v1(const int32_t* _
 }
 
 
+// The bytes of a split select's fetch list (version 3): grid (kFetchBlocks, segments) of 256 threads, a warp moving four rows at a time
+// from the pool into the LRU rows select_kernel<true> chose; a row whose page is not backed gets zeros (as version 2 writes it).
+constexpr int kFetchBlocks = 32;
+__global__ void __launch_bounds__(256) fetch_kernel(SelArgs args, int layer, TierShape s) {
+    const KvtSelSeg& g = args.seg[blockIdx.y];
+    const int32_t* const cells = static_cast<const int32_t*>(g.scratch);
+    const size_t N = (size_t) g.rows * s.top_k;
+    const int32_t* const victims = cells + N;
+    const int n_u = cells[N + s.lru];
+    const int lane = threadIdx.x & 31, lru0 = s.sinks + s.ring;
+    const int gw = blockIdx.x * 8 + (threadIdx.x >> 5), nw = gridDim.x * 8;
+    for (int i0 = gw * 4; i0 < n_u; i0 += nw * 4) {
+        uint4 a[4], b[4];
+        int row[4];
+#pragma unroll
+        for (int q = 0; q < 4; ++q) {
+            const int i = i0 + q;
+            row[q] = -1;
+            a[q] = make_uint4(0, 0, 0, 0);
+            b[q] = make_uint4(0, 0, 0, 0);
+            if (i < n_u) {
+                row[q] = lru0 + victims[i];
+                const int32_t cell = cells[i];
+                if (cell >= 0) load_row(pool_row(g.pool, layer, cell), lane, a[q], b[q], true);
+            }
+        }
+#pragma unroll
+        for (int q = 0; q < 4; ++q)
+            if (row[q] >= 0) store_row(g.cache.rows + (size_t) row[q] * kTierRowBytes, lane, a[q], b[q]);
+    }
+}
+
 // ---------------------------------------------------------------------------------------------------- truncate, reset, refill
 
 __global__ void truncate_kernel(int32_t from_pos, int lru0, int total, LayerCacheView c) {
@@ -725,13 +774,14 @@ int kvt_select_version() {
     int v = g_select_version.load(std::memory_order_relaxed);
     if (v == 0) {
         const char* e = std::getenv("MISTRAL5_KVT_SELECT");
-        v = e && std::atoi(e) == 2 ? 2 : 1;
+        v = e ? std::atoi(e) : 1;
+        if (v != 2 && v != 3) v = 1;
         g_select_version.store(v, std::memory_order_relaxed);
     }
     return v;
 }
 
-void kvt_set_select_version(int v) { g_select_version.store(v == 2 ? 2 : 1, std::memory_order_relaxed); }
+void kvt_set_select_version(int v) { g_select_version.store(v == 2 || v == 3 ? v : 1, std::memory_order_relaxed); }
 
 size_t kvt_scratch_bytes(int rows, const TierShape& s) { return ((size_t) rows * s.top_k + (size_t) s.lru) * sizeof(int32_t) + 256; }
 
@@ -770,7 +820,12 @@ void kvt_select_batch(const KvtSelSeg* segs, int n, int layer, const TierShape& 
         for (int i = i0; i < n && m < kMaxSelSegs; ++i)
             if (segs[i].rows > 0) a.seg[m++] = segs[i];
         if (m == 0) continue;
-        select_kernel<<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+        if (kvt_select_version() == 3) {
+            select_kernel<true><<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+            fetch_kernel<<<dim3(kFetchBlocks, m), 256, 0, (cudaStream_t) stream>>>(a, layer, s);
+        } else {
+            select_kernel<false><<<m, kSelThreads, 0, (cudaStream_t) stream>>>(a, layer, s, stats);
+        }
         check("select");
     }
 }
