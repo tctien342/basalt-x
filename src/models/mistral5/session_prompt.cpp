@@ -3,10 +3,12 @@
 
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/expert_tier.hpp"
+#include "basalt/log.hpp"
 #include "models/mistral5/experts.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
+#include <cstdlib>
 #include <cstring>
 
 namespace basalt::models::mistral5 {
@@ -52,7 +54,24 @@ bool Session::chunk(const int32_t* tokens, const float* embeds, int& rows, int64
 // The prompt path's room back to the tier, before windows decode.
 bool Session::prompt_end(std::string& err) {
     quiesce();
-    return prompt_->end(stream_, err);
+    const bool was = prompt_->began();
+    const bool ok = prompt_->end(stream_, err);
+    static const bool hash = [] {   // MISTRAL5_STATE_HASH=1: which experts sit on the card after the read (a prompt's lend and take-back moves them)
+        const char* v = std::getenv("MISTRAL5_STATE_HASH");
+        return v && v[0] == '1';
+    }();
+    if (hash && was && ok && m_.tier()) {
+        uint64_t h = 1469598103934665603ull;
+        long long n = 0;
+        for (int l = 0; l < g_.n_moe; ++l)
+            for (int e = 0; e < g_.n_expert; ++e) {
+                const bool on = m_.tier()->locate(l, e).dev != nullptr;
+                n += on;
+                h = (h ^ (uint64_t) on) * 1099511628211ull;
+            }
+        basalt::log::info("basalt mistral5", "state hash: prompt path ended, %lld experts on the card, placement %016llx", n, (unsigned long long) h);
+    }
+    return ok;
 }
 
 // The rows from which a read runs as a chunk rather than windows: a chunk copies in every expert the card lacks (about

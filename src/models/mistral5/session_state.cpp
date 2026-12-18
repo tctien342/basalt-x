@@ -16,9 +16,41 @@
 
 #include <algorithm>
 #include <cstdio>
+#include <cstdlib>
+#include <vector>
 #include <functional>
 
 namespace basalt::models::mistral5 {
+
+namespace {
+
+// MISTRAL5_STATE_HASH=1: a 64-bit digest of the running state (and of the cells) at a checkpoint's save and restore and around EMB, in
+// the log, so a test can tell "the state differs" from "the numerics differ" (the prompt path's lend and take-back moves which experts
+// sit on the card, and an expert off the card is computed on the CPU: two runs of one prompt then differ in the last bits with the state
+// equal; the digest is placement-independent: the prompt path reads every expert from the same bytes).
+bool state_hash_on() {
+    static const bool on = [] {
+        const char* v = std::getenv("MISTRAL5_STATE_HASH");
+        return v && v[0] == '1';
+    }();
+    return on;
+}
+
+uint64_t digest_dev(uint64_t h, const void* dev, size_t bytes) {
+    constexpr size_t kPiece = 32u << 20;
+    std::vector<uint64_t> buf(kPiece / 8);
+    for (size_t at = 0; at < bytes; at += kPiece) {
+        const size_t n = std::min(kPiece, bytes - at);
+        if (cudaMemcpy(buf.data(), (const uint8_t*) dev + at, n, cudaMemcpyDeviceToHost) != cudaSuccess) {
+            cudaGetLastError();
+            return h ^ 0xBADull;
+        }
+        for (size_t i = 0; i < (n + 7) / 8; ++i) h = (h ^ buf[i]) * 1099511628211ull;
+    }
+    return h;
+}
+
+}  // namespace
 
 // ---- the running state ----------------------------------------------------------------------------------------------------
 //
@@ -53,6 +85,15 @@ model::Result Session::running_state(int64_t pos, bool save, core::RunningState&
         h.mtp_next = mtp_next_;
         h.has_mtp = m_.mtp() ? 1 : 0;
         put_state_head(s.head, h);
+        if (state_hash_on()) {
+            cudaStreamSynchronize(stream_);
+            uint64_t d = 1469598103934665603ull;
+            d = digest_dev(d, gs_, gdp_state_floats(g_) * sizeof(float));
+            d = digest_dev(d, gconv_, gdp_conv_floats(g_) * sizeof(float));
+            if (m_.mtp() && mtp_next_ > 0) d = digest_dev(d, h_last_, (size_t) g_.n_embd * sizeof(float));
+            basalt::log::info("basalt mistral5", "state hash: checkpoint saved at %lld: %016llx (mtp_next %lld)", (long long) pos,
+                              (unsigned long long) d, (long long) mtp_next_);
+        }
     } else {
         s.head.assign(kStateHeadBytes, 0);
     }
@@ -75,6 +116,14 @@ model::Result Session::running_restored(int64_t pos, const uint8_t* head) {
     head_rows_ = 0;
     ds_.pending = 0;
     hist_.resize((size_t) std::min<int64_t>(pos, (int64_t) hist_.size()));
+    if (state_hash_on()) {
+        uint64_t d = 1469598103934665603ull;
+        d = digest_dev(d, gs_, gdp_state_floats(g_) * sizeof(float));
+        d = digest_dev(d, gconv_, gdp_conv_floats(g_) * sizeof(float));
+        if (m_.mtp() && mtp_next_ > 0) d = digest_dev(d, h_last_, (size_t) g_.n_embd * sizeof(float));
+        basalt::log::info("basalt mistral5", "state hash: checkpoint restored at %lld: %016llx (mtp_next %lld)", (long long) pos,
+                          (unsigned long long) d, (long long) mtp_next_);
+    }
     return {};
 }
 
@@ -247,6 +296,27 @@ model::Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int
             if (id < 0 || id >= g_.n_vocab) return {model::Status::Error, "mistral5: a token id is outside the vocabulary"};
     // the conversation stays as it is: what the pass changes (the members the forward reads, the window's position) is put back
     if (cudaStreamSynchronize(stream_) != cudaSuccess) return {model::Status::Error, "mistral5: the session stream failed"};
+    // (MISTRAL5_STATE_HASH: the live state's digest before and after, kept cells included: EMB must not touch them)
+    const auto live_digest = [&] {
+        uint64_t d = 1469598103934665603ull;
+        d = digest_dev(d, gs_, gdp_state_floats(g_) * sizeof(float));
+        d = digest_dev(d, gconv_, gdp_conv_floats(g_) * sizeof(float));
+        if (m_.mtp() && mtp_next_ > 0) d = digest_dev(d, h_last_, (size_t) g_.n_embd * sizeof(float));
+        {
+            const int64_t cells = std::min<int64_t>(win_pos_, elastic_ ? backed_ : m_.context());
+            for (const SdsaCache& c : caches_) {
+                d = digest_dev(d, c.kv, (size_t) cells * kv_row_bytes(c.fmt));
+                d = digest_dev(d, c.idx, (size_t) cells * kIdxRowBytes);
+            }
+            if (m_.mtp() && mtp_cache_.kv) {
+                const int64_t mc = std::min<int64_t>(mtp_next_, cells);
+                d = digest_dev(d, mtp_cache_.kv, (size_t) mc * kv_row_bytes(KvFmt::Bf16));
+                d = digest_dev(d, mtp_cache_.idx, (size_t) mc * kIdxRowBytes);
+            }
+        }
+        return d;
+    };
+    const uint64_t before = state_hash_on() ? live_digest() : 0;
     struct Saved {
         float *gs, *gconv;
         std::vector<SdsaCache> caches;
@@ -274,6 +344,11 @@ model::Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int
     restore();
     std::string e2;
     if (!prompt_end(e2) && res.ok()) res = {model::Status::Error, "mistral5: " + e2};   // the tier's room back
+    if (state_hash_on()) {
+        const uint64_t after = live_digest();
+        basalt::log::info("basalt mistral5", "state hash: embed live state before %016llx after %016llx at %lld positions (%s)",
+                          (unsigned long long) before, (unsigned long long) after, (long long) win_pos_, before == after ? "same" : "DIFFERENT");
+    }
     return res;
 }
 
