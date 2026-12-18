@@ -11,6 +11,7 @@
 #include "basalt/kernels/row_norm.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/phase.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <cmath>
@@ -58,7 +59,10 @@ bool Session::check(std::string& err) {
 bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, const float* embeds, std::string& err) {
     TierExperts* ex = m_.experts();
     if (!ex->begin_window(stream_, err)) return false;
-    stage(w_, tokens, rows, pos0);
+    {
+        M5_PHASE_HOST(dw_stage);
+        stage(w_, tokens, rows, pos0);
+    }
     const int64_t keys = keys_of(pos0 + rows - 1);
     lookups_ += (int64_t) rows * g_.n_used * g_.n_moe;
     bool ok = true;
@@ -68,17 +72,26 @@ bool Session::forward(const int32_t* tokens, int rows, int64_t pos0, int head, c
             body(w_, rows, head, keys, true);
         } else {
             const uint64_t key = ((uint64_t) keys << 16) | ((uint64_t) head << 8) | (uint64_t) rows;
+            M5_GRAPH_TAG(phase::tag_of((uint64_t) (uintptr_t) this, key));
             auto it = graphs_.find(key);
             if (it != graphs_.end()) {
+                M5_PHASE_HOST(dw_graph_launch);
                 ok = it->second.launch(stream_, err);
             } else if (direct_.insert(key).second) {   // a shape's first window runs direct
-                embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                {
+                    M5_PHASE(dw_embed, stream_);
+                    embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                }
                 body(w_, rows, head, keys, true);
             } else {
+                M5_PHASE_HOST(dw_graph_capture);
                 core::CapturedGraph gr;
                 ok = gr.begin(stream_, err);
                 if (ok) {
-                    embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                    {
+                        M5_PHASE(dw_embed, stream_);
+                        embed_streams(m_.embedding(), w_.io, rows, g_.n_embd, w_.streams, stream_);
+                    }
                     body(w_, rows, head, keys, true);
                     ok = gr.end(stream_, err) && gr.launch(stream_, err);
                 }
@@ -194,11 +207,14 @@ bool Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int ti
     // the pool and the hit cache by kvt_commit; after top_k, kvt_select maps the selected positions to hit-cache rows (a miss is fetched
     // from the pool) and the attend reads the hit cache through that list.
     KvTier* const T = tier_layer >= 0 ? m_.kv_tier() : nullptr;
+    const bool chunk = rows > kRows;   // (phase ids: a prompt chunk's or a window's)
     if (T) {
+        M5_PHASE_ID(chunk ? phase::Id::pf_kv_write : phase::Id::none, st);
         const SdsaCache stage{T->staging(), nullptr, KvFmt::Fp8};
         kv_store(proj + qd, proj + qd + g_.head_dim, ld, T->iota(), rows, stage, st);
         kvt_commit(T->staging(), p, rows, tier_layer, T->shape(), T->pool_view(id_), T->cache(id_, tier_layer), T->stats_dev(), st);
     } else {
+        M5_PHASE_ID(chunk ? phase::Id::pf_kv_write : phase::Id::none, st);
         kv_store(proj + qd, proj + qd + g_.head_dim, ld, p, rows, c, st);
     }
     const float head_scale = 1.0f / (std::sqrt((float) g_.idx_dim) * std::sqrt((float) g_.idx_heads));
@@ -212,6 +228,7 @@ bool Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int ti
     int32_t* const sel0 = w.sel + (size_t) sel_off * g_.top_k;
     if (select && defer && rows <= T->config().select_rows && sel_off + rows <= T->config().window_rows && rows <= pass) {
         // a decode window's segment: its top_k now, the tier's select with the other segments' (one launch), its attend after
+        M5_PHASE(dw_sdsa_idx, st);
         idx_scores(w.qf + (size_t) row0 * H * g_.idx_dim, w.qw + (size_t) row0 * H, p, rows, H, g_.top_k, c, keys, w.scores, keys, st);
         idx_topk(w.scores, keys, p, rows, g_.top_k, keys, sel0, st);
         defer->pos = p, defer->sel = sel0, defer->rows = rows, defer->pool = T->pool_view(id_), defer->cache = T->cache(id_, tier_layer);
@@ -222,9 +239,13 @@ bool Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int ti
         const int n = std::min(pass, rows - r0);
         const int g0 = row0 + r0;
         int32_t* const sel = sel0 + (size_t) r0 * g_.top_k;
-        idx_scores(w.qf + (size_t) g0 * H * g_.idx_dim, w.qw + (size_t) g0 * H, pos + g0, n, H, g_.top_k, c, keys, w.scores, keys, st);
-        idx_topk(w.scores, keys, pos + g0, n, g_.top_k, keys, sel, st);
+        {
+            M5_PHASE_ID(chunk ? phase::Id::none : phase::Id::dw_sdsa_idx, st);
+            idx_scores(w.qf + (size_t) g0 * H * g_.idx_dim, w.qw + (size_t) g0 * H, pos + g0, n, H, g_.top_k, c, keys, w.scores, keys, st);
+            idx_topk(w.scores, keys, pos + g0, n, g_.top_k, keys, sel, st);
+        }
         if (!select) {
+            M5_PHASE_ID(chunk ? phase::Id::none : phase::Id::dw_sdsa_attend, st);
             sdsa_attend(w.proj + (size_t) g0 * ld, ld, pos + g0, sel, n, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr,
                         w.att + (size_t) g0 * qd, st);
             continue;
@@ -237,8 +258,12 @@ bool Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int ti
         const SdsaCache hit{T->cache_rows(id_, tier_layer), T->idx_keys(id_, tier_layer), KvFmt::Fp8};
         for (int r1 = 0; r1 < n; r1 += T->config().select_rows) {
             const int m = std::min(T->config().select_rows, n - r1);
-            kvt_select(pos + g0 + r1, sel + (size_t) r1 * g_.top_k, m, tier_layer, T->shape(), T->pool_view(id_), T->cache(id_, tier_layer),
-                       T->index_list(), T->scratch(), T->stats_dev(), st);
+            {
+                M5_PHASE(dw_kvt_select, st);
+                kvt_select(pos + g0 + r1, sel + (size_t) r1 * g_.top_k, m, tier_layer, T->shape(), T->pool_view(id_), T->cache(id_, tier_layer),
+                           T->index_list(), T->scratch(), T->stats_dev(), st);
+            }
+            M5_PHASE(dw_sdsa_attend, st);
             sdsa_attend(w.proj + (size_t) (g0 + r1) * ld, ld, pos + g0 + r1, T->index_list(), m, g_.n_head, g_.top_k, scale, hit, keys,
                         w.attn_scr, w.att + (size_t) (g0 + r1) * qd, st);
         }
@@ -252,6 +277,7 @@ void Session::sdsa_seg_attend(Work& w, const SdsaWeights& s, int tier_layer, int
     const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
     KvTier* const T = m_.kv_tier();
     const SdsaCache hit{T->cache_rows(id_, tier_layer), T->idx_keys(id_, tier_layer), KvFmt::Fp8};
+    M5_PHASE(dw_sdsa_attend, st);
     sdsa_attend(w.proj + (size_t) row0 * ld, ld, pos + row0, d.out_idx, rows, g_.n_head, g_.top_k, 1.0f / std::sqrt((float) g_.head_dim), hit,
                 keys, w.attn_scr, w.att + (size_t) row0 * qd, st);
 }
@@ -319,7 +345,10 @@ void Session::sdsa_batch(Work& w, const BlockWeights& b, const BatchSeg* segs, i
         }
     }
     if (nd == 0) return;
-    kvt_select_batch(d, nd, layer, T->shape(), T->stats_dev(), stream_);
+    {
+        M5_PHASE(dw_kvt_select, stream_);
+        kvt_select_batch(d, nd, layer, T->shape(), T->stats_dev(), stream_);
+    }
     for (int k = 0; k < nd; ++k) {
         Session& s = *segs[who[k]].s;
         s.sdsa_seg_attend(w, b.sdsa, layer, segs[who[k]].row0, segs[who[k]].rows, pos, segs[who[k]].keys, d[k], stream_);
@@ -337,7 +366,10 @@ void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const
 // The sparse attention of the rows' inputs `x` (positions `pos`, keys below `keys`) into `out`.
 void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, int tier_layer, const float* x, int rows, const int32_t* pos,
                    int64_t keys, float* out) {
-    sdsa_project(w, s, x, rows, false);
+    {
+        M5_PHASE_ID(rows > kRows ? phase::Id::none : phase::Id::dw_sdsa_idx, stream_);
+        sdsa_project(w, s, x, rows, false);
+    }
     sdsa_seg(w, s, c, tier_layer, 0, rows, pos, keys, false, stream_, 0, nullptr, 0);
     mx8(w, s.out, w.att, rows, out);
 }
@@ -355,18 +387,26 @@ void Session::moe_start(Work& w, const MoeWeights& mw, const float* x, int rows,
     const int E = g_.n_embd, LT = g_.n_latent, k = g_.n_used;
     bk::RouterArgs ra;
     ra.n_expert = g_.n_expert, ra.n_embd = E, ra.k = k, ra.weight_scale = g_.routed_scale, ra.gate = bk::RouterGate::Sigmoid;
-    bk::router_bf16(x, mw.router.w, mw.bias, rows, ra, w.rlog, w.ids, w.rw, stream_);
-    bf16(mw.lat_down.w, LT, E, x, rows, w.lat, LT);
+    {
+        M5_PHASE_ID(rows > kRows ? phase::Id::pf_router : phase::Id::dw_router, stream_);
+        bk::router_bf16(x, mw.router.w, mw.bias, rows, ra, w.rlog, w.ids, w.rw, stream_);
+        bf16(mw.lat_down.w, LT, E, x, rows, w.lat, LT);
+    }
     if (rows > kRows) {   // a prompt chunk: every expert on the card or staged
+        M5_PHASE(pf_expert_gemm, stream_);
         prompt_->experts(mw.layer, w.lat, w.ids, rows, w.ex_rows, stream_);
     } else {
+        M5_PHASE(dw_experts_gpu0, stream_);
         decode_experts(w, mw, rows, ring);
     }
 }
 
 void Session::moe_finish(Work& w, const MoeWeights& mw, int rows, bool ring, float* out) {
     const int E = g_.n_embd, LT = g_.n_latent, k = g_.n_used;
-    if (rows <= kRows && ring && m_.experts()->off_card()) m_.experts()->merge(mw.layer, rows, w.ids, w.ex_rows, stream_);
+    if (rows <= kRows && ring && m_.experts()->off_card()) {
+        M5_PHASE(dw_experts_cpu, stream_);
+        m_.experts()->merge(mw.layer, rows, w.ids, w.ex_rows, stream_);
+    }
     latent_combine(w.ex_rows, w.rw, rows, k, LT, mw.lat_norm, g_.rms_eps, w.latn, stream_);
     bf16(mw.lat_up.w, E, LT, w.latn, rows, out, E);
 }
@@ -398,10 +438,12 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, const
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
+    const bool chunk = rows > kRows;   // (phase ids: a prompt chunk's or a window's)
     int block = 0;
     for (const BlockWeights& b : m_.blocks()) {
         if (block++ == cut_blocks_) break;   // EMB: the hidden state after the first cut_blocks_ blocks, read out like the last
         if (b.b.kind == Kind::Mlp) {
+            M5_PHASE_ID(chunk ? phase::Id::pf_dense : phase::Id::dw_dense, stream_);
             read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
             mx8(w, b.up, w.xf, rows, w.ffh);
             relu2(w.ffh, w.ffh, (int64_t) rows * b.up.rows, g_.clamp, stream_);
@@ -417,18 +459,26 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, const
             read_norm(w.streams, b.attn.read, b.attn_norm, eps, rows, E, w.xa, stream_);
         }
         if (b.b.kind == Kind::Gdp) {
+            M5_PHASE_ID(chunk ? phase::Id::pf_gdp : phase::Id::dw_gdp, stream_);
             gdp(w, b, rows, window, segs, nsegs);
         } else if (segs) {   // each segment's rows into and out of its own session's cache; the products once over all rows
-            sdsa_project(w, b.sdsa, w.xa, rows, false);
+            {
+                M5_PHASE(dw_sdsa_idx, stream_);
+                sdsa_project(w, b.sdsa, w.xa, rows, false);
+            }
             sdsa_batch(w, b, segs, nsegs, pos);
             mx8(w, b.sdsa.out, w.att, rows, w.upd);
         } else {
+            M5_PHASE_ID(chunk ? phase::Id::pf_sdsa : phase::Id::none, stream_);
             sdsa(w, b.sdsa, caches_[(size_t) b.state], tier_layer(b.state), w.xa, rows, pos, keys, w.upd);
         }
         write_streams(w.streams, w.upd, b.attn.write, b.attn.retain, g_.max_forget, rows, E, stream_);
         if (b.moe.layer < 0) continue;
         read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
-        shared_expert(w, b.moe, w.xf, rows, w.upd);
+        {
+            M5_PHASE_ID(chunk ? phase::Id::pf_shared : phase::Id::dw_shared, stream_);
+            shared_expert(w, b.moe, w.xf, rows, w.upd);
+        }
         moe_finish(w, b.moe, rows, true, w.routed);
         write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_, w.routed);
     }
@@ -436,10 +486,12 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window, const
     if (segs) {   // every segment's rows to its own tap; the head over the rows from the first that wants it, into the model's
         for (int i = 0; i < nsegs; ++i)
             cudaMemcpyAsync(segs[i].s->tap_, w.hn + (size_t) segs[i].row0 * E, (size_t) segs[i].rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
+        M5_PHASE(dw_head, stream_);
         if (head > 0) mx8(w, m_.head(), w.hn + (size_t) (rows - head) * E, head, m_.batch_logits() + (size_t) (rows - head) * g_.n_vocab);
         return;
     }
     if (window) cudaMemcpyAsync(tap_, w.hn, (size_t) rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
+    M5_PHASE_ID(head > 0 ? phase::Id::dw_head : phase::Id::none, stream_);
     if (head > 0) mx8(w, m_.head(), w.hn + (size_t) (rows - head) * E, head, logits_);
 }
 
@@ -468,6 +520,7 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
                         st);
     }
     sampling_ = sp;
+    M5_PHASE(dw_sample, st);
     bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, st);
     if (cudaMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess) {
         err = "the pick failed";

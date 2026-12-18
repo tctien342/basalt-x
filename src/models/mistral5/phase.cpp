@@ -89,6 +89,8 @@ struct State {
     bool has_last_end = false;
     cudaEvent_t e0 = nullptr;
     int e0_dev = 0;
+    cudaEvent_t floor = nullptr;   // the last window's end: a graph span recorded after it is this window's (a drafter run between windows)
+    int floor_dev = 0;
     uint64_t seq = 0;
 };
 
@@ -318,7 +320,14 @@ void graph_tag(uint64_t tag) {
 void window_begin(Kind k, cudaStream_t st, int slot, int64_t pos) {
     State& s = S();
     std::lock_guard<std::mutex> lk(s.mu);
-    if (s.in_window) return;   // a window inside a window (a prompt's tail through forward): the outer one's
+    if (s.in_window) {   // the last one never ended (an error return): its sums are dropped, its spans not read
+        for (const Pair& p : s.plain) give(s, p.dev, p.a), give(s, p.dev, p.b);
+        s.plain.clear();
+        if (s.e0) give(s, s.e0_dev, s.e0);
+        s.e0 = nullptr;
+        reset_window(s);
+        s.counts[(int) Id::ph_dropped] += 1, s.counted[(int) Id::ph_dropped] = true;
+    }
     s.in_window = true;
     s.kind = k, s.slot = slot, s.pos = pos;
     s.t0 = Clock::now();
@@ -355,14 +364,17 @@ void window_end(cudaStream_t st, int rows, int segs) {
             const double ms = between(p.a, p.b);
             if (ms >= 0) s.sums[(int) p.id].add(ms);
         }
+        // a graph's span counts when recorded after the last window's end (else after this one's start): a capture that has not
+        // run yet, or a graph launched in an earlier window, is skipped
+        const cudaEvent_t ref = s.floor && s.floor_dev == s.e0_dev ? s.floor : s.e0;
         for (const uint64_t tag : s.ran) {
             auto it = s.tags.find(tag);
-            if (it == s.tags.end() || !s.e0) continue;
+            if (it == s.tags.end() || !ref) continue;
             for (const Pair& p : it->second.pairs) {
                 if (p.dev != s.e0_dev) continue;
                 cudaEventSynchronize(p.b);
                 cudaGetLastError();
-                if (between(s.e0, p.a) < 0) continue;   // not launched since the window began (a capture that did not run yet)
+                if (between(ref, p.a) < 0) continue;
                 const double ms = between(p.a, p.b);
                 if (ms >= 0) s.sums[(int) p.id].add(ms);
             }
@@ -371,7 +383,12 @@ void window_end(cudaStream_t st, int rows, int segs) {
     for (const Pair& p : s.plain) give(s, p.dev, p.a), give(s, p.dev, p.b);
     s.plain.clear();
     if (s.e0) give(s, s.e0_dev, s.e0);
-    if (e1) give(s, s.e0_dev, e1);
+    if (e1 && gpu_ms >= 0) {   // the next window's floor
+        if (s.floor) give(s, s.floor_dev, s.floor);
+        s.floor = e1, s.floor_dev = s.e0_dev;
+    } else if (e1) {
+        give(s, s.e0_dev, e1);
+    }
     s.e0 = nullptr;
 
     std::string o;

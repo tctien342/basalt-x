@@ -1,6 +1,7 @@
 // src/models/mistral5/prompt.cpp - the prompt path's buffers, its borrowing from the tier, its products and the staging
 // of the experts off the card (prompt.hpp).
 #include "models/mistral5/prompt.hpp"
+#include "models/mistral5/phase.hpp"
 
 #include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
@@ -168,6 +169,7 @@ bool PromptPath::begin(cudaStream_t st, int rows, std::string& err) {
     uint64_t own = work_bytes(rows_) + kMargin;
     int most = most_off();
     for (int round = 0;; ++round) {
+        M5_PHASE_HOST(pf_lend);   // a round of the room: the card's free memory, the tier's lend
         const uint64_t need = own + 2 * (uint64_t) most * slot;   // above the tier's floor
         size_t free_b = 0, total_b = 0;
         cudaMemGetInfo(&free_b, &total_b);
@@ -269,8 +271,11 @@ void PromptPath::issue(int l) {
     const int b = l & 1;
     const uint64_t slot = m_.stage_slot();
     cudaStreamWaitEvent(copy_, done_[b], 0);
-    for (const Staged& x : ram_[(size_t) l])
+    M5_PHASE(pf_stage_h2d, copy_);   // the layer's copies of the experts off the card (bytes in the counter of the same id)
+    for (const Staged& x : ram_[(size_t) l]) {
         cudaMemcpyAsync(staging_ + ((size_t) b * stage_n_ + x.k) * slot, x.host, x.bytes, cudaMemcpyDefault, copy_);
+        M5_COUNT(pf_stage_h2d, x.bytes);
+    }
     cudaEventRecord(copied_[b], copy_);
 }
 

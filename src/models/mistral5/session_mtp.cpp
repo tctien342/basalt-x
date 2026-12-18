@@ -7,6 +7,7 @@
 #include "basalt/kernels/row_norm.hpp"
 #include "basalt/kernels/sampler.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/phase.hpp"
 #include "models/mistral5/prompt.hpp"
 
 #include <algorithm>
@@ -82,6 +83,8 @@ model::Result Session::draft_begin(int32_t anchor, int64_t pos, int n) {
     cudaMemcpyAsync(ds_.io, ds_.io_h, (size_t) (kMaxDrafts + 1) * 4, cudaMemcpyHostToDevice, stream_);
     cudaMemcpyAsync(ds_.hin, h_last_, (size_t) g_.n_embd * 4, cudaMemcpyDeviceToDevice, stream_);
     if (!m_.experts()->begin_window(stream_, err)) return {model::Status::Error, "mistral5: the drafter: " + err};
+    M5_GRAPH_TAG(phase::tag_of((uint64_t) (uintptr_t) this, 0x4d5450, (uint64_t) n));   // (spans counted in the window that ends next)
+    M5_PHASE(dw_mtp_draft, stream_);
     try {
         auto it = ds_.graphs.find(n);
         if (it != ds_.graphs.end()) {

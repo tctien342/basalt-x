@@ -12,6 +12,7 @@
 #include "basalt/kernels/logprobs.hpp"
 #include "basalt/log.hpp"
 #include "models/mistral5/experts.hpp"
+#include "models/mistral5/phase.hpp"
 #include "models/mistral5/prompt.hpp"
 #include "models/mistral5/state_layout.hpp"
 
@@ -313,7 +314,8 @@ void Session::quiesce() {
 }
 
 bool Session::ensure_positions(int64_t positions, std::string& err) {
-    if (!elastic_) return true;
+    if (!elastic_ || (positions <= backed_ && lent_ == 0)) return true;   // (as before: nothing to back)
+    M5_PHASE_HOST(kv_ensure);
     if (lent_ > 0 && !unlend(err)) return false;
     return grow_positions(positions, err);
 }
@@ -431,6 +433,7 @@ void Session::trim_positions(int64_t positions) {
     const int64_t target = positions <= 0 && !pool ? std::min<int64_t>(kKvBase, m_.context())
                                                    : backed_target(positions, kv_base(), m_.context());
     if (backed_ <= target) return;
+    M5_PHASE_HOST(kv_trim);
     cudaStreamSynchronize(stream_);
     for (size_t i = 0; i < kv_ea_.size(); ++i) kv_ea_[i]->trim((uint64_t) target * kv_row_[i]);
     basalt::log::info("basalt mistral5", "elastic KV (slot %d): %lld -> %lld positions backed", id_, (long long) backed_,
@@ -509,6 +512,7 @@ bool Session::kv_lendable() const { return m_.lend_on() && id_ >= 1 && elastic_ 
 
 bool Session::kv_lend(int64_t positions) {
     if (!kv_lendable()) return false;
+    M5_PHASE_HOST(kv_lend);
     quiesce();
     if (positions > backed_) return false;
     if (positions > 0) {
@@ -524,6 +528,7 @@ bool Session::kv_lend(int64_t positions) {
 }
 
 bool Session::unlend(std::string& err) {
+    M5_PHASE_HOST(kv_reclaim);
     if (!grow_positions(lent_, err)) return false;   // still lent: the shelf stays
     if (!upload_cells(shelf_, lent_, err)) {
         stale_ = true;   // the cells are gone: the conversation reads again

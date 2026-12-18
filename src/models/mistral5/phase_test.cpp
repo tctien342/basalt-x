@@ -70,9 +70,8 @@ int main() {
     CHECK(has(a, "\"gpu_ms\":-1.000"));   // no stream: no GPU span
     CHECK(a.back() == '\n');
 
-    // a nested begin keeps the outer window; the next window starts empty and carries the host gap
+    // the next window starts empty and carries the host gap
     M5_WINDOW_BEGIN(dw, nullptr, 0, 4100);
-    M5_WINDOW_BEGIN(pf, nullptr, 1, 0);
     M5_COUNT(pf_stage_h2d, 1 << 20);
     M5_WINDOW_END(nullptr, 1, 1);
     M5_WINDOW_END(nullptr, 1, 1);   // no window open: no line
@@ -83,6 +82,16 @@ int main() {
     CHECK(has(b, "\"dw.host_gap\":[1,"));
     CHECK(!has(b, "kv.miss") && !has(b, "dw.settle") && !has(b, "ex.copies_card0"));
     CHECK(has(b, "\"c\":{\"pf.stage_h2d\":1048576}"));
+
+    // a window that never ended (an error return) is dropped by the next begin, which counts it
+    M5_WINDOW_BEGIN(dw, nullptr, 0, 4200);
+    M5_COUNT(kv_miss, 9);
+    M5_WINDOW_BEGIN(pf, nullptr, 1, 0);
+    M5_WINDOW_END(nullptr, 64, 1);
+    CHECK(g_lines.size() == 3);
+    const std::string& c = g_lines[2];
+    std::fputs(c.c_str(), stdout);
+    CHECK(has(c, "\"k\":\"pf\",\"seq\":2,") && has(c, "\"ph.dropped\":1") && !has(c, "kv.miss"));
 
     std::printf("%s phase_test (%d failures)\n", g_fail ? "FAIL" : "PASS", g_fail);
     return g_fail ? 1 : 0;
