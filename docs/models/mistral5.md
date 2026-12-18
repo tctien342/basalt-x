@@ -74,6 +74,8 @@ The `mistral5` architecture (code in `src/models/mistral5`):
   at its system prefix then stages the experts off the card once instead of once a part.
   `MISTRAL5_PROMPT_WARM=1` (default off): slot 0 reads 2,048 placeholder tokens through the prompt path at load and starts
   over, so the path's one-time first-read cost (~7 s in its first DeltaProduct layer, pf4) is paid before the first request.
+  `MISTRAL5_PROMPT_WARM=blas`: only cuBLAS's first products (the path's BF16 shapes on zeroed scratch) at load, the
+  suspected part of that cost.
   Two measurement switches, read once, default off: `MISTRAL5_PROMPT_FUSE=1` has the experts' up product write relu2 as
   MXFP8 rows in its epilogue (no FP32 rows: 1.3 GB less at 8,192 rows, more room for wider chunks), and
   `BASALT_MXFP8_E2M1=1` feeds the MXFP4 codes straight to the block-scaled MMA (e4m3.e2m1) instead of widening them in

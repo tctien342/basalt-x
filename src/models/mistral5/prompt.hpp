@@ -81,6 +81,7 @@ public:
 
 private:
     void issue(int l);
+    void warm_blas();
     bool init_peer(std::string& err);
     void experts_peer(int l, const float* lat, const int32_t* ids, int rows, float* out, cudaStream_t st);
     SplitPlan plan_layer(int l, bool all_off = false) const;   // all_off: as if the main card held no copies

@@ -20,7 +20,9 @@
 #include <cublas_v2.h>
 
 #include <algorithm>
+#include <chrono>
 #include <cstdlib>
+#include <cstring>
 #include <memory>
 #include <numeric>
 #include <set>
@@ -116,6 +118,7 @@ bool PromptPath::init(std::string& err) {
     blas_ = h;
     cublasSetMathMode(h, CUBLAS_DEFAULT_MATH);
     mmq_ = std::make_unique<mmq::Context>();
+    if (const char* v = std::getenv("MISTRAL5_PROMPT_WARM"); v && std::strcmp(v, "blas") == 0) warm_blas();
     fuse_ = fuse_wanted() && m_.geo().clamp > 0.0f;
     if (fuse_) basalt::log::info("basalt mistral5", "prompt path: relu2 fused into the experts' up product (MISTRAL5_PROMPT_FUSE)");
     if (peer_wanted() && !init_peer(err)) return false;
@@ -281,6 +284,42 @@ bool PromptPath::init_peer(std::string& err) {
     basalt::log::info("basalt mistral5", "prompt path: the experts split between the cards (second card %d takes %d %% of the RAM experts%s)",
                       peer_dev_, take_, ring_ ? ", copied ahead into a ring" : "");
     return true;
+}
+
+// MISTRAL5_PROMPT_WARM=blas (default off): cuBLAS's first product in the process pays its one-time cost here at load, not in
+// the first prompt's first DeltaProduct layer (pf4, the phase recorder: 6.96 s in that layer, ~45 ms for each later product
+// shape cuBLAS had not run): the path's BF16 products' shapes, at a narrow and a wide chunk, on zeroed scratch.
+void PromptPath::warm_blas() {
+    const Geometry& g = m_.geo();
+    const auto t0 = std::chrono::steady_clock::now();
+    const int64_t E = g.n_embd, LT = g.n_latent, abw = (int64_t) g.gdp.heads * (1 + g.gdp.n), R = 8192;
+    const int64_t N = std::max({abw, LT, E}), K = std::max(E, LT);
+    void *w = nullptr, *x = nullptr, *y = nullptr, *ws = nullptr;
+    const bool ok = cudaMalloc(&w, (size_t) N * K * 2) == cudaSuccess && cudaMalloc(&x, (size_t) R * K * 2) == cudaSuccess &&
+                    cudaMalloc(&y, (size_t) R * N * 4) == cudaSuccess && cudaMalloc(&ws, kBlasWorkspace) == cudaSuccess;
+    if (ok) {
+        cudaMemsetAsync(w, 0, (size_t) N * K * 2, copy_);
+        cudaMemsetAsync(x, 0, (size_t) R * K * 2, copy_);
+        const cublasHandle_t h = (cublasHandle_t) blas_;
+        cublasSetStream(h, copy_);
+        cublasSetWorkspace(h, ws, kBlasWorkspace);
+        const float one = 1.0f, zero = 0.0f;
+        const int64_t shapes[3][2] = {{abw, E}, {LT, E}, {E, LT}};
+        for (const int rows : {kMinChunk, (int) R})
+            for (const auto& s : shapes)
+                cublasGemmEx(h, CUBLAS_OP_T, CUBLAS_OP_N, (int) s[0], rows, (int) s[1], &one, w, CUDA_R_16BF, (int) s[1], x, CUDA_R_16BF,
+                             (int) s[1], &zero, y, CUDA_R_32F, (int) s[0], CUBLAS_COMPUTE_32F, CUBLAS_GEMM_DEFAULT);
+        cudaStreamSynchronize(copy_);
+    }
+    cudaGetLastError();
+    for (void* p : {w, x, y, ws})
+        if (p) cudaFree(p);
+    if (!ok) {
+        basalt::log::warn("basalt mistral5", "MISTRAL5_PROMPT_WARM=blas: no device memory for the scratch, cuBLAS not warmed");
+        return;
+    }
+    basalt::log::info("basalt mistral5", "prompt path: cuBLAS warmed in %.2f s (MISTRAL5_PROMPT_WARM=blas)",
+                      std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
 }
 
 // Which card computes which experts of MoE layer `l`, from where its copies are now (prompt_split.hpp).
