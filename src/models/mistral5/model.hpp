@@ -6,6 +6,7 @@
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/kv_reservoir.hpp"
 #include "basalt/model/adapter.hpp"
+#include "basalt/model/batch_driver.hpp"
 #include "basalt/models/mistral5/kernels.hpp"
 #include "models/mistral5/kv_budget.hpp"
 #include "models/mistral5/pack.hpp"
@@ -120,6 +121,10 @@ public:
     /// The window scratch every session's windows run on, laid by the first session (window_init).
     Work& window_work() const { return *win_; }
     bool window_init(std::string& err);
+    /// The batch window's shared state: the graphs of the compositions run so far, and the head's logits of every row of the
+    /// window (kRows rows of the vocabulary: each segment's rows are copied into its session's logits).
+    model::BatchShared& batch_shared() const { return bshared_; }
+    float* batch_logits() const { return bt_logits_; }
     /// The prompt path: one for all sessions (it keeps nothing between reads: its buffers are the tier's while a read goes on).
     PromptPath* prompt() const { return path_.get(); }
     /// The KV budget of the slots (--kv-pool-mib): `kv_pooled()` when a floor of pages is held for it, else caches that lend
@@ -130,6 +135,8 @@ public:
     uint64_t kv_per_position() const { return kv_per_pos_; }
     /// MISTRAL5_SLOT_LEND=1: an idle slot's cells go to RAM (kv_lend).
     bool lend_on() const { return lend_; }
+    /// MISTRAL5_BATCH=0 runs the slots' windows in turn again (the batch window off): for the A/B of the batch window's speed.
+    bool batch_on() const { return batch_on_; }
     /// The session whose drafter chain may still be running (it starts after a window, its result is read later).
     Session* drafting() const { return drafting_; }
     void set_drafting(Session* s) const { drafting_ = s; }
@@ -170,8 +177,10 @@ private:
     int slots_ = 1;
     std::unique_ptr<Work> win_;
     std::vector<void*> win_bufs_;
+    float* bt_logits_ = nullptr;
+    mutable model::BatchShared bshared_;
     std::unique_ptr<PromptPath> path_;
-    bool pooled_ = false, lend_ = false;
+    bool pooled_ = false, lend_ = false, batch_on_ = true;
     uint64_t kv_per_pos_ = 0;
     mutable KvBudget kv_budget_;
     mutable core::KvReservoir kv_res_;

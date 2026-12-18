@@ -5,7 +5,7 @@ target_include_directories(mistral5_kernels PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/i
 target_link_libraries(mistral5_kernels PUBLIC ${_gpu_runtime_target})
 set_target_properties(mistral5_kernels PROPERTIES CUDA_ARCHITECTURES ${BASALT_CUDA_ARCH_A})   # the indexer's block-scaled mma
 add_library(model_mistral5 STATIC src/models/mistral5/adapter.cpp src/models/mistral5/pack.cpp src/models/mistral5/model.cpp
-  src/models/mistral5/prompt.cpp src/models/mistral5/experts.cpp src/models/mistral5/session.cpp src/models/mistral5/session_decode.cpp
+  src/models/mistral5/prompt.cpp src/models/mistral5/experts.cpp src/models/mistral5/session.cpp src/models/mistral5/session_decode.cpp src/models/mistral5/session_batch.cpp
   src/models/mistral5/session_forward.cpp src/models/mistral5/session_mtp.cpp src/models/mistral5/session_prompt.cpp
   src/models/mistral5/session_state.cpp src/models/mistral5/vision.cpp)
 target_include_directories(model_mistral5 PUBLIC ${CMAKE_CURRENT_SOURCE_DIR}/src
@@ -37,5 +37,10 @@ if(BUILD_TESTING)
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/multislot_gpu_test.py
                             $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} -- ${BASALT_MISTRAL5_ARGS})
     set_tests_properties(mistral5_multislot_test PROPERTIES TIMEOUT 7200)
+    # the batch window (P1): --diag-batch-check bitwise, the served tokens' identity and the speed against the slots in turns (GPU)
+    basalt_gpu_test(NAME mistral5_batch_test
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/batch_gpu_test.py
+                            $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} -- ${BASALT_MISTRAL5_ARGS})
+    set_tests_properties(mistral5_batch_test PROPERTIES TIMEOUT 7200)
   endif()
 endif()

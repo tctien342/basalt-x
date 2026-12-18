@@ -171,6 +171,7 @@ uint64_t session_bytes(const Geometry& g, int64_t context, KvFmt kv, bool mtp, i
         lay_drafts(d, g, context, count(own));
     }
     // and the graphs, the notes embedding's scratch (--embed-batch; the EMB command runs on slot 0 only)
+    if (n > 1) shared += core::cuda_malloc_bytes((size_t) kRows * (size_t) g.n_vocab * 4);   // the batch window's head rows
     shared += PromptPath::bytes(g, context) + ((kGraphsMiB + (uint64_t) (n - 1) * kSlotGraphsMiB) << 20) +
               (embed_cap > 0 ? embed_scratch_bytes(g, kv, embed_cap) : 0);
     return shared + (uint64_t) n * own;
@@ -483,11 +484,7 @@ bool Session::unlend(std::string& err) {
     return true;
 }
 
-int64_t Session::keys_of(int64_t last) const {
-    int64_t k = 1024;
-    while (k < last + 1) k <<= 1;
-    return std::min<int64_t>(k, m_.context());
-}
+int64_t Session::keys_of(int64_t last) const { return keys_bound(last, m_.context()); }
 
 // The last window's first `kept` rows (its position says how many) into the kept DeltaProduct states, and the MTP
 // block's caches of the positions whose next token is now known.

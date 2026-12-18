@@ -31,6 +31,19 @@ void Session::stage(Work& w, const int32_t* tokens, int rows, int64_t pos0) {
     cudaEventRecord(stage_ev_[slot], stream_);
 }
 
+// A batch window's rows' tokens and positions (each row its own) to the card.
+void Session::stage_rows(Work& w, const int32_t* tokens, const int32_t* positions, int rows) {
+    const int slot = (int) (stage_n_++ % kStage);
+    core::window_sync::host_sync(stage_ev_[slot]);
+    int32_t* io = io_h_ + (size_t) slot * 2 * kRows;
+    for (int i = 0; i < rows; ++i) {
+        io[i] = tokens[i];
+        io[w.R + i] = positions[i];
+    }
+    cudaMemcpyAsync(w.io, io, (size_t) 2 * w.R * 4, cudaMemcpyHostToDevice, stream_);
+    cudaEventRecord(stage_ev_[slot], stream_);
+}
+
 bool Session::check(std::string& err) {
     const cudaError_t e = cudaGetLastError();
     if (e != cudaSuccess) {
@@ -104,24 +117,22 @@ void Session::bf16(const uint16_t* w, int64_t n_out, int64_t K, const float* x, 
 
 // The DeltaProduct of the rows' mixer inputs (w.xa) into w.upd. A window leaves the kept state as it is and records its
 // rows; a prompt slice's rows are kept as they go.
-void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window) {
+void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window, const BatchSeg* segs, int nsegs) {
     const GdpShape& s = g_.gdp;
     const int E = g_.n_embd;
     const int64_t cc = s.conv_cols(), abw = (int64_t) s.heads * (1 + s.n), P = b.gdp.in.rows;
     const size_t sf = (size_t) s.heads * kGdpV * kGdpK;
     mx8(w, b.gdp.in, w.xa, rows, w.proj);
-    float* ab = window ? rec_ab_ + (size_t) b.state * kRows * abw : w.ab;
-    bf16(b.gdp.ab.w, abw, E, w.xa, rows, ab, abw);
-    float* st = gs_ + (size_t) b.state * sf;
-    float* cst = gconv_ + (size_t) b.state * (s.conv - 1) * cc;
     if (window) {
-        float* in = rec_in_ + (size_t) b.state * kRows * cc;
-        float* conv = rec_conv_ + (size_t) b.state * kRows * cc;
-        cudaMemcpy2DAsync(in, (size_t) cc * 4, w.proj, (size_t) P * 4, (size_t) cc * 4, (size_t) rows, cudaMemcpyDeviceToDevice, stream_);
-        gdp_conv(in, cc, b.gdp.conv, cst, rows, s, conv, stream_);
-        gdp_prep(conv, ab, abw, b.gdp.a_log, b.gdp.dt_bias, rows, s, stream_);   // the records keep the prepared rows
-        gdp_scan(conv, ab, abw, st, gs_win_ + (size_t) b.state * sf, rows, s, w.go, stream_);
+        if (segs)
+            for (int i = 0; i < nsegs; ++i) segs[i].s->gdp_record(w, b, segs[i].row0, segs[i].rows, stream_);
+        else
+            gdp_record(w, b, 0, rows, stream_);
     } else {
+        float* ab = w.ab;
+        bf16(b.gdp.ab.w, abw, E, w.xa, rows, ab, abw);
+        float* st = gs_ + (size_t) b.state * sf;
+        float* cst = gconv_ + (size_t) b.state * (s.conv - 1) * cc;
         gdp_conv(w.proj, P, b.gdp.conv, cst, rows, s, w.conv, stream_);
         gdp_conv_commit(w.proj, P, 0, cst, 1, rows, s, stream_);
         gdp_prep(w.conv, ab, abw, b.gdp.a_log, b.gdp.dt_bias, rows, s, stream_);
@@ -131,40 +142,79 @@ void Session::gdp(Work& w, const BlockWeights& b, int rows, bool window) {
     mx8(w, b.gdp.out, w.gn, rows, w.upd);
 }
 
-// The keys, values and indexer keys of the rows' attention inputs `x` into the cache; the indexer's query codes and head
-// weights into w.qf and w.qw unless `keys_only`.
-void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
-                        bool keys_only) {
+// A window's rows of a DeltaProduct layer (the layer's input projected into w.proj, the rows [row0, row0 + rows) this
+// session's): its decay inputs, convolution inputs and scan inputs into its records, the scan from the kept state with the
+// window's end state beside it, the outputs into w.go. A window does not write the kept state (settle does, by the rows kept).
+void Session::gdp_record(Work& w, const BlockWeights& b, int row0, int rows, cudaStream_t st) {
+    const GdpShape& s = g_.gdp;
     const int E = g_.n_embd;
-    const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows, kwr = s.idx_kw.rows;
+    const int64_t cc = s.conv_cols(), abw = (int64_t) s.heads * (1 + s.n), P = b.gdp.in.rows;
+    const size_t sf = (size_t) s.heads * kGdpV * kGdpK;
+    float* ab = rec_ab_ + (size_t) b.state * kRows * abw;
+    bk::bf16_gemv_fp32_mmvf_multi(w.xa + (size_t) row0 * E, E, b.gdp.ab.w, ab, abw, E, abw, rows, st);
+    const float* kept = gs_ + (size_t) b.state * sf;
+    const float* cst = gconv_ + (size_t) b.state * (s.conv - 1) * cc;
+    float* in = rec_in_ + (size_t) b.state * kRows * cc;
+    float* conv = rec_conv_ + (size_t) b.state * kRows * cc;
+    cudaMemcpy2DAsync(in, (size_t) cc * 4, w.proj + (size_t) row0 * P, (size_t) P * 4, (size_t) cc * 4, (size_t) rows,
+                      cudaMemcpyDeviceToDevice, st);
+    gdp_conv(in, cc, b.gdp.conv, cst, rows, s, conv, st);
+    gdp_prep(conv, ab, abw, b.gdp.a_log, b.gdp.dt_bias, rows, s, st);   // the records keep the prepared rows
+    gdp_scan(conv, ab, abw, kept, gs_win_ + (size_t) b.state * sf, rows, s, w.go + (size_t) row0 * s.out_cols(), st);
+}
+
+// The products of the rows' attention inputs `x`: qkv into w.proj, the indexer's key inputs into w.kw and (unless
+// `keys_only`) its query's into w.iq. Row-invariant, so a batch window runs them once over all its rows.
+void Session::sdsa_project(Work& w, const SdsaWeights& s, const float* x, int rows, bool keys_only) {
+    const int E = g_.n_embd;
+    const int64_t kwr = s.idx_kw.rows;
     mx8(w, s.qkv, x, rows, w.proj);
-    kv_store(w.proj + qd, w.proj + qd + g_.head_dim, ld, pos, rows, c, stream_);
     bf16(s.idx_kw.w, kwr, E, x, rows, w.kw, kwr);
     if (!keys_only) {
         bk::layernorm_rows(x, s.q_norm, s.q_norm_b, rows, E, g_.idx_eps, w.xln, stream_);
         mx8(w, s.idx_q, w.xln, rows, w.iq);
     }
+}
+
+// The rows [row0, row0 + rows) of the products above (positions pos[row0 ..)): their keys and values into the cache `c`, the
+// indexer's keys into it and (unless `keys_only`) the indexer's query codes and head weights into w.qf and w.qw.
+// With `keys_only` nothing else of the attention runs: the MTP block's cache rows.
+void Session::sdsa_seg(Work& w, const SdsaWeights& s, const SdsaCache& c, int row0, int rows, const int32_t* pos, int64_t keys,
+                       bool keys_only, cudaStream_t st) {
+    const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows, kwr = s.idx_kw.rows;
+    const int H = g_.idx_heads;
+    const int32_t* p = pos + row0;
+    const float* proj = w.proj + (size_t) row0 * ld;
+    kv_store(proj + qd, proj + qd + g_.head_dim, ld, p, rows, c, st);
     const float head_scale = 1.0f / (std::sqrt((float) g_.idx_dim) * std::sqrt((float) g_.idx_heads));
-    idx_prepare(w.iq, w.kw, kwr, s.k_norm, s.k_norm_b, g_.idx_eps, pos, rows, keys_only ? 0 : g_.idx_heads, head_scale, c, w.qf,
-                w.qw, stream_);
+    idx_prepare(w.iq + (size_t) row0 * H * g_.idx_dim, w.kw + (size_t) row0 * kwr, kwr, s.k_norm, s.k_norm_b, g_.idx_eps, p, rows,
+                keys_only ? 0 : H, head_scale, c, w.qf + (size_t) row0 * H * g_.idx_dim, w.qw + (size_t) row0 * H, st);
+    if (keys_only) return;
+    const float scale = 1.0f / std::sqrt((float) g_.head_dim);
+    const int pass = (int) std::max<int64_t>(1, std::min<int64_t>(w.pass, w.score_cap / std::max<int64_t>(keys, 1)));
+    for (int r0 = 0; r0 < rows; r0 += pass) {   // the scores' scratch holds a pass
+        const int n = std::min(pass, rows - r0);
+        const int g0 = row0 + r0;
+        idx_scores(w.qf + (size_t) g0 * H * g_.idx_dim, w.qw + (size_t) g0 * H, pos + g0, n, H, g_.top_k, c, keys, w.scores, keys, st);
+        idx_topk(w.scores, keys, pos + g0, n, g_.top_k, keys, w.sel, st);
+        sdsa_attend(w.proj + (size_t) g0 * ld, ld, pos + g0, w.sel, n, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr,
+                    w.att + (size_t) g0 * qd, st);
+    }
+}
+
+// The keys, values and indexer keys of the rows' attention inputs `x` into the cache; the indexer's query codes and head
+// weights into w.qf and w.qw unless `keys_only`.
+void Session::sdsa_keys(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
+                        bool keys_only) {
+    sdsa_project(w, s, x, rows, keys_only);
+    sdsa_seg(w, s, c, 0, rows, pos, 0, keys_only, stream_);   // (`keys` only bounds the attend a keys_only call does not run)
 }
 
 // The sparse attention of the rows' inputs `x` (positions `pos`, keys below `keys`) into `out`.
 void Session::sdsa(Work& w, const SdsaWeights& s, const SdsaCache& c, const float* x, int rows, const int32_t* pos,
                    int64_t keys, float* out) {
-    sdsa_keys(w, s, c, x, rows, pos, false);
-    const int64_t qd = (int64_t) g_.n_head * g_.head_dim, ld = s.qkv.rows;
-    const int H = g_.idx_heads;
-    const float scale = 1.0f / std::sqrt((float) g_.head_dim);
-    const int pass = (int) std::max<int64_t>(1, std::min<int64_t>(w.pass, w.score_cap / std::max<int64_t>(keys, 1)));
-    for (int r0 = 0; r0 < rows; r0 += pass) {   // the scores' scratch holds a pass
-        const int n = std::min(pass, rows - r0);
-        idx_scores(w.qf + (size_t) r0 * H * g_.idx_dim, w.qw + (size_t) r0 * H, pos + r0, n, H, g_.top_k, c, keys, w.scores, keys,
-                   stream_);
-        idx_topk(w.scores, keys, pos + r0, n, g_.top_k, keys, w.sel, stream_);
-        sdsa_attend(w.proj + (size_t) r0 * ld, ld, pos + r0, w.sel, n, g_.n_head, g_.top_k, scale, c, keys, w.attn_scr,
-                    w.att + (size_t) r0 * qd, stream_);
-    }
+    sdsa_project(w, s, x, rows, false);
+    sdsa_seg(w, s, c, 0, rows, pos, keys, false, stream_);
     mx8(w, s.out, w.att, rows, out);
 }
 
@@ -220,7 +270,7 @@ void Session::shared_expert(Work& w, const MoeWeights& mw, const float* x, int r
 
 // The blocks and the head over `rows` rows (tokens and positions staged, the streams embedded): every row's final normed
 // state into w.hn (and the session's tap with `window`), the head over the last `head` rows into the logits.
-void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
+void Session::body(Work& w, int rows, int head, int64_t keys, bool window, const BatchSeg* segs, int nsegs) {
     const int E = g_.n_embd;
     const float eps = g_.rms_eps;
     const int32_t* pos = w.io + w.R;
@@ -242,8 +292,17 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
         } else {
             read_norm(w.streams, b.attn.read, b.attn_norm, eps, rows, E, w.xa, stream_);
         }
-        if (b.b.kind == Kind::Gdp) gdp(w, b, rows, window);
-        else sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd);
+        if (b.b.kind == Kind::Gdp) {
+            gdp(w, b, rows, window, segs, nsegs);
+        } else if (segs) {   // each segment's rows into and out of its own session's cache; the products once over all rows
+            sdsa_project(w, b.sdsa, w.xa, rows, false);
+            for (int i = 0; i < nsegs; ++i)
+                segs[i].s->sdsa_seg(w, b.sdsa, segs[i].s->caches_[(size_t) b.state], segs[i].row0, segs[i].rows, pos, segs[i].keys,
+                                    false, stream_);
+            mx8(w, b.sdsa.out, w.att, rows, w.upd);
+        } else {
+            sdsa(w, b.sdsa, caches_[(size_t) b.state], w.xa, rows, pos, keys, w.upd);
+        }
         write_streams(w.streams, w.upd, b.attn.write, b.attn.retain, g_.max_forget, rows, E, stream_);
         if (b.moe.layer < 0) continue;
         read_norm(w.streams, b.ffn.read, b.ffn_norm, eps, rows, E, w.xf, stream_);
@@ -252,11 +311,18 @@ void Session::body(Work& w, int rows, int head, int64_t keys, bool window) {
         write_streams(w.streams, w.upd, b.ffn.write, b.ffn.retain, g_.max_forget, rows, E, stream_, w.routed);
     }
     read_norm(w.streams, m_.readout(), m_.output_norm(), eps, rows, E, w.hn, stream_);
+    if (segs) {   // every segment's rows to its own tap; the head over the rows from the first that wants it, into the model's
+        for (int i = 0; i < nsegs; ++i)
+            cudaMemcpyAsync(segs[i].s->tap_, w.hn + (size_t) segs[i].row0 * E, (size_t) segs[i].rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
+        if (head > 0) mx8(w, m_.head(), w.hn + (size_t) (rows - head) * E, head, m_.batch_logits() + (size_t) (rows - head) * g_.n_vocab);
+        return;
+    }
     if (window) cudaMemcpyAsync(tap_, w.hn, (size_t) rows * E * 4, cudaMemcpyDeviceToDevice, stream_);
     if (head > 0) mx8(w, m_.head(), w.hn + (size_t) (rows - head) * E, head, logits_);
 }
 
-const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, std::string& err) {
+const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, std::string& err, cudaStream_t st) {
+    if (!st) st = stream_;
     bk::SamplerParams sp;
     if (r.sampling) sp = *r.sampling;
     else sp.greedy = true;
@@ -277,11 +343,11 @@ const int32_t* Session::draw(const model::DecodeRequest& r, int t0, int rows, st
             d_hist_len_ = n;
         }
         cudaMemcpyAsync(d_hist_, r.history + (size_t) t0 * history_len_, (size_t) rows * history_len_ * 4, cudaMemcpyHostToDevice,
-                        stream_);
+                        st);
     }
     sampling_ = sp;
-    bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, stream_);
-    if (cudaMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, cudaMemcpyDeviceToHost, stream_) != cudaSuccess) {
+    bk::sample_tokens(logits_, rows, g_.n_vocab, history_len_ > 0 ? d_hist_ : nullptr, history_len_, sp, pick_, st);
+    if (cudaMemcpyAsync(pick_h_, pick_, (size_t) rows * 4, cudaMemcpyDeviceToHost, st) != cudaSuccess) {
         err = "the pick failed";
         return nullptr;
     }

@@ -8,6 +8,7 @@
 #include "models/mistral5/session_internal.hpp"
 #include "models/mistral5/state_layout.hpp"
 
+#include "basalt/core/device_take.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
@@ -59,7 +60,12 @@ model::PeerHooks* Mistral5Model::peer() const { return tier_.get(); }
 // and a window keeps nothing in it past its own call.
 bool Mistral5Model::window_init(std::string& err) {
     if (win_->streams) return true;
-    if (!work_layout(*win_, pack_.geo, kRows, ctx_, &win_bufs_, nullptr)) {
+    bool ok = work_layout(*win_, pack_.geo, kRows, ctx_, &win_bufs_, nullptr);
+    if (ok && slots_ > 1) {   // the batch window's head rows (a lone slot never batches)
+        bt_logits_ = (float*) core::device_take(win_bufs_, (size_t) kRows * pack_.geo.n_vocab * 4, ok);
+    }
+    if (!ok) {
+        cudaGetLastError();
         *win_ = Work{};
         err = "out of device memory for the forward's scratch";
         return false;
@@ -311,6 +317,8 @@ model::Result Mistral5Model::plan(const model::LoadRequest& req, core::LoadPlan&
     kv_per_pos_ = cell_bytes_a_position(g, kv_, mtp_);
     const char* sl = std::getenv("MISTRAL5_SLOT_LEND");
     lend_ = sl && sl[0] == '1';
+    const char* bt = std::getenv("MISTRAL5_BATCH");
+    batch_on_ = !(bt && bt[0] == '0');
     uint64_t pool = 0;   // every slot at the whole context is the most it can hold
     if (elastic_kv(want) && req.kv_pool_mib > 0)
         pool = std::min<uint64_t>((uint64_t) req.kv_pool_mib * kMiB, (uint64_t) slots_ * (uint64_t) want * kv_per_pos_);
@@ -411,6 +419,7 @@ model::Result Mistral5Model::attach(const model::LoadRequest&, std::vector<std::
     std::string err;
     if (!tier_->attach(err) || !(experts_ = TierExperts::make(*this, *tier_, tier_rows_, err)))
         return {model::Status::Error, "mistral5: " + err};
+    bshared_.set_slots(slots_);
     // one prompt path for the slots; each session takes its turn on it and ends it before it decodes (Session::prompt_end)
     path_ = std::make_unique<PromptPath>(*this);
     if (!path_->init(err)) return {model::Status::Error, "mistral5: " + err};
