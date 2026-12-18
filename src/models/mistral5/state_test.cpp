@@ -1,7 +1,10 @@
 // src/models/mistral5/state_test.cpp - the sizes of a Mistral 5 session's checkpoint, parked cells and EMB scratch (state_layout.hpp), the
-// EMB pass's limits and pooling (embed_pool.hpp), and the table rows that let mistral5 take --embed-batch / --embed-cap. CPU only.
+// EMB pass's limits and pooling (embed_pool.hpp), the slots' KV budget (kv_budget.hpp), the device bytes `slots` sessions take
+// (session_bytes), and the table rows that let mistral5 take --embed-batch / --embed-cap / --kv-pool-mib. CPU only.
 #include "basalt/model/flag_table.hpp"
 #include "models/mistral5/embed_pool.hpp"
+#include "models/mistral5/kv_budget.hpp"
+#include "models/mistral5/model.hpp"
 #include "models/mistral5/state_layout.hpp"
 
 #include <cmath>
@@ -80,6 +83,88 @@ void pool() {
     CHECK(!embed_pool(zero, 1, 2, false, v) && !embed_pool(bad, 1, 2, true, v));
 }
 
+// ---- the slots' KV budget: back, refuse, trim, lend (a lent slot's bytes are its trim's)
+void budget() {
+    constexpr uint64_t MiB = 1ull << 20;
+    KvBudget b;
+    b.open(1000, 3);
+    CHECK(b.limited() && b.budget() == 1000 && b.slots() == 3 && b.used() == 0 && b.free() == 1000);
+    CHECK(b.fits(0, 1000) && !b.fits(0, 1001));
+    b.set(0, 600);                                   // slot 0 backs 600
+    CHECK(b.used() == 600 && b.free() == 400 && b.held(0) == 600);
+    CHECK(b.fits(1, 400) && !b.fits(1, 401));        // refused: nothing is changed by asking
+    CHECK(b.used() == 600);
+    CHECK(b.fits(0, 1000) && !b.fits(0, 1001));      // a slot grows into what it holds already
+    CHECK(b.room(1) == 400 && b.room(0) == 1000);
+    b.set(1, 400);
+    CHECK(b.used() == 1000 && b.free() == 0 && !b.fits(2, 1) && b.fits(1, 400));
+    b.set(0, 0);                                     // slot 0 trimmed to 0 (parked, lent, or left): its bytes are free again
+    CHECK(b.free() == 600 && b.fits(2, 600) && !b.fits(2, 601));
+    b.set(0, 100);                                   // a trim to part of it
+    CHECK(b.used() == 500 && b.room(2) == 500);
+    KvBudget none;
+    none.open(0, 2);
+    CHECK(!none.limited() && none.fits(1, UINT64_MAX / 2) && none.free() == UINT64_MAX && none.room(0) == UINT64_MAX);
+    none.set(0, 7 * MiB);
+    CHECK(none.used() == 7 * MiB && none.fits(1, 1ull << 40));
+    // the backing steps: powers of two from the base, at most the context; 0 for a slot that left
+    constexpr int64_t kCtx = 524288;
+    CHECK(backed_target(0, 4096, kCtx) == 0 && backed_target(-3, 4096, kCtx) == 0);
+    CHECK(backed_target(1, 4096, kCtx) == 4096 && backed_target(4096, 4096, kCtx) == 4096 && backed_target(4097, 4096, kCtx) == 8192);
+    CHECK(backed_target(300000, 4096, kCtx) == 524288 && backed_target(1 << 20, 4096, kCtx) == kCtx);
+    CHECK(backed_target(100000, 4096, 100000) == 100000);   // a context that is not a power of two caps the last step
+    CHECK(backed_target(5, 32768, kCtx) == 32768);
+    // a cell costs 6,436 bytes: one slot reaches the whole 512K inside 5 GiB, three do not all
+    const uint64_t cell = cell_bytes_a_position(nano(), KvFmt::Fp8, true);
+    CHECK(cell == 6436);
+    CHECK(pool_ceiling(5120 * MiB, cell, 4096, kCtx) == kCtx);
+    CHECK(pool_ceiling(1024 * MiB, cell, 4096, kCtx) == 131072);   // 1 GiB: 128K backs 0.78 GiB, 256K would take 1.57
+    CHECK(pool_ceiling(1000, cell, 4096, kCtx) == 0);
+    CHECK((uint64_t) kCtx * cell < 5120 * MiB && 2 * (uint64_t) kCtx * cell > 5120 * MiB);   // 3.14 GiB: a second 512K does not fit
+}
+
+// ---- the device bytes of `slots` sessions: what they share once and what each has
+Geometry nano_full() {
+    Geometry g = nano();
+    g.n_vocab = 262144;
+    g.n_ff = 12288;
+    g.n_expert = 512, g.n_used = 10, g.n_ff_exp = 2048, g.n_latent = 768, g.n_moe = 28;
+    g.mtp_layers = 1, g.mtp_depth = 3;
+    g.context_length = 524288;
+    return g;
+}
+
+void plan() {
+    constexpr uint64_t MiB = 1ull << 20;
+    const Geometry g = nano_full();
+    constexpr int64_t ctx = 524288;
+    uint64_t pooled[5] = {}, fixed[5] = {}, noemb[5] = {};
+    for (int n = 1; n <= 4; ++n) {
+        pooled[n] = session_bytes(g, ctx, KvFmt::Fp8, true, 256, n, true);
+        fixed[n] = session_bytes(g, ctx, KvFmt::Fp8, true, 256, n, false);
+        noemb[n] = session_bytes(g, ctx, KvFmt::Fp8, true, 0, n, true);
+    }
+    const uint64_t slot = pooled[3] - pooled[2];
+    std::printf("plan bytes at 512K, pooled: N=1 %llu MiB, 2 %llu, 3 %llu, 4 %llu; a further slot (N>=2) %llu MiB; unpooled N=1 %llu MiB\n",
+                (unsigned long long) (pooled[1] / MiB), (unsigned long long) (pooled[2] / MiB), (unsigned long long) (pooled[3] / MiB),
+                (unsigned long long) (pooled[4] / MiB), (unsigned long long) (slot / MiB), (unsigned long long) (fixed[1] / MiB));
+    // linear in the slots: the shared part once, each slot's own beside it (one slot keeps the whole window's logits)
+    CHECK(slot > 0 && pooled[4] - pooled[3] == slot && pooled[2] > pooled[1] && pooled[2] - pooled[1] < slot);
+    CHECK(pooled[1] > 0 && pooled[2] > slot);         // a shared part exists (the window scratch, the graphs)
+    CHECK(slot > 100 * MiB && slot < 300 * MiB);      // states, records, the window's logits, the drafter, a slot's graphs
+    // one slot is the session of before (the logits keep the whole window), the pool takes the start positions out of every slot
+    CHECK(logit_rows_for(1) == kRows && logit_rows_for(2) == 4 && logit_rows_for(4) == kMaxDrafts + 1);
+    const uint64_t start = fixed[1] - pooled[1];
+    CHECK(start >= 200 * MiB && start < 240 * MiB);   // 32,768 positions x 6,436 bytes
+    for (int n = 2; n <= 4; ++n) CHECK(fixed[n] - pooled[n] == (uint64_t) n * start);
+    // the embedding scratch is counted once however many slots
+    const uint64_t emb = pooled[1] - noemb[1];
+    CHECK(emb > 0);
+    for (int n = 2; n <= 4; ++n) CHECK(pooled[n] - noemb[n] == emb);
+    // a slot's own part against the old session it replaces: no copy of the window scratch
+    CHECK(slot < pooled[1]);
+}
+
 void flags() {
     using basalt::model::find_flag;
     for (const char* f : {"--embed-batch", "--embed-cap"}) {
@@ -87,6 +172,8 @@ void flags() {
         CHECK(find_flag(f, "qwen4exp") != nullptr);
         CHECK(find_flag(f, "glm5next") == nullptr);   // the other models still refuse it
     }
+    CHECK(basalt::model::find_flag("--kv-pool-mib", "mistral5") != nullptr);
+    CHECK(basalt::model::find_flag("--kv-pool-mib", "qwen4exp") == nullptr);   // mistral5's own
 }
 
 }  // namespace
@@ -94,6 +181,8 @@ void flags() {
 int main() {
     layout();
     pool();
+    budget();
+    plan();
     flags();
     if (failures) {
         std::printf("mistral5_state_test: %d failures\n", failures);

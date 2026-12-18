@@ -32,5 +32,10 @@ if(BUILD_TESTING)
                     COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/session_state_gpu_test.py
                             $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} ${BASALT_MISTRAL5_ARGS})
     set_tests_properties(mistral5_session_state_test PROPERTIES TIMEOUT 3600)
+    # N slots in turns over one KV pool: identity per slot against one slot, reuse, park and restore, the budget's refusal (GPU)
+    basalt_gpu_test(NAME mistral5_multislot_test
+                    COMMAND ${Python3_EXECUTABLE} ${CMAKE_CURRENT_SOURCE_DIR}/tests/models/mistral5/multislot_gpu_test.py
+                            $<TARGET_FILE:basalt> ${BASALT_MISTRAL5_MODEL} -- ${BASALT_MISTRAL5_ARGS})
+    set_tests_properties(mistral5_multislot_test PROPERTIES TIMEOUT 7200)
   endif()
 endif()

@@ -11,7 +11,8 @@ all live in RAM (core::ExpertTier), a second card (`--gpu-mode peer`) holds more
 | --- | --- |
 | `adapter.cpp`, `meta.hpp` | registration, metadata checks, tokenizer/tool/reply forms, `--kv`, `--spec` default |
 | `pack.cpp/.hpp` | the .basalt pack: geometry (`Geometry::blocks`: a mixer with its shortcut MoE, or a dense MLP), tensor table |
-| `model.cpp/.hpp` | `Mistral5Model`: weights, the context sized from what they leave, the expert tier |
+| `model.cpp/.hpp` | `Mistral5Model`: weights, the context sized from what they leave, the expert tier, and what the slots share (below) |
+| `kv_budget.hpp` | the slots' KV budget (`KvBudget`) and the backing steps, pure (CPU-tested) |
 | `session*.cpp`, `session_internal.hpp` | `Session`: caches, DeltaProduct states, the forward (`session_forward.cpp`), decode windows, MTP, prompt chunks |
 | `prompt.cpp/.hpp` | the prompt path: chunks of up to 16,384 rows on the tensor cores, experts staged from RAM |
 | `session_state.cpp` | checkpoints (`running_*`), parked cells (`*_cells`) and EMB, below |
@@ -19,8 +20,49 @@ all live in RAM (core::ExpertTier), a second card (`--gpu-mode peer`) holds more
 | `experts.cpp/.hpp`, `vision.*`, `kernels/` | the experts' tier hand-off, the picture encoder, the CUDA kernels |
 
 Dependencies: `core::ExpertTier`, `core::ElasticArray` (elastic KV), `model::ModelSession` (include/basalt/model/adapter.hpp).
-Entry points: `make_adapter()` (adapter.cpp), `make_session()` (session.cpp). The model serves ONE session today (solo, no batch
-slots); the session code is written per `Session` (no model-global conversation state) so a session per slot carries over.
+Entry points: `make_adapter()` (adapter.cpp), `make_session(model, id)` (session.cpp). The model serves up to 4 sessions, one per
+slot, **in turns** (P0 of the multi-slot design: no batch window yet); all conversation state is per `Session`.
+
+## Slots in turns over one KV pool (model.hpp, session.cpp)
+
+`max_slots()` = 4, `pooled_slots()` = true (every request runs in a slot over the pool, a lone one too), `reads_beside()` =
+false, `batch_rows()` = 16 with `ModelSession::decode_batch`'s default (each slot's window is its own `decode_window`, one after
+the other). The engine's batch-slot path drives the model, so the loop guard, per-slot sampling, checkpoints, park and restore
+apply as they do to Qwen4. A prompt read goes in parts of two chunks (`prefill_window_rows` = 32,768; windows of the other slots
+for 15% of a part's time between parts); `PromptPath::end()` gives the tier back between parts, so a read beside decoding slots
+pays one lend and re-stage per part. **Aggregate speed is that of one slot** (the slots take turns): P0 is about correctness.
+
+**What is shared (one per model), and why it is safe.** Windows, reads, drafts, checkpoint saves and EMB run one at a time on the
+engine thread, each synced before the next starts (`Session::quiesce()` waits for another session's drafter chain, the one
+asynchronous thing that outlives a call: `draft_begin` of slot A, then A's picks are read by `draft_end` later).
+- the window `Work` scratch (`Mistral5Model::window_work`, scores[16 x context] and the rest, 50 MiB at 512K): a window keeps nothing
+  in it past its call; each session's CUDA graphs capture its addresses, the same for every session;
+- the `PromptPath` (`Mistral5Model::prompt`): it keeps nothing between reads (its buffers are the tier's until `end()`); whoever
+  runs a window first calls `prompt_end()`, which ends the path whichever session opened it;
+- the expert tier, the doorbell and the host spin thread (as before), the picture encoder;
+- the EMB scratch: the engine runs EMB on slot 0's session only (`embed_command.cpp`), so only session 0 allocates it, once.
+Per session: the DeltaProduct states `gs_`/`gs_win_`/`gconv_` and the records `rec_*` (24 + 24 + 6.2 + 66 MiB), the logits (a
+slot's window: 4 rows with several slots, 16 with one), the drafter's `ds_` (own scratch and graphs: its chain is in flight while
+another slot's window starts to be built), `tap_`, `h_last_`, the caches, the CUDA graphs. `session_bytes(g, ctx, kv, mtp, embed,
+slots, pooled)` = shared once + slots x own; at 512K about 360 MiB for one slot and 197 MiB for each further one (CPU-tested
+linear). The graphs' 128 MiB and 64 MiB for each further slot are estimates, not measured.
+
+**The KV pool (`--kv-pool-mib N`, default 5120, mistral5 only; 0 = none).** The slots' sparse-attention and MTP caches are
+`ElasticArray`s (the address range of the whole context reserved, backed as the conversation grows). With a pool, `plan()` holds a
+floor of `N` MiB of physical pages (`core::KvReservoir`, capped at every slot at the whole context) **before the expert tier
+sizes its copies**, so the copies shrink by it at load, and every slot's caches back from those pages: a grow inside the pool maps
+pages and asks the card for nothing, a trim gives them back to the floor. `KvBudget` is the admission over the slots: a slot
+backs a power of two of positions from 4,096 (`kPoolBase`, at most the context; 6,436 B a position with the MTP block), and
+`kv_back(positions)` is **Refused, with nothing changed,** when its growth would pass the budget; the engine then parks the longest
+idle conversation (`pool_park`: `save_cells` + `running_state`, then `kv_trim(0)`, which backs 0 positions) or the request waits
+(`BWAIT`). One slot reaches 512K (3.14 GiB); a second 512K does not fit in 5 GiB. `kv_trim(p)` backs the power of two that holds
+`p`; `kv_pool_line()` reports the budget, the bytes backed and this slot's positions, and being non-empty makes the engine
+`continuous`. `kv_room_wanted(p)` is the bytes beyond the pool's free pages and the card's free memory; with a pool it is 0.
+Without a pool (`--kv-pool-mib 0`, or a context of 32,768 or less, which backs the caches whole) the caches grow as before: the
+tier lends its copies, and each slot backs 32,768 positions at start. The shared `--kv-pool` (a token floor) is refused.
+**Slot lending** (`MISTRAL5_SLOT_LEND=1`, off by default): an idle slot (`kv_lendable`: slot 1 or more, backed, not stale) puts its
+cells on a RAM shelf (`save_cells`) and backs 0 positions; the next `kv_back` or any use that backs positions writes them back
+(`unlend`). The running state stays on the card (30 MiB).
 
 ## The conversation as the engine keeps it (session_state.cpp)
 
@@ -56,7 +98,11 @@ prompt chunk, a second or so with most experts off the card, so a call of N text
 
 ## Tests
 
-CPU: `mistral5_state_test` (sizes, head, EMB limits and pooling, the flag rows), `mistral5_vision_test`.
+CPU: `mistral5_state_test` (sizes, head, EMB limits and pooling, the KV budget's back/refuse/trim/lend, the plan bytes for 1..4
+slots, the flag rows), `mistral5_vision_test`.
 GPU (the owner's window; configure with `-DBASALT_MISTRAL5_MODEL=<pack> -DBASALT_MISTRAL5_ARGS=...`):
 `mistral5_session_state_test` (tests/models/mistral5/session_state_gpu_test.py): checkpoint fork against a full re-read,
 park/restore, EMB determinism and non-interference with the live conversation.
+`mistral5_multislot_test` (tests/models/mistral5/multislot_gpu_test.py): 2 and 4 slots at once each equal to the one-slot
+reference (`--diag-tier-frozen`), reuse per slot, a fifth conversation parking one and a parked one coming back, a small pool
+(`--kv-pool-mib 256`) refusing without an out-of-memory, optional slot lending (`--lend`).
