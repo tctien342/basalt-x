@@ -76,12 +76,18 @@ bool mapped_split_kv(const core::SessionState& ss, const core::ModelGeometry& g)
     return ss.host_pages != nullptr && (ss.layer_lo > 0 || ss.layer_hi < g.n_layers);
 }
 
-// the staging pool of a streamed session: every page of one layer (same sequence in init and bytes_needed)
+// the pages of the staging pool for a read that ends at `cells` (<= 0: every page of one layer)
+int64_t stage_pages(const core::SessionState& ss, const basalt::kernels::QsaShapes& s, int64_t cells) {
+    const int64_t all = ss.qsa_states[ss.qsa_primary()].n_pages;
+    return cells > 0 ? std::min(all, (cells + s.page_size - 1) / s.page_size) : all;
+}
+
+// the staging pool of a streamed session: `pages` pages of one layer (same sequence in init and bytes_needed)
 void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
-                basalt::kernels::KvHostPools& st, bool& ok) {
+                basalt::kernels::KvHostPools& st, int64_t pages, bool& ok) {
     const core::QsaState& q0 = ss.qsa_states[ss.qsa_primary()];
     if (q0.kv_mode != 1) return;
-    const size_t rows = (size_t) q0.n_pages * s.n_head_kv * s.page_size;
+    const size_t rows = (size_t) pages * s.n_head_kv * s.page_size;
     if (q0.kv_k8v5) {
         st.k_q80 = o.take<uint8_t>(rows * basalt::kernels::kv_k8v5_key_bytes_per_head((int) s.head_dim), ok);
         st.v_q51 = o.take<uint8_t>(rows * basalt::kernels::kv_k8v5_value_bytes_per_head((int) s.head_dim), ok);
@@ -532,12 +538,16 @@ bool Prefill::carve(size_t T, void* alloc) {
     m.lora_scr = basalt::kernels::lora_kv_mask() != 0 ? o.take<float>((size_t) basalt::kernels::lora_scratch_floats((int) T), ok)
                                                        : nullptr;
     m.loop_scr = g_loop_scratch ? o.take<uint8_t>(loop_scratch_total((int64_t) T, (int64_t) HC * N), ok) : nullptr;
-    if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, m.stage, ok);
+    if (!mapped_split_kv(ss, g)) {
+        const int64_t pages = stage_pages(ss, s, stage_want_);
+        take_stage(o, ss, s, m.stage, pages, ok);
+        stage_cells_ = pages * s.page_size;
+    }
     m.T = (int64_t) T;
     return ok;
 }
 
-bool Prefill::relayout(int64_t chunk, void* borrow, uint64_t borrow_bytes, std::string& err) {
+bool Prefill::relayout(int64_t chunk, void* borrow, uint64_t borrow_bytes, std::string& err, int64_t cells) {
     Impl& m = *impl_;
     if (!m.borrowed || borrow == nullptr || chunk <= 0 || chunk > m.T_max) {
         err = "prefill: relayout needs borrowed buffers and a chunk of at most " + std::to_string(m.T_max);
@@ -552,6 +562,7 @@ bool Prefill::relayout(int64_t chunk, void* borrow, uint64_t borrow_bytes, std::
     o.base = (uint8_t*) borrow;
     o.cap = borrow_bytes;
     o.owned = &m.owned;
+    stage_want_ = cells;
     uint16_t* gs = o.take<uint16_t>((size_t) GEMM_SCRATCH, ok);
     void* ws = o.take<uint8_t>(GEMM_WS, ok);
     if (ok) m.gemm.rebind(gs, GEMM_SCRATCH, ws, GEMM_WS);
@@ -586,7 +597,7 @@ double Prefill::pinned_share() { return g_pinned_share; }
 
 namespace { constexpr uint64_t kSizingSlack = 8u << 20; }   // alignment slack of a borrowed region
 
-uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk) {
+uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk, int64_t cells) {
     // the same allocation sequence as `init`, counted
     sync_dims(g);
     const size_t T = (size_t) chunk;
@@ -626,19 +637,20 @@ uint64_t Prefill::bytes_needed(const core::ModelGeometry& g, const core::Session
     if (basalt::kernels::lora_kv_mask() != 0) f((size_t) basalt::kernels::lora_scratch_floats((int) T));
     if (g_loop_scratch) o.take<uint8_t>(loop_scratch_total((int64_t) T, (int64_t) HC * N), ok);
     basalt::kernels::KvHostPools stage;
-    if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, stage, ok);
+    if (!mapped_split_kv(ss, g)) take_stage(o, ss, s, stage, stage_pages(ss, s, cells), ok);
     return o.used + kSizingSlack;
 }
 
 bool Prefill::layout_fits(const core::ModelGeometry& g, core::SessionState& ss, int64_t chunk, bool with_source,
-                          uint64_t* used, uint64_t* capacity) {
+                          uint64_t* used, uint64_t* capacity, int64_t cells) {
     sync_dims(g);
     Prefill p;
     Impl& m = *p.impl_;
     m.g = &g;
     m.ss = &ss;
     m.src = with_source ? reinterpret_cast<core::ExpertSource*>(alignof(std::max_align_t)) : nullptr;   // only tested for null
-    const uint64_t cap = bytes_needed(g, ss, chunk) - kSizingSlack;   // the layout must fit the count itself
+    p.stage_want_ = cells;
+    const uint64_t cap = bytes_needed(g, ss, chunk, cells) - kSizingSlack;   // the layout must fit the count itself
     bool ok = true;
     Alloc o;
     o.base = reinterpret_cast<uint8_t*>(uint64_t{1} << 20);   // never dereferenced
