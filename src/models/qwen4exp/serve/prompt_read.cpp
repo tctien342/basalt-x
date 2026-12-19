@@ -1,5 +1,6 @@
 // src/models/qwen4exp/serve/prompt_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
 // memory of its own, and gives them back.
+#include "basalt/core/diag.hpp"
 #include "basalt/core/device_copy.hpp"
 #include <algorithm>
 #include <cmath>
@@ -672,7 +673,13 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     // Looped Qwen4 lends its fixed chunk; Looped FN lends what the part needs, as a plain read does (a layout that covers the part is kept: a fixed
     // chunk would lend and refill the cache's slots again whenever the part's size changes), and read_looped takes the layout's chunk if smaller
     const bool fixed_loan = lchunk > 0 && rt_.o.loop_version != 2;
+    // --exp loan_timing=1 (diagnostic): the device is drained after the loan and after the read, so the line splits a part's time
+    // into its loan (moves out of the lent slots) and its read
+    static const bool loan_timing = basalt::core::exp_flag("loan_timing", 0) != 0;
+    const auto lt0 = std::chrono::steady_clock::now();
     bool ok = lend(b0 - a0, e, fixed_loan ? lchunk : lchunk > 0 ? 0 : split.chunk, lchunk > 0 ? 0 : split.head);
+    if (loan_timing) (void) cudaDeviceSynchronize();
+    const auto lt1 = std::chrono::steady_clock::now();
     bool ran = true;
     if (ok) {
         if (lchunk > 0) ok = read_looped(a0, b0, lchunk, e);
@@ -683,6 +690,16 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
             e.clear();
             ok = read_part(a0, b0, e);
         }
+    }
+    if (loan_timing) {
+        (void) cudaDeviceSynchronize();
+        size_t lent_n = 0;
+        for (const PfPart& p : rt_.pf_parts) lent_n += p.lent.size();
+        const auto lt2 = std::chrono::steady_clock::now();
+        basalt::log::info("basalt batch", "loan timing: part of %lld tokens (split chunk %lld): loan %.1f ms (%zu slots lent), read %.1f ms",
+                          (long long) (b0 - a0), (long long) split.chunk,
+                          std::chrono::duration<double, std::milli>(lt1 - lt0).count(), lent_n,
+                          std::chrono::duration<double, std::milli>(lt2 - lt1).count());
     }
     head.on_chunk = nullptr;
     return ok;
@@ -1029,7 +1046,14 @@ bool PromptRead::finish(const std::vector<uint32_t>& hist, std::string& e, bool 
             }
         }
     }
+    static const bool loan_timing = basalt::core::exp_flag("loan_timing", 0) != 0;
+    size_t lent_n = 0;
+    for (const PfPart& p : rt_.pf_parts) lent_n += p.lent.size();
+    const auto rt0 = std::chrono::steady_clock::now();
     if (!(rt_.pf_parts.size() == 1 && rt_.begin_loan_return(rt_.pf_parts[0], hist)) && !refill(e)) return false;
+    if (loan_timing && lent_n > 0)
+        basalt::log::info("basalt batch", "loan timing: %zu lent slots back in %.1f ms", lent_n,
+                          std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - rt0).count());
     rt_.loan_part_complete_ = false;
     // a read's own memory goes back: the elastic KV prices its ceiling on the free VRAM, so between requests it must not hold any
     if (release_own && !rt_.keep_own_)
