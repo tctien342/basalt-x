@@ -55,8 +55,9 @@ public:
         return elastic;
     }
     // the prompt path lends the expert cache's tail and the CPU pool, which the windows use: a read owns the card
-    // (`--exp ovl_beside=1`: a slice reads beside the windows with buffers of its own, serve/session.cpp prefill_beside)
-    bool reads_beside(const program::CommonOptions&) const override { return basalt::core::exp_flag("ovl_beside", 0) != 0; }
+    // (`--exp ovl_beside=1` reads slices beside the windows too, but keeps lazy kernel loading: EAGER costs ~580 MiB of CUDA0,
+    // below full expert coverage (W1 2026-12-19); the prompt path's kernels are loaded by the start's warm-up reads)
+    bool reads_beside(const program::CommonOptions&) const override { return false; }
     // the prompt path's Gemm handles (prefill/gemm.cu) and the image encoder's set their workspace after their stream
     bool blas_own_workspaces() const override { return true; }
 #ifdef BASALT_QWEN4EXP_HAS_KERNEL_STACK
