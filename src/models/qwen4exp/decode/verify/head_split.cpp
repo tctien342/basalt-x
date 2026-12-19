@@ -119,6 +119,36 @@ void Verifier::hs_init() {
             }
         }
         basalt::log::info("basalt verify", "the head is split by vocabulary: CUDA0 screens %d rows, the peer %d", rows, r1);
+        // --exp head_split_eq: the batch windows (list length 0) take the exact split, its peer rows a tail of hs_w_
+        const int rows_b = basalt::core::exp_flag("head_split_eq", 0) != 0
+                               ? hs_plan(rb, head_->type(), V, N, T, device_, dm_->pdev)
+                               : 0;
+        if (rows_b >= rows && rows_b < V) {
+            const int rb1 = V - rows_b;
+            const size_t xb = basalt::kernels::native_q8_1_bytes(N, max_t_);
+            bool okb;
+            {
+                const OnDevice on(dm_->pdev);
+                okb = cudaMalloc(&hs_bxq_, xb) == cudaSuccess && cudaMalloc((void**) &hs_by_, (size_t) max_t_ * rb1 * 4) == cudaSuccess &&
+                      cudaStreamCreateWithFlags(&hs_s_, cudaStreamNonBlocking) == cudaSuccess &&
+                      cudaEventCreateWithFlags(&hs_out_, cudaEventDisableTiming) == cudaSuccess;
+            }
+            {
+                const OnDevice on(device_);
+                okb = okb && cudaMalloc((void**) &hs_y0_, (size_t) max_t_ * rows_b * 4) == cudaSuccess &&
+                      cudaEventCreateWithFlags(&hs_in_, cudaEventDisableTiming) == cudaSuccess &&
+                      cudaHostAlloc(&hs_hxq_, xb, cudaHostAllocPortable) == cudaSuccess &&
+                      cudaHostAlloc((void**) &hs_hy_, (size_t) max_t_ * rb1 * 4, cudaHostAllocPortable) == cudaSuccess;
+            }
+            if (okb) {
+                hs_rows_b_ = rows_b;
+                basalt::log::info("basalt verify", "head_split_eq: batch windows split the head exactly: CUDA0 %d rows, the peer %d",
+                                  rows_b, rb1);
+            } else {
+                cudaGetLastError();
+                basalt::log::warn("basalt verify", "head_split_eq: no room for the batch windows' exact split");
+            }
+        }
         return;
     }
     const int rows = hs_plan(rb, head_->type(), V, N, T, device_, dm_->pdev);
@@ -160,7 +190,7 @@ void Verifier::hs_free() {
         if (hs_s_) { cudaStreamSynchronize(hs_s_); cudaStreamDestroy(hs_s_); }
         if (dm_ != nullptr && dm_->ps != nullptr) cudaStreamSynchronize(dm_->ps);   // the peer's share of a window
         if (hs_out_) cudaEventDestroy(hs_out_);
-        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_}) if (p) cudaFree(p);
+        for (void* p : {hs_w_, hs_xq_, (void*) hs_y_, hs_scr_, hs_bxq_, (void*) hs_by_}) if (p) cudaFree(p);
     }
     {
         const OnDevice on(device_);
@@ -170,6 +200,9 @@ void Verifier::hs_free() {
     }
     hs_rows_ = 0; hs_dev_ = -1;
     hs_two_ = false;
+    hs_rows_b_ = 0;
+    hs_bxq_ = nullptr;
+    hs_by_ = nullptr;
     hs_w_ = hs_xq_ = hs_hxq_ = hs_scr_ = hs_link_ = hs_input_ = hs_list_ = nullptr;
     hs_y_ = hs_y0_ = hs_hy_ = nullptr;
     hs_k_ = nullptr;

@@ -1075,6 +1075,11 @@ private:
     // and lists its scored entries; CUDA0 screens the rest and writes the list into its columns.  The cards meet in
     // host memory (the link, the input and the list blocks), the peer's part queued behind its persistent window.
     bool hs_two_ = false;
+    // --exp head_split_eq: a batch window beside the two-stage split takes the exact split at hs_rows_b_ (0: none); the
+    // peer's rows are the tail of hs_w_, its input and logits in hs_bxq_ / hs_by_ (the staging as the exact split's)
+    int hs_rows_b_ = 0;
+    void* hs_bxq_ = nullptr;
+    float* hs_by_ = nullptr;
     uint32_t hs_seq_ = 0;             // the last window number written to the link
     int* hs_k_ = nullptr;             // peer: the list length fetched with the input
     void* hs_scr_ = nullptr;          // peer: its two-stage scratch
