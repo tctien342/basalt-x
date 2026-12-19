@@ -1,6 +1,7 @@
 #include "common.hpp"
 #include "expert_plan.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/core/device.hpp"
@@ -32,7 +33,8 @@ static int hs_plan(size_t rb, int type, int V, int N, int T, int dev0, int dev1)
 // share.  CUDA0's rows (0: no split).
 static int hs_plan_two(int V, int dev0, int dev1) {
     const double bw0 = card_bandwidth(dev0), bw1 = card_bandwidth(dev1);
-    if (bw0 <= 0.0 || bw1 <= 0.0 || bw1 >= bw0) return 0;
+    // --exp head_split_eq=1: a peer as fast as CUDA0 takes its share too
+    if (bw0 <= 0.0 || bw1 <= 0.0 || (bw1 >= bw0 && basalt::core::exp_flag("head_split_eq", 0) == 0)) return 0;
     constexpr double screen_row = 2080.0, hand_off = 20e-6;   // the bytes a row's screen reads; the trips and the list
     const double c0 = screen_row / bw0, c1 = screen_row / bw1;
     const double r1 = ((double) V * c0 - hand_off) / (c0 + c1);   // r1 c1 + hand_off = (V - r1) c0

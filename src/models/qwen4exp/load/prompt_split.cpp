@@ -1,3 +1,4 @@
+#include "basalt/core/diag.hpp"
 #include "basalt/core/prompt_stage.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "../serve/admission.hpp"   // kSplitMinChunk
@@ -187,9 +188,13 @@ int prompt_split(Context& context) {
             sp0.why = why;
             return sp0;
         }
-        if (schunk < serve_loans::kSplitMinChunk) {
+        // --exp split_min=N: a smaller minimum (the parts of 4K-12K tokens read on CUDA0 alone otherwise)
+        static const int64_t min_chunk = basalt::core::exp_flag("split_min", 0) > 0
+                                             ? (int64_t) basalt::core::exp_flag("split_min", 0)
+                                             : serve_loans::kSplitMinChunk;
+        if (schunk < min_chunk) {
             std::snprintf(why, sizeof why, "chunks of %lld tokens, below the %lld minimum", (long long) schunk,
-                          (long long) serve_loans::kSplitMinChunk);
+                          (long long) min_chunk);
             sp0.why = why;
             return sp0;
         }

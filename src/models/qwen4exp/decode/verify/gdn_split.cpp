@@ -72,7 +72,7 @@ bool Verifier::gs_decide(const WeightTable& wt, const ModelGeometry& g, int dev0
     const double save = layers * gdn_stream_saving(bm, bw0, bw1, max_t) * 1e3;
     const double dgb = (double) std::max<int64_t>(displaced, 0) / 1e9;
     const double miss = kMissMsPerGB * dgb;
-    const bool take = save - miss > 0.0;
+    const bool take = save - miss > 0.0 || basalt::core::exp_flag("gs_force", 0) != 0;   // --exp gs_force=1: taken anyway
     g_gs_off = !take;
     basalt::log::info("basalt verify", "GDN mixer split by key head: saves %.2f ms per %.1f-token window, costs %.2f "
                          "(%.2f GB of experts off the peer, read as decode misses) -> %s",

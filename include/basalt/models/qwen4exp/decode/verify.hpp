@@ -586,6 +586,7 @@ private:
     /// the tail's window start (tables, flags, the peer window); `steps` rings for the peer window (0: all of the stage's layers' rings)
     bool dm_begin(std::string& err, DecodeGaps* gm, int64_t steps = 0);
     bool dm_end(std::string& err);         ///< the peer window's end
+    void dm_stamps();                      ///< --exp peer_stamps=1: the window's peer stamps summed and logged
     void dm_free();
     std::string peer_released();           ///< after a release: whether the peer window ended (see dm_note)
     bool capture(int T, std::string& err);

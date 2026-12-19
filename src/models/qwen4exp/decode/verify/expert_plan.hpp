@@ -63,6 +63,13 @@ struct DecMoe {
     bool pq2 = false;   // a layer's gate/up is Q2_0: the peer kernel's Q2_0 build
     bool ptile = false; // every layer is NVFP4 on the tiles and every peer card runs them: the peers' rows are f16 and their kernel the tile build
     bool peer_live = false;                  ///< a peer window was launched and not yet waited for
+    // --exp peer_stamps=1: the peer window's stamps (DmPeerArgs::stamps_m, [2 * rings][8]) and their sums since the last
+    // log line: [0] idle (the last ring's end to the doorbell), [1] the rows' fetch, [2] grouping, [3] the experts (to done)
+    unsigned long long* h_st = nullptr; unsigned long long* m_st = nullptr;
+    // --exp dm_numa=1: the buffers placed on a node (mapped_node): their lengths, 0 for a cudaHostAlloc'ed one
+    size_t numa_ring = 0, numa_xq = 0, numa_w = 0, numa_rows = 0;
+    double st_ns[4] = {};
+    int64_t st_windows = 0, st_rings = 0, st_served = 0, st_tok = 0, st_peer = 0;
     /// a further peer card: its own residency, ring, doorbell and done word ([0], [16], [32] of h_w as the first's)
     /// and its own persistent window; the FFN input's q8_1 rows and the rows it writes are the first peer's.  With
     /// further peers the combine ends its row poll on the first peer's word 60, raised only by a release.
