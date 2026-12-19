@@ -912,10 +912,17 @@ size_t Engine::slot_cells_bytes(int b, int64_t positions, size_t* full_segments,
 bool Engine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& kv, int64_t positions, std::string& e,
                                basalt::core::ConversationSegmentPool* pool,
                                basalt::core::ConversationKvReuse* reuse, size_t* reused_bytes) {
+    // --exp park_timing=1: where a large save's time goes (diagnostic, off by default)
+    static const bool timing = basalt::core::exp_flag("park_timing", 0) != 0;
+    const auto tp0 = Clock::now();
+    auto ms = [&]() { return std::chrono::duration<double, std::milli>(Clock::now() - tp0).count(); };
     if (!slot_wake(b, e)) return false;   // (the pooled keys are in the slot's range)
+    const double t_wake = ms();
     solo_leave(e);
+    const double t_solo = ms();
     if (!pipe_land(e) || !commit_settle(e) || !ver.wait_commit(e) || (pipe_batch_on && !ver_b.wait_commit(e)) || !fence_slot_devices(e))
         return false;
+    const double t_fence = ms();
     if (reused_bytes) *reused_bytes = 0;
     const std::vector<Shard> shards = slot_shards(b);   // the slot's layers, then each loop session's
     size_t layers = 0;
@@ -947,12 +954,16 @@ bool Engine::slot_save_cells(int b, std::vector<basalt::core::ConversationKv>& k
                                                    keep ? reuse->unchanged_tokens : 0, reused_bytes, pool, keep)) return false;
         }
     }
+    const double t_cells = ms();
     if (draft_cells()) {
         kv.emplace_back();
         if (batch_spec ? !mtp.save_store(b, positions, kv.back(), e)
                        : !mtp.snapshot_main(e) || !basalt::core::conversation_kv_save(kv.back(), mtp.kv_state(), g, positions, false, e))
             return false;
     }
+    if (timing && positions >= 8192)
+        basalt::log::info("basalt batch", "park timing: slot %d, %lld positions: wake %.1f solo %.1f fence %.1f cells %.1f draft %.1f ms (%s)",
+                          b, (long long) positions, t_wake, t_solo, t_fence, t_cells, ms(), pool ? "pool" : keep ? "reuse" : "fresh");
     return true;
 }
 
