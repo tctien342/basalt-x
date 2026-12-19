@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/prompt_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
 // memory of its own, and gives them back.
 #include "basalt/core/diag.hpp"
+#include "basalt/model/beside.hpp"
 #include "basalt/core/device_copy.hpp"
 #include <algorithm>
 #include <cmath>
@@ -416,7 +417,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // whether the slots decode while this part is read: it decides the layout, and read_part() reads the part alone
     // when it is false.  On a layer split the read is always exclusive so the windows wait and the loan sizes as on
     // an idle engine.
-    beside_ = false;   // a read owns the card: the slots wait for it (the shared engine reads one prompt at a time)
+    beside_ = basalt::model::beside_worker() && basalt::core::exp_flag("ovl_beside", 0) >= 2;   // (q4n-overlap test copy of t1bq's line)
     if (rt_.pf_parts.empty()) return true;                     // its own buffers: nothing to lend
     // the ring depth this read's layout uses; every size computed below (and the layout) follows it, and
     // the full depth is restored on the way out for the sizing done elsewhere
