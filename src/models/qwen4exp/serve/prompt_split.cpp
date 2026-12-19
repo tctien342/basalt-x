@@ -16,11 +16,7 @@ PromptRead::SplitPlan PromptRead::split_plan(int64_t a0, int64_t b0, const char*
         basalt::log::info("basalt serve", "prompt split: %lld tokens read on CUDA0 (%s)", (long long) (b0 - a0),
                           why.c_str());
     };
-    // beside the windows (model/beside.hpp) the split lends the tier the windows read: only with `--exp ovl_beside=3` (the
-    // windows serve the lent experts as misses meanwhile; the stage thread takes the lock for its chunk hooks, prefill/handoff.cpp)
-    static const bool split_beside = basalt::core::exp_flag("ovl_beside", 0) >= 3;
-    const char* skip = no_split != nullptr ? no_split
-                       : basalt::model::beside_worker() && !split_beside ? "the read runs beside the windows" : nullptr;
+    const char* skip = no_split != nullptr ? no_split : basalt::model::beside_worker() ? "the read runs beside the windows" : nullptr;
     if (skip != nullptr) {
         if (b0 - a0 > rt_.read_cap()) decline(skip);
         return plan;
