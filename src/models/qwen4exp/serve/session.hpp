@@ -46,7 +46,9 @@ public:
     // looped slot; otherwise slices with the windows between them as above.
     bool beside_ok() const;
     int prefill_beside_rows() const override {
-        return beside_ok() ? (int) std::max<int64_t>(e_.o.prefill_chunk, 1) : std::numeric_limits<int>::max();
+        // any slice the prompt path reads (past --short-read, whose rows run as verify windows on the serving thread): the
+        // short pieces before a checkpoint position too, which read between the windows would stall them (W3: 2-3.4 s)
+        return beside_ok() ? (int) std::max<int64_t>(e_.o.short_read + 1, 512) : std::numeric_limits<int>::max();
     }
     basalt::model::Result prefill_beside(const basalt::model::PrefillRequest& r);
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
