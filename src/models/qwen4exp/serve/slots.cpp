@@ -385,6 +385,12 @@ Result Engine::slot_kv_back_one(int b, int64_t positions) {
         // a lent slot (slot lending) is backed again when its conversation continues, before its first window
         if (std::string we; !slot_wake(b, we)) return {kv_short ? Status::Refused : Status::Error, we};
         if (positions < 0 || positions > u.max_cells) return {Status::Error, "shared host KV: invalid extent"};
+        // --exp slot_sparse=1: the slot's pooled keys are mapped by cells; this extent's (and its window's) come in first
+        if (u.kv_group != nullptr && slot_lend_on && cells_needed(u, positions) > basalt::core::session_kv_cells(u)) {
+            std::string ke;
+            if (!kv_fit(u, slot_cells(u, positions), ke, true, cells_needed(u, positions)))
+                return {kv_short ? Status::Refused : Status::Error, ke};
+        }
         auto& lease = *u.host_lease;
         using basalt::core::SharedKvPublish;
         const size_t want = SharedKvPages::pages_for((uint32_t) positions);
@@ -528,17 +534,22 @@ void Engine::slot_kv_trim_one(int b, int64_t positions) {
 // conversation's position.  The K/V is in the host pool and the slot keeps its lease, so nothing else moves; the VRAM pages and the maps are
 // caches (reset, refilled by the first windows).  The range's addresses never move (KvArena), so no graph is captured again.
 
+// a lent slot's ranges: its state's, and with --exp slot_sparse=1 its pooled keys' (the session's kv_group) after it
+static bool slot_ranges(const basalt::core::SessionState& u) {
+    return u.kv_extra.size() == 1 || (u.kv_extra.size() == 2 && u.kv_group != nullptr && u.kv_extra[1] == u.kv_group);
+}
+
 // slot b is one lazy range with nothing mapped: it is lent (or never used)
 bool Engine::slot_lent(int b) {
     if (!slot_lend_on || b < 1 || b >= o.batch) return false;
     const basalt::core::SessionState& u = slot_state(b);
-    return u.kv_extra.size() == 1 && basalt::core::session_kv_cells(u) == 0;
+    return slot_ranges(u) && basalt::core::session_kv_cells(u) == 0;
 }
 
 bool Engine::slot_lendable(int b) {
     if (!slot_lend_on || b < 1 || b >= o.batch || slot_looped(b)) return false;
     const basalt::core::SessionState& u = slot_state(b);
-    return u.kv_extra.size() == 1 && basalt::core::session_kv_cells(u) > 0;
+    return slot_ranges(u) && basalt::core::session_kv_cells(u) > 0;
 }
 
 // The shelf of slot b for a conversation of `pos` positions.  False (nothing kept) when the RAM or the copy fails.
@@ -633,7 +644,15 @@ bool Engine::slot_wake(int b, std::string& e) {
     const auto t0 = Clock::now();
     basalt::core::SessionState& u = slot_state(b);
     const int64_t before = xcache.slots();
-    if (!kv_fit(u, u.max_cells, e, true, 0)) return false;
+    // --exp slot_sparse=1: the pooled keys are mapped for the conversation the shelf keeps (else a first step); slot_kv_back
+    // maps more before a window needs them
+    int64_t cells = u.max_cells, need = 0;
+    if (u.kv_group != nullptr) {
+        const bool held = shelves_ && shelves_[(size_t) b].held();
+        need = held ? cells_needed(u, shelves_[(size_t) b].pos) : 0;
+        cells = held ? slot_cells(u, shelves_[(size_t) b].pos) : std::min<int64_t>(std::max<int64_t>(kKvGrowCells / 4, 1), u.max_cells);
+    }
+    if (!kv_fit(u, cells, e, true, need)) return false;
     const double mib = (double) basalt::core::session_kv_mapped_bytes(u) / 1048576.0;
     // the range is back, zeroed: the residency maps start empty and the pages refill from the host pool, as after any resume
     for (int64_t j = 0; j < u.qsa_alloc; ++j) basalt::kernels::kv_stream_reset(u.qsa_states[u.qsa_ord0 + j].map, nullptr);

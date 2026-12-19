@@ -298,7 +298,11 @@ int64_t session_kv_cells(const SessionState& s) {
     for (int64_t j = 0; s.qsa_states != nullptr && j < s.qsa_alloc; ++j) {
         const QsaState& st = s.qsa_states[s.qsa_ord0 + j];
         // not elastic; a lent slot's one range (slot lending: its whole state) counts its cells: 0 while lent, else the context
-        if (st.kv_arena == nullptr && st.kv_group == nullptr) return s.kv_extra.size() == 1 ? s.kv_extra[0]->cells() : -1;
+        // (--exp slot_sparse=1: a lent slot also has its pooled keys' range, the session's kv_group: the least of the two)
+        if (st.kv_arena == nullptr && st.kv_group == nullptr) {
+            if (st.pooled_arena == nullptr || s.kv_extra.size() != 2) return s.kv_extra.size() == 1 ? s.kv_extra[0]->cells() : -1;
+            break;
+        }
         if (st.kv_arena != nullptr) c = c < 0 ? st.kv_arena->cells() : std::min(c, st.kv_arena->cells());
     }
     for (const KvArena* a : s.kv_extra) c = c < 0 ? a->cells() : std::min(c, a->cells());
