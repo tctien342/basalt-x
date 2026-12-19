@@ -87,6 +87,7 @@ public:
     uint64_t kv_room_wanted(int64_t positions) override;
     uint64_t prompt_room_wanted(int64_t tokens) override;
     void kv_room_take() override;
+    void kv_room_take_before_read() override;
     int64_t kv_ceiling() override;
     bool kv_lendable() const override;
     bool kv_lend(int64_t positions) override;

@@ -642,6 +642,8 @@ uint64_t Session::prompt_room_wanted(int64_t tokens) { return e_.read_room_wante
 
 void Session::kv_room_take() { e_.room_take(); }
 
+void Session::kv_room_take_before_read() { e_.room_take_before_read(); }
+
 int64_t Session::kv_ceiling() { return e_.kv_ceiling(); }
 std::string Session::take_vram_line() { return std::exchange(e_.vram_line_, std::string()); }
 

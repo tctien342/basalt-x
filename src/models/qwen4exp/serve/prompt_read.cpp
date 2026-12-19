@@ -264,6 +264,7 @@ void Engine::copy_loan_batches(const std::vector<const uint8_t*>& blobs) {
     const auto& layout = basalt::kernels::cpu::expert_layout();
     size_t batch = 0;
     for (size_t first = 0; first < job.state.entries.size();) {
+        if (job.cancel.load(std::memory_order_acquire)) break;   // take_over_loan_return: the rest goes to the next loan
         const size_t last = loan_return_batch_end(first, job.state.entries.size());
         for (size_t i = first; i < last; ++i) {
             const auto& [expert, slot] = job.state.entries[i];
@@ -334,6 +335,46 @@ bool Engine::finish_loan_return(bool wait, std::string& e) {
     return false;
 }
 
+bool Engine::take_over_loan_return(PfPart& p, std::string& e) {
+    LoanReturn& job = loan_return_;
+    static const bool on = basalt::core::exp_flag("loan_takeover", 0) != 0;
+    // (a return of another cache, a failed one or a pending residency upload: the plain wait)
+    if (!on || !job.state.active() || job.residency_pending || p.cache != &xcache || !p.lent.empty())
+        return finish_loan_return(true, e);
+    const basalt::core::OnDevice on0(0);
+    job.cancel.store(true, std::memory_order_release);
+    if (job.worker.joinable()) job.worker.join();
+    job.cancel.store(false, std::memory_order_relaxed);
+    if (!job.copy_error.empty() || job.tail != nullptr) return finish_loan_return(true, e);   // a failed copy: drained and published there
+    // every recorded batch was waited for by the worker; the stream holds nothing else
+    if (const cudaError_t s = cudaStreamSynchronize(job.stream); s != cudaSuccess) {
+        e = std::string("async loan return: ") + cudaGetErrorString(s);
+        return false;
+    }
+    const size_t total = job.state.entries.size();
+    size_t landed = 0;
+    for (size_t b = 0, n = job.recorded.load(std::memory_order_acquire); b < n && landed < total; ++b)
+        landed = loan_return_batch_end(landed, total);
+    landed = std::max(landed, job.state.published);
+    serve_loans::publish_loan_return(job.state.entries, job.state.published, landed, host_res);
+    for (size_t i = landed; i < total; ++i) p.lent.push_back(job.state.entries[i]);   // kNotResident on host and device
+    p.lent_chunk = 0;   // no layout covers them: lend splits them against its own first
+    basalt::log::info("basalt batch", "async loan return: %zu/%zu slots landed, %zu taken over by the next read (%zu windows)",
+                      landed, total, total - landed, job.windows);
+    job.state.clear();
+    job.recorded.store(0, std::memory_order_relaxed);
+    job.windows = 0;
+    job.tail = nullptr;
+    // the landed entries go on the device with the loan's own upload (lend: `any`); until then the device says missing
+    const cudaError_t u = res_put(d_res);
+    if (u != cudaSuccess) {
+        job.residency_pending = true;
+        e = std::string("expert loan residency: ") + cudaGetErrorString(u);
+        return false;
+    }
+    return true;
+}
+
 // What a read of `tokens` tokens on an idle card lacks for buffers of its own (lend's own-memory test, its chunk at the
 // full ring depth): the free memory it wants beyond what the card has.  0 where lend would not take memory of its own.
 uint64_t Engine::read_room_wanted(int64_t tokens) {
@@ -357,7 +398,7 @@ uint64_t Engine::read_room_wanted(int64_t tokens) {
     }
     // the held region goes back before a bigger one is taken (lend), so its bytes count as free
     const uint64_t free_now = (uint64_t) free_b + (p.own != nullptr ? p.own_bytes : 0);
-    const uint64_t floor = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + kOwnHeadroom;
+    const uint64_t floor = ((uint64_t) std::max<int64_t>(0, o.vram_reserve_mib) << 20) + own_headroom(false);   // (an idle card)
     return own_buffers_fit(free_now, floor, need) ? 0 : floor + need - std::min<uint64_t>(free_now, floor + need);
 }
 
@@ -439,7 +480,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // an async loan return still copying lands before anything is lent or laid out again: its slots may sit in the new
     // layout, and its entries (kNotResident until published) are in no loan list - publishing them after this read's
     // buffers overwrote the slots would advertise prompt-buffer bytes as expert weights
-    if (!rt_.finish_loan_return(true, e)) return false;
+    if (!(rt_.pf_parts.size() == 1 ? rt_.take_over_loan_return(rt_.pf_parts[0], e) : rt_.finish_loan_return(true, e))) return false;
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
     // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
     // buffers of its own, so the two ways are measured on one binary
@@ -460,7 +501,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             bool mem_read = false;
             const uint64_t reserve = (uint64_t) std::max<int64_t>(0, rt_.o.vram_reserve_mib) << 20;
             // the headroom the slots' cells and any other allocation need while the read runs
-            const uint64_t own_floor = reserve + rt_.kOwnHeadroom;
+            const uint64_t own_floor = reserve + rt_.own_headroom(beside_);
             // a bigger region than the part holds: the held one goes back first, so its bytes count as free below
             // (the prompt path is idle inside `lend`, and `relayout` needs nothing of an earlier layout)
             if (p.own != nullptr && p.own_bytes < need) free_own(p);

@@ -672,6 +672,14 @@ void Engine::trims_due_apply() {
     }
 }
 
+void Engine::room_take_before_read() {
+    static const bool defer = basalt::core::exp_flag("defer_room", 0) != 0;
+    // the read lends the cache's top slots: a regrow now would refill exactly those slots and the loan would take them
+    // again; regrow_due_ stays as the trim left it, and the serving rounds regrow (stepped while a slot decodes)
+    if (defer && !pf_parts.empty() && pf_parts[0].first >= 0 && stages.empty()) return;
+    room_take();
+}
+
 // `step` >= 0 (between two windows): at most that many bytes on CUDA0's side, the rest at the next round
 void Engine::room_take(int64_t step) {
     if (loan_return_.state.active()) return;   // keep the return's slot addresses fixed until it lands

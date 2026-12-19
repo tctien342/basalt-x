@@ -229,6 +229,7 @@ private:
         std::vector<cudaEvent_t> events;
         std::atomic<size_t> recorded{0};
         std::atomic<bool> done{false};
+        std::atomic<bool> cancel{false};   // the worker stops after the batch it is on (a read takes the rest over)
         size_t windows = 0;
         std::string copy_error;
         cudaStream_t stream = nullptr;
@@ -244,6 +245,10 @@ private:
     bool begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist);
     void copy_loan_batches(const std::vector<const uint8_t*>& blobs);
     bool finish_loan_return(bool wait, std::string& e);
+    /// A read about to lend while an async return is still copying: the worker stops after its current batch, the batches
+    /// that landed are published, and the entries not copied yet join `p`'s loan (their slots hold no expert) - the new
+    /// loan takes again the ones in its layout and refills only the others, instead of waiting for the whole return.
+    bool take_over_loan_return(PfPart& p, std::string& e);
     // A prompt read beside decoding slots lends at most this many cache slots, so their experts stay in the
     // cache, and its streamed ring is this deep (the loan shrinks with it); otherwise the ring is full depth.
     static constexpr int64_t kLendCapDecoding = 1216;
@@ -252,6 +257,12 @@ private:
     // cells the slots back while it runs (beside a read the elastic KV grows only out of free memory) and whatever
     // else allocates meanwhile.
     static constexpr uint64_t kOwnHeadroom = 1ull << 30;
+    /// The headroom of a read that runs alone (no slot decodes beside it, so no slot's cells grow while it runs):
+    /// `--exp own_headroom_alone_mib=N`, else kOwnHeadroom.
+    static uint64_t own_headroom(bool beside) {
+        static const double alone = basalt::core::exp_flag("own_headroom_alone_mib", -1);
+        return !beside && alone >= 0 ? (uint64_t) alone << 20 : kOwnHeadroom;
+    }
     // A read of at most this many tokens runs alone even while slots decode: they wait for it (a few seconds at
     // most) and it lends and reads as on an idle engine.  A longer read goes beside them, within the limits above,
     // and so does the rest of one that gave way to a shorter request (in its chunk).
@@ -786,6 +797,9 @@ private:
     void slot_kv_trim_one(int b, int64_t positions);
     void trims_due_apply();
     void room_take(int64_t step = -1);
+    /// a request's room_take right before its read (release_room): `--exp defer_room=1` leaves a borrowing read's regrow to
+    /// the rounds after it, so the read does not wait for a refill of the slots it lends at once
+    void room_take_before_read();
     uint64_t slot_room_wanted(int b, int64_t positions);
     uint64_t read_room_wanted(int64_t tokens);   ///< prompt_read.cpp: what a read of `tokens` lacks for buffers of its own
     int64_t room_above_reserve(int side = 0) const;   ///< side's free device memory past the reserve and the window graphs' room
