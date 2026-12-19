@@ -2,6 +2,9 @@
 // the read of its windows.
 #include "session_runtime.hpp"
 #include "basalt/model/beside.hpp"
+#include "basalt/core/diag.hpp"
+#include <chrono>
+#include <algorithm>
 
 namespace basalt::program::serve {
 
@@ -411,11 +414,21 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     auto& credit = basalt::model::beside_credit();
     credit.store(basalt::model::step_tokens(rt_.last_round_rows));
     basalt::model::beside_waiting().store(false);
+    // --exp ovl_share=N (1-99): the windows beside an unpaced read take at most N% of the wall time (after a window of
+    // d ms the next starts d*(100-N)/N ms later), the read has the card the rest; 0: a window whenever one is ready
+    static const int64_t share = std::clamp<int64_t>(basalt::core::exp_flag("ovl_share", 0), 0, 99);
+    auto next_at = std::chrono::steady_clock::now();
     while (!done.load(std::memory_order_acquire)) {
         if (basalt::model::beside_free().load(std::memory_order_acquire)) {   // unpaced (model/beside.hpp): a window whenever one is ready
-            if (!failed && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire)) {
+            if (!failed && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire) &&
+                std::chrono::steady_clock::now() >= next_at) {
                 const std::lock_guard<std::mutex> lk(basalt::model::beside_mutex());
+                const auto t0 = std::chrono::steady_clock::now();
                 if (!rt_.next_batch_window()) failed = true;
+                if (share > 0) {
+                    const auto t1 = std::chrono::steady_clock::now();
+                    next_at = t1 + (t1 - t0) * (100 - share) / share;
+                }
                 basalt::core::progress_beat();
             } else {
                 std::this_thread::sleep_for(std::chrono::microseconds(50));
