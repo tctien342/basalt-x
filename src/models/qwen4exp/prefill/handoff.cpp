@@ -47,7 +47,10 @@ int Prefill::Run::Chunk::finish() {
         owner.next_->single_chunk_ = single_chunk;
         if (!owner.df_layers_.empty() && owner.df_taps_ != nullptr) owner.next_->df_taps_ = owner.df_taps_;
         if (!owner.df_taps_ring_.empty()) owner.df_tap_slot_ = (owner.df_tap_slot_ + 1) % owner.df_taps_ring_.size();
-        owner.next_run_ = std::async(std::launch::async, [&owner = owner, tokens = tokens, c0 = c0, T = T, p0 = p0] {
+        owner.next_run_ = std::async(std::launch::async, [&owner = owner, tokens = tokens, c0 = c0, T = T, p0 = p0,
+                                                          worker = basalt::model::beside_worker(), hook = basalt::model::beside_hook()] {
+            basalt::model::beside_worker() = worker;   // a stage beside the windows takes the lock for its own chunk hooks
+            basalt::model::beside_hook() = hook;
             return owner.next_->run_impl(tokens + c0, T, p0, owner.next_err_);
         });
         owner.hand_buf_ ^= 1;
