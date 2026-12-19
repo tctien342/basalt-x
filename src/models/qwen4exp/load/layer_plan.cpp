@@ -1,3 +1,4 @@
+#include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
@@ -57,7 +58,14 @@ int layer_plan(Context& context) {
                           fits ? "experts stay in VRAM, no prefill loans" : "the prompt path borrows cache slots");
         return fits;
     };
-    const bool pf_borrow = !o.expert_profile.empty() && !(shared_host && o.peer_device >= 1 && experts_in_vram());
+    // --exp pf_loans (default 1; 0 restores the 12-04 gate): a peer pool keeps the prompt path's loans even when every expert
+    // fits the cards. Lent CUDA0 slots are read as misses while lent and refilled from the RAM copy after the read, as
+    // without the pool; the pool itself is pinned host RAM and is not lent. Large prompt chunks then borrow cache slots
+    // instead of buffers of their own (q4n-pfport 12-19: the 4096-token own-buffer chunk read 64K at 3.5K tok/s).
+    const bool pf_loans = basalt::core::exp_flag("pf_loans", 1.0) != 0.0;
+    if (shared_host && o.peer_device >= 1 && pf_loans)
+        basalt::log::info("basalt generate", "shared host KV: prefill loans on (pf_loans): the prompt path borrows cache slots");
+    const bool pf_borrow = !o.expert_profile.empty() && !(shared_host && o.peer_device >= 1 && !pf_loans && experts_in_vram());
     // From 1024-token chunks the prompt path also holds a ring of whole expert blobs, which a split without borrowing
     // books here (without it the cards would fill and the draft head no longer fit).
     const int64_t split_ring_mib =
