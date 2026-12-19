@@ -3,6 +3,7 @@
 // the start deals them, or each card's layers and cache at the start's layer split, and the host's share, all from the
 // pack's metadata and small sections.
 #include "basalt/core/alloc_granule.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/elastic_kv.hpp"
 #include "basalt/core/expert_cache.hpp"
 #include "basalt/core/ram_load.hpp"
@@ -174,9 +175,11 @@ uint64_t peer_split_bound(const Options& o, const core::ModelGeometry& g, const 
     const int nk0 = core::verify_detail::gdn_keep_heads(g, bw0, bw1);
     const int max_t = kernels::verify_window_rows(o.batch, o.spec);
     // If streaming the mixer's weights cannot save time even without displaced experts, the start never takes this split.
-    if (nk0 == 0 || core::verify_detail::gdn_stream_saving(1.0, bw0, bw1, max_t) <= 0.0) return 0;
-    const uint64_t gs = gdn_split_bound(g, nk0);
-    if (gs == 0) return 0;
+    // (--exp gs_force=1 takes it anyway; --exp head_split_eq=1 reserves the head's rows without it)
+    const bool force = core::exp_flag("gs_force", 0) != 0, heq = core::exp_flag("head_split_eq", 0) != 0;
+    const bool mix = nk0 != 0 && (force || core::verify_detail::gdn_stream_saving(1.0, bw0, bw1, max_t) > 0.0);
+    const uint64_t gs = mix ? gdn_split_bound(g, nk0) : 0;
+    if (gs == 0 && !heq) return 0;
     const int64_t hs = head.type >= 0
                            ? core::Verifier::hs_peer_bytes(head.row_bytes(), head.type, n_vocab, g.n_embd, window_rows(o),
                                                            dev0, dev1)

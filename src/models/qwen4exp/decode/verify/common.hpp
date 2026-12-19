@@ -9,6 +9,10 @@
 #include <chrono>
 #include <cstring>
 #include <string>
+#include <cstdio>
+#include <sys/mman.h>
+#include <sys/syscall.h>
+#include <unistd.h>
 
 namespace basalt::core::verify_detail {
 
@@ -36,6 +40,54 @@ inline bool mapped(size_t bytes, void** h, void** d) {
     if (cudaHostAlloc(h, bytes, cudaHostAllocMapped | (peer_portable() ? cudaHostAllocPortable : 0)) != cudaSuccess) return false;   // multi-GPU: portable only with a peer - the peer card writes its rows into them
     std::memset(*h, 0, bytes);
     return cudaHostGetDevicePointer(d, *h, 0) == cudaSuccess;
+}
+
+// The NUMA node of a CUDA device (its PCI function's numa_node; -1 unknown).
+inline int device_numa_node(int dev) {
+    char bus[32] = {}, path[96];
+    if (dev < 0 || cudaDeviceGetPCIBusId(bus, (int) sizeof bus, dev) != cudaSuccess) { cudaGetLastError(); return -1; }
+    for (char* c = bus; *c; ++c) *c = (char) ((*c >= 'A' && *c <= 'F') ? *c - 'A' + 'a' : *c);
+    std::snprintf(path, sizeof path, "/sys/bus/pci/devices/%s/numa_node", bus);
+    FILE* f = std::fopen(path, "r");
+    int node = -1;
+    if (f != nullptr) {
+        if (std::fscanf(f, "%d", &node) != 1) node = -1;
+        std::fclose(f);
+    }
+    return node;
+}
+
+// --exp dm_numa=1: mapped host memory bound to NUMA node `node` (mmap + mbind MPOL_BIND, touched, registered mapped and
+// portable); `len` gets the mapped length (free with mapped_node_free).  node < 0 or any failure: false, nothing held.
+inline bool mapped_node(size_t bytes, int node, void** h, void** d, size_t* len) {
+    *len = 0;
+    if (node < 0 || node >= 64) return false;
+    const size_t n = (bytes + 4095) & ~(size_t) 4095;
+    void* p = mmap(nullptr, n, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    if (p == MAP_FAILED) return false;
+    const unsigned long mask = 1ul << node;
+    if (syscall(SYS_mbind, p, n, 2 /* MPOL_BIND */, &mask, 64ul, 0u) != 0) { munmap(p, n); return false; }
+    std::memset(p, 0, n);
+    if (cudaHostRegister(p, n, cudaHostRegisterMapped | cudaHostRegisterPortable) != cudaSuccess) {
+        cudaGetLastError();
+        munmap(p, n);
+        return false;
+    }
+    if (cudaHostGetDevicePointer(d, p, 0) != cudaSuccess) {
+        cudaGetLastError();
+        cudaHostUnregister(p);
+        munmap(p, n);
+        return false;
+    }
+    *h = p;
+    *len = n;
+    return true;
+}
+
+inline void mapped_node_free(void* h, size_t len) {
+    if (h == nullptr || len == 0) return;
+    cudaHostUnregister(h);
+    munmap(h, len);
 }
 
 inline basalt::kernels::QsaShapes shapes_of(const ModelGeometry& g) {

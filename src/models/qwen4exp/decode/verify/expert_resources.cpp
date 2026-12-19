@@ -107,16 +107,28 @@ bool Verifier::dm_init(std::string& err) {
     d->x_stride = (size_t) (T * N);
     d->xq_stride = (size_t) (T * (N / 32) * 36);
     d->xh_stride = basalt::kernels::dec_moe_xh_bytes((int) N) / (size_t) kVerifyDmMaxRows * (size_t) T;
+    // --exp dm_numa=1: what the peer polls and reads on its node, the rows CUDA0's combine reads on CUDA0's; a buffer
+    // that cannot be placed so is allocated as before (mapped below sees it set and keeps it)
+    if (basalt::core::exp_flag("dm_numa", 0) != 0 && peer_ != nullptr && peer_->valid()) {
+        const int n0 = device_numa_node(device_), n1 = device_numa_node(peer_->device());
+        (void) mapped_node((size_t) d->rings * sizeof(DmRing), n1, (void**) &d->h_ring, (void**) &d->m_ring, &d->numa_ring);
+        (void) mapped_node((size_t) d->rings * d->xq_stride, n1, (void**) &d->h_xq, (void**) &d->m_xq, &d->numa_xq);
+        (void) mapped_node(256, n1, (void**) &d->h_w, (void**) &d->m_w, &d->numa_w);
+        (void) mapped_node((size_t) (T * KR * N) * 4, n0, (void**) &d->h_rows, (void**) &d->m_rows, &d->numa_rows);
+        basalt::log::info("basalt verify", "dm_numa: peer rows on node %d (%s), rings/q8 rows/doorbells on node %d (%s %s %s)",
+                          n0, d->numa_rows ? "bound" : "default", n1, d->numa_ring ? "bound" : "default",
+                          d->numa_xq ? "bound" : "default", d->numa_w ? "bound" : "default");
+    }
     bool ok = cudaMalloc((void**) &d->res0, (size_t) LE * 4) == cudaSuccess &&
               cudaMalloc((void**) &d->res1, (size_t) LE * 4) == cudaSuccess &&
               cudaMalloc((void**) &d->plan, sizeof(DmPlan)) == cudaSuccess &&
               cudaMalloc((void**) &d->ctr, 64) == cudaSuccess && cudaMemset(d->ctr, 0, 64) == cudaSuccess &&
               cudaMemset(d->res1, 0xff, (size_t) LE * 4) == cudaSuccess &&
-              mapped((size_t) d->rings * sizeof(DmRing), (void**) &d->h_ring, (void**) &d->m_ring) &&
+              (d->numa_ring || mapped((size_t) d->rings * sizeof(DmRing), (void**) &d->h_ring, (void**) &d->m_ring)) &&
               mapped((size_t) d->rings * d->x_stride * 4, (void**) &d->h_x, (void**) &d->m_x) &&
-              mapped((size_t) d->rings * d->xq_stride, (void**) &d->h_xq, (void**) &d->m_xq) &&
-              mapped(256, (void**) &d->h_w, (void**) &d->m_w) &&
-              mapped((size_t) (T * KR * N) * 4, (void**) &d->h_rows, (void**) &d->m_rows) &&
+              (d->numa_xq || mapped((size_t) d->rings * d->xq_stride, (void**) &d->h_xq, (void**) &d->m_xq)) &&
+              (d->numa_w || mapped(256, (void**) &d->h_w, (void**) &d->m_w)) &&
+              (d->numa_rows || mapped((size_t) (T * KR * N) * 4, (void**) &d->h_rows, (void**) &d->m_rows)) &&
               cudaMalloc(&d->vscr, dec_moe_vram_scratch_bytes((int) lay.fmt[0].n_ff)) == cudaSuccess &&
               cudaMalloc((void**) &d->vsync, (kDmCap + 1) * 4) == cudaSuccess &&
               cudaMemset(d->vsync, 0, (kDmCap + 1) * 4) == cudaSuccess &&
@@ -205,6 +217,9 @@ bool Verifier::dm_init(std::string& err) {
              cudaMemset(d->pscr, 0, dec_moe_peer_scratch_bytes((int) N, (int) lay.fmt[0].n_ff)) == cudaSuccess &&
              cudaMalloc((void**) &d->parr, 64) == cudaSuccess;
         d->tag = true;
+        if (basalt::core::exp_flag("peer_stamps", 0) != 0 &&
+            !mapped((size_t) d->rings * 2 * 8 * sizeof(unsigned long long), (void**) &d->h_st, (void**) &d->m_st))
+            d->h_st = d->m_st = nullptr;
         for (size_t i = 0; i < d->rows_words; ++i) ((volatile uint32_t*) d->h_rows)[i] = basalt::kernels::dec_moe_tag_word();
         if (!ok) { err = "verify: device-planned MoE peer buffers"; return false; }
         d->shadow1.assign((size_t) LE, INT32_MIN);
@@ -313,7 +328,13 @@ void Verifier::dm_free() {
         if (p) cudaFree(p);
     if (d->pin) cudaFreeHost(d->pin);
     if (d->landed_pin) cudaFreeHost(d->landed_pin);
-    for (void* h : {(void*) d->h_ring, (void*) d->h_x, (void*) d->h_xq, (void*) d->h_xh, (void*) d->h_w, (void*) d->h_rows})
+    mapped_node_free(d->h_ring, d->numa_ring);
+    mapped_node_free(d->h_xq, d->numa_xq);
+    mapped_node_free(d->h_w, d->numa_w);
+    mapped_node_free(d->h_rows, d->numa_rows);
+    for (void* h : {d->numa_ring ? nullptr : (void*) d->h_ring, (void*) d->h_x, d->numa_xq ? nullptr : (void*) d->h_xq,
+                    (void*) d->h_xh, d->numa_w ? nullptr : (void*) d->h_w, d->numa_rows ? nullptr : (void*) d->h_rows,
+                    (void*) d->h_st})
         if (h) cudaFreeHost(h);
     delete d;
     dm_ = nullptr;

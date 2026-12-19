@@ -8,7 +8,10 @@
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/log.hpp"
+#include <algorithm>
 #include <atomic>
+#include <cstring>
 #include <string>
 
 namespace basalt::core {
@@ -44,6 +47,10 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
         pa.steps = (int) steps; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
         pa.rq = dm_->rq; pa.rs = dm_->rs;
+        if (dm_->h_st != nullptr) {   // --exp peer_stamps=1
+            std::memset(dm_->h_st, 0, (size_t) dm_->rings * 2 * 8 * sizeof(unsigned long long));
+            pa.stamps_m = dm_->m_st;
+        }
         if (gs_nk0_ > 0) {
             pa.mix = gs_mix_; pa.mseq_m = dm_->h_w + 48; pa.mdone_m = dm_->h_w + 52;
             pa.mxq_m = gs_h_xq_; pa.mxq = gs_pxq_;
@@ -101,7 +108,45 @@ bool Verifier::dm_end(std::string& err) {
     if (pe != cudaSuccess) { err = std::string("verify: the peer window: ") + cudaGetErrorString(pe); return false; }
     const std::string ab = basalt::kernels::dec_moe_peer_diag(dm_->h_w + 32);
     if (!ab.empty()) { err = "verify: the peer window " + ab; return false; }
+    if (dm_->h_st != nullptr) dm_stamps();
     return true;
+}
+
+// --exp peer_stamps=1: the window's peer stamps into the sums; a log line every 128 windows (ms per window).  Block 0's
+// stamps a ring: [0] the doorbell seen, [1] the rows in (after the grid barrier), [2] grouped, [3] its own items done,
+// [4] done raised (the last block).  A ring with no peer entry has [0] and [1] only.
+void Verifier::dm_stamps() {
+    DecMoe& d = *dm_;
+    const volatile unsigned long long* st = d.h_st;
+    unsigned long long prev = 0;
+    for (int64_t s = 0; s < d.rings; ++s) {
+        const unsigned long long t0 = st[s * 8 + 0], t1 = st[s * 8 + 1], t2 = st[s * 8 + 2], t3 = st[s * 8 + 3],
+                                 t4 = st[s * 8 + 4];
+        if (t0 == 0) continue;
+        ++d.st_rings;
+        if (prev != 0 && t0 > prev) d.st_ns[0] += (double) (t0 - prev);
+        if (t1 > t0) d.st_ns[1] += (double) (t1 - t0);
+        prev = t1 > t0 ? t1 : t0;
+        if (t2 > t1 && t3 > t2) {
+            const unsigned long long e = t4 > t3 ? t4 : t3;
+            d.st_ns[2] += (double) (t2 - t1);
+            d.st_ns[3] += (double) (e - t2);
+            prev = e;
+            ++d.st_served;
+            d.st_tok += d.h_ring[s].n_tok;
+            d.st_peer += d.h_ring[s].n_peer;
+        }
+    }
+    if (++d.st_windows < 128) return;
+    const double w = (double) d.st_windows, sv = std::max<double>(1.0, (double) d.st_served);
+    basalt::log::info("basalt verify",
+                      "peer stamps over %lld windows (ms a window): idle %.3f fetch %.3f group %.3f experts %.3f; "
+                      "%.1f rings, %.1f served a window; a served ring %.1f tok %.1f peer entries, experts %.1f us",
+                      (long long) d.st_windows, d.st_ns[0] / w / 1e6, d.st_ns[1] / w / 1e6, d.st_ns[2] / w / 1e6,
+                      d.st_ns[3] / w / 1e6, d.st_rings / w, d.st_served / w, d.st_tok / sv, d.st_peer / sv,
+                      d.st_ns[3] / sv / 1e3);
+    for (double& x : d.st_ns) x = 0.0;
+    d.st_windows = d.st_rings = d.st_served = d.st_tok = d.st_peer = 0;
 }
 
 }  // namespace basalt::core
