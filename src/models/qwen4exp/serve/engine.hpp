@@ -221,6 +221,10 @@ private:
         void* own = nullptr;             // the buffers of a read beside decoding slots, null when the card had no room
         uint64_t own_bytes = 0;          // the bytes `own` holds
         bool own_now = false;            // the prompt path's layout sits in `own` now
+        // --exp stage_cells=N: the KV staging pool holds the pages of the read's end rounded up to N cells, not every page
+        int64_t stage_end = 0;           // what this read's layout must stage (0: every page)
+        int64_t stage_now = 0;           // what the current layout stages (0: every page)
+        bool stage_covers() const { return stage_now <= 0 || (stage_end > 0 && stage_now >= stage_end); }
     };
     std::vector<PfPart> pf_parts{};
     // The worker feeds copies; the serving thread alone publishes residency.
@@ -567,7 +571,7 @@ private:
     bool ov_active{};
     std::function<bool ()> ov_post{};   // what the overlapped read's thread does right after its last chunk
 
-    int64_t part_slots(const PfPart& p, int64_t c);
+    int64_t part_slots(const PfPart& p, int64_t c, int64_t cells = 0);   ///< `cells` > 0: a staging pool for a read ending there
     uint64_t part_bytes(const PfPart& p, int32_t first);
     int init_prompt_paths();
     bool split_region(PromptStage& st, int64_t cells, int64_t chunk, int64_t l0, int64_t l1, uint8_t*& w_at, uint8_t*& s_at, uint8_t*& b_at);

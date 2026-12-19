@@ -406,7 +406,7 @@ uint64_t Engine::read_room_wanted(int64_t tokens) {
 // rounded up to 256), laid out in the last of the slots it may borrow - per participant, out of that
 // participant's own cache, and marking only that participant's own layers
 // `chunk` > 0: that chunk (a split read's), its first one `head` tokens (0: none)
-bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head) {
+bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t head, int64_t end) {
     // As at the chunk boundaries: the latch is drained so an error is named where it was first seen, and the
     // read fails on it.
     if (!basalt::core::cuda_drain_error("an error was first seen at the prompt read's lend")) {
@@ -482,12 +482,17 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // buffers overwrote the slots would advertise prompt-buffer bytes as expert weights
     if (!(rt_.pf_parts.size() == 1 ? rt_.take_over_loan_return(rt_.pf_parts[0], e) : rt_.finish_loan_return(true, e))) return false;
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
+    // --exp stage_cells=N (default 0: off): the layout stages the pages of the read's end rounded up to N cells, so a short
+    // context's loan (or own buffers) is smaller; a read past what the layout stages lays it out again
+    static const int64_t stage_round = (int64_t) basalt::core::exp_flag("stage_cells", 0);
+    for (PfPart& p : rt_.pf_parts)
+        p.stage_end = stage_round > 0 && end > 0 ? ((end + stage_round - 1) / stage_round) * stage_round : 0;
     // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
     // buffers of its own, so the two ways are measured on one binary
     static const bool keep_loan = basalt::core::exp_flag("beside_loan", 0) == 1;
     for (PfPart& p : rt_.pf_parts) {
         if (p.first < 0) continue;
-        const int32_t first = std::max<int32_t>(p.first, (int32_t) (p.cache->slots() - rt_.part_slots(p, want)));
+        const int32_t first = std::max<int32_t>(p.first, (int32_t) (p.cache->slots() - rt_.part_slots(p, want, p.stage_end)));
         // A read lends nothing when the card has room for its buffers of its own: its layout then sits outside the
         // cache, so no expert leaves its slot, nothing is refilled after the prompt and every window computes it
         // where it lies.  (The loan's guard, `move_routed_below`, needs the adaptive tier's usage table, which does not exist
@@ -496,7 +501,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         if (!keep_loan && (beside_ || rt_.stages.empty()) && rt_.pf_parts.size() == 1) {
             const basalt::core::OnDevice on_own(p.dev);
             // the exact bytes of this chunk's layout at the ring depth set above (`part_slots` rounds them to slots)
-            const uint64_t need = basalt::prefill::Prefill::bytes_needed(rt_.g, *p.ses, want);
+            const uint64_t need = basalt::prefill::Prefill::bytes_needed(rt_.g, *p.ses, want, p.stage_end);
             size_t free_b = 0, total_b = 0;        // the free memory the fit test read; 0 when it did not read it
             bool mem_read = false;
             const uint64_t reserve = (uint64_t) std::max<int64_t>(0, rt_.o.vram_reserve_mib) << 20;
@@ -533,8 +538,9 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                     if (!refill_one(p, e)) return false;
                     rt_.res_upload();
                 }
-                if (!p.own_now || want != p.sp->chunk() || p.sp->ring_depth() != ring_now) {
-                    if (!p.sp->relayout(want, p.own, need, e)) {
+                if (!p.own_now || want != p.sp->chunk() || p.sp->ring_depth() != ring_now || !p.stage_covers()) {
+                    p.stage_now = p.stage_end;   // (a failed relayout frees the region: the loan path below lays out again)
+                    if (!p.sp->relayout(want, p.own, need, e, p.stage_end)) {
                         // the layout did not bind on the region: the read lends cache slots below
                         basalt::log::warn("basalt batch", "a read cannot lay its buffers "
                                              "out in memory of its own (%s): lending cache slots", e.c_str());
@@ -562,7 +568,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         std::vector<serve_loans::LentEntry> again;   // taken again: their slots hold no expert
         if (!p.lent.empty()) {
             // a re-plan (relend: the cache shrank or grew) leaves first_now at -1: the old layout may sit in unmapped slots
-            if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && !ov_copied && p.first_now == first &&
+            if (want <= p.lent_chunk && p.sp->ring_depth() == ring_now && !ov_copied && p.first_now == first && p.stage_covers() &&
                 (fixed_chunk <= 0 || want == p.sp->chunk()))
                 continue;   // its loan covers this (a fixed chunk must be the layout's)
             // the slots the new loan takes again are not refilled first (their experts would be
@@ -591,7 +597,7 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             if (!rt_.move_routed_below(first, "prompt loan", e, &again)) return false;
             any = true;
         }
-        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now) {
+        if (want != p.sp->chunk() || first != p.first_now || p.sp->ring_depth() != ring_now || !p.stage_covers()) {
             // the layout straddles [device_slot(first), +part_bytes): the cache's mapped extent must
             // cover the whole span - a shrunk tail's slots keep their addresses but hold no segments
             const uint64_t off = (uint64_t) p.cache->bytes_of(first);
@@ -602,7 +608,8 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
                     " bytes and " + std::to_string(p.cache->mapped_bytes()) + " are mapped";
                 return false;
             }
-            if (!p.sp->relayout(want, p.cache->device_slot(first), span, e)) return false;
+            p.stage_now = p.stage_end;
+            if (!p.sp->relayout(want, p.cache->device_slot(first), span, e, p.stage_end)) return false;
             free_own(p);   // the layout has left its own memory
             p.first_now = first;
             if (basalt::core::exp_flag("res_audit", 0) != 0 && p.cache == &rt_.xcache) {
@@ -736,7 +743,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     // into its loan (moves out of the lent slots) and its read
     static const bool loan_timing = basalt::core::exp_flag("loan_timing", 0) != 0;
     const auto lt0 = std::chrono::steady_clock::now();
-    bool ok = lend(b0 - a0, e, fixed_loan ? lchunk : lchunk > 0 ? 0 : split.chunk, lchunk > 0 ? 0 : split.head);
+    bool ok = lend(b0 - a0, e, fixed_loan ? lchunk : lchunk > 0 ? 0 : split.chunk, lchunk > 0 ? 0 : split.head, b0);
     if (ok) rt_.res_audit("post-lend");
     if (loan_timing) (void) cudaDeviceSynchronize();
     const auto lt1 = std::chrono::steady_clock::now();
@@ -769,7 +776,7 @@ bool PromptRead::read_many(const int64_t* tokens, int64_t total, int64_t pos0, s
                         const decltype(basalt::prefill::Prefill::on_chunk)& on_rows) {
     basalt::prefill::Prefill& head = rt_.multi_gpu ? rt_.stages.back()->sp : rt_.sp;
     head.on_chunk = on_rows;   // a decision draws no draft: no drafter rows from this read (the hook is the decisions' head)
-    if (!lend(total, e, 0, 0)) { head.on_chunk = nullptr; return false; }
+    if (!lend(total, e, 0, 0, pos0 + total)) { head.on_chunk = nullptr; return false; }
     const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
     if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
     const bool ok = rt_.sp.run(tokens, total, pos0, e);

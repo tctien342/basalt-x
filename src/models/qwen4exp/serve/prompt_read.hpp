@@ -39,7 +39,7 @@ private:
     void free_own(PfPart& p);
     bool refill(std::string& e);
     bool read_part(int64_t a0, int64_t b0, std::string& e);
-    bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0);
+    bool lend(int64_t tokens, std::string& e, int64_t chunk = 0, int64_t head = 0, int64_t end = 0);   ///< end: the read's last position + 1
     SplitPlan split_plan(int64_t a0, int64_t b0, const char* no_split);
     bool read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool& ran, std::string& e);
     int64_t loop_chunk(int64_t tokens) const;

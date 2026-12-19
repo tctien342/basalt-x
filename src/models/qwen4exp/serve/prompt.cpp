@@ -12,8 +12,8 @@ namespace {
 constexpr int kFullRing = 1 << 20;
 }  // namespace
 
-int64_t Engine::part_slots(const PfPart& p, int64_t c) {
-    return serve_loans::cache_slots_for(*p.cache, basalt::prefill::Prefill::bytes_needed(g, *p.ses, c));
+int64_t Engine::part_slots(const PfPart& p, int64_t c, int64_t cells) {
+    return serve_loans::cache_slots_for(*p.cache, basalt::prefill::Prefill::bytes_needed(g, *p.ses, c, cells));
 }
 
 uint64_t Engine::part_bytes(const PfPart& p, int32_t first) {
