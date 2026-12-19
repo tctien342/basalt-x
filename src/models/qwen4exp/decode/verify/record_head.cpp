@@ -88,7 +88,7 @@ bool Verifier::WindowRecorder::head() {
                 if (!head_q8) native_quantize_q8_1(v_.head_mixed_, v_.xq_, (int) N, T, cs);
                 // rows [0, n) of `w` into y (T rows of n); the same kernel and bits as the whole head
                 auto head_rows = [&](const void* w, float* y, int n, cudaStream_t s) {
-                    const void* x = s == cs ? (const void*) v_.xq_ : v_.hs_xq_;
+                    const void* x = s == cs ? (const void*) v_.xq_ : v_.hs_two_ ? v_.hs_bxq_ : v_.hs_xq_;
                     if (v_.head_->type() == 13 && q5k_head_supported((int) N, T))
                         q5k_head_mmvq(w, x, y, (int) N, n, T, s);
                     else if (v_.head_->type() == 14 && q6k_head_supported((int) N, T))
@@ -117,17 +117,24 @@ bool Verifier::WindowRecorder::head() {
                                v_.head_keep_d_, v_.vhead_scratch_, cs, r0, (unsigned*) v_.hs_link_);
                     q80p_vhead_merge(v_.head_logits_, (int) v_.n_vocab_, r0, T, r1, v_.head_keep_d_, v_.hs_list_,
                                      v_.hs_link_, cs);
-                } else if (v_.hs_rows_ > 0 && !v_.hs_two_) {   // the exact head split: the peer's rows while CUDA0 does its own
-                    const int r0 = v_.hs_rows_, r1 = (int) v_.n_vocab_ - r0;
+                } else if ((v_.hs_rows_ > 0 && !v_.hs_two_) || (v_.hs_two_ && v_.batch_rec_ && v_.hs_rows_b_ > 0)) {
+                    // the exact head split: the peer's rows while CUDA0 does its own (beside the two-stage split, a
+                    // batch window's: --exp head_split_eq, the peer's rows a tail of the two-stage copy)
+                    const bool b2 = v_.hs_two_;
+                    const int r0 = b2 ? v_.hs_rows_b_ : v_.hs_rows_, r1 = (int) v_.n_vocab_ - r0;
+                    const void* hs_w = b2 ? (const void*) ((const uint8_t*) v_.hs_w_ + (size_t) (r0 - v_.hs_rows_) * v_.head_->row_bytes())
+                                          : (const void*) v_.hs_w_;
+                    void* const hs_xq = b2 ? v_.hs_bxq_ : v_.hs_xq_;
+                    float* const hs_y = b2 ? v_.hs_by_ : v_.hs_y_;
                     const size_t xb = native_q8_1_bytes((int) N, T);
                     bool ok = cudaMemcpyAsync(v_.hs_hxq_, v_.xq_, xb, cudaMemcpyDeviceToHost, cs) == cudaSuccess &&
                               cudaEventRecord(v_.hs_in_, cs) == cudaSuccess;
                     {
                         const OnDevice on(v_.hs_dev_);
                         ok = ok && cudaStreamWaitEvent(v_.hs_s_, v_.hs_in_, 0) == cudaSuccess &&
-                             cudaMemcpyAsync(v_.hs_xq_, v_.hs_hxq_, xb, cudaMemcpyHostToDevice, v_.hs_s_) == cudaSuccess;
-                        if (ok) head_rows(v_.hs_w_, v_.hs_y_, r1, v_.hs_s_);
-                        ok = ok && cudaMemcpyAsync(v_.hs_hy_, v_.hs_y_, (size_t) T * r1 * 4, cudaMemcpyDeviceToHost, v_.hs_s_) == cudaSuccess &&
+                             cudaMemcpyAsync(hs_xq, v_.hs_hxq_, xb, cudaMemcpyHostToDevice, v_.hs_s_) == cudaSuccess;
+                        if (ok) head_rows(hs_w, hs_y, r1, v_.hs_s_);
+                        ok = ok && cudaMemcpyAsync(v_.hs_hy_, hs_y, (size_t) T * r1 * 4, cudaMemcpyDeviceToHost, v_.hs_s_) == cudaSuccess &&
                              cudaEventRecord(v_.hs_out_, v_.hs_s_) == cudaSuccess;
                     }
                     head_rows(v_.head_->weights(), v_.hs_y0_, r0, cs);
