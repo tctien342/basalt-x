@@ -1,6 +1,7 @@
 // src/program/serve/session_request_read.cpp - a session server request's prompt: its room at admission, its images, and
 // the read of its windows.
 #include "session_runtime.hpp"
+#include "basalt/model/beside.hpp"
 
 namespace basalt::program::serve {
 
@@ -311,10 +312,19 @@ Flow SessionRequest::read_to(int64_t to) {
                 // a shorter request waits (BYIELD): the read gives way at this chunk's end, its part kept in its slot
                 if (r.ok() && grid > 0 && at < text_end && yield_admission()) return Flow::quit;
                 if (r.ok() && at < text_end && !beside) {
+                    static const bool slice_log = basalt::core::exp_flag("slice_log", 0) != 0;   // q4n-overlap
+                    const auto w0 = Clock::now();
+                    int wins = 0;
                     if (!prompt_decode_windows(start, [&] { return rt_.read_window_ready(); },
-                                               [&] { return rt_.next_batch_window(); },
+                                               [&] { ++wins; return rt_.next_batch_window(); },
                                                rt_.session().prefill_decode_share_pct())) return Flow::error;
+                    const auto w1 = Clock::now();
                     if (!rt_.drain_split_pipeline()) return Flow::error;
+                    if (slice_log)
+                        basalt::log::info("basalt slice", "windows at %lld: chunk %.1f ms, %d windows %.1f ms, drain %.1f ms",
+                                          (long long) at, std::chrono::duration<double, std::milli>(w0 - start).count(), wins,
+                                          std::chrono::duration<double, std::milli>(w1 - w0).count(),
+                                          std::chrono::duration<double, std::milli>(Clock::now() - w1).count());
                     if (runtime_.halted()) { cancelled = true; return Flow::quit; }
                     continue;   // the synchronized chunk already reported its progress
                 }
@@ -380,8 +390,17 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     req.beside = true;
     std::atomic<bool> done{false};
     basalt::model::Result res;
+    basalt::model::beside_reading().store(true, std::memory_order_release);
+    struct Reading {
+        ~Reading() {
+            basalt::model::beside_free().store(false, std::memory_order_release);
+            basalt::model::beside_reading().store(false, std::memory_order_release);
+        }
+    } reading;
     std::thread worker([&] {   // (a session makes its own card current for a prompt read, on any thread)
+        basalt::model::beside_worker() = true;
         res = ses.prefill_chunk(req);
+        basalt::model::beside_worker() = false;
         done.store(true, std::memory_order_release);
     });
     basalt::model::batch_capture_held().store(true);
@@ -393,6 +412,16 @@ basalt::model::Result SessionRequest::read_beside(basalt::model::PrefillRequest&
     credit.store(basalt::model::step_tokens(rt_.last_round_rows));
     basalt::model::beside_waiting().store(false);
     while (!done.load(std::memory_order_acquire)) {
+        if (basalt::model::beside_free().load(std::memory_order_acquire)) {   // unpaced (model/beside.hpp): a window whenever one is ready
+            if (!failed && rt_.read_window_ready() && !basalt::model::beside_want().load(std::memory_order_acquire)) {
+                const std::lock_guard<std::mutex> lk(basalt::model::beside_mutex());
+                if (!rt_.next_batch_window()) failed = true;
+                basalt::core::progress_beat();
+            } else {
+                std::this_thread::sleep_for(std::chrono::microseconds(50));
+            }
+            continue;
+        }
         if (!failed && rt_.read_window_ready()) {
             // the next round once the chunk has spent most of this step's share (or waits for credit): its last slices
             // overlap the round

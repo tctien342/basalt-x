@@ -2,6 +2,8 @@
 // rows committed at once, its drafts from the drafter's store of the slot, its cells, state and prompt reads.
 #include "basalt/core/diag.hpp"
 #include "basalt/log.hpp"
+#include "basalt/model/beside.hpp"
+#include <cstdlib>
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "session.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
@@ -799,7 +801,63 @@ Result Session::set_history(const int32_t* tokens, int64_t n) {
 
 // Positions [pos, pos + n) read into the slot, on the main card (or across the cards): the prompt path's buffers are
 // lent from the expert cache for the part and stay lent until end_prompt, while the read goes on in more parts.
+bool Session::beside_ok() const {
+    // 1: only when the prompt path keeps buffers of its own; 2 (experiment): also with prompt loans (the loan is laid out and
+    // given back under the lock; the windows serve the lent experts as misses meanwhile)
+    static const int on = (int) basalt::core::exp_flag("ovl_beside", 0);
+    return on > 0 && (on >= 2 || e_.pf_parts.empty()) && e_.stages.empty() && !e_.slot_looped(b_);
+}
+
+// A slice on read_beside's worker (model/beside.hpp), the windows running on the serving thread.  The worker holds
+// beside_mutex() for everything but the prompt path's layers (prefill/run.cpp lets go of it, the drafter rows after
+// each chunk take it again, prefill/handoff.cpp), so the read's set-up (slot wake, K/V pages, residency) and its drafter
+// rows never run beside a window.  Before the read the pending swaps land (the rounds take none while it reads:
+// serve/batch.cpp); the read takes no CPU share and no prompt split (prefill/experts.hpp, serve/prompt_split.cpp).
+Result Session::prefill_beside(const basalt::model::PrefillRequest& r) {
+    basalt::model::beside_free().store(true, std::memory_order_release);
+    basalt::model::beside_hook() = [this](bool on) {   // the drafter's PLE session: the read's view while it holds the lock
+        if (e_.mtp_on) e_.mtp.set_ple_session(on ? &e_.rviews[(size_t) b_] : &e_.ss);
+    };
+    basalt::model::beside_lock();
+    struct Unlock {
+        ~Unlock() {
+            if (basalt::model::beside_held()) basalt::model::beside_unlock();
+            basalt::model::beside_hook() = nullptr;
+        }
+    } unlock;
+    static bool told = false;
+    if (!told) {
+        told = true;
+        const char* ml = std::getenv("CUDA_MODULE_LOADING");
+        basalt::log::info("basalt serve", "prompt reads beside the windows (--exp ovl_beside), CUDA_MODULE_LOADING=%s", ml ? ml : "(unset)");
+    }
+    clear_drawn();
+    std::string err;
+    if (!e_.commit_settle(err)) return {Status::Error, err};
+    // Every swap lands first: the rounds take none while the read runs (serve/batch.cpp), and its layers read the residency
+    // without the lock.  A landing can start another swap (a CUDA0 landing reassigns the peer's slots; a peer swap's first
+    // call only issues its copies), so drain until nothing is pending; an expert still in flight reads as not resident.
+    bool quiet = false;
+    for (int i = 0; i < 6 && !quiet; ++i) {
+        e_.ba_join();
+        e_.apply_pending(true);
+        if (!e_.xq_drain()) return {Status::Error, "an adaptive refill failed"};
+        quiet = !e_.peer_landing && (!e_.peer.valid() || !e_.peer.has_pending()) && e_.pending.empty() && e_.xq_stage == 0 &&
+                std::none_of(e_.xlanding.begin(), e_.xlanding.end(), [](uint8_t v) { return v != 0; });
+        for (size_t q = 0; quiet && q < e_.xpeers.size(); ++q) quiet = !e_.xpeers[q]->valid() || !e_.xpeers[q]->has_pending();
+    }
+    if (!quiet) basalt::log::warn("basalt serve", "a read beside the windows starts with an expert swap still in flight");
+    if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
+    if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // (as prefill_chunk)
+    reading_ = true;
+    const int64_t stopped = e_.slot_read(b_, r, err, this);
+    if (stopped == 0) return {};
+    if (stopped == 2) return {Status::Refused, err};
+    return {Status::Error, err};
+}
+
 Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
+    if (r.beside) return prefill_beside(r);
     clear_drawn();
     std::string err;
     // any read that is not beside a round settles the last window's commit first: on a layer split the later stages commit at
@@ -808,10 +866,21 @@ Result Session::prefill_chunk(const basalt::model::PrefillRequest& r) {
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
     if (!reading_ && !e_.drive.d.usage.empty() && e_.stages.empty()) e_.sp.route_hist_reset();   // counts this prompt's routing for the usage seed
     reading_ = true;
+    static const bool slice_log = basalt::core::exp_flag("slice_log", 0) != 0;   // q4n-overlap: one line per slice
+    const auto t0 = std::chrono::steady_clock::now();
     const int64_t stopped = e_.slot_read(b_, r, err, this);
     if (stopped == 0) {
         // other slots' windows run before the next slice: the read's loan goes back first (their windows need the whole cache)
-        if (r.between && (r.more || r.rows_after > 0) && !e_.read_pause(err)) return {Status::Error, err};
+        const auto t1 = std::chrono::steady_clock::now();
+        const bool pause = r.between && (r.more || r.rows_after > 0);
+        if (pause && !e_.read_pause(err)) return {Status::Error, err};
+        if (slice_log) {
+            const auto t2 = std::chrono::steady_clock::now();
+            basalt::log::info("basalt slice", "read slot %d pos %lld n %d between %d others %d: slot_read %.1f ms, pause %.1f ms", b_,
+                              (long long) r.pos, r.n_tokens, (int) r.between, (int) r.others,
+                              std::chrono::duration<double, std::milli>(t1 - t0).count(),
+                              pause ? std::chrono::duration<double, std::milli>(t2 - t1).count() : 0.0);
+        }
         return {};
     }
     if (stopped == 2) return {Status::Refused, err};

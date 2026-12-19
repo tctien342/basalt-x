@@ -6,6 +6,7 @@
 #include <algorithm>
 #include "basalt/core/head_draws.hpp"
 #include <limits>
+#include "basalt/core/diag.hpp"
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -25,14 +26,29 @@ public:
     // overlaps its cards) and the slots' windows run between them for at most kPromptDecodePct of a slice's time (one window
     // always runs). Measured on 94K beside a decoding slot (plan 28): max gap 16 s, B 1423 tok/s. A read with no slot decoding is one part.
     // (Upstream's own between-rounds chunks of 8192 rows are not used here: they stay off with a peer card.)
+    // `--exp pd_chunks=N` / `--exp pd_share=P` (q4n-overlap measurement knobs) replace the two constants.
     static constexpr int kPromptGridChunks = 2;
     static constexpr int kPromptDecodePct = 15;
-    int prefill_window_rows() const override {
-        return (int) std::min<int64_t>(std::numeric_limits<int>::max(), e_.o.prefill_chunk * (int64_t) kPromptGridChunks);
+    static int grid_chunks() {
+        static const int n = std::max(1, (int) basalt::core::exp_flag("pd_chunks", kPromptGridChunks));
+        return n;
     }
-    int prefill_decode_share_pct() const override { return kPromptDecodePct; }
+    int prefill_window_rows() const override {
+        return (int) std::min<int64_t>(std::numeric_limits<int>::max(), e_.o.prefill_chunk * (int64_t) grid_chunks());
+    }
+    int prefill_decode_share_pct() const override {
+        static const int p = std::max(0, (int) basalt::core::exp_flag("pd_share", kPromptDecodePct));
+        return p;
+    }
     int prefill_alone_rows() const override { return 0; }
-    int prefill_beside_rows() const override { return std::numeric_limits<int>::max(); }
+    // `--exp ovl_beside=1` (q4n-overlap): a slice of at least one chunk reads on read_beside's worker while the windows run
+    // (Session::prefill_beside), when the prompt path keeps buffers of its own (no loans), with no layer split and not for a
+    // looped slot; otherwise slices with the windows between them as above.
+    bool beside_ok() const;
+    int prefill_beside_rows() const override {
+        return beside_ok() ? (int) std::max<int64_t>(e_.o.prefill_chunk, 1) : std::numeric_limits<int>::max();
+    }
+    basalt::model::Result prefill_beside(const basalt::model::PrefillRequest& r);
     bool prefill_mixed_images() const override { return !e_.mrope_host.empty(); }
     int prefill_mixed_chunk_rows() const override { return (int) std::max<int64_t>(e_.o.prefill_chunk, 0); }
     basalt::model::Result prepare() override;

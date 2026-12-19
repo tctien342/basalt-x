@@ -2,6 +2,7 @@
 // across two cards, then each round: the windows, the rows they share, the groups that run as one batch through the model's sessions,
 // then each slot's accepted drafts, grammar, logprobs, tokens out and next drafts.
 #include "slot_window.hpp"
+#include "basalt/model/beside.hpp"
 #include "batch_plan.hpp"
 #include "logprobs.hpp"
 #include "slot_lend.hpp"
@@ -219,7 +220,7 @@ bool Runtime::drain_split_pipeline() {
 // slot then finishes as above.  On a 2-card split model that supports stage0/stage1 pipelining, >= 2 active decoding slots
 // split into two balanced microbatches so card 0 (stage 0 + drafting) overlaps card 1 (stage 1) continuously across rounds.
 bool Runtime::batch_round() {
-    (void) lend_idle_slots(false);
+    if (!basalt::model::beside_reading().load(std::memory_order_acquire)) (void) lend_idle_slots(false);   // (model/beside.hpp)
     if (o.conversation_cache_prefault_mib > 0) {
         int largest = -1;
         for (int b = 0; b < (int) bs.size(); ++b)

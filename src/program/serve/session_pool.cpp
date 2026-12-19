@@ -1,6 +1,7 @@
 // src/program/serve/session_pool.cpp - the session server over a KV pool: a conversation's cells leaving VRAM and coming
 // back, the yields, and the memory replies.
 #include "session_runtime.hpp"
+#include "basalt/model/beside.hpp"
 
 namespace basalt::program::serve {
 
@@ -249,7 +250,8 @@ basalt::model::Result SessionRuntime::pool_back(int b, int64_t positions, bool s
     const bool yielded = pool_yield(b, positions, solo, failed);
     if (failed) return {basalt::model::Status::Error, kBesideFailed};
     basalt::model::Result r = s.kv_back(positions);
-    if (r.ok() && yielded) s.kv_room_take();
+    // (not while a chunk reads beside the windows: the cache's regrow moves experts its layers read, model/beside.hpp)
+    if (r.ok() && yielded && !basalt::model::beside_reading().load(std::memory_order_acquire)) s.kv_room_take();
     if (r.status != basalt::model::Status::Refused) return r;
     bool noted = false;
     for (const auto& idle : pool_idle(b, solo)) {

@@ -344,7 +344,11 @@ bool MtpDrafter::load(const MtpFiles& files, const ModelGeometry& g, SessionStat
             for (int64_t i = 0; i < cap_; ++i) id[(size_t) (t * (uint64_t) cap_ + (uint64_t) i)] = (int32_t) i;
         basalt::core::device_copy(ident_, id.data(), id.size() * 4, cudaMemcpyHostToDevice);
     }
-    const int prio = 0;
+    int prio = 0;   // `--exp ovl_prio=1`: the drafter at the greatest priority too (decode/verify/lifecycle.cpp)
+    if (basalt::core::exp_flag("ovl_prio", 0) != 0) {
+        int least = 0;
+        (void) cudaDeviceGetStreamPriorityRange(&least, &prio);
+    }
     if (cudaStreamCreateWithPriority(&cs_, cudaStreamNonBlocking, prio) != cudaSuccess) { err = "mtp: stream"; return false; }
     if (cudaStreamCreateWithPriority(&cs2_, cudaStreamNonBlocking, prio) != cudaSuccess ||
         cudaEventCreateWithFlags(&ev_fork_, cudaEventDisableTiming) != cudaSuccess ||

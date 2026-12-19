@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/decode/layout.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/model/beside.hpp"
 #include <algorithm>
 #include <cstdio>
 #include <cstdlib>
@@ -66,6 +67,8 @@ bool Prefill::Run::execute() {
                 if (rows > 0 && rows != 4096 && rows != 16384 && rows != 32768) basalt::prefill::Gemm::warm_ple_products(rows);
         }
     }
+    // a chunk read beside the windows (model/beside.hpp) lets them run while its layers do; the drafter rows take the lock again
+    const basalt::model::BesideRelease beside_release;
     for (int64_t c0 = 0; c0 < n; c0 += chunk_len(c0)) {
         // The drain names an error at the boundary it was first seen at, and fails the read on it; a clean drain
         // proves nothing on its own - a queued kernel may not have faulted yet.
@@ -134,7 +137,7 @@ bool Prefill::Run::Chunk::execute() {
                 const char* v = std::getenv("BASALT_PREFILL_CHECKPOINT");
                 return v != nullptr && std::string(v) == "layers";
             }();
-            if (per_layer || l == LB) {
+            if ((per_layer || l == LB) && !basalt::model::beside_worker()) {   // (beside the windows a device sync would wait for theirs)
                 char what[96];
                 if (per_layer)
                     std::snprintf(what, sizeof what, "a prompt layer (layer %lld) of the first chunk", (long long) l);

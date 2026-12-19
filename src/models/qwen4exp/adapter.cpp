@@ -1,6 +1,7 @@
 // Flash-Next adapter. Decode, prefill and the drafter stay on the engine's own paths (core/verify, prefill,
 // mtp); this adapter owns the architecture guard, the geometry and the side-table/tokenizer descriptions.
 #include "basalt/model/memory_plan.hpp"
+#include "basalt/core/diag.hpp"
 #include "models/qwen4exp/adapter.hpp"
 #include "models/qwen4exp/cli/options.hpp"
 #include "models/qwen4exp/load/engine_local.hpp"
@@ -54,7 +55,8 @@ public:
         return elastic;
     }
     // the prompt path lends the expert cache's tail and the CPU pool, which the windows use: a read owns the card
-    bool reads_beside(const program::CommonOptions&) const override { return false; }
+    // (`--exp ovl_beside=1`: a slice reads beside the windows with buffers of its own, serve/session.cpp prefill_beside)
+    bool reads_beside(const program::CommonOptions&) const override { return basalt::core::exp_flag("ovl_beside", 0) != 0; }
     // the prompt path's Gemm handles (prefill/gemm.cu) and the image encoder's set their workspace after their stream
     bool blas_own_workspaces() const override { return true; }
 #ifdef BASALT_QWEN4EXP_HAS_KERNEL_STACK

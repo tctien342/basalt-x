@@ -1,6 +1,7 @@
 // src/models/qwen4exp/serve/batch.cpp - the batch slots' rounds on Flash-Next: the shared rounds (batch_round.cpp) over
 // the slots' sessions (slot_session.cpp), with the elastic KV and the adaptive tier between rounds.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/model/beside.hpp"
 #include "basalt/core/diag.hpp"
 #include "basalt/core/decode_host_timing.hpp"
 #include "basalt/core/window_clock.hpp"
@@ -88,13 +89,17 @@ bool Engine::round_begin(int running, std::string& e) {
         std::string ge;
         if (!pipe_give_back(ge) && !ge.empty()) basalt::log::warn("basalt serve", "pipe batch: chain B keeps its VRAM (%s)", ge.c_str());
     }
-    trims_due_apply();
-    room_take(slot_lend_on && running > 0 ? kLendRegrowBytes : -1);   // (lent slots' VRAM goes back to the cache in small steps while a slot decodes, so no window waits for much)
+    // a chunk reading beside the windows reads residency and the cache without the lock (model/beside.hpp): the rounds
+    // take none of the steps that move experts or VRAM until it is done
+    const bool frozen = basalt::model::beside_reading().load(std::memory_order_acquire);
+    if (!frozen) trims_due_apply();
+    if (!frozen) room_take(slot_lend_on && running > 0 ? kLendRegrowBytes : -1);   // (lent slots' VRAM goes back to the cache in small steps while a slot decodes, so no window waits for much)
     using Host = basalt::core::DecodeHostTiming;
     Host::mark(-1);
-    apply_pending(o.reproducible);   // --reproducible: swaps in flight take their next phase at each round, not when their copies happen to be done
+    if (!frozen) apply_pending(o.reproducible);   // --reproducible: swaps in flight take their next phase at each round, not when their copies happen to be done
     Host::mark(Host::kApplyPending);
-    if (batch_adapt) {
+    if (frozen) {
+    } else if (batch_adapt) {
         if (!adapt_step(e)) return false;
     } else if (multi_gpu && !drive.d.usage.empty() && o.adapt_every > 0) {
         // a layer split: the plain round; each swap stays inside its layer's own stage cache

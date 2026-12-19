@@ -5,6 +5,8 @@
 #include <atomic>
 #include <chrono>
 #include <cstdint>
+#include <functional>
+#include <mutex>
 #include <thread>
 
 namespace basalt::model {
@@ -44,5 +46,75 @@ inline void beside_take(int64_t cost) {
     beside_waiting().store(false, std::memory_order_release);
     beside_credit().fetch_sub(cost, std::memory_order_acq_rel);
 }
+
+// ---- An unpaced chunk beside the windows (qwen4exp `--exp ovl_beside=1`).
+// The serving thread holds beside_mutex() for each window; the chunk's worker holds it while it touches engine state the
+// windows also touch (its read's set-up and end, the drafter rows after each chunk) and lets go of it only while the
+// prompt path's layers run on the card (BesideRelease), so the windows' kernels run beside the chunk's.  The chunk spends
+// no credit (beside_free): the serving thread runs the next window as soon as one is ready and the lock is free.
+
+/// The lock between the serving thread's windows and a beside chunk's engine work.
+inline std::mutex& beside_mutex() {
+    static std::mutex mu;
+    return mu;
+}
+/// Set by a model's chunk that reads unpaced beside the windows (cleared by read_beside at the end).
+inline std::atomic<bool>& beside_free() {
+    static std::atomic<bool> f{false};
+    return f;
+}
+/// Set while read_beside runs a chunk on its worker: the rounds take no step that moves experts or VRAM (swaps,
+/// residency landing, cache regrow, slot lending), which the chunk's layers read without the lock.
+inline std::atomic<bool>& beside_reading() {
+    static std::atomic<bool> r{false};
+    return r;
+}
+/// Set by the worker while it waits for beside_mutex(): the serving thread lets it in before its next window.
+inline std::atomic<bool>& beside_want() {
+    static std::atomic<bool> w{false};
+    return w;
+}
+/// This thread is a beside chunk's worker / holds beside_mutex() now.
+inline bool& beside_worker() {
+    thread_local bool w = false;
+    return w;
+}
+inline bool& beside_held() {
+    thread_local bool h = false;
+    return h;
+}
+/// The worker's hook, called right after it takes the lock (true) and right before it lets go (false).
+inline std::function<void(bool)>& beside_hook() {
+    thread_local std::function<void(bool)> h;
+    return h;
+}
+inline void beside_lock() {
+    beside_want().store(true, std::memory_order_release);
+    beside_mutex().lock();
+    beside_want().store(false, std::memory_order_release);
+    beside_held() = true;
+    if (beside_hook()) beside_hook()(true);
+}
+inline void beside_unlock() {
+    if (beside_hook()) beside_hook()(false);
+    beside_held() = false;
+    beside_mutex().unlock();
+}
+/// On the worker, while it holds the lock: lets go of it for the scope (the windows run), takes it again at the end.
+struct BesideRelease {
+    const bool did = beside_worker() && beside_held();
+    BesideRelease() { if (did) beside_unlock(); }
+    ~BesideRelease() { if (did) beside_lock(); }
+    BesideRelease(const BesideRelease&) = delete;
+    BesideRelease& operator=(const BesideRelease&) = delete;
+};
+/// On the worker, while it does not hold the lock: takes it for the scope.
+struct BesideHold {
+    const bool did = beside_worker() && !beside_held();
+    BesideHold() { if (did) beside_lock(); }
+    ~BesideHold() { if (did) beside_unlock(); }
+    BesideHold(const BesideHold&) = delete;
+    BesideHold& operator=(const BesideHold&) = delete;
+};
 
 }  // namespace basalt::model

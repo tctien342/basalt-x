@@ -1,4 +1,5 @@
 #include "run.hpp"
+#include "basalt/model/beside.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -57,6 +58,7 @@ int Prefill::Run::Chunk::finish() {
             err = std::string("prefill: ") + cudaGetErrorString(cudaGetLastError());
             return -1;
         }
+        const basalt::model::BesideHold beside_hold;   // the drafter rows never run beside a window (model/beside.hpp)
         if (owner.on_stage_chunk && !owner.on_stage_chunk(p0 + T, err)) return -1;
         if (owner.on_chunk && !owner.on_chunk(m.R, T, p0, err)) return -1;
     }
