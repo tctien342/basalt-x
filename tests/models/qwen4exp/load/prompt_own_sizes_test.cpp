@@ -117,6 +117,59 @@ int main(int argc, char** argv) {
                     (long long) need_mib[i], (long long) (160 + chunks[i] * 680 / 1024),
                     (long long) prefill::Prefill::ring_slots_for(chunks[i]));
     }
+    if (mode == "probe") {
+        // VRAM probe (q4n-vram, not committed): the share of bytes_needed that follows the context, not the chunk
+        const int64_t ctxs[] = {8192, 65536, 131072, 524288};
+        for (int64_t c : chunks) {
+            for (int64_t ctx : ctxs) {
+                qs.n_pages = (ctx + page - 1) / page;
+                std::printf("probe chunk %lld ctx %lld: %.1f MiB\n", (long long) c, (long long) ctx,
+                            (double) prefill::Prefill::bytes_needed(g, s, c) / 1048576.0);
+            }
+            qs.n_pages = 0;
+            std::printf("probe chunk %lld no-stage: %.1f MiB ring %lld x %.2f MiB\n", (long long) c,
+                        (double) prefill::Prefill::bytes_needed(g, s, c) / 1048576.0,
+                        (long long) prefill::Prefill::ring_slots_for(c), (double) cpu::expert_layout().max_blob / 1048576.0);
+            qs.n_pages = (kCells + page - 1) / page;
+        }
+        s.qsa_states = nullptr;
+        return 0;
+    }
+    if (mode == "stage" || mode == "all") {
+        // the host KV staging pool follows the read's end (`cells`), not the session's max_cells: INT8 = K and V rows of
+        // head_dim bytes plus FP16 scales per 64 (the part of bytes_needed that carries the context)
+        const int64_t cuts[] = {8192, 65536, 131072, kCells};
+        const int64_t row_bytes = 2 * g.head_dim + 2 * (g.head_dim / 64) * 2;
+        for (int64_t c : {1024, 2048, 4096, 16384}) {
+            const uint64_t full = prefill::Prefill::bytes_needed(g, s, c);
+            check(prefill::Prefill::bytes_needed(g, s, c, 0) == full, "cells 0 is the whole session");
+            check(prefill::Prefill::bytes_needed(g, s, c, kCells) == full, "cells = max_cells equals cells 0");
+            check(prefill::Prefill::bytes_needed(g, s, c, kCells * 4) == full, "cells past max_cells equals cells 0");
+            uint64_t prev = 0;
+            bool mono = true, fits = true;
+            std::printf("chunk %lld MiB at cells:", (long long) c);
+            for (int64_t cut : cuts) {
+                const uint64_t b = prefill::Prefill::bytes_needed(g, s, c, cut);
+                std::printf(" %lldK=%.1f", (long long) (cut / 1024), (double) b / 1048576.0);
+                if (b < prev) mono = false;
+                prev = b;
+                uint64_t used = 0, cap = 0;
+                fits = prefill::Prefill::layout_fits(g, s, c, true, &used, &cap, cut) && fits;
+            }
+            std::printf(" full=%.1f\n", (double) full / 1048576.0);
+            check(fits, "the carve fits the count at every cells");
+            check(mono, "bytes_needed grows with cells");
+            if (c == 4096) {
+                const int64_t rows_full = qs.n_pages * g.n_head_kv * page, rows_cut = (8192 / page) * g.n_head_kv * page;
+                const uint64_t want = (uint64_t) ((rows_full - rows_cut) * row_bytes);
+                const uint64_t got = full - prefill::Prefill::bytes_needed(g, s, c, 8192);
+                std::printf("chunk 4096: saved %llu bytes at 8192 cells, staging difference %llu\n", (unsigned long long) got,
+                            (unsigned long long) want);
+                check(got <= want + 4096 && got + 4096 >= want, "the saving is the staging rows' bytes (INT8 + scales)");
+                check(prefill::Prefill::bytes_needed(g, s, c, 8192) < full, "8192 cells need less than the whole session");
+            }
+        }
+    }
     if (mode == "layout" || mode == "all") {
         // measured on this layout (the engine's A3B figures): the part that does not follow the chunk is the host KV's staging
         // pool of every page of one layer, the sel_scores and the ring; the old estimate's 160 MiB leaves it out

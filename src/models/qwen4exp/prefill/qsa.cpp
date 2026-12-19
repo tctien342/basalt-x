@@ -85,6 +85,11 @@ bool Prefill::Run::Chunk::qsa(const core::LayerView& v) {
     const bool selective = mapped_split_kv(ss, *m.g);
     const bool staged = st.kv_mode == 1 && !selective;
     if (staged) {
+        if (p0 + T > owner.stage_cells_) {   // the pool holds the pages of a read that ends earlier: no silent overflow
+            err = "prefill: the staging pool holds " + std::to_string(owner.stage_cells_) + " cells, the chunk ends at " +
+                  std::to_string(p0 + T);
+            return false;
+        }
         basalt::kernels::kv_stage_from_host(pools_of(m.stage, m.ident_table), st.host,
                                             core::qsa_kv_format(st),
                                             (p0 + s.page_size - 1) / s.page_size, s, m.cs);

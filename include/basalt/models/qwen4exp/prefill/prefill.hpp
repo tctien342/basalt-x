@@ -97,7 +97,11 @@ public:
 
     /// With borrowed buffers: lay them out again for chunks of `chunk` tokens (at most `init`'s) in `borrow` - a
     /// request lends only the slots its prompt needs.  The stream must be idle (between prompts).
-    bool relayout(int64_t chunk, void* borrow, uint64_t borrow_bytes, std::string& err);
+    /// `cells` > 0: the KV staging pool (peer / shared host KV) holds only the pages of a read that ends there; a
+    /// chunk past `stage_cells()` is refused.  <= 0: every page of a layer.
+    bool relayout(int64_t chunk, void* borrow, uint64_t borrow_bytes, std::string& err, int64_t cells = 0);
+    /// The cells the KV staging pool of the current layout holds (0: no staging).
+    int64_t stage_cells() const { return stage_cells_; }
     int64_t chunk() const;
     /// The next runs read their first chunk with at most `tokens` tokens (0: every chunk is `chunk()` long), so the
     /// rows it waits for before layer 1 are few; the chunks after it are `chunk()` long.
@@ -177,15 +181,17 @@ public:
     int ring_depth() const;
     static double pinned_share();
 
-    /// Device bytes `init` needs for a chunk of `chunk` tokens (what a borrowed region must hold).
-    static uint64_t bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk);
+    /// Device bytes `init` needs for a chunk of `chunk` tokens (what a borrowed region must hold).  `cells` > 0: the KV
+    /// staging pool covers a read that ends at `cells` (see `relayout`); <= 0: every page.
+    static uint64_t bytes_needed(const core::ModelGeometry& g, const core::SessionState& ss, int64_t chunk,
+                                 int64_t cells = 0);
 
     /// Lays every buffer of a chunk of `chunk` tokens out over a region of exactly `bytes_needed` bytes without
     /// touching device memory (the pointers are never dereferenced) and reports the bytes the layout took; false when
     /// a buffer, or one of the sets that share the scratch region, does not fit.  `with_source`: the layout streams
     /// experts.  For tests of the sizing.
     static bool layout_fits(const core::ModelGeometry& g, core::SessionState& ss, int64_t chunk, bool with_source,
-                            uint64_t* used, uint64_t* capacity);
+                            uint64_t* used, uint64_t* capacity, int64_t cells = 0);
 
     /// The streamed ring's slot count for a chunk of `chunk` tokens.
     static int64_t ring_slots_for(int64_t chunk);
@@ -318,6 +324,8 @@ private:
     uint32_t lora_ = 0;
     bool decision_moe_ = false;
     int64_t head_chunk_ = 0;
+    int64_t stage_want_ = 0;    // the cells the next layout stages (<= 0: all), and what the carve gave: stage_cells_
+    int64_t stage_cells_ = 0;
     float* df_taps_ = nullptr;   ///< set_dflash2_taps
     std::vector<float*> df_taps_ring_;
     size_t df_tap_slot_ = 0;

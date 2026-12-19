@@ -100,8 +100,9 @@ Mx8Ptrs mx8_ptrs(void* xq, float* h, void* hq, void* gu, int64_t T);
 const MmqPlan& mmq_plan();
 float* grp_scales(uint8_t* grp_d);
 bool mapped_split_kv(const core::SessionState& ss, const core::ModelGeometry& g);
+int64_t stage_pages(const core::SessionState& ss, const basalt::kernels::QsaShapes& s, int64_t cells);
 void take_stage(Alloc& o, const core::SessionState& ss, const basalt::kernels::QsaShapes& s,
-                basalt::kernels::KvHostPools& st, bool& ok);
+                basalt::kernels::KvHostPools& st, int64_t pages, bool& ok);
 basalt::kernels::QsaAttnPools pools_of(const basalt::kernels::KvHostPools& h, const int32_t* table);
 uint64_t gdn_set_bytes(size_t T);
 uint64_t hc_set_bytes(size_t T, bool hc_bf16, uint64_t moe_bytes);
