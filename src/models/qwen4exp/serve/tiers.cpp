@@ -103,6 +103,109 @@ bool resident_spare_swaps(basalt::core::FileExpertSource& src, const std::vector
 }
 
 // a layer split's later stages keep a copy of the residency table on their devices, and swap on their own
+void Engine::res_audit(const char* where) {
+    static const bool on = basalt::core::exp_flag("res_audit", 0) != 0;
+    if (!on || host_res.empty() || srcp == nullptr) return;
+    const auto t0 = std::chrono::steady_clock::now();
+    const basalt::core::OnDevice on0(home_dev());
+    (void) cudaDeviceSynchronize();
+    (void) cudaGetLastError();
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const size_t n = host_res.size();
+    const int64_t ne = g.n_expert;
+    int64_t bad_tab = 0, dup = 0, checked = 0, nohost = 0, copy_fail = 0;
+    std::string first;
+    auto note = [&](const std::string& s) { if (first.size() < 600) first += " " + s; };
+    if (d_res != nullptr) {
+        std::vector<int32_t> dev(n);
+        if (cudaMemcpy(dev.data(), d_res, n * sizeof(int32_t), cudaMemcpyDeviceToHost) == cudaSuccess) {
+            for (size_t i = 0; i < n; ++i)
+                if (dev[i] != host_res[i] && bad_tab++ < 4)
+                    note("tab[" + std::to_string(i) + "]=dev " + std::to_string(dev[i]) + "/host " + std::to_string(host_res[i]));
+        } else {
+            (void) cudaGetLastError();
+            ++copy_fail;
+        }
+    }
+    constexpr size_t kProbe = 512;
+    std::vector<uint8_t> buf(kProbe);
+    // the slot's bytes against the host blob at its start, middle and end
+    auto same = [&](const uint8_t* d, const uint8_t* h, size_t bytes) -> bool {
+        const size_t a = std::min(kProbe, bytes);
+        const size_t offs[3] = {0, bytes > a ? (bytes - a) / 2 : 0, bytes - a};
+        for (size_t o : offs) {
+            if (cudaMemcpy(buf.data(), d + o, a, cudaMemcpyDeviceToHost) != cudaSuccess) {
+                (void) cudaGetLastError();
+                ++copy_fail;
+                return true;
+            }
+            if (std::memcmp(buf.data(), h + o, a) != 0) return false;
+        }
+        return true;
+    };
+    auto host_blob = [&](int64_t l, int64_t ex) -> const uint8_t* {
+        const uint8_t* h = srcp->resident_blob(l, ex);
+        return h != nullptr ? h : srcp->blob(l, ex);
+    };
+    auto walk = [&](const std::vector<int32_t>& res, int64_t live, const char* card, auto&& slot_ptr) -> int64_t {
+        int64_t bad = 0, past = 0;
+        std::vector<int32_t> owner((size_t) std::max<int64_t>(live, 1) + 1, -1);
+        for (size_t i = 0; i < res.size(); ++i) {
+            const int32_t sl = res[i];
+            if (sl < 0) continue;
+            if (sl >= live) { if (past++ < 2) note(std::string(card) + " e" + std::to_string(i) + " slot " + std::to_string(sl) + " past live " + std::to_string(live)); continue; }
+            if (owner[(size_t) sl] >= 0) {
+                if (dup++ < 4) note(std::string(card) + " slot " + std::to_string(sl) + " held by e" + std::to_string(owner[(size_t) sl]) + " and e" + std::to_string(i));
+            } else {
+                owner[(size_t) sl] = (int32_t) i;
+            }
+            const int64_t l = (int64_t) i / ne, ex = (int64_t) i % ne;
+            const uint8_t* h = host_blob(l, ex);
+            if (h == nullptr) { ++nohost; continue; }
+            ++checked;
+            if (!same(slot_ptr(sl), h, (size_t) lay.blob_size(l, ex)) && bad++ < 4) {
+                // what the slot holds: another expert's blob (a misplaced copy) or none (another writer's bytes)
+                std::string what = "no expert";
+                if (cudaMemcpy(buf.data(), slot_ptr(sl), kProbe, cudaMemcpyDeviceToHost) == cudaSuccess) {
+                    for (size_t j = 0; j < res.size(); ++j) {
+                        const uint8_t* hj = srcp->resident_blob((int64_t) j / ne, (int64_t) j % ne);
+                        if (hj == nullptr) hj = srcp->blob((int64_t) j / ne, (int64_t) j % ne);
+                        if (hj != nullptr && std::memcmp(buf.data(), hj, kProbe) == 0) { what = "the head of e" + std::to_string(j); break; }
+                    }
+                    char hx[64];
+                    std::snprintf(hx, sizeof hx, " [%02x%02x%02x%02x %02x%02x%02x%02x]", buf[0], buf[1], buf[2], buf[3], buf[4], buf[5], buf[6], buf[7]);
+                    what += hx;
+                } else {
+                    (void) cudaGetLastError();
+                }
+                std::string in_lay;
+                if (card[0] == 'c')
+                    for (const auto& a : audit_lay_)
+                        if (sl >= a[0] && sl < a[1]) in_lay += " L#" + std::to_string(a[3]) + "[" + std::to_string(a[0]) + "," + std::to_string(a[1]) + ")c" + std::to_string(a[2]);
+                note(std::string(card) + " e" + std::to_string(i) + " (L" + std::to_string(l) + " x" + std::to_string(ex) + ") slot " + std::to_string(sl) +
+                     " bytes differ: holds " + what + (in_lay.empty() ? std::string(" (in no recorded layout)") : " (in layouts" + in_lay + ")"));
+            }
+        }
+        return bad + past;
+    };
+    const int64_t bad0 = walk(host_res, xcache.slots(), "cuda0", [&](int32_t sl) { return (const uint8_t*) xcache.device_slot(sl); });
+    int64_t bad1 = 0;
+    if (peer.valid() && !peer.asleep()) {
+        const basalt::core::OnDevice onp(peer.device());
+        (void) cudaDeviceSynchronize();
+        (void) cudaGetLastError();
+        bad1 = walk(peer.residency(), peer.cache().slots(), "peer", [&](int32_t sl) { return (const uint8_t*) peer.slot_address(sl); });
+    }
+    const double ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+    if (bad0 + bad1 + bad_tab + dup > 0)
+        basalt::log::warn("basalt audit", "%s: MISMATCH cuda0 %lld, peer %lld, table %lld, shared slots %lld (checked %lld, no host %lld, copy fails %lld, %.0f ms):%s",
+                          where, (long long) bad0, (long long) bad1, (long long) bad_tab, (long long) dup, (long long) checked,
+                          (long long) nohost, (long long) copy_fail, ms, first.c_str());
+    else
+        basalt::log::info("basalt audit", "%s: ok (checked %lld, no host %lld, copy fails %lld, cache %lld slots, %.0f ms)", where,
+                          (long long) checked, (long long) nohost, (long long) copy_fail, (long long) xcache.slots(), ms);
+}
+
 void Engine::res_upload() {
     if (d_res != nullptr) {
         const cudaError_t err = res_put(d_res);   // log-only: the uploads' control flow is unchanged

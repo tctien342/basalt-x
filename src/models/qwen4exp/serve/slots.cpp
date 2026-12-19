@@ -619,6 +619,7 @@ bool Engine::slot_lend(int b, int64_t positions, std::string& e) {
         return false;
     }
     regrow_due_ = true;   // the cache maps the range's VRAM again, a bounded step a round (room_take)
+    res_audit("slot-lend");
     basalt::log::info("basalt serve", "slot lend: slot %d lent %.0f MiB (shelf %.0f MiB, %lld tokens) in %.1f ms, the expert cache %lld -> %lld slots",
                       b, mib, (double) shelf / 1048576.0, (long long) positions,
                       std::chrono::duration<double, std::milli>(Clock::now() - t0).count(), (long long) before, (long long) xcache.slots());
@@ -644,6 +645,7 @@ bool Engine::slot_wake(int b, std::string& e) {
         basalt::core::slot_state_remap(u);
     }
     if (cudaStreamSynchronize(nullptr) != cudaSuccess) { e = "slot wake: the restore failed"; return false; }
+    res_audit("slot-wake");
     basalt::log::info("basalt serve", "slot lend: slot %d woke %.0f MiB (shelf %.0f MiB) in %.1f ms, the expert cache %lld -> %lld slots",
                       b, mib, (double) shelf / 1048576.0, std::chrono::duration<double, std::milli>(Clock::now() - t0).count(),
                       (long long) before, (long long) xcache.slots());
@@ -1142,6 +1144,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     if (bad > 0)
         basalt::log::warn("basalt serve", "residency: %zu entries at or past their side's live count, first is entry %zu (%d)",
                           bad, first_bad, (int) host_res[first_bad]);
+    res_audit("pre-read");
     const bool has_mixed_images = r.images != nullptr && r.n_images > 0;
     if (has_mixed_images && mrope_host.empty()) {
         e = "qwen4exp: started without --vision";

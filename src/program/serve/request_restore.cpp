@@ -3,7 +3,25 @@
 #include "prompt_parts.hpp"
 #include "request.hpp"
 
+#include <cstdio>
+
+#include "basalt/core/diag.hpp"
+
 namespace basalt::program::serve {
+
+namespace {
+// `--exp pre_timing=1`: one line per request with the ms from the request's start (r0) at each step before the read
+struct PreTiming {
+    bool on = basalt::core::exp_flag("pre_timing", 0) != 0;
+    char buf[512] = {};
+    int len = 0;
+    void at(const char* what, Clock::time_point r0) {
+        if (!on || len >= (int) sizeof(buf) - 48) return;
+        len += std::snprintf(buf + len, sizeof(buf) - (size_t) len, " %s %.1f", what,
+                             std::chrono::duration<double, std::milli>(Clock::now() - r0).count());
+    }
+};
+}  // namespace
 
 // ---- where this request starts reading: the live session, or a checkpoint, whose tokens and pictures are
 // exactly the start of this prompt - at most n - 1 of them, the last token is always the first window
@@ -93,6 +111,7 @@ Flow Request::restore() {
     // is matched by one bulk compare over the slice instead of a per-token scan.
     ids32 = std::vector<int32_t>(ids.begin(), ids.end());
     r0 = Clock::now();
+    PreTiming pt;
     want_cvec = cvec_wanted();
     if (!restore_begin()) {
         std::printf("ERR %s\n", runtime_.err.c_str());
@@ -387,7 +406,9 @@ Flow Request::restore() {
     validate_incoming();
     // Preserve the outgoing branch before any checkpoint rewind, reset,
     // or incoming restore overwrites the positional state it requires.
+    pt.at("begin", r0);
     if (const Flow flow = make_room(); flow != Flow::proceed) return flow;
+    pt.at("room", r0);
     const bool untiered = runtime_.bs.size() == 1 && !runtime_.conversations->enabled() && !runtime_.disk.enabled();
     const bool skip_untiered = untiered && incoming && runtime_.live_ok && incoming->cvec == runtime_.cvec_cached &&
         basalt::core::untiered_shares_turn(runtime_.checks, incoming->checkpoints, ids32, runtime_.req_imgs, in_tokens);
@@ -397,6 +418,7 @@ Flow Request::restore() {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
     }
+    pt.at("park", r0);
     if (!profile_bind()) {
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::error;
@@ -463,7 +485,9 @@ Flow Request::restore() {
     // already set when a disk tier was read: that read is part of what the restore's time covers
     if (restore_t0.time_since_epoch().count() == 0) restore_t0 = Clock::now();
     if (incoming) {
+        pt.at("pre-image", r0);
         if (const Flow flow = restore_image(); flow != Flow::proceed) return flow;
+        pt.at("image", r0);
     }
     if (incoming && incoming_lent) {
         // another conversation that shares this prompt's start: the request takes copies of the checkpoints up to
@@ -504,6 +528,7 @@ Flow Request::restore() {
                      runtime_.conversations->size(), runtime_.conversations->bytes());
         runtime_.report_conversations((long long) resume, restore_ms);
     }
+    pt.at("ckd", r0);
     runtime_.ckd_finish();
     if (want_cvec != runtime_.cvec_cached) {
         runtime_.live_ok = false;
@@ -562,6 +587,10 @@ Flow Request::restore() {
     }
     const long long eff_cap = runtime_.admit_slot >= 0 ? runtime_.admit_max_new : (long long) max_new;
     read_t0 = Clock::now();   // the net prompt read runs from here: the RESUME says the read starts
+    if (pt.on) {
+        pt.at("read", r0);
+        basalt::log::info("basalt serve", "pre-read timing (ms from the request start):%s", pt.buf);
+    }
     std::printf("RESUME %lld %lld %lld\n", (long long) resume, (long long) n, eff_cap);   // reused, effective prompt, effective cap
     basalt::core::progress_at("reading the prompt, from token", read_from);
     std::fflush(stdout);

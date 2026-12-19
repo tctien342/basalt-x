@@ -326,6 +326,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         basalt::log::warn("basalt serve", "a CUDA error was pending before a decision pass: %s", cudaGetErrorString(pending));
     apply_pending(true);
     if (!xq_drain()) { e = "an adaptive refill failed"; return false; }
+    res_audit("pre-pocket");
     std::vector<int64_t> tok;
     std::vector<basalt::model::RowSegment> rows;
     int64_t total = 0;
@@ -370,6 +371,12 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
             }
             rt.sp.should_stop = nullptr;
             if (cut > 0) rt.sp.set_stage(0, -1, nullptr);   // (a cut pass ran the chain's first layers only: the whole chain again)
+            // a layout this pass laid out was carved for the pockets' sessions (their few cells size the attention scratch and
+            // the KV staging): no slot read may run on it, so every part lays its buffers out again for the slot's own session
+            for (PfPart& p : rt.pf_parts) {
+                p.first_now = -1;
+                p.own_now = false;
+            }
         }
     } rebind{*this, cut};
     if (cut > 0) {   // EMB at an inner layer: the chain ends after layer cut - 1 and its final rows go to the hook as the last layer's would
@@ -408,6 +415,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     PromptRead rd(*this, &dec_->stage[0].view[0], tok.data(), (int64_t) tok.size() - 1);
     const auto on_rows = [&](const float* R, int64_t T, int64_t, std::string& err) { return on_pass(R, T, rows, err); };
     const bool ok = rd.read_many(tok.data(), (int64_t) tok.size(), 0, e, on_rows);
+    res_audit("pocket-read-done");
     std::string fe;
     const bool fin = PromptRead(*this, nullptr, nullptr, 0).finish({}, fe);   // the read's loans go back before any window runs
     if (ok && !fin) e = fe;

@@ -196,9 +196,12 @@ bool PromptRead::refill(std::string& e) {
 bool Engine::begin_loan_return(PfPart& p, const std::vector<uint32_t>& hist) {
     // Only the single-slot doorbell path is known to send a temporarily missing expert to the CPU.
     LoanReturn& job = loan_return_;
+    // `--exp loan_async_any=1`: also with several slots and with a peer tier (a window that cannot take a missing
+    // expert waits for the return first: finish_loan_return in the batch and solo windows)
+    static const bool any = basalt::core::exp_flag("loan_async_any", 0) != 0;
     if (!loan_return_ready_ || !loan_part_complete_ || o.reproducible || o.adapt_swaps == 0 ||
-        o.batch > 1 || o.no_pool || o.diag_fixed_experts ||
-        turns || !stages.empty() || peer.valid() || !xpeers.empty() || !ver.loan_cpu_misses() ||
+        (!any && o.batch > 1) || o.no_pool || o.diag_fixed_experts ||
+        turns || !stages.empty() || (!any && peer.valid()) || !xpeers.empty() || !ver.loan_cpu_misses() ||
         d_res == nullptr || p.cache != &xcache || p.own != nullptr || p.lent.empty() ||
         srcp != &src || ba_job || xq_stage != 0 || !pending.empty() || job.state.active() || job.residency_pending)
         return false;
@@ -433,6 +436,10 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
         return false;
     }
     bool any = false;
+    // an async loan return still copying lands before anything is lent or laid out again: its slots may sit in the new
+    // layout, and its entries (kNotResident until published) are in no loan list - publishing them after this read's
+    // buffers overwrote the slots would advertise prompt-buffer bytes as expert weights
+    if (!rt_.finish_loan_return(true, e)) return false;
     const int ring_now = (int) basalt::prefill::Prefill::ring_slots_for(want);
     // `--exp beside_loan=1`: a read beside the decoding slots lends cache slots even when the card has room for its
     // buffers of its own, so the two ways are measured on one binary
@@ -529,7 +536,11 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             // only this participant's loan goes back: `refill` would return the other participants'
             // loans too, and their buffers are still laid out in their caches - marking those slots
             // resident again would hand the next window a prompt buffer in place of an expert
+            const bool back = !p.lent.empty();
             if (!refill_one(p, e)) return false;
+            // the slots that went back are resident again: the device table must say so too (the upload below, after the
+            // marking loop) - a re-plan that marks nothing new (a smaller chunk: first moves up) would leave them out
+            if (back) any = true;
             for (const auto& t : again) p.lent.emplace_back(t);
         }
         const basalt::core::OnDevice on(p.dev);
@@ -553,6 +564,13 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
             if (!p.sp->relayout(want, p.cache->device_slot(first), span, e)) return false;
             free_own(p);   // the layout has left its own memory
             p.first_now = first;
+            if (basalt::core::exp_flag("res_audit", 0) != 0 && p.cache == &rt_.xcache) {
+                rt_.audit_lay_.push_back({(int64_t) first, (int64_t) p.cache->slots(), want, ++rt_.audit_seq_});
+                if (rt_.audit_lay_.size() > 8) rt_.audit_lay_.erase(rt_.audit_lay_.begin());
+                basalt::log::info("basalt audit", "layout #%lld: slots [%d, %lld) of %lld mapped, chunk %lld, span %llu bytes",
+                                  (long long) rt_.audit_seq_, (int) first, (long long) p.cache->slots(), (long long) p.cache->slots(),
+                                  (long long) want, (unsigned long long) span);
+            }
         }
         for (int64_t l = p.lb; l < p.le; ++l)              // this participant's layers only
             for (int64_t ex = 0; ex < rt_.g.n_expert; ++ex) {
@@ -678,6 +696,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     static const bool loan_timing = basalt::core::exp_flag("loan_timing", 0) != 0;
     const auto lt0 = std::chrono::steady_clock::now();
     bool ok = lend(b0 - a0, e, fixed_loan ? lchunk : lchunk > 0 ? 0 : split.chunk, lchunk > 0 ? 0 : split.head);
+    if (ok) rt_.res_audit("post-lend");
     if (loan_timing) (void) cudaDeviceSynchronize();
     const auto lt1 = std::chrono::steady_clock::now();
     bool ran = true;
@@ -1030,6 +1049,7 @@ bool PromptRead::finish(const std::vector<uint32_t>& hist, std::string& e, bool 
     // A stopped or failed read returns without Run::finish()'s stream syncs, and the loan return overwrites its
     // buffers from the legacy stream, which does not wait for non-blocking streams: drain first.  A completed
     // single-card read has synchronised its streams, so it keeps the async return's overlap.
+    const bool complete = rt_.loan_part_complete_;
     if (!rt_.loan_part_complete_ || !rt_.stages.empty() || rt_.pf_parts.size() > 1) {
         for (PfPart& p : rt_.pf_parts) {
             if (p.lent.empty()) continue;
@@ -1049,6 +1069,7 @@ bool PromptRead::finish(const std::vector<uint32_t>& hist, std::string& e, bool 
     static const bool loan_timing = basalt::core::exp_flag("loan_timing", 0) != 0;
     size_t lent_n = 0;
     for (const PfPart& p : rt_.pf_parts) lent_n += p.lent.size();
+    if (lent_n > 0) rt_.res_audit(complete ? "pre-refill" : "pre-refill-stopped");
     const auto rt0 = std::chrono::steady_clock::now();
     if (!(rt_.pf_parts.size() == 1 && rt_.begin_loan_return(rt_.pf_parts[0], hist)) && !refill(e)) return false;
     if (loan_timing && lent_n > 0)
@@ -1058,6 +1079,7 @@ bool PromptRead::finish(const std::vector<uint32_t>& hist, std::string& e, bool 
     // a read's own memory goes back: the elastic KV prices its ceiling on the free VRAM, so between requests it must not hold any
     if (release_own && !rt_.keep_own_)
         for (PfPart& p : rt_.pf_parts) free_own(p);
+    if (lent_n > 0) rt_.res_audit(complete ? "post-read" : "post-stopped-read");
     return true;
 }
 

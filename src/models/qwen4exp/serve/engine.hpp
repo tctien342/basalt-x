@@ -565,6 +565,11 @@ private:
     basalt::core::Verifier& stage_verb(int st);
     bool fixed_experts(basalt::core::VerifyHits& h, int dev);
     void res_upload();
+    // --exp res_audit=1 (diagnostic): compares every resident expert's slot bytes (three probes) with its host copy and CUDA0's
+    // device residency table with host_res, on both cards; one INFO line per call, a WARN with the first mismatches
+    void res_audit(const char* where);
+    std::vector<std::array<int64_t, 4>> audit_lay_;   // res_audit: the prompt layouts laid in the cache (first slot, live slots, chunk, seq), newest last
+    int64_t audit_seq_ = 0;
     bool adapt_peers(const std::vector<int32_t>& r0, std::string& perr);
     void apply_pending(bool wait, bool exchanges = true);
     SwapRankInput rank_input();
