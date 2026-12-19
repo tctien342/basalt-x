@@ -231,6 +231,10 @@ struct QsaState {
     /// apart from its next page, the page table holds logical page * `page_mul`, and `kv_group` is the range's arena (not
     /// owned). `page_mul` 1: the arrays are this state's own, contiguous.
     KvArena* kv_group = nullptr;
+    /// A lent slot's streamed state (qsa_set_kv_slot_pooled): the session's range holding every layer's pooled indexer keys,
+    /// row-interleaved (`idx_pooled_stride` = idx_dim x layers), backed by cells with the conversation (not owned). Null: the
+    /// pooled keys are in the state's own memory or in `kv_arena` / `kv_group`.
+    KvArena* pooled_arena = nullptr;
     int64_t page_mul = 1;
     int64_t n_pages = 0;
     int64_t host_n_pages = 0;  ///< physical shared backing extent; zero for identity backing
@@ -319,6 +323,10 @@ void qsa_set_kv_elastic(int64_t floor_cells);
 /// While set, an elastic state opens its ranges and backs nothing: its first cells are mapped by the first session_kv_map (a slot
 /// that holds no conversation costs no VRAM).
 void qsa_set_kv_lazy(bool lazy);
+/// While set (a lent slot's session under --exp slot_sparse=1, with a QsaKvGroup set), a streamed state (mode 1, one page per
+/// indexer block) takes its pooled indexer keys from the session's group range instead of its own memory, and
+/// qsa_state_bytes leaves them out: they are mapped by cells (session_kv_map) instead of whole for max_cells. Default off.
+void qsa_set_kv_slot_pooled(bool on);
 /// One session's elastic states share their K/V pools: each pool array of every layer is a tenant of one range per page size
 /// (the pool arrays of equal page bytes interleave, tenant t at t pages' bytes into each page's stride), so a conversation
 /// maps one allocation granule for every granule's worth of positions and not a granule of every array of every layer. The

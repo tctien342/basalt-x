@@ -52,6 +52,107 @@ std::vector<Region> regions_of(const ModelGeometry& g, const SessionState& u, co
     (void) g;
     return r;
 }
+
+// --exp slot_sparse=1 (load/sessions.cpp): the same slot with its pooled keys in the session's group range (QsaKvGroup), every layer's
+// rows interleaved; the state's range leaves them out, the conversation maps them by cells (session_kv_map), and they shelve and come
+// back bitwise through the stride as before.  qsa_state_zero clears only what is mapped.
+int sparse_cycles(const ModelGeometry& g, const SessionState& rope) {
+    constexpr int64_t kCells = 32768;
+    const uint64_t full = slot_state_bytes(g, kCells, 0, -1);
+    qsa_set_kv_slot_pooled(true);
+    const uint64_t bytes = slot_state_bytes(g, kCells, 0, -1);
+    qsa_set_kv_slot_pooled(false);
+    const uint64_t pooled_all = (uint64_t) (kCells / g.idx_block) * (uint64_t) g.idx_key_dim * 2 * (uint64_t) g.n_qsa_layers();
+    if (full <= bytes || full - bytes < pooled_all) return fail("sparse: the state's range leaves the pooled keys out");
+    KvArena lazy;
+    std::string err;
+    if (!lazy.open({bytes}, 1, kCells, err)) return fail("sparse: open", err);
+    if (!lazy.map(1, err)) return fail("sparse: map for the init", err);
+    SessionState u;
+    qsa_set_kv_lazy(true);
+    qsa_set_kv_slot_pooled(true);
+    const uint64_t used = slot_state_init(g, kCells, 10, lazy.array(0), u, rope, 0, -1);
+    qsa_set_kv_slot_pooled(false);
+    qsa_set_kv_lazy(false);
+    if (used == 0 || used > bytes) return fail("sparse: slot_state_init");
+    u.kv_extra.insert(u.kv_extra.begin(), &lazy);
+    if (u.kv_group == nullptr || u.kv_extra.size() != 2 || u.kv_extra[1] != u.kv_group) return fail("sparse: the group range");
+    for (int64_t j = 0; j < u.qsa_alloc; ++j) {
+        const auto& st = u.qsa_states[u.qsa_ord0 + j];
+        if (st.pooled_arena != u.kv_group || st.idx_pooled_stride != g.idx_key_dim * u.qsa_alloc) return fail("sparse: a state's pooled keys");
+    }
+    if (session_kv_cells(u) != 0 || u.kv_group->mapped_bytes() != 0) return fail("sparse: the pooled keys start unbacked");
+    const int64_t pos = 12345, cells = pos + 64;
+    if (!session_kv_map(u, cells, err)) return fail("sparse: map by cells", err);
+    const int64_t held = session_kv_cells(u);
+    if (held < cells || held >= kCells || held != u.kv_group->cells() || lazy.cells() != kCells) return fail("sparse: cells backed");
+    if (u.kv_group->mapped_bytes() >= u.kv_group->bytes_for(kCells)) return fail("sparse: fewer bytes than the whole context");
+    ConversationStateSizes z;
+    if (!conversation_session_sizes(g, u, z, err)) return fail("sparse: sizes", err);
+    const std::vector<Region> regs = regions_of(g, u, z);
+    const int64_t max_rows = u.qsa_states[u.qsa_ord0].idx_pooled_rows;
+    const int64_t rows = basalt::models::qwen4exp::serve::shelf_pooled_rows(pos, g.idx_block, max_rows);
+    for (int cycle = 0; cycle < 8; ++cycle) {
+        std::vector<std::vector<uint8_t>> want(regs.size()), want_rows((size_t) u.qsa_alloc);
+        for (size_t r = 0; r < regs.size(); ++r) {
+            want[r].resize(regs[r].bytes);
+            for (size_t i = 0; i < want[r].size(); ++i) want[r][i] = pat(r, i, cycle + 50);
+            if (cudaMemcpy(regs[r].dev, want[r].data(), want[r].size(), cudaMemcpyHostToDevice) != cudaSuccess) return fail("sparse: fill");
+        }
+        for (int64_t j = 0; j < u.qsa_alloc; ++j) {
+            auto& w = want_rows[(size_t) j];
+            w.resize((size_t) rows * z.dead);
+            for (size_t i = 0; i < w.size(); ++i) w[i] = pat(2000 + (size_t) j, i, cycle);
+            const auto& st = u.qsa_states[u.qsa_ord0 + j];
+            if (cudaMemcpy2D(st.idx_pooled, (size_t) st.idx_pooled_stride * 2, w.data(), z.dead, z.dead, (size_t) rows,
+                             cudaMemcpyHostToDevice) != cudaSuccess) return fail("sparse: fill rows");
+        }
+        RunningState rs;
+        rs.head.assign(64, 0);
+        for (const Region& r : regs) rs.regions.push_back({r.dev, r.bytes});
+        CheckpointBytes shelf;
+        shelf.resize(basalt::models::qwen4exp::serve::shelf_bytes(rs.bytes(), u.qsa_alloc, z.dead, pos, g.idx_block, max_rows));
+        if (!running_copy_out(rs, shelf.data(), err)) return fail("sparse: copy out", err);
+        uint8_t* at = shelf.data() + rs.bytes();
+        for (int64_t j = 0; j < u.qsa_alloc; ++j, at += (size_t) rows * z.dead) {
+            const auto& st = u.qsa_states[u.qsa_ord0 + j];
+            if (cudaMemcpy2D(at, z.dead, st.idx_pooled, (size_t) st.idx_pooled_stride * 2, z.dead, (size_t) rows,
+                             cudaMemcpyDeviceToHost) != cudaSuccess) return fail("sparse: rows out");
+        }
+        if (!session_kv_unmap(u, 0, err)) return fail("sparse: unmap", err);
+        if (session_kv_cells(u) != 0 || lazy.mapped_bytes() != 0 || u.kv_group->mapped_bytes() != 0) return fail("sparse: lent");
+        if (!session_kv_map(u, cells, err)) return fail("sparse: wake map", err);
+        if (session_kv_cells(u) != held) return fail("sparse: woken cells");
+        for (int64_t j = 0; j < u.qsa_alloc; ++j) basalt::kernels::kv_stream_reset(u.qsa_states[u.qsa_ord0 + j].map, nullptr);
+        if (!running_copy_in(rs, shelf.data(), err)) return fail("sparse: copy in", err);
+        at = shelf.data() + rs.bytes();
+        for (int64_t j = 0; j < u.qsa_alloc; ++j, at += (size_t) rows * z.dead) {
+            const auto& st = u.qsa_states[u.qsa_ord0 + j];
+            if (cudaMemcpy2D(st.idx_pooled, (size_t) st.idx_pooled_stride * 2, at, z.dead, z.dead, (size_t) rows,
+                             cudaMemcpyHostToDevice) != cudaSuccess) return fail("sparse: rows in");
+        }
+        if (cudaDeviceSynchronize() != cudaSuccess) return fail("sparse: sync after the wake");
+        for (size_t r = 0; r < regs.size(); ++r) {
+            std::vector<uint8_t> got(regs[r].bytes);
+            if (cudaMemcpy(got.data(), regs[r].dev, got.size(), cudaMemcpyDeviceToHost) != cudaSuccess) return fail("sparse: read back");
+            if (got != want[r]) return fail("sparse: a region differs after the wake", std::to_string(r));
+        }
+        for (int64_t j = 0; j < u.qsa_alloc; ++j) {
+            const auto& st = u.qsa_states[u.qsa_ord0 + j];
+            std::vector<uint8_t> got((size_t) rows * z.dead);
+            if (cudaMemcpy2D(got.data(), z.dead, st.idx_pooled, (size_t) st.idx_pooled_stride * 2, z.dead, (size_t) rows,
+                             cudaMemcpyDeviceToHost) != cudaSuccess) return fail("sparse: read back rows");
+            if (got != want_rows[(size_t) j]) return fail("sparse: a pooled row differs after the wake", std::to_string(j));
+        }
+    }
+    // a state cleared while its conversation maps part of the pooled keys: only the mapped rows (a fault would fail the sync)
+    for (int64_t j = 0; j < u.qsa_alloc; ++j) qsa_state_zero(u.qsa_states[u.qsa_ord0 + j], g, nullptr);
+    if (cudaDeviceSynchronize() != cudaSuccess) return fail("sparse: qsa_state_zero past the mapped rows");
+    std::printf("slot_lend_gpu_test: sparse: state %.1f MiB (whole %.1f), pooled keys %.1f of %.1f MiB mapped at %lld cells, 8 cycles ok\n",
+                (double) bytes / 1048576.0, (double) full / 1048576.0, (double) u.kv_group->mapped_bytes() / 1048576.0,
+                (double) u.kv_group->bytes_for(kCells) / 1048576.0, (long long) held);
+    return 0;
+}
 }  // namespace
 
 int main() {
@@ -187,5 +288,6 @@ int main() {
     }
     vmm::release_range(cache_va, cache_bytes);
     std::puts("slot_lend_gpu_test: 20 cycles ok");
+    if (sparse_cycles(g, rope) != 0) return 1;
     return 0;
 }

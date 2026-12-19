@@ -466,6 +466,10 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         slot0_shared = true;
         slot_lend_on = basalt::core::exp_flag("slot_lend", 1) != 0 && o.serve && !multi_gpu && !g.dense() && o.batch > 1 &&
                        kv_floor == 0 && o.kv_resident > 0 && shared_pages != nullptr;
+        // --exp slot_sparse=1: a lent slot's pooled indexer keys (sized for its whole context) are a range of their own that
+        // its conversation maps by cells, so a woken slot takes the expert cache's VRAM for what it holds, not for max_cells
+        const bool slot_sparse = slot_lend_on && basalt::core::exp_flag("slot_sparse", 0) != 0;
+        bool sparse_noted = false;
         const basalt::core::WeightRef* wo0 = wt.find("output.weight");
         const int64_t n_vocab0 = wo0 != nullptr ? wo0->ne1 : 0;
         const bool slot_windows = cli::kv_has_batch_kernels(o.kv, (int) o.kv_resident);
@@ -561,6 +565,11 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             uint64_t total = 0;
             for (int b = 0; b < fit; ++b) {
                 // a slot past the first keeps only the state a sequence has (the scratch a window runs on is the verifier's)
+                // (set for this slot's sizing and init: qsa_state_bytes and qsa_state_init leave its pooled keys out of the range)
+                struct SlotPooled {
+                    explicit SlotPooled(bool on) { basalt::core::qsa_set_kv_slot_pooled(on); }
+                    ~SlotPooled() { basalt::core::qsa_set_kv_slot_pooled(false); }
+                } slot_pooled(slot_sparse && k == 0 && !(b == 0 && slot0_shared));
                 const uint64_t bytes = b == 0 && slot0_shared
                                            ? basalt::core::session_bytes(g, slot_cap[(size_t) b], K, lo, hi)
                                            : basalt::core::slot_state_bytes(g, slot_cap[(size_t) b], lo, hi);
@@ -624,9 +633,16 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
                     break;
                 }
                 basalt::core::qsa_set_kv_lazy(false);
+                if (lazy != nullptr && u->kv_group != nullptr && !sparse_noted) {
+                    sparse_noted = true;
+                    basalt::log::info("basalt generate", "slot sparse: a lent slot's state is %.0f MiB, its pooled indexer keys up to "
+                                         "%.0f MiB more, mapped by cells as its conversation grows",
+                                      (double) bytes / 1048576.0, (double) u->kv_group->bytes_for(u->max_cells) / 1048576.0);
+                }
                 if (lazy != nullptr) {
                     u.get_deleter().arena = lazy;
-                    u->kv_extra.push_back(lazy);
+                    // (kv_extra[0] is the state's range; slot_sparse's pooled range, the session's kv_group, follows it)
+                    u->kv_extra.insert(u->kv_extra.begin(), lazy);
                     u->ple_prev[0] = u->ple_prev[1] = u->ple_token = -1;
                     std::string ue;
                     if (lent && !lazy->unmap(0, ue))   // lent from the start: the expert cache takes the VRAM

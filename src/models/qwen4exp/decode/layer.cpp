@@ -63,6 +63,7 @@ uint64_t g_kv_host_bytes = 0;
 int64_t g_kv_elastic = 0;
 bool g_kv_lazy = false;
 QsaKvGroup* g_kv_group = nullptr;
+bool g_kv_slot_pooled = false;   // qsa_set_kv_slot_pooled
 
 /// How one state holds its K/V: `mode` as in QsaState::kv_mode, `slots` VRAM pages of `pages` logical ones.
 struct KvPlan {
@@ -89,6 +90,8 @@ KvPlan kv_plan(const QsaShapes& s, int64_t max_cells, int64_t ring_cells) {
 // idx_block cells, so they page with the K/V only when a page holds a whole number of rows.
 bool kv_elastic_layout(const QsaShapes& s, const KvPlan& p) { return p.mode == 0 && s.idx_block > 0 && s.page_size % s.idx_block == 0; }
 bool kv_elastic_state(const QsaShapes& s, const KvPlan& p) { return g_kv_elastic > 0 && kv_elastic_layout(s, p); }
+// a lent slot's streamed state keeps its pooled keys in the session's group range (one row per page)
+bool slot_pooled_layout(const QsaShapes& s, const KvPlan& p) { return g_kv_slot_pooled && p.mode == 1 && s.page_size == s.idx_block; }
 /// An elastic state's K/V pool arrays, the row bytes of each a page, in the format its flags say.
 std::vector<uint64_t> kv_page_bytes(const QsaShapes& s, bool hybrid, bool k8v5, bool q4, bool int8) {
     const uint64_t pr = (uint64_t) s.n_head_kv * s.page_size;
@@ -205,7 +208,7 @@ uint64_t qsa_state_bytes(const ModelGeometry& g, int64_t max_cells, bool with_ro
     if (p.mode == 1) n += basalt::kernels::kv_stream_map_bytes(p.slots) + 6 * 16;   // the residency map
     n += (uint64_t) (s.idx_block - 1) * s.idx_dim * 4;                         // tail
     n += align_up16((uint64_t) s.idx_dim * 2);                                 // dead (f16 bits)
-    if (!elastic) n += (uint64_t) p.pooled_rows * s.idx_dim * 2;               // pooled (f16 bits)
+    if (!elastic && !slot_pooled_layout(s, p)) n += (uint64_t) p.pooled_rows * s.idx_dim * 2;   // pooled (f16 bits)
     n += 16;                                                                   // block_pos
     if (with_rope && !elastic) n += (uint64_t) max_cells * (s.n_rot / 2) * 4 * 2;   // cos + sin tables
     n += basalt::kernels::qsa_step_bytes();                                    // counts
@@ -455,7 +458,34 @@ uint64_t qsa_state_init(const ModelGeometry& g, int64_t max_cells, void* base, Q
     st.idx_tail = c.take<float>((uint64_t) (s.idx_block - 1) * s.idx_dim);
     st.idx_dead = c.take<uint16_t>((uint64_t) s.idx_dim);
     st.idx_pooled_rows = p.pooled_rows;
-    if (!elastic) {
+    if (!elastic && slot_pooled_layout(s, p)) {
+        // a lent slot's pooled keys: every layer's rows interleaved in one range of the session (two spare rows past the last
+        // page), backed by cells as its conversation grows instead of whole for max_cells with the rest of its state
+        QsaKvGroup* grp = g_kv_group;
+        if (grp == nullptr || grp->layers <= 0 || (grp->arena != nullptr && grp->pooled != 0) || grp->pooled_taken >= grp->layers) {
+            basalt::log::error("basalt", "slot sparse: a state's pooled keys have no session range");
+            qsa_state_release(st);
+            return 0;
+        }
+        const uint64_t row = (uint64_t) s.idx_dim * 2, prow = row * (uint64_t) grp->layers;   // f16 bits
+        if (grp->arena == nullptr) {
+            std::string err;
+            KvArena* ga = new KvArena();
+            if (!ga->open({prow}, pages, s.page_size, err, {2 * prow})) {
+                basalt::log::error("basalt", "slot sparse: %s", err.c_str());
+                delete ga;
+                qsa_state_release(st);
+                return 0;
+            }
+            grp->arena = ga;
+            grp->refused = true;   // no pool array joins this range
+            grp->pooled = 0;
+            grp->pooled_taken = 0;
+        }
+        st.pooled_arena = grp->arena;
+        st.idx_pooled = (uint16_t*) (grp->arena->array(0) + (uint64_t) grp->pooled_taken++ * row);
+        st.idx_pooled_stride = s.idx_dim * grp->layers;
+    } else if (!elastic) {
         st.idx_pooled = c.take<uint16_t>((uint64_t) p.pooled_rows * s.idx_dim);
         st.idx_pooled_stride = s.idx_dim;
     }
@@ -547,6 +577,7 @@ void qsa_set_kv_elastic(int64_t floor_cells) { g_kv_elastic = floor_cells > 0 ? 
 int64_t qsa_kv_elastic() { return g_kv_elastic; }
 void qsa_set_kv_lazy(bool lazy) { g_kv_lazy = lazy; }
 void qsa_set_kv_group(QsaKvGroup* group) { g_kv_group = group; }
+void qsa_set_kv_slot_pooled(bool on) { g_kv_slot_pooled = on; }
 
 void qsa_state_release(QsaState& st) {
     delete st.kv_arena;
@@ -600,9 +631,11 @@ void qsa_state_zero(const QsaState& st, const ModelGeometry& g, void* stream) {
     cudaMemsetAsync(st.idx_tail, 0, (size_t) (s.idx_block - 1) * s.idx_dim * 4, cs);
     cudaMemsetAsync(st.idx_dead, 0, (size_t) s.idx_dim * 2, cs);
     // elastic: the pooled rows of the backed pages and the spare rows past them (mapping more zeroes the rest)
-    const KvArena* pooled_in = st.idx_pooled_stride != s.idx_dim ? st.kv_group : st.kv_arena;   // the range backing them
-    const int64_t pooled_rows =
-        pooled_in != nullptr ? std::min(st.idx_pooled_rows, pooled_in->cells() / s.idx_block + 2) : st.idx_pooled_rows;
+    const KvArena* pooled_in = st.pooled_arena != nullptr ? st.pooled_arena
+                             : st.idx_pooled_stride != s.idx_dim ? st.kv_group : st.kv_arena;   // the range backing them
+    // (a range with no page backed has no spare rows either)
+    const int64_t pooled_rows = pooled_in == nullptr ? st.idx_pooled_rows
+                              : pooled_in->cells() <= 0 ? 0 : std::min(st.idx_pooled_rows, pooled_in->cells() / s.idx_block + 2);
     cudaMemset2DAsync(st.idx_pooled, (size_t) st.idx_pooled_stride * 2, 0, (size_t) s.idx_dim * 2, (size_t) pooled_rows, cs);
 }
 
