@@ -3,6 +3,7 @@ update / add flows and their failure paths on a mock engine, the canary judge, a
 import json
 import tempfile
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -415,12 +416,49 @@ class Flows(unittest.TestCase):
 
     def test_one_operation_at_a_time(self):
         gate = threading.Event()
-        self.lib.start("check", "*", lambda step: gate.wait(5))
-        with self.assertRaises(ll.Busy):
-            self.lib.start("check", "*", lambda step: None)
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
+        for kind in ("check", "update", "add"):
+            with self.assertRaises(ll.Busy):
+                self.lib.start(kind, "x", lambda step: None)
         gate.set()
         self.lib.wait()
         self.lib.start("check", "*", lambda step: None)
+        self.lib.wait()
+
+    def test_update_and_add_wait_for_a_running_check(self):
+        gate, started = threading.Event(), threading.Event()
+        self.lib.start("check", "*", lambda step: (started.set(), gate.wait(10)))
+        started.wait(5)
+        again = self.lib.start("check", "*", lambda step: None)                           # a check during a check is that check
+        self.assertEqual((again["kind"], again["state"]), ("check", "running"))
+        got = {}
+
+        def update():
+            try:
+                got["op"] = self.lib.start("update", "multi", lambda step: step("ran"))
+            except ll.Busy as e:
+                got["busy"] = str(e)
+        t = threading.Thread(target=update)
+        t.start()
+        time.sleep(0.3)
+        self.assertTrue(t.is_alive())                                                      # waiting, not a 409
+        gate.set()
+        t.join(10)
+        self.lib.wait()
+        self.assertEqual((got.get("busy"), got["op"]["kind"], got["op"]["state"]), (None, "update", "done"))
+        # a check that does not end in time: Busy, naming it
+        self.lib.check_wait_s = 0.2
+        self.lib.start("check", "*", lambda step: (started.clear(), started.set(), time.sleep(1.5)))
+        started.wait(5)
+        with self.assertRaisesRegex(ll.Busy, "check .*still running after 0.2 s"):
+            self.lib.start("add", "x", lambda step: None)
+        self.lib.wait(5)
+        # an update during an update is still a 409
+        gate.clear()
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
+        with self.assertRaisesRegex(ll.Busy, "update multi"):
+            self.lib.start("add", "x", lambda step: None)
+        gate.set()
         self.lib.wait()
 
     def test_add_success_and_failure(self):
@@ -504,7 +542,7 @@ class Api(unittest.TestCase):
 
     def test_busy_is_409(self):
         gate = threading.Event()
-        self.lib.start("check", "*", lambda step: gate.wait(5))
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
         code, body = lora_api.post(self.svc, "/v1/lora/check", {})
         self.assertEqual(code, 409)
         self.assertIn("another operation", body["error"]["message"])

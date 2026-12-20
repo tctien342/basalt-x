@@ -40,6 +40,7 @@ DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
 SERVED = ("live", "testing")                 # adapter statuses the engine runs
 MAX_LORA = 29                                # the engine's adapter bits (bit 0 is ucen, 30 the RoPE profile)
 CHECK_EVERY_S = 6 * 3600
+CHECK_WAIT_S = 120.0                         # an update or add that arrives during a revision check waits this long for it to end
 SHA40 = re.compile(r"[0-9a-f]{40}")
 CANARY_PROMPT = "Write two short sentences about the sea, then count from one to five in words."
 CANARY_TOKENS = 64
@@ -254,8 +255,8 @@ class LoraLibrary:
     the model's lora_audit.Pack (the audit's norms), None without."""
 
     def __init__(self, path: str, engine=None, *, replan=None, plan=None, kv=None, ask=None, geometry=None, cache=None,
-                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S):
-        self.path, self.engine, self.every_s = path, engine, every_s
+                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S):
+        self.path, self.engine, self.every_s, self.check_wait_s = path, engine, every_s, check_wait_s
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
         self._ask, self._geometry, self.cache = ask, geometry, cache
         self._fetch, self._audit, self._gguf, self._pack, self._http, self._convert, self._clock = fetch, audit, gguf, pack, http, convert, clock
@@ -306,9 +307,18 @@ class LoraLibrary:
 
     # -- one operation at a time --
     def start(self, kind: str, ident: str, fn) -> dict:
-        """Run `fn(step)` on a thread as the one operation; Busy when another runs."""
+        """Run `fn(step)` on a thread as the one operation. Busy when another runs, except that an update or add arriving during a
+        revision check (the periodic one or POST /v1/lora/check; it only reads) waits up to `check_wait_s` for the check to end, and a
+        check arriving during a check is that check (its operation is returned)."""
         if not self._op.acquire(blocking=False):
-            raise Busy(f"another operation is running ({(self.operation or {}).get('kind')} {(self.operation or {}).get('adapter')})")
+            running = self.operation or {}
+            what = f"another operation is running ({running.get('kind')} {running.get('adapter')})"
+            if running.get("kind") != "check" or running.get("state") != "running":
+                raise Busy(what)
+            if kind == "check":
+                return running
+            if not self._op.acquire(timeout=self.check_wait_s):
+                raise Busy(f"{what}: still running after {self.check_wait_s:g} s")
         self._seq += 1
         op = self.operation = {"id": self._seq, "kind": kind, "adapter": ident, "state": "running", "step": "starting", "steps": [],
                                "error": None, "started": utc(), "finished": None}
