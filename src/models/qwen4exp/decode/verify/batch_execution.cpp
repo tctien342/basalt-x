@@ -87,7 +87,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (exec_bm_[bkey(rb)] != nullptr && commit_bm_[rb] != nullptr && commit_gm_[rb] != nullptr) return true;
             if (graph_room(kBatchGraphBytes, err)) return true;
         } else {
-            if (exec_lp_[lkey_of(bkey(R), pc->idx)] != nullptr && commit_lp_[lkey_of((uint64_t) R, pc->idx)] != nullptr)
+            if (exec_lp_[lkey_of(bkey(R), pc->idx)] != nullptr &&
+                (commit_lp_[lkey_of((uint64_t) R, pc->idx)] != nullptr || (loop_p1_ && pc->pass >= 1)))
                 return true;
             const uint64_t room = std::max<uint64_t>(
                 6ull << 20, kBatchGraphBytes * (uint64_t) (pc->b - pc->a) / (uint64_t) std::max<int64_t>(le_ - lb_, 1));

@@ -303,8 +303,12 @@ __device__ __forceinline__ void kv_post_dev(const QsaDecKvPost& a, int n, int n_
         return;
     }
     // the tail as it was, a thread its own column (it alone writes that column below)
+    // (tail_restore, a commit_p1 pass >= 1: the other way round, the window's start tail back before this pass's appends)
     if (a.tail_snap != nullptr && d < ID)
-        for (int j = 0; j < R - 1; ++j) a.tail_snap[j * ID + d] = a.tail[j * ID + d];
+        for (int j = 0; j < R - 1; ++j) {
+            if (a.tail_restore) a.tail[j * ID + d] = a.tail_snap[j * ID + d];
+            else a.tail_snap[j * ID + d] = a.tail[j * ID + d];
+        }
     for (int t = 0; t < n; ++t) {
         const int pos = __ldg(a.steps + (size_t) t * kStepCount + kStepPos);
         // the slot's rows of the image position table: its rotary positions are staged as the table row, cell + offset

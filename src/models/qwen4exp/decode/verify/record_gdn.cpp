@@ -113,7 +113,8 @@ bool Verifier::WindowRecorder::gdn(int64_t l, const LayerView& v, bool read_q8, 
         ra.dt = (const float*) wdt->data; ra.ssm_a = (const float*) wsa->data; ra.z = v_.z_;
         ra.gamma = (const float*) wnm->data; ra.h = hb; ra.gate = gate; ra.beta = beta; ra.yq = v_.xq_;
         ra.C = (int) C; ra.n_embd = (int) N; ra.h_k = (int) HK; ra.h_v = (int) HV; ra.eps = EPS; ra.gate_act = gate_act;
-        ra.o = v_.y_; ra.single_in_place = true;
+        // (commit_p1: a looped piece leaves the state as the window found it, for the passes after; the commit replays pass 0)
+        ra.o = v_.y_; ra.single_in_place = !(v_.loop_p1_ && pc_ != nullptr && !pc_->tail);
         if (!read_q8) native_quantize_q8_1(xm, v_.xq_, (int) N, n, cs);
         lora_ab();
         ra.ab_da = dab_a; ra.ab_db = dab_b;

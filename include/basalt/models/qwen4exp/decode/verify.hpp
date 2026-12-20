@@ -734,6 +734,8 @@ private:
     void* loop_arena_ = nullptr;
     uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
+    bool loop_p1_ = false;                ///< --exp loop_p1 (commit_p1): no loop sessions; passes >= 1 on the real slots, their state writes undone
+    float* loop_kv_save_ = nullptr;       ///< loop_p1: pass 0's raw K, V rows of this stage's core QSA layers ([qi - loop_q0_][K, V][max_t_][NKV * HD])
     std::vector<LoopRep> loop_rep_;       ///< pass p >= 1's replay rows of this stage's core GDN / QSA layers ([p - 1])
     int64_t loop_g0_ = 0, loop_ng_ = 0, loop_q0_ = 0, loop_nq_ = 0;   ///< those layers' first ordinals and counts
     /// The replay rows of the layer with ordinal `gi` / `qi` of pass `pass` (0: the window's own, indexed by ordinal).
