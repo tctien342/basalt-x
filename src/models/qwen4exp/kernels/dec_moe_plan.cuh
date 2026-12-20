@@ -161,8 +161,9 @@ __device__ __forceinline__ void dm_group_keys(const int32_t* s_key, int n, int t
 // The tier of expert e from CUDA0's and the peer's residency rows res0 / res1 (global or shared memory; res1 null: no
 // peer) and the further peers' rows: CUDA0, the peer, a further peer (3 + q) or the CPU pool (-1).
 __device__ __forceinline__ int dm_tier_rows(const DmRouteArgs& a, const int32_t* res0, const int32_t* res1, int32_t e) {
-    if (res0[e] >= 0) return 0;
-    if (res1 != nullptr && res1[e] >= 0) return 2;
+    const bool on1 = res1 != nullptr && res1[e] >= 0;
+    if (res0[e] >= 0 && !(a.dual_peer && on1)) return 0;   // (dual_peer: a copy on both is the peer's)
+    if (on1) return 2;
     for (int q = 0; q < a.n_x; ++q)
         if (a.xres[q][e] >= 0) return 3 + q;
     return -1;
