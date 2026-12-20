@@ -69,7 +69,36 @@ LoopHost& loop_host(int set) {
     static LoopHost h[kLoopInFlight];
     return h[set];
 }
+
+// --exp loop_p1=1: the one device buffer the looped reads snapshot the core's pre-chunk state in (one read runs at a time)
+struct LoopP1Scratch {
+    void* ptr = nullptr;
+    int dev = -1;
+    size_t bytes = 0;
+} g_p1_scratch;
 }  // namespace
+
+void* loop_p1_scratch(int dev, size_t bytes, std::string& e) {
+    if (g_p1_scratch.ptr != nullptr && g_p1_scratch.dev == dev && g_p1_scratch.bytes >= bytes) return g_p1_scratch.ptr;
+    loop_p1_release();
+    const basalt::core::OnDevice on(dev);
+    if (cudaMalloc(&g_p1_scratch.ptr, bytes) != cudaSuccess) {
+        (void) cudaGetLastError();
+        g_p1_scratch.ptr = nullptr;
+        e = "looped read (loop_p1): the snapshot scratch (" + std::to_string(bytes >> 10) + " KiB of device memory)";
+        return nullptr;
+    }
+    g_p1_scratch.dev = dev;
+    g_p1_scratch.bytes = bytes;
+    return g_p1_scratch.ptr;
+}
+
+void loop_p1_release() {
+    if (g_p1_scratch.ptr == nullptr) return;
+    const basalt::core::OnDevice on(g_p1_scratch.dev);
+    (void) cudaFree(g_p1_scratch.ptr);
+    g_p1_scratch = {};
+}
 
 struct Engine::LoanEvents {
     LoanReturn& job;
@@ -846,6 +875,11 @@ void PromptRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int
     v.qsa_alloc = t.qsa_alloc;
 }
 
+// --exp loop_p1=1 (SGLang commit_p1; one stage, loop version 1): no loop sessions, every piece runs on the slot's own view.  Per chunk the
+// core layers' pre-chunk GDN rows and indexer tails are copied to a scratch before pass 0; each pass p >= 1 starts from that copy, and
+// a plain pass-0 piece of the core (input: the anchor rows, no loop work, no output) runs last from it again, so the slot ends the
+// chunk holding what pass 0 wrote there while the passes p >= 1 attended to pass 0's history and their own rows:
+//   pass 0 [0, 28) | (restore) pass p [12, 28) for p = 1 .. P - 1 | (restore) pass 0 again [12, 28) | tail [28, 40).
 bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string& e) {
     using basalt::prefill::LoopPiece;
     const auto t0 = std::chrono::steady_clock::now();
@@ -854,6 +888,11 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
     const int64_t row_floats = rt_.g.hc * rt_.g.n_embd;
     const int64_t core_lb = rt_.o.loop_core_lb, core_le = rt_.o.loop_core_hi;
     const bool fn = rt_.o.loop_version == 2;   // Looped FN: no LoopCD (no s0 rows), the hidden adapters of the passes and the coda
+    const bool p1 = basalt::core::exp_flag("loop_p1", 0) != 0;   // commit_p1: no loop sessions (see above)
+    if (p1 && (fn || rt_.multi_gpu || !rt_.stages.empty())) {
+        e = "looped read (loop_p1): one stage and loop version 1 only";
+        return false;
+    }
     int coda_bit = -1;
     if (fn && (coda_bit = lora_bit_of(loop_lora_name(0))) < 0) {
         e = "looped read: the hidden loop adapters are not loaded";
@@ -891,7 +930,8 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         int64_t lb, le;
         int pass;       // 0: the slot's session (pass 0 and the tail), p: the loop session of pass p
         bool tail;
-        enum { Embed, FromSP, FromX } in;
+        enum { Embed, FromSP, FromX, FromA } in;
+        bool rerun = false;   // loop_p1: the plain pass-0 piece of the core that ends the chunk (its input is the anchor rows)
     };
     std::vector<Piece> plan;
     const auto add = [&](int pass, bool tail, int64_t from, int64_t to) {
@@ -906,6 +946,13 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
     };
     add(0, false, 0, core_le);
     for (int p = 1; p < P; ++p) add(p, false, core_lb, core_le);
+    if (p1) {
+        add(0, false, core_lb, core_le);
+        if (plan.back().lb == core_lb && plan.back().le == core_le) {
+            plan.back().rerun = true;
+            plan.back().in = Piece::FromA;
+        }
+    }
     add(0, true, core_le, n_layers);
     if (plan.empty() || plan.front().in != Piece::Embed || plan.back().le != n_layers) {
         e = "looped read: the stages' layers do not make a looped sequence";
@@ -913,9 +960,56 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
     }
 
     // the passes' sessions: one view per (pass, stage), built once for the read
-    std::vector<basalt::core::SessionState> loop_views((size_t) (P - 1) * stg.size());
-    for (int p = 1; p < P; ++p)
+    // (loop_p1: none, the passes run on the slot's view)
+    std::vector<basalt::core::SessionState> loop_views(p1 ? 0 : (size_t) (P - 1) * stg.size());
+    for (int p = 1; p < P && !p1; ++p)
         for (size_t k = 0; k < stg.size(); ++k) make_loop_view(loop_views[(size_t) (p - 1) * stg.size() + k], k, p);
+
+    // loop_p1: what a run of the core layers reads and updates in place in the slot besides the positional writes (K/V cells, pooled
+    // indexer keys, the spare key and the block position, which a run rewrites from the chunk's positions): the core's GDN rows
+    // (recurrence + conv history, one contiguous range of ordinals) and the core's QSA layers' indexer tails.  `snap` holds them
+    // before the chunk: the GDN rows, then one tail per core QSA layer.
+    void* snap = nullptr;
+    int64_t g0 = 0, q0 = 0, nq = 0;
+    size_t gdn_row = 0, gdn_bytes = 0, tail_bytes = 0;
+    if (p1) {
+        const basalt::core::ModelGeometry& g = rt_.g;
+        const int64_t I = std::max<int64_t>(g.qsa_interval, 1);
+        g0 = core_lb - core_lb / I;
+        const int64_t ng = core_le - core_le / I - g0;
+        q0 = core_lb / I;
+        nq = core_le / I - q0;
+        const basalt::core::SessionState& sv = *view;
+        bool fits = g0 >= sv.gdn_ord0 && g0 + ng <= sv.gdn_ord0 + sv.gdn_alloc && sv.gdn_state != nullptr &&
+                    q0 >= sv.qsa_ord0 && q0 + nq <= sv.qsa_ord0 + sv.qsa_alloc && sv.qsa_states != nullptr;
+        for (int64_t q = 0; fits && q < nq; ++q) fits = sv.qsa_states[q0 + q].idx_tail != nullptr;
+        if (!fits) {
+            e = "looped read (loop_p1): the slot's session does not hold the core layers' state";
+            return false;
+        }
+        gdn_row = (size_t) basalt::core::gdn_layer_floats(g);
+        gdn_bytes = (size_t) ng * gdn_row * sizeof(float);
+        tail_bytes = (size_t) (g.idx_block - 1) * (size_t) g.idx_key_dim * sizeof(float);
+        if ((snap = loop_p1_scratch(stg[0].dev, gdn_bytes + (size_t) nq * tail_bytes, e)) == nullptr) return false;
+    }
+    // the slot's core state to the snapshot (save) or back (restore), on the prompt path's stream (the piece's run follows on it)
+    const auto p1_copy = [&](bool save, std::string& pe) {
+        const basalt::core::SessionState& sv = *stg[0].slot_view;
+        const cudaStream_t cs = (cudaStream_t) rt_.main_cs;
+        uint8_t* const b = (uint8_t*) snap;
+        cudaError_t r = cudaSuccess;
+        const auto cp = [&](void* slot, size_t off, size_t bytes) {
+            if (r == cudaSuccess)
+                r = save ? cudaMemcpyAsync(b + off, slot, bytes, cudaMemcpyDeviceToDevice, cs)
+                         : cudaMemcpyAsync(slot, b + off, bytes, cudaMemcpyDeviceToDevice, cs);
+        };
+        cp(sv.gdn_state + (size_t) (g0 - sv.gdn_ord0) * gdn_row, 0, gdn_bytes);
+        for (int64_t q = 0; q < nq; ++q) cp(sv.qsa_states[q0 + q].idx_tail, gdn_bytes + (size_t) q * tail_bytes, tail_bytes);
+        if (r == cudaSuccess) return true;
+        pe = std::string("looped read (loop_p1): the core state's ") + (save ? "snapshot" : "restore") + ": " + cudaGetErrorString(r);
+        (void) cudaGetLastError();
+        return false;
+    };
 
     // every prompt path goes back to the slot's own view when the read ends, whatever way it ends
     std::vector<const basalt::core::SessionState*> bound;   // the session each prompt path holds now: the slot's, set by slot_read
@@ -953,11 +1047,13 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         lp.core_lb = core_lb;
         lp.core_le = core_le;
         lp.dev = pc.pass >= 1 ? rt_.loop_dev[pc.k] : nullptr;
-        lp.in = pc.in == Piece::Embed ? nullptr : pc.in == Piece::FromSP ? h.sp : h.x;
+        lp.in = pc.in == Piece::Embed ? nullptr : pc.in == Piece::FromSP ? h.sp : pc.in == Piece::FromA ? h.a : h.x;
         // the rows go on in X unless the next piece starts from SP (or none follows)
         lp.out = i + 1 < plan.size() && plan[i + 1].in == Piece::FromX ? h.x : nullptr;
-        const bool core_end = !pc.tail && pc.le == core_le;
-        if (pc.pass == 0 && !pc.tail && pc.lb <= core_lb && core_lb < pc.le) lp.anchor = h.a;
+        // (loop_p1: the last pass's rows are the tail's; the rerun's are discarded, though the tail follows it)
+        if (p1) lp.out = !pc.tail && !pc.rerun && pc.pass == P - 1 ? h.x : nullptr;
+        const bool core_end = !pc.tail && !pc.rerun && pc.le == core_le;
+        if (pc.pass == 0 && !pc.tail && !pc.rerun && pc.lb <= core_lb && core_lb < pc.le) lp.anchor = h.a;
         if (pc.pass >= 1 && pc.lb == core_lb) lp.anchor = h.a;
         if (pc.pass >= 1 || (pc.pass == 0 && core_end)) lp.s_prev = h.sp;
         if (core_end) {
@@ -966,7 +1062,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
             lp.s0 = fn ? nullptr : h.s0;
         }
         lp.last = pc.le == n_layers;
-        const basalt::core::SessionState& v = pc.pass == 0 ? *s.slot_view : loop_views[(size_t) (pc.pass - 1) * stg.size() + pc.k];
+        const basalt::core::SessionState& v = pc.pass == 0 || p1 ? *s.slot_view : loop_views[(size_t) (pc.pass - 1) * stg.size() + pc.k];
         const basalt::core::OnDevice on(s.dev);
         if (bound[pc.k] != &v) {
             s.sp->set_session(const_cast<basalt::core::SessionState&>(v));
@@ -981,6 +1077,8 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         }
         // (a run advances its session's PLE token window: the slot's own window is advanced by its first piece only)
         const int32_t keep0 = s.slot_view->ple_prev[0], keep1 = s.slot_view->ple_prev[1];
+        // loop_p1: the chunk's first piece saves the core's state; every later core piece (the passes, the rerun, not the tail) starts from it
+        if (p1 && (i == 0 || (!pc.tail && (pc.pass >= 1 || pc.rerun))) && !p1_copy(i == 0, pe)) return false;
         s.sp->set_loop_piece(lp);
         const bool ok = s.sp->run(ids + c0, n, c0, pe);
         if (&v == s.slot_view && !(pc.pass == 0 && !pc.tail && pc.lb == 0)) {
@@ -1065,8 +1163,8 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
     }
     std::string busy_ms;
     for (size_t k = 0; k < card_ms.size(); ++k) busy_ms += (k ? ", " : "") + std::to_string((long long) std::lround(card_ms[k]));
-    basalt::log::info("basalt serve", "looped read: %lld tokens, %d passes, %zu chunks of at most %lld, %zu pieces each, "
-                         "%zu in flight, cards busy %s ms, %.0f ms", (long long) (b0 - a0), P, nc, (long long) chunk, plan.size(),
+    basalt::log::info("basalt serve", "looped read%s: %lld tokens, %d passes, %zu chunks of at most %lld, %zu pieces each, "
+                         "%zu in flight, cards busy %s ms, %.0f ms", p1 ? " (commit_p1)" : "", (long long) (b0 - a0), P, nc, (long long) chunk, plan.size(),
                       F, busy_ms.c_str(),
                       std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count());
     return true;

@@ -6,6 +6,12 @@
 
 namespace basalt::models::qwen4exp::serve {
 
+/// `--exp loop_p1=1`: the device scratch (`bytes` on card `dev`) a looped read snapshots the core's pre-chunk state in.  Made by the
+/// first call and kept for the next reads (grown or moved when a later call asks for more or another card); null with `e` set when
+/// the allocation fails.  `loop_p1_release` gives it back (no read may be running).
+void* loop_p1_scratch(int dev, size_t bytes, std::string& e);
+void loop_p1_release();
+
 class PromptRead {
 public:
     using PfPart = Engine::PfPart;
