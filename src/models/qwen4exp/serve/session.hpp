@@ -197,6 +197,13 @@ private:
     uint32_t lora_kv_mask() const override;
     uint32_t lora_runnable() const override;
     void set_lora(uint32_t mask) override;
+    // the adapter pool (lora_pool.cpp)
+    uint32_t lora_mask() const override;
+    bool lora_pool() const override;
+    basalt::model::Result lora_admit(uint32_t want, uint32_t busy) override;
+    bool lora_tick_due() override;
+    void lora_tick(uint32_t busy, LoraRetired& done) override;
+    basalt::model::Result lora_command(const std::string& args, uint32_t busy, std::string& reply, LoraRetired& done) override;
     bool has_think_wide() const override;
     int wide_rows_cap() const override;
     int batch_class() const override;

@@ -10,6 +10,7 @@
 #include "basalt/models/qwen4exp/kernels/cvec.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
+#include "basalt/models/qwen4exp/lora_read.hpp"
 #include "basalt/log.hpp"
 
 #include <algorithm>
@@ -247,10 +248,12 @@ int weights(Context& context) {
         if (!basalt::kernels::ucen_upload(basis, first, last, width, err)) return fatal_start_error(err);
     }
     // --lora: every adapter is read and checked; the ones of kinds this build runs are kept for the devices that apply
-    // them (the head's tables go up where the head is, Verifier::init)
+    // them (the head's tables go up where the head is, Verifier::init).  --lora-lazy: the tables are pooled (kernels/lora.hpp):
+    // only the adapters that are --lora-pin'ed (and the hidden loop adapters) are loaded at the start.
     if (!o.lora_files.empty()) {
         namespace lora = basalt::models::qwen4exp::lora;
         if (o.lora_files.size() > (size_t) lora::kMaxAdapters) return fatal_start_error("--lora: at most 32 adapters");
+        if (o.lora_lazy) basalt::kernels::lora_pool_enable(o.lora_r_cap, (int) g.ssm_v_heads);
         std::vector<std::string> names;
         std::vector<basalt::kernels::LoraHeadHost> heads;
         std::vector<basalt::kernels::LoraModuleHost> layers;
@@ -258,71 +261,22 @@ int weights(Context& context) {
         int64_t head_vocab = -1;
         for (size_t i = 0; i < o.lora_files.size(); ++i) {
             const std::string& name = o.lora_files[i].first;
-            const std::string& path = o.lora_files[i].second;
             if (std::find(names.begin(), names.end(), name) != names.end())
                 return fatal_start_error("--lora: '" + name + "' is named twice");
-            std::ifstream in(path, std::ios::binary);
-            std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-            if (!in.is_open() || bytes.empty()) return fatal_start_error("--lora " + name + ": cannot read " + path);
-            lora::Adapter a;
-            const std::string why = lora::parse(name, bytes, g.n_embd, -1, g.n_layers, a);
+            lora::Read r;
+            const std::string why = lora::read(g, name, o.lora_files[i].second, (int) i, head_vocab, r);
             if (!why.empty()) return fatal_start_error("--lora " + name + ": " + why);
             names.push_back(name);
-            if (!a.runnable()) {
-                std::string kinds;
-                for (const lora::Module& m : a.modules)
-                    if (!lora::kind_runs(m.kind) && kinds.find(lora::kind_name(m.kind)) == std::string::npos)
-                        kinds += std::string(kinds.empty() ? "" : ", ") + lora::kind_name(m.kind);
+            if (!r.runnable) {
                 basalt::log::info("basalt generate", "lora %s: listed, not loaded: this build does not run %s",
-                                  name.c_str(), kinds.c_str());
+                                  name.c_str(), r.not_run.c_str());
                 continue;
             }
             runnable |= 1u << i;
-            for (lora::Module& m : a.modules) {
-                if (m.kind != lora::kHead) {
-                    // the projection's widths and layer type, as the windows and prefill chunks read and write them
-                    const bool qsa = basalt::core::is_qsa_layer(g, m.layer);
-                    const int64_t N = g.n_embd, NH = g.n_head, NKV = g.n_head_kv, HD = g.head_dim;
-                    const int64_t C = g.ssm_conv_channels, ZV = g.ssm_value_dim, FF = g.n_ff;
-                    int64_t wi = -1, wo = -1;
-                    switch (m.kind) {
-                        case lora::kQ: if (qsa) { wi = N; wo = NH * 2 * HD; } break;
-                        case lora::kK: case lora::kV: if (qsa) { wi = N; wo = NKV * HD; } break;
-                        case lora::kO: if (qsa) { wi = NH * HD; wo = N; } break;
-                        case lora::kGdnQkv: if (!qsa) { wi = N; wo = C; } break;
-                        case lora::kGdnZ: if (!qsa) { wi = N; wo = ZV; } break;
-                        case lora::kGdnOut: if (!qsa) { wi = ZV; wo = N; } break;
-                        case lora::kGdnA: case lora::kGdnB: if (!qsa) { wi = N; wo = g.ssm_v_heads; } break;   // one value per value head
-                        case lora::kRouter: wi = N; wo = g.n_expert; break;
-                        case lora::kShGate: case lora::kShUp: wi = N; wo = FF; break;
-                        case lora::kShDown: wi = FF; wo = N; break;
-                        default: break;
-                    }
-                    if ((int64_t) m.in != wi || (int64_t) m.out != wo)
-                        return fatal_start_error("--lora " + name + ": " + lora::kind_name(m.kind) + " of layer " +
-                                                 std::to_string(m.layer) + " is " + std::to_string(m.out) + " x " +
-                                                 std::to_string(m.in) + ", the model's is " + std::to_string(wo) + " x " +
-                                                 std::to_string(wi) + (wi < 0 ? " (no such projection there)" : ""));
-                    basalt::kernels::LoraModuleHost h;
-                    h.kind = (int) m.kind; h.layer = m.layer; h.bit = (int) i; h.rank = (int) m.rank;
-                    h.in = (int) m.in; h.out = (int) m.out; h.scale = m.scale;
-                    h.a = std::move(m.a);
-                    h.b = std::move(m.b);
-                    layers.push_back(std::move(h));
-                    continue;
-                }
-                if (head_vocab >= 0 && (int64_t) m.out != head_vocab)
-                    return fatal_start_error("--lora " + name + ": its head is of another width than the others'");
-                head_vocab = m.out;
-                basalt::kernels::LoraHeadHost h;
-                h.bit = (int) i;
-                h.rank = (int) m.rank;
-                h.scale = m.scale;
-                h.a = std::move(m.a);
-                h.b = std::move(m.b);
-                heads.push_back(std::move(h));
-            }
-            basalt::log::info("basalt generate", "lora %s: %zu module(s) loaded", name.c_str(), a.modules.size());
+            if (r.head_vocab >= 0) head_vocab = r.head_vocab;
+            for (auto& h : r.layers) layers.push_back(std::move(h));
+            for (auto& h : r.heads) heads.push_back(std::move(h));
+            basalt::log::info("basalt generate", "lora %s: %zu module(s) loaded", name.c_str(), r.modules);
         }
         if (!heads.empty() && !basalt::kernels::lora_head_set(std::move(heads), g.n_embd, head_vocab, err))
             return fatal_start_error(err);
@@ -332,6 +286,16 @@ int weights(Context& context) {
         if (o.loop_lora_first >= 0)
             for (int p = 0; p < o.loop_depth; ++p) hidden |= 1u << (o.loop_lora_first + p);
         basalt::kernels::lora_register(names, runnable & ~hidden);
+        if (o.lora_lazy) {
+            uint32_t pinned = hidden;   // (the loop's adapters run in every looped window: never unloaded)
+            for (const std::string& pin : o.lora_pin) {
+                const auto at = std::find(names.begin(), names.end(), pin);
+                if (at == names.end()) return fatal_start_error("--lora-pin " + pin + ": no such --lora");
+                pinned |= 1u << (at - names.begin());
+            }
+            basalt::kernels::lora_pool_boot(pinned & runnable);
+            basalt::kernels::lora_pool_seal();
+        }
     }
     std::string cvec_summary = "0";
     if (!o.cvec_files.empty()) {

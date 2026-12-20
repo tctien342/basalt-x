@@ -450,6 +450,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.prompt_q: queue.Queue = queue.Queue()      # the engine's answers to held prompts
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
+        self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = flag_int(args, "--max-running") or 0
         self.batch = int(self.info.get("batch_slots") or 0)
@@ -492,6 +493,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             self.prompt_lock = threading.Lock()         # one held prompt asked at a time: its answers come in order
             self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
             self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
+            self.lora_lock = threading.Lock()           # one LORA command at a time, across a restart
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is
         self._yielded = None                            # (slot, tokens read) of a read that gave way
         self._ctl_erred = False                         # the control lines ended on an ERR
@@ -530,7 +532,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
 
     def _pump(self):
         proc, lines, log = self.proc, self.lines, self.log   # a restart replaces all three
-        slot_q, prompt_q, trace_q, cache_q = self.slot_q, self.prompt_q, self.trace_q, self.cache_q
+        slot_q, prompt_q, trace_q, cache_q, lora_q = self.slot_q, self.prompt_q, self.trace_q, self.cache_q, self.lora_q
         line = None
         try:
             for line in proc.stdout:
@@ -567,6 +569,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 if line.startswith("CACHE "):               # the answer to CACHE CLEAR; never a reply line
                     if self.proc is proc:
                         cache_q.put(line)
+                    continue
+                if line.startswith(("LORA ", "ERR LORA:")):   # the answer to a LORA command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
+                    if self.proc is proc:
+                        lora_q.put(line)
                     continue
                 if line.startswith(FATAL_PREFIXES):         # before batch routing
                     if self.proc is proc:
@@ -607,6 +613,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             prompt_q.put(None)
             trace_q.put(None)
             cache_q.put(None)
+            lora_q.put(None)
             for q in slot_q:
                 q.put(None)
 
@@ -845,6 +852,33 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""
         from serve.engine.lora import lora_info
         return sum(1 << i for i, (name, on) in enumerate(lora_info(self.info).items()) if on and not name.startswith(HIDDEN_LORA))
+
+    def lora_command(self, command: str, timeout: float = 120.0) -> list[str]:
+        """A LORA command (`LORA`, `LORA LOAD|UNLOAD|RETIRE <name>`, `LORA ADD <name> <file> [pin]`; src/models/qwen4exp/serve/README.md,
+        "The LoRA adapter pool"): the line goes over stdin like CACHE CLEAR, so neither the service FIFO nor the control lines are held,
+        and the pump takes the answer. The reply is ONE line, `LORA ` stripped, as a one-item list: `{...}` (the status) or `OK ...`.
+        One at a time. The engine's refusal (`ERR LORA: <why>`) is a ValueError; TimeoutError when it did not answer in time."""
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        with self.lora_lock:
+            q = self.lora_q
+            while True:                                   # an earlier call's late answer is not this one's
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            self._send(command)
+            deadline = time.monotonic() + timeout
+            try:
+                line = q.get(timeout=max(0.01, deadline - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError(f"the engine did not answer {command}") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            text = line.strip()
+            if text.startswith("ERR LORA:"):
+                raise ValueError(text[len("ERR LORA:"):].strip() or "the engine refused the LORA command")
+            return [text[5:].strip()]
 
     @staticmethod
     def sampling_keys(sampling: dict) -> str:

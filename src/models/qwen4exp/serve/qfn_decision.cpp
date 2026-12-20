@@ -479,6 +479,7 @@ bool Engine::decision_head(const float* R, int64_t T, const std::vector<basalt::
 
 bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
     if (dec_ == nullptr) return false;
+    if (lora_pool_on_ && (lora & ~lora_pool_.loaded()) != 0) return false;   // (the pass has no admission: the request's own read loads the adapter)
     const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora);
     return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
 }

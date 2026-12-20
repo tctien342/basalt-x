@@ -46,7 +46,7 @@ inline const char* kind_name(uint32_t k) {
 inline bool kind_runs(uint32_t k) { return k < kKindCount; }
 
 constexpr int kMaxAdapters = 31;   // one bit each in a request's `lora=` mask (and in a conversation's profile, << 1)
-constexpr uint32_t kMaxRank = 64;
+constexpr uint32_t kMaxRank = 256;   // (the kernels have no rank limit: the packed rank R of a module costs T*(R+1) scratch floats, --lora-r-cap)
 
 struct Module {
     uint32_t kind = 0;

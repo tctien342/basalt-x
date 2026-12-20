@@ -150,11 +150,21 @@ public:
     /// Called before a batch window's graphs are captured (they take device memory): the engine makes `bytes` of room above
     /// its reserve, as the elastic KV does, or says why not. Null: no room is made.
     std::function<bool(uint64_t bytes, std::string& err)> graph_room;
+    /// The same for an adapter window's solo graph (counted nowhere else; it holds device memory with or without the KV floor).
+    /// Short of room, `capture` gives up the least lately used adapter-window graphs (never a base graph). Null: no room is made.
+    std::function<bool(uint64_t bytes, std::string& err)> lora_graph_room;
+    static constexpr uint64_t kLoraWindowGraphBytes = 8ull << 20;   ///< budget for one adapter window graph (measured in window 2: 2-6 MiB each)
     Verifier() = default;
     ~Verifier();
     /// Frees the window's device graphs and arenas, so the card's room is back. The window cannot run again after it.
     /// Each card's memory is freed on that card.
     void give_back();
+    /// The LoRA pool's hot ADD (serve/lora_pool.cpp): whether this stage can take an adapter with modules in `layers` (it has the row
+    /// masks and scratch of a stage that had adapters at the start), the adapter sets again from the changed layouts, and every captured
+    /// graph dropped (they carry the old tables' kernel parameters; they capture again on use).  Between windows, nothing in flight.
+    bool lora_accepts(const std::vector<int64_t>& layers, std::string& err) const;
+    void lora_refresh();
+    void lora_drop_graphs();
     Verifier(const Verifier&) = delete;
     Verifier& operator=(const Verifier&) = delete;
     /// The peer expert tier the window drives itself (persistent kernel, mapped rings) instead of the pool launching it
@@ -865,6 +875,8 @@ private:
     cudaGraphExec_t exec_[9] = {};
     cudaGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
     cudaGraphExec_t exec_lw_[8][2][9] = {};   // adapter windows, [lora_win_ (the classes)][ar_off_][T]
+    uint64_t lw_used_[8][2][9] = {}, lw_tick_ = 0;   // the window counter of each adapter graph's last use (the least lately used go first)
+    bool evict_lw_graph(int keep_cls, int keep_ar, int keep_t);   ///< destroys the oldest adapter-window graph but the one asked for; false when none
     cudaGraphExec_t commit_exec_[2] = {};   // the commit by its form: every GDN layer, or the first with the later ones lazy (lazy_on)
     struct SoloGraphs {
         cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, exec_lw[8][2][9] = {}, commit[2] = {};

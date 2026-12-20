@@ -109,4 +109,46 @@ void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, in
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,
                      const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy = 0);
 
+// ---- the adapter pool (`--lora-lazy`) ----
+// Without the pool every adapter's tables are uploaded once per device at the start and stay.  With it each adapter owns, per device
+// that runs its modules, ONE reserved virtual range (cuMemAddressReserve; no VRAM) that every ModParams pointer of the
+// adapter points into for the adapter's lifetime, so the kernel parameters captured in graphs stay valid across a load and an unload:
+// a load backs the range (cuMemCreate + map) and copies the host tables in, an unload unmaps it.  A kernel reads an
+// adapter's tables only for the rows whose mask has its bit (the engine admits a bit only while it is mapped).  The host
+// copies stay in RAM for every registered adapter.  All calls below run on the engine thread at a quiescent round boundary,
+// except lora_pool_enable / lora_pool_boot / lora_pool_seal (the start).
+/// Pooled tables; call before lora_head_set / lora_layer_set.  `r_cap`: the packed rank (sum of the adapters' ranks of one module,
+/// or of two that share an input) the scratch is sized for; `ab_v`: the width of the in_proj_a/b deltas (value heads).
+void lora_pool_enable(int r_cap, int ab_v);
+bool lora_pool_enabled();
+/// The bits whose tables are mapped as their device's modules arrive (lora_layer_replicate / lora_head_replicate): the pinned ones.
+void lora_pool_boot(uint32_t mask);
+/// After the start's lora_head_set / lora_layer_set: fixes each adapter's table layout, the scratch width (the widest packed rank, at
+/// least `r_cap`) and what a later ADD may bring (layer modules only when the start had some, a head only when it had one).
+void lora_pool_seal();
+struct LoraDevBytes {
+    int dev = -1;
+    uint64_t bytes = 0;    // the adapter's tables on `dev`, rounded up to the VMM granularity (what a load takes there)
+    uint64_t mapped = 0;   // of which backed now
+};
+/// The devices that run modules of `bit` with their bytes (empty before the stages have registered their layers).
+std::vector<LoraDevBytes> lora_pool_devices(int bit);
+/// Back and fill `bit`'s tables on `dev` (the current device); false with `err` when the device lacks the memory (nothing stays mapped
+/// of this call).  Idempotent.
+bool lora_pool_map(int bit, int dev, std::string& err);
+/// Unmap `bit`'s tables on `dev` (the current device).  The caller has drained every stream that may read them.
+bool lora_pool_unmap(int bit, int dev, std::string& err);
+/// Hot ADD: register a new adapter's modules (the head as kind 0, layer -1) under the free `bit` (a retired bit that
+/// lora_pool_forget has freed, or a never used one).  Changes the module layouts (offsets, widths, masks): the caller drops every
+/// captured graph that carries a LoRA hook afterwards, also when this fails (`changed` says the layouts moved).  Refused (nothing
+/// changed) for modules the stages cannot take (see lora_pool_seal) or a packed rank over the scratch's.
+bool lora_pool_add(std::vector<LoraModuleHost> modules, int bit, std::string& err, bool& changed);
+/// A retired adapter's end: unmap everything, free its ranges, drop its host copy.  The layouts stay as they are (graphs that carry them
+/// never see the bit again) until lora_pool_add reuses a bit.
+void lora_pool_forget(int bit);
+/// How many modules `bit` has and their kinds, comma-separated (the LORA status).
+int lora_pool_modules(int bit, std::string& kinds);
+/// Whether layer `l` (-1: the head) is run on some device (a hot ADD's reach).
+bool lora_pool_serves(int64_t layer);
+
 }  // namespace basalt::kernels

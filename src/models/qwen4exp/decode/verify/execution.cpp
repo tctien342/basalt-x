@@ -214,6 +214,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
         return false;
     }
     const cudaError_t le = cudaGraphLaunch(solo_exec(T), cs_);
+    if (lora_win_) lw_used_[lora_win_][ar_off_][T] = ++lw_tick_;
     in_place_run_ = T == 1 ? (lora_win_ ? -1 : ar_off_ ? 1 : 0) : -1;   // (an adapter window's graph is not a plain variant)
     if (next_ == nullptr) dev.record(DecodeEvents::kVerifyPost, cs_);
     ms_launch += ms_since(tl);

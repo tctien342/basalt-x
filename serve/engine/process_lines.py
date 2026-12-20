@@ -6,7 +6,7 @@ import threading
 import time
 
 from serve.engine.console import LINES as CONSOLE_LINES
-from serve.engine.errors import EngineError, KvRoomRefused, split_err
+from serve.engine.errors import AdapterNoRoom, EngineError, KvRoomRefused, split_err
 from serve.prompt import PromptText, kv_room_error
 from serve.util.console import tagged
 from serve.util.loglevel import STAMP_FORMAT
@@ -178,11 +178,14 @@ def mark_tokens(text: PromptText, mark: int) -> int:
     return len(before)
 
 
-def request_err(err: str, shown: str | None = None) -> ValueError:
+def request_err(err: str, shown: str | None = None) -> Exception:
     """The exception for a request's ERR text, raised with `shown` when given: ValueError when the request caused it,
     else EngineError. A prompt the KV pool cannot back is a KvRoomRefused, worded as the API words a prompt over the
-    context on every path (a slot's admission has no text prompt to explain it)."""
+    context on every path (a slot's admission has no text prompt to explain it). `ERR lora: model_busy: ...` (no room for an adapter
+    the request needs) is an AdapterNoRoom, a 503."""
     code, _, message = split_err(err)
+    if err.startswith("lora: model_busy:"):             # the pool has no room for an adapter the request needs: a 503, not a failure
+        return AdapterNoRoom(err[len("lora: model_busy:"):].strip())
     if code == "context_kv_room":
         return KvRoomRefused(shown if shown is not None else str(kv_room_error(message)))
     return (ValueError if message.startswith(REQUEST_ERRS) else EngineError)(message if shown is None else shown)

@@ -1,6 +1,7 @@
 """LoRA adapters in the bridge: the config's adapters/aliases, PEFT to the engine's file (names, the GDN order, scales,
 refusals) against a NumPy reference, the aliases an engine serves, and the wire key. No GPU or weights."""
 import json
+import math
 import struct
 import tempfile
 import unittest
@@ -106,7 +107,8 @@ class Convert(unittest.TestCase):
     def test_modules_match_the_dense_delta_in_the_packs_order(self):
         qk, v = 2 * G.k_heads * G.head, G.v_heads * G.head
         shapes = {(0, "linear_attn.in_proj_qkv"): (8, qk + v), (0, "linear_attn.in_proj_z"): (8, v),
-                  (1, "linear_attn.in_proj_z"): (8, v),
+                  (1, "linear_attn.in_proj_z"): (8, v), (0, "linear_attn.in_proj_a"): (8, G.v_heads),
+                  (1, "linear_attn.in_proj_b"): (8, G.v_heads),
                   (2, "linear_attn.out_proj"): (v, 8), (3, "self_attn.q_proj"): (8, 16),
                   (3, "self_attn.o_proj"): (16, 8), (1, "mlp.shared_expert.down_proj"): (6, 8)}
         tensors, dense = {}, {}
@@ -133,9 +135,48 @@ class Convert(unittest.TestCase):
                     want = want[np.r_[np.arange(qk), qk + (src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]]
                 elif mod == "in_proj_z":
                     want = want[(src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]
+                elif mod in ("in_proj_a", "in_proj_b"):        # one row per value head, reordered the same way
+                    want = want[src_v]
                 elif mod == "out_proj":                        # its input columns are the value heads
                     want = want[:, (src_v[:, None] * G.head + np.arange(G.head)).reshape(-1)]
                 np.testing.assert_allclose(fb.astype(np.float64) @ fa, want, rtol=0, atol=1e-12)
+
+    def test_rank_and_alpha_patterns(self):
+        """PEFT's rank_pattern / alpha_pattern: a key equal to the module name or a dot-bounded suffix of it (the longest wins) sets that
+        module's r and alpha; the scale is alpha / r (alpha / sqrt(r) with rsLoRA) times the strength, per module."""
+        t, shapes = {}, {("self_attn.q_proj", 3): (8, 16, 2), ("self_attn.o_proj", 3): (16, 8, 3), ("mlp.shared_expert.up_proj", 1): (8, 6, 4),
+                         ("mlp.shared_expert.down_proj", 1): (6, 8, 2)}
+        for (mod, layer), (n_in, n_out, r) in shapes.items():
+            a, b = self.ab(n_in, n_out, r)
+            t[f"{PFX}.{layer}.{mod}.lora_A.weight"], t[f"{PFX}.{layer}.{mod}.lora_B.weight"] = a, b
+        cfg = {"rank_pattern": {"o_proj": 3, "up_proj": 4, "layers.1.mlp.shared_expert.up_proj": 4},     # r is 2 for the others
+               "alpha_pattern": {"o_proj": 9, "shared_expert.up_proj": 5, "up_proj": 7, "layers.1.mlp.shared_expert.down_proj": 1.5}}
+        for rs in (False, True):
+            src = write_peft(self.tmp / f"pat{rs}", t, r=2, alpha=4, use_rslora=rs, **cfg)
+            got = {(m.kind, m.layer): m for m in lora.peft_modules(src, 0.5, G)}
+            div = (lambda r: math.sqrt(r)) if rs else (lambda r: r)
+            want = {("q_proj", 3): 4 / div(2), ("o_proj", 3): 9 / div(3), ("up_proj", 1): 5 / div(4),   # the longer suffix key wins over "up_proj"
+                    ("down_proj", 1): 1.5 / div(2)}
+            self.assertEqual(len(got), 4)
+            for (kind, layer), scale in want.items():
+                kind = {"q_proj": "q_proj", "o_proj": "o_proj", "up_proj": "shared_expert.up_proj", "down_proj": "shared_expert.down_proj"}[kind]
+                with self.subTest(kind=kind, rslora=rs):
+                    self.assertAlmostEqual(got[(kind, layer)].scale, scale * 0.5)
+        up = got[("shared_expert.up_proj", 1)]
+        self.assertEqual(up.a.shape[0], 4)
+        # a pattern whose rank is not the tensors' rank is refused by name
+        src = write_peft(self.tmp / "patbad", t, r=2, alpha=4, rank_pattern={"o_proj": 2, "up_proj": 4})
+        with self.assertRaisesRegex(lora.AdapterError, "o_proj of layer 3: rank 3/3, the config says 2"):
+            lora.peft_modules(src, 1.0, G)
+
+    def test_rank_cap_is_the_engines(self):
+        """The engine's kMaxRank is 256 (qwen4exp lora_file.hpp): a rank 256 head module converts, 257 is refused."""
+        a, b = self.ab(G.n_embd, G.n_vocab, r=256)
+        names = {"base_model.model.lm_head.lora_A.weight": a, "base_model.model.lm_head.lora_B.weight": b}
+        self.assertEqual(lora.MAX_RANK, 256)
+        self.assertEqual(len(lora.peft_modules(write_peft(self.tmp / "r256", names, r=256, alpha=256), 1.0, G)), 1)
+        with self.assertRaisesRegex(lora.AdapterError, r"r must be 1\.\.256"):
+            lora.peft_modules(write_peft(self.tmp / "r257", names, r=257, alpha=257), 1.0, G)
 
     def test_head_only_adapter_from_a_bf16_file(self):
         a, b = self.ab(G.n_embd, G.n_vocab, r=3)
@@ -173,10 +214,12 @@ class Convert(unittest.TestCase):
                    f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b * np.inf}, {}, "non-finite"),
                  ({"base_model.model.lm_head.lora_A.weight": a, "base_model.model.lm_head.lora_B.weight": b}, {},
                   "the head is 12 x 8"),
-                 ({f"{PFX}.0.linear_attn.in_proj_a.lora_A.weight": a,
-                   f"{PFX}.0.linear_attn.in_proj_a.lora_B.weight": b}, {}, "in_proj_a/in_proj_b adapters are not supported"),
                  ({f"{PFX}.1.linear_attn.in_proj_b.lora_A.weight": a,
-                   f"{PFX}.1.linear_attn.in_proj_b.lora_B.weight": b}, {}, "in_proj_a/in_proj_b adapters are not supported")]
+                   f"{PFX}.1.linear_attn.in_proj_b.lora_B.weight": b}, {}, "8 rows"),           # b has 8 rows, the model has 4 value heads
+                 ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
+                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"rank_pattern": {"up_proj": 999}}, "rank_pattern"),
+                 ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
+                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"alpha_pattern": ["up_proj"]}, "alpha_pattern")]
         for i, (tensors, cfg, why) in enumerate(cases):
             with self.subTest(why=why), self.assertRaisesRegex(lora.AdapterError, why):
                 lora.peft_modules(write_peft(self.tmp / f"bad{i}", tensors, **cfg), 1.0, G)

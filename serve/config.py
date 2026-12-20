@@ -128,6 +128,7 @@ class ModelEntry:
     loop_depth: int | None = None   # "loop-depth" (its own, else the top-level engine's): 1 (off), 2 or 3; None: unset
     decisions: object = None    # its "decisions" (serve.api.systemone.Decisions), None without
     vision_exe: str | None = None
+    lora_registry: str | None = None    # its "lora_registry": the registry file its adapters and aliases come from (serve.engine.lora_library)
 
 
 @dataclass
@@ -424,18 +425,30 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
             entry = {**entry, "model": "?"}
         entry_model: dict[str, list[str]] = {}
         entry_engine: dict[str, list[str]] = {}
-        plan = loop = decisions = None
+        plan = loop = decisions = registry = None
         depth = shared_depth
-        if "adapters" in entry or "aliases" in entry:
+        reg_key = next((k for k in entry if config_name(k) == "lora-registry"), None)
+        if reg_key is not None or "adapters" in entry or "aliases" in entry:
             from serve.engine.lora import AdapterError, parse_plan
             try:
-                plan = parse_plan(entry.get("adapters", {}), entry.get("aliases"), here)
+                adapters, aliases = entry.get("adapters", {}), entry.get("aliases")
+                if reg_key is not None:       # the registry's served set, then the entry's own adapters and aliases over it
+                    from serve.engine.lora_library import expand_registry, load_registry
+                    if not isinstance(entry[reg_key], str) or not entry[reg_key].strip():
+                        raise AdapterError(f'{reg_key}: the registry file (tools/lora_registry.py)')
+                    registry = str(here / os.path.expanduser(entry[reg_key]))
+                    try:
+                        from_file = expand_registry(load_registry(registry))
+                    except (OSError, ValueError) as e:
+                        raise AdapterError(f"{reg_key}: {e}") from None
+                    adapters, aliases = {**from_file[0], **adapters}, {**from_file[1], **(aliases or {})}
+                plan = parse_plan(adapters, aliases, here)
             except AdapterError as e:
                 raise ValueError(f"{where}.{e}") from None
         for key, value in entry.items():
             try:
                 name = config_name(key)
-                if name in ("adapters", "aliases"):
+                if name in ("adapters", "aliases", "lora-registry"):
                     continue
                 if name == "loop":
                     if not isinstance(value, str) or not value.strip():
@@ -467,7 +480,7 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
         if vision_exe is not None and not isinstance(vision_exe, str):
             refuse(ValueError(f'{where}.vision-exe: expected a string path'))
         models.append(ModelEntry(str(here / os.path.expanduser(entry["model"])), argv, s_words, own_words, plan, loop, depth,
-                                 decisions, vision_exe))
+                                 decisions, vision_exe, registry))
     return ConfigFile(server_argv, models)
 
 
@@ -496,7 +509,7 @@ def model_settings(ap: argparse.ArgumentParser, cli: list[str], refused=None) ->
                 kept += group
         settings = parse_settings(ap, cli, cfg.server_argv, entry.argv, kept + entry.own_words)
         settings[0].skipped = skipped
-        settings[0].lora_plan = entry.lora
+        settings[0].lora_plan, settings[0].lora_registry = entry.lora, entry.lora_registry
         settings[0].loop_dir, settings[0].loop_depth = entry.loop, entry.loop_depth
         settings[0].decisions = entry.decisions
         out.append(settings)
@@ -512,7 +525,7 @@ def parse_settings(ap: argparse.ArgumentParser, cli: list[str], server_argv=(), 
     file_argv, file_words = [*server_argv, *model_argv], list(words)
     a = ap.parse_known_args(file_argv + cli)[0]
     a.skipped = []
-    a.lora_plan = None                                     # a config entry's adapters and aliases (model_settings)
+    a.lora_plan = a.lora_registry = None                   # a config entry's adapters and aliases, and its registry file (model_settings)
     a.loop_dir = a.loop_depth = None                       # a config entry's loop folder and depth (model_settings)
     a.decisions = None                                     # a config entry's decisions block (model_settings)
     a.sampling_launch = {k: getattr(a, k) for k in SAMPLING_KEYS if getattr(a, k) is not None}

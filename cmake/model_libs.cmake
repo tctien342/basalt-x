@@ -28,6 +28,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/load/model.cpp
   src/models/qwen4exp/load/layer_plan.cpp
   src/models/qwen4exp/load/weights.cpp
+  src/models/qwen4exp/load/lora_read.cpp
   src/models/qwen4exp/load/memory_plan.cpp
   src/models/qwen4exp/load/vision.cpp
   src/models/qwen4exp/load/sessions.cpp
@@ -49,6 +50,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/kv_pool_floor.cpp
   src/models/qwen4exp/serve/loans.cpp
   src/models/qwen4exp/serve/loan_moves.cpp
+  src/models/qwen4exp/serve/lora_pool.cpp
   src/models/qwen4exp/serve/memory.cpp
   src/models/qwen4exp/serve/prompt.cpp
   src/models/qwen4exp/serve/prompt_split.cpp
@@ -203,6 +205,11 @@ if(BUILD_TESTING)
   target_include_directories(qwen4exp_lora_file_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include)
   target_link_libraries(qwen4exp_lora_file_test PRIVATE warnings)
   basalt_cpu_test(NAME qwen4exp_lora_file_test COMMAND qwen4exp_lora_file_test)
+  # the LoRA pool's decisions: bit allocation, retire and reuse, LRU choice, idle policy, admission split (host only)
+  add_executable(qwen4exp_lora_pool_test tests/models/qwen4exp/lora_pool_test.cpp)
+  target_include_directories(qwen4exp_lora_pool_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/src/models/qwen4exp)
+  target_link_libraries(qwen4exp_lora_pool_test PRIVATE warnings)
+  basalt_cpu_test(NAME qwen4exp_lora_pool_test COMMAND qwen4exp_lora_pool_test)
   add_executable(qwen4exp_dflash2_proposal_test tests/models/qwen4exp/dflash2_proposal_test.cpp)
   target_include_directories(qwen4exp_dflash2_proposal_test PRIVATE ${CMAKE_CURRENT_SOURCE_DIR}/include ${_gpu_include_directories})
   target_link_libraries(qwen4exp_dflash2_proposal_test PRIVATE warnings)

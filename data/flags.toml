@@ -466,6 +466,10 @@ loop.flag = {value = "FILE", type = "string", models = ["qwen4exp"]}
 loop-depth.flag = {value = "N", type = "int", default = 1, models = ["qwen4exp"]}
 loop-seats.flag = {value = "N", type = "int", default = 0, models = ["qwen4exp"]}
 loop-lora.flag = {value = "NAME=FILE", type = "string", models = ["qwen4exp"]}
+lora-lazy.flag = {models = ["qwen4exp"]}
+lora-pin.flag = {value = "NAME", type = "string", models = ["qwen4exp"]}
+lora-idle-s.flag = {value = "N", type = "int", default = 600, models = ["qwen4exp"]}
+lora-r-cap.flag = {value = "N", type = "int", default = 1024, models = ["qwen4exp"]}
 version.flag = {command = true}
 list-flags.flag = {command = true}
 list-flags.doc = {binary = "engine", default = "", text = "Print the flags this build accepts and exit, touching no GPU; the server asks for them to check a config."}

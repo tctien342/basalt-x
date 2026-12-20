@@ -426,6 +426,13 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
                 cfg["args"] += ["--lora", f"{ad.name}={path}"]
         except lora.AdapterError as e:
             raise ModelError(str(e)) from None
+    if a.lora_registry and plan.loras:     # a registry entry: adapters load lazily, the pinned ones at start, idle ones unload
+        from serve.engine import lora_library
+        try:
+            cfg["args"] += lora_library.launch_words(lora_library.load_registry(a.lora_registry))
+        except (OSError, ValueError, lora.AdapterError) as e:
+            raise ModelError(f"lora_registry: {e}") from None
+        cfg["lora_registry"] = a.lora_registry
     cfg["lora_plan"], cfg["lora_kv"] = plan, kv
 
 
@@ -515,6 +522,23 @@ def mini_sandbox_of(a):
         return None
     print(tagged("engine", f"mini tools: python items on (sandbox {a.mini_tools_python['venv']})"), flush=True)
     return sandbox
+
+
+def lora_library_of(a, cfg: dict, svc, engine):
+    """The LoRA library of a model started from a registry (serve.engine.lora_library), None for none; its periodic HF revision
+    check starts here."""
+    if not cfg.get("lora_registry") or a.mock_engine:
+        return None
+    from serve.engine import lora_audit, lora_library
+    from serve.service_core import replan_lora
+    host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
+    lib = lora_library.LoraLibrary(
+        cfg["lora_registry"], engine, replan=lambda plan, kv: replan_lora(svc, plan, kv), plan=lambda: svc.lora_plan,
+        kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), geometry=lambda: model_geometry(a),
+        cache=Path(cfg["log"]).parent / "lora",
+        pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"))
+    lib.start_checks()
+    return lib
 
 
 def notes_of(a, svc):
@@ -648,6 +672,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
+    svc.lora_library = lora_library_of(a, cfg, svc, engine)
     svc.loop_depth = cfg.get("loop_depth") or 0
     svc.decisions = a.decisions
     svc.idle_unload_s = a.idle_unload or 0

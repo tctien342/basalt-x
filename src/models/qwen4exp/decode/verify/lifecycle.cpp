@@ -226,6 +226,67 @@ void Verifier::give_back() {
     if (arena_) { cudaFree(arena_); arena_ = nullptr; }
 }
 
+// ---- the LoRA pool's hot ADD
+bool Verifier::lora_accepts(const std::vector<int64_t>& layers, std::string& err) const {
+    if (g_ == nullptr) return true;
+    for (const int64_t l : layers)
+        if (l >= lb_ && l < le_ && lora_rows_d_ == nullptr) {
+            err = "the stage of layers [" + std::to_string(lb_) + ", " + std::to_string(le_) + ") started without adapters (no row masks)";
+            return false;
+        }
+    return true;
+}
+
+void Verifier::lora_refresh() {
+    if (g_ == nullptr) return;
+    lora_layers_ = lora_rows_d_ != nullptr ? basalt::kernels::lora_layer_mask(lb_, le_) : 0u;
+    static const int gdn[] = {5, 6, 7, 8, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12, 13};
+    lora_cls_[0] = basalt::kernels::lora_kind_mask(gdn, 5, lb_, le_);
+    lora_cls_[1] = basalt::kernels::lora_kind_mask(qsa, 4, lb_, le_);
+    lora_cls_[2] = basalt::kernels::lora_kind_mask(sh, 4, lb_, le_);
+}
+
+void Verifier::lora_drop_graphs() {
+    if (g_ == nullptr) return;
+    const OnDevice on_device(device_);
+    if (cs_) cudaStreamSynchronize(cs_);
+    if (cm_) cudaStreamSynchronize(cm_);
+    (void) cudaDeviceSynchronize();
+    auto kill = [](cudaGraphExec_t& e) {
+        if (e) cudaGraphExecDestroy(e);
+        e = nullptr;
+    };
+    for (auto& e : exec_) kill(e);
+    for (auto& e : exec_nr_) kill(e);
+    for (auto& e : commit_exec_) kill(e);
+    for (auto& cls : exec_lw_)
+        for (auto& row : cls)
+            for (auto& e : row) kill(e);
+    for (auto& kv : solo_sets_) {
+        for (auto& e : kv.second.exec) kill(e);
+        for (auto& e : kv.second.exec_nr) kill(e);
+        for (auto& cls : kv.second.exec_lw)
+            for (auto& row : cls)
+                for (auto& e : row) kill(e);
+        for (auto& e : kv.second.commit) kill(e);
+    }
+    solo_sets_.clear();
+    for (auto* m : {&exec_lp_, &commit_lp_, &exec_bm_}) {
+        for (auto& kv : *m) kill(kv.second);
+        m->clear();
+    }
+    for (auto* m : {&commit_bm_, &commit_gm_}) {
+        for (auto& kv : *m) kill(kv.second);
+        m->clear();
+    }
+    bm_used_.clear();
+    std::fill(std::begin(stale_), std::end(stale_), false);
+    std::fill(std::begin(stale_nr_), std::end(stale_nr_), false);
+    std::fill(std::begin(stale_commit_), std::end(stale_commit_), false);
+    for (auto& cls : stale_lw_)
+        for (auto& row : cls) std::fill(std::begin(row), std::end(row), false);
+}
+
 void Verifier::size_window(int64_t n_vocab, const ModelGeometry& g, int64_t max_cells, int64_t k, int max_t) {
     n_vocab_ = n_vocab;
     const basalt::kernels::QsaShapes s = shapes_of(g);

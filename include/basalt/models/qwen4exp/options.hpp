@@ -171,6 +171,14 @@ struct Options : CommonOptions {
     /// --lora NAME=FILE (repeatable): adapters in the engine's LoRA file format (lora_file.hpp); a request's `lora=`
     /// mask names them by position.
     std::vector<std::pair<std::string, std::string>> lora_files;
+    /// --lora-lazy: the adapters' tables are pooled (kernels/lora.hpp, serve/lora_pool.hpp): loaded on the first request that names
+    /// one, unloaded after --lora-idle-s idle seconds or when a load needs the room (LRU).  --lora-pin NAME (repeatable): loaded at
+    /// the start and never unloaded.  --lora-r-cap N: the packed rank (sum over the adapters of one module) the scratch is sized for,
+    /// so a hot `LORA ADD` moves no buffer.  Without --lora-lazy every adapter loads at the start and stays (as before).
+    bool lora_lazy = false;
+    std::vector<std::string> lora_pin;
+    int lora_idle_s = 600;
+    int lora_r_cap = 1024;
     /// --loop FILE --loop-depth N: Looped-Qwen4 (kernels/loop.hpp).  FILE is a `.bsltloop` (serve/engine/loop.py); depth 1
     /// is off, 2 or 3 runs a request with `loop=1` through the core layers that many times and needs FILE's passes to equal N.
     std::string loop_file;
