@@ -37,7 +37,7 @@ int Engine::stage_device(size_t k) const { return k == 0 ? 0 : stages[k - 1]->de
 // state or cells (zero, K/V backing and trim, copy-on-write, prefix fork, running state, saved cells) covers its loop sessions too, at
 // the same positions.  What stays the real slot's alone: the draft layer's K/V, the pictures, the PLE history, the slot's cap.
 int Engine::loop_index(int b, int p) const {
-    if (b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0 || p < 1 || p >= loop_depth) return -1;
+    if (loop_p1_ || b < 0 || b >= (int) seat_of_.size() || seat_of_[(size_t) b] < 0 || p < 1 || p >= loop_depth) return -1;
     return o.batch + seat_of_[(size_t) b] * (loop_depth - 1) + (p - 1);
 }
 
@@ -81,6 +81,10 @@ bool Engine::loop_bind(int b, bool on) {
         return true;
     }
     if (loop_depth < 2 || b < 0 || b >= (int) seat_of_.size()) return false;
+    if (loop_p1_) {   // commit_p1: no seat to take, the mark is all a looped slot has
+        seat_of_[(size_t) b] = 0;
+        return true;
+    }
     if (seat_of_[(size_t) b] < 0) {
         const auto free_seat = std::find(seat_holder_.begin(), seat_holder_.end(), -1);
         if (free_seat == seat_holder_.end()) {
@@ -97,6 +101,10 @@ bool Engine::loop_bind(int b, bool on) {
 // the seat goes back; the cells of its loop sessions go back to the pool with it (their state is garbage for the next holder)
 void Engine::loop_unbind(int b) {
     if (!slot_looped(b)) return;
+    if (loop_p1_) {
+        seat_of_[(size_t) b] = -1;
+        return;
+    }
     const LoopSet ls = loop_of(b);
     for (int i = 0; i < ls.n; ++i) slot_kv_trim_one(ls.v[i], 0);
     seat_holder_[(size_t) seat_of_[(size_t) b]] = -1;
@@ -810,7 +818,7 @@ std::string Engine::kv_line(int b) {
 size_t Engine::running_bytes(int b) {
     size_t bytes = kHeadBytes;
     std::vector<Shard> shards = slot_shards(b);
-    if (o.loop_depth > 1 && !slot_looped(b))
+    if (o.loop_depth > 1 && !loop_p1_ && !slot_looped(b))
         for (int p = 1; p < o.loop_depth; ++p)
             for (size_t k = 0; k < snapshot_stages(); ++k)
                 shards.push_back({k, &stage_state(k, o.batch + (p - 1)), false});

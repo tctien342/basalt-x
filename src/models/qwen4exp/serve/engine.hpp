@@ -763,7 +763,8 @@ private:
     float* loop_back_host_ = nullptr;                    ///< the loop-back rows when they are in mapped host memory (else in link_vram)
     std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
     std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
-    std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none)
+    std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none); under loop_p1 0 = the slot is looped
+    bool loop_p1_ = false;                               ///< --exp loop_p1=1: no loop sessions or seats, any slot may be looped (loop_index is -1)
     struct LoopSet {                                     ///< the engine slot indices of one slot's loop sessions
         int n = 0;
         int v[2] = {-1, -1};
