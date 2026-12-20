@@ -2,6 +2,8 @@
 // same int8 weights and slice layout, fp32 arithmetic on the f32 input row (the CUDA tiers use the tier's q8_1 row).
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
 
+#pragma GCC optimize("fp-contract=off")   // (the same order of operations as xlora_dev.cuh, never fused; the f32 row makes the bits differ from the CUDA tiers anyway)
+
 #include <cstdint>
 #include <cstring>
 #include <vector>

@@ -9,6 +9,9 @@
 //   z_k   = sum over the H/32 input blocks b (lane-strided, xor-shuffle tree) of  d_A[k][b] * d_x[b] * dp4a(qA[k][b], qx[b])    (gu; x = q8_1 row)
 //   z'_k  = sum over the I/16 chunks (lane-strided, xor-shuffle) of  d_A[k][c/2] * sum_16 qA * h                             (dn; h = f32)
 //   delta[o] = (s * d_B[o]) * sum_{k=0..r-1} qB[o][k] * z_k                                                                 (sequential in k)
+// Every arithmetic statement is pinned with a rounding intrinsic (__fmul_rn / __fadd_rn / __fmaf_rn: nvcc never contracts or splits those), so the
+// result is the same in every TU that includes this file (CUDA0 glue / grouped, peer, prefill) whatever its surroundings: a plain `a * b + c`
+// compiles to FFMA in one kernel and FMUL+FADD in another.
 // Requires r % 16 == 0, H % 32 == 0, I % 32 == 0.
 #pragma once
 
@@ -31,7 +34,7 @@ __device__ __forceinline__ float xl_b_dot(const int8_t* row, const float* z, int
         const uint4 v = *reinterpret_cast<const uint4*>(row + k);
         const int8_t* b = reinterpret_cast<const int8_t*>(&v);
 #pragma unroll
-        for (int e = 0; e < 16; ++e) s += (float) b[e] * z[k + e];
+        for (int e = 0; e < 16; ++e) s = __fmaf_rn((float) b[e], z[k + e], s);
     }
     return s;
 }
@@ -60,17 +63,17 @@ __device__ inline void xl_gu_entry(const uint8_t* slice, const block_q8_1* xq, f
             s = __dp4a((int) a1.y, xi[5], s);
             s = __dp4a((int) a1.z, xi[6], s);
             s = __dp4a((int) a1.w, xi[7], s);
-            acc += xl_f16(as[(size_t) k * nb + b]) * __low2float(xq[b].ds) * (float) s;
+            acc = __fmaf_rn(__fmul_rn(xl_f16(as[(size_t) k * nb + b]), __low2float(xq[b].ds)), (float) s, acc);
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        for (int o = 16; o > 0; o >>= 1) acc = __fadd_rn(acc, __shfl_xor_sync(0xffffffffu, acc, o));
         if (lane == 0) z[k] = acc;
     }
     __syncthreads();
     for (int o = tid; o < 2 * I; o += (int) blockDim.x) {
-        const float v = (s_gu * bs[o]) * xl_b_dot(bq + (size_t) o * r, z, r);
-        if (o < I) gate[o] += v;
-        else up[o - I] += v;
+        const float v = __fmul_rn(__fmul_rn(s_gu, bs[o]), xl_b_dot(bq + (size_t) o * r, z, r));
+        if (o < I) gate[o] = __fadd_rn(gate[o], v);
+        else up[o - I] = __fadd_rn(up[o - I], v);
     }
     __syncthreads();
 }
@@ -92,15 +95,15 @@ __device__ inline void xl_dy_entry(const uint8_t* slice, const float* h, float* 
             const int8_t* q = reinterpret_cast<const int8_t*>(&v);
             float s = 0.0f;
 #pragma unroll
-            for (int e = 0; e < 16; ++e) s += (float) q[e] * h[c * 16 + e];
-            acc += s * xl_f16(as[(size_t) k * nb + (c >> 1)]);
+            for (int e = 0; e < 16; ++e) s = __fmaf_rn((float) q[e], h[c * 16 + e], s);
+            acc = __fmaf_rn(s, xl_f16(as[(size_t) k * nb + (c >> 1)]), acc);
         }
 #pragma unroll
-        for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
+        for (int o = 16; o > 0; o >>= 1) acc = __fadd_rn(acc, __shfl_xor_sync(0xffffffffu, acc, o));
         if (lane == 0) z[k] = acc;
     }
     __syncthreads();
-    for (int o = tid; o < H; o += (int) blockDim.x) dy[o] = (s_dn * bs[o]) * xl_b_dot(bq + (size_t) o * r, z, r);
+    for (int o = tid; o < H; o += (int) blockDim.x) dy[o] = __fmul_rn(__fmul_rn(s_dn, bs[o]), xl_b_dot(bq + (size_t) o * r, z, r));
     __syncthreads();
 }
 
