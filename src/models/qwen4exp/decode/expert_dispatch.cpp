@@ -296,6 +296,7 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
     }
     const auto c2 = std::chrono::steady_clock::now();
     int njobs = 0;
+    const auto& xl = basalt::kernels::cpu::expert_xl();   // (set by Verifier::dm_begin for an expert-adapter window, else null)
     const bool per_exp = native && lay.has_per_expert(d.layers);
     std::vector<NativeFmt> per_fmts;
     if (per_exp) per_fmts.reserve((size_t) n);
@@ -367,6 +368,13 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             jb.act[jb.nt] = &d.act_multi[(size_t) t];
             jb.nact[jb.nt] = native ? d.nact_multi.data() + (size_t) t * act_stride : nullptr;
             jb.out[jb.nt] = row;
+            if (xl.flag != nullptr && ((const volatile uint8_t*) xl.flag)[i] != 0) {   // an expert-adapter window's flagged entry: its deltas in, its h out
+                jb.xl_dgu[jb.nt] = xl.dgu + (size_t) i * 2 * xl.n_ff;
+                jb.xl_hx[jb.nt] = xl.hx + (size_t) i * xl.n_ff;
+            } else {
+                jb.xl_dgu[jb.nt] = nullptr;
+                jb.xl_hx[jb.nt] = nullptr;
+            }
             ++jb.nt;
             ++d.multi_entries;
         }

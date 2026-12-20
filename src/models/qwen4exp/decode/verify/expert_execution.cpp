@@ -5,6 +5,7 @@
 #include "basalt/platform/compiler.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
@@ -23,6 +24,11 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
     if (!dm_sync(err)) return false;
     decode_events().stamp(4);
     if (gm) gm->mark(13);
+    {   // the CPU tier's jobs (expert_dispatch.cpp) read the window's expert-adapter buffers from here
+        basalt::kernels::cpu::ExpertXl cx;
+        if (lora_win_ & kLwExperts) cx = {dm_->h_xl_flag, dm_->h_xl_dgu, dm_->h_xl_hx, (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff};
+        basalt::kernels::cpu::set_expert_xl(cx);
+    }
     *(volatile uint32_t*) (dm_->h_w + 0) = 0;
     *(volatile uint32_t*) (dm_->h_w + 16) = 0;
     *(volatile uint32_t*) (dm_->h_w + 32) = 0;
@@ -47,6 +53,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
         pa.steps = (int) steps; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
         pa.rq = dm_->rq; pa.rs = dm_->rs;
+        if (lora_win_ & kLwExperts) pa.xl = dm_->xl();   // an expert-adapter window: the peer's SwiGLU takes the deltas
         if (dm_->h_st != nullptr) {   // --exp peer_stamps=1
             std::memset(dm_->h_st, 0, (size_t) dm_->rings * 2 * 8 * sizeof(unsigned long long));
             pa.stamps_m = dm_->m_st;
@@ -76,6 +83,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
         pa.steps = (int) steps; pa.scratch = x.pscr; pa.arrive = x.parr; pa.diag_m = x.h_w + 32;
         pa.rq = x.rq; pa.rs = x.rs;
+        if (lora_win_ & kLwExperts) pa.xl = dm_->xl();
         if (!basalt::kernels::dec_moe_zero_words(x.parr, 16, x.ps) ||
             !basalt::kernels::dec_moe_peer_launch(pa, x.pblocks, x.ps, dm_->pq2, dm_->ptile)) {
             release_gpu_waits(5000);

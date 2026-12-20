@@ -19,6 +19,7 @@
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include <optional>
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
@@ -131,6 +132,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 ga.landed_need = v_.dm_->landed + v_.dm_->rings;
                 ga.landed_stop = v_.dm_->m_w + 60;
             }
+            std::optional<PdlScope> xl_plain;   // an expert-adapter window's glue launches are plain (below)
             if (xl_win) {   // the entries' gate/up deltas, before the launch that carries the ring's doorbell
                 try {
                     XloraArgs xa;
@@ -139,6 +141,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                     xlora_gu(xa, cs);
                 } catch (const std::exception& e) { err = "verify expert adapter (gate/up): " + std::string(e.what()); return false; }
                 ga.xl = v_.dm_->xl();
+                // The ring's block inside the glue launch publishes the doorbells without a pdl_wait, so the glue must not start
+                // before xlora_gu has finished and flushed: its launches are plain, the deltas have landed before any doorbell.
+                xl_plain.emplace(false);
             }
             dec_moe_glue(L, ga, v_.hit_scratch_, parts_out, (int) cap, cs);
         } else if (v_.dm_->vram >= 0 && f.gu_act != basalt::kernels::cpu::kNativeActF32) {   // the persistent kernel reads q8_1 rows
