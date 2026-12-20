@@ -4,7 +4,11 @@
 // A int8 [rank][in] with f16 scales per 32 inputs, B int8 [out][rank] with an f32 scale per row; dequantised in f32 (q * d), f32
 // accumulation, fixed summation order (a 16-byte chunk, the lanes of a warp by xor-shuffle, the table order, the entry order j), so a
 // result does not depend on scheduling.
+#define GGML_COMMON_DECL_CUDA
+#define GGML_COMMON_IMPL_CUDA
+#include "basalt/ggml/ggml_common.h"
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
+#include "basalt/models/qwen4exp/kernels/xlora_dev.cuh"
 
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
@@ -179,6 +183,31 @@ void done(const char* who) {
 }
 
 }  // namespace
+
+// ---- test launchers of xlora_dev.cuh's functions: block i = entry i
+namespace {
+__global__ void test_gu_kernel(const uint64_t* slices, const block_q8_1* xq, float* gate, float* up, float s_gu, int H, int I, int r, float* z) {
+    const int e = blockIdx.x;
+    xl_gu_entry(reinterpret_cast<const uint8_t*>(slices[e]), xq + (size_t) e * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, s_gu, H, I, r, z + (size_t) e * r);
+}
+__global__ void test_dy_kernel(const uint64_t* slices, const float* h, float* dy, float s_dn, int H, int I, int r, float* z) {
+    const int e = blockIdx.x;
+    xl_dy_entry(reinterpret_cast<const uint8_t*>(slices[e]), h + (size_t) e * I, dy + (size_t) e * H, s_dn, H, I, r, z + (size_t) e * r);
+}
+}  // namespace
+
+void xl_test_gu(const uint64_t* slices, const void* xq, float* gate, float* up, float s_gu, int H, int I, int r, float* z, int n, int threads, void* stream) {
+    if (n < 1) return;
+    if (r % 16 != 0 || H % 32 != 0 || I % 32 != 0 || threads % 32 != 0 || threads < 32) throw std::runtime_error("xl_test_gu: unsupported geometry");
+    test_gu_kernel<<<(unsigned) n, threads, 0, (cudaStream_t) stream>>>(slices, (const block_q8_1*) xq, gate, up, s_gu, H, I, r, z);
+    done("xl_test_gu");
+}
+void xl_test_dy(const uint64_t* slices, const float* h, float* dy, float s_dn, int H, int I, int r, float* z, int n, int threads, void* stream) {
+    if (n < 1) return;
+    if (r % 16 != 0 || H % 32 != 0 || I % 32 != 0 || threads % 32 != 0 || threads < 32) throw std::runtime_error("xl_test_dy: unsupported geometry");
+    test_dy_kernel<<<(unsigned) n, threads, 0, (cudaStream_t) stream>>>(slices, h, dy, s_dn, H, I, r, z);
+    done("xl_test_dy");
+}
 
 void xlora_gu(const XloraArgs& a, void* stream) {
     check(a, "xlora_gu");

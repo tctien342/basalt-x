@@ -39,6 +39,7 @@ add_library(model_qwen4exp_kernels STATIC
   src/models/qwen4exp/kernels/cvec.cu
   src/models/qwen4exp/kernels/lora.cu
   src/models/qwen4exp/kernels/xlora.cu
+  src/models/qwen4exp/kernels/xlora_cpu.cpp
   src/models/qwen4exp/kernels/loop.cu
   src/models/qwen4exp/kernels/qsa_decode_attn.cu
   src/models/qwen4exp/kernels/qsa_dec_fused.cu
