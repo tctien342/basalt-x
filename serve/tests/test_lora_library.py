@@ -118,12 +118,17 @@ class Expansion(unittest.TestCase):
         lora.parse_plan(adapters, aliases)
 
 
+def load_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lora_registry_tool", Path(__file__).resolve().parents[2] / "tools" / "lora_registry.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    return tool
+
+
 class Tool(unittest.TestCase):
     def test_merge_audit(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("lora_registry_tool", Path(__file__).resolve().parents[2] / "tools" / "lora_registry.py")
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
+        tool = load_tool()
         reg = registry()
         merged = tool.merge_audit(reg, {"plan": {"status": "testing", "source": {"revision": "c" * 40, "files": {"a": {"sha256": "1", "size": 2}}},
                                                   "license": "mit"}, "newone": {"status": "rejected", "reason": "merged model"}})
@@ -165,6 +170,32 @@ class Tool(unittest.TestCase):
         ads, aliases = ll.expand_registry(merged)                                            # blocked is never served
         self.assertNotIn("fam-rej", aliases)
         self.assertIn("fam-plan", aliases)
+
+    def test_promote_by_canary(self):
+        tool = load_tool()
+        reg = {"adapters": {"a": {"status": "testing", "kind": "lora"}, "b": {"status": "testing", "kind": "lora"},
+                            "c": {"status": "testing", "kind": "lora"}, "r": {"status": "rejected", "kind": "lora"}},
+               "aliases": {"qwen4-35b-a": {"status": "testing", "hidden": True, "adapters": ["a"], "auto_eligible": "candidate"},
+                           "qwen4-35b-uncen-a": {"status": "testing", "hidden": True, "adapters": ["a"], "auto_eligible": "manual"},
+                           "qwen4-35b-b": {"status": "testing", "hidden": True, "adapters": ["b"]},
+                           "qwen4-35b-c": {"status": "testing", "hidden": True, "adapters": ["c"]},
+                           "qwen4-35b-r": {"status": "blocked", "adapters": ["r"]}}}
+        canary = ("ROW\tcanary_a\tPASS\tok\nROW\tcanary_uncen-a\tPASS\tok\nROW\tcanary_b\tFAIL\tsame text\n"
+                  "ROW\tcanary_r\tPASS\tx\nROW\tcanary_total\tINFO\t3 PASS, 1 FAIL\n")
+        won = tool.promote(reg, canary, "res/x/canary.out")
+        self.assertEqual(sorted(won), ["qwen4-35b-a", "qwen4-35b-uncen-a"])
+        al, ad = reg["aliases"], reg["adapters"]
+        self.assertEqual((al["qwen4-35b-a"]["status"], al["qwen4-35b-a"]["hidden"], al["qwen4-35b-a"]["auto_eligible"]), ("live", False, "candidate"))
+        self.assertEqual(al["qwen4-35b-uncen-a"]["auto_eligible"], "manual")
+        self.assertEqual((ad["a"]["status"], ad["b"]["status"], ad["c"]["status"], ad["r"]["status"]), ("live", "testing", "testing", "rejected"))
+        self.assertEqual((al["qwen4-35b-b"]["status"], al["qwen4-35b-c"]["status"], al["qwen4-35b-r"]["status"]), ("testing", "testing", "blocked"))
+        self.assertIn("res/x/canary.out", ad["a"]["reason"])
+        # an adapter shared with a failing alias stays testing; merge_audit(canary=) promotes after the owner decisions
+        reg["adapters"]["d"] = {"status": "testing", "kind": "lora"}
+        reg["aliases"]["qwen4-35b-d1"] = {"status": "testing", "hidden": True, "adapters": ["d"]}
+        reg["aliases"]["qwen4-35b-d2"] = {"status": "testing", "hidden": True, "adapters": ["d"]}
+        tool.promote(reg, "ROW\tcanary_d1\tPASS\t\nROW\tcanary_d2\tFAIL\t\n")
+        self.assertEqual((reg["adapters"]["d"]["status"], reg["aliases"]["qwen4-35b-d1"]["status"]), ("testing", "live"))
 
 
 class Bits(unittest.TestCase):
