@@ -363,7 +363,7 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     // (each looped slot runs its passes on its loop sessions; the plain slots ride the pass-0 pieces and the tail)
     int loop_slots[2 * MR] = {};   // [(pass - 1) * S_l + segment]: the engine slot index of looped segment k's pass-`pass` loop session
     for (int k = 0; k < S_l; ++k)
-        for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_index(slots[k], p);
+        for (int p = 1; p < loop_depth; ++p) loop_slots[(p - 1) * S_l + k] = loop_p1_ ? slots[k] : loop_index(slots[k], p);   // (loop_p1: the real slot, ignored)
     w.n = n;
     w.R = R;
     if (!w.piped) pw_begin(false, n, R);
