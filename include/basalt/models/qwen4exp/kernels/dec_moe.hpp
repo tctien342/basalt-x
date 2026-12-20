@@ -76,6 +76,9 @@ struct DmRouteArgs {
     const uint16_t* sh_gw = nullptr; ///< device: the shared expert's BF16 gate row (n_embd), or null
     float* sh_part = nullptr;        ///< device: its gate's partial sums, n_embd / 256 per token in order
     unsigned long long* stats = nullptr;   ///< DM_WAIT_STATS (kDmStatWords, device) or null: the doorbell's time
+    /// --exp dual_peer: an expert both CUDA0 and the peer hold is the peer's in decode (CUDA0 keeps its copy for the
+    /// prompt reads); off: CUDA0's, as before
+    bool dual_peer = false;
     int peer_cap = 0;                ///< PEER_CAP: the peer's groups past this many go to the CPU pool (0: no cap)
     bool kinds = false;              ///< mode 2: also every entry's tier into plan->kind and counts[2], counts[3]
     /// further peers: their residency rows (an entry no tier before holds goes to the first that does), their rings
