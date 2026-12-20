@@ -362,8 +362,10 @@ int Engine::init_verify() {
         const int side = st;
         stage_ver(st).graph_room = [this, side](uint64_t bytes, std::string& e) { return graph_room_side(kv_side(side), bytes, e); };
         stage_verb(st).graph_room = [this, side](uint64_t bytes, std::string& e) { return graph_room_side(kv_side(side), bytes, e); };
-        stage_ver(st).lora_graph_room = [this, side](uint64_t bytes, std::string& e) { return lora_room_side(side, bytes, e, "adapter window graph"); };
+        stage_ver(st).lora_graph_room = [this, side](uint64_t bytes, std::string& e) { return lora_graph_room_side(side, bytes, e); };
         stage_verb(st).lora_graph_room = stage_ver(st).lora_graph_room;
+        stage_ver(st).lora_graph_done = [this, side] { lora_graph_sync(side); };
+        stage_verb(st).lora_graph_done = stage_ver(st).lora_graph_done;
     }
     // the pool the verify windows call: with a layer split, the wrapper that routes each layer to its stage
     win_pool_fn = n_stages > 1 ? &drive_pool_split : &drive_pool_multi;
@@ -445,8 +447,10 @@ int Engine::capture_windows() {
 
     ver.graph_room = [this](uint64_t bytes, std::string& e) { return graph_room(bytes, e); };
     ver_b.graph_room = [this](uint64_t bytes, std::string& e) { return graph_room(bytes, e); };
-    ver.lora_graph_room = [this](uint64_t bytes, std::string& e) { return lora_room_side(0, bytes, e, "adapter window graph"); };
+    ver.lora_graph_room = [this](uint64_t bytes, std::string& e) { return lora_graph_room_side(0, bytes, e); };
     ver_b.lora_graph_room = ver.lora_graph_room;
+    ver.lora_graph_done = [this] { lora_graph_sync(0); };
+    ver_b.lora_graph_done = ver.lora_graph_done;
     // every solo window width's graph is captured before READY, not by the first request that needs it
     if (o.serve && stages.empty() && !ver.warm_graphs(err)) {
         basalt::log::error("basalt serve", "capturing the verify windows failed: %s", err.c_str());

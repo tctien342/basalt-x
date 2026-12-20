@@ -165,6 +165,10 @@ public:
     bool lora_accepts(const std::vector<int64_t>& layers, std::string& err) const;
     void lora_refresh();
     void lora_drop_graphs();
+    /// The device memory the live adapter-window solo graphs (classes >= 1) took, as measured at their captures (the arena's charge).
+    uint64_t lora_graph_bytes() const;
+    /// Called after an adapter window's graph is captured and its size is known: the engine charges it to the LoRA arena.
+    std::function<void()> lora_graph_done;
     Verifier(const Verifier&) = delete;
     Verifier& operator=(const Verifier&) = delete;
     /// The peer expert tier the window drives itself (persistent kernel, mapped rings) instead of the pool launching it
@@ -875,7 +879,8 @@ private:
     cudaGraphExec_t exec_[9] = {};
     cudaGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
     cudaGraphExec_t exec_lw_[8][2][9] = {};   // adapter windows, [lora_win_ (the classes)][ar_off_][T]
-    uint64_t lw_used_[8][2][9] = {}, lw_tick_ = 0;   // the window counter of each adapter graph's last use (the least lately used go first)
+    uint64_t lw_used_[8][2][9] = {}, lw_tick_ = 0;
+    uint64_t lw_bytes_[8][2][9] = {};   // the device memory each adapter graph took at its capture (0: not measured)   // the window counter of each adapter graph's last use (the least lately used go first)
     bool evict_lw_graph(int keep_cls, int keep_ar, int keep_t);   ///< destroys the oldest adapter-window graph but the one asked for; false when none
     cudaGraphExec_t commit_exec_[2] = {};   // the commit by its form: every GDN layer, or the first with the later ones lazy (lazy_on)
     struct SoloGraphs {

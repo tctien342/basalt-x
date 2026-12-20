@@ -266,7 +266,8 @@
     "lora-lazy": {"type": "boolean"},
     "lora-pin": {"type": ["string", "number"]},
     "lora-idle-s": {"type": ["string", "number"]},
-    "lora-r-cap": {"type": ["string", "number"]}
+    "lora-r-cap": {"type": ["string", "number"]},
+    "lora-arena-mib": {"type": ["string", "number"]}
    }
   }
  }
