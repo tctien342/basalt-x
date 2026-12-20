@@ -54,23 +54,3 @@ void xl_test_gu(const uint64_t* slices, const void* xq, float* gate, float* up, 
 void xl_test_dy(const uint64_t* slices, const float* h, float* dy, float s_dn, int H, int I, int r, float* z, int n, int threads, void* stream);
 
 }  // namespace basalt::kernels
-
-// ---- SUPERSEDED (CUDA0-central launches of the first design; removed once the tiers compute their own entries):
-namespace basalt::kernels {
-
-struct XloraTable { const uint8_t* gu; const uint8_t* dn; float s_gu, s_dn; uint32_t mask; };   // one adapter's layer (device ptrs)
-struct XloraArgs {
-    XloraTable tab[kXloraMaxTables]; int n_tab;          // adapters with expert modules on this layer (pool pointers, fixed VA)
-    int rank, H, I, n_expert;
-    const int32_t* ids; const float* w; int n_tok, K;     // entry = t*K + j; ids -1 = pad (skip)
-    const uint32_t* row_mask; const uint32_t* uniform;    // per-row masks (verify window) or one uniform mask (prefill): *uniform
-    const float* x;                                       // FFN input rows [n_tok][H] f32
-    float* dgu;   uint8_t* flag;                          // out of xlora_gu: [n_tok*K][2I] f32 delta, [n_tok*K] 1 = entry has a delta
-    const float* hx;                                      // in to xlora_down: [n_tok*K][I] f32 h' written by the tiers
-    float* out;                                           // xlora_down: out[t] += sum_j w[t*K+j] * dW_d h'   ([n_tok][H])
-};
-/// Both throw std::runtime_error on a launch error or unsupported geometry (H, I not multiples of 32, rank < 1).  `stream`: a cudaStream_t.
-void xlora_gu(const XloraArgs&, void* stream);
-void xlora_down(const XloraArgs&, void* stream);
-
-}  // namespace basalt::kernels

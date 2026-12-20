@@ -422,8 +422,8 @@ target_include_directories(lora_head_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(lora_head_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME lora_head_parity COMMAND lora_head_parity)
 set_tests_properties(lora_head_parity PROPERTIES SKIP_RETURN_CODE 77)
-# the routed-expert LoRA kernels (xlora_gu / xlora_down) and the pool image of kinds 14 / 15 against an FP64 reference (synthetic, GPU;
-# --pool, --file ENGINE_FILE LAYERS, --bench)
+# the routed-expert LoRA per-entry device functions, CPU twins, slice store and VRAM slice cache against an FP64 reference (synthetic, GPU;
+# --pool, --bench)
 add_executable(xlora_parity tests/models/qwen4exp/kernels/xlora_parity.cpp)
 target_include_directories(xlora_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(xlora_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
