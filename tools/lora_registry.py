@@ -10,7 +10,8 @@
 import-xlsx needs openpyxl (run it with an interpreter that has it, `python -I`) and nothing else; the other two need only the
 repo (they import serve.engine.lora_library for the one expansion rule the server uses). The xlsx stays the human source; the
 JSON it makes is then the file the server and the LoRA page edit. Renames applied on import: qwen4-35b-agent -> qwen4-35b-pi,
-qwen4-35b-agent-uncen -> qwen4-35b-pi-uncen (the old names are not kept as aliases).
+qwen4-35b-agent-uncen -> qwen4-35b-pi-uncen (the old names are not kept as aliases). An alias's `looped` (the `:looped` opt-in, default false; the sheet has
+no column for it) is carried over from the <out.json> being overwritten.
 """
 from __future__ import annotations
 
@@ -95,10 +96,10 @@ def alias_entry(row: dict) -> tuple[str, dict]:
                   "adapter_check": text(row["Kiểm tra adapter"]), "routing_mode": text(row["Routing mode"]),
                   "auto_eligible": text(row["Auto eligibility"]) or "no", "about": words(text(row["Mục đích"])),
                   "trigger": text(row["Routing trigger (intent / client)"]), "guard": text(row["Routing guard (điều kiện)"]),
-                  "defaults": {}, "prefill": "ucen" if "ucen" in ads else "base"}
+                  "defaults": {}, "looped": False, "prefill": "ucen" if "ucen" in ads else "base"}
 
 
-def import_xlsx(path: str) -> dict:
+def import_xlsx(path: str, old: dict | None = None) -> dict:
     import openpyxl
     wb = openpyxl.load_workbook(path, data_only=True)
 
@@ -112,6 +113,9 @@ def import_xlsx(path: str) -> dict:
         aliases.setdefault(name, {"adapters": ads, "hidden": True, "display": "", "purpose": "the bare model name (kept for old clients)",
                                   "status": "live", "routing_mode": "internal", "auto_eligible": "no", "about": "", "trigger": "",
                                   "guard": "", "defaults": {}, "prefill": "ucen" if ads else "base"})
+    for name, al in aliases.items():      # the sheet has no such column: the `:looped` opt-in of the registry being replaced stays
+        if (old or {}).get("aliases", {}).get(name, {}).get("looped") is True:
+            al["looped"] = True
     check(adapters, aliases)
     return {"version": 1, "base": {"repo": BASE_REPO}, "adapters": adapters, "aliases": aliases}
 
@@ -220,7 +224,8 @@ def write_json(path: str, data: dict) -> None:
 
 def main(argv: list[str]) -> int:
     if len(argv) >= 3 and argv[0] == "import-xlsx":
-        write_json(argv[2], import_xlsx(argv[1]))
+        old = json.loads(Path(argv[2]).read_text(encoding="utf-8")) if Path(argv[2]).exists() else None   # (keeps its `looped` opt-ins)
+        write_json(argv[2], import_xlsx(argv[1], old))
         return 0
     if len(argv) == 2 and argv[0] == "gen-serve":
         sys.path.insert(0, str(Path(__file__).resolve().parents[1]))

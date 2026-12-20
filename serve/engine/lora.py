@@ -73,6 +73,7 @@ class Alias:
     adapters: tuple[str, ...]
     hidden: bool = False
     defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
+    looped: bool | None = None  # `:looped` opt-in (the registry's `looped`, always explicit there); None: not said, every listed alias has one
 
 
 @dataclass
@@ -134,11 +135,13 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden, defaults = False, ()
+        hidden, defaults, looped = False, (), None
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden", "defaults"} or not isinstance(spec.get("hidden", False), bool):
+            if set(spec) - {"adapters", "hidden", "defaults", "looped"} or not isinstance(spec.get("hidden", False), bool) \
+                    or not isinstance(spec.get("looped", False), bool):
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
-                                   f'"defaults": {{...}}}}')
+                                   f'"looped": true, "defaults": {{...}}}}')
+            looped = spec.get("looped")
             defaults = alias_defaults(name, spec.get("defaults", {}))
             hidden, spec = spec.get("hidden", False), spec.get("adapters", [])
         if not isinstance(spec, list) or not all(isinstance(x, str) for x in spec):
@@ -148,7 +151,7 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
                 raise AdapterError(f"aliases.{name}: no adapter {x!r}")
         if len(set(spec)) != len(spec):
             raise AdapterError(f"aliases.{name}: an adapter named twice")
-        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults)
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped)
     return plan
 
 
@@ -204,7 +207,8 @@ def rope_info(info: dict) -> bool:
 def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool,
              loop_depth: int = 0, rope_given: bool = False) -> dict[str, Variant]:
     """Each alias as this engine can serve it, and each listed (not hidden) alias again as `NAME:looped`: the same
-    adapters with the loop. `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
+    adapters with the loop (an alias with `looped` false, the registry's default, has none; `looped` unset, the config's own aliases,
+    has one, as has `NAME-512k:looped`; a registry alias with `looped` true has `NAME:looped` only). `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
     per lora adapter, whether it has a module other than the head (its conversion); `ucen_given`: the engine was
     launched with --ucen-artifact (its start fails without INFO ucen=1); `loop_depth`: the depth the server started
     it with. Before the engine reports its adapters, an adapter is taken as run (the engine refuses to start on one
@@ -240,12 +244,14 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
         if not al.hidden:
             depth = loop_info(info) if info else loop_depth
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
-            out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                            looped, depth, defaults=al.defaults)
+            if al.looped is not False:
+                out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
+                                                looped, depth, defaults=al.defaults)
             if rope_info(info) if info else rope_given:
                 out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
-                out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                       looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
+                if al.looped is None:
+                    out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
+                                                           looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
     return out
 
 
