@@ -153,7 +153,7 @@ public:
     /// The same for an adapter window's solo graph (counted nowhere else; it holds device memory with or without the KV floor).
     /// Short of room, `capture` gives up the least lately used adapter-window graphs (never a base graph). Null: no room is made.
     std::function<bool(uint64_t bytes, std::string& err)> lora_graph_room;
-    static constexpr uint64_t kLoraWindowGraphBytes = 24ull << 20;   ///< budget for one adapter window's graph (measured: ~11-23 MiB each)
+    static constexpr uint64_t kLoraWindowGraphBytes = 8ull << 20;   ///< budget for one adapter window graph (measured in window 2: 2-6 MiB each)
     Verifier() = default;
     ~Verifier();
     /// Frees the window's device graphs and arenas, so the card's room is back. The window cannot run again after it.
