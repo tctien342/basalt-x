@@ -825,6 +825,25 @@ public:
         return freed;
     }
 
+    // Drop the parked (and the spilled, not yet taken) conversations whose profile has a bit of `profile_mask` (a retired LoRA adapter's
+    // K/V is not the next adapter's); the rest stay parked.  Returns how many, and their bytes in `freed`.
+    size_t drop_profile(uint32_t profile_mask, size_t& freed) {
+        size_t n = 0;
+        freed = 0;
+        for (size_t i = entries_.size(); i-- > 0;) {
+            if ((entries_[i].cvec & profile_mask) == 0) continue;
+            SavedConversation gone = std::move(entries_[i]);
+            entries_.erase(entries_.begin() + (std::ptrdiff_t) i);
+            forget(gone);
+            freed += gone.bytes();
+            ++n;
+        }
+        const size_t before = spilled_.size();
+        spilled_.erase(std::remove_if(spilled_.begin(), spilled_.end(),
+                                      [&](const SavedConversation& e) { return (e.cvec & profile_mask) != 0; }), spilled_.end());
+        return n + (before - spilled_.size());
+    }
+
     bool put(SavedConversation&& image, size_t held = 0) {
         const size_t n = image.bytes();
         if (!enabled() || held > budget_ || n > budget_ - held) return false;   // make_room's refusal, first

@@ -154,7 +154,8 @@ public:
     /// writer is writing (it removes it when it ends), with the block and state files nothing uses any more.  Other
     /// settings' files stay.  A read of a conversation dropped here finds its match gone and returns false, as after an
     /// eviction.  Returns at once: the files of a write in progress are removed when the writer ends it.
-    Cleared clear();
+    /// With `profile_mask` (a LoRA retire): only those whose profile (`cvec`) has a bit of the mask.
+    Cleared clear(uint32_t profile_mask = 0);
 
     /// Whether an image with these live tokens is stored or queued.
     bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, uint32_t cvec) const;

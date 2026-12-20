@@ -41,7 +41,8 @@ void Runtime::lora_tick() {
 }
 
 // A retired adapter's bit is free for another adapter: whatever was computed with its weights (the K/V of a conversation whose profile carries
-// the bit) must not be matched by a later request that names the bit.  Slot caches drop; parked and disk conversations are all cleared.
+// the bit) must not be matched by a later request that names the bit.  Slot caches, parked and disk conversations whose profile has the
+// bit drop; the others (every other adapter's and the base model's) stay.
 void Runtime::lora_purge(const basalt::model::ModelSession::LoraRetired& done) {
     if (done.kv == 0) return;
     const uint32_t profile = done.kv << 1;
@@ -61,8 +62,16 @@ void Runtime::lora_purge(const basalt::model::ModelSession::LoraRetired& done) {
         live_ok = false;
         checks.clear();
     }
-    basalt::log::info("basalt serve", "lora: retired adapter bits %x changed the K/V: %zu slot caches dropped, parked conversations cleared", done.kv, slots);
-    clear_conversation_cache();
+    finish_park_prefault(false);   // no job fills a block of the pool while its entries go
+    size_t parked = 0, ram_bytes = 0;
+    if (conversations) parked = conversations->drop_profile(profile, ram_bytes);
+    const basalt::core::ConversationStore::Cleared gone = disk.clear(profile);
+    basalt::log::info("basalt serve", "lora: retired adapter bits %x changed the K/V: %zu slot caches, %zu parked conversations (%zu MiB) and %zu on disk "
+                      "(%llu MiB) dropped", done.kv, slots, parked, ram_bytes >> 20, gone.conversations, (unsigned long long) (gone.bytes >> 20));
+    std::printf("CACHE conversations=%zu ram_mib=%zu disk_conversations=%zu disk_mib=%llu\n", parked, ram_bytes >> 20, gone.conversations,
+                (unsigned long long) (gone.bytes >> 20));
+    std::fflush(stdout);
+    report_conversations();
 }
 
 }  // namespace basalt::program::serve
