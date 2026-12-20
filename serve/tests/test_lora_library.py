@@ -129,9 +129,30 @@ class Tool(unittest.TestCase):
         self.assertEqual(merged["adapters"]["plan"]["source"]["repo"], "o/r")               # one level deep: the repo stays
         self.assertEqual(merged["adapters"]["plan"]["source"]["revision"], "c" * 40)
         self.assertEqual(merged["adapters"]["newone"]["status"], "rejected")
-        self.assertEqual(merged["aliases"], reg["aliases"])
+        self.assertEqual(merged["aliases"]["fam-multi"], reg["aliases"]["fam-multi"])       # the aliases of unchanged adapters stay
+        self.assertEqual(merged["aliases"]["fam-plan"]["status"], "testing")                # its adapter passed the audit
         self.assertEqual(reg["adapters"]["plan"]["status"], "planned")                      # the input is not changed
         self.assertEqual(tool.words("a " * 30).count("a"), 25)
+
+
+    def test_aliases_follow_their_adapters(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("lora_registry_tool", Path(__file__).resolve().parents[2] / "tools" / "lora_registry.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        reg = registry()
+        reg["adapters"]["rej"] = {"status": "rejected", "kind": "lora", "reason": "rank 512 is above the engine cap"}
+        reg["aliases"]["fam-plan"].update(status="planned", about="one two " * 20)
+        reg["aliases"]["fam-rej"] = {"status": "planned", "adapters": ["rej"], "hidden": False, "about": "x"}
+        merged = tool.merge_audit(reg, {"plan": {"status": "testing", "about": "English about"}})
+        al = merged["aliases"]
+        self.assertEqual((al["fam-plan"]["status"], al["fam-plan"]["hidden"], al["fam-plan"]["about"]), ("testing", True, "English about"))
+        self.assertEqual((al["fam-rej"]["status"], "rank 512" in al["fam-rej"]["reason"]), ("blocked", True))
+        self.assertEqual(al["fam-multi"]["status"], "live")
+        self.assertTrue(all(len(a["about"].split()) <= 25 for a in al.values()))
+        ads, aliases = ll.expand_registry(merged)                                            # blocked is never served
+        self.assertNotIn("fam-rej", aliases)
+        self.assertIn("fam-plan", aliases)
 
 
 class Bits(unittest.TestCase):

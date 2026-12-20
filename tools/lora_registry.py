@@ -26,6 +26,7 @@ LIVE_RENAMED = frozenset(RENAMES.values())
 # aliases the sheet does not list and a deployment keeps: the bare model name and the ucen-only name, hidden
 HIDDEN_KEEP = {"qwen4": [], "qwen4-ucen": ["ucen"]}
 BASE_REPO = "Qwen/Qwen4-35B-A3B"
+SERVED = ("live", "testing")
 SHA40 = re.compile(r"[0-9a-f]{40}")
 REPO = re.compile(r"[A-Za-z0-9._-]+/[A-Za-z0-9._-]+")
 
@@ -74,7 +75,7 @@ def adapter_entry(row: dict) -> tuple[str, dict]:
              "upstream": text(row["File / định dạng upstream"]), "priority": text(row["Ưu tiên / tương thích"]),
              "checked": text(row["Ngày kiểm tra repo"]), "update": {"latest": None, "checked_at": None, "available": False}}
     if kind == "ucen":
-        entry["load"] = "pinned"
+        entry["load"] = "lazy"      # in the pack: nothing to load or pin
         for k in ("path", "rank", "alpha", "engine_bytes"):
             entry.pop(k)
         entry["source"] = {"type": "local", "repo": "", "revision": "", "subfolder": "", "format": "pack"}
@@ -127,8 +128,11 @@ def check(adapters: dict, aliases: dict) -> None:
 
 def merge_audit(reg: dict, audited: dict) -> dict:
     """Each audited adapter entry (its fields) laid over the registry's; a field the audit does not carry stays. `source` and
-    `update` merge one level deep; nothing but `adapters` changes."""
+    `update` merge one level deep. `audited` is the id -> entry map, or the audit's file ({"version", "adapters": {...}}). Then the
+    aliases follow their adapters (`follow_adapters`)."""
     out = json.loads(json.dumps(reg))
+    if isinstance(audited.get("adapters"), dict):
+        audited = audited["adapters"]
     for ident, fields in audited.items():
         entry = out["adapters"].setdefault(ident, {})
         for k, v in fields.items():
@@ -136,7 +140,30 @@ def merge_audit(reg: dict, audited: dict) -> dict:
                 entry[k] = {**entry[k], **v}
             else:
                 entry[k] = v
+    follow_adapters(out)
     return out
+
+
+def follow_adapters(reg: dict) -> None:
+    """An alias is only as served as its adapters: one with a rejected, removed or unknown adapter is `blocked` (with the reason); a
+    `planned` alias whose adapters all passed the audit (live or testing) and that has a testing one becomes `testing` and hidden
+    (it goes live only after the canary); every alias `about` stays at 25 words. A testing alias of a single adapter takes that
+    adapter's English `about`."""
+    for name, al in reg["aliases"].items():
+        ads = [reg["adapters"].get(a, {}) for a in al["adapters"]]
+        bad = [a for a in al["adapters"] if reg["adapters"].get(a, {}).get("status") in (None, "rejected", "removed")]
+        if al["status"] == "removed":
+            continue
+        if bad or al.get("auto_eligible") == "blocked":
+            al["status"] = "blocked"
+            why = [f"adapter {a} {reg['adapters'].get(a, {}).get('status') or 'unknown'}: {reg['adapters'].get(a, {}).get('reason') or ''}" for a in bad]
+            al["reason"] = (" ; ".join(why) or al.get("guard") or "blocked")[:200]
+        elif al["status"] == "planned" and ads and all(a.get("status") in SERVED for a in ads) and any(a.get("status") == "testing" for a in ads):
+            al["status"], al["hidden"] = "testing", True
+            loras = [a for a in ads if a.get("kind") == "lora"]
+            if len(loras) == 1 and loras[0].get("about"):
+                al["about"] = loras[0]["about"]
+        al["about"] = words(al.get("about") or "")
 
 
 def write_json(path: str, data: dict) -> None:
