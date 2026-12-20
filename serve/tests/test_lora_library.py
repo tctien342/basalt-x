@@ -2,6 +2,7 @@
 update / add flows and their failure paths on a mock engine, the canary judge, and the HTTP API's routes."""
 import json
 import tempfile
+import hashlib
 import threading
 import time
 import unittest
@@ -298,7 +299,7 @@ class Flows(unittest.TestCase):
         self.engine = MockEngine(["multi", "pi-agent", "test"])
         self.holder = Holder(reg)
         self.texts = {}             # alias -> canary text
-        self.verdict, self.fetched = True, []
+        self.verdict, self.fetched, self.audited, self.steps = True, [], [], []
         self.lib = self.library()
 
     def library(self, http=None):
@@ -307,16 +308,21 @@ class Flows(unittest.TestCase):
             Path(dest).mkdir()
             out = {}
             for f in files:
-                (Path(dest) / Path(f).name).write_bytes(b"data " + f.encode())
-                out[f] = {"file": Path(f).name, "size": 5 + len(f), "sha256": "0" * 64, "verified": "lfs-sha256"}
+                body = b"data " + f.encode()
+                (Path(dest) / Path(f).name).write_bytes(body)
+                out[f] = {"file": Path(f).name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(), "verified": "lfs-sha256"}
             return out
+
+        def audit(d, **kw):
+            self.audited.append(d)
+            return self.verdict
 
         def ask(model, prompt):
             return self.texts.get(model, "The sea is wide and blue. Waves roll in slowly. One two three four five." if model == "fam-base"
                                   else "A wide blue sea. The waves are slow. One, two, three, four, five.")
         return ll.LoraLibrary(
             self.path, self.engine, replan=self.holder.replan, plan=lambda: self.holder.plan, kv=lambda: self.holder.kv, ask=ask,
-            geometry=lambda: None, cache=self.tmp / "cache", fetch=fetch, audit=lambda d, **kw: self.verdict, gguf=None,
+            geometry=lambda: None, cache=self.tmp / "cache", fetch=fetch, audit=audit, gguf=None,
             http=http or (lambda url: {"sha": "b" * 40}),
             convert=self.convert)
 
@@ -424,6 +430,102 @@ class Flows(unittest.TestCase):
         self.lib.wait()
         self.lib.start("check", "*", lambda step: None)
         self.lib.wait()
+
+    def staged(self, ident="multi", sha="b" * 40, file="", sub="", lib=None):
+        return (lib or self.lib)._stage(ident, "o/r", sha, sub, file, lambda text: self.steps.append(text))
+
+    def test_stage_fresh_then_clean(self):
+        self.steps = []
+        peft, files = self.staged()
+        self.assertEqual(peft, self.tmp / "multi-bbbbbbbb")
+        self.assertEqual(sorted(p.name for p in peft.iterdir()), ["adapter_config.json", "adapter_model.safetensors"])
+        self.assertIn("/.staging/multi-bbbbbbbb-", self.audited[-1])                      # audited where it was staged, before the move
+        self.assertFalse((self.tmp / ".staging").exists())                                # nothing left behind
+        self.assertEqual(sorted(files), ["adapter_config.json", "adapter_model.safetensors"])
+
+    def test_stage_reuses_an_existing_dir_whose_files_match(self):
+        self.staged()
+        final = self.tmp / "multi-bbbbbbbb"
+        marker = final / "marker.txt"
+        marker.write_text("the dir that was already there")                               # an extra file does not matter, the expected ones do
+        self.steps = []
+        peft, _ = self.staged()
+        self.assertEqual(peft, final)
+        self.assertTrue(marker.exists())
+        self.assertTrue(any("reusing multi-bbbbbbbb" in t for t in self.steps), self.steps)
+        self.assertFalse((self.tmp / ".stale").exists() or (self.tmp / ".staging").exists())
+
+    def test_stage_moves_a_bad_leftover_aside(self):
+        final = self.tmp / "multi-bbbbbbbb"
+        final.mkdir()
+        (final / "adapter_config.json").write_text("half of an earlier download")
+        self.steps = []
+        peft, _ = self.staged()
+        self.assertEqual((final / "adapter_config.json").read_bytes(), b"data adapter_config.json")      # the fetched one
+        stale = list((self.tmp / ".stale").iterdir())
+        self.assertEqual(len(stale), 1)
+        self.assertTrue(stale[0].name.startswith("multi-bbbbbbbb-"))
+        self.assertEqual((stale[0] / "adapter_config.json").read_text(), "half of an earlier download")  # moved, not deleted
+        self.assertFalse((self.tmp / ".staging").exists())
+
+    def test_stage_failure_cleans_up_and_touches_nothing(self):
+        final = self.tmp / "multi-bbbbbbbb"
+        final.mkdir()
+        (final / "x").write_text("leftover")
+        self.verdict = {"ok": False, "errors": ["norm ratio 9x"]}
+        with self.assertRaisesRegex(RuntimeError, "audit refused"):
+            self.staged()
+        self.assertEqual((final / "x").read_text(), "leftover")                          # the leftover is as it was
+        self.assertFalse((self.tmp / ".staging").exists() or (self.tmp / ".stale").exists())
+        self.verdict = True
+
+        def boom(repo, sha, files, dest):
+            Path(dest).mkdir()
+            raise OSError("network down")
+        self.lib._fetch = boom
+        with self.assertRaisesRegex(OSError, "network down"):
+            self.staged(sha="c" * 40)
+        self.assertFalse((self.tmp / ".staging").exists())
+        self.assertFalse((self.tmp / "multi-cccccccc").exists())
+
+    def test_stage_never_moves_what_the_registry_references(self):
+        final = self.tmp / "multi-bbbbbbbb"
+        final.mkdir()
+        (final / "adapter_config.json").write_text("junk")
+        reg = self.lib.registry()
+        reg["adapters"]["multi"]["path"] = str(final)
+        ll.save_registry(self.path, reg)
+        with self.assertRaisesRegex(RuntimeError, "referenced by the registry"):
+            self.staged()
+        self.assertEqual((final / "adapter_config.json").read_text(), "junk")
+        self.assertFalse((self.tmp / ".staging").exists())
+
+    def test_stage_gguf_converts_in_staging_and_replaces_an_old_peft(self):
+        def gguf(file, dest, geometry, rslora):
+            Path(dest).mkdir()
+            (Path(dest) / "adapter_model.safetensors").write_text("converted from " + Path(file).name)
+        self.lib._gguf = gguf
+        old = self.tmp / "g-cccccccc-peft"
+        old.mkdir()
+        (old / "adapter_model.safetensors").write_text("an earlier conversion")
+        peft, files = self.staged("g", "c" * 40, file="x.gguf")
+        self.assertEqual(peft, old)
+        self.assertEqual((peft / "adapter_model.safetensors").read_text(), "converted from x.gguf")
+        self.assertEqual(sorted(files), ["x.gguf"])
+        self.assertTrue((self.tmp / "g-cccccccc" / "x.gguf").exists())
+        self.assertEqual(len(list((self.tmp / ".stale").iterdir())), 1)
+        self.assertFalse((self.tmp / ".staging").exists())
+
+    def test_update_is_not_blocked_by_a_leftover_dir(self):
+        """window 3: an earlier update's dir (multi-bbbbbbbb, still on disk) made the next update fail at its start."""
+        (self.tmp / "multi-bbbbbbbb").mkdir()
+        (self.tmp / "multi-bbbbbbbb" / "adapter_config.json").write_text("left by an earlier run")
+        self.lib.check()
+        self.lib.update("multi")
+        op = self.run_op(True)
+        self.assertEqual((op["state"], op["error"]), ("done", None), op)
+        self.assertEqual(self.lib.registry()["adapters"]["multi"]["engine_name"], "multi.bbbbbbbb")
+        self.assertEqual(len(list((self.tmp / ".stale").iterdir())), 1)
 
     def test_update_and_add_wait_for_a_running_check(self):
         gate, started = threading.Event(), threading.Event()

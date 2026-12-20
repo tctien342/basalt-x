@@ -215,6 +215,11 @@ def judge_canary(base: str, text: str, allow_same: bool = False) -> str | None:
 
 # ---- the library ----
 
+def stamp() -> str:
+    """A UTC stamp for dir names, unique per call in practice (microseconds)."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
+
 def utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
 
@@ -462,40 +467,84 @@ class LoraLibrary:
         return fetch, audit, gguf
 
     def _stage(self, ident: str, repo: str, sha: str, sub: str, file: str, step, strength: float = 1.0, rslora: bool = False) -> tuple[Path, dict]:
-        """Fetch + audit (+ GGUF -> PEFT) into a new dir `<id>-<rev8>`; returns (the PEFT dir, {file: {sha256, size}})."""
+        """Fetch + audit (+ GGUF -> PEFT) in a unique staging dir `<root>/.staging/<id>-<rev8>-<UTC>`, then publish it as `<root>/<id>-<rev8>`
+        (`_publish`); a leftover dir of an earlier update, a crash or a failed attempt never blocks it. Returns (the PEFT dir, {file:
+        {sha256, size}}). The staging dir is removed whatever happens."""
         fetch, audit, gguf = self._hooks()
-        dest = self.models_dir / f"{ident}-{sha[:8]}"
-        if dest.exists():
-            raise RuntimeError(f"{dest} exists already")
+        name = f"{ident}-{sha[:8]}"
+        stage = self.models_dir / ".staging" / f"{name}-{stamp()}"
         names = [file] if file else ["adapter_config.json", "adapter_model.safetensors"]
-        part = dest.with_name(dest.name + ".partial")
-        shutil.rmtree(part, ignore_errors=True)
-        step(f"fetching {len(names)} file(s) at {sha[:8]}")
         try:
-            got = fetch(repo, sha, [f"{sub}/{n}" if sub else n for n in names], str(part))
+            stage.mkdir(parents=True)
+            data = stage / name
+            step(f"fetching {len(names)} file(s) at {sha[:8]}")
+            got = fetch(repo, sha, [f"{sub}/{n}" if sub else n for n in names], str(data))
             files = {v["file"]: {"sha256": v["sha256"], "size": v["size"]} for v in (got or {}).values()}
-            os.replace(part, dest)
-        except BaseException:
-            shutil.rmtree(part, ignore_errors=True)
-            raise
-        made = [dest]
-        try:
-            peft = dest
+            peft = data
             if file:
                 step("converting the GGUF to a PEFT adapter")
-                peft = dest.with_name(dest.name + "-peft")
-                made.append(peft)
-                gguf(str(dest / file), str(peft), self._geometry(), rslora)
+                peft = stage / (name + "-peft")
+                gguf(str(data / file), str(peft), self._geometry(), rslora)
             step("auditing")
             verdict = audit(str(peft), strength=strength)
             if verdict is False or (isinstance(verdict, dict) and verdict.get("ok") is False):
                 why = verdict.get("errors") if isinstance(verdict, dict) else None
                 raise RuntimeError(f"the audit refused it: {'; '.join(map(str, why)) if isinstance(why, list) else why or verdict}")
-        except BaseException:
-            for d in made:
-                shutil.rmtree(d, ignore_errors=True)
-            raise
-        return peft, files
+            return self._publish(stage, name, bool(file), files, step), files
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+            try:
+                (self.models_dir / ".staging").rmdir()          # only when no other attempt is staging
+            except OSError:
+                pass
+
+    def _publish(self, stage: Path, name: str, gguf: bool, files: dict, step) -> Path:
+        """Move the audited staging dirs to `<root>/<name>` (and `<name>-peft` for a GGUF). A final dir that already exists is reused only
+        when every expected file is there with the expected sha256 (checked now); otherwise it is moved aside to `<root>/.stale/<dir>-<UTC>`
+        (never deleted). A dir the registry references is never moved: that is an error."""
+        final = self.models_dir / name
+        if final.exists():
+            if self._matches(final, files):
+                step(f"reusing {final.name}: every file matches its sha256")
+            else:
+                self._aside(final, step)
+                os.replace(stage / name, final)
+        else:
+            os.replace(stage / name, final)
+        if not gguf:
+            return final
+        peft = self.models_dir / (name + "-peft")
+        if peft.exists():                                       # a conversion of an earlier try: the fresh, audited one replaces it
+            self._aside(peft, step)
+        os.replace(stage / (name + "-peft"), peft)
+        return peft
+
+    @staticmethod
+    def _matches(d: Path, files: dict) -> bool:
+        for fname, meta in files.items():
+            f = d / fname
+            try:
+                if not f.is_file() or f.stat().st_size != meta["size"]:
+                    return False
+                h, got = hashlib.sha256(), None
+                with open(f, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                got = h.hexdigest()
+            except OSError:
+                return False
+            if got != meta["sha256"]:
+                return False
+        return True
+
+    def _aside(self, d: Path, step) -> None:
+        refs = {os.path.realpath(str(a.get("path"))) for a in self.registry()["adapters"].values() if a.get("path")}
+        if os.path.realpath(str(d)) in refs:
+            raise RuntimeError(f"{d} is referenced by the registry and is not what was fetched: not touched")
+        to = self.models_dir / ".stale" / f"{d.name}-{stamp()}"
+        to.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(d, to)
+        step(f"moved the existing {d.name} aside to .stale/{to.name}")
 
     def _canary(self, alias: str, base: str, allow_same: bool, step) -> None:
         if self._ask is None:
