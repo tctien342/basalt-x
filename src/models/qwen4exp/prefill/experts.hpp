@@ -1,6 +1,7 @@
 #pragma once
 
 #include "run.hpp"
+#include "xlora_prefill.hpp"
 #include "basalt/model/beside.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
@@ -96,6 +97,9 @@ struct Prefill::Run::Chunk::Experts {
     // (moe_fused_iq.hpp) where they cover its two formats, else MMQ (or the FP16 path: IQ1_M).
     const basalt::kernels::cpu::ExpertLayout& lay = basalt::kernels::cpu::expert_layout();
     const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
+    // this layer has routed-expert modules of the chunk's adapter: the MMQ group path with the hooks (expert_xlora.cpp), no fused / FP4 / MX8
+    // flat path, no CPU or peer share
+    const bool xl_l = (owner.lora_ & xl_mask(l, l + 1)) != 0;
     const int mmq_gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42;
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
@@ -108,17 +112,17 @@ struct Prefill::Run::Chunk::Experts {
     // NVFP4 experts: FP4 block-scaled tensor cores, read in place from the blobs
     const bool fp4_l = use_mmq && lay.native && mmq_gt == GGML_TYPE_NVFP4 && mmq_dt == GGML_TYPE_NVFP4 &&
                        lay.fmt[(size_t) l].tail != 0 && T >= FP4_MIN_TOKENS;
-    const bool fused_nat = use_mmq && stream_all && lay.native &&
+    const bool fused_nat = !xl_l && use_mmq && stream_all && lay.native &&
                            fused::native_supported(mmq_gt, mmq_dt, mmq_ut, lay.fmt[(size_t) l].n_embd,
                                                    lay.fmt[(size_t) l].n_ff);
-    const bool fused_l = (use_mmq && stream_all && !lay.native && fused::enabled()) || fused_nat;
+    const bool fused_l = !xl_l && ((use_mmq && stream_all && !lay.native && fused::enabled()) || fused_nat);
     // GPU-grouped host-sync-free flat NVFP4 path: eliminates per-layer cudaStreamSynchronize and CPU scatter.
-    const bool fp4_fused_l = fp4_l && stream_all && !fused_l && !ppc &&
+    const bool fp4_fused_l = !xl_l && fp4_l && stream_all && !fused_l && !ppc &&
                              fp4_fused_layout((size_t) m.T, m.src != nullptr);
     // MXFP8 experts: the FP8 block-scaled tensor cores at every chunk size, read in place from the blobs
     // (expert_mx8.cpp); the streamed walk's layers grouped on the GPU with no host sync, like the flat NVFP4 path
     const bool mx8_l = mmq_plan().mx8_any && mmq_plan().mx8[(size_t) l];
-    const bool mx8_flat_l = mx8_l && stream_all && !ppc && fused::built();
+    const bool mx8_flat_l = !xl_l && mx8_l && stream_all && !ppc && fused::built();
     bool peer_now = false;                // multi-GPU: the peer computed rows of this layer (MMQ path only)
     // CPU results form the last rows_cpu rows of Dm.
     std::vector<char> on_cpu;
@@ -144,6 +148,9 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool compute_fp4(size_t j, const uint8_t* blob_dev, int slot);
     bool compute_mx8(size_t j, const uint8_t* blob_dev, int slot);
     bool compute_mmq(size_t j, const uint8_t* blob_dev, int slot);
+    bool xl_layer();   // expert_xlora.cpp: the routed-expert adapter's hooks
+    bool xl_gu(size_t j0, int ngx, int64_t r0, int64_t nr);
+    bool xl_dn(int64_t r0, int64_t nr);
     bool compute_fp16(size_t j, const uint8_t* blob_dev, int slot);
     const uint8_t* resident_blob(size_t j);
     bool walk();
@@ -213,6 +220,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     decltype(Experts::mx8_l)& mx8_l = experts.mx8_l;
     decltype(Experts::fused_nat)& fused_nat = experts.fused_nat;
     decltype(Experts::fused_l)& fused_l = experts.fused_l;
+    decltype(Experts::xl_l)& xl_l = experts.xl_l;
     decltype(Experts::peer_now)& peer_now = experts.peer_now;
     decltype(Experts::on_cpu)& on_cpu = experts.on_cpu;
     decltype(Experts::cpu_fut)& cpu_fut = experts.cpu_fut;
@@ -224,7 +232,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     int32_t* ids_h = grp_mapped ? m.grp_host : m.ids_host.data();
     int32_t* slot_h = grp_mapped ? m.grp_host + m.grp_tk : m.slot_host.data();
     int32_t* src_h = grp_mapped ? m.grp_host + 2 * m.grp_tk : m.src_host.data();
-    const bool cpu_maybe = !owner.decision_moe_ && owner.cpu_pool_ != nullptr && !basalt::model::beside_worker() && !stream_all && m.src != nullptr && lay.native &&
+    const bool cpu_maybe = !owner.decision_moe_ && !xl_l && owner.cpu_pool_ != nullptr && !basalt::model::beside_worker() && !stream_all && m.src != nullptr && lay.native &&
                            owner.next_ == nullptr && owner.stage_lb_ == 0;
     const bool pre_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
     std::vector<char> on_peer;
@@ -257,6 +265,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     const uint8_t* fp4_blob[MMQ_GROUP];
     size_t fp4_j0 = 0;
     int fp4_n = 0;
+    xlpf::Slices xl_sl;   // the group's expert-adapter slices (xl_gu, then xl_dn)
 };
 
 }  // namespace basalt::prefill

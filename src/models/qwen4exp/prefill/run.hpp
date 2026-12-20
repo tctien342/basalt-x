@@ -27,6 +27,12 @@ namespace basalt::prefill {
 using namespace detail;
 namespace lora = basalt::models::qwen4exp::lora;
 
+/// The bits of the adapters with routed-expert modules (BSLTLORA kinds 14 / 15) in layers [lb, le).
+inline uint32_t xl_mask(int64_t lb, int64_t le) {
+    static const int kinds[2] = {14, 15};
+    return basalt::kernels::lora_kind_mask(kinds, 2, lb, le);
+}
+
 /// The two-pass QSA scorer's device counters (--exp qsa_two_pass_check=1), logged and zeroed at a prompt's end.
 void log_two_pass_counts(cudaStream_t cs);
 
@@ -43,8 +49,9 @@ struct Prefill::Run {
     bool execute();
     bool finish();
     bool loop_check();   // loop.cpp: the piece is consistent with the stage, the weights and the host rows
+    bool xl_begin();     // expert_xlora.cpp: the run's routed-expert adapter (tables, scratch), or why the stage cannot run it
     const uint8_t* remote_blob(int64_t l, int32_t e);
-    int64_t chunk_len(int64_t at) { return std::min(at == 0 && head > 0 ? head : m.T, n - at); }
+    int64_t chunk_len(int64_t at) { return std::min(at == 0 && head > 0 ? head : tcap, n - at); }
     bool ple_gather(int64_t c0, int buf, std::string& e);
     // several sequences in one run (multi.cpp): the run is one chunk of sequences' rows, each with its own session
     bool multi() const { return !segs.empty(); }
@@ -67,6 +74,10 @@ struct Prefill::Run {
     core::SessionState& ss = *m.ss;
     const Clock::time_point t_start = Clock::now();
     const int64_t LB = looped ? lp.lb : owner.stage_lb_, LE = looped ? lp.le : owner.stage_le_;
+    // the slot's adapter has routed-expert modules (anywhere in the model, so every stage chunks alike): chunks of at most stream_all_min() - 1
+    // rows, the staged MMQ walk, whose buffers every layout holds (expert_xlora.cpp)
+    const bool xl_on = owner.lora_ != 0 && (owner.lora_ & xl_mask(0, g.n_layers)) != 0;
+    const int64_t tcap = xl_on ? std::min<int64_t>(m.T, stream_all_min() - 1) : m.T;
     // the card the ring's other-card copies come from (--peer-exclusive's peer, or set_ring_remote's card)
     const int remote_device = m.ring_peer ? m.ring_peer->device() : m.remote_dev;
     basalt::kernels::QsaShapes s = basalt::kernels::qsa_real_shapes();
@@ -78,9 +89,9 @@ struct Prefill::Run {
     // (a piece reads its own `in` rows, or embeds the tokens when it has none)
     const float* const in_rows = looped ? lp.in : owner.hand_in_;
     const bool first_stage = looped ? lp.in == nullptr : owner.hand_in_ == nullptr && !rows_in_place;
-    const bool single_chunk = first_stage || looped ? n <= m.T : owner.single_chunk_;
+    const bool single_chunk = first_stage || looped ? n <= tcap : owner.single_chunk_;
     // the first chunk may be shorter (head_chunk_); the rest are m.T long
-    const int64_t head = first_stage && n > m.T ? std::min(owner.head_chunk_, m.T) : 0;
+    const int64_t head = first_stage && n > tcap ? std::min(owner.head_chunk_, tcap) : 0;
     const cudaStream_t cs = (cudaStream_t) m.cs;
     const bool ple_on = ss.ple.ready() && LB <= 1 && 1 < LE;
     // the PLE block batched over the chunk: a BF16 or GGUF-native key (else token by token)
@@ -181,7 +192,7 @@ struct Prefill::Run::Chunk {
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
     // the peer takes the rows of a routed-only chunk up to its buffers' size
-    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && T <= m.pp->T_max ? m.pp.get() : nullptr;
+    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max ? m.pp.get() : nullptr;
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;
     size_t consumed = 0;

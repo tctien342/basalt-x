@@ -172,6 +172,8 @@ add_library(model_qwen4exp_prefill STATIC src/models/qwen4exp/prefill/gemm.cu sr
   src/models/qwen4exp/prefill/experts.cpp
   src/models/qwen4exp/prefill/expert_fused.cpp
   src/models/qwen4exp/prefill/expert_mmq.cpp
+  src/models/qwen4exp/prefill/expert_xlora.cpp
+  src/models/qwen4exp/prefill/xlora_prefill.cu
   src/models/qwen4exp/prefill/expert_fp4.cpp
   src/models/qwen4exp/prefill/expert_mx8.cpp
   src/models/qwen4exp/prefill/expert_fp16.cpp
