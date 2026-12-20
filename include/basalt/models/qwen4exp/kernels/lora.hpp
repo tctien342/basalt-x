@@ -12,6 +12,8 @@
 // with the fused paths off, verify.hpp) and in prefill chunks of a slot with them.
 #pragma once
 
+#include "basalt/models/qwen4exp/kernels/xlora.hpp"
+
 #include <cuda_runtime_api.h>
 
 #include <cstdint>
@@ -28,6 +30,8 @@ struct LoraModuleHost {
     int in = 0, out = 0;
     float scale = 0.0f;
     std::vector<uint16_t> a, b;   // A rank x in, B out x rank (BF16)
+    uint32_t n_expert = 0;        // kinds 14 / 15 (the routed experts): n_expert Q8 records (lora_file.hpp xrecord_bytes) in `x`; a / b empty
+    std::vector<uint8_t> x;
 };
 
 struct LoraHeadHost {    // (the head's module, as the loader hands it over)
@@ -77,6 +81,11 @@ uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le);
 /// Upload the modules of layers [lb, le) on the current device (once per device and layer); `bytes`: their tables'
 /// size on the device (uploaded now or before).
 bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* bytes = nullptr);
+/// The routed-expert tables of `layer` on the current device (kinds 14 / 15 of every adapter that has them there; kernels/xlora.hpp), up to
+/// `max` (at most kXloraMaxTables are ever registered per layer): one XloraTable per adapter bit, pointers into the adapter's tables (the
+/// pool: its reserved range, fixed for the adapter's life, only read for rows whose mask has the bit).  `rank` / `n_expert` (optional)
+/// get the records' rank and expert count.  0 without any; throws when the tables are not on this device or more than `max` exist.
+int lora_xtable(int64_t layer, XloraTable* out, int max, int* rank = nullptr, int* n_expert = nullptr);
 /// Scratch floats lora_apply needs for T rows (every module's; 0 without layer modules).
 int64_t lora_scratch_floats(int T);
 

@@ -301,12 +301,27 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
         if (mr[r] != 0) store_y<Y16>(y, (size_t) (t0 + r) * (P.ldy ? P.ldy : P.V) + v, acc[r]);
 }
 
+// the routed experts' modules (kinds 14 / 15): their tables are the Q8 records `x`, not BF16 A / B
+bool is_xkind(int kind) { return kind == basalt::models::qwen4exp::lora::kExpGateUp || kind == basalt::models::qwen4exp::lora::kExpDown; }
+// a module's tables on the device, rounded to 256 bytes
+uint64_t mod_bytes(const LoraModuleHost& m) { return ((is_xkind(m.kind) ? m.x.size() : (m.a.size() + m.b.size()) * 2) + 255) / 256 * 256; }
+
 bool add_module(LoraModuleHost m, std::string& err) {
     const int k = key_of(m.kind, m.layer);
     ModParams& p = g_layout[k];
-    if (m.bit < 0 || m.bit >= kAdapters || ((p.mask >> m.bit) & 1u) || m.rank < 1 || m.in < 1 || m.out < 1 ||
-        m.a.size() != (size_t) m.rank * m.in || m.b.size() != (size_t) m.out * m.rank || m.in > 16384 ||
-        (p.mask != 0 && (p.N != m.in || p.V != m.out))) {
+    const bool xk = is_xkind(m.kind);
+    bool shape = m.bit >= 0 && m.bit < kAdapters && !((p.mask >> m.bit) & 1u) && m.rank >= 1 && m.in >= 1 && m.out >= 1 && m.in <= 16384 &&
+                 (p.mask == 0 || (p.N == m.in && p.V == m.out));
+    if (xk) {   // one Q8 record per expert; the adapters of a layer share rank and expert count (the kernels take one), at most kXloraMaxTables of them
+        namespace lf = basalt::models::qwen4exp::lora;
+        shape = shape && m.a.empty() && m.b.empty() && m.n_expert > 0 && m.in % 32 == 0 && m.rank % 16 == 0 && m.out % 4 == 0 &&
+                m.x.size() == (size_t) m.n_expert * lf::xrecord_bytes(m.rank, m.in, m.out) &&
+                (p.mask == 0 || (p.rank[__builtin_ctz(p.mask)] == m.rank && g_host[k].front().n_expert == m.n_expert)) &&
+                __builtin_popcount(p.mask) < kXloraMaxTables;
+    } else {
+        shape = shape && m.x.empty() && m.a.size() == (size_t) m.rank * m.in && m.b.size() == (size_t) m.out * m.rank;
+    }
+    if (!shape) {
         err = "lora: a module of the wrong shape (kind " + std::to_string(m.kind) + ", layer " + std::to_string(m.layer) + ")";
         return false;
     }
@@ -316,8 +331,10 @@ bool add_module(LoraModuleHost m, std::string& err) {
     p.rank[m.bit] = m.rank;
     p.off[m.bit] = p.R;
     p.scale[m.bit] = m.scale;
-    p.R += m.rank;
-    g_max_r = std::max(g_max_r, p.R);
+    if (!xk) {   // (the experts' tables use no packed-rank scratch)
+        p.R += m.rank;
+        g_max_r = std::max(g_max_r, p.R);
+    }
     if (m.kind == kGdnAKind || m.kind == kGdnBKind) g_ab_v = std::max(g_ab_v, m.out);
     g_host[k].push_back(std::move(m));
     return true;
@@ -328,7 +345,7 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
     uint64_t total = 0, resident = 0;
     for (int k : keys)
         for (const LoraModuleHost& m : g_host[k]) {
-            const uint64_t b = ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256;
+            const uint64_t b = mod_bytes(m);
             resident += b;
             if (!g_dev[d].count(k)) total += b;
         }
@@ -347,14 +364,15 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
         for (const LoraModuleHost& m : g_host[k]) {
             uint8_t* a = base + at;
             uint8_t* b = a + m.a.size() * 2;
-            at += ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256;
-            if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
-                basalt::core::device_copy(b, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+            at += mod_bytes(m);
+            if (is_xkind(m.kind) ? basalt::core::device_copy(a, m.x.data(), m.x.size(), cudaMemcpyHostToDevice) != cudaSuccess
+                                 : basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
+                                   basalt::core::device_copy(b, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
                 err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
                 return false;   // (the allocation stays: process lifetime, as the uploaded ones)
             }
             p.a[m.bit] = (const uint16_t*) a;
-            p.b[m.bit] = (const uint16_t*) b;
+            p.b[m.bit] = (const uint16_t*) (is_xkind(m.kind) ? a : b);   // (an expert module: the records at a)
         }
         g_dev[d][k] = p;
     }
@@ -446,8 +464,6 @@ struct DevGuard {   // the current device, put back
 };
 
 uint64_t round_up(uint64_t x, uint64_t a) { return (x + a - 1) / a * a; }
-uint64_t mod_bytes(const LoraModuleHost& m) { return ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256; }
-
 const LoraModuleHost* host_module(int bit, int key) {
     const auto it = g_host.find(key);
     if (it == g_host.end()) return nullptr;
@@ -532,7 +548,7 @@ bool rebuild_dev(int d, std::string& err) {
             if (!ensure_va(bit, d, err)) return false;
             const uint8_t* base = g_img[bit].dev[d].va + g_img[bit].off.at(kv.first);
             p.a[bit] = (const uint16_t*) base;
-            p.b[bit] = (const uint16_t*) (base + (size_t) kv.second.rank[bit] * kv.second.N * 2);
+            p.b[bit] = (const uint16_t*) (is_xkind(kv.first / 4096) ? base : base + (size_t) kv.second.rank[bit] * kv.second.N * 2);
         }
         fresh[kv.first] = p;
     }
@@ -578,8 +594,9 @@ bool map_img(int bit, int d, std::string& err) {
         if (!key_on(d, kv.first)) continue;
         const LoraModuleHost& m = *host_module(bit, kv.first);
         uint8_t* a = di.va + kv.second;
-        if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
-            basalt::core::device_copy(a + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (is_xkind(m.kind) ? basalt::core::device_copy(a, m.x.data(), m.x.size(), cudaMemcpyHostToDevice) != cudaSuccess
+                             : basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
+                               basalt::core::device_copy(a + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
@@ -613,7 +630,7 @@ void relayout() {
             p.rank[m.bit] = m.rank;
             p.off[m.bit] = p.R;
             p.scale[m.bit] = m.scale;
-            p.R += m.rank;
+            if (!is_xkind(m.kind)) p.R += m.rank;
         }
         if (p.mask != 0) {
             max_r = std::max(max_r, p.R);
@@ -942,6 +959,40 @@ bool lora_pool_add(std::vector<LoraModuleHost> modules, int bit, std::string& er
         (void) rebuild_dev(d, ignore);
     }
     return false;
+}
+
+int lora_xtable(int64_t layer, XloraTable* out, int max, int* rank, int* n_expert) {
+    namespace lf = basalt::models::qwen4exp::lora;
+    const int kg = key_of(lf::kExpGateUp, layer), kd = key_of(lf::kExpDown, layer);
+    const auto lg = g_layout.find(kg), ld = g_layout.find(kd);
+    const uint32_t mg = lg == g_layout.end() ? 0u : lg->second.mask, md = ld == g_layout.end() ? 0u : ld->second.mask;
+    if ((mg | md) == 0) return 0;
+    const int d = cur_device();
+    const auto dg = d < 0 ? g_dev[0].end() : g_dev[d].find(kg), dd = d < 0 ? g_dev[0].end() : g_dev[d].find(kd);
+    if (d < 0 || (mg != 0 && dg == g_dev[d].end()) || (md != 0 && dd == g_dev[d].end()))
+        throw std::runtime_error("lora: expert tables not on this device (layer " + std::to_string(layer) + ")");
+    int n = 0;
+    for (uint32_t mm = mg | md; mm != 0; mm &= mm - 1) {
+        const int bit = __builtin_ctz(mm);
+        XloraTable t{};
+        t.mask = 1u << bit;
+        if (((mg >> bit) & 1u) && dg->second.a[bit] != nullptr) {
+            t.gu = (const uint8_t*) dg->second.a[bit];
+            t.s_gu = lg->second.scale[bit];
+            if (rank) *rank = lg->second.rank[bit];
+            if (n_expert) *n_expert = host_module(bit, kg)->n_expert;
+        }
+        if (((md >> bit) & 1u) && dd->second.a[bit] != nullptr) {
+            t.dn = (const uint8_t*) dd->second.a[bit];
+            t.s_dn = ld->second.scale[bit];
+            if (rank) *rank = ld->second.rank[bit];
+            if (n_expert) *n_expert = host_module(bit, kd)->n_expert;
+        }
+        if (t.gu == nullptr && t.dn == nullptr) continue;   // (a retired adapter's stale bit)
+        if (n >= max) throw std::runtime_error("lora: more expert tables on layer " + std::to_string(layer) + " than the caller takes");
+        out[n++] = t;
+    }
+    return n;
 }
 
 uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le) {
