@@ -19,7 +19,8 @@ union DmPeerShared {
 // MIX: the GDN mixer split's item (a build of its own, so the window without the split keeps its kernel)
 // TILE: the experts run on the tensor-core tiles (dm_tile_experts) over f16 rows from CUDA0 instead of q8_1 rows (a build
 // of its own for the a-variant architecture: every layer the window serves is NVFP4, 2048 wide with 512 rows)
-// MINB: the blocks an SM its registers are bounded for (3: --exp kq_rows bit 16, the residency its shared memory allows)
+// MINB: the blocks an SM its registers are bounded for (3: --exp kq_rows bit 16, the residency its shared memory allows;
+// that build alone has the kq_rows paths, so the peer's bits 1, 2 and 4 need bit 16)
 template<bool Q2, bool MIX, bool TILE, int MINB = 4>
 __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : MINB) dm_peer_kernel(DmPeerArgs a) {
     __shared__ DmPeerShared su;
@@ -232,7 +233,7 @@ __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : MINB) dm_peer_kernel(Dm
                 dm_tile_experts(std::bool_constant<TILE>{}, sm, (const uint16_t*) xq, a.lay[layer], (uint16_t*) gate, a.rows_m,
                                 done, blockIdx.x, nb, &w, tsmem);
             else
-                dm_experts_any<Q2>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w);
+                dm_experts_any<Q2, MINB != 4>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w);
         }
         stamp(s, 3);
         __threadfence_system();

@@ -206,7 +206,7 @@ __global__ void __launch_bounds__(kDmThreads, MINB) dm_test_kernel(NativeExpertL
         sm.dst[i] = dst[i];
     }
     __syncthreads();
-    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2);
+    dm_experts_any<false, MINB != 4>(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2);   // 4: as the window kernel
     if (dm_arrive(sync, gridDim.x, sync + 1, n_groups)) sync[0] = 0u;
 }
 

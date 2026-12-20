@@ -123,8 +123,9 @@ struct DmGuItems {
     int ng, nrb;
 };
 
-// dm_experts_gu: the block's gate/up items.
-template<int TG, bool Q2 = false, int TU = TG>
+// dm_experts_gu: the block's gate/up items.  KQ: the --exp kq_rows paths are compiled in (the peer kernel's bit 16
+// build, so the window kernel without it keeps its code and registers)
+template<int TG, bool Q2 = false, int TU = TG, bool KQ = false>
 __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_1* __restrict__ xq,
                                                    const NativeExpertLayout& L, float* gate, float* up,
                                                    unsigned int* done, int b, int nb, bool gu2) {
@@ -143,7 +144,7 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
     const int nrb = (int) ((2 * L.n_ff + ir - 1) / ir);
     for (int it = b; it < ng * nrb; it += nb) {
         const int g = it / nrb, rb = it - g * nrb;
-        if constexpr (TG == TU && (TG == 12 || TG == 13 || TG == 14)) {   // --exp kq_rows bit 4: the next item's row into L2
+        if constexpr (KQ && TG == TU && (TG == 12 || TG == 13 || TG == 14)) {   // --exp kq_rows bit 4: the next item's row into L2
             const int it2 = it + nb;
             if ((L.kq & 4) && it2 < ng * nrb) {
                 const int g2i = it2 / nrb, row2 = (it2 - g2i * nrb) * GU_ROWS + warp;
@@ -161,11 +162,11 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
                     gu2::pair_gu<TG, TU>((const uint8_t*) sm.gptr[g], row, sm.start[g], sm.start[g + 1], sm.tok, xq, L,
                                          gate, up, s_grid, lane);
             } else {
-                dm_gu_item<TG, SG, TU>((const uint8_t*) sm.gptr[g], sm.start[g], sm.start[g + 1], sm.tok, xq, L, rb,
+                dm_gu_item<TG, SG, TU, KQ>((const uint8_t*) sm.gptr[g], sm.start[g], sm.start[g + 1], sm.tok, xq, L, rb,
                                        gate, up, s_grid, warp, lane);
             }
         } else {
-            dm_gu_item<TG, SG, TU>((const uint8_t*) sm.gptr[g], sm.start[g], sm.start[g + 1], sm.tok, xq, L, rb, gate,
+            dm_gu_item<TG, SG, TU, KQ>((const uint8_t*) sm.gptr[g], sm.start[g], sm.start[g + 1], sm.tok, xq, L, rb, gate,
                                    up, s_grid, warp, lane);
         }
         __threadfence();
@@ -175,8 +176,8 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
     return {ng, nrb};
 }
 
-// dm_experts_down: the block's down items, each group's after its gate/up items are counted in done[g].
-template<int TD>
+// dm_experts_down: the block's down items, each group's after its gate/up items are counted in done[g].  KQ: as dm_experts_gu.
+template<int TD, bool KQ = false>
 __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpertLayout& L, float* gate, float* up,
                                                 float* out, unsigned int* done, int b, int nb, DmGuItems gu,
                                                 const DmWatch* watch) {
@@ -188,7 +189,7 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
     for (int it = b; it < ng * nsp; it += nb) {
         const int g = it / nsp, sp = it - g * nsp;
         const int e0 = sm.start[g], e1 = sm.start[g + 1];
-        if constexpr (TD == 12 || TD == 13 || TD == 14) {   // --exp kq_rows bit 4: the spans into L2 before the waits
+        if constexpr (KQ && (TD == 12 || TD == 13 || TD == 14)) {   // --exp kq_rows bit 4: the spans into L2 before the waits
             if (L.kq & 4)
                 for (int k = it == b ? 0 : 1; k < 2; ++k) {
                     const int it2 = it + k * nb;
@@ -227,7 +228,7 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
                 __syncthreads();
             }
             bool sub8 = false;
-            if constexpr (TD == 12 || TD == 13 || TD == 14) {   // --exp kq_rows bit 2: 32 rows a pass, eight lanes a row (the same bits)
+            if constexpr (KQ && (TD == 12 || TD == 13 || TD == 14)) {   // --exp kq_rows bit 2: 32 rows a pass, eight lanes a row (the same bits)
                 if ((L.kq & 2) && L.n_ff == 512) {
                     sub8 = true;
                     for (int h = 0; h < kDmSpan / 32; ++h)
@@ -296,7 +297,7 @@ __device__ __forceinline__ bool dm_formats_built(const NativeExpertLayout& L) {
 
 // dm_experts for the layer's formats, whichever built combination they are: the gate/up phase of its gate/up formats,
 // then the down phase of its down format.
-template<bool Q2 = false>
+template<bool Q2 = false, bool KQ = false>
 __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeExpertLayout& L, float* gate, float* up,
                                float* out, unsigned int* done, int b, int nb, bool gu2 = false,
                                const DmWatch* watch = nullptr) {
@@ -305,21 +306,21 @@ __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeE
     if (L.up_type != L.gu_type) {
         switch (L.gu_type * 100 + L.up_type) {
 #define DM_MIX_GU(TG, TU, TD) \
-            case TG * 100 + TU: gu = dm_experts_gu<TG, Q2, TU>(sm, xq, L, gate, up, done, b, nb, gu2); break;
+            case TG * 100 + TU: gu = dm_experts_gu<TG, Q2, TU, KQ>(sm, xq, L, gate, up, done, b, nb, gu2); break;
             DM_MIX(DM_MIX_GU)
 #undef DM_MIX_GU
             default: break;
         }
     } else {
         switch (L.gu_type) {
-#define DM_GU_CASE(TG) case TG: gu = dm_experts_gu<TG, Q2>(sm, xq, L, gate, up, done, b, nb, gu2); break;
+#define DM_GU_CASE(TG) case TG: gu = dm_experts_gu<TG, Q2, TG, KQ>(sm, xq, L, gate, up, done, b, nb, gu2); break;
             DM_GU_FMTS(DM_GU_CASE)
 #undef DM_GU_CASE
             default: break;
         }
     }
     switch (L.d_type) {
-#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch); break;
+#define DM_D_CASE(TD) case TD: dm_experts_down<TD, KQ>(sm, L, gate, up, out, done, b, nb, gu, watch); break;
         DM_D_FMTS(DM_D_CASE)
 #undef DM_D_CASE
         default: break;

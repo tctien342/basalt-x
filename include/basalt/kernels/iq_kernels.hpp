@@ -72,7 +72,8 @@ struct NativeExpertLayout {
     /// bit 2: down rows at n_ff 512 eight lanes a row (row_dot_sub8), 32 rows a block pass;
     /// bit 4: the peer's expert items prefetch the block's next item's weights into L2 at item start;
     /// bit 8: CUDA0's grouped gate/up and down kernels prefetch the next strided group's rows the same way.
-    /// bit 16 (host side, dec_moe_host.cuh dm_peer_fn): the peer kernel's registers bounded for 3 blocks an SM, not 4.
+    /// bit 16 (host side, dec_moe_host.cuh dm_peer_fn): the peer kernel's registers bounded for 3 blocks an SM, not 4;
+    /// only that build has the peer's bit 1, 2 and 4 paths (the default build keeps prod's code and registers).
     /// Prefetches feed no arithmetic, so every bit keeps the bits.
     int kq = 0;
 };

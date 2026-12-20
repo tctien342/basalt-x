@@ -60,7 +60,8 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
 }
 
 // TU: the up rows' type; a mixed layer's up rows read their grid from the device table (s_grid is the gate's)
-template<int TG, bool STAGE_GRID, int TU = TG>
+// KQ: the --exp kq_rows paths compiled in (dm_experts_gu's KQ)
+template<int TG, bool STAGE_GRID, int TU = TG, bool KQ = false>
 __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, const int32_t* __restrict__ ent_tok,
                                            const block_q8_1* __restrict__ xq, const NativeExpertLayout& L, int rb,
                                            float* __restrict__ gate, float* __restrict__ up, const uint32_t* s_grid,
@@ -75,7 +76,7 @@ __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, 
         }
     }
     // a uniform layer's gate and up rows are contiguous in the blob: row `row` is at row * gu_row
-    if constexpr (TG == TU && (TG == 12 || TG == 13 || TG == 14)) {   // --exp kq_rows bit 1: n_embd 2048 unrolled, the same bits
+    if constexpr (KQ && TG == TU && (TG == 12 || TG == 13 || TG == 14)) {   // --exp kq_rows bit 1: n_embd 2048 unrolled, the same bits
         if ((L.kq & 1) && L.n_embd == 2048) {
             dm_gu_row<TG, STAGE_GRID, 8 * Fmt<TG>::ipb>(blob + (size_t) row * L.gu_row, row, e0, e1, ent_tok, xq, L, gate, up,
                                                          s_grid, lane, (unsigned long long) blob);
