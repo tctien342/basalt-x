@@ -208,6 +208,10 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         o.lora_files.emplace_back(v.substr(0, eq), v.substr(eq + 1));
         break;
     }
+    case Flag::lora_lazy: o.lora_lazy = true; break;
+    case Flag::lora_pin: o.lora_pin.push_back(text); break;
+    case Flag::lora_idle_s: o.lora_idle_s = (int) value.number; break;
+    case Flag::lora_r_cap: o.lora_r_cap = (int) value.number; break;
     case Flag::loop: o.loop_file = text; break;
     case Flag::loop_depth: o.loop_depth = (int) value.number; break;
     case Flag::loop_seats: o.loop_seats = (int) value.number; break;

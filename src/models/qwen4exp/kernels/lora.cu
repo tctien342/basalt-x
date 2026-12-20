@@ -1,11 +1,15 @@
 // src/models/qwen4exp/kernels/lora.cu - see include/basalt/models/qwen4exp/kernels/lora.hpp.
 #include "basalt/core/device_copy.hpp"
+#include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/lora_file.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
 #include <cuda_runtime.h>
 
+#include <algorithm>
+#include <cstdint>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -57,7 +61,30 @@ int g_head_n = 0, g_head_v = 0;
 int g_max_r = 0;
 int g_ab_v = 0;                                      // the widest in_proj_a/b module's out (the delta rows' width)
 std::mutex g_mu;                                     // replicate runs from each stage's thread
-std::map<int, ModParams> g_dev[kDevices];            // process lifetime; never changed after a capture reads it
+std::map<int, ModParams> g_dev[kDevices];            // process lifetime; never changed after a capture reads it (the pool rebuilds it on an ADD, and the caller drops the graphs)
+
+// ---- the pool (--lora-lazy): each adapter's tables in one reserved range per device, backed while the adapter is loaded
+struct Piece { uint64_t off = 0, len = 0; unsigned long long handle = 0; };
+struct DevImg {
+    uint8_t* va = nullptr;       // the range (cuMemAddressReserve), for the adapter's lifetime
+    uint64_t span = 0;
+    std::vector<Piece> pieces;   // the backed parts, sorted by offset
+};
+struct Img {                     // one adapter's tables: every module's A then B, 256-byte aligned, the head last
+    uint64_t bytes = 0;
+    std::map<int, uint64_t> off; // module key -> offset of its A
+    std::map<int, DevImg> dev;   // per device
+};
+struct DevRanges {               // what a device runs: the layers the stages registered, and the head
+    std::vector<std::pair<int64_t, int64_t>> layers;
+    bool head = false;
+};
+bool g_lazy = false;
+int g_rcap = 0;                  // the packed rank the scratch is sized for
+uint32_t g_boot = 0;             // the bits mapped as their device's modules arrive (pinned)
+bool g_boot_layers = false, g_boot_head = false;   // what the start had: the buffers a later ADD needs exist for these only
+Img g_img[kAdapters];
+DevRanges g_dr[kDevices];
 
 int cur_device() {
     int d = -1;
@@ -406,6 +433,214 @@ const ModParams* module_of(int kind, int64_t layer, const uint32_t* row_masks, u
     return &it->second;
 }
 
+// ---- the pool's tables
+struct DevGuard {   // the current device, put back
+    int prev = -1;
+    explicit DevGuard(int d) {
+        if (cudaGetDevice(&prev) != cudaSuccess) prev = -1;
+        if (d != prev) (void) cudaSetDevice(d);
+    }
+    ~DevGuard() {
+        if (prev >= 0) (void) cudaSetDevice(prev);
+    }
+};
+
+uint64_t round_up(uint64_t x, uint64_t a) { return (x + a - 1) / a * a; }
+uint64_t mod_bytes(const LoraModuleHost& m) { return ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256; }
+
+const LoraModuleHost* host_module(int bit, int key) {
+    const auto it = g_host.find(key);
+    if (it == g_host.end()) return nullptr;
+    for (const LoraModuleHost& m : it->second)
+        if (m.bit == bit) return &m;
+    return nullptr;
+}
+
+// the adapter's image: its modules by layer then kind, the head last; offsets never change while the adapter is registered
+void plan_img(int bit) {
+    Img& im = g_img[bit];
+    im.bytes = 0;
+    im.off.clear();
+    std::vector<std::pair<std::pair<int64_t, int>, int>> order;   // ((layer, kind), key)
+    for (const auto& kv : g_host)
+        for (const LoraModuleHost& m : kv.second)
+            if (m.bit == bit) order.push_back({{m.layer < 0 ? INT64_MAX : m.layer, m.kind}, kv.first});
+    std::sort(order.begin(), order.end());
+    for (const auto& o : order) {
+        im.off[o.second] = im.bytes;
+        im.bytes += mod_bytes(*host_module(bit, o.second));
+    }
+}
+
+bool key_on(int d, int key) {
+    const int64_t layer = key % 4096 - 1;
+    if (layer < 0) return g_dr[d].head;
+    for (const auto& r : g_dr[d].layers)
+        if (layer >= r.first && layer < r.second) return true;
+    return false;
+}
+
+// the page-rounded [lo, hi) of the adapter's tables on device d; false when it has none there.  d is the current device.
+bool hull(int bit, int d, uint64_t gran, uint64_t& lo, uint64_t& hi) {
+    bool any = false;
+    uint64_t a = 0, b = 0;
+    for (const auto& kv : g_img[bit].off) {
+        if (!key_on(d, kv.first)) continue;
+        const uint64_t e = kv.second + mod_bytes(*host_module(bit, kv.first));
+        a = any ? std::min(a, kv.second) : kv.second;
+        b = any ? std::max(b, e) : e;
+        any = true;
+    }
+    lo = a / gran * gran;
+    hi = round_up(b, gran);
+    return any;
+}
+
+uint64_t pieces_bytes(const DevImg& di) {
+    uint64_t n = 0;
+    for (const Piece& p : di.pieces) n += p.len;
+    return n;
+}
+
+// the adapter's range on device d (the current device): reserved once, for the adapter's lifetime
+bool ensure_va(int bit, int d, std::string& err) {
+    DevImg& di = g_img[bit].dev[d];
+    if (di.va != nullptr) return true;
+    const uint64_t gran = basalt::core::vmm::granularity();
+    if (gran == 0 || !basalt::core::vmm::supported()) {
+        err = "lora: virtual memory management is not available on CUDA" + std::to_string(d);
+        return false;
+    }
+    di.span = round_up(std::max<uint64_t>(g_img[bit].bytes, 1), gran);
+    di.va = basalt::core::vmm::reserve(di.span);
+    if (di.va == nullptr) {
+        err = "lora: no address space for " + std::to_string(di.span >> 20) + " MiB of adapter weights on CUDA" + std::to_string(d);
+        return false;
+    }
+    return true;
+}
+
+// device d's ModParams: the layouts with each adapter's pointers into its range.  d is the current device.
+bool rebuild_dev(int d, std::string& err) {
+    std::map<int, ModParams> fresh;
+    for (const auto& kv : g_layout) {
+        if (kv.second.mask == 0 || !key_on(d, kv.first)) continue;
+        ModParams p = kv.second;
+        for (uint32_t mm = kv.second.mask; mm != 0; mm &= mm - 1) {
+            const int bit = __builtin_ctz(mm);
+            if (g_img[bit].off.count(kv.first) == 0) continue;   // (a retired adapter's stale bit: never in a row's mask)
+            if (!ensure_va(bit, d, err)) return false;
+            const uint8_t* base = g_img[bit].dev[d].va + g_img[bit].off.at(kv.first);
+            p.a[bit] = (const uint16_t*) base;
+            p.b[bit] = (const uint16_t*) (base + (size_t) kv.second.rank[bit] * kv.second.N * 2);
+        }
+        fresh[kv.first] = p;
+    }
+    g_dev[d] = std::move(fresh);
+    return true;
+}
+
+// back and fill the adapter's tables on device d (the current device); the parts already backed stay
+bool map_img(int bit, int d, std::string& err) {
+    const uint64_t gran = basalt::core::vmm::granularity();
+    uint64_t lo = 0, hi = 0;
+    if (gran == 0 || !hull(bit, d, gran, lo, hi)) return true;   // (no modules of the adapter run here)
+    if (!ensure_va(bit, d, err)) return false;
+    DevImg& di = g_img[bit].dev[d];
+    std::vector<Piece> added;
+    bool ok = true;
+    const auto back = [&](uint64_t a, uint64_t b) {
+        bool oom = false;
+        const unsigned long long h = basalt::core::vmm::map(di.va + a, b - a, &oom);
+        if (h == 0) {
+            err = oom ? "lora: no device memory for " + std::to_string((b - a) >> 20) + " MiB of adapter weights on CUDA" + std::to_string(d)
+                      : "lora: mapping the adapter weights on CUDA" + std::to_string(d) + " failed";
+            return false;
+        }
+        added.push_back({a, b - a, h});
+        return true;
+    };
+    uint64_t cur = lo;
+    for (const Piece& p : di.pieces) {
+        if (p.off + p.len <= cur) continue;
+        if (p.off >= hi) break;
+        if (p.off > cur) ok = ok && back(cur, p.off);
+        cur = std::max(cur, p.off + p.len);
+    }
+    if (ok && cur < hi) ok = back(cur, hi);
+    if (!ok) {
+        for (const Piece& p : added) (void) basalt::core::vmm::unmap(di.va + p.off, p.len, p.handle);
+        return false;
+    }
+    for (const Piece& p : added) di.pieces.push_back(p);
+    std::sort(di.pieces.begin(), di.pieces.end(), [](const Piece& x, const Piece& y) { return x.off < y.off; });
+    for (const auto& kv : g_img[bit].off) {
+        if (!key_on(d, kv.first)) continue;
+        const LoraModuleHost& m = *host_module(bit, kv.first);
+        uint8_t* a = di.va + kv.second;
+        if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
+            basalt::core::device_copy(a + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+            err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
+        }
+    }
+    if (cudaDeviceSynchronize() != cudaSuccess) {   // (a pageable copy may still be on its way: no window reads the tables before they are whole)
+        err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    return true;
+}
+
+bool unmap_img(int bit, int d, std::string& err) {
+    DevImg& di = g_img[bit].dev[d];
+    bool ok = true;
+    for (const Piece& p : di.pieces) ok = basalt::core::vmm::unmap(di.va + p.off, p.len, p.handle) && ok;
+    di.pieces.clear();
+    if (!ok) err = "lora: unmapping the adapter weights on CUDA" + std::to_string(d) + " failed";
+    return ok;
+}
+
+// the layouts again from the host copies (mask, offsets, packed widths): after a retired adapter's modules are gone
+void relayout() {
+    std::map<int, ModParams> fresh;
+    int max_r = 0;
+    for (const auto& kv : g_host) {
+        ModParams p{};
+        for (const LoraModuleHost& m : kv.second) {
+            p.N = m.in;
+            p.V = m.out;
+            p.mask |= 1u << m.bit;
+            p.rank[m.bit] = m.rank;
+            p.off[m.bit] = p.R;
+            p.scale[m.bit] = m.scale;
+            p.R += m.rank;
+        }
+        if (p.mask != 0) {
+            max_r = std::max(max_r, p.R);
+            fresh[kv.first] = p;
+        }
+    }
+    g_layout = std::move(fresh);
+    g_max_r = max_r;
+}
+
+// a device's modules arrive (a stage's init): register its layers or its head, build its tables, back the pinned adapters
+bool replicate_lazy(int d, int64_t lb, int64_t le, bool head, std::string& err, uint64_t* bytes) {
+    if (bytes) *bytes = 0;
+    if (head) g_dr[d].head = true;
+    else if (std::find(g_dr[d].layers.begin(), g_dr[d].layers.end(), std::make_pair(lb, le)) == g_dr[d].layers.end())
+        g_dr[d].layers.emplace_back(lb, le);
+    if (!rebuild_dev(d, err)) return false;
+    uint64_t resident = 0;
+    for (uint32_t mm = g_boot; mm != 0; mm &= mm - 1) {
+        const int bit = __builtin_ctz(mm);
+        if (!map_img(bit, d, err)) return false;
+        resident += pieces_bytes(g_img[bit].dev[d]);
+    }
+    if (bytes) *bytes = resident;
+    return true;
+}
+
 }  // namespace
 
 void lora_register(const std::vector<std::string>& names, uint32_t runnable) {
@@ -452,11 +687,12 @@ bool lora_head_replicate(int64_t n_embd, int64_t n_vocab, std::string& err) {
     const int d = cur_device();
     if (d < 0) { err = "lora: unsupported CUDA device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
+    if (g_lazy) return replicate_lazy(d, 0, 0, true, err, nullptr);
     return upload(d, {key_of(kHeadKind, -1)}, err, nullptr);
 }
 
 // the widest module's packed rank, or the widest pair's of one input
-static int widest_r() {
+static int widest_exact() {
     int r = g_max_r;
     for (const auto& kv : g_layout) {
         const int p = partner_of(kv.first / 4096);
@@ -465,6 +701,8 @@ static int widest_r() {
     }
     return r;
 }
+// (the pool sizes the scratch once for its cap, so an ADD moves no buffer and no offset inside one)
+static int widest_r() { return g_lazy ? std::max(g_rcap, widest_exact()) : widest_exact(); }
 
 int64_t lora_head_scratch_floats(int T) { return (int64_t) T * (widest_r() + 1) + (int64_t) 2 * T * g_ab_v; }
 
@@ -510,10 +748,14 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
     const int d = cur_device();
     if (d < 0) { err = "lora: unsupported CUDA device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
+    if (g_lazy) return replicate_lazy(d, lb, le, false, err, bytes);
     return upload(d, keys, err, bytes);
 }
 
-int64_t lora_scratch_floats(int T) { return lora_kv_mask() == 0 ? 0 : (int64_t) T * (g_max_r + 1); }
+int64_t lora_scratch_floats(int T) {
+    if (g_lazy) return g_boot_layers ? (int64_t) T * (std::max(g_max_r, g_rcap) + 1) : 0;
+    return lora_kv_mask() == 0 ? 0 : (int64_t) T * (g_max_r + 1);
+}
 
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
                 const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only, int ldy) {
@@ -551,6 +793,155 @@ void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, 
         ms[i] = &own[i];
     }
     if (nm > 0) launch_group(ms, ys, nm, x, nullptr, kLoraInF32, T, row_masks, uniform, scratch, stream);
+}
+
+// ---- the pool
+void lora_pool_enable(int r_cap, int ab_v) {
+    g_lazy = true;
+    g_rcap = std::max(r_cap, 1);
+    g_ab_v = std::max(g_ab_v, ab_v);
+}
+bool lora_pool_enabled() { return g_lazy; }
+void lora_pool_boot(uint32_t mask) { g_boot = mask; }
+
+void lora_pool_seal() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (int bit = 0; bit < kAdapters; ++bit) plan_img(bit);
+    g_rcap = std::max(g_rcap, widest_exact());
+    g_boot_layers = lora_kv_mask() != 0;
+    g_boot_head = lora_head_mask() != 0;
+}
+
+std::vector<LoraDevBytes> lora_pool_devices(int bit) {
+    std::vector<LoraDevBytes> out;
+    if (bit < 0 || bit >= kAdapters) return out;
+    std::lock_guard<std::mutex> lk(g_mu);
+    for (int d = 0; d < kDevices; ++d) {
+        if (!g_dr[d].head && g_dr[d].layers.empty()) continue;
+        const DevGuard on(d);
+        uint64_t lo = 0, hi = 0;
+        const uint64_t gran = basalt::core::vmm::granularity();
+        if (gran == 0 || !hull(bit, d, gran, lo, hi)) continue;
+        LoraDevBytes b;
+        b.dev = d;
+        b.bytes = hi - lo;
+        const auto it = g_img[bit].dev.find(d);
+        b.mapped = it == g_img[bit].dev.end() ? 0 : pieces_bytes(it->second);
+        out.push_back(b);
+    }
+    return out;
+}
+
+bool lora_pool_map(int bit, int dev, std::string& err) {
+    if (bit < 0 || bit >= kAdapters || dev < 0 || dev >= kDevices) { err = "lora: no such adapter or device"; return false; }
+    std::lock_guard<std::mutex> lk(g_mu);
+    const DevGuard on(dev);
+    return map_img(bit, dev, err);
+}
+
+bool lora_pool_unmap(int bit, int dev, std::string& err) {
+    if (bit < 0 || bit >= kAdapters || dev < 0 || dev >= kDevices) { err = "lora: no such adapter or device"; return false; }
+    std::lock_guard<std::mutex> lk(g_mu);
+    const DevGuard on(dev);
+    return unmap_img(bit, dev, err);
+}
+
+int lora_pool_modules(int bit, std::string& kinds) {
+    kinds.clear();
+    if (bit < 0 || bit >= kAdapters) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    int n = 0;
+    std::vector<int> seen;
+    for (const auto& kv : g_host)
+        for (const LoraModuleHost& m : kv.second)
+            if (m.bit == bit) {
+                ++n;
+                if (std::find(seen.begin(), seen.end(), m.kind) == seen.end()) {
+                    seen.push_back(m.kind);
+                    kinds += std::string(kinds.empty() ? "" : ",") + basalt::models::qwen4exp::lora::kind_name((uint32_t) m.kind);
+                }
+            }
+    return n;
+}
+
+bool lora_pool_serves(int64_t layer) {
+    for (int d = 0; d < kDevices; ++d)
+        if (key_on(d, key_of(layer < 0 ? 0 : 1, layer))) return true;
+    return false;
+}
+
+void lora_pool_forget(int bit) {
+    if (bit < 0 || bit >= kAdapters) return;
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::string err;
+    for (auto& kv : g_img[bit].dev) {
+        const DevGuard on(kv.first);
+        (void) unmap_img(bit, kv.first, err);
+        if (kv.second.va != nullptr) (void) basalt::core::vmm::release_range(kv.second.va, kv.second.span);
+    }
+    g_img[bit] = Img{};
+    for (auto it = g_host.begin(); it != g_host.end();) {
+        auto& v = it->second;
+        v.erase(std::remove_if(v.begin(), v.end(), [&](const LoraModuleHost& m) { return m.bit == bit; }), v.end());
+        it = v.empty() ? g_host.erase(it) : std::next(it);
+    }
+}
+
+bool lora_pool_add(std::vector<LoraModuleHost> modules, int bit, std::string& err, bool& changed) {
+    changed = false;
+    if (bit < 0 || bit >= kAdapters) { err = "lora: no such bit"; return false; }
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (!g_lazy) { err = "lora: ADD needs --lora-lazy"; return false; }
+    if (modules.empty()) { err = "lora: an adapter without modules"; return false; }
+    for (const LoraModuleHost& m : modules) {
+        if (m.bit != bit) { err = "lora: a module of another bit"; return false; }
+        if (m.layer < 0) {
+            if (!g_boot_head) { err = "lora: ADD of a head module: the engine started without a head adapter (no head hook is captured)"; return false; }
+            if (m.in != g_head_n || m.out != g_head_v) { err = "lora: the head module's width differs from the head's"; return false; }
+        } else {
+            if (!g_boot_layers) { err = "lora: ADD of a layer module: the engine started without layer adapters (no scratch or row masks exist)"; return false; }
+            bool on = false;
+            for (int d = 0; d < kDevices && !on; ++d) on = key_on(d, key_of(m.kind, m.layer));
+            if (!on) { err = "lora: layer " + std::to_string(m.layer) + " is run on no device"; return false; }
+        }
+    }
+    // the stale modules of a retired adapter that held this bit (forgotten: its host copy is gone) leave the layouts now; then the new ones join
+    changed = true;
+    relayout();
+    bool ok = true;
+    for (LoraModuleHost& m : modules) {
+        ok = ok && add_module(std::move(m), err);
+        if (!ok) break;
+    }
+    if (ok && widest_exact() > g_rcap) {
+        err = "lora: the packed rank " + std::to_string(widest_exact()) + " is over the scratch's " + std::to_string(g_rcap) + " (--lora-r-cap)";
+        ok = false;
+    }
+    if (ok) plan_img(bit);
+    for (int d = 0; ok && d < kDevices; ++d) {
+        if (!g_dr[d].head && g_dr[d].layers.empty()) continue;
+        const DevGuard on(d);
+        ok = rebuild_dev(d, err);
+    }
+    if (ok) return true;
+    // back to without the adapter
+    for (auto& kv : g_img[bit].dev) {
+        const DevGuard on(kv.first);
+        std::string ignore;
+        (void) unmap_img(bit, kv.first, ignore);
+        if (kv.second.va != nullptr) (void) basalt::core::vmm::release_range(kv.second.va, kv.second.span);
+    }
+    g_img[bit] = Img{};
+    for (auto& kv : g_host) kv.second.erase(std::remove_if(kv.second.begin(), kv.second.end(), [&](const LoraModuleHost& m) { return m.bit == bit; }), kv.second.end());
+    for (auto it = g_host.begin(); it != g_host.end();) it = it->second.empty() ? g_host.erase(it) : std::next(it);
+    relayout();
+    for (int d = 0; d < kDevices; ++d) {
+        if (!g_dr[d].head && g_dr[d].layers.empty()) continue;
+        const DevGuard on(d);
+        std::string ignore;
+        (void) rebuild_dev(d, ignore);
+    }
+    return false;
 }
 
 uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le) {

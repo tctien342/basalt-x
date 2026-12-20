@@ -76,4 +76,6 @@ inline constexpr int64_t prefill_until = 0;
 inline constexpr int spec_corrupt = 0;
 inline constexpr int loop_depth = 1;
 inline constexpr int loop_seats = 0;
+inline constexpr int lora_idle_s = 600;
+inline constexpr int lora_r_cap = 1024;
 }  // namespace basalt::model::flag_default

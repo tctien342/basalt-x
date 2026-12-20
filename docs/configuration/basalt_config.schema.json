@@ -262,7 +262,11 @@
     "loop": {"type": ["string", "number"]},
     "loop-depth": {"type": ["string", "number"]},
     "loop-seats": {"type": ["string", "number"]},
-    "loop-lora": {"type": ["string", "number"]}
+    "loop-lora": {"type": ["string", "number"]},
+    "lora-lazy": {"type": "boolean"},
+    "lora-pin": {"type": ["string", "number"]},
+    "lora-idle-s": {"type": ["string", "number"]},
+    "lora-r-cap": {"type": ["string", "number"]}
    }
   }
  }
