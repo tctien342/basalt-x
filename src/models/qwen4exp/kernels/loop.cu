@@ -1008,7 +1008,7 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
         return false;
     }
     const uint8_t* d = (const uint8_t*) base;
-    const auto at = [&](size_t off) { return d != nullptr ? d + off : nullptr; };   // (header only: null weight pointers)
+    const auto wptr = [&](size_t off) { return d != nullptr ? d + off : nullptr; };   // (header only: null weight pointers)
     LoopDev dev;
     dev.semantics = sem;
     dev.passes = passes;
@@ -1020,19 +1020,19 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
     dev.core_start = (int) h[2];
     dev.core_end = (int) h[3];
     dev.omega = omega;
-    dev.norm_s = (const float*) at(o_ns);
-    dev.norm_a = (const float*) at(o_na);
-    dev.entry_a = (const uint16_t*) at(o_ea);
-    dev.entry_b = (const uint16_t*) at(o_eb);
-    dev.gs = (const float*) at(o_gs);
-    dev.gm = (const float*) at(o_gm);
+    dev.norm_s = (const float*) wptr(o_ns);
+    dev.norm_a = (const float*) wptr(o_na);
+    dev.entry_a = (const uint16_t*) wptr(o_ea);
+    dev.entry_b = (const uint16_t*) wptr(o_eb);
+    dev.gs = (const float*) wptr(o_gs);
+    dev.gm = (const float*) wptr(o_gm);
     for (int m = 0; m < n_mix; ++m) {
         dev.mix_layer[m] = (int) layers[m];
-        dev.mix[m].norm = (const float*) at(o_m[m][0]);
-        dev.mix[m].a = (const uint16_t*) at(o_m[m][1]);
-        dev.mix[m].b = (const uint16_t*) at(o_m[m][2]);
-        dev.mix[m].gamma = (const float*) at(o_m[m][3]);
-        dev.mix[m].opd = (const float*) at(o_m[m][4]);
+        dev.mix[m].norm = (const float*) wptr(o_m[m][0]);
+        dev.mix[m].a = (const uint16_t*) wptr(o_m[m][1]);
+        dev.mix[m].b = (const uint16_t*) wptr(o_m[m][2]);
+        dev.mix[m].gamma = (const float*) wptr(o_m[m][3]);
+        dev.mix[m].opd = (const float*) wptr(o_m[m][4]);
     }
     dev.base = base;
     dev.base_owned = mem == nullptr;
