@@ -2,6 +2,9 @@
 #include "basalt/models/qwen4exp/serve/usage_counts.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
+#include "tier_profile.hpp"
+
+#include <cstdio>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -755,6 +758,23 @@ int Engine::init_tiers() {
                                  "--adapt-swaps above 0) and an expert profile: nothing will be saved");
         else
             heat.assign(drive.d.usage.size(), 0.0);
+    }
+    // --exp heat_only=1 (with --expert-profile-save): the decode routing is counted into heat_counts (not `usage`,
+    // which other choices read) and saved every --expert-profile-save-every minutes, with no adaptive round and no
+    // other change; an existing <save>.heat of this shape is the starting heat, so restarts add up
+    // (with the adaptive tier on, its rounds fold the decayed counts into heat: use heat_all there, not heat_only)
+    if (!o.expert_profile_save.empty() && basalt::core::exp_flag("heat_only", 0) != 0 && !drive.d.usage.empty())
+        basalt::log::warn("basalt serve", "--exp heat_only is for --adapt-every 0 (heat_all with the adaptive tier): ignored");
+    if (!o.expert_profile_save.empty() && heat.empty() && drive.d.usage.empty() &&
+        basalt::core::exp_flag("heat_only", 0) != 0 && !host_res.empty()) {
+        const size_t n = (size_t) (g.n_layers * g.n_expert);
+        heat.assign(n, 0.0);
+        drive.d.heat_counts.assign(n, 0.0f);
+        const std::string hp = o.expert_profile_save + ".heat";
+        if (read_heat_file(hp, n, heat))
+            basalt::log::info("basalt serve", "heat_only: continuing the heat of %s", hp.c_str());
+        basalt::log::info("basalt serve", "heat_only: decode routing counted for %s every %.1f min, no adaptive swaps",
+                          o.expert_profile_save.c_str(), o.expert_profile_save_min);
     }
     profile_saved_at = Clock::now();
     adapt_stream = nullptr;

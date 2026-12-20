@@ -122,6 +122,9 @@ struct ExpertDispatch {
     /// Decayed routing counts per (layer, expert) during decode (sized by the caller; empty = off), which the driver
     /// uses to swap the most-routed missing experts into the VRAM tier between rounds.
     std::vector<float> usage;
+    /// --exp heat_only: plain routing counts per (layer, expert) for --expert-profile-save's heat, apart from `usage`
+    /// (which other choices read) and never decayed; empty = off.  The engine folds them into its heat at each save.
+    std::vector<float> heat_counts;
     int64_t multi_misses = 0;      ///< distinct (layer, expert) pairs the CPU computed in verify windows
     int64_t multi_entries = 0;     ///< routed (token, expert) entries the CPU served in verify windows
     int64_t cpu_layers = 0;        ///< verify-window layers with any CPU job (the others need no CPU pool wait)
