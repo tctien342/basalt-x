@@ -37,6 +37,7 @@ ALIASES = {"q-base": [], "q-uncen": ["ucen"],
            "auto": {"router": {"arm": "system-1.5", "choices": CHOICES}},
            "auto-uncen": {"router": {"arm": "system-1.5", "choices": UNCEN_CHOICES, "threshold": 0.5, "timeout_s": 2}}}
 PLAN = lora.parse_plan(ADAPTERS, ALIASES)
+PLAN_CACHE = lora.parse_plan(ADAPTERS, {**ALIASES, "auto": {"router": {"arm": "system-1.5", "choices": CHOICES, "cache": True}}})
 BLOCK = {"default": "system-1.5", "max_slots": 2, "arms": {
     "system-1.5": {"alias": "qwen4-decision-system15", "calibration": {"temperature_choice": 1.0}}}}
 INFO = {"text_prompt": 1, "lora": "d15:r,multilingual:r,antislop:r,pi-agent:r", "pfbase": 1, "ucen": 1}
@@ -117,37 +118,47 @@ class Variants(unittest.TestCase):
 
 
 class View(unittest.TestCase):
-    def test_facts_and_the_latest_user_message(self):
+    def test_the_view_is_short(self):
         tools = [{"name": f"t{i}"} for i in range(5)]
         v = auto_route.view([{"role": "system", "content": "sys"}, {"role": "user", "content": "first"},
                              {"role": "assistant", "content": "ok"}, {"role": "user", "content": "fix the bug in main.py please, it fails on empty input"}], tools)
-        self.assertIn("tools offered: yes (5: t0, t1, t2, ...)", v)
-        self.assertIn("images: 0", v)
-        self.assertIn("non-ASCII letters in the message: 0%", v)
-        self.assertIn("user turns so far: 2", v)
-        self.assertIn("last message: the user's", v)
-        self.assertTrue(v.endswith("<<<\nfix the bug in main.py please, it fails on empty input\n>>>"))
-        self.assertNotIn("previous answer", v)
-        self.assertIn("tools offered: no", auto_route.view([{"role": "user", "content": "hi there, how are you today?"}], None))
+        self.assertEqual(v, "tools: t0, t1, t2 (+2)\nUser:\n<<<\nfix the bug in main.py please, it fails on empty input\n>>>")
+        self.assertEqual(auto_route.view([{"role": "user", "content": "hi there, how are you today?"}], None),
+                         "tools: none\nUser:\n<<<\nhi there, how are you today?\n>>>")
 
-    def test_language_images_tool_results_cut_and_short_messages(self):
+    def test_images_tool_results_cut_and_short_messages(self):
         v = auto_route.view([{"role": "user", "content": [{"type": "text", "text": "Xin chào các bạn, hôm nay thế nào?"},
                                                            {"type": "image_url", "image_url": {"url": "x"}}]}], None)
         self.assertIn("images: 1", v)
-        self.assertRegex(v, r"non-ASCII letters in the message: [1-9]\d?%")
+        self.assertIn("Xin chào các bạn", v)
         v = auto_route.view([{"role": "user", "content": "first"}, {"role": "assistant", "content": "x\ny"},
                              {"role": "user", "content": "run it"}, {"role": "assistant", "content": ""},
                              {"role": "tool", "content": "done"}], [{"name": "bash"}])
-        self.assertIn("last message: a tool result", v)
-        self.assertIn("The assistant's previous answer began: x y", v)
-        long = "a" * 5000
-        v = auto_route.view([{"role": "user", "content": long}], None)
-        self.assertIn("a" * 800 + "\n[...]\n" + "a" * 400, v)
-        self.assertLess(len(v), 1500)
+        self.assertIn("the latest message is a tool result to answer", v)
+        self.assertIn("the assistant's previous answer began: x y", v)
+        v = auto_route.view([{"role": "user", "content": "a" * 5000}], None)
+        self.assertIn("a" * 400 + "\n[...]\n" + "a" * 200, v)
+        self.assertNotIn("a" * 401, v.replace("[...]", " ").split("\n")[3])
+        self.assertLess(len(v), 700)
 
     def test_the_question_lists_the_choices_in_order(self):
         q = auto_route.question(PLAN.aliases["auto"].route)[0]
-        self.assertEqual((q.type, q.keys, q.texts), ("choice", [c[0] for c in CHOICES], [c[1] for c in CHOICES]))
+        self.assertEqual((q.type, q.keys, q.texts, q.compact), ("choice", [c[0] for c in CHOICES], [c[1] for c in CHOICES], False))
+        self.assertIn("Options:\nA: general chat; the default", s1.render(q))
+
+    def test_with_cache_the_task_and_options_are_the_system_text(self):
+        route = PLAN_CACHE.aliases["auto"].route
+        self.assertTrue(route.cache)
+        self.assertFalse(PLAN.aliases["auto"].route.cache)
+        system = auto_route.system_text(route)
+        self.assertTrue(system.startswith(s1.SYSTEM["choice"] + "\n\nTask: " + auto_route.TASK))
+        self.assertTrue(system.endswith("\nA: general chat; the default\nB: coding and tool work\nC: creative writing\nD: Asian languages"))
+        q = auto_route.question(route)[0]
+        self.assertTrue(q.compact)
+        self.assertEqual(s1.render(q), "Answer (single letter A-D):")
+        self.assertNotIn("Task", s1.render(q))
+        with self.assertRaisesRegex(lora.AdapterError, "cache: true or false"):
+            lora.parse_plan(ADAPTERS, {"q-base": [], "q-x": [], "auto": {"router": {"arm": "a", "choices": CHOICES[:2], "cache": 1}}})
 
 
 class RouterEngine(FakeEngine):
@@ -216,7 +227,8 @@ class Http(unittest.TestCase):
         decision = [c for c in self.engine.calls if c["kw"].get("lora")][0]
         self.assertEqual(decision["kw"]["lora"], BIT["d15"])                    # asked as the arm's alias
         self.assertEqual(decision["sampling"]["_wread"], 0)
-        self.assertIn("Latest user message:", decision["text"])
+        self.assertIn("User:\n<<<\nhello there\n>>>", decision["text"])
+        self.assertIn("Task: " + auto_route.TASK, decision["text"].split("<|im_start|>user")[1])    # without cache: in the user turn
 
     def test_metrics_and_the_status_name(self):
         self.start()
@@ -296,8 +308,32 @@ class Http(unittest.TestCase):
         self.assertIn("data: [DONE]", raw)
         self.assertEqual(self.engine.order, ["decision", "chat"])
         self.assertEqual(self.engine.chats[-1], {"lora": BIT["pi-agent"], "pfbase": 1})
-        self.assertIn("tools offered: yes (1: bash)", self.engine.calls[0]["text"])
+        self.assertIn("tools: bash\nUser:", self.engine.calls[0]["text"])
         self.assertLess(self.engine.calls[0]["end"], time.monotonic())
+
+    def test_with_cache_two_turns_share_the_prefix_to_the_end_of_the_system_turn(self):
+        self.start(plan=PLAN_CACHE)
+        turns = ["What is the capital of Australia? One sentence.", "Write a four-line poem about the sea at dawn."]
+        for letter, content in zip("AC", turns):
+            self.engine.pick = prefer(letter)
+            self.chat(content=content)
+        self.assertEqual(self.engine.chats, [{}, {"lora": BIT["antislop"] | BIT["multilingual"], "pfbase": 1}])
+        first, second = self.engine.calls
+        marks = [c["sampling"]["_mark"] for c in (first, second)]
+        self.assertEqual(marks[0], marks[1])
+        heads = [c["text"].encode()[:m] for c, m in zip((first, second), marks)]
+        self.assertEqual(heads[0], heads[1])                                       # byte for byte, so token for token
+        self.assertTrue(heads[0].endswith(b"<|im_end|>\n"))
+        head = heads[0].decode()
+        self.assertIn(auto_route.TASK, head)
+        self.assertIn("D: Asian languages", head)
+        self.assertEqual(first["sampling"]["_affinity"], second["sampling"]["_affinity"])
+        for call, content in zip((first, second), turns):
+            rest = call["text"].encode()[marks[0]:].decode()
+            self.assertNotIn(auto_route.TASK, rest)
+            self.assertIn(content, rest)
+            self.assertIn("\n\nAnswer (single letter A-D):", rest)
+            self.assertLess(len(rest), 220)
 
     def test_auto_uncen_reads_with_ucen(self):
         self.start(info={"ucen": 1})

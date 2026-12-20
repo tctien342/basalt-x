@@ -12,9 +12,10 @@ import threading
 import time
 
 from serve.api import systemone
+from serve.api.systemone import LETTERS, SYSTEM
 
 PATH = "/auto-route"                    # the path its decision prompts are booked under
-HEAD_CHARS, TAIL_CHARS = 800, 400       # the latest user message, cut to its start and end
+HEAD_CHARS, TAIL_CHARS = 400, 200       # the latest user message, cut to its start and end
 SHORT_CHARS = 40                        # a shorter message ("continue") also shows the answer before it
 PREV_CHARS = 200
 TOOL_NAMES = 3
@@ -45,30 +46,41 @@ def cut(text: str) -> str:
 
 
 def view(messages: list[dict], tools: list[dict] | None) -> str:
-    """The request as the router sees it: facts, then the latest user message (cut)."""
+    """The request as the router sees it, short: the tools, what is not plain text (pictures, a tool result to answer), then the
+    latest user message (cut), and the assistant's last answer when that message is short ("thanks, now in English")."""
     users = [i for i, m in enumerate(messages) if m.get("role") == "user"]
     last = users[-1] if users else None
     text, _ = text_of(messages[last]["content"]) if last is not None else ("", 0)
     images = sum(text_of(m.get("content"))[1] for m in messages[last or 0:])
-    letters = [c for c in text if c.isalpha()]
-    foreign = round(100 * sum(not c.isascii() for c in letters) / len(letters)) if letters else 0
     names = [str(t.get("name")) for t in tools or () if isinstance(t, dict) and t.get("name")]
-    offered = f"yes ({len(names)}: {', '.join(names[:TOOL_NAMES])}{', ...' if len(names) > TOOL_NAMES else ''})" if names else "no"
-    after = messages[-1].get("role") if messages else None
-    lines = ["Request facts:", f"tools offered: {offered}", f"images: {images}",
-             f"non-ASCII letters in the message: {foreign}%", f"user turns so far: {len(users)}",
-             "last message: " + ("a tool result" if after == "tool" else "the user's")]
+    lines = ["tools: " + (", ".join(names[:TOOL_NAMES]) + (f" (+{len(names) - TOOL_NAMES})" if len(names) > TOOL_NAMES else "")
+                          if names else "none")]
+    if images:
+        lines.append(f"images: {images}")
+    if messages and messages[-1].get("role") == "tool":
+        lines.append("the latest message is a tool result to answer")
     if last is not None and len(text) < SHORT_CHARS:
         before = next((text_of(m.get("content"))[0] for m in reversed(messages[:last]) if m.get("role") == "assistant"), "")
         if before:
-            lines.append("The assistant's previous answer began: " + before[:PREV_CHARS].replace("\n", " "))
-    return "\n".join([*lines, "", "Latest user message:", "<<<", cut(text), ">>>"])
+            lines.append("the assistant's previous answer began: " + before[:PREV_CHARS].replace("\n", " "))
+    return "\n".join([*lines, "User:", "<<<", cut(text), ">>>"])
+
+
+def system_text(route) -> str:
+    """With `cache`, the system text of every decision: the standard choice one, then the task and the lettered options. The same
+    for every request, so the engine keeps it read (the mark at the end of the system turn) and each turn reads only its view."""
+    options = "\n".join(f"{LETTERS[i]}: {about}" for i, (_, about) in enumerate(route.choices))
+    return f"{SYSTEM['choice']}\n\nTask: {TASK}\n\nOptions:\n{options}"
 
 
 def question(route) -> list:
-    """The one choice question: its options are the route's choices in order, the first being the default."""
-    return systemone.parse_questions({"questions": {"adapter": {
+    """The one choice question: its options are the route's choices in order, the first being the default. With `cache` the
+    task and options are in the system text (`system_text`) and the question is only its answer line."""
+    q = systemone.parse_questions({"questions": {"adapter": {
         "type": "choice", "instructions": TASK, "criteria": {alias: about for alias, about in route.choices}}}})
+    for x in q:
+        x.compact = route.cache
+    return q
 
 
 def choose(svc, variant, messages: list[dict], tools: list[dict] | None) -> tuple[str, dict]:
@@ -82,7 +94,8 @@ def choose(svc, variant, messages: list[dict], tools: list[dict] | None) -> tupl
         if served is None or served.refused is not None:
             note["fallback"] = "refused"
         else:
-            req = systemone.Request([{"type": "text", "text": view(messages, tools)}], question(route), None, False)
+            req = systemone.Request([{"type": "text", "text": view(messages, tools)}], question(route), None, False,
+                                   system_text(route) if route.cache else "")
             adapter, cancel = svc.request_adapter(arm.alias), threading.Event()
             timer = threading.Timer(route.timeout_s, cancel.set)
             timer.daemon = True

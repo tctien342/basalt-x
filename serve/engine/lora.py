@@ -74,6 +74,7 @@ class Route:
     choices: tuple[tuple[str, str], ...]
     threshold: float = 0.35     # the top choice needs this much confidence, else the first choice (the default) runs
     timeout_s: float = 3.0
+    cache: bool = False         # the task and the lettered options go into the decision's system text (a prefix the engine keeps)
 
 
 @dataclass(frozen=True)
@@ -114,7 +115,7 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
     return tuple(sorted(spec.items()))
 
 
-ROUTER_KEYS = ("arm", "choices", "threshold", "timeout_s")
+ROUTER_KEYS = ("arm", "choices", "threshold", "timeout_s", "cache")
 MAX_CHOICES, MAX_ABOUT = 26, 400
 
 
@@ -141,7 +142,10 @@ def parse_route(name: str, spec) -> Route:
         raise AdapterError(f"{here}.threshold: a number from 0 to 1")
     if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
         raise AdapterError(f"{here}.timeout_s: a number above 0")
-    return Route(arm, tuple(pairs), float(threshold), float(timeout))
+    cache = spec.get("cache", False)
+    if not isinstance(cache, bool):
+        raise AdapterError(f"{here}.cache: true or false")
+    return Route(arm, tuple(pairs), float(threshold), float(timeout), cache)
 
 
 def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:

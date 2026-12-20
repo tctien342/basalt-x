@@ -244,6 +244,7 @@ class Question:
     keys: list                          # the answer's names: option keys (choice), "0".."n-1" (score), "false"/"true"
     given: list                         # the criteria as the client sent them (None: nothing)
     texts: list                         # the criteria as prompt text
+    compact: bool = False               # a choice whose task and options are in the request's own system text: the question is only its answer line
 
 
 @dataclass
@@ -252,6 +253,7 @@ class Request:
     questions: list
     model: str | None
     beta: bool                          # /v1beta/decisions: the reference's answer fields
+    system: str = ""                    # in-process callers: the system text of every prompt (else the standard one of the question type)
 
 
 def _text(value) -> str:
@@ -490,6 +492,8 @@ def render(q: Question, options: list[int] | None = None) -> str:
             x for x in ((f"Yes = {t}" if t is not None else None), (f"No = {f}" if f is not None else None)) if x) + ")"
         return f"Predicate: {predicate}\n\nRespond with a single word: Yes or No.\nAnswer:"
     options = list(range(len(q.keys))) if options is None else options
+    if q.type == "choice" and q.compact:
+        return f"Answer (single letter A-{LETTERS[len(options) - 1]}):"
     if q.type == "choice":
         lines = "\n".join(f"{LETTERS[n]}: {q.texts[i]}" for n, i in enumerate(options))
         return f"Task: {q.instructions}\n\nOptions:\n{lines}\n\nAnswer (single letter A-{LETTERS[len(options) - 1]}):"
@@ -671,7 +675,7 @@ def run(req: Request, arm: Arm, tokens: Tokens, decisions: Decisions, ask, cance
     (it reads the state, which the engine checkpoints), the rest follow concurrently, `decisions.max_slots` at a time
     across the whole bridge. A client that leaves (`cancel`) raises Cancelled; a full queue (`Gate.cap`) refuses the call with
     Busy before anything ran; any other failure sets `cancel` to stop the rest and is raised."""
-    system = system_for(req.questions)
+    system = req.system or system_for(req.questions)
     plans = [plan(q, system, tokens, arm.calibration, req.beta) for q in req.questions]
     count, total = threading.Lock(), {"in": 0, "cached": 0}
     replies, last_at = [], [0.0]            # every engine reply (the first one first), when the last came
