@@ -21,6 +21,9 @@ int mixer_index(const kernels::LoopDev& d, int64_t l) {
     return -1;
 }
 
+// the scratch the loop ops run on: the piece's own (a looped read under loop_p1) or the layout's
+inline void* scratch_of(const LoopPiece& lp, void* layout) { return lp.scratch != nullptr ? lp.scratch : layout; }
+
 }  // namespace
 
 bool Prefill::Run::loop_check() {
@@ -48,7 +51,9 @@ bool Prefill::Run::loop_check() {
     if (ops && lp.dev == nullptr) return fail("the loop weights are missing");
     if (lp.dev != nullptr && (lp.dev->hc != HC || lp.dev->n != N)) return fail("the loop weights' shape differs from the model's");
     if (lp.pass >= 1 && lp.dev != nullptr && lp.pass > lp.dev->passes - 1) return fail("pass beyond the loop's depth");
-    if (ops && m.loop_scr == nullptr) return fail("this prompt path's layout has no loop scratch (set_loop_scratch before init)");
+    if (ops && lp.scratch == nullptr && m.loop_scr == nullptr)
+        return fail("this prompt path's layout has no loop scratch (set_loop_scratch before init) and the piece brings none");
+    if (lp.scratch != nullptr && lp.dev != nullptr && lp.dev->semantics == 2) return fail("a piece's own scratch is for semantics 1 (no mixer deltas)");
     if (entry && (lp.anchor == nullptr || lp.s_prev == nullptr)) return fail("the entry needs anchor and s_prev");
     if (!entry && mixers && lp.s_prev == nullptr) return fail("the mixers need s_prev");
     if (core_end && lp.write_sprev && lp.s_prev == nullptr) return fail("write_sprev needs s_prev");
@@ -124,13 +129,13 @@ bool Prefill::Run::Chunk::loop_before(int64_t l) {
         if (lp.pass >= 1 && l == lp.core_lb && l == LB) {
             r_f32();
             kernels::loop_entry(m.R, nullptr, m.inj, rows_at(lp.anchor, c0, D), rows_at(lp.s_prev, c0, D), lp.pass, (int) T,
-                                *lp.dev, m.loop_scr, cs);
+                                *lp.dev, scratch_of(lp, m.loop_scr), cs);
         }
         if (lp.pass >= 1 && lp.dev != nullptr && l >= lp.core_lb && l < lp.core_le) {
             if (const int mi = mixer_index(*lp.dev, l); mi >= 0) {
                 r_f32();
-                if (lp.dev->semantics == 2) mix_v2(lp, mi, m.R, m.inj, T, c0, D, m.loop_scr, m.T, cs);
-                else kernels::loop_mixer(m.R, nullptr, m.inj, rows_at(lp.s_prev, c0, D), mi, lp.pass, (int) T, *lp.dev, m.loop_scr, cs);
+                if (lp.dev->semantics == 2) mix_v2(lp, mi, m.R, m.inj, T, c0, D, scratch_of(lp, m.loop_scr), m.T, cs);
+                else kernels::loop_mixer(m.R, nullptr, m.inj, rows_at(lp.s_prev, c0, D), mi, lp.pass, (int) T, *lp.dev, scratch_of(lp, m.loop_scr), cs);
             }
         }
     } catch (const std::exception& e) {
@@ -147,7 +152,7 @@ bool Prefill::Run::Chunk::loop_core_end() {
     if (lp.loop_cd && lp.dev->exit_mode != 0)   // --exp loop_exit: the per-token exit select (s_prev = pass P-2's exit here)
         kernels::loop_exit(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), rows_at(lp.s_prev, c0, D), (int) T, *lp.dev, 0, cs);
     else if (lp.loop_cd)
-        kernels::loop_cd(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), (int) T, *lp.dev, m.loop_scr, cs);
+        kernels::loop_cd(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), (int) T, *lp.dev, scratch_of(lp, m.loop_scr), cs);
     return true;
 }
 
