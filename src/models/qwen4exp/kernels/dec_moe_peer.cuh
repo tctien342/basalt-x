@@ -19,8 +19,10 @@ union DmPeerShared {
 // MIX: the GDN mixer split's item (a build of its own, so the window without the split keeps its kernel)
 // TILE: the experts run on the tensor-core tiles (dm_tile_experts) over f16 rows from CUDA0 instead of q8_1 rows (a build
 // of its own for the a-variant architecture: every layer the window serves is NVFP4, 2048 wide with 512 rows)
-template<bool Q2, bool MIX, bool TILE>
-__global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(const __grid_constant__ DmPeerArgs a, const __grid_constant__ DmXl xl) {
+// XL: the expert-adapter build (dm_peer_kernel_xl; its own variant, so a window without an adapter runs the pre-adapter kernel: instructions, parameter
+// and all - the adapter's code and reads are not in it)
+template<bool Q2, bool MIX, bool TILE, bool XL>
+__device__ __forceinline__ void dm_peer_run(const DmPeerArgs& a, const DmXl* xlp) {
     __shared__ DmPeerShared su;
     extern __shared__ __align__(128) uint8_t tsmem[];   // TILE: one item's stages
     DmShared& sm = su.d;
@@ -226,13 +228,14 @@ __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(const
             if (tid == 0) sm.ntile = dm_tile_count(sm);
             __syncthreads();
         }
-        if (!TILE && tid == 0) sm.ntile = layer;   // an expert adapter's layer (dm_xl_group); read after the gate/up items' barriers
+        if (XL && !TILE && tid == 0) sm.ntile = layer;   // an expert adapter's layer (dm_xl_group); read after the gate/up items' barriers
         if (!bad && !big) {
             if constexpr (TILE)
                 dm_tile_experts(std::bool_constant<TILE>{}, sm, (const uint16_t*) xq, a.lay[layer], (uint16_t*) gate, a.rows_m,
                                 done, blockIdx.x, nb, &w, tsmem);
             else
-                dm_experts_any<Q2>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w, xl.xtab != nullptr ? &xl : nullptr);
+                dm_experts_any<Q2, XL>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w,
+                                       XL && xlp->xtab != nullptr ? xlp : nullptr);
         }
         stamp(s, 3);
         __threadfence_system();
@@ -251,6 +254,17 @@ __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(const
         }
         if (warm_next) dm_warm<TILE>(a, sm, xq, w_tok, w_layer, ring + 1u, wlog, wlist, served * (unsigned int) nb);
     }
+}
+
+template<bool Q2, bool MIX, bool TILE>
+__global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(DmPeerArgs a) {
+    dm_peer_run<Q2, MIX, TILE, false>(a, nullptr);
+}
+
+// an expert-adapter window's peer kernel (never TILE): the DmXl rides as a second kernel parameter, not a DmPeerArgs field (dm_warm copies those by value)
+template<bool Q2, bool MIX>
+__global__ void __launch_bounds__(kDmThreads, 4) dm_peer_kernel_xl(const __grid_constant__ DmPeerArgs a, const __grid_constant__ DmXl xl) {
+    dm_peer_run<Q2, MIX, false, true>(a, &xl);
 }
 
 }  // namespace

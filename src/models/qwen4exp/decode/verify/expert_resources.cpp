@@ -463,6 +463,9 @@ void Verifier::dm_xl_free() {
 void Verifier::xl_heat_tick(bool xl_win) {
     if (dm_ == nullptr) return;
     DecMoe& d = *dm_;
+    bool any = xl_win;   // a base window with nothing pending or dirty (the common case, adapter loaded or not) costs this test only
+    for (const DecMoe::XlHeat& hs : d.xl_heat) any = any || hs.pending || hs.dirty;
+    if (!any) return;
     for (size_t i = 0; i < d.xl_heat.size(); ++i) {
         DecMoe::XlHeat& hs = d.xl_heat[i];
         const OnDevice on(hs.dev);

@@ -8,6 +8,10 @@ const void* dm_peer_fn_q0_m0();
 const void* dm_peer_fn_q0_m1();
 const void* dm_peer_fn_q1_m0();
 const void* dm_peer_fn_q1_m1();
+const void* dm_peer_fn_q0_m0_x();   // the expert-adapter builds (the DmXl as a second parameter)
+const void* dm_peer_fn_q0_m1_x();
+const void* dm_peer_fn_q1_m0_x();
+const void* dm_peer_fn_q1_m1_x();
 const void* dm_peer_fn_t_m0();
 const void* dm_peer_fn_t_m1();
 /// Dynamic shared memory the tile variants' items take.

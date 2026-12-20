@@ -369,8 +369,12 @@ bool dec_moe_layer_ok(const cpu::NativeFmt& f, bool has_peer) {
     return !has_peer && f.gu_act == cpu::kNativeActF32 && f.up_type == f.gu_type && f.n_embd % kDmThreads == 0;
 }
 
-static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false) {
+static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false, bool xl = false) {
     if (tile) return mix ? dm_peer_fn_t_m1() : dm_peer_fn_t_m0();
+    if (xl) {
+        if (mix) return q2 ? dm_peer_fn_q1_m1_x() : dm_peer_fn_q0_m1_x();
+        return q2 ? dm_peer_fn_q1_m0_x() : dm_peer_fn_q0_m0_x();
+    }
     if (mix) return q2 ? dm_peer_fn_q1_m1() : dm_peer_fn_q0_m1();
     return q2 ? dm_peer_fn_q1_m0() : dm_peer_fn_q0_m0();
 }
@@ -411,7 +415,9 @@ bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2,
     args.gu2 = 1;
     DmXl xlv = xl != nullptr && !tile ? *xl : DmXl{};   // (the tile build has no adapter hook: xlora_accepts refuses ptile)
     void* params[] = {&args, &xlv};
-    const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile);
+    // an expert-adapter window runs the adapter build (same registers and shared memory, so the same grid fits); every other window the
+    // pre-adapter kernel, which takes the first parameter only
+    const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile, xlv.xtab != nullptr);
     if (tile && !dm_peer_tile_prepare(fn)) {
         basalt::log::error("basalt", "dec_moe_peer_launch: %s", cudaGetErrorString(cudaGetLastError()));
         return false;

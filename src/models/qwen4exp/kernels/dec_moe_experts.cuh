@@ -147,7 +147,7 @@ struct DmGuItems {
 // dm_experts_gu: the block's gate/up items.
 // An expert-adapter window (xl: DmXl with an xtab): the last gate/up item of a group applies the adapter of the group's flagged
 // entries (dm_xl_group) before it hands the group to the down phase, which then waits for one more count (nrb + 1).
-template<int TG, bool Q2 = false, int TU = TG>
+template<int TG, bool Q2 = false, int TU = TG, bool XL = true>
 __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_1* __restrict__ xq,
                                                    const NativeExpertLayout& L, float* gate, float* up,
                                                    unsigned int* done, int b, int nb, bool gu2,
@@ -185,9 +185,11 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
         __syncthreads();
         unsigned int old = 0u;
         if (tid == 0) old = atomicAdd(done + g, 1u);
-        if (xl != nullptr && xl->xtab != nullptr && __syncthreads_or(tid == 0 && old + 1u == (unsigned int) nrb)) {
-            dm_xl_group(sm, g, xq, L, gate, up, xl);
-            if (tid == 0) atomicAdd(done + g, 1u);   // the down phase's count of the group is nrb + 1
+        if constexpr (XL) {   // (the build without the adapter has none of this: its instructions are the pre-adapter ones)
+            if (xl != nullptr && xl->xtab != nullptr && __syncthreads_or(tid == 0 && old + 1u == (unsigned int) nrb)) {
+                dm_xl_group(sm, g, xq, L, gate, up, xl);
+                if (tid == 0) atomicAdd(done + g, 1u);   // the down phase's count of the group is nrb + 1
+            }
         }
     }
     return {ng, nrb};
@@ -248,12 +250,12 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
     }
 }
 
-template<int TG, int TD, bool Q2 = false, int TU = TG>
+template<int TG, int TD, bool Q2 = false, int TU = TG, bool XL = true>
 __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, const NativeExpertLayout& L, float* gate,
                            float* up, float* out, unsigned int* done, int b, int nb, bool gu2 = false,
                            const DmWatch* watch = nullptr, const DmXl* xl = nullptr) {
-    const DmGuItems gu = dm_experts_gu<TG, Q2, TU>(sm, xq, L, gate, up, done, b, nb, gu2, xl);
-    dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, xl != nullptr && xl->xtab != nullptr);
+    const DmGuItems gu = dm_experts_gu<TG, Q2, TU, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl);
+    dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, XL && xl != nullptr && xl->xtab != nullptr);
 }
 
 #define DM_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(40) X(46) X(12) X(13) X(14) X(8)
@@ -290,7 +292,7 @@ __device__ __forceinline__ bool dm_formats_built(const NativeExpertLayout& L) {
 
 // dm_experts for the layer's formats, whichever built combination they are: the gate/up phase of its gate/up formats,
 // then the down phase of its down format.
-template<bool Q2 = false>
+template<bool Q2 = false, bool XL = true>
 __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeExpertLayout& L, float* gate, float* up,
                                float* out, unsigned int* done, int b, int nb, bool gu2 = false,
                                const DmWatch* watch = nullptr, const DmXl* xl = nullptr) {
@@ -299,21 +301,21 @@ __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeE
     if (L.up_type != L.gu_type) {
         switch (L.gu_type * 100 + L.up_type) {
 #define DM_MIX_GU(TG, TU, TD) \
-            case TG * 100 + TU: gu = dm_experts_gu<TG, Q2, TU>(sm, xq, L, gate, up, done, b, nb, gu2, xl); break;
+            case TG * 100 + TU: gu = dm_experts_gu<TG, Q2, TU, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl); break;
             DM_MIX(DM_MIX_GU)
 #undef DM_MIX_GU
             default: break;
         }
     } else {
         switch (L.gu_type) {
-#define DM_GU_CASE(TG) case TG: gu = dm_experts_gu<TG, Q2>(sm, xq, L, gate, up, done, b, nb, gu2, xl); break;
+#define DM_GU_CASE(TG) case TG: gu = dm_experts_gu<TG, Q2, TG, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl); break;
             DM_GU_FMTS(DM_GU_CASE)
 #undef DM_GU_CASE
             default: break;
         }
     }
     switch (L.d_type) {
-#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, xl != nullptr && xl->xtab != nullptr); break;
+#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, XL && xl != nullptr && xl->xtab != nullptr); break;
         DM_D_FMTS(DM_D_CASE)
 #undef DM_D_CASE
         default: break;
