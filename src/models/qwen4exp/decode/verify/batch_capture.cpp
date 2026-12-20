@@ -79,7 +79,7 @@ bool Verifier::instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::st
 }
 
 bool Verifier::capture_commit_batch(int R, std::string& err, const LoopPiece* pc) {
-    if (pc != nullptr) return capture_commit_piece(R, err, pc);
+    if (pc != nullptr) return (loop_p1_ && pc->pass >= 1) || capture_commit_piece(R, err, pc);   // (commit_p1: a pass >= 1 commits nothing)
     return capture_commit_gdn_batch(R, err) && capture_commit_side_batch(R, err);
 }
 
@@ -117,7 +117,7 @@ bool Verifier::capture_commit_piece(int R, std::string& err, const LoopPiece* pc
             ga.gate = rep_gate(pass, gdn_index); ga.beta = rep_beta(pass, gdn_index);
             ga.h_stride = (size_t) MT * C; ga.gb_stride = (size_t) MT * HV;
             ga.C = (int) C; ga.h_k = (int) g.ssm_k_heads; ga.h_v = (int) HV; ga.n_rows = (int) std::min<int64_t>(R, segf_cap_);
-            ga.single_in_place = batch_gdn_in_place(g.n_embd) ? 1 : 0;
+            ga.single_in_place = batch_gdn_in_place(g.n_embd) && !(loop_p1_ && pc != nullptr && !pc->tail) ? 1 : 0;   // (record_gdn)
             for (int64_t l = la; l < lb; ++l) ga.n_layers += is_qsa_layer(g, l) ? 0 : 1;
             if (pc == nullptr || ga.n_layers > 0) gdn_commit_layers_seg(ga, cs_, kCommitSegBlocks);
         }

@@ -20,6 +20,7 @@
 #include "basalt/models/qwen4exp/kernels/qsa_dec_fused.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_mid.hpp"
 #include "basalt/models/qwen4exp/kernels/qsa_select.hpp"
+#include "basalt/models/qwen4exp/kernels/loop.hpp"
 
 namespace basalt::core {
 using namespace verify_detail;
@@ -59,6 +60,17 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     // the per-token norm/rope, two FWHT launches, T appends and T indexer appends. The prelude's append writes the
     // streamed cache's host copy (kp.host) as the per-token append does.
     const bool fused_q4 = !fused_pre && st.kv_q4 && st.kv_rot && qsa_dec_fused_supported(s);
+    // commit_p1 (--exp loop_p1): in a core layer pass 0 keeps its raw K, V rows; the last pass, after its attention, appends them again,
+    // so the cells end as pass 0 wrote them (the appends are positional; a pass >= 1 runs on the looped prefix of the same rows)
+    const bool p1_core = v_.loop_p1_ && pc_ != nullptr && !pc_->tail && l >= v_.loop_cl_ && l < v_.loop_ch_;
+    if (p1_core && !fused_pre) { err = "verify: commit_p1 (--exp loop_p1) needs the fused INT8 / FP16 K/V append"; return false; }
+    float* const p1_k = p1_core ? v_.loop_kv_save_ + (size_t) (qi - v_.loop_q0_) * 2 * (size_t) v_.max_t_ * NKV * HD : nullptr;
+    float* const p1_v = p1_core ? p1_k + (size_t) v_.max_t_ * NKV * HD : nullptr;
+    auto p1_save = [&](cudaStream_t q) {
+        if (!p1_core || pass_ != 0) return;
+        cudaMemcpyAsync(p1_k, v_.kcur_, (size_t) n * NKV * HD * sizeof(float), cudaMemcpyDeviceToDevice, q);
+        cudaMemcpyAsync(p1_v, v_.vcur_, (size_t) n * NKV * HD * sizeof(float), cudaMemcpyDeviceToDevice, q);
+    };
     auto kv_post_args = [&] {
         QsaDecKvPost kp;
         kp.kcur = v_.kcur_; kp.vcur = v_.vcur_; kp.pos_k = pos_k;
@@ -71,6 +83,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
         kp.idx_raw = idx_raw; kp.idx_k_norm = (const float*) wikn->data;
         kp.tail = st.idx_tail; kp.dead = st.idx_dead; kp.pooled = st.idx_pooled; kp.pooled_stride = (int) st.idx_pooled_stride; kp.block_pos = st.idx_block_pos;
         kp.tail_snap = v_.batch_rec_ ? v_.tail_snap_b_ : v_.tail_snap_ + (size_t) qi * TS;
+        kp.tail_restore = p1_core && pass_ >= 1;   // (commit_p1: a pass >= 1 starts from the window's start tail, pass 0's snapshot)
         kp.max_cells = (int) st.max_cells; kp.eps = EPS;
         return kp;
     };
@@ -156,6 +169,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
                        n, v_.qs_[0]);
         }
         cudaStreamWaitEvent(v_.qs_[0], v_.qev_[1], 0);
+        p1_save(v_.qs_[0]);
         {
             QsaDecKvPost ka = kv_post_args();
             ka.part = 1;
@@ -201,6 +215,7 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     }
     v_.lora_pair(lk::kK, v_.kcur_, lk::kV, v_.vcur_, l, xm, n, cs);
     if (fused_pre || fused_q4) {
+        p1_save(cs);
         kv_post(kv_post_args(), cs);
         stamp(l, 8);
         stamp(l, 9);
@@ -372,6 +387,16 @@ bool Verifier::WindowRecorder::qsa(int64_t l, const LayerView& v, bool read_q8) 
     if (!attn_q8) native_quantize_q8_1(v_.attn32_, v_.xq_, (int) (NH * HD), n, cs);
     dense_proj(16, wo->native_type, wo->native_data, v_.xq_, v_.bo_, (int) (NH * HD), (int) N, n, cs);
     v_.lora_layer(lk::kO, l, v_.attn32_, nullptr, kLoraInF32, v_.bo_, n, cs);
+    if (p1_core && pass_ == v_.loop_dev_->passes - 1) {   // commit_p1: pass 0's cells back over this pass's (its attention has read them)
+        PdlScope p1s(false);
+        QsaDecKvPost ka = kv_post_args();
+        ka.part = 1;
+        ka.kcur = p1_k;
+        ka.vcur = p1_v;
+        ka.tail_snap = nullptr;
+        ka.tail_restore = false;
+        kv_post(ka, cs);
+    }
     return true;
 }
 

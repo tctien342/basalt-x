@@ -40,6 +40,7 @@ struct QsaDecKvPost {
     float* tail = nullptr;
     uint16_t *dead = nullptr, *pooled = nullptr;   ///< f16 bits (qsa.hpp)
     int32_t* block_pos = nullptr;
+    bool tail_restore = false;          ///< with tail_snap: the snapshot copied INTO the tail first (a commit_p1 pass >= 1: the window's start)
     float* tail_snap = nullptr;         ///< non-null: the tail ((idx_block - 1) * idx_dim) copied here first
     int max_cells = 0;
     int pooled_stride = 0;              ///< floats from a pooled row to the next
