@@ -281,6 +281,7 @@ std::string Engine::info_words() {
     const std::string lora = basalt::kernels::lora_info();
     return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") +
            "loop=" + std::to_string(loop_depth) + " " +
+           "pfbase=1 " +   // (the pfbase= request key: the prompt read without the request's adapters / ucen)
            // rope context profiles: the cells profile 0 and 1 reach (the bridge's alias caps)
            (basalt::kernels::rope_profiles_on() ? "rope_context_profiles=1 rope_ctx=" + std::to_string(basalt::kernels::rope_profile_context(0)) +
                                                   "," + std::to_string(basalt::kernels::rope_profile_context(1)) + " " : "") +

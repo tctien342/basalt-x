@@ -44,6 +44,9 @@ void test_shape() {
     check(!decision_shape(dec(3, 7, " backfill=1"), d), "a backfill may wait: no");
     check(!decision_shape(dec(3, 7, " loop=1"), d), "a looped read: no");
     check(decision_shape(dec(3, 7, " rope_profile=0"), d) && d.plain, "native RoPE (profile 0): the slotless pass reads it");
+    check(decision_shape(dec(3, 7, " pfbase=0"), d) && d.plain, "pfbase=0: the request's own profile, the pass reads it");
+    check(!decision_shape(dec(3, 7, " pfbase=1"), d) && !decision_shape(dec(3, 7, " pfbase=3"), d),
+          "a decode-only adapter / ucen read is the request's own (not for the pass)");
     check(!decision_shape(dec(3, 7, " rope_profile=1"), d), "a profile-1 read: not for the pass (it reads with native RoPE)");
     check(decision_shape("BGEN 3 1 lpids=1 wread=0 turn=0 keep=0 #5", d) && d.handle == 5 && d.seq == 0 && d.mark == -1 &&
               d.key() == (5ull | (1ull << 63)),

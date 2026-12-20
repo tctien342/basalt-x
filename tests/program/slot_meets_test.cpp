@@ -108,10 +108,34 @@ void test_slot_meets_turn() {
     CHECK(mf[0].match == 6 && mf[0].held == 6 && !mf[0].turn);
 }
 
+// conversation_profile: the old cvec_wanted / PMATCH cases, and pfbase (decode-only adapters / ucen read as a request that named none)
+void test_conversation_profile() {
+    const uint32_t kv = 0x6u;   // two K/V-changing adapters (bits 1, 2)
+    // (has_ucen, ucen, lora, kv_mask, loop, rope, pfbase)
+    CHECK(conversation_profile(false, false, 0, kv, false, false, 0) == 1u);   // a plain engine, a plain request
+    CHECK(conversation_profile(true, false, 0, kv, false, false, 0) == 0u);    // ucen engine, no ucen
+    CHECK(conversation_profile(true, true, 0, kv, false, false, 0) == 1u);
+    CHECK(conversation_profile(false, false, 0x4, kv, false, false, 0) == (1u | (0x4u << 1)));
+    CHECK(conversation_profile(true, true, 0x7, kv, false, false, 0) == (1u | (0x6u << 1)));   // a head-only bit (0x1) is not in the profile
+    CHECK(conversation_profile(false, false, 0, kv, true, false, 0) == (1u | kLoopProfileBit));
+    CHECK(conversation_profile(true, true, 0, kv, false, true, 0) == (1u | kRopeProfileBit));
+    // pfbase 1: the adapters are not in the profile, ucen is
+    CHECK(conversation_profile(true, true, 0x6, kv, false, false, 1) == 1u);
+    CHECK(conversation_profile(true, true, 0x6, kv, false, false, 1) == conversation_profile(true, true, 0, kv, false, false, 0));
+    // pfbase 2: ucen is not, the adapters are
+    CHECK(conversation_profile(true, true, 0x4, kv, false, false, 2) == (0x4u << 1));
+    // pfbase 3: neither
+    CHECK(conversation_profile(true, true, 0x6, kv, false, false, 3) == conversation_profile(true, false, 0, kv, false, false, 0));
+    // a no-ucen engine keeps bit 0 whatever pfbase says; the rope bit is untouched
+    CHECK(conversation_profile(false, true, 0x6, kv, false, false, 3) == 1u);
+    CHECK(conversation_profile(false, false, 0x4, kv, false, true, 1) == (1u | kRopeProfileBit));
+}
+
 }  // namespace
 
 int main() {
     test_slot_meets_turn();
+    test_conversation_profile();
     if (g_fail) return 1;
     std::printf("slot_meets_test: ok\n");
     return 0;

@@ -204,7 +204,15 @@ public:
         bool ok() const { return true; }
         SessionRequest& q_;
     };
-    Flow decode_begin() { return Flow::proceed; }
+    // pfbase=: the prompt was read without the adapters / ucen (set_cvec); from the first window on (the folded prompt tail rows and the
+    // last prompt token, solo or batch_first: the slot's windows read this state live) the request runs with its own.
+    Flow decode_begin() {
+        if (req_pfbase != 0) {
+            rt_.session().set_ucen(req_ucen);
+            rt_.session().set_lora(req_lora);
+        }
+        return Flow::proceed;
+    }
     void seed_tiers() {}
     // session_request.cpp
     void decode_state_begin();
@@ -329,9 +337,8 @@ private:
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
     uint32_t cvec_wanted() const override {
-        return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
-               (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
-               (req_rope != 0 && rt_.session().has_rope_profiles() ? kRopeProfileBit : 0u);
+        return conversation_profile(rt_.session().has_ucen(), req_ucen, req_lora, rt_.session().lora_kv_mask(),
+                                    req_loop && rt_.session().has_loop(), req_rope != 0 && rt_.session().has_rope_profiles(), req_pfbase);
     }
     int64_t limit_context(int64_t context) const override {
         if (!rt_.session().has_rope_profiles()) return context;
@@ -339,8 +346,8 @@ private:
     }
     void set_cvec() override {
         rt_.session().set_control_vector(req_cvec != 0);   // cvec=0|1: the loaded control vector (the profile mask above is the conversation's)
-        rt_.session().set_ucen(req_ucen);
-        rt_.session().set_lora(req_lora);
+        rt_.session().set_ucen(req_ucen && (req_pfbase & 2) == 0);   // (pfbase: the prompt is read without them; decode_begin binds the request's own)
+        rt_.session().set_lora((req_pfbase & 1) != 0 ? 0u : req_lora);
         rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
         rt_.session().set_rope_profile(req_rope != 0 ? 1 : 0);
     }

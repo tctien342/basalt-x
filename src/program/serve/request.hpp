@@ -56,6 +56,7 @@ protected:
     int req_cvec{};
     bool req_ucen = false;
     uint32_t req_lora = 0;   ///< lora=<hex>: the request's LoRA adapters, one bit per --lora
+    int req_pfbase = 0;      ///< pfbase=0..3: bit 0 the request's lora= and bit 1 its ucen= are decode-only (the prompt is read without them; see conversation_profile)
     int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile
     float req_relax{};

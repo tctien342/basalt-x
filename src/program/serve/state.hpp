@@ -85,6 +85,15 @@ inline constexpr uint32_t kLoopProfileBit = 0x80000000u;
 /// ... and bit 30 a request of RoPE profile 1 (`rope_profile=1`, rope context profiles): its K/V is rotated by the run's resolved
 /// scaling (YaRN), another model's cells to a native-RoPE request.  The LoRA bits end at bit 29 then (a start with more refuses).
 inline constexpr uint32_t kRopeProfileBit = 0x40000000u;
+/// The conversation profile of a request (`cvec_wanted`, `PMATCH`): `kv_mask` is the session's `lora_kv_mask()`, `loop` / `rope` a
+/// looped / profile-1 request the engine supports.  `pfbase` (the request key): bit 0 the request's LoRA adapters are decode-only, bit 1
+/// the same for ucen; its prompt is read without them, so its profile is the one of a request that named none (a no-ucen engine's bit 0
+/// stays set either way).
+inline uint32_t conversation_profile(bool has_ucen, bool ucen, uint32_t lora, uint32_t kv_mask, bool loop, bool rope, int pfbase) {
+    if ((pfbase & 1) != 0) lora = 0;
+    if ((pfbase & 2) != 0) ucen = false;
+    return (!has_ucen || ucen ? 1u : 0u) | (lora & kv_mask) << 1 | (loop ? kLoopProfileBit : 0u) | (rope ? kRopeProfileBit : 0u);
+}
 
 enum class Flow { proceed, next, quit, error };
 
