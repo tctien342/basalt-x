@@ -212,6 +212,7 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::lora_pin: o.lora_pin.push_back(text); break;
     case Flag::lora_idle_s: o.lora_idle_s = (int) value.number; break;
     case Flag::lora_r_cap: o.lora_r_cap = (int) value.number; break;
+    case Flag::xlora_cache_mib: o.xlora_cache_mib = (int) value.number; break;
     case Flag::loop: o.loop_file = text; break;
     case Flag::loop_depth: o.loop_depth = (int) value.number; break;
     case Flag::loop_seats: o.loop_seats = (int) value.number; break;

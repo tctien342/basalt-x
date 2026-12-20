@@ -254,6 +254,7 @@ int weights(Context& context) {
         namespace lora = basalt::models::qwen4exp::lora;
         if (o.lora_files.size() > (size_t) lora::kMaxAdapters) return fatal_start_error("--lora: at most 32 adapters");
         if (o.lora_lazy) basalt::kernels::lora_pool_enable(o.lora_r_cap, (int) g.ssm_v_heads);
+        basalt::kernels::lora_xl_set_cache_mib(o.xlora_cache_mib);
         std::vector<std::string> names;
         std::vector<basalt::kernels::LoraHeadHost> heads;
         std::vector<basalt::kernels::LoraModuleHost> layers;

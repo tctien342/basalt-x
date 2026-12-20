@@ -210,8 +210,12 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
     if (K::lora_xl_prepare() > 0) {   // the routed experts' VRAM slice caches: promote the hottest slices (the pipeline drains first, as for an unload)
         std::string e;
         int moved = 0;
-        if (!kv_drain(e) || !K::lora_xl_apply(e, &moved)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
-        else basalt::log::info("basalt serve", "lora: %d expert slices promoted", moved);
+        const auto t0 = Clock::now();
+        const bool drained = kv_drain(e);
+        const double drain_ms = ms_since(t0);
+        const auto t1 = Clock::now();
+        if (!drained || !K::lora_xl_apply(e, &moved)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+        else basalt::log::info("basalt serve", "lora: expert slices: moved %d slices, drain %.2f ms, copy %.2f ms", moved, drain_ms, ms_since(t1));
     }
 }
 
