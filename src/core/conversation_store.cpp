@@ -362,13 +362,13 @@ void ConversationStore::evict_locked() {
     }
 }
 
-ConversationStore::Cleared ConversationStore::clear(uint32_t profile_mask) {
+ConversationStore::Cleared ConversationStore::clear() {
     Cleared out;
     if (!open_) return out;
     std::lock_guard<std::mutex> lk(mu_);
     const uint64_t before = counted_bytes_locked();
     for (size_t i = entries_.size(); i-- > 0;) {
-        if (!entries_[i]->mine || (profile_mask != 0 && (entries_[i]->cvec & profile_mask) == 0)) continue;
+        if (!entries_[i]->mine) continue;
         drop_locked(i);
         ++out.conversations;
     }
