@@ -290,6 +290,10 @@ bool dec_moe_layer_ok(const cpu::NativeFmt& f, bool has_peer) {
 
 static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false) {
     if (tile) return mix ? dm_peer_fn_t_m1() : dm_peer_fn_t_m0();
+    // --exp kq_rows bit 16: the K-quant kernel's registers bounded for 3 blocks an SM (its shared memory's residency) instead
+    // of 4, so its rows do not spill to local memory; the same code, so the same bits
+    static const bool b3 = ((int) basalt::core::exp_flag("kq_rows", 0) & 16) != 0;
+    if (b3 && !q2) return mix ? dm_peer_fn_q0_m1_b3() : dm_peer_fn_q0_m0_b3();
     if (mix) return q2 ? dm_peer_fn_q1_m1() : dm_peer_fn_q0_m1();
     return q2 ? dm_peer_fn_q1_m0() : dm_peer_fn_q0_m0();
 }
@@ -466,14 +470,24 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
 
 void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* start,
                             int n_groups, const int32_t* tok, const int32_t* dst, const void* xq, void* scratch,
-                            float* out, void* stream, bool gu2) {
+                            float* out, void* stream, bool gu2, int blocks, int minb) {
     float* gate = (float*) scratch;
     float* up = gate + (size_t) kDmCap * L.n_ff;
     unsigned int* sync = (unsigned int*) (up + (size_t) kDmCap * L.n_ff);   // zeroed by the caller, left zeroed
     int dev = 0, sms = 0;
     cudaGetDevice(&dev);
     cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
-    dm_test_kernel<<<(unsigned) sms, kDmThreads, 0, (cudaStream_t) stream>>>(L, grp_ptr, start, n_groups, tok, dst,
+    if (blocks > 0) {   // never more than can be resident at once: the down items wait on other blocks' gate/up items
+        int per = 0;
+        if (cudaOccupancyMaxActiveBlocksPerMultiprocessor(&per, minb == 3 ? dm_test_kernel<3> : minb == 4 ? dm_test_kernel<4> : dm_test_kernel<1>,
+                                                          kDmThreads, 0) != cudaSuccess) {
+            cudaGetLastError();
+            per = 1;
+        }
+        blocks = std::min(blocks, std::max(1, per) * sms);
+    }
+    auto* fn = minb == 3 ? dm_test_kernel<3> : minb == 4 ? dm_test_kernel<4> : dm_test_kernel<1>;
+    fn<<<(unsigned) (blocks > 0 ? blocks : sms), kDmThreads, 0, (cudaStream_t) stream>>>(L, grp_ptr, start, n_groups, tok, dst,
                                                                               (const block_q8_1*) xq, gate, up, out, sync,
                                                                               gu2);
     check("dec_moe_peer_math_test");

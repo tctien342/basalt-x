@@ -339,6 +339,15 @@ __global__ void __launch_bounds__(256) native_down_sub8_kernel(const unsigned lo
     const size_t w_off = L.down_off + (size_t) r * L.d_row;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {
         const uint8_t* wr = (const uint8_t*) grp_ptr[g] + w_off;
+        if (L.kq & 8) {   // --exp kq_rows bit 8: the block's rows of its next group into L2
+            const int g2 = g + (int) gridDim.y;
+            if (g2 < ng) {
+                const int r0 = blockIdx.x * kDownSub8Rows, nr = min(kDownSub8Rows, (int) L.n_embd - r0);
+                const uint8_t* p = (const uint8_t*) grp_ptr[g2] + L.down_off + (size_t) r0 * L.d_row;
+                for (int o = threadIdx.x * 128; o < nr * (int) L.d_row; o += 256 * 128)
+                    asm volatile("prefetch.global.L2 [%0];" ::"l"(p + o));
+            }
+        }
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         [[maybe_unused]] const float sc = expert_out_scale<TD>(grp_ptr[g], L, 2);
         for (int e = e0; e < e1; e += GRP_NC) {

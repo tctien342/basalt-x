@@ -20,7 +20,8 @@ namespace {
 // native_gu_multi_kernel's body for block row `rb` of one group (entries [e0, e1)): the same calls in the same order.
 // gate/up row `row` (0 .. 2 n_ff: gate rows, then up rows) at `wr`, for entries [e0, e1)
 // `blob` is the expert's blob (its output scales: expert_out_scale).
-template<int TG, bool STAGE_GRID>
+// KC > 0: the row is KC calls, unrolled (row_dot_multi's KC; --exp kq_rows bit 1 for the K-quant rows at n_embd 2048)
+template<int TG, bool STAGE_GRID, int KC = 0>
 __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, int e1, const int32_t* __restrict__ ent_tok,
                                           const block_q8_1* __restrict__ xq, const NativeExpertLayout& L,
                                           float* __restrict__ gate, float* __restrict__ up, const uint32_t* s_grid,
@@ -35,13 +36,13 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
         if (n == 1) {
             const int off1[1] = { ent_tok[e] * xb };
             float s1[1];
-            row_dot_multi<TG, 1, true, STAGE_GRID>(wr, xq, off1, 1, nb, lane, s1, s_grid);
+            row_dot_multi<TG, 1, true, STAGE_GRID, KC>(wr, xq, off1, 1, nb, lane, s1, s_grid);
             tail_scale<TG>(s1, sc);
             if (lane == 0) dst[(size_t) e * L.n_ff + r] = s1[0];
         } else if (n == 2) {
             const int off2[2] = { ent_tok[e] * xb, ent_tok[e + 1] * xb };
             float s2[2];
-            row_dot_multi<TG, 2, true, STAGE_GRID>(wr, xq, off2, 2, nb, lane, s2, s_grid);
+            row_dot_multi<TG, 2, true, STAGE_GRID, KC>(wr, xq, off2, 2, nb, lane, s2, s_grid);
             tail_scale<TG>(s2, sc);
             if (lane < 2) dst[(size_t) (e + lane) * L.n_ff + r] = s2[lane];
         } else {
@@ -49,7 +50,7 @@ __device__ __forceinline__ void dm_gu_row(const uint8_t* wr, int row, int e0, in
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c) off[c] = ent_tok[e + min(c, n - 1)] * xb;
             float s[GRP_NC];
-            row_dot_multi<TG, GRP_NC, false, STAGE_GRID>(wr, xq, off, n, nb, lane, s, s_grid);
+            row_dot_multi<TG, GRP_NC, false, STAGE_GRID, KC>(wr, xq, off, n, nb, lane, s, s_grid);
             tail_scale<TG>(s, sc);
 #pragma unroll
             for (int c = 0; c < GRP_NC; ++c)
@@ -74,6 +75,13 @@ __device__ __forceinline__ void dm_gu_item(const uint8_t* blob, int e0, int e1, 
         }
     }
     // a uniform layer's gate and up rows are contiguous in the blob: row `row` is at row * gu_row
+    if constexpr (TG == TU && (TG == 12 || TG == 13 || TG == 14)) {   // --exp kq_rows bit 1: n_embd 2048 unrolled, the same bits
+        if ((L.kq & 1) && L.n_embd == 2048) {
+            dm_gu_row<TG, STAGE_GRID, 8 * Fmt<TG>::ipb>(blob + (size_t) row * L.gu_row, row, e0, e1, ent_tok, xq, L, gate, up,
+                                                         s_grid, lane, (unsigned long long) blob);
+            return;
+        }
+    }
     dm_gu_row<TG, STAGE_GRID>(blob + (size_t) row * L.gu_row, row, e0, e1, ent_tok, xq, L, gate, up, s_grid, lane,
                               (unsigned long long) blob);
 }
@@ -243,6 +251,46 @@ template<int TG> int dm_glue1_blocks() {
 
 // rows per down work item: native_down_multi_kernel's block rows at n_ff == 640
 template<int TD> __host__ __device__ constexpr int dm_down_rows() { return kDown40<TD> ? 32 : TD == 42 ? 16 : 8; }
+
+// --exp kq_rows bit 2: 32 down rows of a K-quant expert at n_ff 512 (KC = 2 super-blocks' calls), eight lanes a row
+// (row_dot_sub8: the same bits as dm_down_item's warp-a-row body), from the group's q8_1 rows in s_hq; row `r0 + i` of
+// entry e lands in s_out[(e - e0) * ROWS + i].  `rows`: the address of row r0.
+template<int TD, int KC>
+__device__ __forceinline__ void dm_down_sub8(const uint8_t* rows, int e0, int e1, const block_q8_1* s_hq,
+                                             const NativeExpertLayout& L, int r0, float* s_out, int tid, int ROWS,
+                                             unsigned long long blob) {
+    const int rl = tid >> 3, t = tid & 7;
+    if (r0 + rl >= L.n_embd) return;   // whole 8-lane groups leave together: the shuffles stay within the group
+    const int hb = (int) (L.n_ff / 32);
+    [[maybe_unused]] const float sc = expert_out_scale<TD>(blob, L, 2);
+    const uint8_t* wr = rows + (size_t) rl * L.d_row;
+    for (int e = e0; e < e1; e += GRP_NC) {
+        const int n = min(GRP_NC, e1 - e), b = (e - e0) * hb;
+        if (n == 1) {
+            const int off1[1] = { b };
+            float s1[1];
+            row_dot_sub8<TD, 1, true, KC>(wr, s_hq, off1, 1, KC, t, s1);
+            tail_scale<TD>(s1, sc);
+            if (t == 0) s_out[(e - e0) * ROWS + rl] = s1[0];
+        } else if (n == 2) {
+            const int off2[2] = { b, b + hb };
+            float s2[2];
+            row_dot_sub8<TD, 2, true, KC>(wr, s_hq, off2, 2, KC, t, s2);
+            tail_scale<TD>(s2, sc);
+            if (t < 2) s_out[(e - e0 + t) * ROWS + rl] = t == 0 ? s2[0] : s2[1];
+        } else {
+            int off[GRP_NC];
+#pragma unroll
+            for (int c = 0; c < GRP_NC; ++c) off[c] = b + min(c, n - 1) * hb;
+            float s[GRP_NC];
+            row_dot_sub8<TD, GRP_NC, false, KC>(wr, s_hq, off, n, KC, t, s);
+            tail_scale<TD>(s, sc);
+#pragma unroll
+            for (int c = 0; c < GRP_NC; ++c)
+                if (c < n && t == c) s_out[(e - e0 + c) * ROWS + rl] = s[c];
+        }
+    }
+}
 
 // The SwiGLU product and its q8_1 blocks for entries [e0, e1) into shared memory (swiglu_q8_1_entries_kernel's values).
 __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, const float* __restrict__ up, int e0,

@@ -189,7 +189,9 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
 }
 
 // the tests: the work items over given groups, without rings (one launch)
-__global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout L, const unsigned long long* grp_ptr,
+// MINB: the blocks an SM the registers are bounded for (1 as before; 4 the peer kernel's bound, 3 --exp kq_rows bit 16's)
+template<int MINB = 1>
+__global__ void __launch_bounds__(kDmThreads, MINB) dm_test_kernel(NativeExpertLayout L, const unsigned long long* grp_ptr,
                                                               const int32_t* start, int n_groups, const int32_t* tok,
                                                               const int32_t* dst, const block_q8_1* xq, float* gate,
                                                               float* up, float* out, unsigned int* sync, bool gu2) {

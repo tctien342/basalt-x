@@ -228,6 +228,12 @@ void launch_gu(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, con
             return;
         }
     }
+    if constexpr (TG == 12 || TG == 13 || TG == 14) {   // --exp kq_rows bit 1: K-quant rows of n_embd 2048 (8 super-blocks) unrolled
+        if (!g_old_kernels && (L.kq & 1) && L.n_embd == 2048) {
+            native_gu_multi_kernel<TG, false, 8 * Fmt<TG>::ipb><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
+            return;
+        }
+    }
     const size_t sx_bytes = (size_t) kGuStageT * (size_t) (L.n_embd / 32) * sizeof(block_q8_1);
     if constexpr (!kSplit<TG>) native_gu_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
     else if (g_old_kernels) native_gu_kernel<TG><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_tok, X, L, gate, up);
@@ -263,6 +269,15 @@ template<int TD>
 void launch_down(dim3 grid, cudaStream_t s, const unsigned long long* grp_ptr, const int32_t* grp_start,
                  const int32_t* n_groups, const int32_t* ent_dst, const block_q8_1* hq, const NativeExpertLayout& L,
                  float* out, bool dep = false) {
+    if constexpr (TD == 12 || TD == 13 || TD == 14) {   // --exp kq_rows bit 2: K-quant rows of n_ff 512 (2 super-blocks), 8 lanes a row
+        if (!g_old_kernels && !g_grouped_v1 && (L.kq & 2) && L.n_ff == 512) {
+            constexpr int kc = 2 * Fmt<TD>::ipb;
+            const dim3 g8((unsigned) ((L.n_embd + kDownSub8Rows - 1) / kDownSub8Rows), grid.y);
+            if (dep) launch_dependent(native_down_sub8_kernel<TD, true, kc>, g8, s, grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            else native_down_sub8_kernel<TD, false, kc><<<g8, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
+            return;
+        }
+    }
     if constexpr (!kSplit<TD>) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else if (g_old_kernels) native_down_kernel<TD><<<grid, 256, 0, s>>>(grp_ptr, grp_start, n_groups, ent_dst, hq, L, out);
     else if (!g_grouped_v1 && down_sub8<TD>(L)) {

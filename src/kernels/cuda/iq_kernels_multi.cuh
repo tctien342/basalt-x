@@ -289,6 +289,12 @@ __global__ void __launch_bounds__(256) native_gu_multi_kernel(const unsigned lon
     float* dst = is_up ? up : gate;
     for (int g = blockIdx.y; g < ng; g += gridDim.y) {   // the group stride, as native_gu_kernel
         const uint8_t* wr = (const uint8_t*) grp_ptr[g] + w_off;
+        if constexpr (KC > 0) {
+            if ((L.kq & 8) && g + (int) gridDim.y < ng) {   // --exp kq_rows bit 8: this warp's row of the next group
+                const uintptr_t p = (uintptr_t) grp_ptr[g + gridDim.y] + w_off, a = p & ~(uintptr_t) 127;
+                if (a + (uintptr_t) lane * 128 < p + L.gu_row) asm volatile("prefetch.global.L2 [%0];" ::"l"(a + (uintptr_t) lane * 128));
+            }
+        }
         const int e0 = grp_start[g], e1 = grp_start[g + 1];
         [[maybe_unused]] const float sc = expert_out_scale<TG>(grp_ptr[g], L, is_up ? 1 : 0);
         for (int e = e0; e < e1; e += GRP_NC) {

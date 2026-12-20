@@ -67,6 +67,14 @@ struct NativeExpertLayout {
     float gate_softcap = 0.0f, up_softcap = 0.0f;
     /// The gated activation is GELU in its tanh form, h = gelu_tanh(g) up, instead of SiLU (not with the limit or the caps).
     bool gelu = false;
+    /// --exp kq_rows (native_expert_layout fills it; default 0): K-quant (Q4_K/Q5_K/Q6_K) decode rows, the same bits.
+    /// Bit 1: gate/up rows at n_embd 2048 fully unrolled (every weight load issued before the first dot);
+    /// bit 2: down rows at n_ff 512 eight lanes a row (row_dot_sub8), 32 rows a block pass;
+    /// bit 4: the peer's expert items prefetch the block's next item's weights into L2 at item start;
+    /// bit 8: CUDA0's grouped gate/up and down kernels prefetch the next strided group's rows the same way.
+    /// bit 16 (host side, dec_moe_host.cuh dm_peer_fn): the peer kernel's registers bounded for 3 blocks an SM, not 4.
+    /// Prefetches feed no arithmetic, so every bit keeps the bits.
+    int kq = 0;
 };
 /// `swiglu_limit` rides in the layout, so every caller of `native_expert_grouped` (the VRAM cache,
 /// the peer card, the remote tier) applies it without a signature change.

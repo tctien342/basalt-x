@@ -752,10 +752,110 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
 
 }  // namespace
 
+// ------------------------------------------------------------------------------------------------ --kq
+// (q4n-kern) the K-quant rows of Qwen4-35B-A3B UD-Q5_K_XL (2048 x 512 experts; Q5_K or Q6_K gate/up, Q6_K down) with
+// NativeExpertLayout::kq = 0 (the rows as they were) against the --exp kq_rows bits (1: gate/up unrolled, 2: down rows
+// eight lanes a row): CUDA0's grouped call (native_expert_grouped) and the peer window's work items
+// (dec_moe_peer_math_test, `pblocks` blocks), each BITWISE against kq 0 and against each other; then each timed as 48
+// calls in a graph, every layer with its own experts (the weights stream from DRAM), kq 0 / kq alternating.
+void kq_case(cudaStream_t s, std::mt19937& rng, int gu, int dt, int T, const std::vector<int>& sizes, int kq, int pblocks,
+             bool timing) {
+    // cap >= kDmCap: the peer items read kDmCap tokens and destinations whatever the call's entries
+    Setup S(gu, dt, 2048, 512, T, std::max(10, (k::kDmCap + T - 1) / T), 64, rng, s);
+    const int ng = S.plan_sizes(sizes, 0, rng);
+    int ne = 0;
+    for (const int m : sizes) ne += m;
+    // the peer math needs gate/up scratch for kDmCap entries and its sync words (zeroed, left zeroed)
+    const size_t pscr_bytes = (size_t) 2 * k::kDmCap * 512 * 4 + 4096;
+    uint8_t* pscr = dalloc<uint8_t>(pscr_bytes);
+    ck(cudaMemset(pscr, 0, pscr_bytes), "pscr");
+    const size_t nf = S.out_floats;
+    auto run = [&](int mode, bool peer, const unsigned long long* ptr, std::vector<uint32_t>* h) {
+        k::NativeExpertLayout L = S.L;
+        L.kq = mode;
+        if (h) ck(cudaMemsetAsync(S.out, 0xff, nf * 4, s), "nan");
+        if (peer)   // registers bounded as the peer window kernel's: 4 blocks an SM, 3 with bit 16
+            k::dec_moe_peer_math_test(L, ptr, S.start, ng, S.tok, S.dst, S.xq, pscr, S.out, s, false, pblocks, mode & 16 ? 3 : 4);
+        else k::native_expert_grouped(L, ptr, S.start, S.n, S.dst, S.tok, S.cap, S.cap, S.xq, S.scr, S.out, s, 0);
+        if (h) {
+            ck(cudaStreamSynchronize(s), "run");
+            h->resize(nf);
+            ck(cudaMemcpy(h->data(), S.out, nf * 4, cudaMemcpyDeviceToHost), "out");
+        }
+    };
+    std::vector<uint32_t> c0, c1, p0, p1;
+    run(0, false, S.ptr, &c0);
+    run(kq, false, S.ptr, &c1);
+    run(0, true, S.ptr, &p0);
+    run(kq, true, S.ptr, &p1);
+    auto diff = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b) {
+        size_t d = 0;
+        for (size_t i = 0; i < nf; ++i) d += a[i] != b[i];
+        return d;
+    };
+    const size_t dc = diff(c0, c1), dp = diff(p0, p1), dx = diff(c1, p1);
+    std::printf("kq %s/%s T=%d %d groups %d entries kq=%d: CUDA0 kq vs 0 %zu differ, peer kq vs 0 %zu differ, peer vs CUDA0 %zu "
+                "differ (of %zu)  %s\n", name_of(gu), name_of(dt), T, ng, ne, kq, dc, dp, dx, nf, dc + dp + dx ? "FAIL" : "ok");
+    if (dc + dp + dx) ++g_fail;
+    if (timing) {
+        const Layers Ls(S, ng);
+        cudaEvent_t e0, e1;
+        ck(cudaEventCreate(&e0), "event");
+        ck(cudaEventCreate(&e1), "event");
+        const double mb = (double) ng * S.L.bytes / 1e6;
+        for (const bool peer : {false, true}) {
+            cudaGraphExec_t ge[2];
+            for (int v = 0; v < 2; ++v) {
+                cudaGraph_t g;
+                ck(cudaStreamBeginCapture(s, cudaStreamCaptureModeThreadLocal), "capture");
+                for (int l = 0; l < 48; ++l) run(v ? kq : 0, peer, Ls.ptr[l], nullptr);
+                ck(cudaStreamEndCapture(s, &g), "capture");
+                ck(cudaGraphInstantiate(&ge[v], g, 0), "instantiate");
+                ck(cudaGraphDestroy(g), "graph");
+            }
+            std::vector<float> ta, tb;
+            for (int i = 0; i < kWarmPairs + kPairs; ++i) {
+                const bool a_first = i % 2 == 0;
+                const float x = launch_us(s, ge[a_first ? 0 : 1], e0, e1), y = launch_us(s, ge[a_first ? 1 : 0], e0, e1);
+                if (i < kWarmPairs) continue;
+                ta.push_back(a_first ? x : y);
+                tb.push_back(a_first ? y : x);
+            }
+            const float a = median(ta), b = median(tb);
+            std::printf("  %s %.1f MB a call: kq 0 %8.2f us (%4.0f GB/s) | kq %d %8.2f us (%4.0f GB/s) | %+.1f%%\n",
+                        peer ? "peer items " : "CUDA0 call ", mb, a, mb / a * 1e3, kq, b, mb / b * 1e3, 100.0 * (a - b) / a);
+            for (auto& x : ge) ck(cudaGraphExecDestroy(x), "graph");
+        }
+        cudaEventDestroy(e0);
+        cudaEventDestroy(e1);
+    }
+    cudaFree(pscr);
+}
+
+// --kq [MODE] [--kq-blocks N]: the K-quant row variants at the windows' shapes (sizes: a group per distinct expert)
+void kq_bench(cudaStream_t s, std::mt19937& rng, int kq, int pblocks) {
+    std::printf("\n--kq: Qwen4-35B-A3B K-quant expert rows, kq_rows bits %d, peer items on %d blocks\n", kq, pblocks);
+    const std::vector<int> s1 = {2, 2, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1};                 // solo ring: 16 groups, 18 entries
+    std::vector<int> s4p, s4c, s16;
+    for (int i = 0; i < 40; ++i) s4p.push_back(i < 10 ? 2 : 1);                                    // S4x peer ring: 40 groups, 50 entries
+    for (int i = 0; i < 26; ++i) s4c.push_back(i < 8 ? 2 : 1);                                     // S4x CUDA0 share: 26 groups, 34 entries
+    for (int i = 0; i < 64; ++i) s16.push_back(i < 16 ? 3 : i < 32 ? 2 : 1);                        // 16 rows: 64 groups, 112 entries
+    // bitwise at every pair, shape, and the sizes up to a group of 16 (more than GRP_NC entries, the tiled down passes)
+    for (const int gu : {13, 14}) {
+        kq_case(s, rng, gu, 14, 16, {16, 7, 6, 3, 1}, kq, pblocks, false);
+        kq_case(s, rng, gu, 14, 4, s1, kq, pblocks, true);
+        kq_case(s, rng, gu, 14, 8, s4c, kq, pblocks, true);
+        kq_case(s, rng, gu, 14, 8, s4p, kq, pblocks, true);
+        kq_case(s, rng, gu, 14, 16, s16, kq, pblocks, gu == 13);
+    }
+    kq_case(s, rng, 12, 13, 8, s4c, kq, pblocks, false);   // Q4_K gate/up, Q5_K down: the bits only
+}
+
 constexpr int kGlueBenchRows = 12;   // the window rows the glue bench times (1 .. this)
 
 int main(int argc, char** argv) {
     bool do_bench = false, gu2 = false, do_glue = false, glue_one = false;
+    int kq = 0, kq_blocks = 108;   // --kq MODE (q4n-kern), --kq-blocks N
     int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 40, wide_phase = 0;
     BenchOptions bo;
     for (int i = 1; i < argc; ++i)
@@ -768,6 +868,8 @@ int main(int argc, char** argv) {
         else if (a == "--wide-type") num(wide_type);   // 40 NVFP4, 46 MXFP8
         else if (a == "--wide-phase") num(wide_phase);   // 1 gate/up + SwiGLU, 2 down
         else if (a == "--glue") do_glue = true;
+        else if (a == "--kq") num(kq);
+        else if (a == "--kq-blocks") num(kq_blocks);
         else if (a == "--glue-t") { num(glue_t); glue_one = true; }
         else if (a == "--glue-pool") num(glue_pool);
         else if (a == "--exp" && i + 1 < argc) {   // --exp NAME=V
@@ -793,6 +895,11 @@ int main(int argc, char** argv) {
     cudaStream_t s;
     ck(cudaStreamCreate(&s), "stream");
     std::mt19937 rng(316);
+    if (kq > 0) {   // only the K-quant row variants (q4n-kern)
+        kq_bench(s, rng, kq, kq_blocks);
+        std::printf("native_grouped_parity: %d failures\n", g_fail);
+        return g_fail ? 1 : 0;
+    }
     if (wide > 0) {   // only the wide batch call: its bits against v1 and its timing
         bench_wide(s, rng, wide, wide_type, wide_phase);
         std::printf("native_grouped_parity: %d failures\n", g_fail);

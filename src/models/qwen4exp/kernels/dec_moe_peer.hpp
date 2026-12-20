@@ -6,6 +6,9 @@
 namespace basalt::kernels {
 const void* dm_peer_fn_q0_m0();
 const void* dm_peer_fn_q0_m1();
+/// --exp kq_rows bit 16: q0's kernels with registers bounded for 3 blocks an SM (in the same TUs)
+const void* dm_peer_fn_q0_m0_b3();
+const void* dm_peer_fn_q0_m1_b3();
 const void* dm_peer_fn_q1_m0();
 const void* dm_peer_fn_q1_m1();
 const void* dm_peer_fn_t_m0();

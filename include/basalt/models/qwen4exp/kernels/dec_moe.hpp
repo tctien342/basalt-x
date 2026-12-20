@@ -261,10 +261,12 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
 
 /// The tests: the persistent kernel's per-group math against native_expert_grouped on one device, without rings.
 /// Entries [start[g], start[g+1]) of group g read q8_1 row tok[e] and write row dst[e] of `out` (device).  `gu2`:
-/// the gate/up rows two a warp, as the peer window runs them.
+/// the gate/up rows two a warp, as the peer window runs them.  `blocks` > 0: that many blocks (co-resident, as the
+/// peer kernel's grid), else one an SM.  `minb` 3 / 4: the kernel's registers bounded for that many blocks an SM (4 as
+/// the peer window kernel, 3 as --exp kq_rows bit 16's), else unbounded.
 void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* start,
                             int n_groups, const int32_t* tok, const int32_t* dst, const void* xq, void* scratch,
-                            float* out, void* stream, bool gu2 = false);
+                            float* out, void* stream, bool gu2 = false, int blocks = 0, int minb = 0);
 
 /// The layer's FFN output: entry i's row from its tier (CUDA0's `parts`, the peer's or the CPU pool's mapped rows,
 /// entry i at row i of each), summed with the router weights in native_moe_combine_multi's order, plus `shared`.

@@ -19,8 +19,9 @@ union DmPeerShared {
 // MIX: the GDN mixer split's item (a build of its own, so the window without the split keeps its kernel)
 // TILE: the experts run on the tensor-core tiles (dm_tile_experts) over f16 rows from CUDA0 instead of q8_1 rows (a build
 // of its own for the a-variant architecture: every layer the window serves is NVFP4, 2048 wide with 512 rows)
-template<bool Q2, bool MIX, bool TILE>
-__global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(DmPeerArgs a) {
+// MINB: the blocks an SM its registers are bounded for (3: --exp kq_rows bit 16, the residency its shared memory allows)
+template<bool Q2, bool MIX, bool TILE, int MINB = 4>
+__global__ void __launch_bounds__(kDmThreads, TILE ? 2 : MINB) dm_peer_kernel(DmPeerArgs a) {
     __shared__ DmPeerShared su;
     extern __shared__ __align__(128) uint8_t tsmem[];   // TILE: one item's stages
     DmShared& sm = su.d;

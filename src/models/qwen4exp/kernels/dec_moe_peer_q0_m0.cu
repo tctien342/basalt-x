@@ -5,4 +5,5 @@
 
 namespace basalt::kernels {
 const void* dm_peer_fn_q0_m0() { return (const void*) dm_peer_kernel<false, false, false>; }
+const void* dm_peer_fn_q0_m0_b3() { return (const void*) dm_peer_kernel<false, false, false, 3>; }
 }  // namespace basalt::kernels

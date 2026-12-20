@@ -143,6 +143,17 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
     const int nrb = (int) ((2 * L.n_ff + ir - 1) / ir);
     for (int it = b; it < ng * nrb; it += nb) {
         const int g = it / nrb, rb = it - g * nrb;
+        if constexpr (TG == TU && (TG == 12 || TG == 13 || TG == 14)) {   // --exp kq_rows bit 4: the next item's row into L2
+            const int it2 = it + nb;
+            if ((L.kq & 4) && it2 < ng * nrb) {
+                const int g2i = it2 / nrb, row2 = (it2 - g2i * nrb) * GU_ROWS + warp;
+                if (row2 < 2 * L.n_ff) {
+                    const uintptr_t p = (uintptr_t) sm.gptr[g2i] + (size_t) row2 * L.gu_row, a = p & ~(uintptr_t) 127;
+                    if (a + (uintptr_t) lane * 128 < p + L.gu_row)
+                        asm volatile("prefetch.global.L2 [%0];" ::"l"(a + (uintptr_t) lane * 128));
+                }
+            }
+        }
         if constexpr (K2) {
             const int row = rb * GU2_ROWS + 2 * warp;
             if (g2) {
@@ -177,6 +188,19 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
     for (int it = b; it < ng * nsp; it += nb) {
         const int g = it / nsp, sp = it - g * nsp;
         const int e0 = sm.start[g], e1 = sm.start[g + 1];
+        if constexpr (TD == 12 || TD == 13 || TD == 14) {   // --exp kq_rows bit 4: the spans into L2 before the waits
+            if (L.kq & 4)
+                for (int k = it == b ? 0 : 1; k < 2; ++k) {
+                    const int it2 = it + k * nb;
+                    if (it2 >= ng * nsp) break;
+                    const int g2i = it2 / nsp, sp2 = it2 - g2i * nsp;
+                    const int nr = min(kDmSpan, (int) L.n_embd - sp2 * kDmSpan);
+                    const uintptr_t p = (uintptr_t) sm.gptr[g2i] + L.down_off + (size_t) sp2 * kDmSpan * L.d_row;
+                    const uintptr_t a = p & ~(uintptr_t) 127, end = p + (size_t) nr * L.d_row;
+                    for (uintptr_t o = a + (uintptr_t) tid * 128; o < end; o += (uintptr_t) kDmThreads * 128)
+                        asm volatile("prefetch.global.L2 [%0];" ::"l"(o));
+                }
+        }
         __syncthreads();                         // the previous item's reads of hq and out are done
         if (g != g_waited) {
             if (tid == 0) {
@@ -202,9 +226,21 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
                 t_staged = t0;
                 __syncthreads();
             }
-            for (int sb = 0; sb < SUB; ++sb)
-                dm_down_item<TD>((const uint8_t*) sm.gptr[g] + L.down_off + (size_t) ((sp * SUB + sb) * R) * L.d_row, t0, t1,
-                                 sm.hq, L, sp * SUB + sb, sm.out + sb * R, tid, kDmSpan, sm.gptr[g]);
+            bool sub8 = false;
+            if constexpr (TD == 12 || TD == 13 || TD == 14) {   // --exp kq_rows bit 2: 32 rows a pass, eight lanes a row (the same bits)
+                if ((L.kq & 2) && L.n_ff == 512) {
+                    sub8 = true;
+                    for (int h = 0; h < kDmSpan / 32; ++h)
+                        dm_down_sub8<TD, 2 * Fmt<TD>::ipb>((const uint8_t*) sm.gptr[g] + L.down_off +
+                                                               (size_t) (sp * kDmSpan + h * 32) * L.d_row,
+                                                           t0, t1, sm.hq, L, sp * kDmSpan + h * 32, sm.out + h * 32, tid,
+                                                           kDmSpan, sm.gptr[g]);
+                }
+            }
+            if (!sub8)
+                for (int sb = 0; sb < SUB; ++sb)
+                    dm_down_item<TD>((const uint8_t*) sm.gptr[g] + L.down_off + (size_t) ((sp * SUB + sb) * R) * L.d_row, t0,
+                                     t1, sm.hq, L, sp * SUB + sb, sm.out + sb * R, tid, kDmSpan, sm.gptr[g]);
             __syncthreads();
             constexpr int q = kDmSpan / 4;           // kDmSpan floats per entry, 16 bytes per thread
             const int nq = (t1 - t0) * q;
