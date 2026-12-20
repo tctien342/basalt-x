@@ -422,6 +422,13 @@ target_include_directories(lora_head_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(lora_head_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME lora_head_parity COMMAND lora_head_parity)
 set_tests_properties(lora_head_parity PROPERTIES SKIP_RETURN_CODE 77)
+# the routed-expert LoRA kernels (xlora_gu / xlora_down) and the pool image of kinds 14 / 15 against an FP64 reference (synthetic, GPU;
+# --pool, --file ENGINE_FILE LAYERS, --bench)
+add_executable(xlora_parity tests/models/qwen4exp/kernels/xlora_parity.cpp)
+target_include_directories(xlora_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(xlora_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME xlora_parity COMMAND xlora_parity)
+set_tests_properties(xlora_parity PROPERTIES SKIP_RETURN_CODE 77)
 # the Looped-Qwen4 loop ops (entry, mixers, LoopCD) against an FP64 reference: pending and flushed states, T = 1..600
 # (synthetic, GPU; --fixture FIX ENGINE_FILE for tools/looped/loop_ref.py's fixture; --bench)
 add_executable(loop_parity tests/models/qwen4exp/kernels/loop_parity.cpp)
