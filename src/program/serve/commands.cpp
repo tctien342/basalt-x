@@ -198,6 +198,7 @@ Flow Runtime::dispatch() {
                 if (!sl.swapped && sl.pend.empty() && !sl.stop) prefault_during_decode(sl.p);
                 else finish_park_prefault(true);
             }
+            lora_tick();   // (the pool's idle unload and retires, a clock read when nothing is due)
             if (!next_batch_window()) return Flow::error;
             if (park_pool_active()) shed_if_low();
             // a slot that ended its request has its last figures out with its BDONE
@@ -223,6 +224,7 @@ Flow Runtime::dispatch() {
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
         if (!got && !asleep) expire_idle_conversations();   // after the read: a turn already waiting keeps its KV
+        if (!got && !asleep) lora_tick();
         if (!got && !asleep) prefault_during_idle();
         std::string pe;
         while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
@@ -243,6 +245,7 @@ Flow Runtime::dispatch() {
             }
             if (!pe.empty()) { std::printf("ERR %s\n", pe.c_str()); return Flow::error; }
             prefault_during_idle();
+            lora_tick();
             // Nothing parked, but a conversation idle for less than the park's grace becomes parkable on its own:
             // the wait stays open until it ripens, sized to exactly that, instead of the engine blocking on the pipe
             // here - where a conversation that went quiet at the end of a turn, with no further command to wake the
@@ -344,6 +347,11 @@ Flow Runtime::dispatch() {
         stats.on = true;
         stats_tick(true);
         if (!batch_on()) stats_peer_slots();
+        return Flow::next;
+    }
+    if (line == "LORA" || line.rfind("LORA ", 0) == 0) {   // the adapter pool: status, load, unload, add, retire (between requests and windows)
+        const BusyScope busy_scope("lora");
+        lora_command(line);
         return Flow::next;
     }
     if (line.rfind("PMATCH ", 0) == 0 || line.rfind("PFREE ", 0) == 0) {   // a prompt held by handle, between requests and windows

@@ -430,6 +430,12 @@ private:
             runtime_.err = "lora: the request names an adapter this engine has not loaded";
             return false;
         }
+        if (req_lora != 0 && rt_.session().lora_pool()) {   // --lora-lazy: load what is not loaded (the slot waits for it here)
+            if (const basalt::model::Result r = rt_.session().lora_admit(req_lora, runtime_.lora_busy()); !r.ok()) {
+                runtime_.err = r.message;
+                return false;
+            }
+        }
         if (!req_ucen || rt_.session().has_ucen()) return true;
         runtime_.err = "ucen projection is not loaded";
         return false;

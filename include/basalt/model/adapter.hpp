@@ -548,6 +548,27 @@ public:
     virtual uint32_t lora_runnable() const { return 0; }
     /// The adapters this session's rows apply from now on (a subset of lora_runnable()).
     virtual void set_lora(uint32_t) {}
+    // ---- the LoRA pool (`--lora-lazy`; qwen4exp serve/lora_pool.hpp): adapters loaded on demand, unloaded when idle, added and retired live.
+    /// The adapters this slot's rows apply now (what set_lora gave): the program layer ORs those of the running slots into `busy`.
+    virtual uint32_t lora_mask() const { return 0; }
+    /// Adapters whose retire ended (no slot runs them, their tables are gone, their bits free): `bits`, and of those `kv` the ones that
+    /// changed the K/V, so the conversations computed with them (profile bit + 1) must leave every cache.
+    struct LoraRetired {
+        uint32_t bits = 0, kv = 0;
+    };
+    /// Whether the engine pools its adapters.
+    virtual bool lora_pool() const { return false; }
+    /// A request is about to name `want`: load what is unloaded (unloading the least recently used idle adapters when the room is short);
+    /// `busy`: the bits the running slots use.  An error refuses the request (the bridge answers 503 model_busy).
+    virtual Result lora_admit(uint32_t want, uint32_t busy) { (void) want; (void) busy; return {}; }
+    /// Between two windows (and while idle): the idle unload and the end of retires.  Cheap when nothing is due (`lora_tick_due`).
+    virtual bool lora_tick_due() { return false; }
+    virtual void lora_tick(uint32_t busy, LoraRetired& done) { (void) busy; (void) done; }
+    /// `LORA [LOAD|UNLOAD|ADD|RETIRE ...]` (serve/README.md): the one-line reply.
+    virtual Result lora_command(const std::string& args, uint32_t busy, std::string& reply, LoraRetired& done) {
+        (void) args; (void) busy; (void) reply; (void) done;
+        return {Status::NotImplemented, "this model has no adapter pool"};
+    }
     /// Rope context profiles (the engine's `--exp rope_context_profiles=1`): the engine runs two RoPE scalings at once, 0 the
     /// model's own and 1 the run's resolved scaling; `rope_profile_context(p)` is the cells a profile reaches.  A request's profile
     /// (`cvec_wanted`) carries it, so a conversation is reused only by the same profile.

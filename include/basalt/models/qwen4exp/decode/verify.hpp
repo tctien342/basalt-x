@@ -155,6 +155,12 @@ public:
     /// Frees the window's device graphs and arenas, so the card's room is back. The window cannot run again after it.
     /// Each card's memory is freed on that card.
     void give_back();
+    /// The LoRA pool's hot ADD (serve/lora_pool.cpp): whether this stage can take an adapter with modules in `layers` (it has the row
+    /// masks and scratch of a stage that had adapters at the start), the adapter sets again from the changed layouts, and every captured
+    /// graph dropped (they carry the old tables' kernel parameters; they capture again on use).  Between windows, nothing in flight.
+    bool lora_accepts(const std::vector<int64_t>& layers, std::string& err) const;
+    void lora_refresh();
+    void lora_drop_graphs();
     Verifier(const Verifier&) = delete;
     Verifier& operator=(const Verifier&) = delete;
     /// The peer expert tier the window drives itself (persistent kernel, mapped rings) instead of the pool launching it

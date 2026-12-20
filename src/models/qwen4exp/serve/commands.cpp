@@ -278,8 +278,8 @@ std::string Engine::info_words() {
                   // the experts held in RAM: the pinned copy, or the arena of all of them; none when the file's pages are read
                   (long long) ((srcp == &src ? (src.complement_ready() ? src.resident_bytes() : 0)
                                              : basalt::kernels::cpu::expert_layout().total) >> 20));
-    const std::string lora = basalt::kernels::lora_info();
-    return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") +
+    const std::string lora = lora_pool_on_ ? lora_pool_.info() : basalt::kernels::lora_info();
+    return std::string(line) + (o.ucen_artifact.empty() ? "" : "ucen=1 ") + (lora.empty() ? "" : "lora=" + lora + " ") + (lora_pool_on_ ? "lora_lazy=1 " : "") +
            "loop=" + std::to_string(loop_depth) + " " +
            // rope context profiles: the cells profile 0 and 1 reach (the bridge's alias caps)
            (basalt::kernels::rope_profiles_on() ? "rope_context_profiles=1 rope_ctx=" + std::to_string(basalt::kernels::rope_profile_context(0)) +
@@ -332,6 +332,7 @@ int Engine::init() {
     }
     if (const int code = init_prompt()) return code;
     if (const int code = init_verify()) return code;
+    if (const int code = init_lora_pool()) return code;
     if (const int code = init_tiers()) return code;
     if (const int code = init_memory()) return code;
     if (const int code = capture_windows()) return code;

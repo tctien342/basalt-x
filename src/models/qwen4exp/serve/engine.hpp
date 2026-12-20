@@ -8,6 +8,7 @@
 #include "../../../program/cli/tokens.hpp"
 #include "loans.hpp"
 #include "loan_moves.hpp"
+#include "lora_pool.hpp"
 #include "qfn_decision.hpp"
 #include "pipe_gate.hpp"
 #include "reading_claims.hpp"
@@ -967,6 +968,26 @@ private:
     void pw_emit(Clock::time_point now, const PwSnap& s1);
     struct DispSnap { double wait = 0, pool = 0, host = 0, plan = 0, actq = 0, jobs = 0, run = 0; int64_t misses = 0, entries = 0, hits = 0, pcie = 0, peer = 0; } bt_ds{};   ///< the dispatch counters at the last window report
     int slots_running_ = 1;            ///< the slots of the last round
+
+    // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows
+    LoraPool lora_pool_;
+    bool lora_pool_on_ = false;
+    Clock::time_point lora_t0_{}, lora_tick_at_{};
+    uint64_t lora_graph_drops_ = 0;
+    int init_lora_pool();
+    double lora_now() const { return std::chrono::duration<double>(Clock::now() - lora_t0_).count(); }
+    basalt::model::Result lora_admit(uint32_t want, uint32_t busy);
+    bool lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time_point since, std::string& e);
+    bool lora_unload_bit(int bit, const char* why, std::string& e);
+    void lora_publish();                                  ///< the kernels' name table: what a request may name
+    void lora_retire_end(int bit, basalt::model::ModelSession::LoraRetired& done);
+    void lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& done);
+    basalt::model::Result lora_command(const std::string& args, uint32_t busy, std::string& reply,
+                                       basalt::model::ModelSession::LoraRetired& done);
+    basalt::model::Result lora_add(const std::string& name, const std::string& file, bool pin, std::string& reply);
+    std::string lora_status();
+    std::string lora_devices(int bit);
+    std::vector<basalt::core::Verifier*> lora_verifiers();
 
     int init_prompt();
     int init_verify();
