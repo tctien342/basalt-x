@@ -1092,8 +1092,16 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
         ck(cudaMemcpy(d_o, base.data(), base.size() * 4, cudaMemcpyHostToDevice), "base");
         k::dec_moe_xl_add(xg, plan2, d_ids, d_w, nullptr, d_o, H, KK, T, s);
         ck(cudaStreamSynchronize(s), "xl_add");
+        // the programmatic-dependent form (the engine's, PDL windows): the same bits
+        float* d_o2 = dalloc<float>(base.size());
+        ck(cudaMemcpy(d_o2, base.data(), base.size() * 4, cudaMemcpyHostToDevice), "base");
+        k::dec_moe_xl_add(xg, plan2, d_ids, d_w, nullptr, d_o2, H, KK, T, s, true);
+        ck(cudaStreamSynchronize(s), "xl_add dep");
+        std::vector<float> got2(base.size());
+        ck(cudaMemcpy(got2.data(), d_o2, got2.size() * 4, cudaMemcpyDeviceToHost), "got2");
         std::vector<float> got(base.size());
         ck(cudaMemcpy(got.data(), d_o, got.size() * 4, cudaMemcpyDeviceToHost), "got");
+        bad_add += std::memcmp(got.data(), got2.data(), got.size() * 4) != 0;
         std::vector<float> dyf(dyn);
         ck(cudaMemcpy(dyf.data(), dy_g, dyn * 4, cudaMemcpyDeviceToHost), "dyf");
         std::vector<int> planned(k::kDmCap, 0);

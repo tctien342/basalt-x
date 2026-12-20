@@ -275,9 +275,17 @@ constexpr bool dm_combine4_on() { return true; }
 
 // dec_moe_xl_add: output[t] += sum_j w[t * k + j] * dy[t * k + j] over the row's flagged entries, in j order (dec_moe.hpp DmXl).
 // CUDA0's entries' dy rows are device memory, the peers' and the CPU pool's mapped (written before the rows the combine has read).
+// DEP: a programmatic dependent of the combine: its blocks start while the combine runs, and the layer tail's kernels (which wait for this
+// grid's completion before they read the output) start during this one.  Everything it reads comes after pdl_wait (the combine has
+// completed: the peers' and the CPU pool's dy rows are in, the output rows are final).
+template<bool DEP>
 __global__ void __launch_bounds__(128) dm_xl_add_kernel(const __grid_constant__ DmXl xl, const DmPlan* __restrict__ plan,
                                                         const int32_t* __restrict__ ids, const float* __restrict__ weights,
                                                         const float* dy_m, float* __restrict__ output, int64_t n_embd, int k) {
+    if constexpr (DEP) {
+        pdl_launch_dependents();
+        pdl_wait();
+    }
     const int64_t tk = blockIdx.y;
     const int64_t col = 4 * (int64_t(blockIdx.x) * blockDim.x + threadIdx.x);
     if (col >= n_embd || (__ldcv(xl.row_mask + tk) & xl.mask) == 0u) return;
@@ -301,11 +309,24 @@ __global__ void __launch_bounds__(128) dm_xl_add_kernel(const __grid_constant__ 
 }  // namespace
 
 void dec_moe_xl_add(const DmXl& xl, const DmPlan* plan, const int32_t* ids, const float* weights, const float* dy_m, float* output,
-                    int64_t n_embd, int k, int n_tok, void* stream) {
+                    int64_t n_embd, int k, int n_tok, void* stream, bool dep) {
     if (!stream || n_embd <= 0 || n_embd % 4 != 0 || k < 1 || k > 24 || n_tok < 1 || xl.xtab == nullptr)
         throw std::invalid_argument("dec_moe_xl_add requires a stream, width, 1..24 experts, tokens, an adapter");
-    dm_xl_add_kernel<<<dim3(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok), 128, 0, static_cast<cudaStream_t>(stream)>>>(
-        xl, plan, ids, weights, dy_m, output, n_embd, k);
+    if (dep) {
+        cudaLaunchAttribute at[1];
+        at[0].id = cudaLaunchAttributeProgrammaticStreamSerialization;
+        at[0].val.programmaticStreamSerializationAllowed = 1;
+        cudaLaunchConfig_t cfg{};
+        cfg.gridDim = dim3(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok);
+        cfg.blockDim = dim3(128);
+        cfg.stream = static_cast<cudaStream_t>(stream);
+        cfg.attrs = at;
+        cfg.numAttrs = 1;
+        (void) cudaLaunchKernelEx(&cfg, dm_xl_add_kernel<true>, xl, plan, ids, weights, dy_m, output, n_embd, k);
+    } else {
+        dm_xl_add_kernel<false><<<dim3(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok), 128, 0, static_cast<cudaStream_t>(stream)>>>(
+            xl, plan, ids, weights, dy_m, output, n_embd, k);
+    }
     const auto error = cudaGetLastError();
     if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
 }

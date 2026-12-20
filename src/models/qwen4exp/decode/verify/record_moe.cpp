@@ -287,8 +287,9 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
         if (xl_win) {   // every tier's rows (and dy rows) are in: the flagged entries' down deltas on top, before the output is read
             try {
-                PdlScope pd(false);
-                dec_moe_xl_add(xl_dm, v_.dm_->plan, v_.ids_, v_.w_, v_.dm_->h_xl_dy, v_.bo_, N, k_at(l), n, cs);
+                // a programmatic dependent of the combine (it waits for the combine's completion, the layer tail's first kernel then starts
+                // during it, as it did during the combine): the window's PDL state decides, none in a profiled window
+                dec_moe_xl_add(xl_dm, v_.dm_->plan, v_.ids_, v_.w_, v_.dm_->h_xl_dy, v_.bo_, N, k_at(l), n, cs, pdl);
             } catch (const std::exception& e) { err = "verify expert adapter (down): " + std::string(e.what()); return false; }
         }
     } else if (n <= comb_columns(l + 1) && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) &&

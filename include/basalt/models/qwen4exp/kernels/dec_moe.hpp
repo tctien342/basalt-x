@@ -323,11 +323,12 @@ void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream);
 /// launch's last warp finished polling the peers' rows, before the sums; the sums are unchanged.
 constexpr uint32_t dec_moe_tag_word() { return 0x7fa5a5a5u; }
 /// An expert-adapter window's down delta: output[t] += sum_j weights[t * k + j] * dy[t * k + j] over t's flagged entries, in j order
-/// (after dec_moe_combine: a plain launch on `stream`).  `xl.dy` is CUDA0's rows (plan->kind 0/1), `dy_m` the mapped rows of the peer
+/// (after dec_moe_combine on `stream`; `dep`: a programmatic dependent of it - it waits for its completion before reading anything, and
+/// the next kernels may start during it - else a plain launch).  `xl.dy` is CUDA0's rows (plan->kind 0/1), `dy_m` the mapped rows of the peer
 /// cards and the CPU pool; ids / weights / plan as the combine's.  A pad (kind -2), an id < 0, a row without the adapter's bit and
 /// an expert with no slice add nothing.
 void dec_moe_xl_add(const DmXl& xl, const DmPlan* plan, const int32_t* ids, const float* weights, const float* dy_m, float* output,
-                    int64_t n_embd, int k, int n_tok, void* stream);
+                    int64_t n_embd, int k, int n_tok, void* stream, bool dep = false);
 void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,
