@@ -401,7 +401,11 @@ bool Engine::loop_setup(std::string& e) {
     loop_dev.clear();
     for (size_t k = 0; k < n_dev; ++k) {
         const basalt::core::OnDevice on(stage_device(k));
-        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e, nullptr, loop_p1_)) {   // (loop_p1: the header; loop_wake loads) e = "CUDA" + std::to_string(stage_device(k)) + ": " + e; return false; }
+        // (loop_p1: the header only; loop_wake loads the weights)
+        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e, nullptr, loop_p1_)) {
+            e = "CUDA" + std::to_string(stage_device(k)) + ": " + e;
+            return false;
+        }
         if (loop_devs_[k].passes != o.loop_depth) {
             e = "the loop file runs " + std::to_string(loop_devs_[k].passes) + " passes, not --loop-depth " + std::to_string(o.loop_depth);
             return false;
