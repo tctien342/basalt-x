@@ -986,7 +986,7 @@ private:
                                        basalt::model::ModelSession::LoraRetired& done);
     basalt::model::Result lora_add(const std::string& name, const std::string& file, bool pin, std::string& reply);
     std::string lora_status();
-    std::string lora_devices(int bit); void lora_arena_carve_once(); uint64_t lora_arena_limit(int dev) const; void lora_arena_refuse_oversize(); bool lora_graph_room_side(int side, uint64_t bytes, std::string& e); void lora_graph_sync(int side = -1); std::vector<basalt::core::Verifier*> lora_side_verifiers(int side); uint64_t lora_graph_alive(int side); bool lora_arena_evict(int dev); std::string lora_arena_json();   // (lora_pool.cpp: the arena, its graph charge)
+    std::string lora_devices(int bit); void lora_arena_carve_once(); uint64_t lora_arena_limit(int dev) const; void lora_arena_refuse_oversize(); bool lora_graph_room_side(int side, uint64_t bytes, std::string& e); void lora_graph_sync(int side = -1); std::vector<basalt::core::Verifier*> lora_side_verifiers(int side); uint64_t lora_graph_alive(int side); bool lora_arena_evict(int dev); int lora_victim_on(int dev, uint32_t busy, uint32_t protect); bool lora_graph_give(int dev, uint64_t need_free, std::string& e); std::string lora_arena_json();   // (lora_pool.cpp: the arena, its graph charge)
     std::vector<basalt::core::Verifier*> lora_verifiers();
 
     int init_prompt();

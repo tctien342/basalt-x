@@ -96,33 +96,41 @@ int main() {
     const std::string j = start().json(0, 5, "0:100");
     CHECK(j.find("\"name\":\"a\"") != std::string::npos && j.find("\"state\":\"loaded\"") != std::string::npos &&
           j.find("\"pinned\":true") != std::string::npos);
-    // the arena's room-making order (arena.hpp): idle adapters first, then the owners' reclaims, then a refusal; fake granule counter
+    // the arena's room-making order (arena.hpp): idle adapters, then adapter window graphs, then the owners' reclaim, then a refusal.  Fake granules:
+    // free bytes, `idle` adapters of 2 MiB, `graphs` window graphs of 8 MiB (they outlive the adapters that made them), a reclaim of `rec` MiB.
     {
         namespace K = basalt::kernels;
-        uint64_t freeb = 4 << 20;
-        int idle_left = 2;
+        constexpr uint64_t MiB = 1 << 20;
+        uint64_t freeb = 0;
+        int idle = 0, graphs = 0;
+        uint64_t rec = 0;
         std::string order;
         const auto fb = [&] { return freeb; };
-        const auto ev = [&](uint64_t) {
-            if (idle_left == 0) return false;
-            --idle_left;
-            freeb += 2 << 20;
-            order += "E";
-            return true;
-        };
-        std::vector<std::pair<std::string, K::ArenaReclaim>> rc;
-        rc.emplace_back("xlora", [&](int, uint64_t) { order += "R"; freeb += 6 << 20; return (uint64_t) (6 << 20); });
-        rc.emplace_back("aloop", [&](int, uint64_t) { order += "A"; return (uint64_t) 0; });
+        const auto ev = [&](uint64_t) { if (idle == 0) return false; --idle; freeb += 2 * MiB; order += "E"; return true; };
+        const auto gg = [&](uint64_t) { if (graphs == 0) return false; --graphs; freeb += 8 * MiB; order += "G"; return true; };
+        const auto rc = [&](uint64_t) { order += "R"; freeb += rec * MiB; return rec * MiB; };
         std::string why;
-        CHECK(K::arena_make_room(0, 2 << 20, fb, ev, rc, why) && order.empty());           // already free: nothing is touched
-        CHECK(K::arena_make_room(0, 8 << 20, fb, ev, rc, why) && order == "EE");           // two idle adapters (LRU) are enough, no reclaim
-        order.clear(); freeb = 0; idle_left = 1;
-        CHECK(K::arena_make_room(0, 8 << 20, fb, ev, rc, why) && order == "ER");           // the one idle adapter, then xlora's reclaim; aloop not asked
-        order.clear(); freeb = 0; idle_left = 0;
-        CHECK(K::arena_make_room(0, 20 << 20, fb, ev, rc, why) == false && order == "RA");  // every owner asked in order, then refused
-        CHECK(why.find("model_busy") == 0 && why.find("CUDA0") != std::string::npos && why.find("20 MiB wanted") != std::string::npos);
-        order.clear(); freeb = 0;
-        CHECK(K::arena_make_room(1, 1, fb, nullptr, {}, why) == false && order.empty());    // no hooks: a plain refusal
+        const auto run = [&](uint64_t need_mib) { order.clear(); return K::arena_make_room(0, need_mib * MiB, fb, ev, gg, rc, why); };
+
+        freeb = 10 * MiB; idle = 2; graphs = 2; rec = 4;
+        CHECK(run(8) && order.empty());                               // already free: nothing is touched
+        freeb = 4 * MiB; idle = 2; graphs = 2;
+        CHECK(run(8) && order == "EE");                               // two idle adapters are enough: no graph, no reclaim
+        freeb = 0; idle = 1; graphs = 3; rec = 6;
+        CHECK(run(30) && order == "EGGGR");                           // the idle adapter, the graphs, then the reclaim, in that order
+        // the panda case: arena 256, pinned 38, 11 graphs of 8 MiB hold 88, nothing idle: free 130, the largest adapter wants 162 on CUDA0
+        freeb = 130 * MiB; idle = 0; graphs = 11; rec = 0;
+        CHECK(run(162) && order == "GGGG" && graphs == 7 && freeb >= 162 * MiB);
+        // the refusal: nothing to give: false, the numbers in `why`, nothing changed
+        freeb = 146 * MiB; idle = 0; graphs = 0; rec = 0;
+        CHECK(!run(162) && order == "R" && freeb == 146 * MiB);
+        CHECK(why == "the arena on CUDA0 has 146 MiB free, 162 MiB wanted");
+        // no hooks at all: a plain refusal
+        freeb = 0; order.clear();
+        CHECK(!K::arena_make_room(1, 1, fb, nullptr, nullptr, nullptr, why) && order.empty() && why.find("CUDA1") != std::string::npos);
+        // an eviction that fails (returns false) ends the idle step; the graphs are still tried
+        freeb = 0; idle = 0; graphs = 1;
+        CHECK(run(8) && order == "G");
     }
     std::printf(g_fail ? "lora_pool_test: %d FAILED\n" : "lora_pool_test: ok\n", g_fail);
     return g_fail ? 1 : 0;

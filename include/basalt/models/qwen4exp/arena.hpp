@@ -12,7 +12,6 @@
 #include <cstdint>
 #include <functional>
 #include <string>
-#include <utility>
 #include <vector>
 
 namespace basalt::kernels {
@@ -24,7 +23,7 @@ using ArenaReclaim = std::function<uint64_t(int dev, uint64_t bytes_wanted)>;
 /// `bytes` (rounded up to the arena granule, ~2 MiB: chunks) of device memory on card `dev` at a fixed virtual address that stays valid until
 /// lora_arena_free: one reserved VMM range mapped from arena granules (one call's range is contiguous; different calls need not be).
 /// Short of free granules the arena first unloads idle unpinned adapters, least recently used first (never a pinned one or one a running
-/// slot uses), then calls the owners' reclaim callbacks (the registering owner's included), then refuses: null with `*err` set to a
+/// slot uses), then destroys adapter window graphs (LRU), then calls the owners' reclaim callbacks (the registering owner's included), then refuses: null with `*err` set to a
 /// "model_busy: ..." reason that lists the holders.  `reclaim` (optional) is stored for `owner` (a name; replaces an earlier one).
 void* lora_arena_alloc(int dev, uint64_t bytes, const char* owner, std::string* err, ArenaReclaim reclaim = nullptr);
 /// Unmaps and returns the granules of a pointer lora_arena_alloc gave for `dev`; no-op for an unknown pointer.  The caller has made sure no
@@ -45,27 +44,32 @@ struct LoraArenaOwner {
 };
 std::vector<LoraArenaOwner> lora_arena_owners(int dev);
 
-/// The engine's two hooks (set once at the start of the pool): `ensure` makes the arena of `dev` exist (carve) and says whether it does;
-/// `evict_idle(dev, bytes_wanted)` unloads one idle unpinned adapter that holds tables on `dev` (LRU) and says whether it did.
+/// The engine's hooks (set once at the start of the pool): `ensure` makes the arena of `dev` exist (carve) and says whether it does;
+/// `evict_idle(dev, bytes_wanted)` unloads one idle unpinned adapter that holds tables on `dev` (LRU) and says whether it did;
+/// `give_graph(dev, bytes_wanted)` destroys adapter window graphs (LRU, the pipeline drained) until about `bytes_wanted` came back and says whether
+/// any did (they capture again on their next use).
 struct LoraArenaHooks {
     std::function<bool(int dev)> ensure;
     std::function<bool(int dev, uint64_t bytes_wanted)> evict_idle;
+    std::function<bool(int dev, uint64_t bytes_wanted)> give_graph;
 };
 void lora_arena_set_hooks(LoraArenaHooks hooks);
 
-/// The room-making sequence (host only; also used by the tests): true when `free_bytes()` reaches `need`.  Idle adapters first (`evict_idle`
-/// is called until it says no or the room is there), then each owner's reclaim once in order.  Otherwise false with `why` (the numbers).
-inline bool arena_make_room(int dev, uint64_t need, const std::function<uint64_t()>& free_bytes,
-                            const std::function<bool(uint64_t)>& evict_idle,
-                            const std::vector<std::pair<std::string, ArenaReclaim>>& reclaims, std::string& why) {
+/// Runs the owners' reclaim callbacks (registration order) until `bytes_wanted` came back; returns what they report.  Engine thread; a callback
+/// that calls lora_arena_alloc / lora_arena_graph_room meanwhile is refused.
+uint64_t lora_arena_reclaim(int dev, uint64_t bytes_wanted);
+
+/// The room-making order (host only; also the engine's table load and the alloc path use it; the tests too): true when `free_bytes()` reaches
+/// `need`.  1. idle adapters (`evict_idle(wanted)` until it says no), 2. adapter window graphs (`give_graph(wanted)` until it says no), 3. the
+/// owners' reclaim (`reclaim(wanted)` once).  Otherwise false with `why` (the numbers).  Pinned and in-use adapters are the callbacks' to spare.
+inline bool arena_make_room(int dev, uint64_t need, const std::function<uint64_t()>& free_bytes, const std::function<bool(uint64_t)>& evict_idle,
+                            const std::function<bool(uint64_t)>& give_graph, const std::function<uint64_t(uint64_t)>& reclaim, std::string& why) {
     while (free_bytes() < need && evict_idle && evict_idle(need - free_bytes())) {}
-    for (const auto& r : reclaims) {
-        if (free_bytes() >= need) break;
-        if (r.second) (void) r.second(dev, need - free_bytes());
-    }
+    while (free_bytes() < need && give_graph && give_graph(need - free_bytes())) {}
+    if (free_bytes() < need && reclaim) (void) reclaim(need - free_bytes());
     if (free_bytes() >= need) return true;
-    why = "model_busy: the arena on CUDA" + std::to_string(dev) + " has " + std::to_string(free_bytes() >> 20) + " MiB free, " +
-          std::to_string((need + 1048575) >> 20) + " MiB wanted";
+    why = "the arena on CUDA" + std::to_string(dev) + " has " + std::to_string(free_bytes() >> 20) + " MiB free, " + std::to_string((need + 1048575) >> 20) +
+          " MiB wanted";
     return false;
 }
 

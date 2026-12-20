@@ -158,7 +158,7 @@ bool lora_arena_graphs(int dev, uint64_t bytes) {
 
 // ---- the arena for other owners (arena.hpp)
 namespace {
-// room for `need` bytes of free granules on `dev` (engine thread): idle adapters, then the owners' reclaims; `who` names the asker
+// room for `need` bytes of free granules on `dev` (engine thread): idle adapters, adapter window graphs, then the owners' reclaims; `who` names the asker
 bool arena_room(int dev, uint64_t need, const std::string& who, std::string& err) {
     if (g_reclaiming) { err = "the arena: " + who + " asked for memory from inside a reclaim callback"; return false; }
     if (g_hooks.ensure) (void) g_hooks.ensure(dev);
@@ -170,23 +170,11 @@ bool arena_room(int dev, uint64_t need, const std::string& who, std::string& err
         std::lock_guard<std::mutex> lk(g_amu);
         if (!g_arena[dev].on) { err = "the arena on CUDA" + std::to_string(dev) + " is not held (--lora-lazy off or no adapter runs there)"; return false; }
     }
-    std::vector<std::pair<std::string, basalt::kernels::ArenaReclaim>> rc;
-    {
-        std::lock_guard<std::mutex> lk(g_amu);
-        rc = g_reclaims;
-    }
-    for (auto& r : rc) {   // (the guard flag stays up only around each callback)
-        basalt::kernels::ArenaReclaim f = r.second;
-        r.second = [f](int d, uint64_t b) {
-            g_reclaiming = true;
-            const uint64_t got = f(d, b);
-            g_reclaiming = false;
-            return got;
-        };
-    }
-    std::function<bool(uint64_t)> ev;
+    std::function<bool(uint64_t)> ev, gg;
     if (g_hooks.evict_idle) ev = [dev](uint64_t b) { return g_hooks.evict_idle(dev, b); };
-    if (basalt::kernels::arena_make_room(dev, need, free_now, ev, rc, err)) return true;
+    if (g_hooks.give_graph) gg = [dev](uint64_t b) { return g_hooks.give_graph(dev, b); };
+    if (basalt::kernels::arena_make_room(dev, need, free_now, ev, gg, [dev](uint64_t b) { return basalt::kernels::lora_arena_reclaim(dev, b); }, err)) return true;
+    err = "model_busy: " + err;
     err += "; held by";
     for (const auto& o : basalt::kernels::lora_arena_owners(dev)) err += " " + o.name + " (" + o.kind + ") " + std::to_string(o.bytes >> 20) + " MiB,";
     const basalt::kernels::LoraArena a = basalt::kernels::lora_arena_state(dev);
@@ -307,6 +295,23 @@ std::vector<LoraArenaOwner> lora_arena_owners(int dev) {
     for (const auto& kv : by) out.push_back({kv.first, "alloc", kv.second});
     for (const auto& kv : g_xgraph[dev]) out.push_back({kv.first, "graph", kv.second});
     return out;
+}
+
+uint64_t lora_arena_reclaim(int dev, uint64_t bytes_wanted) {
+    std::vector<std::pair<std::string, ArenaReclaim>> rc;
+    {
+        std::lock_guard<std::mutex> lk(g_amu);
+        rc = g_reclaims;
+    }
+    struct Guard { Guard() { g_reclaiming = true; } ~Guard() { g_reclaiming = false; } };
+    uint64_t got = 0;
+    for (const auto& r : rc) {
+        if (got >= bytes_wanted) break;
+        if (!r.second) continue;
+        const Guard in_callback;
+        got += r.second(dev, bytes_wanted - got);
+    }
+    return got;
 }
 
 void lora_arena_set_hooks(LoraArenaHooks hooks) {

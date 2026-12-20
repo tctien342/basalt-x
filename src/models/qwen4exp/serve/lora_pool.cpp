@@ -92,7 +92,8 @@ int Engine::init_lora_pool() {
     }
     lora_pool_on_ = true;
     K::lora_arena_set_hooks({[this](int) { lora_arena_carve_once(); return lora_arena_done_; },
-                             [this](int dev, uint64_t) { return lora_arena_evict(dev); }});
+                             [this](int dev, uint64_t) { return lora_arena_evict(dev); },
+                             [this](int dev, uint64_t want) { std::string e; return lora_graph_give(dev, K::lora_arena_state(dev).free + want, e); }});
     lora_arena_refuse_oversize();
     lora_publish();
     basalt::log::info("basalt serve", "lora pool: %zu adapters, %.1f MiB loaded at the start, %.1f MiB on demand; idle unload after %d s",
@@ -156,19 +157,49 @@ void Engine::lora_arena_carve_once() {
     lora_arena_refuse_oversize();   // (a card that could not give what was asked)
 }
 
+// the least lately used loaded adapter that holds tables on `dev` and is neither pinned, hidden, in `busy` nor `protect`: -1 when none (an adapter
+// that holds nothing on `dev` would free nothing there)
+int Engine::lora_victim_on(int dev, uint32_t busy, uint32_t protect) {
+    uint32_t skip = 0;
+    for (;;) {
+        const int v = lora_pool_.victim(busy | skip, protect);
+        if (v < 0) return -1;
+        for (const K::LoraDevBytes& d : K::lora_pool_devices(v))
+            if (d.dev == dev && d.mapped > 0) return v;
+        skip |= 1u << v;
+    }
+}
+
 // one idle adapter that holds tables on `dev` (least recently used, not pinned, not hidden, not one a slot ran at the last admission or tick)
 // goes, for another owner's alloc; false when none can.  Engine thread, between windows, like every unload.
 bool Engine::lora_arena_evict(int dev) {
-    uint32_t skip = 0;
-    for (;;) {
-        const int v = lora_pool_.victim(lora_busy_ | skip, 0);
-        if (v < 0) return false;
-        bool here = false;
-        for (const K::LoraDevBytes& d : K::lora_pool_devices(v)) here = here || (d.dev == dev && d.mapped > 0);
-        if (!here) { skip |= 1u << v; continue; }
-        std::string e;
-        return lora_unload_bit(v, "room for another arena owner", e);
+    const int v = lora_victim_on(dev, lora_busy_, 0);
+    std::string e;
+    return v >= 0 && lora_unload_bit(v, "room for another arena owner", e);
+}
+
+// The arena is short and no idle adapter can go: the adapter window graphs alive on `dev` hold arena granules too (they are per window class, not per
+// adapter, so they outlive the adapters that made them), so the least lately used ones are destroyed, the pipeline drained first, until the arena's
+// free bytes reach `need_free`; each captures again on its next use.  True when some granules came back.
+bool Engine::lora_graph_give(int dev, uint64_t need_free, std::string& e) {
+    const uint64_t before = K::lora_arena_state(dev).free;
+    bool drained = false;
+    for (int k = 0; k <= (int) stages.size(); ++k) {
+        if (stage_device((size_t) k) != dev || lora_graph_alive(k) == 0) continue;
+        if (!drained && !(drained = kv_drain(e))) return false;
+        for (bool more = true; more && K::lora_arena_state(dev).free < need_free;) {
+            more = false;
+            for (basalt::core::Verifier* v : lora_side_verifiers(k)) {
+                if (K::lora_arena_state(dev).free >= need_free || !v->lora_give_graph()) continue;
+                more = true;
+                lora_graph_sync(k);
+            }
+        }
     }
+    const uint64_t after = K::lora_arena_state(dev).free;
+    if (after > before)
+        basalt::log::info("basalt serve", "lora: adapter window graphs on CUDA%d give back %llu MiB (a table load needs room)", dev, (unsigned long long) ((after - before) >> 20));
+    return after > before;
 }
 
 // the arena per card in the LORA status: what holds it (loaded adapters, adapter window graphs, other owners) in MiB
@@ -270,32 +301,29 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
     for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
         if (d.mapped >= d.bytes) continue;
         const uint64_t need = d.bytes - d.mapped;
-        for (;;) {
-            // the table comes out of the card's arena and nowhere else: short of free granules the least lately used idle adapter goes, else the
-            // request is refused
-            const K::LoraArena a = K::lora_arena_state(d.dev);
-            std::string why;
-            if (a.on && need <= a.free) {
-                const basalt::core::OnDevice on(d.dev);
-                if (K::lora_pool_map(bit, d.dev, why)) break;
-            } else if (!a.on) {
-                why = "the arena on CUDA" + std::to_string(d.dev) + " is not held";
-            } else {
-                why = "the arena on CUDA" + std::to_string(d.dev) + " has " + std::to_string(a.free >> 20) + " of " + std::to_string(a.total >> 20) +
-                      " MiB free, " + std::to_string(need >> 20) + " MiB wanted";
-            }
-            const int v = lora_pool_.victim(busy, protect | (1u << bit));
-            if (v < 0) {
-                undo();
-                e = "model_busy: no room for adapter " + name + " (" + why + ")";
-                return false;
-            }
-            std::string ue;
-            if (!lora_unload_bit(v, ("room for " + name).c_str(), ue)) {
-                undo();
-                e = ue;
-                return false;
-            }
+        // the table comes out of the card's arena and nowhere else.  Short of free granules the room is made in this order: the least lately used idle
+        // adapters, then adapter window graphs (LRU), then other owners' reclaim; short of that the request is refused (model_busy), never the engine
+        std::string why, ue;
+        bool unload_failed = false;
+        const auto fb = [&]() -> uint64_t { return K::lora_arena_state(d.dev).free; };
+        const auto ev = [&](uint64_t) {
+            const int v = lora_victim_on(d.dev, busy, protect | (1u << bit));
+            if (v < 0) return false;
+            unload_failed = !lora_unload_bit(v, ("room for " + name).c_str(), ue);
+            return !unload_failed;
+        };
+        const auto gg = [&](uint64_t want) { std::string ge; return lora_graph_give(d.dev, fb() + want, ge); };
+        const auto rc = [&](uint64_t want) { return K::lora_arena_reclaim(d.dev, want); };
+        bool ok = K::lora_arena_state(d.dev).on || (why = "the arena on CUDA" + std::to_string(d.dev) + " is not held", false);
+        ok = ok && K::arena_make_room(d.dev, need, fb, ev, gg, rc, why);
+        if (ok) {
+            const basalt::core::OnDevice on(d.dev);
+            ok = K::lora_pool_map(bit, d.dev, why);
+        }
+        if (!ok) {
+            undo();
+            e = unload_failed ? ue : "model_busy: no room for adapter " + name + " (" + why + ")";
+            return false;
         }
         mapped_devs.push_back(d.dev);
         bytes += d.bytes;
