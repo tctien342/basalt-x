@@ -149,7 +149,8 @@ public:
     // Looped-Qwen4: the engine's seats (slots.cpp)
     bool has_loop() const override { return e_.loop_depth > 1; }
     void set_loop(bool on) override { (void) e_.loop_bind(b_, on); }
-    std::vector<int> loop_seats() const override { return e_.seat_holder_; }
+    // (loop_p1 has no seats: the slot reports itself as the holder of one, so the program layer never waits or refuses)
+    std::vector<int> loop_seats() const override { return e_.loop_p1_ ? std::vector<int>{b_} : e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
     std::string loop_identity() const override { return e_.loop_identity_; }
 

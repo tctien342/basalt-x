@@ -309,9 +309,10 @@ int Engine::init_verify() {
                           o.kv.c_str(), o.batch);
     // Looped Qwen4 / FN: the loop file on every stage's device and the loop sessions after the real slots (load/sessions.cpp)
     int n_loop = 0;
+    const bool loop_p1 = basalt::core::exp_flag("loop_p1", 0) != 0;   // (commit_p1: no loop sessions, set_loop still runs)
     if (o.loop_depth > 1) {
         n_loop = bslot_ss.empty() ? 0 : (int) bslot_ss[0].size() - o.batch;
-        if (turns || split_same || n_loop < 1) {
+        if (turns || split_same || n_loop < (loop_p1 ? 0 : 1)) {
             basalt::log::error("basalt serve", "--loop-depth %d needs the batch windows over loop sessions on distinct devices", o.loop_depth);
             return 1;
         }
@@ -326,11 +327,11 @@ int Engine::init_verify() {
             for (auto& u : bslot_ss[k]) ptrs.push_back(u.get());
             basalt::core::Verifier& vk = k == 0 ? ver : stages[k - 1]->ver;
             const basalt::core::OnDevice on_k(k == 0 ? 0 : stages[k - 1]->dev);
-            if (n_loop > 0 && !vk.set_loop(loop_dev[k], o.loop_core_lb, o.loop_core_hi, loop_back_, err)) {
+            if (o.loop_depth > 1 && !vk.set_loop(loop_dev[k], o.loop_core_lb, o.loop_core_hi, loop_back_, err)) {
                 basalt::log::error("basalt serve", "loop, stage %zu: %s", k + 1, err.c_str());
                 return 1;
             }
-            if (n_loop > 0 && o.loop_lora_first >= 0) {   // Looped FN: the hidden adapters' mask bits the pass pieces and the tail carry
+            if (o.loop_depth > 1 && o.loop_lora_first >= 0) {   // Looped FN: the hidden adapters' mask bits the pass pieces and the tail carry
                 uint32_t pass_bits[8] = {};
                 for (int p = 1; p < o.loop_depth && p <= 8; ++p) pass_bits[p - 1] = 1u << lora_bit_of(loop_lora_name(p));
                 vk.set_loop_adapters(pass_bits, o.loop_depth - 1, 1u << lora_bit_of(loop_lora_name(0)));
@@ -387,6 +388,11 @@ bool Engine::loop_setup(std::string& e) {
         f.seekg(0);
         if (!f.read((char*) file.data(), (std::streamsize) file.size())) { e = "cannot read the loop file " + o.loop_file; return false; }
     }
+    loop_p1_ = basalt::core::exp_flag("loop_p1", 0) != 0;
+    if (loop_p1_ && (bslot_ss.size() != 1 || o.loop_version != 1)) {
+        e = "--exp loop_p1=1 runs the single-stage Qwen4 loop (version 1) only";
+        return false;
+    }
     const size_t n_dev = bslot_ss.size();
     loop_devs_.assign(n_dev, basalt::kernels::LoopDev{});   // (no reallocation after: loop_dev points into it)
     loop_dev.clear();
@@ -431,13 +437,14 @@ bool Engine::loop_setup(std::string& e) {
     }
     loop_back_ = back;
     const int n_sessions = (int) bslot_ss[0].size() - o.batch;   // per stage: seats * (depth - 1)
-    seat_holder_.assign((size_t) n_sessions / (size_t) (o.loop_depth - 1), -1);
+    seat_holder_.assign(loop_p1_ ? 0 : (size_t) n_sessions / (size_t) (o.loop_depth - 1), -1);
     seat_of_.assign((size_t) o.batch, -1);
     char id[128];
     std::snprintf(id, sizeof id, "loop depth=%d size=%zu hash=%016llx", o.loop_depth, file.size(),
                   (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
     loop_identity_ = id;
     loop_depth = o.loop_depth;
+    if (loop_p1_) basalt::log::info("basalt serve", "loop: commit_p1 (no loop seats)");
     basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s", loop_depth, seat_holder_.size(),
                       seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
     return true;

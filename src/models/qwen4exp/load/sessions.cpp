@@ -721,7 +721,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         const int passes = o.loop_depth;
         const int64_t core_lb = o.loop_core_lb, core_hi = o.loop_core_hi;
         const int seats = o.loop_seats > 0 ? o.loop_seats : o.loop_version == 2 ? 1 : passes == 3 ? 2 : 4;   // (Qwen4: four loop sessions per stage, measured fit with f16 indexer keys, 512K)
-        const size_t n_loop = (size_t) seats * (size_t) (passes - 1);
+        const bool loop_p1 = basalt::core::exp_flag("loop_p1", 0) != 0;   // commit_p1: no loop sessions at all (the cache gets their VRAM)
+        const size_t n_loop = loop_p1 ? 0 : (size_t) seats * (size_t) (passes - 1);
         for (size_t k = 0; k < bslot_ss.size(); ++k) {
             const int64_t lo = k == 0 ? 0 : stages[k - 1]->lb;
             const int64_t hi = k == 0 ? (multi_gpu ? split_at[0] : g.n_layers) : stages[k - 1]->le;
@@ -773,6 +774,7 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             }
             if (cudaDeviceSynchronize() != cudaSuccess)
                 return fatal_start_error("--loop-depth: the loop sessions' initialization on CUDA" + std::to_string(dev) + " did not complete");
+            if (loop_p1) continue;   // (nothing carved: no sessions to report, no pool cells per looped token)
             size_t fb = 0, tb = 0;
             basalt::core::gpu_mem_info(&fb, &tb);
             basalt::log::info("basalt generate", "loop: %zu loop sessions (%d seat%s, depth %d) on CUDA%d, layers [%lld, %lld): %.1f MiB (%.1f MiB each); "
