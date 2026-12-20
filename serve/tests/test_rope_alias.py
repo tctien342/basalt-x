@@ -20,7 +20,8 @@ class Variants(unittest.TestCase):
     def test_every_listed_alias_has_a_long_variant_when_the_engine_runs_profiles(self):
         v = lora.variants(PLAN, INFO, KV, True)
         self.assertEqual(set(v), {"q-base", "q-uncen", "q-multi", "q", "q-base:looped", "q-uncen:looped", "q-multi:looped",
-                                  "q-base-512k", "q-uncen-512k", "q-multi-512k"})      # hidden: neither looped nor long
+                                  "q-base-512k", "q-uncen-512k", "q-multi-512k", "q-base-512k:looped", "q-uncen-512k:looped",
+                                  "q-multi-512k:looped"})      # hidden: neither looped nor long
         for name in ("q-base", "q-uncen", "q-multi"):
             plain, long = v[name], v[name + lora.LONG]
             self.assertIsNone(long.refused)

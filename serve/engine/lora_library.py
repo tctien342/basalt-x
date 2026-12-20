@@ -117,8 +117,8 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
                                    f"{reg['adapters'].get(ident, {}).get('status', 'unknown')})")
         listed = [names[i] for i in al.get("adapters", [])]
         hidden, defaults = bool(al.get("hidden")) or status == "testing", al.get("defaults") or {}
-        aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {}),
-                         **({"defaults": defaults} if defaults else {})} if hidden or defaults else listed
+        aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": al.get("looped") is True}),   # (a listed alias: `:looped` only on opt-in)
+                         **({"defaults": defaults} if defaults else {})}
     return adapters, aliases
 
 
@@ -672,7 +672,7 @@ class LoraLibrary:
                      "path": str(peft), "strength": 1.0, "engine_bytes": efile.stat().st_size, "reason": "added from the LoRA page",
                      "about": "", "notes": "", "checked": utc()[:10], "update": {"latest": sha, "checked_at": utc(), "available": False}}
             al = {"adapters": [ident], "hidden": True, "display": alias, "purpose": "testing", "status": "testing",
-                  "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": {}, "prefill": "base"}
+                  "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": {}, "looped": False, "prefill": "base"}
             trial = copy.deepcopy(reg)
             trial["adapters"][ident], trial["aliases"][alias] = entry, al
             self._install(trial, {ident: kv})
