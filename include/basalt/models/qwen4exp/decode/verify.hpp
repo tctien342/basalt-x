@@ -763,6 +763,7 @@ private:
     bool loop_commit(const int* n_keep, std::string& err);
     bool loop_commit_piece(const LoopRun& run, const LoopPiece& pc, const int* n_keep, bool restage, std::string& err);
     bool loop_commit_end(std::string& err);   ///< waits for every verifier's looped commit graphs
+    void loop_syn_dump(const std::vector<Verifier*>& st);   ///< --exp loop_exit with BASALT_LOOP_SYN_DUMP: the syndrome counts (loop_window.cpp)
     void loop_release();
     /// --exp loop_overlap=1 (off by default; loop_overlap_every=N sets the log period in looped windows, default 200): per core layer, how
     /// much of a pass's routed experts a row shares with the previous pass's picks for the same token (host side, in batch_launch's

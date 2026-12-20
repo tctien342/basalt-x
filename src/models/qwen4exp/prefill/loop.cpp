@@ -54,6 +54,7 @@ bool Prefill::Run::loop_check() {
     if (core_end && lp.write_sprev && lp.s_prev == nullptr) return fail("write_sprev needs s_prev");
     if (lp.dev != nullptr && lp.dev->semantics == 2 && (lp.loop_cd || (lp.pass >= 1 && lp.dev->n_mix < 1))) return fail("semantics 2 has no LoopCD and needs its mixers");
     if (core_end && lp.loop_cd && lp.s0 == nullptr) return fail("loop_cd needs s0");
+    if (core_end && lp.loop_cd && lp.dev->exit_mode != 0 && lp.s_prev == nullptr) return fail("loop_exit needs s_prev");
     return true;
 }
 
@@ -143,7 +144,10 @@ bool Prefill::Run::Chunk::loop_before(int64_t l) {
 bool Prefill::Run::Chunk::loop_core_end() {
     const LoopPiece& lp = run.lp;
     if (lp.write_sprev && (!rows_out(lp.s_prev) || (lp.pass == 0 && lp.s0 != nullptr && !rows_out(lp.s0)))) return false;
-    if (lp.loop_cd) kernels::loop_cd(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), (int) T, *lp.dev, m.loop_scr, cs);
+    if (lp.loop_cd && lp.dev->exit_mode != 0)   // --exp loop_exit: the per-token exit select (s_prev = pass P-2's exit here)
+        kernels::loop_exit(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), rows_at(lp.s_prev, c0, D), (int) T, *lp.dev, 0, cs);
+    else if (lp.loop_cd)
+        kernels::loop_cd(m.R, nullptr, m.inj, rows_at(lp.s0, c0, D), (int) T, *lp.dev, m.loop_scr, cs);
     return true;
 }
 

@@ -11,8 +11,15 @@
 // 70 (two slabs of the 8-row path) and 300 (the GEMM path), relative L2 per (row, stream) <= 1e-5; T = 1 against the rows of T = 8 (bitwise); the GEMM path
 // (100, 130, 300, 512, 4096 rows) against 32-row calls of the 8-row-tile path (<= 1e-5) and loop_mix_delta against loop_mix_deltas
 // (bitwise); apply with gamma 0, opd 1 is the identity (flush).
-//   loop_parity                       the synthetic cases of both semantics
+//
+// loop_exit (Adaptive-Looped-Qwen4: per-row exit select by the hc syndrome, semantics 1 with omega 0; loop_exit_setup): exit modes 1
+// (select, the vllm thresholds and others) and 2 (measure), 2 and 3 passes, pending and flushed R, T = 1, 3, 8, 64, 600 rows.  Each
+// row of s0 / s1 is built with a chosen syndrome (streams sharing a common part) so that the picks s0, s1 and the last pass all
+// occur, kept 1e-3 from the thresholds and 10% of a bin from a bin edge so FP32 and the FP64 reference agree on every pick and
+// bin.  R must equal the picked state (<= 1e-6), bo is zeroed, and the syndrome histogram (both sources) equals the FP64 bins.
+//   loop_parity                       the synthetic cases of both semantics and loop_exit
 //   loop_parity --v1 | --v2           the synthetic cases of one semantics
+//   loop_parity --exit                the loop_exit cases only (see below)
 //   loop_parity --fixture FIX ENGINE  the fixture tools/looped/loop_ref.py writes for the (version 1) engine file ENGINE
 //   loop_parity --fixture-v2 FIX ENGINE   the same for a version 2 engine file and a BSLTLFIX version 2 fixture
 //   loop_parity --bench               microseconds per op at T = 1, 2, 8 (--bench-v2: semantics 2)
@@ -28,6 +35,7 @@
 #include <fstream>
 #include <iterator>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
 
@@ -1251,6 +1259,190 @@ int bench_v2() {
     return cudaGetLastError() == cudaSuccess ? 0 : 1;
 }
 
+// ---- Adaptive-Looped exit (loop_exit, semantics 1, omega 0): the hc syndrome picks s0 / s1 / the last pass per row ----
+// FP64 syndrome of a flushed row x [HC][N]: syn(x) = 4 - |sum_a u_a|^2 / 4, u_a = x_a / (|x_a| + 1e-8)
+double syn_ref(const float* x) {
+    std::vector<double> sum(N, 0.0);
+    for (int c = 0; c < HC; ++c) {
+        double nn = 0;
+        for (int i = 0; i < N; ++i) nn += (double) x[c * N + i] * (double) x[c * N + i];
+        const double d = std::sqrt(nn) + 1e-8;
+        for (int i = 0; i < N; ++i) sum[i] += x[c * N + i] / d;
+    }
+    double s = 0;
+    for (const double v : sum) s += v * v;
+    return 4.0 - s / 4.0;
+}
+int syn_bin_ref(double s) {
+    const int b = (int) std::floor(s * (kLoopSynBins / 4.0));
+    return std::min(std::max(b, 0), kLoopSynBins - 1);
+}
+// a flushed row whose syndrome is near `target`: the streams share a common part of weight rho (so <u_a, u_b> ~ rho and
+// syn ~ 3 (1 - rho), +-0.03 from the noise), each with its own scale (the syndrome does not depend on it)
+void syn_row(double target, std::mt19937& rng, float* out) {
+    std::normal_distribution<double> nd(0.0, 1.0);
+    std::uniform_real_distribution<double> ls(std::log(0.2), std::log(5.0));
+    const double rho = std::min(std::max(1.0 - target / 3.0, 0.0), 0.999);
+    std::vector<double> common(N);
+    for (auto& v : common) v = nd(rng);
+    for (int c = 0; c < HC; ++c) {
+        const double sc = std::exp(ls(rng));
+        for (int i = 0; i < N; ++i) out[c * N + i] = (float) (sc * (std::sqrt(rho) * common[i] + std::sqrt(1.0 - rho) * nd(rng)));
+    }
+}
+// FP32 against FP64 must not flip a pick or a bin: a syndrome is clear when it is 1e-3 from both thresholds and 10% of a bin
+// width from a bin edge
+bool syn_clear(double s, double tau1, double tau2) {
+    const double f = s * (kLoopSynBins / 4.0), fr = f - std::floor(f);
+    return s >= 0.0 && s < 4.0 && std::fabs(s - tau1) > 1e-3 && std::fabs(s - tau2) > 1e-3 && fr > 0.1 && fr < 0.9;
+}
+double syn_row_clear(double target, std::mt19937& rng, float* out, double tau1, double tau2) {
+    for (int k = 0; k < 200; ++k) {
+        syn_row(target, rng, out);
+        const double s = syn_ref(out);
+        if (syn_clear(s, tau1, tau2)) return s;
+    }
+    throw std::runtime_error("loop_exit: no row with a clear syndrome near the target");
+}
+
+struct ExitCfg {
+    int mode;
+    float tau1, tau2;
+};
+
+int exit_synthetic() {
+    std::mt19937 rng(20261220);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    Report rep;
+    rep.tol = 1e-6;
+    auto expect = [&](bool ok, const char* what) {
+        std::printf("%s   %s\n", ok ? "ok  " : "FAIL", what);
+        rep.failures += ok ? 0 : 1;
+    };
+    const size_t hist_n = (size_t) 2 * kLoopSynBins * kLoopSynBins;
+    // the vllm thresholds, other thresholds, and measure only (every row keeps the last pass, the thresholds unused)
+    const std::vector<ExitCfg> cfgs = {{1, 2.536153f, 2.607781f}, {1, 1.0f, 1.7f}, {2, 1.0f, 1.7f}};
+    int picks[3] = {0, 0, 0}, n_case = 0;
+    for (const int passes : {3, 2}) {
+        const Weights w = make_weights(passes, 0.0f, rng);
+        const std::vector<uint8_t> file = serialize(w);
+        LoopDev dev;
+        std::string err;
+        if (!loop_upload(file.data(), file.size(), dev, err)) {
+            std::printf("FAIL   upload (passes %d): %s\n", passes, err.c_str());
+            return 1;
+        }
+        std::printf("== loop_exit, passes %d ==\n", passes);
+        for (const ExitCfg& cfg : cfgs) {
+            if (!loop_exit_setup(dev, cfg.mode, cfg.tau1, cfg.tau2, true, err)) {
+                std::printf("FAIL   loop_exit_setup mode %d: %s\n", cfg.mode, err.c_str());
+                return 1;
+            }
+            const double t1 = cfg.tau1, t2 = cfg.tau2;
+            for (const int T : {1, 3, 8, 64, 600})
+                for (const bool pend : {true, false}) {
+                    const int id = n_case++, source = id & 1;
+                    std::vector<float> s0((size_t) T * H), s1((size_t) T * H), R((size_t) T * H), bo((size_t) T * N), inj((size_t) T * HC);
+                    for (auto& x : R) x = 0.5f * nd(rng);
+                    for (auto& x : bo) x = 0.5f * nd(rng);
+                    for (auto& x : inj) x = nd(rng);
+                    Vec syn1(T), syn2(T);
+                    std::vector<int> pick(T);
+                    for (int t = 0; t < T; ++t) {
+                        // class 0: s0 is the exit; 1: s1 would be (passes 3); 2: the last pass. Rows of each class cycle with t and id.
+                        const int k = (t + id) % 3;
+                        auto below = [&](double tau) { return std::uniform_real_distribution<double>(0.15, tau - 0.1)(rng); };
+                        auto above = [&](double tau) { return std::uniform_real_distribution<double>(tau + 0.1, 3.0)(rng); };
+                        const double a1 = k == 0 ? below(t1) : above(t1);
+                        const double a2 = k == 0 ? std::uniform_real_distribution<double>(0.15, 3.0)(rng) : (k == 1 ? below(t2) : above(t2));
+                        syn1[t] = syn_row_clear(a1, rng, &s0[(size_t) t * H], t1, t2);
+                        syn2[t] = syn_row_clear(a2, rng, &s1[(size_t) t * H], t1, t2);
+                        pick[t] = cfg.mode != 1 ? 2 : (syn1[t] <= t1 ? 0 : (passes >= 3 && syn2[t] <= t2 ? 1 : 2));
+                        if (cfg.mode == 1) ++picks[pick[t]];
+                    }
+                    // the reference state: s0 / s1 as they are, the last pass flushed (bo null: R is the state)
+                    Vec ref = flush_ref(R.data(), pend ? bo.data() : nullptr, inj.data(), T);
+                    for (int t = 0; t < T; ++t) {
+                        const std::vector<float>* src = pick[t] == 0 ? &s0 : (pick[t] == 1 ? &s1 : nullptr);
+                        if (src != nullptr)
+                            for (size_t i = 0; i < (size_t) H; ++i) ref[(size_t) t * H + i] = (*src)[(size_t) t * H + i];
+                    }
+                    float* dR = upload(R);
+                    float* dbo = pend ? upload(bo) : nullptr;
+                    float* dinj = upload(inj);
+                    float* d0 = upload(s0);
+                    float* d1 = upload(s1);
+                    cudaMemset(dev.syn_hist, 0, hist_n * sizeof(unsigned));
+                    loop_exit(dR, dbo, dinj, d0, d1, T, dev, source, nullptr);
+                    const cudaError_t st = cudaDeviceSynchronize();
+                    if (st != cudaSuccess) {
+                        std::printf("FAIL   loop_exit T=%d: %s\n", T, cudaGetErrorString(st));
+                        return 1;
+                    }
+                    const std::vector<float> got = download(dR, (size_t) T * H);
+                    bool bo_zero = true;
+                    if (pend)
+                        for (const float v : download(dbo, (size_t) T * N)) bo_zero = bo_zero && v == 0.0f;
+                    char name[48];
+                    std::snprintf(name, sizeof name, "loop_exit m%d tau%.2g src%d", cfg.mode, cfg.tau1, source);
+                    rep.check(name, T, pend, worst_err(got.data(), ref.data(), T), bo_zero);
+                    // the histogram: one count per row at [source][bin(syn s0)][bin(syn s1) | 0 at 2 passes], nothing elsewhere
+                    std::vector<unsigned long long> acc(hist_n, 0), want(hist_n, 0);
+                    if (!loop_syn_hist_add(dev, acc.data())) {
+                        std::printf("FAIL   loop_syn_hist_add returned false\n");
+                        return 1;
+                    }
+                    for (int t = 0; t < T; ++t)
+                        ++want[((size_t) source * kLoopSynBins + syn_bin_ref(syn1[t])) * kLoopSynBins + (passes >= 3 ? syn_bin_ref(syn2[t]) : 0)];
+                    size_t bad = 0;
+                    for (size_t i = 0; i < hist_n; ++i) bad += acc[i] != want[i];
+                    ++rep.n_checks;
+                    std::printf("%s   T=%-3d %-8s %-22s histogram, %zu bins differ\n", bad == 0 ? "ok  " : "FAIL", T,
+                                pend ? "pending" : "flushed", name, bad);
+                    rep.failures += bad == 0 ? 0 : 1;
+                    cudaFree(dR);
+                    if (dbo != nullptr) cudaFree(dbo);
+                    cudaFree(dinj);
+                    cudaFree(d0);
+                    cudaFree(d1);
+                }
+        }
+        loop_free(dev);
+    }
+    std::printf("exit mode 1 picks: s0 %d, s1 %d, last pass %d\n", picks[0], picks[1], picks[2]);
+    expect(picks[0] > 0 && picks[1] > 0 && picks[2] > 0, "every pick (s0, s1, last pass) occurred");
+
+    // setup refusals, the unset state
+    {
+        const Weights wc = make_weights(3, 0.15f, rng);   // a LoopCD file (omega != 0)
+        const std::vector<uint8_t> fc = serialize(wc);
+        LoopDev dc;
+        std::string err;
+        expect(loop_upload(fc.data(), fc.size(), dc, err), "upload of a LoopCD file");
+        expect(!loop_exit_setup(dc, 1, 2.5f, 2.6f, true, err) && dc.exit_mode == 0, "loop_exit_setup refuses omega != 0");
+        expect(!loop_exit_setup(dc, 3, 2.5f, 2.6f, true, err) && !loop_exit_setup(dc, -1, 2.5f, 2.6f, true, err), "loop_exit_setup refuses a mode outside 0..2");
+        expect(loop_exit_setup(dc, 0, 2.5f, 2.6f, true, err) && dc.exit_mode == 0 && dc.syn_hist == nullptr, "mode 0 keeps LoopCD, no histogram");
+        unsigned long long one = 0;
+        expect(!loop_syn_hist_add(dc, &one), "loop_syn_hist_add is false without a histogram");
+        bool threw = false;
+        try {
+            loop_exit(nullptr, nullptr, nullptr, nullptr, nullptr, 1, dc, 0, nullptr);
+        } catch (const std::invalid_argument&) {
+            threw = true;
+        }
+        expect(threw, "loop_exit throws at exit_mode 0");
+        loop_free(dc);
+        const Weights w2 = make_weights(2, 0.0f, rng, 2);   // semantics 2
+        const std::vector<uint8_t> f2 = serialize(w2);
+        LoopDev d2;
+        expect(loop_upload(f2.data(), f2.size(), d2, err), "upload of a semantics-2 file");
+        expect(!loop_exit_setup(d2, 1, 2.5f, 2.6f, true, err) && d2.exit_mode == 0, "loop_exit_setup refuses semantics 2");
+        loop_free(d2);
+    }
+    std::printf("%s   %d failing checks (tolerance %g)\n", rep.failures == 0 ? "ok  " : "FAIL", rep.failures, rep.tol);
+    return rep.failures == 0 ? 0 : 1;
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -1266,12 +1458,13 @@ int main(int argc, char** argv) {
         if (argc > 3 && std::strcmp(argv[1], "--fixture-v2") == 0) return fixture_v2(argv[2], argv[3]);
         if (argc == 2 && std::strcmp(argv[1], "--v1") == 0) return synthetic();
         if (argc == 2 && std::strcmp(argv[1], "--v2") == 0) return synthetic_v2();
+        if (argc == 2 && std::strcmp(argv[1], "--exit") == 0) return exit_synthetic();
         if (argc > 1) {
-            std::printf("usage: loop_parity [--v1 | --v2 | --bench | --bench-v2 | --fixture FIX ENGINE | --fixture-v2 FIX ENGINE]\n");
+            std::printf("usage: loop_parity [--v1 | --v2 | --exit | --bench | --bench-v2 | --fixture FIX ENGINE | --fixture-v2 FIX ENGINE]\n");
             return 2;
         }
-        const int a = synthetic(), b = synthetic_v2();
-        return a != 0 || b != 0 ? 1 : 0;
+        const int a = synthetic(), b = synthetic_v2(), c = exit_synthetic();
+        return a != 0 || b != 0 || c != 0 ? 1 : 0;
     } catch (const std::exception& e) {
         std::printf("FAIL   %s\n", e.what());
         return 1;

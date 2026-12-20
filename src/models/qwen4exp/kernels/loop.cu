@@ -9,6 +9,7 @@
 #include <cmath>
 #include <cstring>
 #include <stdexcept>
+#include <vector>
 
 namespace basalt::kernels {
 namespace {
@@ -427,6 +428,94 @@ __global__ void __launch_bounds__(kRowThreads) loop_cd_k(float* R, float* bo, co
     for (int k = 0; k < 8; ++k) v[k] *= f;
     st8(R + e, v);
     if (bo != nullptr && c == 0) zero8(bo + t * kN + i);
+}
+
+// ---- Adaptive-Looped exit (semantics 1) ----
+// The hc syndrome of one flushed row x [hc][kN] (FP32): hc - |sum_a x_a / (|x_a| + 1e-8)|^2 / hc, from the stream norms and the
+// six cross dot products (|sum_a u_a|^2 = sum_ab <x_a, x_b> / (d_a d_b)).  256 threads; every thread returns the value.
+__device__ float hc_syndrome(const float* __restrict__ x, float* red /* [8][10] */) {
+    float acc[10] = {};   // n00 n11 n22 n33 g01 g02 g03 g12 g13 g23
+    for (int i = threadIdx.x * 8; i < kN; i += 256 * 8) {
+        float a[kHc][8];
+#pragma unroll
+        for (int c = 0; c < kHc; ++c) ld8(x + (size_t) c * kN + i, a[c]);
+#pragma unroll
+        for (int k = 0; k < 8; ++k) {
+            acc[0] += a[0][k] * a[0][k]; acc[1] += a[1][k] * a[1][k]; acc[2] += a[2][k] * a[2][k]; acc[3] += a[3][k] * a[3][k];
+            acc[4] += a[0][k] * a[1][k]; acc[5] += a[0][k] * a[2][k]; acc[6] += a[0][k] * a[3][k];
+            acc[7] += a[1][k] * a[2][k]; acc[8] += a[1][k] * a[3][k]; acc[9] += a[2][k] * a[3][k];
+        }
+    }
+#pragma unroll
+    for (int j = 0; j < 10; ++j)
+        for (int o = 16; o > 0; o >>= 1) acc[j] += __shfl_xor_sync(0xffffffffu, acc[j], o);
+    const int w = threadIdx.x >> 5;
+    __syncthreads();   // (red is reused by the second call)
+    if ((threadIdx.x & 31) == 0)
+        for (int j = 0; j < 10; ++j) red[w * 10 + j] = acc[j];
+    __syncthreads();
+    float t[10];
+#pragma unroll
+    for (int j = 0; j < 10; ++j) {
+        t[j] = 0.0f;
+        for (int k = 0; k < 8; ++k) t[j] += red[k * 10 + j];
+    }
+    float d[kHc];
+#pragma unroll
+    for (int c = 0; c < kHc; ++c) d[c] = sqrtf(t[c]) + 1e-8f;
+    const float sq = t[0] / (d[0] * d[0]) + t[1] / (d[1] * d[1]) + t[2] / (d[2] * d[2]) + t[3] / (d[3] * d[3]) +
+                     2.0f * (t[4] / (d[0] * d[1]) + t[5] / (d[0] * d[2]) + t[6] / (d[0] * d[3]) + t[7] / (d[1] * d[2]) +
+                             t[8] / (d[1] * d[3]) + t[9] / (d[2] * d[3]));
+    return (float) kHc - sq / (float) kHc;
+}
+
+__device__ __forceinline__ int syn_bin(float s) {
+    const int b = (int) floorf(s * (kLoopSynBins / 4.0f));
+    return b < 0 ? 0 : (b >= kLoopSynBins ? kLoopSynBins - 1 : b);
+}
+
+// one block (256 threads) per row: s1 = syn(s0), s2 = syn(s1); R <- the selected state (see loop_exit), bo zeroed
+__global__ void __launch_bounds__(256) loop_exit_k(float* R, float* bo, const float* __restrict__ inj, const float* __restrict__ s0,
+                                                   const float* __restrict__ s1p, int passes, int mode, float tau1, float tau2,
+                                                   unsigned* hist, int source) {
+    __shared__ float red[8 * 10];
+    __shared__ int pick_s;
+    const size_t t = blockIdx.x;
+    const float* x0 = s0 + t * kH;
+    const float* x1 = s1p + t * kH;
+    const float syn1 = hc_syndrome(x0, red);
+    const float syn2 = passes >= 3 ? hc_syndrome(x1, red) : 0.0f;
+    if (threadIdx.x == 0) {
+        int pick = 2;   // 0: s0, 1: s1, 2: the last pass
+        if (mode == 1) pick = syn1 <= tau1 ? 0 : (passes >= 3 && syn2 <= tau2 ? 1 : 2);
+        pick_s = pick;
+        if (hist != nullptr)
+            atomicAdd(hist + ((size_t) source * kLoopSynBins + syn_bin(syn1)) * kLoopSynBins + (passes >= 3 ? syn_bin(syn2) : 0), 1u);
+    }
+    __syncthreads();
+    const int pick = pick_s;
+    const float* src = pick == 0 ? x0 : (pick == 1 ? x1 : nullptr);
+    for (int e8 = threadIdx.x * 8; e8 < kH; e8 += 256 * 8) {
+        const int c = e8 / kN, i = e8 % kN;
+        float v[8];
+        if (src != nullptr) {
+            ld8(src + e8, v);
+        } else {
+            ld8(R + t * kH + e8, v);
+            if (bo != nullptr) {
+                float b[8];
+                ld8(bo + t * kN + i, b);
+                const float g = gate_of(inj[t * kHc + c]);
+#pragma unroll
+                for (int k = 0; k < 8; ++k) v[k] += b[k] * g;
+            }
+        }
+        st8(R + t * kH + e8, v);
+    }
+    if (bo != nullptr) {
+        __syncthreads();   // (every thread has read its bo before any is zeroed)
+        for (int i = threadIdx.x * 8; i < kN; i += 256 * 8) zero8(bo + t * kN + i);
+    }
 }
 
 // ---- semantics 2 (FP32, no rms_match) ----
@@ -951,7 +1040,38 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
 
 void loop_free(LoopDev& d) {
     if (d.base != nullptr) cudaFree(d.base);
+    if (d.syn_hist != nullptr) cudaFree(d.syn_hist);
     d = LoopDev();
+}
+
+bool loop_exit_setup(LoopDev& d, int mode, float tau1, float tau2, bool hist, std::string& err) {
+    if (mode < 0 || mode > 2) { err = "loop: loop_exit is 0, 1 (exit select) or 2 (measure)"; return false; }
+    if (mode != 0 && (d.semantics != 1 || d.omega != 0.0f)) { err = "loop: loop_exit needs a semantics-1 loop file with omega 0 (the rapid sidecar)"; return false; }
+    d.exit_mode = mode;
+    d.tau1 = tau1;
+    d.tau2 = tau2;
+    if (hist && mode != 0 && d.syn_hist == nullptr) {
+        const size_t bytes = (size_t) 2 * kLoopSynBins * kLoopSynBins * sizeof(unsigned);
+        if (cudaMalloc(&d.syn_hist, bytes) != cudaSuccess || cudaMemset(d.syn_hist, 0, bytes) != cudaSuccess) {
+            (void) cudaGetLastError();
+            d.syn_hist = nullptr;
+            err = "loop: the syndrome histogram does not fit";
+            return false;
+        }
+    }
+    return true;
+}
+
+bool loop_syn_hist_add(const LoopDev& d, unsigned long long* acc) {
+    if (d.syn_hist == nullptr) return false;
+    const size_t n = (size_t) 2 * kLoopSynBins * kLoopSynBins;
+    std::vector<unsigned> h(n);
+    if (cudaMemcpy(h.data(), d.syn_hist, n * sizeof(unsigned), cudaMemcpyDeviceToHost) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return false;
+    }
+    for (size_t i = 0; i < n; ++i) acc[i] += h[i];
+    return true;
 }
 
 size_t loop_scratch_bytes(int max_T) {
@@ -1088,6 +1208,14 @@ void loop_mix_apply(float* R, float* bo, const float* inj, const float* delta_i,
     loop_mix_apply_k<kN2><<<dim3(kN2 / 256, (unsigned) T), 64, 0, st>>>(R, bo, inj, delta_i, m.opd + (size_t) (pass - 1) * kH2,
                                                                          m.gamma + (size_t) (pass - 1) * kH2);
     check_launch("mix_apply");
+}
+
+void loop_exit(float* R, float* bo, const float* inj, const float* s0, const float* s1, int T, const LoopDev& L, int source,
+               cudaStream_t st) {
+    if (T < 1) return;
+    if (L.semantics != 1 || L.exit_mode < 1 || L.exit_mode > 2) throw std::invalid_argument("loop: loop_exit needs semantics 1 and exit_mode 1 or 2");
+    loop_exit_k<<<(unsigned) T, 256, 0, st>>>(R, bo, inj, s0, s1, L.passes, L.exit_mode, L.tau1, L.tau2, L.syn_hist, source != 0 ? 1 : 0);
+    check_launch("exit");
 }
 
 void loop_cd(float* R, float* bo, const float* inj, const float* s0, int T, const LoopDev& L, void*, cudaStream_t st) {
