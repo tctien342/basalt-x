@@ -932,9 +932,10 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     const uint32_t MASK = 8u;
     for (int t = 0; t < T; ++t) rm[t] = t % 3 == 1 ? 0u : MASK | (t % 2 ? 1u : 0u);
     const size_t zh_floats = (size_t) k::kDmCap * (k::kDmXlMaxRank + ff);
-    auto mk = [&](const uint64_t* xt, float* dy, uint32_t* hit) {
+    auto mk = [&](const uint64_t* xt, float* dy, uint32_t* hit, uint32_t flags = 0, uint32_t* hdev = nullptr) {
         k::DmXl x;
         x.xtab = xt; x.row_mask = rm; x.mask = MASK; x.s_gu = 2.0f; x.s_dn = 1.5f; x.n_expert = NEXP; x.rank = r; x.layer = LAYER;
+        x.flags = flags; x.hdev = hdev; x.n_layers = NLAY;
         float* zh = dalloc<float>(zh_floats);
         ck(cudaMemset(zh, 0, zh_floats * 4), "zh");
         x.dy = dy; x.z = zh; x.xh = zh + (size_t) k::kDmCap * k::kDmXlMaxRank; x.xhit = hit;
@@ -993,13 +994,24 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     const k::DmXl xh = mk(xtab_host, dy_h, hit_h);
     glue(outh, &xh);
     const auto bh = fetch(outh, (size_t) n * H);
+    // the first form (one block an entry, kXlPerEntry): the same bits as the grouped form
+    float *dy_e = dalloc<float>(dyn), *oute = dalloc<float>((size_t) k::kDmCap * H);
+    ck(cudaMemset(dy_e, 0xFF, dyn * 4), "dy");
+    uint32_t* hit_e = hit_alloc();
+    {
+        const k::DmXl xe = mk(xtab_dev, dy_e, hit_e, k::kXlPerEntry);
+        glue(oute, &xe);
+    }
+    const auto be = fetch(oute, (size_t) n * H);
+    const auto de = fetch(dy_e, dyn);
     // native_expert_grouped with the gu hook (the layers the glue chain does not cover) on the plan the glue launch left
     float *dy_k = dalloc<float>(dyn), *outk = dalloc<float>((size_t) k::kDmCap * H);
     ck(cudaMemset(dy_k, 0xFF, dyn * 4), "dy");
     ck(cudaMemset(outk, 0xFF, (size_t) n * H * 4), "memset");
     uint32_t* hit_k = hit_alloc();
+    uint32_t* hdev_k = dalloc<uint32_t>((size_t) NLAY * NEXP);   // the grouped hook counts in device memory (DmXl::hdev)
     {
-        const k::DmXl xk = mk(xtab_dev, dy_k, hit_k);
+        const k::DmXl xk = mk(xtab_dev, dy_k, hit_k, 0, hdev_k);
         k::DmXlHook hk;
         hk.xl = xk; hk.plan = plan; hk.ids = d_ids; hk.xq = S.xq; hk.n_embd = H; hk.n_ff = ff; hk.cap = n;
         const k::NativeGuHook prev = k::native_grouped_set_gu_hook({&k::dec_moe_xl_gu_hook, &hk});
@@ -1022,10 +1034,19 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     uint8_t* pscr = dalloc<uint8_t>(pbytes);
     ck(cudaMemset(pscr, 0, pbytes), "pscr");
     const k::DmXl xp = mk(xtab_dev, dy_p, hit_p);
+    float *dy_pe = dalloc<float>(dyn), *outpe = dalloc<float>((size_t) k::kDmCap * H);
+    ck(cudaMemset(dy_pe, 0xFF, dyn * 4), "dy");
+    uint32_t* hit_pe = hit_alloc();
+    const k::DmXl xpe = mk(xtab_dev, dy_pe, hit_pe, k::kXlPerEntry);
     ck(cudaMemset(outp, 0xFF, (size_t) n * H * 4), "memset");
     k::dec_moe_peer_math_test(S.L, d_gptr, d_start, (int) g_ptr.size(), d_tok, d_dst, S.xq, pscr, outp, s, false, &xp, d_ids);
     ck(cudaStreamSynchronize(s), "peer");
     const auto bp = fetch(outp, (size_t) n * H);
+    ck(cudaMemset(outpe, 0xFF, (size_t) n * H * 4), "memset");
+    k::dec_moe_peer_math_test(S.L, d_gptr, d_start, (int) g_ptr.size(), d_tok, d_dst, S.xq, pscr, outpe, s, false, &xpe, d_ids);
+    ck(cudaStreamSynchronize(s), "peer per-entry");
+    const auto bpe = fetch(outpe, (size_t) n * H);
+    const auto dpe = fetch(dy_pe, dyn);
     const auto dg = fetch(dy_g, dyn), dh = fetch(dy_h, dyn), dpp = fetch(dy_p, dyn);
     std::vector<uint8_t> xq_h((size_t) T * (H / 32) * 36);
     ck(cudaMemcpy(xq_h.data(), S.xq, xq_h.size(), cudaMemcpyDeviceToHost), "xq");
@@ -1038,13 +1059,13 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
         bool differs = false;
         for (int c = 0; c < H; ++c) {
             const size_t i = (size_t) ent * H + c;
-            bad_tier += (bx[i] != bh[i]) + (bx[i] != bp[i]) + (bx[i] != bk[i]);
+            bad_tier += (bx[i] != bh[i]) + (bx[i] != bp[i]) + (bx[i] != bk[i]) + (bx[i] != be[i]) + (bp[i] != bpe[i]);
             if (!fl) bad_plain += bx[i] != b0[i];
             differs |= bx[i] != b0[i];
         }
         for (int c = 0; c < H; ++c) {
             const size_t i = (size_t) ent * H + c;
-            bad_tier += (dg[i] != dh[i]) + (dg[i] != dpp[i]) + (dg[i] != dk[i]);
+            bad_tier += (dg[i] != dh[i]) + (dg[i] != dpp[i]) + (dg[i] != dk[i]) + (dg[i] != de[i]) + (dpp[i] != dpe[i]);
             if (!fl) bad_dy_untouched += dg[i] != 0xFFFFFFFFu;
         }
         if (!fl) continue;
@@ -1073,7 +1094,12 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     size_t hit_sum_g = 0, bad_hit = 0;
     for (size_t i = 0; i < (size_t) NLAY * NEXP; ++i) {
         hit_sum_g += hit_g[i];
-        bad_hit += (hit_g[i] != hit_h[i]) + (hit_g[i] != hit_p[i]) + (hit_g[i] != hit_k[i]);
+        bad_hit += (hit_g[i] != hit_h[i]) + (hit_g[i] != hit_p[i]) + (hit_g[i] != hit_e[i]) + (hit_g[i] != hit_pe[i]);
+    }
+    {   // the grouped hook's device counters equal the glue launch's mapped ones
+        std::vector<uint32_t> hk((size_t) NLAY * NEXP);
+        ck(cudaMemcpy(hk.data(), hdev_k, hk.size() * 4, cudaMemcpyDeviceToHost), "hdev");
+        for (size_t i = 0; i < hk.size(); ++i) bad_hit += hk[i] != hit_g[i];
     }
     // dec_moe_xl_add on CUDA0's rows: kinds 0 for the planned entries, -2 for the others
     size_t bad_add = 0;
@@ -1125,7 +1151,7 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     const bool bad = bad_plain || bad_gu || bad_dy || bad_tier || bad_dy_untouched || same_as_base || bad_hit || bad_add ||
                      nflag == 0 || (nplain == 0 && T > 1) || hit_sum_g != nflag;   // (T 1: all entries may be flagged)
     std::printf("xl %s/%s ff %d T %d pool %d: %d entries (%zu flagged): plain rows %zu differ, dy of plain %zu written, gate/up vs ref %zu, "
-                "dy vs ref %zu, tiers (host slices, peer items, grouped hook) %zu differ, heat %zu/%zu (%zu), flagged rows equal to base %zu, xl_add %zu: %s\n",
+                "dy vs ref %zu, tiers (host slices, peer items, grouped hook, the per-entry form of glue and peer) %zu differ, heat %zu/%zu (%zu), flagged rows equal to base %zu, xl_add %zu: %s\n",
                 name_of(gu), name_of(dt), ff, T, pool, ne, nflag, bad_plain, bad_dy_untouched, bad_gu, bad_dy, bad_tier, hit_sum_g,
                 nflag, bad_hit, same_as_base, bad_add, bad ? "FAIL" : "ok");
     g_fail += bad;

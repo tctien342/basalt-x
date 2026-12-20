@@ -597,6 +597,8 @@ private:
     /// or the buffers cannot be allocated.
     bool dm_xl_alloc(std::string& err);
     void dm_xl_free();
+    /// The expert adapter's slice heat counted in device memory: copied out and added to the pool's counters every few windows (dm_begin).
+    void xl_heat_tick(bool xl_win);
     /// The routed-expert LoRA of this window on device `dev`, from the pool's tables (lora_xl_args) with the card's scratch `zh` and the dy
     /// rows `dy`: false without exactly one registered expert adapter.  `cpu` (optional): the CPU tier's view of the same.
     bool xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,

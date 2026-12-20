@@ -124,10 +124,15 @@ __device__ __noinline__ void dm_xl_group(DmShared& sm, int g, const block_q8_1* 
                                          float* up, const DmXl* xl) {
     const int H = (int) L.n_embd, I = (int) L.n_ff, layer = sm.ntile;   // (sm.ntile: the ring's layer in an expert-adapter window)
     asm volatile("fence.acq_rel.gpu;" ::: "memory");   // the other items' rows: loads after this are not served from a stale L1 line
-    for (int e = sm.start[g]; e < sm.start[g + 1]; ++e) {
-        const int ent = sm.dst[e], tok = sm.tok[e], eid = sm.ids[ent];
-        if (dm_xl_slice(xl, layer, tok, eid) == nullptr) continue;
-        dm_xl_entry(xl, layer, eid, xq + (size_t) tok * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, e, ent, H, I);
+    if (xl->flags & kXlSkipPeer) {   // (timing attribution only)
+    } else if (xl->flags & kXlPerEntry) {
+        for (int e = sm.start[g]; e < sm.start[g + 1]; ++e) {
+            const int ent = sm.dst[e], tok = sm.tok[e], eid = sm.ids[ent];
+            if (dm_xl_slice(xl, layer, tok, eid) == nullptr) continue;
+            dm_xl_entry(xl, layer, eid, xq + (size_t) tok * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, e, ent, H, I);
+        }
+    } else if (sm.start[g + 1] > sm.start[g]) {   // the group's entries share the slice: loaded once for all of them
+        dm_xl_group_rows(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I);
     }
     __threadfence_system();   // dy rows are mapped host memory on the peer cards
     __syncthreads();

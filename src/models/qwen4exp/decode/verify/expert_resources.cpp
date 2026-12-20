@@ -357,6 +357,7 @@ bool Verifier::dm_xl_alloc(std::string& err) {
     DecMoe& d = *dm_;
     const size_t H = (size_t) g_->n_embd, I = (size_t) basalt::kernels::cpu::expert_layout().fmt[0].n_ff, cap = (size_t) kDmCap;
     const size_t zh = cap * ((size_t) kDmXlMaxRank + I) * sizeof(float);
+    size_t n_heat = 0;   // the heat counters of one adapter on a card: n_layers * n_expert (XlTables)
     auto geometry = [&](int dev) {
         XlTables t;
         try {
@@ -368,6 +369,7 @@ bool Verifier::dm_xl_alloc(std::string& err) {
                   std::to_string(t.rank) + ") does not fit the model's";
             return false;
         }
+        n_heat = (size_t) t.n_layers * (size_t) t.n_expert;
         return true;
     };
     bool ok = geometry(device_) && (d.pdev < 0 || geometry(d.pdev));
@@ -391,6 +393,30 @@ bool Verifier::dm_xl_alloc(std::string& err) {
         const OnDevice onx(x.dev);
         ok = cudaMalloc((void**) &x.xl_zh, zh) == cudaSuccess && cudaMemset(x.xl_zh, 0, zh) == cudaSuccess;
     }
+    // the options: --exp xl_group=0 (one block an entry, the first form), xl_heat=0|1|2 (none | mapped host atomics | device counters, the
+    // default), xl_ablate=<bits 1 hook, 2 combine add, 4 peer group> (timing attribution only: the window's output is then wrong)
+    {
+        const int abl = basalt::core::exp_flag("xl_ablate", 0), heat = basalt::core::exp_flag("xl_heat", 2);
+        d.xl_flags = (basalt::core::exp_flag("xl_group", 1) == 0 ? basalt::kernels::kXlPerEntry : 0u) |
+                     ((abl & 1) ? basalt::kernels::kXlSkipHook : 0u) | ((abl & 2) ? basalt::kernels::kXlSkipAdd : 0u) |
+                     ((abl & 4) ? basalt::kernels::kXlSkipPeer : 0u) | (heat == 0 ? basalt::kernels::kXlNoHeat : 0u);
+        if (ok && heat == 2 && n_heat > 0) {
+            std::vector<int> devs{device_};
+            if (d.pdev >= 0) devs.push_back(d.pdev);
+            for (const DecMoe::XPeer& x : d.xp) devs.push_back(x.dev);
+            for (const int dev : devs) {
+                DecMoe::XlHeat hs;
+                hs.dev = dev;
+                hs.n = n_heat;
+                const OnDevice on(dev);
+                ok = ok && cudaMalloc((void**) &hs.d, n_heat * 4) == cudaSuccess && cudaMemset(hs.d, 0, n_heat * 4) == cudaSuccess &&
+                     cudaHostAlloc((void**) &hs.h, n_heat * 4, cudaHostAllocPortable) == cudaSuccess &&
+                     cudaEventCreateWithFlags(&hs.ev, cudaEventDisableTiming) == cudaSuccess;
+                d.xl_heat.push_back(hs);
+                if (!ok) break;
+            }
+        }
+    }
     if (!ok) {
         if (err.empty()) err = "verify: expert-LoRA buffers allocation failed";
         dm_xl_free();
@@ -406,6 +432,52 @@ void Verifier::dm_xl_free() {
     for (DecMoe::XPeer& x : d.xp)
         if (x.xl_zh) { cudaFree(x.xl_zh); x.xl_zh = nullptr; }
     if (d.h_xl_dy) { cudaFreeHost(d.h_xl_dy); d.h_xl_dy = nullptr; }
+    for (DecMoe::XlHeat& hs : d.xl_heat) {
+        const OnDevice on(hs.dev);
+        if (hs.ev) cudaEventDestroy(hs.ev);
+        if (hs.d) cudaFree(hs.d);
+        if (hs.h) cudaFreeHost(hs.h);
+    }
+    d.xl_heat.clear();
+}
+
+// The slice heat of the expert-adapter windows: the kernels count in device memory of their card (DmXl::hdev); every 16 windows the counters
+// are copied to pinned memory on the card's window stream (and zeroed there: stream order puts the copy between two windows), and the copy
+// is added to the pool's mapped counters (lora_xl_args' xhit: what the promoter reads) when its event has completed.  A window that is not an
+// expert-adapter window drops what is pending (the adapter may have been unloaded in between).  Called at the start of every window
+// (dm_begin), before the window's launches.
+void Verifier::xl_heat_tick(bool xl_win) {
+    if (dm_ == nullptr) return;
+    DecMoe& d = *dm_;
+    for (size_t i = 0; i < d.xl_heat.size(); ++i) {
+        DecMoe::XlHeat& hs = d.xl_heat[i];
+        const OnDevice on(hs.dev);
+        cudaStream_t st = i == 0 ? cs_ : (i == 1 && d.pdev >= 0) ? d.ps : d.xp[i - (d.pdev >= 0 ? 2 : 1)].ps;
+        if (hs.pending && cudaEventQuery(hs.ev) == cudaSuccess) {
+            hs.pending = false;
+            basalt::kernels::DmXl t;
+            if (xl_win && xl_build(hs.dev, nullptr, nullptr, nullptr, t) && t.xhit != nullptr)
+                for (size_t k = 0; k < hs.n; ++k)
+                    if (hs.h[k] != 0) __atomic_fetch_add(t.xhit + k, hs.h[k], __ATOMIC_RELAXED);
+        }
+        if (!xl_win) {
+            if (hs.dirty && !hs.pending) {
+                (void) cudaMemsetAsync(hs.d, 0, hs.n * 4, st);
+                hs.dirty = false;
+                hs.since = 0;
+            }
+            continue;
+        }
+        hs.dirty = true;
+        if (!hs.pending && ++hs.since >= 16) {
+            hs.since = 0;
+            if (cudaMemcpyAsync(hs.h, hs.d, hs.n * 4, cudaMemcpyDeviceToHost, st) == cudaSuccess &&
+                cudaMemsetAsync(hs.d, 0, hs.n * 4, st) == cudaSuccess && cudaEventRecord(hs.ev, st) == cudaSuccess)
+                hs.pending = true;
+            else
+                (void) cudaGetLastError();
+        }
+    }
 }
 
 bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,
@@ -420,6 +492,12 @@ bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask,
     out.n_expert = t.n_expert; out.rank = t.rank;
     out.dy = dy; out.z = zh; out.xh = zh != nullptr ? zh + (size_t) kDmCap * kDmXlMaxRank : nullptr;
     out.xhit = t.xhit + (size_t) __builtin_ctz(t.mask[0]) * (size_t) t.n_layers * (size_t) t.n_expert;
+    out.n_layers = t.n_layers;
+    if (dm_ != nullptr) {
+        out.flags = dm_->xl_flags;
+        for (const DecMoe::XlHeat& hs : dm_->xl_heat)
+            if (hs.dev == dev) out.hdev = hs.d;
+    }
     if (cpu != nullptr) {   // the CPU tier: the slices' host addresses, its function pointers, this card's heat counters
         *cpu = {};
         cpu->gu_fn = &xl_gu_entry_cpu; cpu->dn_fn = &xl_dy_entry_cpu;

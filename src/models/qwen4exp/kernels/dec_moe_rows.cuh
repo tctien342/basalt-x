@@ -399,6 +399,14 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
     }
 }
 
+// The slice's heat: +n flagged entries of expert `eid` at `layer` (device counters when the DmXl has them, else the mapped host words).
+__device__ __forceinline__ void dm_xl_heat(const DmXl* xl, int layer, int eid, unsigned int n) {
+    if (xl->flags & kXlNoHeat) return;
+    const size_t i = (size_t) layer * xl->n_expert + eid;
+    if (xl->hdev != nullptr) atomicAdd(xl->hdev + i, n);
+    else atomicAdd(xl->xhit + i, n);
+}
+
 // ---------------------------------------------------------------- the routed-expert LoRA of one entry (DmXl)
 // A tier's whole adapter work for one flagged entry, block-cooperative (every thread of the 1-D block calls it with the same
 // arguments): the slice's gate/up delta into the entry's gate and up rows (in place, before the SwiGLU), h = silu(g) * u as the
@@ -417,7 +425,7 @@ __device__ __forceinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, 
     }
     __syncthreads();
     xl_dy_entry(slice, h, xl->dy + (size_t) ent * H, xl->s_dn, H, I, xl->rank, z);
-    if (threadIdx.x == 0) atomicAdd(xl->xhit + (size_t) layer * xl->n_expert + eid, 1u);
+    if (threadIdx.x == 0) dm_xl_heat(xl, layer, eid, 1u);
 }
 
 // Whether a window row / expert has an adapter slice here: the flag of an entry on every tier (the row's mask hits the adapter's
@@ -425,6 +433,57 @@ __device__ __forceinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, 
 __device__ __forceinline__ const uint8_t* dm_xl_slice(const DmXl* xl, int layer, int tok, int eid) {
     if ((__ldcv(xl->row_mask + tok) & xl->mask) == 0u) return nullptr;
     return (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
+}
+
+// The rows of one chunk of a group's flagged entries (xl_gu_rows / xl_dy_rows): entry slot e[t] of the tier's list: its token's q8_1 row, its
+// gate / up rows (slot e), its scratch rows (z, h by slot) and its dy row (output index dst[e]).
+struct DmXlRows {
+    const DmXl* xl;
+    const int32_t* tok;
+    const int32_t* dst;
+    const block_q8_1* xq_base;
+    float* gate_base;
+    float* up_base;
+    int H, I;
+    int e[kXlMaxRows];
+    __device__ const block_q8_1* xq(int t) const { return xq_base + (size_t) tok[e[t]] * (H / 32); }
+    __device__ float* gate(int t) const { return gate_base + (size_t) e[t] * I; }
+    __device__ float* up(int t) const { return up_base + (size_t) e[t] * I; }
+    __device__ float* z(int t) const { return xl->z + (size_t) e[t] * xl->rank; }
+    __device__ float* h(int t) const { return xl->xh + (size_t) e[t] * I; }
+    __device__ float* dy(int t) const { return xl->dy + (size_t) dst[e[t]] * H; }
+};
+
+// One group's adapter work (all of an expert's entries of a layer in this window: the CUDA0 hook's block, the peer's last gate/up item): the
+// flagged entries (row mask hit; the expert has a slice) in chunks of kXlMaxRows through xl_gu_rows -> h -> xl_dy_rows, each row with the
+// single-entry function's bits.  Entries e0..e1 of the list `tok` / `dst`; the caller has fenced the gate/up rows.
+__device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int eid, int e0, int e1, const int32_t* tok, const int32_t* dst,
+                                                 const block_q8_1* xq, float* gate, float* up, int H, int I) {
+    const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
+    if (slice == nullptr) return;
+    const int lane = threadIdx.x & 31;
+    for (int base = e0; base < e1; base += 32) {
+        const int e = base + lane;
+        const bool fl = e < e1 && (__ldcv(xl->row_mask + tok[e]) & xl->mask) != 0u;
+        unsigned int fm = __ballot_sync(0xffffffffu, fl);
+        while (fm != 0u) {
+            DmXlRows R{xl, tok, dst, xq, gate, up, H, I, {}};
+            int m = 0;
+            while (fm != 0u && m < kXlMaxRows) {
+                R.e[m++] = base + (__ffs((int) fm) - 1);
+                fm &= fm - 1u;
+            }
+            xl_gu_rows(slice, m, R, xl->s_gu, H, I, xl->rank);
+            for (int i = threadIdx.x; i < m * I; i += (int) blockDim.x) {
+                const int t = i / I, j = i - t * I;
+                const float g = R.gate(t)[j];
+                R.h(t)[j] = __fmul_rn(g / (1.0f + __expf(-g)), R.up(t)[j]);
+            }
+            __syncthreads();
+            xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank);
+            if (threadIdx.x == 0) dm_xl_heat(xl, layer, eid, (unsigned int) m);
+        }
+    }
 }
 
 }  // namespace

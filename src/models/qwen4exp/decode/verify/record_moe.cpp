@@ -285,7 +285,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr, dm_tag ? peer_st : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
-        if (xl_win) {   // every tier's rows (and dy rows) are in: the flagged entries' down deltas on top, before the output is read
+        if (xl_win && !(xl_dm.flags & kXlSkipAdd)) {   // every tier's rows (and dy rows) are in: the flagged entries' down deltas on top, before the output is read
             try {
                 // a programmatic dependent of the combine (it waits for the combine's completion, the layer tail's first kernel then starts
                 // during it, as it did during the combine): the window's PDL state decides, none in a profiled window

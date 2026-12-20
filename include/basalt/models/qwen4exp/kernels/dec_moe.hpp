@@ -43,8 +43,15 @@ struct DmXl {
     float* dy = nullptr;
     float* z = nullptr;
     float* xh = nullptr;
-    uint32_t* xhit = nullptr;       ///< + layer * n_expert + e: +1 per flagged entry computed (the slice cache's heat)
+    uint32_t* xhit = nullptr;       ///< + layer * n_expert + e: +1 per flagged entry computed (the slice cache's heat), mapped host memory
+    uint32_t* hdev = nullptr;       ///< the heat in DEVICE memory of the computing card ([n_layers * n_expert], same index): when set it is counted
+                                    ///< instead of `xhit` (a host atomic is a PCIe round trip per entry); the verifier copies it out between windows
+    int n_layers = 0;
+    uint32_t flags = 0;             ///< kXl* below (--exp xl_group / xl_heat / xl_ablate)
 };
+/// DmXl::flags.  kXlPerEntry: one block an entry / one entry at a time (the first form: the A/B reference); the others switch a piece of the
+/// adapter's work OFF for a timing attribution (the window's output is then wrong: never in production).
+constexpr uint32_t kXlPerEntry = 1, kXlSkipHook = 2, kXlSkipAdd = 4, kXlSkipPeer = 8, kXlNoHeat = 16;
 
 /// One ring (layer) as the route kernel publishes it to mapped memory.
 struct DmRing {

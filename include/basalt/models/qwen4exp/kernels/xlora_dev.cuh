@@ -107,4 +107,149 @@ __device__ inline void xl_dy_entry(const uint8_t* slice, const float* h, float* 
     __syncthreads();
 }
 
+// ---------------------------------------------------------------------------------------------------------------------------------------------
+// The same two steps for m <= kXlMaxRows entries of ONE slice (the entries of one expert in a window): the slice's A and B rows are loaded
+// once and every row's arithmetic is the single-entry function's, statement for statement and in the same order, so a row's bits are
+// those of xl_gu_entry / xl_dy_entry on it alone (tested bitwise).  `R` names the rows: R.xq(t) (q8_1 row), R.gate(t) / R.up(t) (I floats),
+// R.z(t) (r floats of scratch), R.h(t) (I floats, the SwiGLU output), R.dy(t) (H floats).  Block-cooperative like the single-entry functions.
+constexpr int kXlMaxRows = 4;
+
+template<class Rows>
+__device__ inline void xl_gu_rows(const uint8_t* slice, int m, const Rows& R, float s_gu, int H, int I, int r) {
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nw = (int) blockDim.x >> 5;
+    const int nb = H / 32;
+    const int8_t* aq = reinterpret_cast<const int8_t*>(slice);
+    const uint16_t* as = reinterpret_cast<const uint16_t*>(slice + (size_t) r * H);
+    const int8_t* bq = reinterpret_cast<const int8_t*>(slice + (size_t) r * H + (size_t) r * nb * 2);
+    const float* bs = reinterpret_cast<const float*>(slice + (size_t) r * H + (size_t) r * nb * 2 + (size_t) 2 * I * r);
+    __syncthreads();
+    for (int k = warp; k < r; k += nw) {
+        float acc[kXlMaxRows];
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) acc[t] = 0.0f;
+        for (int b = lane; b < nb; b += 32) {
+            const uint4* a = reinterpret_cast<const uint4*>(aq + (size_t) k * H + (size_t) b * 32);
+            const uint4 a0 = a[0], a1 = a[1];
+            const float sa = xl_f16(as[(size_t) k * nb + b]);
+#pragma unroll
+            for (int t = 0; t < kXlMaxRows; ++t) {
+                if (t < m) {
+                    const block_q8_1* xq = R.xq(t);
+                    const int* xi = reinterpret_cast<const int*>(xq[b].qs);
+                    int s = __dp4a((int) a0.x, xi[0], 0);
+                    s = __dp4a((int) a0.y, xi[1], s);
+                    s = __dp4a((int) a0.z, xi[2], s);
+                    s = __dp4a((int) a0.w, xi[3], s);
+                    s = __dp4a((int) a1.x, xi[4], s);
+                    s = __dp4a((int) a1.y, xi[5], s);
+                    s = __dp4a((int) a1.z, xi[6], s);
+                    s = __dp4a((int) a1.w, xi[7], s);
+                    acc[t] = __fmaf_rn(__fmul_rn(sa, __low2float(xq[b].ds)), (float) s, acc[t]);
+                }
+            }
+        }
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) {
+            if (t < m) {
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) acc[t] = __fadd_rn(acc[t], __shfl_xor_sync(0xffffffffu, acc[t], o));
+                if (lane == 0) R.z(t)[k] = acc[t];
+            }
+        }
+    }
+    __syncthreads();
+    for (int o = tid; o < 2 * I; o += (int) blockDim.x) {
+        float sum[kXlMaxRows];
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) sum[t] = 0.0f;
+        const int8_t* row = bq + (size_t) o * r;
+        for (int k = 0; k < r; k += 16) {
+            const uint4 v = *reinterpret_cast<const uint4*>(row + k);
+            const int8_t* b = reinterpret_cast<const int8_t*>(&v);
+#pragma unroll
+            for (int t = 0; t < kXlMaxRows; ++t) {
+                if (t < m) {
+                    const float* z = R.z(t);
+#pragma unroll
+                    for (int e = 0; e < 16; ++e) sum[t] = __fmaf_rn((float) b[e], z[k + e], sum[t]);
+                }
+            }
+        }
+        const float sb = bs[o];
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) {
+            if (t < m) {
+                const float v = __fmul_rn(__fmul_rn(s_gu, sb), sum[t]);
+                if (o < I) R.gate(t)[o] = __fadd_rn(R.gate(t)[o], v);
+                else R.up(t)[o - I] = __fadd_rn(R.up(t)[o - I], v);
+            }
+        }
+    }
+    __syncthreads();
+}
+
+template<class Rows>
+__device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, float s_dn, int H, int I, int r) {
+    const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nw = (int) blockDim.x >> 5;
+    const int nb = I / 32;
+    const uint8_t* d = slice + xl_gu_bytes(r, H, I);
+    const int8_t* aq = reinterpret_cast<const int8_t*>(d);
+    const uint16_t* as = reinterpret_cast<const uint16_t*>(d + (size_t) r * I);
+    const int8_t* bq = reinterpret_cast<const int8_t*>(d + (size_t) r * I + (size_t) r * nb * 2);
+    const float* bs = reinterpret_cast<const float*>(d + (size_t) r * I + (size_t) r * nb * 2 + (size_t) H * r);
+    __syncthreads();
+    for (int k = warp; k < r; k += nw) {
+        float acc[kXlMaxRows];
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) acc[t] = 0.0f;
+        for (int c = lane; c < I / 16; c += 32) {
+            const uint4 v = *reinterpret_cast<const uint4*>(aq + (size_t) k * I + (size_t) c * 16);
+            const int8_t* q = reinterpret_cast<const int8_t*>(&v);
+            const float sa = xl_f16(as[(size_t) k * nb + (c >> 1)]);
+#pragma unroll
+            for (int t = 0; t < kXlMaxRows; ++t) {
+                if (t < m) {
+                    const float* h = R.h(t);
+                    float s = 0.0f;
+#pragma unroll
+                    for (int e = 0; e < 16; ++e) s = __fmaf_rn((float) q[e], h[c * 16 + e], s);
+                    acc[t] = __fmaf_rn(s, sa, acc[t]);
+                }
+            }
+        }
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) {
+            if (t < m) {
+#pragma unroll
+                for (int o = 16; o > 0; o >>= 1) acc[t] = __fadd_rn(acc[t], __shfl_xor_sync(0xffffffffu, acc[t], o));
+                if (lane == 0) R.z(t)[k] = acc[t];
+            }
+        }
+    }
+    __syncthreads();
+    for (int o = tid; o < H; o += (int) blockDim.x) {
+        float sum[kXlMaxRows];
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t) sum[t] = 0.0f;
+        const int8_t* row = bq + (size_t) o * r;
+        for (int k = 0; k < r; k += 16) {
+            const uint4 v = *reinterpret_cast<const uint4*>(row + k);
+            const int8_t* b = reinterpret_cast<const int8_t*>(&v);
+#pragma unroll
+            for (int t = 0; t < kXlMaxRows; ++t) {
+                if (t < m) {
+                    const float* z = R.z(t);
+#pragma unroll
+                    for (int e = 0; e < 16; ++e) sum[t] = __fmaf_rn((float) b[e], z[k + e], sum[t]);
+                }
+            }
+        }
+        const float sb = bs[o];
+#pragma unroll
+        for (int t = 0; t < kXlMaxRows; ++t)
+            if (t < m) R.dy(t)[o] = __fmul_rn(__fmul_rn(s_dn, sb), sum[t]);
+    }
+    __syncthreads();
+}
+
 }  // namespace basalt::kernels

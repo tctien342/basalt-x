@@ -27,6 +27,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
     // An expert-adapter window (kLwExperts): every tier applies the adapter's slices of the entries it computes (dec_moe.hpp DmXl).  The
     // CPU tier's jobs (expert_dispatch.cpp) read their view from here; each peer card gets its own tables.
     const bool xl_win = (lora_win_ & kLwExperts) != 0;
+    xl_heat_tick(xl_win);
     if (xl_win) {
         basalt::kernels::DmXl cu;
         basalt::kernels::cpu::ExpertXl cx;

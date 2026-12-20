@@ -51,6 +51,20 @@ struct DecMoe {
     float* xl_zh0 = nullptr;
     float* xl_zhp = nullptr;
     float* h_xl_dy = nullptr;
+    /// the slice heat counted in device memory of each computing card (DmXl::hdev; slot 0 CUDA0, then the first peer, then the further
+    /// peers): copied to pinned memory every few windows and added to the pool's mapped counters (Verifier::xl_heat_tick)
+    struct XlHeat {
+        int dev = -1;
+        uint32_t* d = nullptr;       ///< device [n]
+        uint32_t* h = nullptr;       ///< pinned staging [n]
+        cudaEvent_t ev = nullptr;
+        size_t n = 0;
+        bool pending = false;        ///< a copy is in flight (its event not seen yet)
+        bool dirty = false;          ///< expert-adapter windows ran since the last copy
+        int since = 0;               ///< windows since the last copy
+    };
+    std::vector<XlHeat> xl_heat;
+    uint32_t xl_flags = 0;           ///< DmXl::flags of every window (--exp xl_group / xl_heat / xl_ablate), read once
     bool tag = false;       ///< the combine polls the peer's rows (each dword not yet written holds the tag word)
     bool tags = false;      ///< the combine waits for the CPU pool's word itself: no wait launch (without --wait-stats)
     size_t rows_words = 0;
