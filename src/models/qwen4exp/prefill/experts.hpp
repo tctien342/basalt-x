@@ -99,7 +99,7 @@ struct Prefill::Run::Chunk::Experts {
     const bool use_mmq = mmq_plan().any && mmq_plan().layer[(size_t) l];
     // this layer has routed-expert modules of the chunk's adapter: the MMQ group path with the hooks (expert_xlora.cpp), no fused / FP4 / MX8
     // flat path, no CPU or peer share
-    const bool xl_l = (owner.lora_ & xl_mask(l, l + 1)) != 0;
+    const bool xl_l = owner.lora_ != 0 && (owner.lora_ & xl_mask(l, l + 1)) != 0;   // (no map walk on a base chunk)
     const int mmq_gt = lay.native ? lay.fmt[(size_t) l].gu_type : 42;
     const int mmq_dt = lay.native ? lay.fmt[(size_t) l].d_type : 42;
     const int mmq_ut = lay.native ? lay.fmt[(size_t) l].up_type : 42;   // the up rows' type
