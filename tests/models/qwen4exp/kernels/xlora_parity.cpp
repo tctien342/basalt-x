@@ -122,7 +122,10 @@ static double rel_err(const std::vector<double>& ref, const float* got, size_t n
 
 // the device functions on n entries (slices at `addr`): gu then dy, FP64 reference, CPU twins
 struct Entry { const uint8_t* slice; };
-static void entry_cases(const char* name, const std::vector<const uint8_t*>& slices, float s_gu, float s_dn, bool compare_modes) {
+// slices: host-readable slice bytes (the reference, the CPU twins and the mapped-host run); dev_slices (optional): device addresses of the same
+// slices (VRAM slots) for the "VRAM" run, else a device copy is made
+static void entry_cases(const char* name, const std::vector<const uint8_t*>& slices, float s_gu, float s_dn, bool compare_modes,
+                        const std::vector<const uint8_t*>* dev_slices = nullptr) {
     const int n = (int) slices.size();
     std::normal_distribution<float> nd(0.0f, 1.0f);
     std::vector<uint8_t> xq((size_t) n * (H / 32) * 36);
@@ -148,7 +151,7 @@ static void entry_cases(const char* name, const std::vector<const uint8_t*>& sli
         std::memcpy(host + sb * e, slices[e], sb);
         cudaMemcpy(dev + sb * e, slices[e], sb, cudaMemcpyHostToDevice);
         a_host[e] = (uint64_t) (uintptr_t) (host + sb * e);
-        a_dev[e] = (uint64_t) (uintptr_t) (dev + sb * e);
+        a_dev[e] = (uint64_t) (uintptr_t) (dev_slices ? (*dev_slices)[e] : dev + sb * e);
     }
     uint64_t* d_ah = dup(a_host);
     uint64_t* d_ad = dup(a_dev);
@@ -369,9 +372,12 @@ int main(int argc, char** argv) {
         }
         check(promoted && tab[(size_t) 0 * E + 4] == t.xtab_host[0][4], "pool: promoted entries point at a slot holding the slice; the others stay on the host");
         // the slices through the slot give the host's bits (the device functions on a slot's address)
-        std::vector<const uint8_t*> via_slot;
-        for (auto [layer, e] : std::vector<std::pair<int, int>>{{0, 5}, {0, 6}, {0, 7}}) via_slot.push_back((const uint8_t*) (uintptr_t) tab[(size_t) layer * E + e]);
-        entry_cases("slices read through the table's slot addresses", via_slot, 2.0f, 0.5f, true);
+        std::vector<const uint8_t*> via_slot, host_of;
+        for (auto [layer, e] : std::vector<std::pair<int, int>>{{0, 5}, {0, 6}, {0, 7}}) {
+            via_slot.push_back((const uint8_t*) (uintptr_t) tab[(size_t) layer * E + e]);                  // VRAM slot (device address)
+            host_of.push_back((const uint8_t*) (uintptr_t) t.xtab_host[0][(size_t) layer * E + e]);       // the same slice on the host
+        }
+        entry_cases("slices read through the table's slot addresses", host_of, 2.0f, 0.5f, true, &via_slot);
         // eviction: fill the 9 slots, then a hotter slice evicts one idle
         for (int e = 10; e < 15; ++e) hit(0, 0, e, 3);
         lora_xl_prepare();

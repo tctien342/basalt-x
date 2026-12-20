@@ -60,7 +60,7 @@ __device__ inline void xl_gu_entry(const uint8_t* slice, const block_q8_1* xq, f
             s = __dp4a((int) a1.y, xi[5], s);
             s = __dp4a((int) a1.z, xi[6], s);
             s = __dp4a((int) a1.w, xi[7], s);
-            acc += xl_f16(as[(size_t) k * nb + b]) * __half2float(__ushort_as_half(xq[b].ds.x)) * (float) s;
+            acc += xl_f16(as[(size_t) k * nb + b]) * __low2float(xq[b].ds) * (float) s;
         }
 #pragma unroll
         for (int o = 16; o > 0; o >>= 1) acc += __shfl_xor_sync(0xffffffffu, acc, o);
