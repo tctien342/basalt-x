@@ -116,6 +116,28 @@ int main() {
               "in-flight xq hot expert ranks ahead of colder resident experts");
     }
 
+    {   // --exp heat_only: counts fold into the heat and restart at zero; the .heat file round-trips and a file of
+        // another shape (another model) or none leaves the heat as it was
+        namespace qs = basalt::models::qwen4exp::serve;
+        std::vector<double> h = {1.0, 0.0, 2.5};
+        std::vector<float> c = {3.0f, 1.0f, 0.0f};
+        qs::fold_heat_counts(h, c);
+        check(h == std::vector<double>({4.0, 1.0, 2.5}) && c == std::vector<float>({0.0f, 0.0f, 0.0f}),
+              "heat_only fold adds the counts and zeroes them");
+        qs::fold_heat_counts(h, c);
+        check(h == std::vector<double>({4.0, 1.0, 2.5}), "heat_only fold of zero counts changes nothing");
+        const std::string hp = (dir / "live.prof.heat").string();
+        check(qs::write_heat_file(hp, h) && !std::filesystem::exists(hp + ".tmp"), "heat file written, no .tmp left");
+        std::vector<double> back(3, -1.0);
+        check(qs::read_heat_file(hp, 3, back) && back == h, "heat file reads back what was written");
+        std::vector<double> keep = {7.0, 7.0};
+        check(!qs::read_heat_file(hp, 2, keep) && keep == std::vector<double>({7.0, 7.0}),
+              "a heat file of another shape is refused and the heat kept");
+        check(!qs::read_heat_file(hp, 4, keep) && keep == std::vector<double>({7.0, 7.0}),
+              "a short heat file is refused");
+        check(!qs::read_heat_file((dir / "none.heat").string(), 3, keep), "a missing heat file is refused");
+    }
+
     std::filesystem::remove_all(dir);
     if (fails == 0) std::puts("expert_profile_save_test: OK");
     return fails == 0 ? 0 : 1;

@@ -17,6 +17,7 @@ void Session::between_requests() {
 // done - its expert is resident once the copy lands.  `why`: for the log.
 void Engine::save_profile(const char* why) {
     if (heat.empty()) return;
+    if (!drive.d.heat_counts.empty()) fold_heat_counts(heat, drive.d.heat_counts);   // --exp heat_only
     const std::vector<uint8_t> resident =
         profile_residency(g.n_expert, host_res, pending, xq_stage, xq, xq_copy_ok,
                           loan_return_.state.entries, loan_return_.state.published);
@@ -28,12 +29,11 @@ void Engine::save_profile(const char* why) {
                      why);
     else
         basalt::log::warn("basalt serve", "the expert profile was not saved: %s", e.c_str());
-    if (basalt::core::exp_flag("heat_all", 0) != 0) {   // the raw heat beside it: n_layers x n_expert f64
+    if (basalt::core::exp_flag("heat_all", 0) != 0 || !drive.d.heat_counts.empty()) {
+        // the raw heat beside it: n_layers x n_expert f64
         const std::string hp = o.expert_profile_save + ".heat";
-        if (FILE* f = std::fopen(hp.c_str(), "wb")) {
-            std::fwrite(heat.data(), sizeof(double), heat.size(), f);
-            std::fclose(f);
-        }
+        if (!write_heat_file(hp, heat))
+            basalt::log::warn("basalt serve", "the heat was not saved to %s", hp.c_str());
     }
     profile_saved_at = Clock::now();
 }
