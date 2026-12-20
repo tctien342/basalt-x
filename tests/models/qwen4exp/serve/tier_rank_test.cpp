@@ -279,7 +279,7 @@ int main() {
             bench_tables.push_back(std::move(f));
         }
     }
-    {   // --exp adapt_copy_only: a peer promotion keeps only peer-copied victims; a CPU-only candidate may take any victim
+    {   // --exp adapt_copy_only: every kept swap's victim is peer-held, for peer and CPU-only candidates alike
         Fixture f(1, 8);
         f.res = {0, 1, 2, 3, -1, -1, -1, -1};
         f.peer = {-1, 5, -1, -1, 0, 1, -1, -1};   // 1: CUDA0 + peer copy; 4, 5: peer only; 6, 7: CPU only
@@ -292,15 +292,11 @@ int main() {
             const size_t n_off = s.size();
             in.copy_only = true;
             const size_t dropped = basalt::models::qwen4exp::serve::copy_only_filter(in, s);
-            bool bad = false, cpu_in = false;
-            for (const Swap& w : s) {
-                const bool from_peer = f.peer[(size_t) w.in] >= 0, sole = f.peer[(size_t) w.out] < 0;
-                bad |= from_peer && sole;
-                cpu_in |= !from_peer;
-            }
-            std::printf("copy_only %s: %zu swaps off, %zu dropped, %zu kept; peer promotion onto a sole copy: %s; CPU-only promoted: %s\n",
-                        across ? "across" : "by_layer", n_off, dropped, s.size(), bad ? "YES  FAIL" : "none", cpu_in ? "yes" : "NO  FAIL");
-            if (bad || !cpu_in || dropped == 0) return 1;
+            bool bad = false;
+            for (const Swap& w : s) bad |= f.peer[(size_t) w.out] < 0;
+            std::printf("copy_only %s: %zu swaps off, %zu dropped, %zu kept (victim expert 1 only); a sole copy evicted: %s\n",
+                        across ? "across" : "by_layer", n_off, dropped, s.size(), bad ? "YES  FAIL" : "none");
+            if (bad || s.size() != 1 || dropped == 0) return 1;
         }
     }
     if (!snapshot_checks(bench_tables.front())) return 1;

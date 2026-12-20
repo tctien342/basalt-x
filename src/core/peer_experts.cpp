@@ -1,5 +1,6 @@
 // src/core/peer_experts.cpp - the peer expert tier: open, close, fill, adapt, reassign, place, sleep and wake.
 #include "peer_experts_internal.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
@@ -463,6 +464,7 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
         inflight.assign((size_t) (n_layers_ * n_expert_), 0);
         for (const auto& p : pending_) inflight[(size_t) p.first] = 1;
     }
+    static const bool copy_only = basalt::core::exp_flag("adapt_copy_only", 0) != 0;
     const auto& lay = basalt::kernels::cpu::expert_layout();
     struct Swap { float gain; int32_t layer, in, out; };
     std::vector<Swap> swaps;
@@ -475,8 +477,10 @@ bool PeerExperts::adapt(const float* usage, const int32_t* res0, int max_swaps, 
         const int32_t* r1 = res_.data() + l * n_expert_;
         for (int32_t e = 0; e < (int32_t) n_expert_; ++e) {
             if (r1[e] >= 0) {
-                // A second copy serves no extra routes while another tier covers this expert.
-                if (!hold_[(size_t) (l * n_expert_ + e)]) vict.emplace_back(r0[e] >= 0 ? -1.0f : u[e], e);
+                // A second copy serves no extra routes while another tier covers this expert.  --exp
+                // adapt_copy_only: only a second copy is a victim (the peer never drops an expert's last GPU copy)
+                if (!hold_[(size_t) (l * n_expert_ + e)] && (r0[e] >= 0 || !copy_only))
+                    vict.emplace_back(r0[e] >= 0 ? -1.0f : u[e], e);
             }
             else if (r0[e] < 0 && u[e] >= 2.0f && (inflight.empty() || !inflight[(size_t) (l * n_expert_ + e)])) cand.emplace_back(u[e], e);
         }

@@ -287,9 +287,9 @@ void Engine::apply_pending(bool wait, bool exchanges) {
     promoted.clear();
 }
 
-// --exp adapt_copy_only=1: a promotion from the peer evicts only a CUDA0 expert the peer also holds (copy_only_filter),
-// and the promoted expert keeps its peer slot (the victim is there already): a swap never makes a routed expert
-// CPU-only unless a hotter CPU-only expert takes its GPU place
+// --exp adapt_copy_only=1: a swap evicts only a CUDA0 expert the peer also holds (copy_only_filter; the peer's own
+// round drops only second copies), and a promoted expert keeps its peer slot (the victim is there already): no swap
+// makes a routed expert CPU-only
 static bool adapt_copy_only() {
     static const bool on = basalt::core::exp_flag("adapt_copy_only", 0) != 0;
     return on;
