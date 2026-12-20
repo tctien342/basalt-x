@@ -4,7 +4,7 @@
     lora_registry.py import-xlsx <registry.xlsx> <out.json>      the research sheet (sheets LoRA and Alias) -> registry.json
     lora_registry.py gen-serve <registry.json>                   the expanded "adapters" and "aliases" block serve.json would hold
     lora_registry.py merge-audit <registry.json> <adapters.json> [out.json]
-                                                                 overlay the audited adapter entries (fetch + audit output) onto the registry
+                                                                 overlay the audited adapter entries (fetch + audit output) and OWNER_DECISIONS onto the registry
 
 import-xlsx needs openpyxl (run it with an interpreter that has it, `python -I`) and nothing else; the other two need only the
 repo (they import serve.engine.lora_library for the one expansion rule the server uses). The xlsx stays the human source; the
@@ -126,6 +126,18 @@ def check(adapters: dict, aliases: dict) -> None:
                 raise SystemExit(f"alias {name}: no adapter {a!r}")
 
 
+HYPER = "hyper-connection targets unsupported (est. 4-10 days, 1.5x slower windows)"
+# Owner decisions laid over the audit by every merge (so a regenerate keeps them): adapter id -> fields. alembic and ticket-router: removed
+# (their aliases then become removed too, see follow_adapters); multilingual and ja-fix only change lm_head logits (suppress-only), so the
+# canary may answer like the base (serve/README.md, "canary.allow_same").
+OWNER_DECISIONS = {
+    "alembic": {"status": "removed", "reason": HYPER},
+    "ticket-router": {"status": "removed", "reason": HYPER},
+    "multilingual": {"canary": {"allow_same": True, "why": "lm_head suppress-only: greedy English text may equal the base output"}},
+    "ja-fix": {"canary": {"allow_same": True, "why": "lm_head suppress-only: greedy English text may equal the base output"}},
+}
+
+
 def merge_audit(reg: dict, audited: dict) -> dict:
     """Each audited adapter entry (its fields) laid over the registry's; a field the audit does not carry stays. `source` and
     `update` merge one level deep. `audited` is the id -> entry map, or the audit's file ({"version", "adapters": {...}}). Then the
@@ -140,13 +152,16 @@ def merge_audit(reg: dict, audited: dict) -> dict:
                 entry[k] = {**entry[k], **v}
             else:
                 entry[k] = v
+    for ident, fields in OWNER_DECISIONS.items():
+        if ident in out["adapters"]:
+            out["adapters"][ident].update(fields)
     follow_adapters(out)
     return out
 
 
 def follow_adapters(reg: dict) -> None:
     """An alias is only as served as its adapters: one with a rejected, removed or unknown adapter is `blocked` (with the reason); a
-    `planned` alias whose adapters all passed the audit (live or testing) and that has a testing one becomes `testing` and hidden
+    `planned` alias whose adapters are all removed is `removed`; a `planned` alias whose adapters all passed the audit (live or testing) and that has a testing one becomes `testing` and hidden
     (it goes live only after the canary); every alias `about` stays at 25 words. A testing alias of a single adapter takes that
     adapter's English `about`."""
     for name, al in reg["aliases"].items():
@@ -154,7 +169,10 @@ def follow_adapters(reg: dict) -> None:
         bad = [a for a in al["adapters"] if reg["adapters"].get(a, {}).get("status") in (None, "rejected", "removed")]
         if al["status"] == "removed":
             continue
-        if bad or al.get("auto_eligible") == "blocked":
+        if bad and all(reg["adapters"].get(a, {}).get("status") == "removed" for a in al["adapters"]):
+            al["status"] = "removed"                  # every adapter of it was removed: not served, not offered
+            al["reason"] = "; ".join(sorted({reg["adapters"][a].get("reason") or "adapter removed" for a in al["adapters"]}))[:200]
+        elif bad or al.get("auto_eligible") == "blocked":
             al["status"] = "blocked"
             why = [f"adapter {a} {reg['adapters'].get(a, {}).get('status') or 'unknown'}: {reg['adapters'].get(a, {}).get('reason') or ''}" for a in bad]
             al["reason"] = (" ; ".join(why) or al.get("guard") or "blocked")[:200]

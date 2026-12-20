@@ -150,6 +150,16 @@ class Tool(unittest.TestCase):
         self.assertEqual((al["fam-rej"]["status"], "rank 512" in al["fam-rej"]["reason"]), ("blocked", True))
         self.assertEqual(al["fam-multi"]["status"], "live")
         self.assertTrue(all(len(a["about"].split()) <= 25 for a in al.values()))
+        # owner decisions survive a merge: a removed adapter removes its aliases, allow_same stays on multilingual
+        reg2 = registry()
+        reg2["adapters"]["alembic"] = {"status": "planned", "kind": "lora"}
+        reg2["adapters"]["multilingual"] = {"status": "live", "kind": "lora", "path": "/x"}
+        reg2["aliases"]["fam-gone"] = {"status": "planned", "adapters": ["alembic"], "hidden": False, "about": "x"}
+        m2 = tool.merge_audit(reg2, {"alembic": {"status": "rejected", "reason": "hyper"}})
+        self.assertEqual((m2["adapters"]["alembic"]["status"], m2["aliases"]["fam-gone"]["status"]), ("removed", "removed"))
+        self.assertIn("hyper-connection", m2["aliases"]["fam-gone"]["reason"])
+        self.assertTrue(m2["adapters"]["multilingual"]["canary"]["allow_same"])
+        self.assertNotIn("fam-gone", ll.expand_registry(m2)[1])
         ads, aliases = ll.expand_registry(merged)                                            # blocked is never served
         self.assertNotIn("fam-rej", aliases)
         self.assertIn("fam-plan", aliases)
