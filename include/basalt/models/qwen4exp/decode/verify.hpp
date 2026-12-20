@@ -153,6 +153,10 @@ public:
     /// The same for an adapter window's solo graph (counted nowhere else; it holds device memory with or without the KV floor).
     /// Short of room, `capture` gives up the least lately used adapter-window graphs (never a base graph). Null: no room is made.
     std::function<bool(uint64_t bytes, std::string& err)> lora_graph_room;
+    /// commit_p1 (the lazy loop): set, a looped piece's graphs take their room here (the LoRA arena: charged once per graph, given back by
+    /// loop_graph_release when they are destroyed) instead of graph_room
+    std::function<bool(uint64_t bytes, std::string& err)> loop_graph_room;
+    std::function<void(uint64_t bytes)> loop_graph_release;
     static constexpr uint64_t kLoraWindowGraphBytes = 8ull << 20;   ///< budget for one adapter window graph (measured in window 2: 2-6 MiB each)
     Verifier() = default;
     ~Verifier();
@@ -740,6 +744,8 @@ private:
     bool loop_arena_owned_ = false;       ///< loop_mem allocated loop_arena_ itself (loop_release frees it)
     uint64_t loop_bytes_ = 0;             ///< the loop buffers' bytes (loop_carve)
     uint64_t loop_carve(void* base);
+    std::unordered_map<uint64_t, uint64_t> lp_charge_;   ///< loop_graph_room's charge per looped piece graph (exec_lp_'s key)
+    void lp_uncharge(uint64_t key);                      ///< UINT64_MAX: every one
     uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
     bool loop_p1_ = false;                ///< --exp loop_p1 (commit_p1): no loop sessions; passes >= 1 on the real slots, their state writes undone

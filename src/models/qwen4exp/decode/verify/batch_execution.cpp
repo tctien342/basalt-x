@@ -92,7 +92,13 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
                 return true;
             const uint64_t room = std::max<uint64_t>(
                 6ull << 20, kBatchGraphBytes * (uint64_t) (pc->b - pc->a) / (uint64_t) std::max<int64_t>(le_ - lb_, 1));
-            if (graph_room(room, err)) return true;
+            if (loop_graph_room) {   // (commit_p1: the arena's, once per graph; short, the least lately used row count gives its graphs up below)
+                const uint64_t k = lkey_of(bkey(R), pc->idx);
+                if (lp_charge_.count(k) != 0) return true;
+                if (loop_graph_room(room, err)) { lp_charge_[k] = room; return true; }
+            } else if (graph_room(room, err)) {
+                return true;
+            }
         }
         err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
         return evict_batch_graph(rb);

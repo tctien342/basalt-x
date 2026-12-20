@@ -284,6 +284,7 @@ bool Verifier::evict_batch_graph(int keep) {
     for (auto x = exec_lp_.begin(); x != exec_lp_.end();) {
         if ((int) ((x->first >> 32) & 0xffffu) != victim) { ++x; continue; }
         if (x->second != nullptr) cudaGraphExecDestroy(x->second);
+        lp_uncharge(x->first);
         x = exec_lp_.erase(x);
     }
     for (auto x = commit_lp_.begin(); x != commit_lp_.end();) {

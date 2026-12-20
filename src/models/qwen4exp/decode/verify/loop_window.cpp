@@ -190,6 +190,7 @@ void Verifier::loop_release() {
     for (auto& kv : commit_lp_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     commit_lp_.clear();
+    lp_uncharge(UINT64_MAX);
     if (loop_arena_ && loop_arena_owned_) cudaFree(loop_arena_);
     loop_arena_ = nullptr;
     loop_arena_owned_ = false;
@@ -198,6 +199,14 @@ void Verifier::loop_release() {
     loop_deltas_ = nullptr;
     loop_kv_save_ = nullptr;
     loop_rep_.clear();
+}
+
+void Verifier::lp_uncharge(uint64_t key) {
+    for (auto c = lp_charge_.begin(); c != lp_charge_.end();) {
+        if (key != UINT64_MAX && c->first != key) { ++c; continue; }
+        if (loop_graph_release) loop_graph_release(c->second);
+        c = lp_charge_.erase(c);
+    }
 }
 
 void Verifier::set_loop_adapters(const uint32_t* pass_bits, int n_passes, uint32_t coda_bit) {

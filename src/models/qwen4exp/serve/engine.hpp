@@ -766,6 +766,7 @@ private:
     std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none); under loop_p1 0 = the slot is looped
     std::vector<uint8_t> loop_file_{};                   ///< loop_p1: the loop file's bytes, uploaded by loop_wake
     std::vector<void*> loop_mem_{};                      ///< loop_p1: the device memory loop_wake took (weights, verifier buffers)
+    bool loop_mem_arena_ = false;                        ///< loop_p1: loop_mem_ came from the LoRA arena (else cudaMalloc: no arena on)
     bool loop_awake_ = false;                            ///< loop_p1: the loop's device memory is taken
     Clock::time_point loop_used_{};                      ///< loop_p1: the last looped bind / window (loop_tick unloads after --exp loop_idle_s)
     bool loop_wake(std::string& e);
