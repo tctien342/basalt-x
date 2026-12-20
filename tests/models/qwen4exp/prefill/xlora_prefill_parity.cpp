@@ -3,7 +3,9 @@
 //
 // One MMQ group of 5 experts (rows 0..199: expert 0 has 40, expert 1 none, expert 2 has 50, expert 3 (no slice) 60, expert 4 has 50), random Q8 slices
 // (rank 16, H 2048, I 512 as the filmmaker adapter), 70 tokens.  Checks:
-//   quantize_tokens: every block dequantises within one scale step of its f32 values;
+//   quantize_tokens: every block's scale is the fp16 of amax / 127 (one half ulp for the device's approximate division), its codes the
+//       host's round(x / d) (one step for the same division), and q * d_fp16 within 0.57 d of x (the code's half step plus 127 half ulps of the
+//       stored scale: the codes are formed against the f32 scale, the dot reads the fp16 one);
 //   gu: the rows' gate / up are bit-for-bit what xl_test_gu gives the same slice and q8_1 row; a row of the expert without a slice is untouched;
 //       the f32 CPU twin (xl_gu_entry_cpu on the unquantised row) within 3e-2 of the largest delta;
 //   dn: dm' = dm + dy bit-for-bit (xl_test_dy), the no-slice rows untouched; the CPU twin within 2e-5;
@@ -95,13 +97,24 @@ int main() {
     for (int t = 0; t < T && qok; ++t)
         for (int b = 0; b < H / 32 && qok; ++b) {
             const uint8_t* blk = xq.data() + ((size_t) t * (H / 32) + b) * 36;
+            const float* xb = &x[(size_t) t * H + b * 32];
+            float amax = 0;
+            for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(xb[i]));
+            const float d32 = amax / 127.0f;
+            uint16_t hb, hw;
+            const __half dref = __float2half(d32);
+            std::memcpy(&hw, &dref, 2);
+            std::memcpy(&hb, blk, 2);
+            if (std::abs((int) hb - (int) hw) > 1) qok = false;
             __half dh;
             std::memcpy(&dh, blk, 2);
             const float d = __half2float(dh);
-            for (int i = 0; i < 32; ++i)
-                if (std::fabs((float) (int8_t) blk[4 + i] * d - x[(size_t) t * H + b * 32 + i]) > 0.51f * d + 1e-6f) qok = false;
+            for (int i = 0; i < 32; ++i) {
+                const int q = (int8_t) blk[4 + i], qr = (int) std::lround(xb[i] / d32);
+                if (std::abs(q - qr) > 1 || std::fabs((float) q * d - xb[i]) > 0.57f * d32) qok = false;
+            }
         }
-    check(qok, "quantize_tokens: blocks dequantise within half a scale step");
+    check(qok, "quantize_tokens: scale, codes and dequantised values match the host's q8_1");
 
     xp::Slices g;
     g.n = NE;
@@ -171,6 +184,11 @@ int main() {
             cpu_dn = std::max(cpu_dn, (double) std::fabs(dm0[(size_t) r * H + o] + cdy[o] - dm1[(size_t) r * H + o]));
         }
     }
+    bool moved = false;   // the reference changed something: a no-op xl_gu_entry would pass the bit comparison vacuously
+    for (int r = 0; r < nr; ++r)
+        for (int i = 0; i < I; ++i)
+            if (gate_ref[(size_t) r * I + i] != gate0[(size_t) r * I + i] || up_ref[(size_t) r * I + i] != upv0[(size_t) r * I + i]) moved = true;
+    check(moved, "gu: the decode function's delta is not zero");
     check(gu_bits, "gu: bit-for-bit the decode tiers' xl_gu_entry on the same slice and q8_1 row");
     check(dn_bits, "dn: dm' = dm + dy bit-for-bit (xl_dy_entry)");
     check(untouched, "rows of an expert without a slice are untouched");
