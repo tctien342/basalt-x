@@ -64,7 +64,14 @@ struct LoopDev {          // device pointers into one uploaded `.bsltloop` (loop
         const float* opd = nullptr;
     } mix[kLoopMaxMixers];
     void* base = nullptr;                // the one device allocation (loop_free)
+    // --exp loop_exit (semantics 1, omega 0; loop_exit_setup): the per-token exit of Adaptive-Looped-Qwen4 (loop_exit below)
+    int exit_mode = 0;                   // 0: LoopCD; 1: exit select; 2: measure only (syndromes counted, every row keeps the last pass)
+    float tau1 = 2.536153f, tau2 = 2.607781f;
+    unsigned* syn_hist = nullptr;        // device [2][kLoopSynBins][kLoopSynBins] (source 0 prompt, 1 decode; s1 bin, s2 bin); null: none
 };
+
+/// The syndrome histogram: kLoopSynBins bins of 4 / kLoopSynBins over [0, 4) (a value outside lands in the edge bin).
+constexpr int kLoopSynBins = 800;
 
 /// Parse and validate a `.bsltloop` (layout in serve/engine/loop.py), copy it to the current device.  false + err on a
 /// malformed file or a shape the kernels do not run (version 1: hc 4, n 2048, ranks 128, 4 mixers, 2 or 3 passes; version 2:
@@ -93,6 +100,21 @@ void loop_mixer(float* R, float* bo, const float* inj, const float* s_prev, int 
 /// Semantics 1: R <- rms_match(res + omega * (res - s0), res) per stream with res = flush(R, bo, inj); bo zeroed.
 void loop_cd(float* R, float* bo, const float* inj, const float* s0, int T, const LoopDev&, void* scratch,
              cudaStream_t);
+
+/// Adaptive-Looped-Qwen4 (rapid-mlx; reference vllm `_hc_syndrome_l27`), in place of loop_cd at the last pass's end (exit_mode
+/// 1 or 2, semantics 1, omega 0).  Per row, FP32, the hc syndrome of a flushed core exit x:
+///     syn(x) = hc - |sum_a x_a / (|x_a| + 1e-8)|^2 / hc          (range [0, 4]; streams a = 0..3)
+/// s1 = syn(s0) (pass 0's exit), s2 = syn(s1) (pass 1's exit; passes 3 only).  exit_mode 1: R <- s0 when s1 <= tau1, else
+/// (passes 3) s1 when s2 <= tau2, else flush(R, bo, inj) (the last pass's); exit_mode 2: R <- flush(R, bo, inj).  bo zeroed.
+/// Every pass has run (compute all: the vllm semantics); only the state the layers after the core read changes.  With
+/// syn_hist, each row adds 1 at [source][bin(s1)][bin(s2)] (source 0 prompt, 1 decode; s2 bin 0 at 2 passes).
+void loop_exit(float* R, float* bo, const float* inj, const float* s0, const float* s1, int T, const LoopDev&, int source,
+               cudaStream_t);
+/// Sets the exit fields of an uploaded semantics-1 file on the current device; `hist` allocates syn_hist (zeroed; freed by
+/// loop_free).  false + err for semantics 2, omega != 0 or a mode outside 0..2.
+bool loop_exit_setup(LoopDev&, int mode, float tau1, float tau2, bool hist, std::string& err);
+/// Adds syn_hist (2 * kLoopSynBins^2 counts) into `acc` (sized by the caller); false when there is none.  Synchronous copy.
+bool loop_syn_hist_add(const LoopDev&, unsigned long long* acc);
 
 /// Semantics 2, once per pass: deltas[i][t] = (norm_i(m_prev[t]) @ A_i) @ B_i for every mixer i < n_mix, T rows; deltas is
 /// [n_mix][T][hc*n] FP32, caller-owned (loop_deltas_bytes(max_T) >= n_mix * T * hc*n * 4; mixer i's rows start at

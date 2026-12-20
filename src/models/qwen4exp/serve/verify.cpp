@@ -1,11 +1,13 @@
 // src/models/qwen4exp/serve/verify.cpp - verify operations for the persistent engine.
 #include "basalt/models/qwen4exp/kernels/native_router.hpp"
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
 #include "pool_floor_room.hpp"
 #include "../cli/kv_batch.hpp"
 #include "basalt/core/load_progress.hpp"
+#include <cstdlib>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -398,6 +400,16 @@ bool Engine::loop_setup(std::string& e) {
         if (loop_devs_[k].semantics != o.loop_version || loop_devs_[k].core_start != o.loop_core_lb || loop_devs_[k].core_end != o.loop_core_hi) {
             e = "the loop file's header changed since the flags were read";
             return false;
+        }
+        {   // --exp loop_exit=1|2 (Adaptive-Looped: exit select | measure), loop_tau1/loop_tau2; syndrome counts with BASALT_LOOP_SYN_DUMP
+            const int mode = (int) basalt::core::exp_flag("loop_exit", 0);
+            const char* dump = std::getenv("BASALT_LOOP_SYN_DUMP");
+            if (!basalt::kernels::loop_exit_setup(loop_devs_[k], mode, (float) basalt::core::exp_flag("loop_tau1", 2.536153),
+                                                  (float) basalt::core::exp_flag("loop_tau2", 2.607781), dump != nullptr && *dump != 0, e))
+                return false;
+            if (mode != 0 && k == 0)
+                basalt::log::info("basalt serve", "loop: per-token exit %s, tau %.6f %.6f%s", mode == 1 ? "select" : "measure only",
+                                  (double) loop_devs_[k].tau1, (double) loop_devs_[k].tau2, loop_devs_[k].syn_hist ? ", syndrome counts on" : "");
         }
         loop_dev.push_back(&loop_devs_[k]);
         size_t fb = 0, tb = 0;

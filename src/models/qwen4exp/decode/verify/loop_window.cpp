@@ -29,6 +29,8 @@
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include <algorithm>
 #include <atomic>
+#include <chrono>
+#include <cstdlib>
 #include <cstdio>
 #include <exception>
 #include <string>
@@ -228,6 +230,8 @@ bool Verifier::WindowRecorder::loop_after() {
             }
         } else if (pass_ < D.passes - 1) {
             loop_flush(v_.R_, v_.bo_, v_.inj2_, v_.loop_sp_, T, D, cs);
+        } else if (D.exit_mode != 0) {   // --exp loop_exit: the per-token exit select over s0 / s1 (= loop_sp_) / this pass
+            loop_exit(v_.R_, v_.bo_, v_.inj2_, v_.loop_s0_, v_.loop_sp_, T, D, 1, cs);
         } else {
             loop_cd(v_.R_, v_.bo_, v_.inj2_, v_.loop_s0_, T, D, v_.loop_scratch_, cs);
         }
@@ -314,6 +318,54 @@ bool Verifier::loop_plan(std::string& err) {
     return true;
 }
 
+// ================================ THE SYNDROME DUMP (--exp loop_exit, BASALT_LOOP_SYN_DUMP) ================================
+//
+// At most every 10 s, on the chain's head after a looped window: every stage's syndrome histogram (kernels/loop.hpp; only the
+// stage of the core's last layer counts) summed, the exit shares at the loaded thresholds logged per source, and the raw counts
+// written to $BASALT_LOOP_SYN_DUMP (tmp + rename): u32 magic 'LSYN', u32 bins, f32 tau1, f32 tau2, u64 counts[2][bins][bins].
+
+void Verifier::loop_syn_dump(const std::vector<Verifier*>& st) {
+    static const char* const path = std::getenv("BASALT_LOOP_SYN_DUMP");
+    if (path == nullptr || *path == 0 || loop_dev_ == nullptr || loop_dev_->syn_hist == nullptr) return;
+    static Clock::time_point last{};
+    const Clock::time_point now = Clock::now();
+    if (last != Clock::time_point{} && now - last < std::chrono::seconds(10)) return;
+    last = now;
+    constexpr int B = basalt::kernels::kLoopSynBins;
+    std::vector<unsigned long long> acc((size_t) 2 * B * B, 0ull);
+    for (Verifier* v : st)
+        if (v->loop_dev_ != nullptr) {
+            const OnDevice on(v->device_);
+            (void) basalt::kernels::loop_syn_hist_add(*v->loop_dev_, acc.data());
+        }
+    const float t1 = loop_dev_->tau1, t2 = loop_dev_->tau2;
+    const bool three = loop_dev_->passes >= 3;
+    for (int src = 0; src < 2; ++src) {
+        unsigned long long n = 0, e1 = 0, e2 = 0;
+        for (int a = 0; a < B; ++a)
+            for (int b = 0; b < B; ++b) {
+                const unsigned long long c = acc[((size_t) src * B + a) * B + b];
+                n += c;
+                // a bin counts as below a threshold when its upper edge is (the shares are exact to one bin, 0.005)
+                if ((a + 1) * (4.0f / B) <= t1) e1 += c;
+                else if (three && (b + 1) * (4.0f / B) <= t2) e2 += c;
+            }
+        if (n > 0)
+            basalt::log::info("basalt verify", "loop syndrome (%s): %llu rows, exit at pass 1 %.1f%%, pass 2 %.1f%%, pass 3 %.1f%% (tau %.6f %.6f)",
+                              src == 0 ? "prompt" : "decode", n, 100.0 * (double) e1 / (double) n, 100.0 * (double) e2 / (double) n,
+                              100.0 * (double) (n - e1 - e2) / (double) n, (double) t1, (double) t2);
+    }
+    const std::string tmp = std::string(path) + ".tmp";
+    if (FILE* f = std::fopen(tmp.c_str(), "wb")) {
+        const uint32_t head[2] = {0x4e59534cu, (uint32_t) B};
+        const float taus[2] = {t1, t2};
+        bool ok = std::fwrite(head, sizeof head, 1, f) == 1 && std::fwrite(taus, sizeof taus, 1, f) == 1 &&
+                  std::fwrite(acc.data(), sizeof(unsigned long long), acc.size(), f) == acc.size();
+        ok = std::fclose(f) == 0 && ok;
+        if (ok) std::rename(tmp.c_str(), path);
+    }
+}
+
 // ================================ THE WINDOW ================================
 
 bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
@@ -372,6 +424,7 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     }
     ++loop_windows_;
     loop_commit_pending_ = true;
+    loop_syn_dump(st);
     for (Verifier* v : st)
         if (v->ov_.on && ++v->ov_.windows % v->ov_.every == 0) v->ov_log("periodic");
     return true;

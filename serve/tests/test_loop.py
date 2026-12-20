@@ -220,6 +220,252 @@ class Converter(unittest.TestCase):
                 loop.read_engine_file(p)
 
 
+# ---- RAPID: the Adaptive-Looped sidecar (loop_sidecar.json + loop_sidecar.safetensors), written as a version 1 file ----
+
+def rapid_tensors(slots, seed=1):
+    """The rapid sidecar's tensors by name -> (dtype, array: f32, or BF16 as u16 bits); gate rows random so a wrong slot shows."""
+    rng = np.random.default_rng(seed)
+    t = {}
+    for name, (dtype, shape) in loop._rapid_spec(slots).items():
+        if dtype == "BF16":
+            t[name] = ("BF16", bf16_bits(rng, shape, 0.02))
+        elif name.endswith(".weight"):                                   # norm weights as stored: ~1.0, not 1 + w
+            t[name] = ("F32", (1.0 + 0.05 * rng.standard_normal(shape)).astype(np.float32))
+        else:                                                            # gates and their per-pass rows (tanh not saturated)
+            t[name] = ("F32", (0.4 * rng.standard_normal(shape)).astype(np.float32))
+    return t
+
+
+def rapid_json(t_max=3):
+    cfg = {"mode": "gated_workspace", "core_start": 12, "core_end": 28, "hc_count": 4, "hidden_size": 2048, "entry_rank": 128,
+           "mixer_rank": 128, "lora_rank": 0, "coda_lora_rank": 0, "coda_lora_layers": 0, "per_pass_conditioning": True,
+           "delta_rms_match": True, "loop_cd_omega": 0.0, "loop_cd_ref": "first", "loop_cd_rms_mode": "per_stream",
+           "mixer_source": "core_exit", "s_hat_mode": "rms_match", "mixer_layers": [15, 19, 23, 27]}
+    return {"version": 3, "T_max": t_max, "loop_config": cfg}
+
+
+def write_rapid(where: Path, tensors=None, meta=None, slots=2, seed=1):
+    """A rapid sidecar folder; tensors=False writes the json only (for refusals decided before the tensors are read)."""
+    where.mkdir(parents=True, exist_ok=True)
+    (where / "loop_sidecar.json").write_text(json.dumps(rapid_json() if meta is None else meta))
+    if tensors is False:
+        return where
+    tensors = rapid_tensors(slots, seed) if tensors is None else tensors
+    header, body = {}, b""
+    for name, (dtype, a) in tensors.items():
+        raw = np.ascontiguousarray(a, dtype="<u2" if dtype == "BF16" else "<f4").tobytes()
+        header[name] = {"dtype": dtype, "shape": list(a.shape), "data_offsets": [len(body), len(body) + len(raw)]}
+        body += raw
+    h = json.dumps(header).encode()
+    (where / "loop_sidecar.safetensors").write_bytes(struct.pack("<Q", len(h)) + h + body)
+    return where
+
+
+def folded(t, base, per_pass, rem, pi, ri):
+    """tanh(base + per_pass[pi] + rem[ri]) in float64, flattened."""
+    d = np.float64
+    return np.tanh(t[base][1].astype(d) + t[per_pass][1][pi].astype(d) + t[rem][1][ri].astype(d)).reshape(-1)
+
+
+class Rapid(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.tmp = tempfile.TemporaryDirectory()
+        cls.root = Path(cls.tmp.name)
+        cls.t3 = rapid_tensors(2)                                        # T_max 3: 2 per-pass rows
+        cls.src3 = write_rapid(cls.root / "t3", cls.t3)
+        cls.t2 = rapid_tensors(3, seed=5)                                # T_max 2: 3 rows, only row 0 is reachable
+        cls.src2 = write_rapid(cls.root / "t2", cls.t2, rapid_json(2))
+        cls.n_bad = 0
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.tmp.cleanup()
+
+    def convert(self, src, depth, cache=None):
+        return loop.rapid_engine_file(str(src), depth, str(cache or self.root / "cache"))
+
+    def check_file(self, path, t, passes, slots_used):
+        """The engine file at `path` against the sidecar `t`: matrices exact transposes, norms as stored, folded gates;
+        slots_used[p-1] = (pass row, remaining row) of pass p."""
+        raw = Path(path).read_bytes()
+        self.assertEqual(raw[:8], b"BSLTLOOP")
+        self.assertEqual(struct.unpack("<Q", raw[-8:])[0], len(raw))
+        L = loop.read_engine_file(path)
+        f = lambda name: t[name][1]  # noqa: E731
+        self.assertEqual((L["version"], L["semantics"], L["passes"]), (1, 1, passes))
+        self.assertEqual((L["core_start"], L["core_end"], L["hc"], L["n_embd"]), (12, 28, 4, 2048))
+        self.assertEqual((L["rank_entry"], L["rank_mix"], L["mixer_layers"]), (128, 128, [15, 19, 23, 27]))
+        self.assertEqual(L["omega"], 0.0)
+        ws = "workspace_entry."
+        np.testing.assert_array_equal(L["norm_s"], f(ws + "norm_s.weight").reshape(-1))          # as stored, not 1 + w
+        np.testing.assert_array_equal(L["norm_a"], f(ws + "norm_a.weight").reshape(-1))
+        np.testing.assert_array_equal(L["entry_a"], widen(f(ws + "entry_a")).T)
+        np.testing.assert_array_equal(L["entry_b"], widen(f(ws + "entry_b")).T)
+        self.assertEqual((L["entry_a"].shape, L["entry_b"].shape), ((16384, 128), (128, 8192)))
+        self.assertEqual((L["gs"].shape, L["gm"].shape), ((passes - 1, 8192), (passes - 1, 8192)))
+        for p, (pi, ri) in enumerate(slots_used, 1):
+            for key, g in (("gs", "g_state"), ("gm", "g_mix")):
+                np.testing.assert_allclose(L[key][p - 1], folded(t, f"{ws}{g}_base", f"{ws}{g}_pass", f"{ws}{g}_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=f"{key} pass {p}")
+        for m in loop.MIXER_LAYERS:
+            q, lm = f"cross_pass_mixers.{m}.", L["mixers"][m]
+            np.testing.assert_array_equal(lm["norm"], f(q + "norm.weight").reshape(-1))
+            np.testing.assert_array_equal(lm["mix_a"], widen(f(q + "mix_a")).T)
+            np.testing.assert_array_equal(lm["mix_b"], widen(f(q + "mix_b")).T)
+            self.assertEqual((lm["mix_a"].shape, lm["mix_b"].shape), ((8192, 128), (128, 8192)))
+            for p, (pi, ri) in enumerate(slots_used, 1):
+                np.testing.assert_allclose(lm["gamma"][p - 1], folded(t, q + "gamma", q + "gamma_pass", q + "gamma_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=f"gamma {m} pass {p}")
+                np.testing.assert_allclose(lm["opd"][p - 1], 1.0 + folded(t, q + "delta_kappa", q + "dkappa_pass", q + "dkappa_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=f"opd {m} pass {p}")
+        return L
+
+    def test_is_rapid(self):
+        self.assertTrue(loop.is_rapid(self.src3))
+        self.assertFalse(loop.is_rapid(self.root / "absent"))
+        self.assertFalse(loop.is_rapid(write_sidecar(self.root / "mlx", 2, seed=2)))
+
+    def test_t3_round_trip(self):
+        # pass p reads (p - 1, T - 1 - p): pass 1 -> (0, 1), pass 2 -> (1, 0)
+        path = Path(self.convert(self.src3, 3))
+        self.assertEqual(path.parent, self.root / "cache" / "loop")
+        self.assertIn("rapid", path.name)
+        self.check_file(path, self.t3, 3, [(0, 1), (1, 0)])
+
+    def test_t2_round_trip(self):
+        # one pass: (0, 0), from the T_max 3 sidecar and from the T_max 2 one (cap 0 of its 3 rows)
+        self.check_file(self.convert(self.src3, 2), self.t3, 2, [(0, 0)])
+        self.check_file(self.convert(self.src2, 2), self.t2, 2, [(0, 0)])
+
+    def test_fold_clamps_to_the_trained_slots(self):
+        """rapid_fold: both rows are clamped to min(slots - 1, T_max - 2)."""
+        for slots, passes, t_max, want in (
+                (2, 3, 3, [(0, 1), (1, 0)]),
+                (2, 2, 3, [(0, 0)]),
+                (3, 3, 2, [(0, 0), (0, 0)]),                              # cap 0: only the first row is ever read
+                (4, 4, 3, [(0, 1), (1, 1), (1, 0)]),                      # cap 1: pass 3's row 2 -> 1, pass 1's rem row 2 -> 1
+                (2, 4, 5, [(0, 1), (1, 1), (1, 0)])):                     # cap = slots - 1
+            t = rapid_tensors(slots, seed=slots + passes)
+            g = loop.rapid_fold({k: a for k, (_, a) in t.items()}, passes, t_max)
+            ws = "workspace_entry."
+            self.assertEqual(g["gs"].shape, (passes - 1, 8192), (slots, passes, t_max))
+            for p, (pi, ri) in enumerate(want, 1):
+                msg = f"slots {slots} T {passes} T_max {t_max} pass {p}"
+                np.testing.assert_allclose(g["gs"][p - 1], folded(t, ws + "g_state_base", ws + "g_state_pass", ws + "g_state_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=msg)
+                np.testing.assert_allclose(g["gm"][p - 1], folded(t, ws + "g_mix_base", ws + "g_mix_pass", ws + "g_mix_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=msg)
+                q = "cross_pass_mixers.19."
+                np.testing.assert_allclose(g["mixers"][19]["gamma"][p - 1], folded(t, q + "gamma", q + "gamma_pass", q + "gamma_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=msg)
+                np.testing.assert_allclose(g["mixers"][19]["opd"][p - 1], 1.0 + folded(t, q + "delta_kappa", q + "dkappa_pass", q + "dkappa_rem", pi, ri),
+                                           rtol=1e-5, atol=1e-6, err_msg=msg)
+
+    def test_cache_is_reused_and_keyed_by_inputs(self):
+        cache = self.root / "reuse"
+        a = Path(self.convert(self.src3, 3, cache))
+        before = a.stat()
+        self.assertEqual(self.convert(self.src3, 3, cache), str(a))
+        after = a.stat()
+        self.assertEqual((before.st_ino, before.st_mtime_ns, before.st_size), (after.st_ino, after.st_mtime_ns, after.st_size))
+        # another depth, another sidecar: another file
+        self.assertNotEqual(self.convert(self.src3, 2, cache), str(a))
+        self.assertNotEqual(self.convert(write_rapid(self.root / "other", seed=9), 3, cache), str(a))
+        # a truncated cached file is rebuilt, not trusted
+        a.write_bytes(a.read_bytes()[:-100])
+        self.assertEqual(self.convert(self.src3, 3, cache), str(a))
+        loop.read_engine_file(a)
+        self.assertEqual(len(list((cache / "loop").glob("*.tmp"))), 0)
+
+    def refused(self, reason, tensors=None, meta=None, passes=3, slots=2):
+        """The sidecar (the default tensors, or `tensors`; False: json only) is refused with `reason`, and nothing is cached."""
+        Rapid.n_bad += 1
+        where = write_rapid(self.root / f"bad{Rapid.n_bad}", tensors, meta, slots)
+        with self.assertRaisesRegex(ValueError, reason):
+            self.convert(where, passes, self.root / "bad-cache")
+        self.assertFalse((self.root / "bad-cache" / "loop").exists())
+
+    def test_refuses_a_wrong_json(self):
+        cfg = rapid_json()["loop_config"]
+        for key, bad in (("mode", "workspace"), ("core_start", 11), ("core_end", 29), ("hc_count", 2), ("hidden_size", 1024),
+                         ("entry_rank", 64), ("mixer_rank", 64), ("lora_rank", 16), ("coda_lora_rank", 16),
+                         ("coda_lora_layers", 8), ("per_pass_conditioning", False), ("delta_rms_match", False),
+                         ("delta_rms_match", 1), ("loop_cd_omega", 0.2), ("loop_cd_omega", 0),   # 0 is an int, not 0.0
+                         ("loop_cd_ref", "prev"), ("loop_cd_rms_mode", "global"), ("mixer_source", "prelude"),
+                         ("s_hat_mode", "mul_ref_rms")):
+            self.refused(f"sidecar {key} is", tensors=False, meta={**rapid_json(), "loop_config": {**cfg, key: bad}})
+        gone = {k: v for k, v in cfg.items() if k != "s_hat_mode"}
+        self.refused("sidecar s_hat_mode is None", tensors=False, meta={**rapid_json(), "loop_config": gone})
+        for layers in ([15, 19, 23], [15, 19, 23, 26], [27, 23, 19, 15]):
+            self.refused("mixer_layers", tensors=False, meta={**rapid_json(), "loop_config": {**cfg, "mixer_layers": layers}})
+        self.refused("version 3", tensors=False, meta={**rapid_json(), "version": 2})
+        self.refused("version 3", tensors=False, meta={"version": 3, "T_max": 3})
+        self.refused("version 3", tensors=False, meta=[])
+
+    def test_refuses_a_pass_count_beyond_t_max(self):
+        self.refused("T_max 3.*4 passes requested", passes=4)                # T = 4 > T_max 3
+        self.refused("T_max 3.*1 passes requested", passes=1)
+        for t_max in (1, 4, "3", 3.0, None):
+            self.refused("sidecar T_max", tensors=False, meta=rapid_json(t_max), passes=2)
+        self.refused("T_max 2.*3 passes requested", tensors=False, meta=rapid_json(2), passes=3)
+        with self.assertRaisesRegex(ValueError, "T_max 2.*3 passes requested"):
+            self.convert(self.src2, 3, self.root / "bad-cache")
+
+    def test_refuses_wrong_tensors(self):
+        t = lambda: dict(self.t3)  # noqa: E731
+        d = t()
+        del d["cross_pass_mixers.27.mix_a"]
+        self.refused("missing tensor cross_pass_mixers.27.mix_a", tensors=d)
+        d = t()
+        del d["workspace_entry.g_state_pass"]
+        self.refused("no workspace_entry.g_state_pass", tensors=d)
+        d = t()
+        d["cross_pass_mixers.7.mix_a"] = d["cross_pass_mixers.15.mix_a"]
+        self.refused("unexpected tensor cross_pass_mixers.7.mix_a", tensors=d)
+        d = t()
+        d["workspace_entry.entry_a_t"] = d["workspace_entry.entry_a"]        # the old sidecar's name
+        self.refused("unexpected tensor workspace_entry.entry_a_t", tensors=d)
+        d = t()
+        d["workspace_entry.entry_a"] = ("BF16", np.zeros((16384, 128), "<u2"))   # not transposed
+        self.refused("entry_a is BF16\\[16384, 128\\], expected BF16\\[128, 16384\\]", tensors=d)
+        d = t()
+        d["cross_pass_mixers.19.mix_b"] = ("BF16", np.zeros((128, 8192), "<u2"))
+        self.refused("cross_pass_mixers.19.mix_b is BF16\\[128, 8192\\]", tensors=d)
+        d = t()
+        d["workspace_entry.g_mix_pass"] = ("F32", np.zeros((3, 4, 2048), np.float32))   # a different slot count
+        self.refused("g_mix_pass is F32\\[3, 4, 2048\\]", tensors=d)
+        d = t()
+        d["workspace_entry.norm_a.weight"] = ("BF16", np.zeros((4, 2048), "<u2"))
+        self.refused("norm_a.weight is BF16", tensors=d)
+        d = t()
+        d["cross_pass_mixers.15.gamma"] = ("F32", np.zeros((8192,), np.float32))
+        self.refused("cross_pass_mixers.15.gamma is F32\\[8192\\]", tensors=d)
+        d = t()
+        bad = d["workspace_entry.norm_s.weight"][1].copy()
+        bad[1, 5] = np.nan
+        d["workspace_entry.norm_s.weight"] = ("F32", bad)
+        self.refused("norm_s.weight has non-finite", tensors=d)
+        d = t()
+        bad = d["cross_pass_mixers.23.mix_a"][1].copy()
+        bad[3, 3] = 0x7FC0                                                   # a BF16 NaN
+        d["cross_pass_mixers.23.mix_a"] = ("BF16", bad)
+        self.refused("cross_pass_mixers.23.mix_a has non-finite", tensors=d)
+        d = t()
+        bad = d["cross_pass_mixers.15.dkappa_rem"][1].copy()
+        bad[0, 0, 0] = np.inf
+        d["cross_pass_mixers.15.dkappa_rem"] = ("F32", bad)
+        self.refused("dkappa_rem has non-finite", tensors=d)
+
+    def test_refuses_missing_files(self):
+        with self.assertRaisesRegex(ValueError, "No such file"):
+            self.convert(self.root / "absent", 3, self.root / "bad-cache")
+        json_only = write_rapid(self.root / "json-only", False)
+        with self.assertRaisesRegex(ValueError, "loop_sidecar.safetensors.*No such file"):
+            self.convert(json_only, 3, self.root / "bad-cache")
+        self.assertFalse((self.root / "bad-cache" / "loop").exists())
+
+
 class Reference(unittest.TestCase):
     @classmethod
     def setUpClass(cls):

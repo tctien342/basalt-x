@@ -51,6 +51,19 @@ per rank column, the reference's `fold_lora_pair`) and `coda` (layers 32 + j, B_
 (BF16, round to nearest even, exactly the reference's bf16 weights) and the file's `scale` field is 1.0. Kinds: q/k/v/o, in_proj_qkv/z/a/b,
 out_proj, shared_expert gate/up/down and the router `mlp.gate` (kind 13); the GDN value heads are permuted as for a PEFT adapter.
 
+RAPID (Adaptive-Looped-Qwen4, `rapid_engine_bytes`): the sidecar pair `loop_sidecar.json` (version 3, `loop_config`) +
+`loop_sidecar.safetensors` (rapid-mlx, warm-started from the MLX sidecar above; the per-token exit by the hc syndrome is the
+engine's --exp loop_exit, not in the file). Same geometry and maths as version 1, written as a VERSION 1 file, with these
+differences in what is stored (reference: vllm PreFoldedFourStreamEntry / PreFoldedGroupedCrossPassMixer.load_from_ckpt):
+    norms: the full weight (~1.0) AS STORED (the old sidecar stored the zero-centred w and the file held 1 + w; the vllm
+        reference's own `1 + w` on these weights is cancelled by the rms_match that follows every norm, to <= 0.2% per channel)
+    matrices: entry_a [128][2*hc*n], entry_b [hc*n][128], mix_a [128][hc*n], mix_b [hc*n][128] are transposed exactly (BF16 bits)
+    gates, pass p = 1..T-1 (p_idx = p - 1, rem_idx = T - 1 - p, each clamped to min(slots - 1, max_trained_slot = T_max - 2)):
+        gs = tanh(g_state_base + g_state_pass[p_idx] + g_state_rem[rem_idx])     gm = tanh(g_mix_base + g_mix_pass + g_mix_rem)
+        gamma = tanh(gamma + gamma_pass + gamma_rem)                            opd = 1 + tanh(delta_kappa + dkappa_pass + dkappa_rem)
+        (float32, summed left to right; tanh on all four because delta_rms_match is true)
+    omega 0.0 (the json's loop_cd_omega; LoopCD with omega 0 is the identity)
+
 The file is cached by the hash of its inputs, the pass count and CONVERTER_VERSION; a cached file is reused when its
 header, size and trailer are intact.
 """
@@ -348,6 +361,146 @@ def engine_file(src_dir: str, depth: int, cache_dir: str) -> str:
     if _intact(out, _header(depth, OMEGA[depth])):
         return str(out)
     data = engine_bytes(_arrays(src, depth), depth)
+    out.parent.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(out.suffix + f".{os.getpid()}.tmp")
+    tmp.write_bytes(data)
+    os.replace(tmp, out)
+    return str(out)
+
+
+# ---- RAPID: the Adaptive-Looped-Qwen4 sidecar (loop_sidecar.json + loop_sidecar.safetensors), written as version 1 ----
+
+RAPID_JSON = "loop_sidecar.json"
+RAPID_TENSORS = "loop_sidecar.safetensors"
+# the json's loop_config: every key the maths depends on, with the one value it supports
+RAPID_JSON_REQUIRED = {"mode": "gated_workspace", "core_start": CORE_START, "core_end": CORE_END, "hc_count": HC,
+                       "hidden_size": N_EMBD, "entry_rank": RANK_ENTRY, "mixer_rank": RANK_MIX, "lora_rank": 0,
+                       "coda_lora_rank": 0, "coda_lora_layers": 0, "per_pass_conditioning": True, "delta_rms_match": True,
+                       "loop_cd_omega": 0.0, "loop_cd_ref": "first", "loop_cd_rms_mode": "per_stream",
+                       "mixer_source": "core_exit", "s_hat_mode": "rms_match"}
+
+
+def is_rapid(src_dir) -> bool:
+    """Whether `src_dir` holds an Adaptive-Looped sidecar (its json)."""
+    return (Path(src_dir) / RAPID_JSON).is_file()
+
+
+def _rapid_json(src: Path, passes: int) -> int:
+    """The checked json; returns T_max (the trained pass count)."""
+    try:
+        meta = json.loads((src / RAPID_JSON).read_text())
+    except (OSError, ValueError) as e:
+        raise ValueError(f"{RAPID_JSON}: {e}") from None
+    cfg = meta.get("loop_config") if isinstance(meta, dict) else None
+    if not isinstance(cfg, dict) or meta.get("version") != 3:
+        raise ValueError(f"{RAPID_JSON}: not a version 3 sidecar with a loop_config")
+    for key, want in RAPID_JSON_REQUIRED.items():
+        if cfg.get(key) != want or type(cfg.get(key)) is not type(want):
+            raise ValueError(f"sidecar {key} is {cfg.get(key)!r}, the engine runs {want!r}")
+    if cfg.get("mixer_layers") != list(MIXER_LAYERS):
+        raise ValueError(f"sidecar mixer_layers is {cfg.get('mixer_layers')!r}, the engine runs {list(MIXER_LAYERS)}")
+    t_max = meta.get("T_max")
+    if type(t_max) is not int or t_max not in OMEGA or not 2 <= passes <= t_max:
+        raise ValueError(f"sidecar T_max {t_max!r}: {passes} passes requested (2..T_max, T_max 2 or 3)")
+    return t_max
+
+
+def _rapid_spec(slots: int) -> dict[str, tuple[str, tuple[int, ...]]]:
+    """The exact tensors of an Adaptive-Looped sidecar with `slots` per-pass rows: name -> (dtype, shape)."""
+    row, hd = (HC, N_EMBD), HC * N_EMBD
+    ws = "workspace_entry."
+    spec = {ws + "norm_s.weight": ("F32", row), ws + "norm_a.weight": ("F32", row),
+            ws + "entry_a": ("BF16", (RANK_ENTRY, 2 * hd)), ws + "entry_b": ("BF16", (hd, RANK_ENTRY))}
+    for g in ("g_state", "g_mix"):
+        spec.update({f"{ws}{g}_base": ("F32", row), f"{ws}{g}_pass": ("F32", (slots, *row)), f"{ws}{g}_rem": ("F32", (slots, *row))})
+    for m in MIXER_LAYERS:
+        q = f"cross_pass_mixers.{m}."
+        spec.update({q + "norm.weight": ("F32", row), q + "mix_a": ("BF16", (RANK_MIX, hd)), q + "mix_b": ("BF16", (hd, RANK_MIX))})
+        for g, gp, gr in (("gamma", "gamma_pass", "gamma_rem"), ("delta_kappa", "dkappa_pass", "dkappa_rem")):
+            spec.update({q + g: ("F32", row), q + gp: ("F32", (slots, *row)), q + gr: ("F32", (slots, *row))})
+    return spec
+
+
+def _rapid_arrays(src: Path) -> dict[str, np.ndarray]:
+    """The checked sidecar's tensors: f32 arrays, BF16 ones as their raw u16 bits."""
+    t = _read_safetensors(src / RAPID_TENSORS)
+    try:
+        slots = int(t["workspace_entry.g_state_pass"][1].shape[0])
+    except KeyError:
+        raise ValueError(f"{RAPID_TENSORS}: no workspace_entry.g_state_pass") from None
+    spec = _rapid_spec(slots)
+    missing, extra = sorted(set(spec) - set(t)), sorted(set(t) - set(spec))
+    if missing:
+        raise ValueError(f"sidecar is missing tensor {missing[0]} ({len(missing)} missing)")
+    if extra:
+        raise ValueError(f"sidecar has unexpected tensor {extra[0]} ({len(extra)} unexpected)")
+    out = {}
+    for name, (dtype, shape) in spec.items():
+        got_dtype, a = t[name]
+        if got_dtype != dtype or tuple(a.shape) != shape:
+            raise ValueError(f"sidecar tensor {name} is {got_dtype}{list(a.shape)}, expected {dtype}{list(shape)}")
+        if not np.isfinite(_bf16_f32(a) if dtype == "BF16" else a).all():
+            raise ValueError(f"sidecar tensor {name} has non-finite values")
+        out[name] = a
+    return out
+
+
+def rapid_fold(t: dict[str, np.ndarray], passes: int, t_max: int) -> dict:
+    """The folded gates of passes 1..T-1 (load_from_ckpt, float32, summed left to right, then tanh): gs, gm [T-1, hc*n] and per
+    mixer layer gamma and opd (= 1 + tanh(delta_kappa total))."""
+    f = np.float32
+    ws = "workspace_entry."
+    slots = t[ws + "g_state_pass"].shape[0]
+    cap = min(slots - 1, t_max - 2)
+
+    def fold(base, per_pass, rem, pi, ri):
+        return np.tanh(t[base].astype(f) + t[per_pass][pi].astype(f) + t[rem][ri].astype(f)).reshape(-1)
+
+    gs, gm = [], []
+    mix = {m: {"gamma": [], "opd": []} for m in MIXER_LAYERS}
+    for p in range(1, passes):
+        pi, ri = max(0, min(p - 1, cap)), max(0, min(passes - 1 - p, cap))
+        gs.append(fold(ws + "g_state_base", ws + "g_state_pass", ws + "g_state_rem", pi, ri))
+        gm.append(fold(ws + "g_mix_base", ws + "g_mix_pass", ws + "g_mix_rem", pi, ri))
+        for m in MIXER_LAYERS:
+            q = f"cross_pass_mixers.{m}."
+            mix[m]["gamma"].append(fold(q + "gamma", q + "gamma_pass", q + "gamma_rem", pi, ri))
+            mix[m]["opd"].append(f(1.0) + fold(q + "delta_kappa", q + "dkappa_pass", q + "dkappa_rem", pi, ri))
+    return {"gs": np.stack(gs), "gm": np.stack(gm),
+            "mixers": {m: {k: np.stack(v) for k, v in d.items()} for m, d in mix.items()}}
+
+
+def rapid_engine_bytes(t: dict[str, np.ndarray], passes: int, t_max: int) -> bytes:
+    """The version 1 loop file for a checked Adaptive-Looped sidecar (`_rapid_arrays`)."""
+    folded = rapid_fold(t, passes, t_max)
+    ws = "workspace_entry."
+    data = {"norm_s": t[ws + "norm_s.weight"].reshape(-1), "norm_a": t[ws + "norm_a.weight"].reshape(-1),
+            "entry_a": t[ws + "entry_a"].T, "entry_b": t[ws + "entry_b"].T, "gs": folded["gs"], "gm": folded["gm"]}
+    for m in MIXER_LAYERS:
+        q = f"cross_pass_mixers.{m}."
+        data[(m, "norm")] = t[q + "norm.weight"].reshape(-1)
+        data[(m, "mix_a")], data[(m, "mix_b")] = t[q + "mix_a"].T, t[q + "mix_b"].T
+        data[(m, "gamma")], data[(m, "opd")] = folded["mixers"][m]["gamma"], folded["mixers"][m]["opd"]
+    return _write(_header(passes, 0.0), data, _layout(passes))
+
+
+def rapid_engine_file(src_dir: str, depth: int, cache_dir: str) -> str:
+    """The engine's loop file for the Adaptive-Looped sidecar in `src_dir` at `depth` passes, converted once under
+    `cache_dir/loop/` and named by the hash of its inputs; returns its path. ValueError for a sidecar the engine cannot run."""
+    src = Path(src_dir)
+    t_max = _rapid_json(src, depth)
+    h = hashlib.sha256(f"{CONVERTER_VERSION}|rapid|{depth}|".encode())
+    for part in (RAPID_JSON, RAPID_TENSORS):
+        try:
+            with open(src / part, "rb") as f:
+                for chunk in iter(lambda: f.read(1 << 22), b""):
+                    h.update(chunk)
+        except OSError as e:
+            raise ValueError(f"loop sidecar {part}: {e}") from None
+    out = Path(cache_dir) / "loop" / f"loop-rapid-t{depth}-{h.hexdigest()[:24]}.bsltloop"
+    if _intact(out, _header(depth, 0.0)):
+        return str(out)
+    data = rapid_engine_bytes(_rapid_arrays(src), depth, t_max)
     out.parent.mkdir(parents=True, exist_ok=True)
     tmp = out.with_suffix(out.suffix + f".{os.getpid()}.tmp")
     tmp.write_bytes(data)
