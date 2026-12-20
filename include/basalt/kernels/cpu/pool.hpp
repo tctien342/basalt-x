@@ -48,21 +48,30 @@ struct ExpertJobMulti {
     const void* nact[MAXT] = {};
     /// optional per-job format override for v8 per-expert layers (falls back to batch format when null).
     const NativeFmt* fmt = nullptr;
-    /// routed-expert LoRA (dec_moe.hpp DmXl): token t's entry has an adapter delta when xl_dgu[t] is set (its gate delta row,
-    /// then its up delta row, n_ff floats each); its gate/up pass then adds the deltas before the SwiGLU and stores the
-    /// f32 h to xl_hx[t] (n_ff floats).  Not for Q2_0, EXL3 or STQ layers (native_gu_xl_supported).
-    const float* xl_dgu[MAXT] = {};
-    float* xl_hx[MAXT] = {};
+    /// routed-expert LoRA (dec_moe.hpp DmXl, xlora.hpp): token t's entry has an adapter slice when xl_slice[t] is set (the expert's
+    /// slice, host address).  Its gate/up pass then keeps the raw gate and up rows (ff, exl3_u of its buffers) and the quantize step
+    /// applies the slice (xl_x[t]: the token's FFN input row, H floats), forms h and writes the dy row xl_dy[t] (H floats, mapped).
+    /// Not for Q2_0, EXL3 or STQ layers (native_gu_xl_supported).
+    const uint8_t* xl_slice[MAXT] = {};
+    const float* xl_x[MAXT] = {};
+    float* xl_dy[MAXT] = {};
 };
 
-/// The routed-expert LoRA buffers of the verify window being served (dec_moe.hpp DmXl; mapped host memory): set by the verifier at
-/// the start of an expert-adapter window and cleared at its end, read by the job builder that serves the window's CPU entries
-/// (entry i: flag[i], its delta row dgu + i * 2 n_ff, its h row hx + i * n_ff).  Null flag: no adapter, the base jobs.
+/// The routed-expert LoRA of the verify window being served (dec_moe.hpp DmXl; the CPU tier's view): set by the verifier at the start
+/// of an expert-adapter window, cleared at its end, read by the job builder that serves the window's CPU entries (entry i = t * k + j is
+/// flagged when row_mask[t] & mask and xtab[layer * n_expert + e] != 0; its dy row is dy + i * H) and by the pool's quantize step
+/// (s_gu, s_dn, rank, H).  Null xtab: no adapter, the base jobs.
 struct ExpertXl {
-    const uint8_t* flag = nullptr;
-    const float* dgu = nullptr;
-    float* hx = nullptr;
-    int n_ff = 0;
+    /// the slice math (xlora.hpp xl_gu_entry_cpu / xl_dy_entry_cpu, set by the verifier: this library does not link the model's kernels)
+    void (*gu_fn)(const uint8_t* slice, const float* x, float* gate, float* up, float s_gu, int H, int I, int r) = nullptr;
+    void (*dn_fn)(const uint8_t* slice, const float* h, float* dy, float s_dn, int H, int I, int r) = nullptr;
+    const uint64_t* xtab = nullptr;      ///< slice host addresses [layer * n_expert + e]
+    const uint32_t* row_mask = nullptr;
+    uint32_t mask = 0;
+    float s_gu = 0.0f, s_dn = 0.0f;
+    int n_expert = 0, rank = 0, H = 0;
+    float* dy = nullptr;                 ///< mapped [cap][H]
+    uint32_t* xhit = nullptr;            ///< mapped, + layer * n_expert + e
 };
 void set_expert_xl(const ExpertXl& x);
 const ExpertXl& expert_xl();

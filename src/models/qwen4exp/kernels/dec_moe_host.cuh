@@ -42,34 +42,21 @@ bool dec_moe_glue_ok(const NativeExpertLayout& L) {
            native_expert_phase() == 0;
 }
 
-// dec_moe_glue's SwiGLU launch in an expert-adapter window (DmGlueArgs::xl): swiglu_q8_1_entries_pdl_kernel's loop over the
-// plan's VRAM slots, with a flagged entry's deltas added to g and u before the activation and h stored to hx (dm_swiglu_xl's
-// values: the same expression on every tier).  Slot s is entry plan->dst[s]; the flag is read once a warp (n_ff is a
-// multiple of 32), the delta and hx rows are mapped host memory.
-__global__ void __launch_bounds__(256) dm_swiglu_xl_pdl_kernel(const float* __restrict__ gate, const float* __restrict__ up,
-                                                               const DmPlan* __restrict__ plan, int n_ff,
-                                                               block_q8_1* __restrict__ hq, DmXl xl) {
+// dec_moe_glue's launch between the gate/up kernel and the SwiGLU in an expert-adapter window (DmGlueArgs::xl): one block a plan slot;
+// a flagged entry's slice goes into its gate and up rows in place (dm_xl_entry: also h and the dy row), so the unchanged SwiGLU
+// kernel after it forms the q8_1 rows of the adapted g and u with the same bits as h.
+__global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, float* up, const DmPlan* __restrict__ plan,
+                                                                  const int32_t* __restrict__ ids,
+                                                                  const block_q8_1* __restrict__ xq, int n_embd, int n_ff,
+                                                                  const __grid_constant__ DmXl xl) {
     pdl_trigger();
-    const long long lo = (long long) plan->start[0] * n_ff, hi = (long long) plan->start[plan->counts[0]] * n_ff;
-    pdl_wait();
-    const int lane = threadIdx.x & 31;
-    for (long long i = lo + (long long) blockIdx.x * blockDim.x + threadIdx.x; i < hi;
-         i += (long long) gridDim.x * blockDim.x) {
-        const int slot = (int) (i / n_ff), col = (int) (i - (long long) slot * n_ff);
-        const int ent = plan->dst[slot];
-        unsigned char f = 0;
-        if (lane == 0) f = __ldcv(xl.flag + ent);
-        f = __shfl_sync(0xffffffffu, f, 0);
-        float g = gate[i], u = up[i];
-        if (f != 0) {
-            const float* d = xl.dgu + (size_t) ent * (2 * n_ff) + col;
-            g += __ldcv(d);
-            u += __ldcv(d + n_ff);
-        }
-        const float h = __fmul_rn(g / (1.0f + __expf(-g)), u);
-        q8_1_store(h, hq, i);
-        if (f != 0) xl.hx[(size_t) ent * n_ff + col] = h;
-    }
+    pdl_wait();   // the gate/up rows are in (and the plan)
+    const int slot = (int) blockIdx.x;
+    if (slot >= plan->start[plan->counts[0]]) return;
+    const int ent = plan->dst[slot], tok = plan->tok[slot], eid = ids[ent];
+    if (dm_xl_slice(&xl, xl.layer, tok, eid) == nullptr) return;
+    dm_xl_entry(&xl, xl.layer, eid, xq + (size_t) tok * (n_embd / 32), gate + (size_t) slot * n_ff, up + (size_t) slot * n_ff, slot,
+                ent, n_embd, n_ff);
 }
 
 void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scratch, float* out, int cap, void* stream) {
@@ -116,13 +103,14 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     }
     check("dec_moe_glue/gu");
     const DmPlan* P = a.plan;
+    if (a.xl.xtab != nullptr) {   // an expert-adapter window: the slices of the flagged entries, then the SwiGLU as ever
+        launch_dependent(dm_xl_glue_kernel, dim3((unsigned) cap), s, gate, up, (const DmPlan*) P, (const int32_t*) a.ids,
+                         (const block_q8_1*) a.xq, (int) L.n_embd, (int) L.n_ff, a.xl);
+        check("dec_moe_glue/xl");
+    }
     const long long nh = (long long) cap * L.n_ff;
-    if (a.xl.flag != nullptr)   // an expert-adapter window: the same pass with the flagged entries' deltas
-        launch_dependent(dm_swiglu_xl_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
-                         (const float*) up, (const DmPlan*) P, (int) L.n_ff, hq, a.xl);
-    else
-        launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
-                         (const float*) up, (const int32_t*) P->start, (const int32_t*) P->counts, (int) L.n_ff, hq);
+    launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
+                     (const float*) up, (const int32_t*) P->start, (const int32_t*) P->counts, (int) L.n_ff, hq);
     check("dec_moe_glue/swiglu");
     const int d_rows = kDown40Type(L.d_type) ? 32 : (L.d_type == 42 ? 16 : 8);
     const dim3 gd((unsigned) ((L.n_embd + d_rows - 1) / d_rows), (unsigned) gy);
@@ -359,10 +347,11 @@ int dec_moe_peer_blocks(bool q2, bool tile) {
     return sms * per;
 }
 
-bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2, bool tile) {
+bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2, bool tile, const DmXl* xl) {
     DmPeerArgs args = a;
     args.gu2 = 1;
-    void* params[] = {&args};
+    DmXl xlv = xl != nullptr && !tile ? *xl : DmXl{};   // (the tile build has no adapter hook: xlora_accepts refuses ptile)
+    void* params[] = {&args, &xlv};
     const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile);
     if (tile && !dm_peer_tile_prepare(fn)) {
         basalt::log::error("basalt", "dec_moe_peer_launch: %s", cudaGetErrorString(cudaGetLastError()));
@@ -500,7 +489,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
 
 void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* start,
                             int n_groups, const int32_t* tok, const int32_t* dst, const void* xq, void* scratch,
-                            float* out, void* stream, bool gu2, const DmXl* xl) {
+                            float* out, void* stream, bool gu2, const DmXl* xl, const int32_t* ids) {
     float* gate = (float*) scratch;
     float* up = gate + (size_t) kDmCap * L.n_ff;
     unsigned int* sync = (unsigned int*) (up + (size_t) kDmCap * L.n_ff);   // zeroed by the caller, left zeroed
@@ -509,7 +498,7 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
     cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
     dm_test_kernel<<<(unsigned) sms, kDmThreads, 0, (cudaStream_t) stream>>>(L, grp_ptr, start, n_groups, tok, dst,
                                                                               (const block_q8_1*) xq, gate, up, out, sync,
-                                                                              gu2, xl != nullptr ? *xl : DmXl{});
+                                                                              gu2, xl != nullptr ? *xl : DmXl{}, ids);
     check("dec_moe_peer_math_test");
 }
 

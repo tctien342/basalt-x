@@ -272,7 +272,43 @@ __global__ void dm_combine4_kernel(const float* __restrict__ parts, const float*
     *reinterpret_cast<float4*>(output + tk * n_embd + col) = make_float4(sx, sy, sz, sw);
 }
 constexpr bool dm_combine4_on() { return true; }
+
+// dec_moe_xl_add: output[t] += sum_j w[t * k + j] * dy[t * k + j] over the row's flagged entries, in j order (dec_moe.hpp DmXl).
+// CUDA0's entries' dy rows are device memory, the peers' and the CPU pool's mapped (written before the rows the combine has read).
+__global__ void __launch_bounds__(128) dm_xl_add_kernel(const __grid_constant__ DmXl xl, const DmPlan* __restrict__ plan,
+                                                        const int32_t* __restrict__ ids, const float* __restrict__ weights,
+                                                        const float* dy_m, float* __restrict__ output, int64_t n_embd, int k) {
+    const int64_t tk = blockIdx.y;
+    const int64_t col = 4 * (int64_t(blockIdx.x) * blockDim.x + threadIdx.x);
+    if (col >= n_embd || (__ldcv(xl.row_mask + tk) & xl.mask) == 0u) return;
+    float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
+    bool any = false;
+    for (int j = 0; j < k; ++j) {
+        const int64_t ent = tk * k + j;
+        const int32_t id = ids[ent], kd = plan->kind[ent];
+        if (id < 0 || kd == -2 || xl.xtab[(size_t) xl.layer * xl.n_expert + id] == 0ull) continue;
+        const float w = weights[ent];
+        const float4 v = (unsigned) kd <= 1u ? *reinterpret_cast<const float4*>(xl.dy + ent * n_embd + col)
+                                             : __ldcv(reinterpret_cast<const float4*>(dy_m + ent * n_embd + col));
+        sum.x += v.x * w; sum.y += v.y * w; sum.z += v.z * w; sum.w += v.w * w;
+        any = true;
+    }
+    if (!any) return;
+    float4* o = reinterpret_cast<float4*>(output + tk * n_embd + col);
+    const float4 b = *o;
+    *o = make_float4(b.x + sum.x, b.y + sum.y, b.z + sum.z, b.w + sum.w);
+}
 }  // namespace
+
+void dec_moe_xl_add(const DmXl& xl, const DmPlan* plan, const int32_t* ids, const float* weights, const float* dy_m, float* output,
+                    int64_t n_embd, int k, int n_tok, void* stream) {
+    if (!stream || n_embd <= 0 || n_embd % 4 != 0 || k < 1 || k > 24 || n_tok < 1 || xl.xtab == nullptr)
+        throw std::invalid_argument("dec_moe_xl_add requires a stream, width, 1..24 experts, tokens, an adapter");
+    dm_xl_add_kernel<<<dim3(unsigned((n_embd / 4 + 127) / 128), (unsigned) n_tok), 128, 0, static_cast<cudaStream_t>(stream)>>>(
+        xl, plan, ids, weights, dy_m, output, n_embd, k);
+    const auto error = cudaGetLastError();
+    if (error != cudaSuccess) throw std::runtime_error(cudaGetErrorString(error));
+}
 
 void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,

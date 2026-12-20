@@ -20,6 +20,8 @@
 #include "basalt/core/route_report.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/models/qwen4exp/kernels/xlora.hpp"
 #include "basalt/log.hpp"
 #include <algorithm>
 #include <cmath>
@@ -329,8 +331,11 @@ void Verifier::dm_free() {
         if (p) cudaFree(p);
     if (d->pin) cudaFreeHost(d->pin);
     if (d->landed_pin) cudaFreeHost(d->landed_pin);
-    for (void* p : {(void*) d->h_xl_flag, (void*) d->h_xl_dgu, (void*) d->h_xl_hx})
-        if (p) cudaFreeHost(p);
+    for (void* p : {(void*) d->xl_dy0, (void*) d->xl_zh0, (void*) d->xl_zhp})
+        if (p) cudaFree(p);
+    for (const DecMoe::XPeer& x : d->xp)
+        if (x.xl_zh) cudaFree(x.xl_zh);
+    if (d->h_xl_dy) cudaFreeHost(d->h_xl_dy);
     mapped_node_free(d->h_ring, d->numa_ring);
     mapped_node_free(d->h_xq, d->numa_xq);
     mapped_node_free(d->h_w, d->numa_w);
@@ -343,22 +348,84 @@ void Verifier::dm_free() {
     dm_ = nullptr;
 }
 
-// The routed-expert LoRA buffers (DecMoe::xl): mapped, so CUDA0's xlora kernels and tiers, the peer card and the CPU pool all
-// reach them; zeroed (no flag set).  Once, at the first expert adapter.
+// The routed-expert LoRA buffers (DecMoe::xl_*), once, at the first expert adapter: CUDA0's dy rows and every computing card's scratch
+// (z: kDmCap * kDmXlMaxRank floats, then xh: kDmCap * n_ff), and the mapped dy rows the peer cards and the CPU pool write.  The adapter
+// is registered (lora_xl_args) on each card here, outside any capture, and its geometry checked against the model's.
 bool Verifier::dm_xl_alloc(std::string& err) {
+    using namespace basalt::kernels;
     if (dm_ == nullptr) { err = "the stage has no device-planned MoE tail"; return false; }
     DecMoe& d = *dm_;
-    if (d.h_xl_flag != nullptr) return true;
-    const size_t nff = (size_t) basalt::kernels::cpu::expert_layout().fmt[0].n_ff, cap = (size_t) basalt::kernels::kDmCap;
-    void *f = nullptr, *g = nullptr, *h = nullptr, *dev = nullptr;
-    if (!mapped(cap, &f, &dev) || !mapped(cap * 2 * nff * 4, &g, &dev) || !mapped(cap * nff * 4, &h, &dev)) {
-        err = "verify: mapped expert-LoRA buffers allocation failed";
-        for (void* p : {f, g, h}) if (p != nullptr) cudaFreeHost(p);
+    const size_t H = (size_t) g_->n_embd, I = (size_t) basalt::kernels::cpu::expert_layout().fmt[0].n_ff, cap = (size_t) kDmCap;
+    const size_t zh = cap * ((size_t) kDmXlMaxRank + I) * sizeof(float);
+    auto geometry = [&](int dev) {
+        XlTables t;
+        try {
+            if (!lora_xl_args(dev, t)) { err = "verify: no expert adapter is registered on CUDA" + std::to_string(dev); return false; }
+        } catch (const std::exception& e) { err = "verify: expert adapter tables on CUDA" + std::to_string(dev) + ": " + e.what(); return false; }
+        if (t.n_tab != 1) { err = "verify: one expert adapter at a time (CUDA" + std::to_string(dev) + " has " + std::to_string(t.n_tab) + ")"; return false; }
+        if ((size_t) t.H != H || (size_t) t.I != I || t.rank <= 0 || t.rank % 16 != 0 || t.rank > kDmXlMaxRank) {
+            err = "verify: the expert adapter's geometry (H " + std::to_string(t.H) + ", I " + std::to_string(t.I) + ", rank " +
+                  std::to_string(t.rank) + ") does not fit the model's";
+            return false;
+        }
+        return true;
+    };
+    bool ok = geometry(device_) && (d.pdev < 0 || geometry(d.pdev));
+    for (const DecMoe::XPeer& x : d.xp) ok = ok && geometry(x.dev);
+    if (!ok) return false;              // (also on a later ADD: a second expert adapter is refused)
+    if (d.xl_dy0 != nullptr) return true;
+    void* dev_ptr = nullptr;
+    {
+        const OnDevice on0(device_);
+        ok = cudaMalloc((void**) &d.xl_dy0, cap * H * sizeof(float)) == cudaSuccess &&
+             cudaMemset(d.xl_dy0, 0, cap * H * sizeof(float)) == cudaSuccess &&
+             cudaMalloc((void**) &d.xl_zh0, zh) == cudaSuccess && cudaMemset(d.xl_zh0, 0, zh) == cudaSuccess &&
+             mapped(cap * H * sizeof(float), (void**) &d.h_xl_dy, &dev_ptr);
+    }
+    if (ok && d.pdev >= 0) {
+        const OnDevice onp(d.pdev);
+        ok = cudaMalloc((void**) &d.xl_zhp, zh) == cudaSuccess && cudaMemset(d.xl_zhp, 0, zh) == cudaSuccess;
+    }
+    for (DecMoe::XPeer& x : d.xp) {
+        if (!ok) break;
+        const OnDevice onx(x.dev);
+        ok = cudaMalloc((void**) &x.xl_zh, zh) == cudaSuccess && cudaMemset(x.xl_zh, 0, zh) == cudaSuccess;
+    }
+    if (!ok) {
+        if (err.empty()) err = "verify: expert-LoRA buffers allocation failed";
+        dm_xl_free();
         return false;
     }
-    d.h_xl_flag = (uint8_t*) f;
-    d.h_xl_dgu = (float*) g;
-    d.h_xl_hx = (float*) h;
+    return true;
+}
+
+void Verifier::dm_xl_free() {
+    DecMoe& d = *dm_;
+    for (float** p : {&d.xl_dy0, &d.xl_zh0, &d.xl_zhp})
+        if (*p) { cudaFree(*p); *p = nullptr; }
+    for (DecMoe::XPeer& x : d.xp)
+        if (x.xl_zh) { cudaFree(x.xl_zh); x.xl_zh = nullptr; }
+    if (d.h_xl_dy) { cudaFreeHost(d.h_xl_dy); d.h_xl_dy = nullptr; }
+}
+
+bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,
+                        basalt::kernels::cpu::ExpertXl* cpu) const {
+    using namespace basalt::kernels;
+    XlTables t;
+    try {
+        if (!lora_xl_args(dev, t) || t.n_tab != 1) return false;
+    } catch (const std::exception&) { return false; }
+    out = DmXl{};
+    out.xtab = t.xtab[0]; out.row_mask = row_mask; out.mask = t.mask[0]; out.s_gu = t.s_gu[0]; out.s_dn = t.s_dn[0];
+    out.n_expert = t.n_expert; out.rank = t.rank;
+    out.dy = dy; out.z = zh; out.xh = zh != nullptr ? zh + (size_t) kDmCap * kDmXlMaxRank : nullptr;
+    out.xhit = t.xhit + (size_t) __builtin_ctz(t.mask[0]) * (size_t) t.n_layers * (size_t) t.n_expert;
+    if (cpu != nullptr) {   // the CPU tier: the slices' host addresses, its function pointers, this card's heat counters
+        *cpu = {};
+        cpu->gu_fn = &xl_gu_entry_cpu; cpu->dn_fn = &xl_dy_entry_cpu;
+        cpu->xtab = t.xtab_host[0]; cpu->row_mask = row_mask; cpu->mask = t.mask[0]; cpu->s_gu = t.s_gu[0]; cpu->s_dn = t.s_dn[0];
+        cpu->n_expert = t.n_expert; cpu->rank = t.rank; cpu->H = t.H; cpu->xhit = out.xhit;
+    }
     return true;
 }
 

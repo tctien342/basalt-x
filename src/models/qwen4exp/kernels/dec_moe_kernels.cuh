@@ -193,7 +193,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout 
                                                               const int32_t* start, int n_groups, const int32_t* tok,
                                                               const int32_t* dst, const block_q8_1* xq, float* gate,
                                                               float* up, float* out, unsigned int* sync, bool gu2,
-                                                              DmXl xl) {
+                                                              const __grid_constant__ DmXl xl, const int32_t* ids) {
     __shared__ DmShared sm;
     if (threadIdx.x == 0) sm.ng = n_groups;
     for (int i = threadIdx.x; i <= n_groups; i += kDmThreads) {
@@ -203,9 +203,11 @@ __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout 
     for (int i = threadIdx.x; i < kDmCap; i += kDmThreads) {
         sm.tok[i] = tok[i];
         sm.dst[i] = dst[i];
+        if (ids != nullptr) sm.ids[i] = ids[i];   // an expert adapter's test: the expert of each entry
     }
     __syncthreads();
-    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2, nullptr, &xl);
+    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2, nullptr, xl.xtab != nullptr ? &xl : nullptr,
+                   xl.layer);
     if (dm_arrive(sync, gridDim.x, sync + 1, n_groups)) sync[0] = 0u;
 }
 

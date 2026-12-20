@@ -587,8 +587,9 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
     const NativeFmt& jf = j.fmt ? *j.fmt : *nfmt_;
     bool have_act = q2_native_kernels(jf.gu_type) && jf.n_embd <= kActMaxWidth && j.nt > 0;
     for (int t = 0; have_act && t < j.nt; ++t) have_act = j.act[t] != nullptr;
-    for (int t = 0; t < j.nt; ++t)   // an expert-adapter token needs native_gu_rows_xl's formats: never silently base-only
-        if (j.xl_dgu[t] != nullptr && !native_gu_xl_supported(jf)) std::abort();
+    bool xl = false;
+    for (int t = 0; t < j.nt; ++t) xl = xl || j.xl_slice[t] != nullptr;
+    if (xl && !native_gu_xl_supported(jf)) std::abort();   // never silently base-only (admission refuses these layers)
     if (have_act) {
         // a native Q2_0 pack: gate and up rows on the Q2_0 kernels, then the layer's SwiGLU
         thread_local float gbuf[MAXT][kNativeMaxFF], ubuf[MAXT][kNativeMaxFF];
@@ -665,10 +666,13 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
     }
     float* ff[MAXT];
     for (int t = 0; t < j.nt; ++t) ff[t] = sb.ff[t];
-    bool xl = false;
-    for (int t = 0; t < j.nt; ++t) xl = xl || j.xl_dgu[t] != nullptr;
-    if (xl) native_gu_rows_xl(jf, j.blob, j.nact, j.nt, ff, r0, r1, j.xl_dgu, j.xl_hx);
-    else native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
+    if (xl) {   // a flagged token keeps its raw gate (ff) and up (exl3_u) rows for native_quantize's adapter step
+        float* raw_u[MAXT];
+        for (int t = 0; t < j.nt; ++t) raw_u[t] = j.xl_slice[t] != nullptr ? sb.exl3_u[t] : nullptr;
+        native_gu_rows_xl(jf, j.blob, j.nact, j.nt, ff, r0, r1, raw_u);
+    } else {
+        native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
+    }
 }
 
 void ExpertPool::native_down_range(int e, int r0, int r1) {
@@ -718,6 +722,18 @@ void ExpertPool::native_quantize(int e) {
                 else exl3_prep(isa, sb.ff[t], suh_d, nf, eb.d_act[t]);
             }
             return;
+        }
+    }
+    {   // routed-expert LoRA: a flagged token's raw gate (ff) and up (exl3_u) rows get the slice's gate/up delta, then the SwiGLU
+        // (the layer's, in place into ff) and the slice's down delta of that h into the token's dy row
+        const ExpertXl& xl = expert_xl();
+        const SwiGlu glu{jf.swiglu_limit, jf.gate_softcap, jf.up_softcap, jf.gelu};
+        for (int t = 0; t < mjobs_[e].nt; ++t) {
+            const uint8_t* slice = mjobs_[e].xl_slice[t];
+            if (slice == nullptr) continue;
+            xl.gu_fn(slice, mjobs_[e].xl_x[t], sb.ff[t], sb.exl3_u[t], xl.s_gu, xl.H, (int) jf.n_ff, xl.rank);
+            for (int i = 0; i < (int) jf.n_ff; ++i) sb.ff[t][i] = swiglu(glu, sb.ff[t][i], sb.exl3_u[t][i]);
+            xl.dn_fn(slice, sb.ff[t], mjobs_[e].xl_dy[t], xl.s_dn, xl.H, (int) jf.n_ff, xl.rank);
         }
     }
     for (int t = 0; t < mjobs_[e].nt; ++t)

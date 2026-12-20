@@ -7,6 +7,7 @@
 #include "dec_moe_glue.cuh"
 
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/models/qwen4exp/kernels/xlora_dev.cuh"
 
 #include <cuda_runtime.h>
 
@@ -244,69 +245,9 @@ template<int TG> int dm_glue1_blocks() {
 // rows per down work item: native_down_multi_kernel's block rows at n_ff == 640
 template<int TD> __host__ __device__ constexpr int dm_down_rows() { return kDown40<TD> ? 32 : TD == 42 ? 16 : 8; }
 
-// The SwiGLU of the entries [e0, e1) of one expert-adapter window (DmXl), as dm_swiglu_q8's values for an unflagged entry.  A
-// flagged entry (xl->flag[dst[slot]]) first adds its deltas, g += dgu[ent][i], u += dgu[ent][n_ff + i] (f32, before the
-// activation: the same on every tier), then stores h to hx[ent][i].  Entry flags come from one mapped round trip a warp
-// (lane j: entry e0 + j; a group holds at most kVerifyDmMaxRows = 32 entries), the delta loads are issued four rows ahead of
-// their uses, and a flagged group ends with a system fence so that hx is visible with the rows the tier writes next.
-// A call of its own: the base loop of dm_swiglu_q8 (no live value of this one) is not touched.
-__device__ __noinline__ void dm_swiglu_xl(const float* __restrict__ gate, const float* __restrict__ up, int e0, int e1,
-                                          int n_ff, block_q8_1* s_hq, int tid, const DmXl* xl, const int32_t* dst) {
-    const int ne = e1 - e0, lane = tid & 31;
-    if (ne > 32) __trap();   // flags for more entries than a warp has lanes: never silently base-only
-    unsigned fm = 0u;   // bit j: entry e0 + j is flagged
-    {
-        unsigned char f = 0;
-        if (lane < ne) f = __ldcv(xl->flag + dst[e0 + lane]);
-        fm = __ballot_sync(0xffffffffu, f != 0);
-    }
-    const int nv = ne * n_ff;
-    const size_t base = (size_t) e0 * n_ff;
-    constexpr int kAhead = 4;
-    for (int i0 = tid; i0 < nv; i0 += kAhead * kDmThreads) {   // n_ff is a multiple of 32: whole warps
-        float g[kAhead], u[kAhead];
-        bool fl[kAhead];
-#pragma unroll
-        for (int r = 0; r < kAhead; ++r) {
-            const int i = i0 + r * kDmThreads;
-            fl[r] = false;
-            if (i < nv) {
-                const int j = i / n_ff;
-                g[r] = __ldcg(gate + base + i);   // written by other blocks of this launch
-                u[r] = __ldcg(up + base + i);
-                fl[r] = (fm >> j) & 1u;
-                if (fl[r]) {
-                    const float* d = xl->dgu + (size_t) dst[e0 + j] * (2 * n_ff) + (i - j * n_ff);
-                    g[r] += __ldcv(d);
-                    u[r] += __ldcv(d + n_ff);
-                }
-            }
-        }
-#pragma unroll
-        for (int r = 0; r < kAhead; ++r) {
-            const int i = i0 + r * kDmThreads;
-            if (i < nv) {
-                const float h = __fmul_rn(g[r] / (1.0f + __expf(-g[r])), u[r]);
-                q8_1_store(h, s_hq, i);
-                if (fl[r]) {
-                    const int j = i / n_ff;
-                    xl->hx[(size_t) dst[e0 + j] * n_ff + (i - j * n_ff)] = h;
-                }
-            }
-        }
-    }
-    if (fm != 0u) __threadfence_system();
-}
-
 // The SwiGLU product and its q8_1 blocks for entries [e0, e1) into shared memory (swiglu_q8_1_entries_kernel's values).
-// `xl` (null: base): an expert-adapter window's flag / delta / hx pointers, `dst` the groups' slot -> entry list (sm.dst).
 __device__ __forceinline__ void dm_swiglu_q8(const float* __restrict__ gate, const float* __restrict__ up, int e0,
-                                             int e1, int n_ff, block_q8_1* s_hq, int tid, const DmXl* xl = nullptr,
-                                             const int32_t* dst = nullptr) {
-    if (xl != nullptr && xl->flag != nullptr) {
-        dm_swiglu_xl(gate, up, e0, e1, n_ff, s_hq, tid, xl, dst);
-        return;
-    }
+                                             int e1, int n_ff, block_q8_1* s_hq, int tid) {
     const int nv = (e1 - e0) * n_ff;
     const size_t base = (size_t) e0 * n_ff;
     for (int i = tid; i < nv; i += kDmThreads) {   // n_ff is a multiple of 32: whole warps
@@ -456,6 +397,34 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
             }
         }
     }
+}
+
+// ---------------------------------------------------------------- the routed-expert LoRA of one entry (DmXl)
+// A tier's whole adapter work for one flagged entry, block-cooperative (every thread of the 1-D block calls it with the same
+// arguments): the slice's gate/up delta into the entry's gate and up rows (in place, before the SwiGLU), h = silu(g) * u as the
+// SwiGLU kernels form it (the same expression, so the same bits), the slice's down delta of h into dy row `ent`, and the slice's heat.
+// `slot` keys the scratch rows of z and xh; `gate` / `up` are the entry's rows (n_ff floats, written by the tier's gate/up items:
+// the caller has fenced them).  Kept out of line: the peer kernel's registers and stack stay what they are without an adapter.
+__device__ __noinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, const block_q8_1* xrow, float* gate, float* up,
+                                         int slot, int ent, int H, int I) {
+    const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
+    float* z = xl->z + (size_t) slot * xl->rank;
+    xl_gu_entry(slice, xrow, gate, up, xl->s_gu, H, I, xl->rank, z);
+    float* h = xl->xh + (size_t) slot * I;
+    for (int i = threadIdx.x; i < I; i += (int) blockDim.x) {
+        const float g = gate[i];
+        h[i] = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);
+    }
+    __syncthreads();
+    xl_dy_entry(slice, h, xl->dy + (size_t) ent * H, xl->s_dn, H, I, xl->rank, z);
+    if (threadIdx.x == 0) atomicAdd(xl->xhit + (size_t) layer * xl->n_expert + eid, 1u);
+}
+
+// Whether a window row / expert has an adapter slice here: the flag of an entry on every tier (the row's mask hits the adapter's
+// bit and the expert has a slice).  A pure function of mapped / table memory that does not change inside a window.
+__device__ __forceinline__ const uint8_t* dm_xl_slice(const DmXl* xl, int layer, int tok, int eid) {
+    if ((__ldcv(xl->row_mask + tok) & xl->mask) == 0u) return nullptr;
+    return (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
 }
 
 }  // namespace

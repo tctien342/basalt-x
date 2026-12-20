@@ -45,8 +45,8 @@
 #include <string>
 #include <vector>
 
-namespace basalt::kernels::cpu { class ExpertPool; }
-namespace basalt::kernels { struct DmMixLayer; struct LoopDev; }
+namespace basalt::kernels::cpu { class ExpertPool; struct ExpertXl; }
+namespace basalt::kernels { struct DmMixLayer; struct LoopDev; struct DmXl; }
 
 namespace basalt::core {
 class LoadPlan;
@@ -581,9 +581,15 @@ private:
     /// with every expert resident only while some are out (ar_off_); its zero-doorbell windows use nothing of the tail.
     bool tail_on() const { return dm_ != nullptr && !ar_on(); }
     bool dm_init(std::string& err);
-    /// The routed-expert LoRA buffers of the device-planned tail (DecMoe::xl), once; false (err) when the tail is off or
-    /// cannot allocate them.
+    /// The routed-expert LoRA buffers of the device-planned tail (DecMoe::xl_*), once, and the adapter's tables checked on every card that
+    /// computes experts (one expert adapter at a time, its geometry the model's); false (err) when the tail is off, the adapter does not fit
+    /// or the buffers cannot be allocated.
     bool dm_xl_alloc(std::string& err);
+    void dm_xl_free();
+    /// The routed-expert LoRA of this window on device `dev`, from the pool's tables (lora_xl_args) with the card's scratch `zh` and the dy
+    /// rows `dy`: false without exactly one registered expert adapter.  `cpu` (optional): the CPU tier's view of the same.
+    bool xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,
+                  basalt::kernels::cpu::ExpertXl* cpu = nullptr) const;
     // the head split by vocabulary with the peer card, when the peer streams its rows faster than CUDA0 does
     void hs_init();
     void hs_free();

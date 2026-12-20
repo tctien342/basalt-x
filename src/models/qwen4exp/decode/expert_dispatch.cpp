@@ -368,12 +368,16 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             jb.act[jb.nt] = &d.act_multi[(size_t) t];
             jb.nact[jb.nt] = native ? d.nact_multi.data() + (size_t) t * act_stride : nullptr;
             jb.out[jb.nt] = row;
-            if (xl.flag != nullptr && ((const volatile uint8_t*) xl.flag)[i] != 0) {   // an expert-adapter window's flagged entry: its deltas in, its h out
-                jb.xl_dgu[jb.nt] = xl.dgu + (size_t) i * 2 * xl.n_ff;
-                jb.xl_hx[jb.nt] = xl.hx + (size_t) i * xl.n_ff;
+            if (xl.xtab != nullptr && (((const volatile uint32_t*) xl.row_mask)[t] & xl.mask) != 0u &&
+                xl.xtab[(size_t) d.layers * xl.n_expert + e] != 0ull) {   // an expert adapter's entry: its slice's deltas, its dy row
+                jb.xl_slice[jb.nt] = (const uint8_t*) xl.xtab[(size_t) d.layers * xl.n_expert + e];
+                jb.xl_x[jb.nt] = x_f + (size_t) t * H;
+                jb.xl_dy[jb.nt] = xl.dy + (size_t) i * H;
+                __atomic_fetch_add(xl.xhit + (size_t) d.layers * xl.n_expert + e, 1u, __ATOMIC_RELAXED);
             } else {
-                jb.xl_dgu[jb.nt] = nullptr;
-                jb.xl_hx[jb.nt] = nullptr;
+                jb.xl_slice[jb.nt] = nullptr;
+                jb.xl_x[jb.nt] = nullptr;
+                jb.xl_dy[jb.nt] = nullptr;
             }
             ++jb.nt;
             ++d.multi_entries;

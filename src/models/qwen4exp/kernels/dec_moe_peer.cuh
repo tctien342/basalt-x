@@ -20,7 +20,7 @@ union DmPeerShared {
 // TILE: the experts run on the tensor-core tiles (dm_tile_experts) over f16 rows from CUDA0 instead of q8_1 rows (a build
 // of its own for the a-variant architecture: every layer the window serves is NVFP4, 2048 wide with 512 rows)
 template<bool Q2, bool MIX, bool TILE>
-__global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(DmPeerArgs a) {
+__global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(const __grid_constant__ DmPeerArgs a, const __grid_constant__ DmXl xl) {
     __shared__ DmPeerShared su;
     extern __shared__ __align__(128) uint8_t tsmem[];   // TILE: one item's stages
     DmShared& sm = su.d;
@@ -231,7 +231,7 @@ __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(DmPee
                 dm_tile_experts(std::bool_constant<TILE>{}, sm, (const uint16_t*) xq, a.lay[layer], (uint16_t*) gate, a.rows_m,
                                 done, blockIdx.x, nb, &w, tsmem);
             else
-                dm_experts_any<Q2>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w, &a.xl);
+                dm_experts_any<Q2>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w, xl.xtab != nullptr ? &xl : nullptr, layer);
         }
         stamp(s, 3);
         __threadfence_system();

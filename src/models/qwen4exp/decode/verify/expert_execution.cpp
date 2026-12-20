@@ -24,10 +24,20 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
     if (!dm_sync(err)) return false;
     decode_events().stamp(4);
     if (gm) gm->mark(13);
-    {   // the CPU tier's jobs (expert_dispatch.cpp) read the window's expert-adapter buffers from here
+    // An expert-adapter window (kLwExperts): every tier applies the adapter's slices of the entries it computes (dec_moe.hpp DmXl).  The
+    // CPU tier's jobs (expert_dispatch.cpp) read their view from here; each peer card gets its own tables.
+    const bool xl_win = (lora_win_ & kLwExperts) != 0;
+    if (xl_win) {
+        basalt::kernels::DmXl cu;
         basalt::kernels::cpu::ExpertXl cx;
-        if (lora_win_ & kLwExperts) cx = {dm_->h_xl_flag, dm_->h_xl_dgu, dm_->h_xl_hx, (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff};
+        if (!xl_build(device_, nullptr, nullptr, lora_rows_h_, cu, &cx)) {
+            err = "verify: expert adapter window without a registered expert adapter";
+            return false;
+        }
+        cx.H = (int) g_->n_embd; cx.dy = dm_->h_xl_dy;
         basalt::kernels::cpu::set_expert_xl(cx);
+    } else {
+        basalt::kernels::cpu::set_expert_xl({});
     }
     *(volatile uint32_t*) (dm_->h_w + 0) = 0;
     *(volatile uint32_t*) (dm_->h_w + 16) = 0;
@@ -53,7 +63,11 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
         pa.steps = (int) steps; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
         pa.rq = dm_->rq; pa.rs = dm_->rs;
-        if (lora_win_ & kLwExperts) pa.xl = dm_->xl();   // an expert-adapter window: the peer's SwiGLU takes the deltas
+        basalt::kernels::DmXl pxl;
+        if (xl_win && !xl_build(dm_->pdev, dm_->xl_zhp, dm_->h_xl_dy, lora_rows_h_, pxl)) {
+            err = "verify: expert adapter window: the peer card has no tables";
+            return false;
+        }
         if (dm_->h_st != nullptr) {   // --exp peer_stamps=1
             std::memset(dm_->h_st, 0, (size_t) dm_->rings * 2 * 8 * sizeof(unsigned long long));
             pa.stamps_m = dm_->m_st;
@@ -64,7 +78,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
             pa.mx_m = gs_h_x_; pa.mixl = gs_mixl_; pa.part_m = gs_h_part_;
         }
         if (!basalt::kernels::dec_moe_zero_words(dm_->parr, 16, dm_->ps) ||
-            !basalt::kernels::dec_moe_peer_launch(pa, dm_->pblocks, dm_->ps, dm_->pq2, dm_->ptile)) {
+            !basalt::kernels::dec_moe_peer_launch(pa, dm_->pblocks, dm_->ps, dm_->pq2, dm_->ptile, xl_win ? &pxl : nullptr)) {
             err = "verify: the peer window did not launch";
             return false;
         }
@@ -83,9 +97,15 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.n_embd = (int) g_->n_embd; pa.n_ff = (int) basalt::kernels::cpu::expert_layout().fmt[0].n_ff;
         pa.steps = (int) steps; pa.scratch = x.pscr; pa.arrive = x.parr; pa.diag_m = x.h_w + 32;
         pa.rq = x.rq; pa.rs = x.rs;
-        if (lora_win_ & kLwExperts) pa.xl = dm_->xl();
+        basalt::kernels::DmXl pxl;
+        if (xl_win && !xl_build(x.dev, x.xl_zh, dm_->h_xl_dy, lora_rows_h_, pxl)) {
+            release_gpu_waits(5000);
+            (void) peer_released();
+            err = "verify: expert adapter window: a further peer card has no tables";
+            return false;
+        }
         if (!basalt::kernels::dec_moe_zero_words(x.parr, 16, x.ps) ||
-            !basalt::kernels::dec_moe_peer_launch(pa, x.pblocks, x.ps, dm_->pq2, dm_->ptile)) {
+            !basalt::kernels::dec_moe_peer_launch(pa, x.pblocks, x.ps, dm_->pq2, dm_->ptile, xl_win ? &pxl : nullptr)) {
             release_gpu_waits(5000);
             (void) peer_released();
             err = "verify: a further peer's window did not launch";

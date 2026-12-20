@@ -45,12 +45,12 @@ struct DecMoe {
     uint8_t* h_xh = nullptr; uint8_t* m_xh = nullptr;   ///< the peers' f16 rows when they run the tensor-core experts (ptile)
     uint32_t* h_w = nullptr; uint32_t* m_w = nullptr;
     float* h_rows = nullptr; float* m_rows = nullptr;
-    /// routed-expert LoRA (dec_moe.hpp DmXl), mapped host memory every tier and xlora_gu / xlora_down reach: flag [kDmCap] bytes,
-    /// dgu [kDmCap][2 n_ff] f32, hx [kDmCap][n_ff] f32.  Allocated by dm_xl_alloc when an adapter with expert modules is registered.
-    uint8_t* h_xl_flag = nullptr;
-    float* h_xl_dgu = nullptr;
-    float* h_xl_hx = nullptr;
-    basalt::kernels::DmXl xl() const { return {h_xl_flag, h_xl_dgu, h_xl_hx}; }
+    /// routed-expert LoRA (dec_moe.hpp DmXl; allocated by dm_xl_alloc when an expert adapter is registered): CUDA0's dy rows and
+    /// scratch (device), the peer cards' and the CPU pool's dy rows (mapped; [kDmCap][n_embd] floats), the first peer's scratch (z, xh).
+    float* xl_dy0 = nullptr;
+    float* xl_zh0 = nullptr;
+    float* xl_zhp = nullptr;
+    float* h_xl_dy = nullptr;
     bool tag = false;       ///< the combine polls the peer's rows (each dword not yet written holds the tag word)
     bool tags = false;      ///< the combine waits for the CPU pool's word itself: no wait launch (without --wait-stats)
     size_t rows_words = 0;
@@ -89,6 +89,7 @@ struct DecMoe {
         basalt::kernels::NativeExpertLayout* lay = nullptr;
         void* pscr = nullptr;
         unsigned int* parr = nullptr;
+        float* xl_zh = nullptr;                  ///< routed-expert LoRA scratch of its card (dm_xl_alloc)
         int pblocks = 0;
         int8_t* rq = nullptr;
         float* rs = nullptr;
