@@ -26,6 +26,7 @@ from pathlib import Path
 import numpy as np
 
 from serve.engine import lora as L
+from serve.engine import lora_experts as X
 
 AUDIT_VERSION = 1
 HF = "https://huggingface.co"
@@ -288,8 +289,9 @@ def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: in
         errors.append(f"peft_type {cfg.get('peft_type')!r} is not LORA")
     if scale is None and cfg:
         errors.append("r and lora_alpha must be a positive integer and a number")
+    wrap = X.wrappers(cfg)       # target_parameters is accepted for mlp.experts.{gate_up_proj,down_proj} only
     for key in FORBIDDEN_CONFIG:
-        if cfg.get(key):
+        if cfg.get(key) and not (key == "target_parameters" and wrap):
             errors.append(f"config {key} is set ({json.dumps(cfg[key])[:80]})")
     if cfg.get("bias", "none") != "none":
         errors.append(f"config bias is {cfg.get('bias')!r}")
@@ -324,7 +326,12 @@ def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: in
     # -- names against the config's targets; forbidden extras
     mods: dict[tuple[str, int], dict] = {}
     extras = []
+    xpairs: dict[tuple[str, int], dict[str, str]] = {}      # the fused-expert LoRA tensors, by (kind, layer)
     for name in hd["tensors"]:
+        xm = X.NAME.fullmatch(name)
+        if xm is not None and xm["wrap"] in wrap:
+            xpairs.setdefault((wrap[xm["wrap"]], int(xm["layer"])), {})[xm["ab"]] = name
+            continue
         m = L.TARGET.fullmatch(name)
         if m is None:
             extras.append(name)
@@ -349,6 +356,11 @@ def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: in
         if missing:
             warnings.append(f"{len(missing)} layer-qualified target(s) without tensors, e.g. {missing[0]}")
     v["targets"] = _summary(mods)
+    for kind, layer in xpairs:
+        v["targets"]["kinds"][kind] = v["targets"]["kinds"].get(kind, 0) + 1
+        v["targets"]["layers"] = sorted({*v["targets"]["layers"], layer})
+    v["targets"]["modules"] += len(xpairs)
+    v["targets"]["kinds"] = dict(sorted(v["targets"]["kinds"].items()))
     # -- pairs, ranks, shapes against the geometry, finiteness
     geometry = pack.geometry if pack else None
     bad_shape, nonfinite, unpaired = [], [], []
@@ -379,6 +391,11 @@ def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: in
         errors.append(f"{len(bad_shape)} module(s) with the wrong shape, e.g. {bad_shape[0]}")
     if nonfinite:
         errors.append(f"{len(nonfinite)} module(s) with non-finite weights, e.g. {nonfinite[0]}")
+    v["experts"] = None
+    if xpairs:
+        v["experts"] = X.check(st, xpairs, lambda stem: pattern_value(cfg.get("rank_pattern"), stem, r),
+                               lambda stem, rank: module_scale(cfg, stem, rank, strength), geometry, errors, warnings, OUTLIER)
+        ranks.update(v["experts"]["ranks"])
     wrong = []
     for key, (a, b) in loaded.items():
         want = pattern_value(cfg.get("rank_pattern"), mods[key]["full"], r)
@@ -459,7 +476,7 @@ def _norms(loaded, mods, pack, cfg, strength, errors, warnings):
 
 def engine_bytes(modules) -> int:
     """The size of the engine's file for these modules (lora.lora_bytes without building it)."""
-    return 16 + sum(24 + 2 * (m.a.shape[0] * m.a.shape[1] + m.b.shape[0] * m.b.shape[1]) for m in modules)
+    return 16 + sum(m.nbytes for m in modules)
 
 
 def _engine(adir: Path, strength: float, g, errors, warnings):
