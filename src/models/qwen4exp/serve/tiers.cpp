@@ -287,15 +287,26 @@ void Engine::apply_pending(bool wait, bool exchanges) {
     promoted.clear();
 }
 
+// --exp adapt_copy_only=1: a promotion from the peer evicts only a CUDA0 expert the peer also holds (copy_only_filter),
+// and the promoted expert keeps its peer slot (the victim is there already): a swap never makes a routed expert
+// CPU-only unless a hotter CPU-only expert takes its GPU place
+static bool adapt_copy_only() {
+    static const bool on = basalt::core::exp_flag("adapt_copy_only", 0) != 0;
+    return on;
+}
+
 SwapRankInput Engine::rank_input() {
     const std::span<const int32_t> peers = peer.valid() ? std::span<const int32_t>(peer.residency()) : std::span<const int32_t>{};
-    return {g.n_layers, g.n_expert, drive.d.usage, host_res, prof_rank, peers, loan_return_.state.protected_experts};
+    return {g.n_layers, g.n_expert, drive.d.usage, host_res, prof_rank, peers, loan_return_.state.protected_experts,
+            adapt_copy_only()};
 }
 
 bool Engine::rank_swaps(const SwapRankInput& input, bool across, size_t base, size_t cap, size_t saturation,
                            std::vector<Swap>& swaps) {
-    if (across) return swap_ranker_.across(input, base, cap, saturation, swaps);
-    return swap_ranker_.by_layer(input, promote_load, cap, saturation, swaps);
+    const bool sat = across ? swap_ranker_.across(input, base, cap, saturation, swaps)
+                            : swap_ranker_.by_layer(input, promote_load, cap, saturation, swaps);
+    copy_only_filter(input, swaps);   // --exp adapt_copy_only (off: nothing dropped)
+    return sat;
 }
 
 // When the next round_begin starts a round, its ranking is made here, while the host waits on the lone slot's
@@ -390,7 +401,7 @@ bool Engine::adapt() {
         host_res[out] = basalt::core::kNotResident;   // evicted now: the CPU computes it meanwhile
         srcp->prefetch(s.layer, s.out);   // a file-backed arena released its pages: read them back ahead
         pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
-        if (peer.valid() && peer.has(s.layer, s.in)) promoted.push_back({s.layer, s.in, s.out});
+        if (peer.valid() && peer.has(s.layer, s.in) && !adapt_copy_only()) promoted.push_back({s.layer, s.in, s.out});
     }
     if (!swaps.empty()) cudaEventRecord(adapt_ev, adapt_stream);
     (void) main_live;
@@ -710,7 +721,7 @@ bool Engine::xq_advance(bool wait) {
     }
     for (size_t i = 0; i < xq.size(); ++i) {   // a promoted expert's peer slot takes the one CUDA0 gave up, from any layer
         const XSwap& x = xq[i];
-        if (!x.promo || (i < xq_copy_ok.size() && xq_copy_ok[i] == 0)) continue;
+        if (!x.promo || adapt_copy_only() || (i < xq_copy_ok.size() && xq_copy_ok[i] == 0)) continue;
         std::string perr;
         if (!peer.reassign(x.layer, x.in, x.lout, x.out, srcp->blob(x.lout, x.out), perr))
             basalt::log::warn("basalt serve", "%s", perr.c_str());

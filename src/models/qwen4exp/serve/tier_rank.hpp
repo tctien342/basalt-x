@@ -21,6 +21,8 @@ struct SwapRankInput {
     std::span<const float> usage;
     std::span<const int32_t> res, profile, peer;
     std::span<const uint8_t> protected_experts;
+    // --exp adapt_copy_only: see copy_only_filter
+    bool copy_only = false;
 
     bool on_peer(size_t i) const { return !peer.empty() && peer[i] >= 0; }
     bool reserved(size_t i) const { return !protected_experts.empty() && protected_experts[i]; }
@@ -56,6 +58,19 @@ private:
         return a.size() == b.size() && (a.empty() || std::memcmp(a.data(), b.data(), a.size() * sizeof(T)) == 0);
     }
 };
+
+// --exp adapt_copy_only: drops the swaps that would leave a routed expert on the CPU tier for no gain in GPU coverage -
+// a promotion from the peer whose CUDA0 victim has no peer copy (the victim would be CPU-only while the promoted
+// expert was on a GPU already).  A CPU-only candidate may still take any victim (the colder one leaves the GPUs, the
+// hotter one comes back: the CPU-only count does not grow).  Order kept; returns the swaps dropped.
+inline size_t copy_only_filter(const SwapRankInput& input, std::vector<Swap>& swaps) {
+    if (!input.copy_only || input.peer.empty()) return 0;
+    const size_t before = swaps.size();
+    swaps.erase(std::remove_if(swaps.begin(), swaps.end(), [&](const Swap& s) {
+        return input.on_peer((size_t) s.layer * input.experts + s.in) && !input.on_peer((size_t) s.lout * input.experts + s.out);
+    }), swaps.end());
+    return before - swaps.size();
+}
 
 class SwapRanker {
 public:
