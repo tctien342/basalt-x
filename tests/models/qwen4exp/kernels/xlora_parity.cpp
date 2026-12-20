@@ -399,6 +399,26 @@ int main(int argc, char** argv) {
         check(host_again, "pool: unloaded: every table entry is back on the host address");
         check(lora_pool_map(0, dev, e2) && mapped(0) >= 9 * sb && lora_xl_prepare() == 0, "pool: reload: an empty cache again");
         lora_pool_unmap(0, dev, e2);
+        // the arena: the slots are granules of the card's arena (the engine's --lora-arena-mib); the plain pool above was a cudaMalloc
+        e2.clear();
+        const uint64_t xl = lora_pool_devices(0)[0].xl;
+        check(xl >= 9 * sb && xl % 2097152 == 0, "arena: the slot bytes are whole granules");
+        check(lora_arena_carve(dev, 3 * 2097152, e2) >= 3 * 2097152, "arena: carved: " + e2);
+        const uint64_t free0 = lora_arena_state(dev).free;
+        check(lora_pool_map(0, dev, e2) && mapped(0) >= xl && lora_arena_state(dev).free == free0 - xl, "arena: load takes the slots' granules: " + e2);
+        hit(0, 0, 5, 9); hit(0, 0, 6, 8);
+        check(lora_xl_prepare() == 2 && lora_xl_apply(e2, &moved) && moved == 2, "arena: promote into the arena-backed slots: " + e2);
+        cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
+        bool same = true;
+        for (int e : {5, 6}) {
+            std::vector<uint8_t> back(sb);
+            const uint64_t a2 = tab[(size_t) e];
+            same = same && a2 != t.xtab_host[0][e] && cudaMemcpy(back.data(), (const void*) (uintptr_t) a2, sb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                   std::memcmp(back.data(), (const void*) (uintptr_t) t.xtab_host[0][e], sb) == 0;
+        }
+        check(same, "arena: the arena-backed slots hold the promoted slices");
+        check(lora_pool_unmap(0, dev, e2) && mapped(0) == 0 && lora_arena_state(dev).free == free0, "arena: unload gives the granules back: " + e2);
+        check(lora_pool_map(0, dev, e2) && lora_arena_state(dev).free == free0 - xl && lora_pool_unmap(0, dev, e2), "arena: reload and unload again: " + e2);
     }
     std::printf("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;

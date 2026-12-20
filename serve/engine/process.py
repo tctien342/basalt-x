@@ -570,7 +570,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         cache_q.put(line)
                     continue
-                if line.startswith("LORA "):                # the answer to a LORA command; never a reply line
+                if line.startswith(("LORA ", "ERR LORA:")):   # the answer to a LORA command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
@@ -854,10 +854,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         return sum(1 << i for i, (name, on) in enumerate(lora_info(self.info).items()) if on and not name.startswith(HIDDEN_LORA))
 
     def lora_command(self, command: str, timeout: float = 120.0) -> list[str]:
-        """A LORA command (`LORA`, `LORA LOAD|UNLOAD|RETIRE <name>`, `LORA ADD <name> <file> [pin]`; serve/README.md): the line goes
-        over stdin like CACHE CLEAR, so neither the service FIFO nor the control lines are held, and the pump takes the answer. The
-        reply lines, `LORA ` stripped: the status `LORA` ends at `END` (or is one JSON line); every other command answers one line.
-        One at a time. The engine's refusal (`LORA ERR <why>`) is a ValueError; TimeoutError when it did not answer in time."""
+        """A LORA command (`LORA`, `LORA LOAD|UNLOAD|RETIRE <name>`, `LORA ADD <name> <file> [pin]`; src/models/qwen4exp/serve/README.md,
+        "The LoRA adapter pool"): the line goes over stdin like CACHE CLEAR, so neither the service FIFO nor the control lines are held,
+        and the pump takes the answer. The reply is ONE line, `LORA ` stripped, as a one-item list: `{...}` (the status) or `OK ...`.
+        One at a time. The engine's refusal (`ERR LORA: <why>`) is a ValueError; TimeoutError when it did not answer in time."""
         if not self.alive():
             raise EngineDied("the engine is not running")
         with self.lora_lock:
@@ -868,22 +868,17 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                 except queue.Empty:
                     break
             self._send(command)
-            deadline, out, status = time.monotonic() + timeout, [], command.strip() == "LORA"
-            while True:
-                try:
-                    line = q.get(timeout=max(0.01, deadline - time.monotonic()))
-                except queue.Empty:
-                    raise TimeoutError(f"the engine did not answer {command}") from None
-                if line is None:
-                    raise EngineDied("the engine ended")
-                text = line.strip()[5:].strip()
-                if text.startswith("ERR"):
-                    raise ValueError(text[3:].strip() or "the engine refused the LORA command")
-                if text == "END":
-                    return out
-                out.append(text)
-                if not status or text[:1] in "{[":
-                    return out
+            deadline = time.monotonic() + timeout
+            try:
+                line = q.get(timeout=max(0.01, deadline - time.monotonic()))
+            except queue.Empty:
+                raise TimeoutError(f"the engine did not answer {command}") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            text = line.strip()
+            if text.startswith("ERR LORA:"):
+                raise ValueError(text[len("ERR LORA:"):].strip() or "the engine refused the LORA command")
+            return [text[5:].strip()]
 
     @staticmethod
     def sampling_keys(sampling: dict) -> str:

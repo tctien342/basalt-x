@@ -178,6 +178,7 @@ struct Options : CommonOptions {
     bool lora_lazy = false;
     std::vector<std::string> lora_pin;
     int lora_idle_s = 600;
+    std::string lora_arena_mib;   ///< --lora-arena-mib A[,B]: the LoRA arena per CUDA device (empty: 256,112)
     int lora_r_cap = 1024;
     /// --xlora-cache-mib N: MiB of VRAM per device and loaded routed-expert adapter for its hottest per-expert LoRA slices (the rest are
     /// read from pinned host RAM; kernels/xlora.hpp).  0: every slice is read from the host.

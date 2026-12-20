@@ -2,7 +2,9 @@
 update / add flows and their failure paths on a mock engine, the canary judge, and the HTTP API's routes."""
 import json
 import tempfile
+import hashlib
 import threading
+import time
 import unittest
 from pathlib import Path
 
@@ -116,12 +118,17 @@ class Expansion(unittest.TestCase):
         lora.parse_plan(adapters, aliases)
 
 
+def load_tool():
+    import importlib.util
+    spec = importlib.util.spec_from_file_location("lora_registry_tool", Path(__file__).resolve().parents[2] / "tools" / "lora_registry.py")
+    tool = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(tool)
+    return tool
+
+
 class Tool(unittest.TestCase):
     def test_merge_audit(self):
-        import importlib.util
-        spec = importlib.util.spec_from_file_location("lora_registry_tool", Path(__file__).resolve().parents[2] / "tools" / "lora_registry.py")
-        tool = importlib.util.module_from_spec(spec)
-        spec.loader.exec_module(tool)
+        tool = load_tool()
         reg = registry()
         merged = tool.merge_audit(reg, {"plan": {"status": "testing", "source": {"revision": "c" * 40, "files": {"a": {"sha256": "1", "size": 2}}},
                                                   "license": "mit"}, "newone": {"status": "rejected", "reason": "merged model"}})
@@ -164,6 +171,32 @@ class Tool(unittest.TestCase):
         self.assertNotIn("fam-rej", aliases)
         self.assertIn("fam-plan", aliases)
 
+    def test_promote_by_canary(self):
+        tool = load_tool()
+        reg = {"adapters": {"a": {"status": "testing", "kind": "lora"}, "b": {"status": "testing", "kind": "lora"},
+                            "c": {"status": "testing", "kind": "lora"}, "r": {"status": "rejected", "kind": "lora"}},
+               "aliases": {"qwen4-35b-a": {"status": "testing", "hidden": True, "adapters": ["a"], "auto_eligible": "candidate"},
+                           "qwen4-35b-uncen-a": {"status": "testing", "hidden": True, "adapters": ["a"], "auto_eligible": "manual"},
+                           "qwen4-35b-b": {"status": "testing", "hidden": True, "adapters": ["b"]},
+                           "qwen4-35b-c": {"status": "testing", "hidden": True, "adapters": ["c"]},
+                           "qwen4-35b-r": {"status": "blocked", "adapters": ["r"]}}}
+        canary = ("ROW\tcanary_a\tPASS\tok\nROW\tcanary_uncen-a\tPASS\tok\nROW\tcanary_b\tFAIL\tsame text\n"
+                  "ROW\tcanary_r\tPASS\tx\nROW\tcanary_total\tINFO\t3 PASS, 1 FAIL\n")
+        won = tool.promote(reg, canary, "res/x/canary.out")
+        self.assertEqual(sorted(won), ["qwen4-35b-a", "qwen4-35b-uncen-a"])
+        al, ad = reg["aliases"], reg["adapters"]
+        self.assertEqual((al["qwen4-35b-a"]["status"], al["qwen4-35b-a"]["hidden"], al["qwen4-35b-a"]["auto_eligible"]), ("live", False, "candidate"))
+        self.assertEqual(al["qwen4-35b-uncen-a"]["auto_eligible"], "manual")
+        self.assertEqual((ad["a"]["status"], ad["b"]["status"], ad["c"]["status"], ad["r"]["status"]), ("live", "testing", "testing", "rejected"))
+        self.assertEqual((al["qwen4-35b-b"]["status"], al["qwen4-35b-c"]["status"], al["qwen4-35b-r"]["status"]), ("testing", "testing", "blocked"))
+        self.assertIn("res/x/canary.out", ad["a"]["reason"])
+        # an adapter shared with a failing alias stays testing; merge_audit(canary=) promotes after the owner decisions
+        reg["adapters"]["d"] = {"status": "testing", "kind": "lora"}
+        reg["aliases"]["qwen4-35b-d1"] = {"status": "testing", "hidden": True, "adapters": ["d"]}
+        reg["aliases"]["qwen4-35b-d2"] = {"status": "testing", "hidden": True, "adapters": ["d"]}
+        tool.promote(reg, "ROW\tcanary_d1\tPASS\t\nROW\tcanary_d2\tFAIL\t\n")
+        self.assertEqual((reg["adapters"]["d"]["status"], reg["aliases"]["qwen4-35b-d1"]["status"]), ("testing", "live"))
+
 
 class Bits(unittest.TestCase):
     def test_info_order_is_the_bit(self):
@@ -183,15 +216,23 @@ class Bits(unittest.TestCase):
         self.assertEqual(v["ab"].lora, 3)
 
     def test_status_parsing(self):
-        rows = ["name=multi bit=1 state=loaded pinned=0 bytes=1048576 idle_s=12 loads=2 load_ms=40 wait_ms=3",
-                "name=pi bit=2 state=unloaded pinned=1", "END"]
-        st = ll.parse_status(rows)
-        self.assertEqual(st["multi"], {"bit": 1, "state": "loaded", "pinned": False, "bytes": 1048576, "idle_s": 12, "loads": 2,
-                                       "load_ms": 40, "wait_ms": 3})
+        # the engine's reply as src/models/qwen4exp/serve/README.md ("The LoRA adapter pool") words it: one JSON line
+        line = ('{"lazy":true,"idle_s":600,"graph_drops":2,"adapters":[{"name":"multi","bit":1,"state":"loaded","pinned":false,"hidden":false,'
+                '"runnable":true,"bytes":1048576,"idle_s":12.0,"loads":2,"last_load_ms":40.5,"wait_ms":3.0,"modules":40,"devices":"0:1048576/1048576",'
+                '"kinds":"qkvo"},{"name":"pi","bit":3,"state":"unloaded","pinned":true,"hidden":false,"runnable":true,"bytes":0,"idle_s":1.0,'
+                '"loads":0,"last_load_ms":0.0,"wait_ms":0.0,"modules":40,"devices":"","kinds":"qkvo"},{"name":"old","bit":4,"state":"retiring",'
+                '"pinned":false,"hidden":false,"runnable":false,"bytes":5,"idle_s":9.0,"loads":1,"last_load_ms":1.0,"wait_ms":0.0,"modules":1,'
+                '"devices":"","kinds":"h"}]}')
+        st = ll.parse_status([line])
+        self.assertEqual(st["multi"], {"bit": 1, "state": "loaded", "pinned": False, "hidden": False, "runnable": True, "bytes": 1048576,
+                                       "devices": "0:1048576/1048576", "mapped": 1048576, "idle_s": 12.0, "loads": 2, "load_ms": 40.5, "wait_ms": 3.0})
+        self.assertIsNone(st["pi"]["mapped"])                                              # no devices reported
+        self.assertEqual(ll.mapped_bytes("0:0/23068672,1:100/200"), 100)                  # an unloaded adapter: tables sized, nothing mapped
         self.assertTrue(st["pi"]["pinned"])
-        js = ll.parse_status([json.dumps({"adapters": [{"name": "a", "bit": 0, "state": "retired", "bytes": {"cuda0": 5, "cuda1": 7}}]})])
-        self.assertEqual((js["a"]["state"], js["a"]["bytes"]), ("retired", 12))
-        self.assertEqual(ll.info_lora({"a": {"bit": 1, "state": "retired"}, "b": {"bit": 0, "state": "loaded"}}), "b:r,a:x")
+        self.assertEqual(ll.info_lora(st), "_:x,multi:r,_:x,pi:r,old:x")                  # free bits keep their place
+        for bad in ([], ["END"], ["name=a bit=0 state=loaded"], ['{"adapters":[{"name":"a"}]}'], ["[]"]):
+            with self.assertRaises(ValueError):
+                ll.parse_status(bad)
 
 
 class RegistryFile(unittest.TestCase):
@@ -244,19 +285,22 @@ class MockEngine:
         self.sync()
 
     def sync(self):
-        self.info["lora"] = ",".join(f"{n}:{'x' if s == 'retired' else 'r'}" for n, s in self.items)
+        self.info["lora"] = ",".join("_:x" if s == "retired" else f"{n}:r" for n, s in self.items)      # a retired adapter's bit is free
 
     def lora_command(self, text, timeout=0):
         self.calls.append(text)
         w = text.split()
         if text == "LORA":
-            return [f"name={n} bit={i} state={s} pinned=0 bytes=1048576 idle_s=5 loads=1 load_ms=10 wait_ms=0" for i, (n, s) in enumerate(self.items)] + ["END"]
+            return [json.dumps({"lazy": True, "idle_s": 600, "graph_drops": 0, "adapters": [
+                {"name": n, "bit": i, "state": s, "pinned": False, "hidden": False, "runnable": True, "bytes": 1048576, "idle_s": 5.0, "loads": 1,
+                 "last_load_ms": 10.0, "wait_ms": 0.0, "modules": 40, "devices": "0:%d/1048576" % (1048576 if s == "loaded" else 0), "kinds": "qkvo"}
+                for i, (n, s) in enumerate(self.items) if s != "retired"]})]
         if w[1] == "ADD":
             if self.fail_add:
                 raise ValueError("no free bit")
             self.items.append([w[2], "loaded"])
             self.sync()
-            return [f"OK bit={len(self.items) - 1}"]
+            return [f"OK added {w[2]} bit {len(self.items) - 1} bytes 1048576"]
         for item in self.items:
             if item[0] == w[2]:
                 item[1] = {"RETIRE": "retired", "LOAD": "loaded", "UNLOAD": "unloaded"}[w[1]]
@@ -286,7 +330,7 @@ class Flows(unittest.TestCase):
         self.engine = MockEngine(["multi", "pi-agent", "test"])
         self.holder = Holder(reg)
         self.texts = {}             # alias -> canary text
-        self.verdict, self.fetched = True, []
+        self.verdict, self.fetched, self.audited, self.steps = True, [], [], []
         self.lib = self.library()
 
     def library(self, http=None):
@@ -295,16 +339,21 @@ class Flows(unittest.TestCase):
             Path(dest).mkdir()
             out = {}
             for f in files:
-                (Path(dest) / Path(f).name).write_bytes(b"data " + f.encode())
-                out[f] = {"file": Path(f).name, "size": 5 + len(f), "sha256": "0" * 64, "verified": "lfs-sha256"}
+                body = b"data " + f.encode()
+                (Path(dest) / Path(f).name).write_bytes(body)
+                out[f] = {"file": Path(f).name, "size": len(body), "sha256": hashlib.sha256(body).hexdigest(), "verified": "lfs-sha256"}
             return out
+
+        def audit(d, **kw):
+            self.audited.append(d)
+            return self.verdict
 
         def ask(model, prompt):
             return self.texts.get(model, "The sea is wide and blue. Waves roll in slowly. One two three four five." if model == "fam-base"
                                   else "A wide blue sea. The waves are slow. One, two, three, four, five.")
         return ll.LoraLibrary(
             self.path, self.engine, replan=self.holder.replan, plan=lambda: self.holder.plan, kv=lambda: self.holder.kv, ask=ask,
-            geometry=lambda: None, cache=self.tmp / "cache", fetch=fetch, audit=lambda d, **kw: self.verdict, gguf=None,
+            geometry=lambda: None, cache=self.tmp / "cache", fetch=fetch, audit=audit, gguf=None,
             http=http or (lambda url: {"sha": "b" * 40}),
             convert=self.convert)
 
@@ -404,12 +453,145 @@ class Flows(unittest.TestCase):
 
     def test_one_operation_at_a_time(self):
         gate = threading.Event()
-        self.lib.start("check", "*", lambda step: gate.wait(5))
-        with self.assertRaises(ll.Busy):
-            self.lib.start("check", "*", lambda step: None)
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
+        for kind in ("check", "update", "add"):
+            with self.assertRaises(ll.Busy):
+                self.lib.start(kind, "x", lambda step: None)
         gate.set()
         self.lib.wait()
         self.lib.start("check", "*", lambda step: None)
+        self.lib.wait()
+
+    def staged(self, ident="multi", sha="b" * 40, file="", sub="", lib=None):
+        return (lib or self.lib)._stage(ident, "o/r", sha, sub, file, lambda text: self.steps.append(text))
+
+    def test_stage_fresh_then_clean(self):
+        self.steps = []
+        peft, files = self.staged()
+        self.assertEqual(peft, self.tmp / "multi-bbbbbbbb")
+        self.assertEqual(sorted(p.name for p in peft.iterdir()), ["adapter_config.json", "adapter_model.safetensors"])
+        self.assertIn("/.staging/multi-bbbbbbbb-", self.audited[-1])                      # audited where it was staged, before the move
+        self.assertFalse((self.tmp / ".staging").exists())                                # nothing left behind
+        self.assertEqual(sorted(files), ["adapter_config.json", "adapter_model.safetensors"])
+
+    def test_stage_reuses_an_existing_dir_whose_files_match(self):
+        self.staged()
+        final = self.tmp / "multi-bbbbbbbb"
+        marker = final / "marker.txt"
+        marker.write_text("the dir that was already there")                               # an extra file does not matter, the expected ones do
+        self.steps = []
+        peft, _ = self.staged()
+        self.assertEqual(peft, final)
+        self.assertTrue(marker.exists())
+        self.assertTrue(any("reusing multi-bbbbbbbb" in t for t in self.steps), self.steps)
+        self.assertFalse((self.tmp / ".stale").exists() or (self.tmp / ".staging").exists())
+
+    def test_stage_moves_a_bad_leftover_aside(self):
+        final = self.tmp / "multi-bbbbbbbb"
+        final.mkdir()
+        (final / "adapter_config.json").write_text("half of an earlier download")
+        self.steps = []
+        peft, _ = self.staged()
+        self.assertEqual((final / "adapter_config.json").read_bytes(), b"data adapter_config.json")      # the fetched one
+        stale = list((self.tmp / ".stale").iterdir())
+        self.assertEqual(len(stale), 1)
+        self.assertTrue(stale[0].name.startswith("multi-bbbbbbbb-"))
+        self.assertEqual((stale[0] / "adapter_config.json").read_text(), "half of an earlier download")  # moved, not deleted
+        self.assertFalse((self.tmp / ".staging").exists())
+
+    def test_stage_failure_cleans_up_and_touches_nothing(self):
+        final = self.tmp / "multi-bbbbbbbb"
+        final.mkdir()
+        (final / "x").write_text("leftover")
+        self.verdict = {"ok": False, "errors": ["norm ratio 9x"]}
+        with self.assertRaisesRegex(RuntimeError, "audit refused"):
+            self.staged()
+        self.assertEqual((final / "x").read_text(), "leftover")                          # the leftover is as it was
+        self.assertFalse((self.tmp / ".staging").exists() or (self.tmp / ".stale").exists())
+        self.verdict = True
+
+        def boom(repo, sha, files, dest):
+            Path(dest).mkdir()
+            raise OSError("network down")
+        self.lib._fetch = boom
+        with self.assertRaisesRegex(OSError, "network down"):
+            self.staged(sha="c" * 40)
+        self.assertFalse((self.tmp / ".staging").exists())
+        self.assertFalse((self.tmp / "multi-cccccccc").exists())
+
+    def test_stage_never_moves_what_the_registry_references(self):
+        final = self.tmp / "multi-bbbbbbbb"
+        final.mkdir()
+        (final / "adapter_config.json").write_text("junk")
+        reg = self.lib.registry()
+        reg["adapters"]["multi"]["path"] = str(final)
+        ll.save_registry(self.path, reg)
+        with self.assertRaisesRegex(RuntimeError, "referenced by the registry"):
+            self.staged()
+        self.assertEqual((final / "adapter_config.json").read_text(), "junk")
+        self.assertFalse((self.tmp / ".staging").exists())
+
+    def test_stage_gguf_converts_in_staging_and_replaces_an_old_peft(self):
+        def gguf(file, dest, geometry, rslora):
+            Path(dest).mkdir()
+            (Path(dest) / "adapter_model.safetensors").write_text("converted from " + Path(file).name)
+        self.lib._gguf = gguf
+        old = self.tmp / "g-cccccccc-peft"
+        old.mkdir()
+        (old / "adapter_model.safetensors").write_text("an earlier conversion")
+        peft, files = self.staged("g", "c" * 40, file="x.gguf")
+        self.assertEqual(peft, old)
+        self.assertEqual((peft / "adapter_model.safetensors").read_text(), "converted from x.gguf")
+        self.assertEqual(sorted(files), ["x.gguf"])
+        self.assertTrue((self.tmp / "g-cccccccc" / "x.gguf").exists())
+        self.assertEqual(len(list((self.tmp / ".stale").iterdir())), 1)
+        self.assertFalse((self.tmp / ".staging").exists())
+
+    def test_update_is_not_blocked_by_a_leftover_dir(self):
+        """window 3: an earlier update's dir (multi-bbbbbbbb, still on disk) made the next update fail at its start."""
+        (self.tmp / "multi-bbbbbbbb").mkdir()
+        (self.tmp / "multi-bbbbbbbb" / "adapter_config.json").write_text("left by an earlier run")
+        self.lib.check()
+        self.lib.update("multi")
+        op = self.run_op(True)
+        self.assertEqual((op["state"], op["error"]), ("done", None), op)
+        self.assertEqual(self.lib.registry()["adapters"]["multi"]["engine_name"], "multi.bbbbbbbb")
+        self.assertEqual(len(list((self.tmp / ".stale").iterdir())), 1)
+
+    def test_update_and_add_wait_for_a_running_check(self):
+        gate, started = threading.Event(), threading.Event()
+        self.lib.start("check", "*", lambda step: (started.set(), gate.wait(10)))
+        started.wait(5)
+        again = self.lib.start("check", "*", lambda step: None)                           # a check during a check is that check
+        self.assertEqual((again["kind"], again["state"]), ("check", "running"))
+        got = {}
+
+        def update():
+            try:
+                got["op"] = self.lib.start("update", "multi", lambda step: step("ran"))
+            except ll.Busy as e:
+                got["busy"] = str(e)
+        t = threading.Thread(target=update)
+        t.start()
+        time.sleep(0.3)
+        self.assertTrue(t.is_alive())                                                      # waiting, not a 409
+        gate.set()
+        t.join(10)
+        self.lib.wait()
+        self.assertEqual((got.get("busy"), got["op"]["kind"], got["op"]["state"]), (None, "update", "done"))
+        # a check that does not end in time: Busy, naming it
+        self.lib.check_wait_s = 0.2
+        self.lib.start("check", "*", lambda step: (started.clear(), started.set(), time.sleep(1.5)))
+        started.wait(5)
+        with self.assertRaisesRegex(ll.Busy, "check .*still running after 0.2 s"):
+            self.lib.start("add", "x", lambda step: None)
+        self.lib.wait(5)
+        # an update during an update is still a 409
+        gate.clear()
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
+        with self.assertRaisesRegex(ll.Busy, "update multi"):
+            self.lib.start("add", "x", lambda step: None)
+        gate.set()
         self.lib.wait()
 
     def test_add_success_and_failure(self):
@@ -493,7 +675,7 @@ class Api(unittest.TestCase):
 
     def test_busy_is_409(self):
         gate = threading.Event()
-        self.lib.start("check", "*", lambda step: gate.wait(5))
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
         code, body = lora_api.post(self.svc, "/v1/lora/check", {})
         self.assertEqual(code, 409)
         self.assertIn("another operation", body["error"]["message"])

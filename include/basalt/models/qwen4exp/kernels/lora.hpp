@@ -84,7 +84,8 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
 /// ---- the routed experts' slices (kinds 14 / 15; kernels/xlora.hpp).  Not in the VMM image: every expert adapter's slices (one per layer and
 /// expert, gate_up + down records) sit in pinned mapped host RAM from the start; each device that computes experts has per adapter a table of
 /// slice addresses (fixed address) that points at a VRAM cache slot when the slice is cached, else at the host slice; the cache's slots
-/// (`--xlora-cache-mib`, lora_xl_set_cache_mib) are part of the adapter's load bytes on that device (lora_pool_devices / lora_pool_map).
+/// (`--xlora-cache-mib`, lora_xl_set_cache_mib) are part of the adapter's load bytes on that device (lora_pool_devices / lora_pool_map): granules of
+/// that device's LoRA arena (one range per adapter and device), so a card that computes experts without dense modules still has an arena share.
 /// The view the window's DmXl is built from, for the device `dev` (registers it on the first call: from then on it counts and caches there);
 /// false when no expert adapter is registered.  The tables of an adapter exist from its registration (also unloaded, pointing at the host).
 bool lora_xl_args(int dev, XlTables& out);
@@ -150,9 +151,27 @@ struct LoraDevBytes {
     int dev = -1;
     uint64_t bytes = 0;    // the adapter's tables on `dev`, rounded up to the VMM granularity (what a load takes there)
     uint64_t mapped = 0;   // of which backed now
+    uint64_t xl = 0;       // of `bytes`: the routed experts' VRAM slice cache (whole granules; carved from the arena like the tables)
 };
 /// The devices that run modules of `bit` with their bytes (empty before the stages have registered their layers).
 std::vector<LoraDevBytes> lora_pool_devices(int bit);
+/// The arena (`--lora-arena-mib`): `dev`'s share of physical memory the pool holds once, so a load never takes room from anything else.
+/// lora_arena_carve holds `want` bytes there (rounded up to the granularity; the pinned adapters' tables already mapped count as part of
+/// it) and returns the arena's total (0 and `err` on failure; a short driver answer gives a smaller one with `err` set).  From then on
+/// lora_pool_map takes granules from it and lora_pool_unmap gives them back; a load that does not fit is refused.  Idempotent.
+uint64_t lora_arena_carve(int dev, uint64_t want, std::string& err);
+struct LoraArena {
+    bool on = false;
+    uint64_t total = 0;    // the arena's bytes (pinned + loaded tables + free + graphs)
+    uint64_t free = 0;     // granules nothing uses
+    uint64_t graphs = 0;   // bytes handed to the driver for adapter-window graphs
+};
+LoraArena lora_arena_state(int dev);
+/// Adapter-window graphs of `dev` hold `bytes` now (the engine's count of them times their charge): the difference to the last call
+/// is taken from or given back to the arena's free granules.  False (nothing taken) when a growth does not fit.  No-op without the arena.
+bool lora_arena_graphs(int dev, uint64_t bytes);
+/// Whether the arena of `dev` could hold graphs of `bytes` in all (its free granules plus what the graphs already hold).  True without the arena.
+bool lora_arena_fits_graphs(int dev, uint64_t bytes);
 /// Back and fill `bit`'s tables on `dev` (the current device); false with `err` when the device lacks the memory (nothing stays mapped
 /// of this call).  Idempotent.
 bool lora_pool_map(int bit, int dev, std::string& err);

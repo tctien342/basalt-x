@@ -14,10 +14,10 @@ hidden). `LoraLibrary` joins it with the engine's `LORA` status and runs the ope
 
 One operation (update, add, check) runs at a time, on its own thread; `describe()` shows its progress. The registry is written
 with a backup (`registry.json.<UTC>`) and an atomic rename. Engine commands go through `engine.lora_command(text, timeout)` (the
-pump's `LORA` reply lines, serve/engine/process.py); the fetch, audit, GGUF conversion, HTTP and canary calls are parameters so the
-flows run on a mock. Wire format the parser accepts (serve/README.md, "LORA commands"): the status as `LORA name=<n> bit=<i>
-state=loaded|unloaded|retired pinned=0|1 bytes=<n> idle_s=<n> loads=<n> load_ms=<n> wait_ms=<n>` lines closed by `LORA END`, or as
-one `LORA {json}` line; an error as `LORA ERR <why>`; ADD answers with `bit=<i>`.
+pump's one `LORA` reply line, serve/engine/process.py); the fetch, audit, GGUF conversion, HTTP and canary calls are parameters so the
+flows run on a mock. Wire format (src/models/qwen4exp/serve/README.md, "The LoRA adapter pool"): `LORA` answers one line
+`LORA {"adapters": [{name, bit, state loaded|unloaded|retiring, pinned, hidden, runnable, bytes, idle_s, loads, last_load_ms, wait_ms,
+...}]}`; LOAD, UNLOAD, ADD and RETIRE answer `LORA OK ...` (ADD: `OK added <name> bit <n> bytes <n>`); an error is `ERR LORA: <why>`.
 """
 from __future__ import annotations
 
@@ -40,6 +40,7 @@ DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
 SERVED = ("live", "testing")                 # adapter statuses the engine runs
 MAX_LORA = 29                                # the engine's adapter bits (bit 0 is ucen, 30 the RoPE profile)
 CHECK_EVERY_S = 6 * 3600
+CHECK_WAIT_S = 120.0                         # an update or add that arrives during a revision check waits this long for it to end
 SHA40 = re.compile(r"[0-9a-f]{40}")
 CANARY_PROMPT = "Write two short sentences about the sea, then count from one to five in words."
 CANARY_TOKENS = 64
@@ -145,49 +146,48 @@ def registry_auto_choices(registry=None) -> list[tuple[str, str]]:
 # ---- the engine's LORA status ----
 
 def parse_status(lines: list[str]) -> dict[str, dict]:
-    """The engine's `LORA` reply -> {name: {bit, state, pinned, bytes, idle_s, loads, load_ms, wait_ms}}. One JSON line
-    (an object with "adapters", or a list), or one `name=<n> key=value ...` line per adapter."""
-    rows = []
-    for line in lines:
-        s = line.strip()
-        if s in ("", "END"):
-            continue
-        if s[0] in "{[":
-            obj = json.loads(s)
-            rows += obj.get("adapters", []) if isinstance(obj, dict) else obj
-            continue
-        row = {}
-        for kv in s.split():
-            k, _, v = kv.partition("=")
-            row[k] = v
-        rows.append(row)
+    """The engine's `LORA` reply (one line, `LORA ` stripped: {"lazy", "idle_s", "graph_drops", "adapters": [{name, bit, state
+    loaded|unloaded|retiring, pinned, hidden, runnable, bytes, idle_s, loads, last_load_ms, wait_ms, modules, devices, kinds}]};
+    src/models/qwen4exp/serve/README.md, "The LoRA adapter pool") -> {name: {bit, state, pinned, hidden, runnable, bytes, mapped, devices,
+    idle_s, loads, load_ms, wait_ms}}. `bytes` is the size of the adapter's tables (also when unloaded), `mapped` the VRAM it holds now: the
+    sum of the `mapped` of `devices` ("dev:mapped/bytes,..."; None when the engine reports no devices). ValueError for any other shape."""
+    text = " ".join(l.strip() for l in lines if l.strip())
+    try:
+        obj = json.loads(text)
+        rows = obj["adapters"]
+        if not isinstance(rows, list):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise ValueError(f"the engine's LORA status is not {{\"adapters\": [...]}}: {text[:120]!r}") from None
     out = {}
     for r in rows:
-        if not isinstance(r, dict) or not r.get("name"):
-            continue
-
-        def n(*keys):
-            for k in keys:
-                v = r.get(k)
-                if isinstance(v, bool):
-                    return int(v)
-                if isinstance(v, (int, float)):
-                    return v
-                if isinstance(v, str) and re.fullmatch(r"-?\d+(\.\d+)?", v):
-                    return float(v) if "." in v else int(v)
-            return None
-        raw = r.get("bytes")
-        total = sum(v for v in raw.values() if isinstance(v, (int, float))) if isinstance(raw, dict) else n("bytes")
-        out[str(r["name"])] = {"bit": n("bit"), "state": str(r.get("state") or "unknown"), "pinned": bool(n("pinned")),
-                               "bytes": total, "idle_s": n("idle_s", "idle"), "loads": n("loads"),
-                               "load_ms": n("load_ms", "last_load_ms"), "wait_ms": n("wait_ms", "total_wait_ms")}
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("bit"), int):
+            raise ValueError(f"the engine's LORA status has an adapter without name and bit: {str(r)[:120]!r}")
+        out[r["name"]] = {"bit": r["bit"], "state": str(r.get("state")), "pinned": bool(r.get("pinned")), "hidden": bool(r.get("hidden")),
+                          "runnable": bool(r.get("runnable")), "bytes": r.get("bytes"), "devices": str(r.get("devices") or ""),
+                          "mapped": mapped_bytes(r.get("devices")), "idle_s": r.get("idle_s"), "loads": r.get("loads"),
+                          "load_ms": r.get("last_load_ms"), "wait_ms": r.get("wait_ms")}
     return out
 
 
+def mapped_bytes(devices) -> int | None:
+    """The VRAM an adapter holds now, from the status `devices` text "dev:mapped/bytes,..." (None without devices)."""
+    found = re.findall(r"(\d+):(\d+)/(\d+)", devices) if isinstance(devices, str) else []
+    return sum(int(m) for _, m, _ in found) if found else None
+
+
 def info_lora(status: dict[str, dict]) -> str:
-    """INFO `lora=` text from a status: names in bit order, `:r` runs, `:x` retired."""
-    items = sorted((v["bit"], k, v["state"]) for k, v in status.items() if v.get("bit") is not None)
-    return ",".join(f"{k}:{'x' if s == 'retired' else 'r'}" for _, k, s in items)
+    """INFO `lora=` text from a status, as the engine prints it: one item per bit in bit order, `name:r` runs, `name:-` given but not
+    run, `name:x` retiring, `_:x` a free bit."""
+    by_bit = {v["bit"]: (k, v) for k, v in status.items()}
+    items = []
+    for bit in range(max(by_bit, default=-1) + 1):
+        if bit not in by_bit:
+            items.append("_:x")
+        else:
+            name, v = by_bit[bit]
+            items.append(f"{name}:{'x' if v['state'] == 'retiring' else 'r' if v.get('runnable') else '-'}")
+    return ",".join(items)
 
 
 # ---- the canary ----
@@ -214,6 +214,11 @@ def judge_canary(base: str, text: str, allow_same: bool = False) -> str | None:
 
 
 # ---- the library ----
+
+def stamp() -> str:
+    """A UTC stamp for dir names, unique per call in practice (microseconds)."""
+    return datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
+
 
 def utc() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
@@ -255,8 +260,8 @@ class LoraLibrary:
     the model's lora_audit.Pack (the audit's norms), None without."""
 
     def __init__(self, path: str, engine=None, *, replan=None, plan=None, kv=None, ask=None, geometry=None, cache=None,
-                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S):
-        self.path, self.engine, self.every_s = path, engine, every_s
+                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S):
+        self.path, self.engine, self.every_s, self.check_wait_s = path, engine, every_s, check_wait_s
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
         self._ask, self._geometry, self.cache = ask, geometry, cache
         self._fetch, self._audit, self._gguf, self._pack, self._http, self._convert, self._clock = fetch, audit, gguf, pack, http, convert, clock
@@ -294,7 +299,9 @@ class LoraLibrary:
                          "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
                          "revision": src.get("revision") or "", "engine_name": name, "rank": e.get("rank"), "license": e.get("license") or "",
-                         "engine": {"state": state, "bit": None if eng is None else eng["bit"], "vram_bytes": None if eng is None else eng["bytes"],
+                         "engine": {"state": state, "bit": None if eng is None else eng["bit"],
+                                    "vram_bytes": None if eng is None else eng["bytes"] if eng["mapped"] is None else eng["mapped"],
+                                    "table_bytes": None if eng is None else eng["bytes"], "devices": None if eng is None else eng["devices"],
                                     "pinned": bool(eng and eng["pinned"]), "idle_s": idle, "loads": None if eng is None else eng["loads"],
                                     "load_ms": None if eng is None else eng["load_ms"], "wait_ms": None if eng is None else eng["wait_ms"],
                                     "last_used": None if idle is None else round(self._clock() - idle)},
@@ -305,9 +312,18 @@ class LoraLibrary:
 
     # -- one operation at a time --
     def start(self, kind: str, ident: str, fn) -> dict:
-        """Run `fn(step)` on a thread as the one operation; Busy when another runs."""
+        """Run `fn(step)` on a thread as the one operation. Busy when another runs, except that an update or add arriving during a
+        revision check (the periodic one or POST /v1/lora/check; it only reads) waits up to `check_wait_s` for the check to end, and a
+        check arriving during a check is that check (its operation is returned)."""
         if not self._op.acquire(blocking=False):
-            raise Busy(f"another operation is running ({(self.operation or {}).get('kind')} {(self.operation or {}).get('adapter')})")
+            running = self.operation or {}
+            what = f"another operation is running ({running.get('kind')} {running.get('adapter')})"
+            if running.get("kind") != "check" or running.get("state") != "running":
+                raise Busy(what)
+            if kind == "check":
+                return running
+            if not self._op.acquire(timeout=self.check_wait_s):
+                raise Busy(f"{what}: still running after {self.check_wait_s:g} s")
         self._seq += 1
         op = self.operation = {"id": self._seq, "kind": kind, "adapter": ident, "state": "running", "step": "starting", "steps": [],
                                "error": None, "started": utc(), "finished": None}
@@ -451,40 +467,84 @@ class LoraLibrary:
         return fetch, audit, gguf
 
     def _stage(self, ident: str, repo: str, sha: str, sub: str, file: str, step, strength: float = 1.0, rslora: bool = False) -> tuple[Path, dict]:
-        """Fetch + audit (+ GGUF -> PEFT) into a new dir `<id>-<rev8>`; returns (the PEFT dir, {file: {sha256, size}})."""
+        """Fetch + audit (+ GGUF -> PEFT) in a unique staging dir `<root>/.staging/<id>-<rev8>-<UTC>`, then publish it as `<root>/<id>-<rev8>`
+        (`_publish`); a leftover dir of an earlier update, a crash or a failed attempt never blocks it. Returns (the PEFT dir, {file:
+        {sha256, size}}). The staging dir is removed whatever happens."""
         fetch, audit, gguf = self._hooks()
-        dest = self.models_dir / f"{ident}-{sha[:8]}"
-        if dest.exists():
-            raise RuntimeError(f"{dest} exists already")
+        name = f"{ident}-{sha[:8]}"
+        stage = self.models_dir / ".staging" / f"{name}-{stamp()}"
         names = [file] if file else ["adapter_config.json", "adapter_model.safetensors"]
-        part = dest.with_name(dest.name + ".partial")
-        shutil.rmtree(part, ignore_errors=True)
-        step(f"fetching {len(names)} file(s) at {sha[:8]}")
         try:
-            got = fetch(repo, sha, [f"{sub}/{n}" if sub else n for n in names], str(part))
+            stage.mkdir(parents=True)
+            data = stage / name
+            step(f"fetching {len(names)} file(s) at {sha[:8]}")
+            got = fetch(repo, sha, [f"{sub}/{n}" if sub else n for n in names], str(data))
             files = {v["file"]: {"sha256": v["sha256"], "size": v["size"]} for v in (got or {}).values()}
-            os.replace(part, dest)
-        except BaseException:
-            shutil.rmtree(part, ignore_errors=True)
-            raise
-        made = [dest]
-        try:
-            peft = dest
+            peft = data
             if file:
                 step("converting the GGUF to a PEFT adapter")
-                peft = dest.with_name(dest.name + "-peft")
-                made.append(peft)
-                gguf(str(dest / file), str(peft), self._geometry(), rslora)
+                peft = stage / (name + "-peft")
+                gguf(str(data / file), str(peft), self._geometry(), rslora)
             step("auditing")
             verdict = audit(str(peft), strength=strength)
             if verdict is False or (isinstance(verdict, dict) and verdict.get("ok") is False):
                 why = verdict.get("errors") if isinstance(verdict, dict) else None
                 raise RuntimeError(f"the audit refused it: {'; '.join(map(str, why)) if isinstance(why, list) else why or verdict}")
-        except BaseException:
-            for d in made:
-                shutil.rmtree(d, ignore_errors=True)
-            raise
-        return peft, files
+            return self._publish(stage, name, bool(file), files, step), files
+        finally:
+            shutil.rmtree(stage, ignore_errors=True)
+            try:
+                (self.models_dir / ".staging").rmdir()          # only when no other attempt is staging
+            except OSError:
+                pass
+
+    def _publish(self, stage: Path, name: str, gguf: bool, files: dict, step) -> Path:
+        """Move the audited staging dirs to `<root>/<name>` (and `<name>-peft` for a GGUF). A final dir that already exists is reused only
+        when every expected file is there with the expected sha256 (checked now); otherwise it is moved aside to `<root>/.stale/<dir>-<UTC>`
+        (never deleted). A dir the registry references is never moved: that is an error."""
+        final = self.models_dir / name
+        if final.exists():
+            if self._matches(final, files):
+                step(f"reusing {final.name}: every file matches its sha256")
+            else:
+                self._aside(final, step)
+                os.replace(stage / name, final)
+        else:
+            os.replace(stage / name, final)
+        if not gguf:
+            return final
+        peft = self.models_dir / (name + "-peft")
+        if peft.exists():                                       # a conversion of an earlier try: the fresh, audited one replaces it
+            self._aside(peft, step)
+        os.replace(stage / (name + "-peft"), peft)
+        return peft
+
+    @staticmethod
+    def _matches(d: Path, files: dict) -> bool:
+        for fname, meta in files.items():
+            f = d / fname
+            try:
+                if not f.is_file() or f.stat().st_size != meta["size"]:
+                    return False
+                h, got = hashlib.sha256(), None
+                with open(f, "rb") as fh:
+                    for chunk in iter(lambda: fh.read(1 << 20), b""):
+                        h.update(chunk)
+                got = h.hexdigest()
+            except OSError:
+                return False
+            if got != meta["sha256"]:
+                return False
+        return True
+
+    def _aside(self, d: Path, step) -> None:
+        refs = {os.path.realpath(str(a.get("path"))) for a in self.registry()["adapters"].values() if a.get("path")}
+        if os.path.realpath(str(d)) in refs:
+            raise RuntimeError(f"{d} is referenced by the registry and is not what was fetched: not touched")
+        to = self.models_dir / ".stale" / f"{d.name}-{stamp()}"
+        to.parent.mkdir(parents=True, exist_ok=True)
+        os.replace(d, to)
+        step(f"moved the existing {d.name} aside to .stale/{to.name}")
 
     def _canary(self, alias: str, base: str, allow_same: bool, step) -> None:
         if self._ask is None:
@@ -521,7 +581,7 @@ class LoraLibrary:
 
     def _add_engine(self, name: str, file: str, pinned: bool) -> int:
         reply = self.cmd(f"LORA ADD {name} {file}" + (" pin" if pinned else ""), 300.0)
-        m = re.search(r"bit=(\d+)", " ".join(reply))
+        m = re.search(r"\bbit[ =](\d+)", " ".join(reply))
         if not m:
             raise RuntimeError(f"LORA ADD answered {reply!r}, no bit")
         return int(m.group(1))

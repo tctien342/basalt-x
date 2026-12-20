@@ -33,7 +33,7 @@ FORMAT_VERSION = 1
 FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
 CONVERTER_VERSION = 1           # bump when the conversion changes: the cache key includes it
 MAX_ADAPTERS = 32
-MAX_RANK = 64
+MAX_RANK = 256                  # the engine's kMaxRank (qwen4exp lora_file.hpp)
 # what an alias's "defaults" may set: sampling fields (numbers) and the thinking level; a request's own fields win
 ALIAS_SAMPLING = ("temperature", "top_p", "top_k", "min_p", "presence_penalty", "frequency_penalty", "repetition_penalty")
 ALIAS_EFFORT = ("none", "off", "minimal", "low", "medium", "high", "xhigh", "max")

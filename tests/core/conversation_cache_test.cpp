@@ -372,6 +372,20 @@ int run_conversation_cache_test() {
                   spilled[1].live.ids == std::vector<int32_t>{9, 8, 7},
               "both wait for the tier below, oldest first");
     }
+    {   // drop_profile: only the conversations whose profile has a bit of the mask (a retired LoRA adapter's), spilled ones included
+        ConversationCache cache(1 << 20, 4);
+        cache.set_spill(true);
+        SavedConversation keep = image({1, 2, 3}), gone = image({9, 8, 7});
+        keep.cvec = 0x1;
+        gone.cvec = 0x5;
+        const size_t kept_bytes = keep.bytes();
+        check(cache.put(std::move(keep)) && cache.put(std::move(gone)) && cache.size() == 2, "park two profiles");
+        size_t freed = 0;
+        check(cache.drop_profile(0x2, freed) == 0 && freed == 0 && cache.size() == 2, "a bit no conversation has drops nothing");
+        check(cache.drop_profile(0x4, freed) == 1 && freed > 0 && cache.size() == 1 && cache.bytes() == kept_bytes,
+              "the conversation with the bit goes, the other stays");
+        check(cache.take_spilled().empty(), "a dropped one is not handed to the tier below");
+    }
     {   // retained K/V belongs to the session it was restored into
         int s0 = 0, s1 = 0;
         auto one_layer = [] { ConversationKv layer; layer.k.resize(64); std::vector<ConversationKv> v; v.push_back(std::move(layer)); return v; };

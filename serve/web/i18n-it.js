@@ -497,6 +497,7 @@ window.BASALT_LOCALES.it = {
   "lora.opUpdate": "Updating {id}",
   "lora.pinned": "pinned",
   "lora.retired": "retired",
+  "lora.retiring": "retiring",
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
   "lora.update": "Update to {rev}"

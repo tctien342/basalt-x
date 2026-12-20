@@ -169,6 +169,15 @@ class Convert(unittest.TestCase):
         with self.assertRaisesRegex(lora.AdapterError, "o_proj of layer 3: rank 3/3, the config says 2"):
             lora.peft_modules(src, 1.0, G)
 
+    def test_rank_cap_is_the_engines(self):
+        """The engine's kMaxRank is 256 (qwen4exp lora_file.hpp): a rank 256 head module converts, 257 is refused."""
+        a, b = self.ab(G.n_embd, G.n_vocab, r=256)
+        names = {"base_model.model.lm_head.lora_A.weight": a, "base_model.model.lm_head.lora_B.weight": b}
+        self.assertEqual(lora.MAX_RANK, 256)
+        self.assertEqual(len(lora.peft_modules(write_peft(self.tmp / "r256", names, r=256, alpha=256), 1.0, G)), 1)
+        with self.assertRaisesRegex(lora.AdapterError, r"r must be 1\.\.256"):
+            lora.peft_modules(write_peft(self.tmp / "r257", names, r=257, alpha=257), 1.0, G)
+
     def test_head_only_adapter_from_a_bf16_file(self):
         a, b = self.ab(G.n_embd, G.n_vocab, r=3)
         src = write_peft(self.tmp / "ml", {"base_model.model.lm_head.lora_A.weight": a,
@@ -208,7 +217,7 @@ class Convert(unittest.TestCase):
                  ({f"{PFX}.1.linear_attn.in_proj_b.lora_A.weight": a,
                    f"{PFX}.1.linear_attn.in_proj_b.lora_B.weight": b}, {}, "8 rows"),           # b has 8 rows, the model has 4 value heads
                  ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
-                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"rank_pattern": {"up_proj": 99}}, "rank_pattern"),
+                   f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"rank_pattern": {"up_proj": 999}}, "rank_pattern"),
                  ({f"{PFX}.0.mlp.shared_expert.up_proj.lora_A.weight": a,
                    f"{PFX}.0.mlp.shared_expert.up_proj.lora_B.weight": b}, {"alpha_pattern": ["up_proj"]}, "alpha_pattern")]
         for i, (tensors, cfg, why) in enumerate(cases):

@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -47,6 +48,18 @@ bool Verifier::capture(int T, std::string& err) {
     cudaGraphExec_t& exec_t = solo_exec(T);
     bool& stale_t = solo_stale(T);
     if (exec_t != nullptr && !stale_t) return true;
+    if (lora_win_ && exec_t == nullptr && lora_graph_room) {   // an adapter window's graph takes device memory nothing else counts
+        std::string room_err;
+        while (!lora_graph_room(kLoraWindowGraphBytes, room_err)) {
+            if (!evict_lw_graph(lora_win_, ar_off_, T)) {
+                basalt::log::warn("basalt verify", "adapter window graph (classes %u, %d tokens) is captured outside the LoRA arena: %s", (unsigned) lora_win_, T,
+                                  room_err.c_str());
+                break;
+            }
+            room_err.clear();
+        }
+    }
+    if (lora_win_) lw_used_[lora_win_][ar_off_][T] = ++lw_tick_;
     const bool pdl_try = basalt::kernels::pdl_requested() && !pdl_off_;
     // a window that does not capture or instantiate with programmatic dependent launch is captured again without it
     auto retry_plain = [&](const std::string& why) {
@@ -64,6 +77,8 @@ bool Verifier::capture(int T, std::string& err) {
         return false;
     }
     std::string rerr;
+    size_t free0 = 0, free1 = 0, total_b = 0;
+    if (lora_win_) (void) basalt::core::gpu_mem_info(&free0, &total_b);   // (an adapter window's graph is counted nowhere: its size is logged)
     pdl_rec_ = pdl_try;
     basalt::kernels::pdl_count() = 0;
     const bool ok = record_window(T, cs_, rerr);
@@ -93,12 +108,37 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
     const cudaError_t us = cudaStreamSynchronize(cs_);
     if (updated) return true;   // (a graph pointed at another session: no new capture to report)
+    if (lora_win_ && basalt::core::gpu_mem_info(&free1, &total_b) == cudaSuccess) {
+        const double took = (double) free0 - (double) free1;
+        basalt::log::info("basalt verify", "adapter window graph (classes %u, %d tokens): %.1f MiB of VRAM", (unsigned) lora_win_, T, took / 1048576.0);
+        lw_bytes_[lora_win_][ar_off_][T] = took > 0 ? (uint64_t) took : 0;
+        if (lora_graph_done) lora_graph_done();
+    }
     if (pdl_try)
         basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
                              "dependent launches", T, cudaGetErrorString(ue), cudaGetErrorString(us), pdl_n);
     else
         basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s)", T,
                      cudaGetErrorString(ue), cudaGetErrorString(us));
+    return true;
+}
+
+bool Verifier::evict_lw_graph(int keep_cls, int keep_ar, int keep_t) {
+    int vc = -1, va = 0, vt = 0;
+    uint64_t at = UINT64_MAX;
+    for (int c = 1; c < kLwClasses; ++c)   // (class 0 is the wide windows': a base graph)
+        for (int a = 0; a < 2; ++a)
+            for (int t = 0; t < 9; ++t) {
+                if (exec_lw_[c][a][t] == nullptr || (c == keep_cls && a == keep_ar && t == keep_t) || lw_used_[c][a][t] >= at) continue;
+                at = lw_used_[c][a][t];
+                vc = c; va = a; vt = t;
+            }
+    if (vc < 0) return false;
+    (void) cudaDeviceSynchronize();
+    cudaGraphExecDestroy(exec_lw_[vc][va][vt]);
+    exec_lw_[vc][va][vt] = nullptr;
+    stale_lw_[vc][va][vt] = false;
+    basalt::log::info("basalt verify", "adapter window graph (classes %d, %d tokens) given up for the room of another", vc, vt);
     return true;
 }
 

@@ -971,7 +971,7 @@ private:
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows
     LoraPool lora_pool_;
-    bool lora_pool_on_ = false;
+    bool lora_pool_on_ = false, lora_arena_done_ = false; std::vector<uint64_t> lora_arena_cfg_; std::string lora_arena_head_;   // (the arena: carved once before the first wake reads lend_free_; cfg = --lora-arena-mib bytes per CUDA card)
     Clock::time_point lora_t0_{}, lora_tick_at_{};
     uint64_t lora_graph_drops_ = 0;
     int init_lora_pool();
@@ -986,7 +986,7 @@ private:
                                        basalt::model::ModelSession::LoraRetired& done);
     basalt::model::Result lora_add(const std::string& name, const std::string& file, bool pin, std::string& reply);
     std::string lora_status();
-    std::string lora_devices(int bit);
+    std::string lora_devices(int bit); void lora_arena_carve_once(); uint64_t lora_arena_limit(int dev) const; void lora_arena_refuse_oversize(); bool lora_graph_room_side(int side, uint64_t bytes, std::string& e); void lora_graph_sync(int side = -1); std::vector<basalt::core::Verifier*> lora_side_verifiers(int side); uint64_t lora_graph_alive(int side);   // (lora_pool.cpp: the arena, its graph charge)
     std::vector<basalt::core::Verifier*> lora_verifiers();
 
     int init_prompt();

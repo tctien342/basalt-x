@@ -3,8 +3,9 @@
 
     lora_registry.py import-xlsx <registry.xlsx> <out.json>      the research sheet (sheets LoRA and Alias) -> registry.json
     lora_registry.py gen-serve <registry.json>                   the expanded "adapters" and "aliases" block serve.json would hold
-    lora_registry.py merge-audit <registry.json> <adapters.json> [out.json]
-                                                                 overlay the audited adapter entries (fetch + audit output) and OWNER_DECISIONS onto the registry
+    lora_registry.py merge-audit <registry.json> <adapters.json> [out.json] [--canary <canary.out>]
+                                                                 overlay the audited adapter entries (fetch + audit output) and OWNER_DECISIONS onto the
+                                                                 registry; with --canary, promote what passed it (`promote`)
 
 import-xlsx needs openpyxl (run it with an interpreter that has it, `python -I`) and nothing else; the other two need only the
 repo (they import serve.engine.lora_library for the one expansion rule the server uses). The xlsx stays the human source; the
@@ -138,7 +139,32 @@ OWNER_DECISIONS = {
 }
 
 
-def merge_audit(reg: dict, audited: dict) -> dict:
+def short_alias(name: str) -> str:
+    """The alias name as lora_gates.py canary words its rows: canary_<name without the qwen4-35b- / qwen4- prefix>."""
+    return name.replace("qwen4-35b-", "").replace("qwen4-", "")
+
+
+def promote(reg: dict, canary: str, evidence: str = "canary") -> list[str]:
+    """Promote by canary evidence (the `ROW\tcanary_<alias>\tPASS|FAIL` rows of lora_gates.py canary, text): a `testing` alias whose row
+    PASSed becomes `live` and not hidden (auto_eligible is not touched), and each `testing` adapter whose testing aliases all passed becomes
+    `live`. `rejected`/`removed`/`planned` rows and aliases stay as they are. Returns the promoted alias names."""
+    passed = set()
+    for line in canary.splitlines():
+        p = line.split("\t")
+        if len(p) >= 3 and p[0] == "ROW" and p[1].startswith("canary_") and p[1] != "canary_total" and p[2] == "PASS":
+            passed.add(p[1][len("canary_"):])
+    testing = {n: a for n, a in reg["aliases"].items() if a.get("status") == "testing"}
+    won = [n for n, a in testing.items() if short_alias(n) in passed and all(reg["adapters"].get(i, {}).get("status") in SERVED for i in a["adapters"])]
+    for n in won:
+        reg["aliases"][n]["status"], reg["aliases"][n]["hidden"] = "live", False
+    for ident, e in reg["adapters"].items():
+        refs = [n for n, a in testing.items() if ident in a["adapters"]]
+        if e.get("status") == "testing" and refs and all(n in won for n in refs):
+            e["status"], e["reason"] = "live", f"audit passed; canary passed ({evidence})"
+    return won
+
+
+def merge_audit(reg: dict, audited: dict, canary: str | None = None, evidence: str = "canary") -> dict:
     """Each audited adapter entry (its fields) laid over the registry's; a field the audit does not carry stays. `source` and
     `update` merge one level deep. `audited` is the id -> entry map, or the audit's file ({"version", "adapters": {...}}). Then the
     aliases follow their adapters (`follow_adapters`)."""
@@ -156,6 +182,8 @@ def merge_audit(reg: dict, audited: dict) -> dict:
         if ident in out["adapters"]:
             out["adapters"][ident].update(fields)
     follow_adapters(out)
+    if canary is not None:
+        promote(out, canary, evidence)
     return out
 
 
@@ -200,11 +228,21 @@ def main(argv: list[str]) -> int:
         adapters, aliases = lora_library.expand_registry(json.loads(Path(argv[1]).read_text(encoding="utf-8")))
         print(json.dumps({"adapters": adapters, "aliases": aliases}, indent=1))
         return 0
-    if len(argv) in (3, 4) and argv[0] == "merge-audit":
-        reg = json.loads(Path(argv[1]).read_text(encoding="utf-8"))
-        merged = merge_audit(reg, json.loads(Path(argv[2]).read_text(encoding="utf-8")))
-        write_json(argv[3] if len(argv) == 4 else argv[1], merged)
-        return 0
+    if argv[:1] == ["merge-audit"] and len(argv) in (3, 4, 5, 6):
+        args, canary = list(argv[1:]), None
+        if "--canary" in args:
+            i = args.index("--canary")
+            if i + 1 >= len(args):
+                print(__doc__, file=sys.stderr)
+                return 2
+            canary = (args[i + 1], Path(args[i + 1]).read_text(encoding="utf-8"))
+            del args[i:i + 2]
+        if len(args) in (2, 3):
+            reg = json.loads(Path(args[0]).read_text(encoding="utf-8"))
+            merged = merge_audit(reg, json.loads(Path(args[1]).read_text(encoding="utf-8")), canary[1] if canary else None,
+                                 f"{Path(canary[0]).parent.name}/{Path(canary[0]).name}" if canary else "canary")
+            write_json(args[2] if len(args) == 3 else args[0], merged)
+            return 0
     print(__doc__, file=sys.stderr)
     return 2
 

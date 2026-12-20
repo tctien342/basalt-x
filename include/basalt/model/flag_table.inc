@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 2a885b03f596fd124ab683551566e2e3d81089d306b36453783bde0df8632b83
+// table sha256 feafd8b8cf7974083229bc44d1e78cb8d4269b940c31bb96723f9e95c3bf994a
 // models sha256 27409313a9addd8fc6878fe9d43672ffdec8bb84d9696dfe6da0c7adc59bfab1
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -93,6 +93,7 @@ BASALT_FLAG(loop_depth, "--loop-depth", Int, false, false, 0x1, 0x0, 0, "", "", 
 BASALT_FLAG(loop_lora, "--loop-lora", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(loop_seats, "--loop-seats", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lora, "--lora", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(lora_arena_mib, "--lora-arena-mib", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lora_idle_s, "--lora-idle-s", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lora_lazy, "--lora-lazy", Switch, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(lora_pin, "--lora-pin", String, false, false, 0x1, 0x0, 0, "", "", "basalt")

@@ -258,6 +258,15 @@ void Verifier::lora_refresh() {
         basalt::log::error("basalt verify", "expert adapter on layers [%lld, %lld): %s", (long long) lb_, (long long) le_, xerr.c_str());
 }
 
+uint64_t Verifier::lora_graph_bytes() const {
+    uint64_t n = 0;
+    for (int c = 1; c < kLwClasses; ++c)
+        for (int a = 0; a < 2; ++a)
+            for (int t = 0; t < 9; ++t)
+                if (exec_lw_[c][a][t] != nullptr) n += lw_bytes_[c][a][t] != 0 ? lw_bytes_[c][a][t] : kLoraWindowGraphBytes;
+    return n;
+}
+
 void Verifier::lora_drop_graphs() {
     if (g_ == nullptr) return;
     const OnDevice on_device(device_);

@@ -2,6 +2,7 @@
 // names an adapter, unload when idle or when a load needs the room, `LORA` commands, hot ADD and RETIRE.  The decisions are
 // lora_pool.hpp's; the tables' memory is kernels/lora.hpp's (one reserved address range per adapter and device, so the
 // captured graphs' kernel parameters never change); the room comes from graph_room_side like the KV's and the graphs'.
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/lora_read.hpp"
@@ -22,6 +23,36 @@ namespace K = basalt::kernels;
 
 Result refuse(const std::string& why) { return {Status::Refused, why}; }
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+constexpr int64_t kArenaKeepFreeMib = 128;   // the carve leaves at least this free on its card
+constexpr int64_t kArenaDefaultMib[2] = {256, 112};   // CUDA0, CUDA1 (further cards: the last)
+// the free MiB of a card, read on that card
+int64_t free_mib(int dev) {
+    const basalt::core::OnDevice on(dev);
+    size_t free_b = 0, total_b = 0;
+    if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return 0;
+    }
+    return (int64_t) (free_b >> 20);
+}
+uint64_t need_mib(uint64_t b) { return b >> 20; }
+// --lora-arena-mib "A" (every card) or "A,B" (CUDA0, CUDA1): MiB; empty = the defaults.  False on a bad value.
+bool parse_arena(const std::string& s, std::vector<uint64_t>& out) {
+    out.clear();
+    if (s.empty()) {
+        out = {(uint64_t) kArenaDefaultMib[0] << 20, (uint64_t) kArenaDefaultMib[1] << 20};
+        return true;
+    }
+    std::istringstream in(s);
+    std::string part;
+    while (std::getline(in, part, ',')) {
+        if (part.empty() || part.size() > 6 || part.find_first_not_of("0123456789") != std::string::npos) return false;
+        out.push_back((uint64_t) std::stoull(part) << 20);
+    }
+    if (out.empty() || out.size() > 2) return false;
+    if (out.size() == 1) out.push_back(out[0]);
+    return true;
+}
 uint64_t total_bytes(const std::vector<K::LoraDevBytes>& v) {
     uint64_t n = 0;
     for (const auto& d : v) n += d.bytes;
@@ -54,11 +85,107 @@ int Engine::init_lora_pool() {
         en.modules = K::lora_pool_modules(bit, en.kinds);
         (loaded ? loaded_b : unloaded_b) += bytes;
     }
+    if (!parse_arena(o.lora_arena_mib, lora_arena_cfg_)) {
+        basalt::log::error("basalt serve", "--lora-arena-mib '%s': want MiB as A or A,B (CUDA0, CUDA1)", o.lora_arena_mib.c_str());
+        return 1;
+    }
     lora_pool_on_ = true;
+    lora_arena_refuse_oversize();
     lora_publish();
     basalt::log::info("basalt serve", "lora pool: %zu adapters, %.1f MiB loaded at the start, %.1f MiB on demand; idle unload after %d s",
                       names.size(), (double) loaded_b / 1048576.0, (double) unloaded_b / 1048576.0, o.lora_idle_s);
     return 0;
+}
+
+// ---- the arena.  Physical granules per card, held once (K::lora_arena_carve) before anything counts the card's free memory as the start's
+// headroom (the first slot wake's lend_free_), so a table or an adapter window graph never takes room from the expert cache: the cache's
+// layout does not depend on which adapters were loaded.  The size is --lora-arena-mib (pinned adapters' tables count in it); the carve
+// leaves at least kArenaKeepFreeMib free on the card.
+
+uint64_t Engine::lora_arena_limit(int dev) const {
+    if (const K::LoraArena a = K::lora_arena_state(dev); a.on) return a.total;
+    return lora_arena_cfg_.empty() ? 0 : lora_arena_cfg_[(size_t) std::min(dev, 1)];
+}
+
+// a registered adapter whose tables on some card exceed that card's arena can never load: it is listed as not runnable, with the reason
+void Engine::lora_arena_refuse_oversize() {
+    bool any = false;
+    for (int bit = 0; bit < LoraPool::kBits; ++bit) {
+        if (!lora_pool_.live(bit) || !lora_pool_.at(bit).runnable) continue;
+        for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
+            if (d.bytes <= lora_arena_limit(d.dev)) continue;
+            lora_pool_.at(bit).runnable = false;
+            any = true;
+            basalt::log::warn("basalt serve", "lora %s: refused, its tables need %llu MiB on CUDA%d and the arena holds %llu MiB (--lora-arena-mib)",
+                              lora_pool_.at(bit).name.c_str(), (unsigned long long) (d.bytes >> 20), d.dev, (unsigned long long) (lora_arena_limit(d.dev) >> 20));
+            break;
+        }
+    }
+    if (any && lora_arena_done_) lora_publish();
+}
+
+void Engine::lora_arena_carve_once() {
+    if (!lora_pool_on_ || lora_arena_done_) return;
+    lora_arena_done_ = true;
+    std::vector<int> devs;   // the cards that run modules of some adapter
+    std::map<int, uint64_t> xl;   // per card: the largest routed-expert slice cache of one adapter
+    for (int bit = 0; bit < LoraPool::kBits; ++bit)
+        if (lora_pool_.live(bit))
+            for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
+                if (std::find(devs.begin(), devs.end(), d.dev) == devs.end()) devs.push_back(d.dev);
+                xl[d.dev] = std::max(xl[d.dev], d.xl);
+            }
+    std::sort(devs.begin(), devs.end());
+    std::string line;
+    for (const int dev : devs) {
+        const int64_t head = free_mib(dev);   // (the free memory at the carve: what the base consumers left)
+        uint64_t want = lora_arena_cfg_[(size_t) std::min(dev, 1)];
+        if (o.lora_arena_mib.empty()) want += xl[dev];   // (the default size is for the dense tables and graphs; an expert adapter's slice cache comes on top)
+        const uint64_t cap = (uint64_t) std::max<int64_t>(0, head - kArenaKeepFreeMib) << 20;
+        if (want > cap) {
+            basalt::log::warn("basalt serve", "lora arena on CUDA%d: %llu MiB asked, %lld MiB free leave %llu MiB after the %lld MiB floor", dev,
+                              (unsigned long long) (want >> 20), (long long) head, (unsigned long long) (cap >> 20), (long long) kArenaKeepFreeMib);
+            want = cap;
+        }
+        std::string e;
+        const uint64_t got = K::lora_arena_carve(dev, want, e);
+        if (!e.empty()) basalt::log::warn("basalt serve", "lora arena on CUDA%d: %s", dev, e.c_str());
+        line += (line.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(dev) + " " + std::to_string(got >> 20) + " MiB";
+        lora_arena_head_ += (lora_arena_head_.empty() ? "" : "/") + std::to_string(head);
+    }
+    basalt::log::info("basalt serve", "lora arena: %s (headroom %s MiB)", line.c_str(), lora_arena_head_.c_str());
+    lora_arena_refuse_oversize();   // (a card that could not give what was asked)
+}
+
+std::vector<basalt::core::Verifier*> Engine::lora_side_verifiers(int side) {
+    if (side <= 0) return {&ver, &ver_same, &ver_b};
+    return {&stages[(size_t) side - 1]->ver, &stages[(size_t) side - 1]->ver_b};
+}
+
+// the device memory the adapter window graphs alive on `side` took
+uint64_t Engine::lora_graph_alive(int side) {
+    uint64_t alive = 0;
+    for (basalt::core::Verifier* v : lora_side_verifiers(side)) alive += v->lora_graph_bytes();
+    return alive;
+}
+
+// an adapter window graph about to be captured on `side`: the arena must be able to hold the graphs alive plus this one (short of that the
+// caller gives up its least lately used graph and asks again).  Nothing is taken yet: the capture allocates, then lora_graph_sync releases
+// as many arena granules as the graph measured, so the card's free memory ends where it began.
+bool Engine::lora_graph_room_side(int side, uint64_t bytes, std::string& e) {
+    lora_arena_carve_once();
+    const int dev = stage_device((size_t) side);
+    if (K::lora_arena_fits_graphs(dev, lora_graph_alive(side) + bytes)) return true;
+    e = "no room in the LoRA arena on CUDA" + std::to_string(dev) + " for an adapter window graph";
+    return false;
+}
+
+// (after a capture and at a tick) the arena's graph charge follows the graphs that are alive: a captured graph's pages leave the arena,
+// an evicted or dropped one's come back
+void Engine::lora_graph_sync(int side) {
+    if (!lora_arena_done_) return;
+    for (int k = 0; k <= (int) stages.size(); ++k)
+        if (side < 0 || side == k) (void) K::lora_arena_graphs(stage_device((size_t) k), lora_graph_alive(k));
 }
 
 void Engine::lora_publish() { K::lora_register(lora_pool_.names(), lora_pool_.requestable()); }
@@ -88,26 +215,31 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
     const auto t0 = Clock::now();
     std::vector<int> mapped_devs;
     uint64_t bytes = 0;
-    int last_dev = 0;
+    std::string where;   // "MiB on CUDAd" per device
     const auto undo = [&] {
         std::string ignore;
         for (const int d : mapped_devs) {
             const basalt::core::OnDevice on(d);
             (void) K::lora_pool_unmap(bit, d, ignore);
         }
-        regrow_due_ = true;
     };
+    lora_arena_carve_once();
     for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
         if (d.mapped >= d.bytes) continue;
-        int side = 0;
-        for (int s = 0; s <= (int) stages.size(); ++s)
-            if (stage_device((size_t) s) == d.dev) side = s;
+        const uint64_t need = d.bytes - d.mapped;
         for (;;) {
+            // the table comes out of the card's arena and nowhere else: short of free granules the least lately used idle adapter goes, else the
+            // request is refused
+            const K::LoraArena a = K::lora_arena_state(d.dev);
             std::string why;
-            const std::string what = "adapter " + name;
-            if (graph_room_side(kv_side(side), d.bytes - d.mapped, why, what.c_str())) {
+            if (a.on && need <= a.free) {
                 const basalt::core::OnDevice on(d.dev);
                 if (K::lora_pool_map(bit, d.dev, why)) break;
+            } else if (!a.on) {
+                why = "the arena on CUDA" + std::to_string(d.dev) + " is not held";
+            } else {
+                why = "the arena on CUDA" + std::to_string(d.dev) + " has " + std::to_string(a.free >> 20) + " of " + std::to_string(a.total >> 20) +
+                      " MiB free, " + std::to_string(need >> 20) + " MiB wanted";
             }
             const int v = lora_pool_.victim(busy, protect | (1u << bit));
             if (v < 0) {
@@ -124,12 +256,18 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
         }
         mapped_devs.push_back(d.dev);
         bytes += d.bytes;
-        last_dev = d.dev;
+        where += (where.empty() ? "" : ", ") + std::to_string(need_mib(need)) + " MiB on CUDA" + std::to_string(d.dev);
     }
     const double ms = ms_since(t0), waited = ms_since(since);
     lora_pool_.note_loaded(bit, ms, waited, total_bytes(K::lora_pool_devices(bit)), lora_now());
-    basalt::log::info("basalt serve", "lora %s: loaded %.1f MiB on CUDA%d in %.1f ms (waited %.1f ms)", name.c_str(),
-                      (double) bytes / 1048576.0, last_dev, ms, waited);
+    std::string used;   // the arenas after the load: used of total, per card
+    for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
+        const K::LoraArena a = K::lora_arena_state(d.dev);
+        used += (used.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(d.dev) + " " + std::to_string((a.total - a.free - a.graphs) >> 20) + " of " +
+                std::to_string(a.total >> 20);
+    }
+    basalt::log::info("basalt serve", "lora %s: loaded %.1f MiB (%s) in the arena (used %s MiB) in %.1f ms (waited %.1f ms)", name.c_str(),
+                      (double) bytes / 1048576.0, where.c_str(), used.c_str(), ms, waited);
     return true;
 }
 
@@ -157,7 +295,6 @@ bool Engine::lora_unload_bit(int bit, const char* why, std::string& e) {
     const std::string name = en.name;
     if (!unmap_all(bit, e, [this](std::string& er) { return kv_drain(er); })) return false;
     lora_pool_.note_unloaded(bit);
-    regrow_due_ = true;   // the expert cache maps the room again at a round boundary (room_take)
     basalt::log::info("basalt serve", "lora %s: unloaded %.1f MiB (%s)", name.c_str(), (double) b / 1048576.0, why);
     return true;
 }
@@ -188,7 +325,6 @@ void Engine::lora_retire_end(int bit, basalt::model::ModelSession::LoraRetired& 
     const bool kv = ((K::lora_kv_mask() >> bit) & 1u) != 0;
     K::lora_pool_forget(bit);
     lora_pool_.freed(bit);
-    regrow_due_ = true;
     lora_publish();
     done.bits |= 1u << bit;
     if (kv) done.kv |= 1u << bit;
@@ -199,6 +335,7 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
     lora_tick_at_ = Clock::now() + std::chrono::seconds(1);
     const double now = lora_now();
     lora_pool_.touch(busy, now);
+    lora_graph_sync();
     for (uint32_t m = lora_pool_.idle(now, (double) o.lora_idle_s, busy); m != 0; m &= m - 1) {
         std::string e;
         const int bit = __builtin_ctz(m);
@@ -331,6 +468,12 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
         ++lora_graph_drops_;
     }
     if (!ok) return refuse("LORA ADD " + name + ": " + e);
+    for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {   // registration: the arena of every card it runs on must hold it
+        if (d.bytes <= lora_arena_limit(d.dev)) continue;
+        K::lora_pool_forget(bit);
+        return refuse("LORA ADD " + name + ": its tables need " + std::to_string(d.bytes >> 20) + " MiB on CUDA" + std::to_string(d.dev) +
+                      " and the arena holds " + std::to_string(lora_arena_limit(d.dev) >> 20) + " MiB (--lora-arena-mib)");
+    }
     const uint64_t bytes = total_bytes(K::lora_pool_devices(bit));
     lora_pool_.add(bit, name, file, true, pin, bytes, lora_now());
     LoraPool::Entry& en = lora_pool_.at(bit);
