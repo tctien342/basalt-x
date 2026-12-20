@@ -65,6 +65,8 @@ struct LoopPiece {
     float* s0 = nullptr;          ///< pass 0: written at core_le when write_sprev and s0 is set; loop_cd reads it (semantics 2 has no LoopCD: null)
     bool write_sprev = false;     ///< at core_le (the piece contains layer core_le - 1): rows -> s_prev (pass 0: also s0)
     bool loop_cd = false;         ///< at core_le, after write_sprev: rows <- loop_cd(rows, s0)
+    void* scratch = nullptr;      ///< the loop ops' scratch (`kernels::loop_scratch_bytes(rows of the run)`, device, semantics 1 only) for a prompt path whose
+                                  ///< layouts carve none (`--exp loop_p1=1`: the looped read owns it); null: the layout's own (set_loop_scratch)
     bool last = false;            ///< the piece ends at the model's last layer (needs le == n_layers and no successor stage):
                                   ///< the chunk then ends as a plain last stage (on_stage_chunk, on_chunk); any other piece ends silently
 };
@@ -157,6 +159,7 @@ public:
     /// (`kernels::loop_scratch_bytes(chunk)`) after their buffers; off (the default): layouts and byte counts are unchanged.
     /// Call once before sizing/init.  Needed by any prefill that runs a piece with loop ops (pass >= 1, loop_cd).  `semantics`
     /// is the loop file's (1 Looped-Qwen4, 2 Looped FN): semantics 2 also carves the rows of one mixer's deltas.
+    /// Not called under `--exp loop_p1=1`: layouts then stay the loop-free ones and a looped read hands its scratch in `LoopPiece::scratch`.
     static void set_loop_scratch(bool on, int semantics = 1);
 
     /// The share of the streamed experts' bytes DMA-able straight from pinned RAM (1 = all); sizes the prompt path's
