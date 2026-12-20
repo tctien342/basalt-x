@@ -1,5 +1,6 @@
 // src/program/serve/session_request.cpp - a session server request's decode: a window's drafts, its run, the accepts and
 // the commit, and the request flow's hooks.
+#include "basalt/core/diag.hpp"
 #include "session_runtime.hpp"
 
 namespace basalt::program::serve {
@@ -294,8 +295,12 @@ Flow SessionRequest::restore_image() {
 
 void SessionRequest::retain_image() {
     if (rt_.session().reuses_restored_cells()) {
-        // Physically restored buffers take priority over the optional fresh-allocation reserve.
-        if (rt_.o.conversation_cache_prefault_mib > 0) rt_.shed_park_pool();
+        // Physically restored buffers take priority over the optional fresh-allocation reserve.  `--exp park_pool_keep=1`
+        // (q4n-tune): the reserve stays while RAM admits it (check_park_pool_ram sheds it otherwise) - shedding it here
+        // made the next park fault fresh pages (a 30K park 685-802 ms instead of ~160 ms) and the shed sat in the TTFT.
+        if (rt_.o.conversation_cache_prefault_mib > 0 &&
+            !(basalt::core::exp_flag("park_pool_keep", 0) != 0 && rt_.check_park_pool_ram()))
+            rt_.shed_park_pool();
         rt_.conversations->retain(std::move(incoming->kv), (int64_t) runtime_.live.size(), {}, &rt_.session());
     }
 }
