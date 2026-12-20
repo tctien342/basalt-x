@@ -64,7 +64,7 @@ int main() {
     { File f; f.header(0); refused(f, "refused: no modules"); }
     { File f; f.header(1).module(99, 0, 2, N, V, 1.0f); refused(f, "refused: an unknown kind"); }
     { File f; f.header(1).module(lora::kHead, -1, 0, N, V, 1.0f); refused(f, "refused: rank 0"); }
-    { File f; f.header(1).module(lora::kHead, -1, 65, N, V, 1.0f); refused(f, "refused: rank above 64"); }
+    { File f; f.header(1).module(lora::kHead, -1, 257, N, V, 1.0f); refused(f, "refused: rank above 256"); }
     { File f; f.header(1).module(lora::kHead, -1, 2, N + 1, V, 1.0f); refused(f, "refused: a head of another width"); }
     { File f; f.header(1).module(lora::kHead, 3, 2, N, V, 1.0f); refused(f, "refused: a head with a layer"); }
     { File f; f.header(1).module(lora::kQ, (int32_t) L, 2, N, 16, 1.0f); refused(f, "refused: a layer past the model"); }

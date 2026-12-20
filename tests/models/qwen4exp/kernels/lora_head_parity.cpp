@@ -317,12 +317,14 @@ static int layer_modules() {
     std::vector<LoraModuleHost> ga = {make(7, 6, 0, 16, 2560, 48, 2.0f), make(7, 6, 3, 16, 2560, 48, 0.5f)};
     std::vector<LoraModuleHost> gb = {make(8, 6, 3, 12, 2560, 48, 1.5f)};
     std::vector<LoraModuleHost> rt = {make(13, 7, 0, 16, 2560, 512, 2.0f), make(13, 7, 3, 8, 2560, 512, 1.0f)};
+    // rank 256 (bit 6) beside rank 64 (bit 2) in one module: the packed rank 320 (the scratch, the down grid's columns, the up tiles)
+    std::vector<LoraModuleHost> wide = {make(4, 9, 6, 256, 4096, 2048, 0.5f), make(4, 9, 2, 64, 4096, 2048, 1.5f)};
     std::vector<LoraModuleHost> all = qkv;
-    for (const auto* g : {&z, &o, &down, &k, &vv, &ga, &gb, &rt}) all.insert(all.end(), g->begin(), g->end());
+    for (const auto* g : {&z, &o, &down, &k, &vv, &ga, &gb, &rt, &wide}) all.insert(all.end(), g->begin(), g->end());
     std::string err;
     if (!lora_layer_set(all, err) || !lora_layer_replicate(0, 40, err)) { std::printf("FAIL layer setup: %s\n", err.c_str()); return 1; }
     const int gdn_kinds[] = {5, 6, 9};
-    if (lora_layer_mask(0, 1) != 0x9u || lora_layer_mask(1, 4) != 0xAu || lora_kv_mask() != 0xBu || !lora_module_on(12, 5) ||
+    if (lora_layer_mask(0, 1) != 0x9u || lora_layer_mask(1, 4) != 0xAu || lora_kv_mask() != 0x4Fu || !lora_module_on(12, 5) ||
         lora_module_on(12, 4) || lora_kind_mask(gdn_kinds, 3, 0, 40) != 0x9u || lora_kind_mask(gdn_kinds, 3, 1, 40) != 0) {
         std::printf("FAIL layer masks\n");
         return 1;
@@ -352,7 +354,183 @@ static int layer_modules() {
     f += layer_case("router, FP16 chunk of 40, uniform 0x9", 13, 7, kLoraInF16, 40, nullptr, 0x9, rt, rng);
     f += layer_case("router, FP16 chunk of 200, uniform 0x8 (row kernels)", 13, 7, kLoraInF16, 200, nullptr, 0x8, rt, rng);
     f += layer_case("router, uniform without its bits", 13, 7, kLoraInF32, 6, nullptr, 0x2, rt, rng);
+    const uint32_t mw[6] = {0x0, 0x40, 0x4, 0x44, 0x1, 0x40};
+    std::vector<uint32_t> mw40(64);
+    for (int t = 0; t < 64; ++t) mw40[(size_t) t] = ((t % 3) == 0 ? 0x40u : 0u) | ((t % 4) == 1 ? 0x4u : 0u) | ((t % 5) == 0 ? 0x1u : 0u);
+    f += layer_case("rank 256 + 64 o_proj, FP32 rows, per-row masks", 4, 9, kLoraInF32, 6, mw, 0, wide, rng);
+    f += layer_case("rank 256 + 64 o_proj, 40 per-row masks", 4, 9, kLoraInF32, 40, mw40.data(), 0, wide, rng);
+    f += layer_case("rank 256 + 64 o_proj, FP16 chunk of 40, uniform 0x44", 4, 9, kLoraInF16, 40, nullptr, 0x44, wide, rng);
+    f += layer_case("rank 256 + 64 o_proj, FP16 chunk of 90 (row kernels), uniform 0x40", 4, 9, kLoraInF16, 90, nullptr, 0x40, wide, rng);
     f += ab_cases(ga, gb, m6, m40.data(), rng);
+    return f;
+}
+
+
+// ---- the pool (`--lora-lazy`): run as `lora_head_parity --pool`, its own process (the pool is chosen before any adapter is set).
+// load -> apply -> unload -> reload -> apply is bit-identical; a captured graph survives the unload and the reload (the tables' addresses
+// never change); a hot ADD changes the layouts (the old adapters' rows stay bit-identical, the new one is exact, a graph captured again
+// matches the eager launch); a forgotten bit is reused by another adapter; rows whose masks lack a bit never touch its (unmapped) tables.
+namespace {
+struct PoolRun {
+    int N, V, T;
+    std::vector<float> x, y;
+    float *dx = nullptr, *dy = nullptr, *ds = nullptr;
+    uint32_t* dm = nullptr;
+    PoolRun(int n, int v, int t, uint32_t seed, const std::vector<uint32_t>& masks) : N(n), V(v), T(t) {
+        std::mt19937 rng(seed);
+        std::normal_distribution<float> nd(0.0f, 1.0f);
+        x.resize((size_t) T * N);
+        y.resize((size_t) T * V);
+        for (auto& e : x) e = nd(rng);
+        for (auto& e : y) e = nd(rng);
+        cudaMalloc(&dx, x.size() * 4);
+        cudaMalloc(&dy, y.size() * 4);
+        cudaMalloc(&ds, (size_t) std::max(lora_scratch_floats(T), lora_head_scratch_floats(T)) * 4);
+        cudaMalloc(&dm, (size_t) T * 4);
+        cudaMemcpy(dx, x.data(), x.size() * 4, cudaMemcpyHostToDevice);
+        cudaMemcpy(dm, masks.data(), (size_t) T * 4, cudaMemcpyHostToDevice);
+    }
+    ~PoolRun() { cudaFree(dx); cudaFree(dy); cudaFree(ds); cudaFree(dm); }
+    void reset() { cudaMemcpy(dy, y.data(), y.size() * 4, cudaMemcpyHostToDevice); }
+    std::vector<float> out() {
+        std::vector<float> o(y.size());
+        cudaMemcpy(o.data(), dy, o.size() * 4, cudaMemcpyDeviceToHost);
+        return o;
+    }
+    std::vector<float> eager(int kind, int layer) {
+        reset();
+        lora_apply(kind, layer, dx, nullptr, kLoraInF32, dy, T, dm, 0, ds, nullptr);
+        cudaDeviceSynchronize();
+        return out();
+    }
+    cudaGraphExec_t capture(int kind, int layer) {
+        cudaStream_t st;
+        cudaStreamCreate(&st);
+        cudaGraph_t gr;
+        cudaGraphExec_t ex = nullptr;
+        cudaStreamBeginCapture(st, cudaStreamCaptureModeThreadLocal);
+        lora_apply(kind, layer, dx, nullptr, kLoraInF32, dy, T, dm, 0, ds, st);
+        cudaStreamEndCapture(st, &gr);
+        cudaGraphInstantiate(&ex, gr, 0);
+        cudaGraphDestroy(gr);
+        cudaStreamDestroy(st);
+        return ex;
+    }
+    std::vector<float> replay(cudaGraphExec_t ex) {
+        reset();
+        cudaGraphLaunch(ex, nullptr);
+        cudaDeviceSynchronize();
+        return out();
+    }
+};
+bool same_bits(const std::vector<float>& a, const std::vector<float>& b) {
+    return a.size() == b.size() && std::memcmp(a.data(), b.data(), a.size() * 4) == 0;
+}
+}  // namespace
+
+static int pool_cases() {
+    std::mt19937 rng(23);
+    std::normal_distribution<float> nd(0.0f, 1.0f);
+    auto make = [&](int kind, int layer, int bit, int rank, int in, int out, float scale) {
+        LoraModuleHost m;
+        m.kind = kind; m.layer = layer; m.bit = bit; m.rank = rank; m.in = in; m.out = out; m.scale = scale;
+        m.a.resize((size_t) rank * in);
+        m.b.resize((size_t) out * rank);
+        for (auto& x : m.a) x = to_bf16(0.02f * nd(rng));
+        for (auto& x : m.b) x = to_bf16(nd(rng));
+        return m;
+    };
+    const int N = 2048, V = 3072, HV = 4096;
+    std::string err;
+    int f = 0;
+    auto check = [&](bool ok, const char* what) {
+        std::printf("%s   pool: %s\n", ok ? "ok" : "FAIL", what);
+        f += ok ? 0 : 1;
+    };
+    lora_pool_enable(256, 48);
+    std::vector<LoraModuleHost> qkv = {make(5, 0, 0, 32, N, V, 2.0f), make(5, 0, 3, 16, N, V, 0.5f)};
+    std::vector<LoraModuleHost> all = qkv;
+    all.push_back(make(4, 3, 0, 16, 4096, N, 1.0f));
+    LoraHeadHost hd;
+    hd.bit = 0; hd.rank = 16; hd.scale = 1.5f;
+    hd.a.resize((size_t) 16 * N);
+    hd.b.resize((size_t) HV * 16);
+    for (auto& x : hd.a) x = to_bf16(0.02f * nd(rng));
+    for (auto& x : hd.b) x = to_bf16(nd(rng));
+    if (!lora_head_set({hd}, N, HV, err) || !lora_layer_set(all, err)) { std::printf("FAIL pool setup: %s\n", err.c_str()); return 1; }
+    lora_pool_boot(0);
+    lora_pool_seal();
+    int dev = 0;
+    cudaGetDevice(&dev);
+    if (!lora_head_replicate(N, HV, err) || !lora_layer_replicate(0, 40, err)) { std::printf("FAIL pool replicate: %s\n", err.c_str()); return 1; }
+    auto mapped = [&](int bit) {
+        uint64_t m = 0;
+        for (const auto& d : lora_pool_devices(bit)) m += d.mapped;
+        return m;
+    };
+    check(!lora_pool_devices(0).empty() && lora_pool_devices(0)[0].bytes > 0 && mapped(0) == 0 && mapped(3) == 0, "nothing is backed after the start (bytes known, 0 mapped)");
+    check(lora_pool_map(0, dev, err) && lora_pool_map(3, dev, err) && mapped(0) > 0 && mapped(3) > 0, "load bits 0 and 3");
+    const std::vector<uint32_t> masks = {0x0, 0x1, 0x8, 0x9, 0x2, 0x1};
+    const int T = 6;
+    f += layer_case("pooled gdn qkv vs FP64, per-row masks", 5, 0, kLoraInF32, T, masks.data(), 0, qkv, rng);
+    PoolRun run(N, V, T, 5, masks);
+    const std::vector<float> first = run.eager(5, 0);
+    cudaGraphExec_t ex = run.capture(5, 0);
+    check(same_bits(run.replay(ex), first), "a captured graph replays the eager result");
+    std::string e2;
+    check(lora_pool_unmap(0, dev, e2) && mapped(0) == 0, "unload bit 0 (VRAM back)");
+    // (bit 3 rows only: nothing reads bit 0's tables)
+    PoolRun only3(N, V, T, 6, {0x8, 0x8, 0x0, 0x8, 0x0, 0x8});
+    check(cudaDeviceSynchronize() == cudaSuccess && same_bits(only3.eager(5, 0), only3.eager(5, 0)) && cudaGetLastError() == cudaSuccess,
+          "rows without bit 0 run with its tables unmapped (no fault)");
+    check(lora_pool_map(0, dev, err) && mapped(0) > 0, "reload bit 0");
+    check(same_bits(run.eager(5, 0), first), "load -> apply -> unload -> reload -> apply: bit-identical");
+    check(same_bits(run.replay(ex), first), "the graph captured before the unload still replays it after the reload (fixed addresses)");
+    // the head's tables (bit 0) come and go the same way
+    {
+        PoolRun h(N, HV, T, 9, masks);
+        const auto apply = [&](PoolRun& r) {
+            r.reset();
+            lora_head_apply(r.dy, r.dx, T, r.dm, r.ds, nullptr);
+            cudaDeviceSynchronize();
+            return r.out();
+        };
+        const std::vector<float> a = apply(h);
+        PoolRun no0(N, HV, T, 10, {0x8, 0x2, 0x0, 0x8, 0x2, 0x0});   // (rows without bit 0)
+        check(lora_pool_unmap(0, dev, err) && mapped(0) == 0, "unload bit 0 (layers and head)");
+        const std::vector<float> n1 = apply(no0);
+        check(cudaGetLastError() == cudaSuccess && same_bits(n1, no0.y), "head rows without bit 0 stay as they were with its tables unmapped");
+        check(lora_pool_map(0, dev, err), "reload bit 0 (layers and head)");
+        check(same_bits(apply(h), a), "head: load -> apply -> unload -> reload -> apply: bit-identical");
+    }
+    // hot ADD: a new adapter with a module in the same projection (the layouts change)
+    std::vector<LoraModuleHost> add = {make(5, 0, 5, 24, N, V, 1.25f)};
+    std::vector<LoraModuleHost> add_copy = add;
+    bool changed = false;
+    check(lora_pool_add(add, 5, err, changed) && changed, "ADD bit 5 (a module in layer 0's qkv: the layout changes)");
+    check(lora_pool_map(5, dev, err), "load bit 5");
+    std::vector<LoraModuleHost> three = qkv;
+    three.push_back(add_copy[0]);
+    const std::vector<uint32_t> masks5 = {0x0, 0x1, 0x20, 0x29, 0x2, 0x21};
+    f += layer_case("after ADD, gdn qkv of three adapters vs FP64", 5, 0, kLoraInF32, T, masks5.data(), 0, three, rng);
+    check(same_bits(run.eager(5, 0), first), "after ADD the old adapters' rows are bit-identical");
+    cudaGraphExec_t ex2 = run.capture(5, 0);
+    PoolRun r5(N, V, T, 5, masks5);
+    check(same_bits(r5.replay(r5.capture(5, 0)), r5.eager(5, 0)), "a graph captured after the ADD matches the eager launch (bit 5 rows included)");
+    cudaGraphExecDestroy(ex);
+    cudaGraphExecDestroy(ex2);
+    // retire bit 3 and give the bit to another adapter
+    lora_pool_unmap(3, dev, err);
+    lora_pool_forget(3);
+    std::vector<LoraModuleHost> re = {make(5, 0, 3, 8, N, V, 3.0f)};
+    std::vector<LoraModuleHost> re_copy = re;
+    check(lora_pool_add(re, 3, err, changed) && changed && lora_pool_map(3, dev, err), "bit 3 reused by another adapter");
+    std::vector<LoraModuleHost> reuse = {qkv[0], re_copy[0], add_copy[0]};
+    f += layer_case("after the bit's reuse, gdn qkv vs FP64", 5, 0, kLoraInF32, T, masks5.data(), 0, reuse, rng);
+    // a module on a layer no device runs
+    check(!lora_pool_add({make(2, 40, 8, 8, N, 512, 1.0f)}, 8, err, changed) && !changed, "ADD of a module on a layer no device runs is refused, nothing changes");
+    for (uint32_t b : {0u, 3u, 5u}) lora_pool_unmap((int) b, dev, err);
+    check(cudaDeviceSynchronize() == cudaSuccess, "all unloaded");
     return f;
 }
 
@@ -416,13 +594,14 @@ int main(int argc, char** argv) {
         return 77;
     }
     if (argc > 1 && std::strcmp(argv[1], "--bench") == 0) return bench();
-    const int N = 2048, V = 50021, T = 6;
+    if (argc > 1 && std::strcmp(argv[1], "--pool") == 0) return pool_cases() == 0 ? 0 : 1;
+    const int N = 2048, V = 50021, T = 8;
     std::mt19937 rng(7);
     std::normal_distribution<float> nd(0.0f, 1.0f);
-    std::vector<LoraHeadHost> ad(2);
-    const int bits[2] = {0, 3}, ranks[2] = {29, 16};
-    const float scales[2] = {1.0f, 2.5f};
-    for (int i = 0; i < 2; ++i) {
+    std::vector<LoraHeadHost> ad(3);
+    const int bits[3] = {0, 3, 6}, ranks[3] = {29, 16, 256};   // (256: styletune's lm_head variant, the widest rank)
+    const float scales[3] = {1.0f, 2.5f, 0.75f};
+    for (int i = 0; i < 3; ++i) {
         ad[i].bit = bits[i];
         ad[i].rank = ranks[i];
         ad[i].scale = scales[i];
@@ -437,8 +616,8 @@ int main(int argc, char** argv) {
         std::printf("FAIL setup: %s\n", err.c_str());
         return 1;
     }
-    if (lora_head_mask() != 0x9u) { std::printf("FAIL mask\n"); return 1; }
-    const uint32_t masks[T] = {0x0, 0x1, 0x8, 0x9, 0x2 /* a bit with no head module */, 0x1};
+    if (lora_head_mask() != 0x49u) { std::printf("FAIL mask\n"); return 1; }
+    const uint32_t masks[T] = {0x0, 0x1, 0x8, 0x9, 0x2 /* a bit with no head module */, 0x1, 0x40, 0x49};
     std::vector<float> h((size_t) T * N), logits((size_t) T * V);
     for (auto& x : h) x = nd(rng);
     for (auto& x : logits) x = nd(rng);
@@ -461,7 +640,7 @@ int main(int argc, char** argv) {
     double worst = 0.0;
     for (int t = 0; t < T; ++t) {
         std::vector<double> ref(logits.begin() + (size_t) t * V, logits.begin() + (size_t) (t + 1) * V);
-        for (int i = 0; i < 2; ++i) {
+        for (int i = 0; i < 3; ++i) {
             if (!((masks[t] >> host[i].bit) & 1u)) continue;
             std::vector<double> u((size_t) host[i].rank);
             for (int j = 0; j < host[i].rank; ++j) {
@@ -475,7 +654,7 @@ int main(int argc, char** argv) {
                 ref[(size_t) v] += s;
             }
         }
-        const bool none = (masks[t] & 0x9u) == 0;
+        const bool none = (masks[t] & 0x49u) == 0;
         for (int v = 0; v < V; ++v) {
             const float got = out[(size_t) t * V + v];
             if (none) {
