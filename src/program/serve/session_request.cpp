@@ -300,7 +300,7 @@ void SessionRequest::retain_image() {
         // made the next park fault fresh pages (a 30K park 685-802 ms instead of ~160 ms) and the shed sat in the TTFT.
         if (rt_.o.conversation_cache_prefault_mib > 0 &&
             !(basalt::core::exp_flag("park_pool_keep", 0) != 0 && rt_.check_park_pool_ram()))
-            rt_.shed_park_pool();
+            rt_.shed_park_pool("retain_image");
         rt_.conversations->retain(std::move(incoming->kv), (int64_t) runtime_.live.size(), {}, &rt_.session());
     }
 }

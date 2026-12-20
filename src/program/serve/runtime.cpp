@@ -80,9 +80,11 @@ void Runtime::finish_park_prefault(bool keep) {
     else if (closed_bytes != 0) basalt::platform::release_free_heap();
 }
 
-bool Runtime::shed_park_pool() {
+bool Runtime::shed_park_pool(const char* why) {
     park_prefault_idle_ = false;
     if (!park_prefault_ && !park_pool_active()) return false;
+    if (why != nullptr && basalt::core::exp_flag("park_timing", 0) != 0)
+        basalt::log::info("basalt serve", "park KV: pool shed (%s), %zu MiB", why, conversations ? conversations->segment_pool().bytes() >> 20 : 0);
     finish_park_prefault(false);
     conversations->segment_pool().clear();
     report_park_pool();
@@ -108,7 +110,7 @@ bool Runtime::check_park_pool_ram() {
     basalt::core::Admission room;
     if (capture_admit(0, untiered_park_floor(), &room)) return true;
     if (room.check == basalt::core::AdmitCheck::BelowGuard) shed_if_low();
-    else shed_park_pool();
+    else shed_park_pool("ram_check");
     return false;
 }
 
@@ -222,7 +224,7 @@ void Runtime::prefault_during_idle() {
     if (!park_prefault_idle_ || bs.size() != 1) return;
     if (bs.front().cached) set_park_prefault_target((int64_t) bs.front().ids.size(), true);
     else if (live_ok) set_park_prefault_target((int64_t) live.size(), true);
-    else shed_park_pool();
+    else shed_park_pool("idle_nolive");
 }
 
 int Runtime::next_idle_line(int ms) {
@@ -246,7 +248,7 @@ void Runtime::start_guard() {
     // RAM guard does not flag a dip that the load itself caused: parked conversations,
     // checkpoint blocks kept for reuse and the free heap.
     if (basalt::platform::available_memory() < guard_floor && conversations) {
-        shed_park_pool();
+        shed_park_pool("startup");
         const size_t parked = conversations->size();
         const size_t freed = conversations->clear();
         size_t to_disk = 0;
@@ -298,7 +300,7 @@ void Runtime::shed_if_low() {
         return;
     }
     const uint64_t drop = basalt::platform::ram_guard_drops();
-    if (shed_park_pool()) park_shed_drop_ = drop;
+    if (shed_park_pool("pressure")) park_shed_drop_ = drop;
     if (park_shed_drop_ == drop) {
         basalt::core::Admission room;
         (void) capture_admit(0, untiered_park_floor(), &room);

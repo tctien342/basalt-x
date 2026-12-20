@@ -124,7 +124,7 @@ bool SessionRuntime::park_idle_slot(int b) {
     bool to_ram = keep && conversations->enabled() && capture_admit(
         cell_est - std::min(cell_est, warm_credit) + park_prefault_inflight_bytes(), floor);
     if (keep && conversations->enabled() && !to_ram) {
-        shed_park_pool();
+        shed_park_pool("slot_park_admit");
         to_ram = capture_admit_shedding(cell_est + park_prefault_inflight_bytes(), floor);
     }
     double& noted = b >= 0 ? bs[(size_t) b].park_noted : solo_park_noted;

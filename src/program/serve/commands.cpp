@@ -284,7 +284,7 @@ Flow Runtime::dispatch() {
         if (batch_on()) verr = "VRAM: not while batch slots are decoding";
         else {
             const BusyScope busy_scope("vram");
-            shed_park_pool();
+            shed_park_pool("command");
             vram_command(line, verr, false);
         }
         if (!verr.empty()) std::printf("ERR %s\n", verr.c_str());
@@ -322,7 +322,7 @@ Flow Runtime::dispatch() {
             }
             void model(bool down, std::string& err, std::string& reply) {
                 const BusyScope busy_scope(down ? "sleep" : "wake");
-                if (down) rt.shed_park_pool();
+                if (down) rt.shed_park_pool("command_down");
                 rt.sleep_command(down, err, reply);
             }
             // asleep, the driver holds the engine's GPU state in RAM until the wake: the RAM guard judges no reading

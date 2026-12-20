@@ -158,7 +158,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     const size_t warm_credit = park_warm_credit(tokens, active_slot());
     bool to_ram = keep && capture_admit(est - std::min(est, warm_credit) + park_prefault_inflight_bytes(), floor);
     if (keep && !to_ram) {
-        shed_park_pool();
+        shed_park_pool("pool_back_admit");
         to_ram = capture_admit_shedding(est + park_prefault_inflight_bytes(), floor);
     }
     size_t bytes = 0;

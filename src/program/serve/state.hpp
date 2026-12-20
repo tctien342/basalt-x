@@ -160,7 +160,7 @@ public:
     void prefault_during_idle();
     // Signal the worker to stop before prompt reads and parks, without waiting for it.
     void finish_park_prefault(bool keep);
-    bool shed_park_pool();
+    bool shed_park_pool(const char* why = nullptr);   ///< why: a tag logged with --exp park_timing=1
     void report_park_pool();
     size_t park_prefault_inflight_bytes() const;
     int next_idle_line(int ms);
@@ -615,7 +615,9 @@ public:
     /// Clears the solo session's bookkeeping (or its stashed SoloBook while an in-slot request works on slot > 0).
     /// Must be called whenever slot 0's KV cells are trimmed to 0 / evicted so no stale checkpoints survive in `checks`.
     void clear_solo_book() {
-        shed_park_pool();
+        // (--exp park_pool_keep=1: the tiered cache's reserve is one across the slots, not slot 0's: it stays)
+        if (!(basalt::core::exp_flag("park_pool_keep", 0) != 0 && conversations && conversations->enabled()))
+            shed_park_pool("solo_book");
         if (solo_out != nullptr) {
             solo_out->live.clear();
             solo_out->live_imgs.clear();

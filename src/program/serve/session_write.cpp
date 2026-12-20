@@ -224,7 +224,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     size_t warm_credit = park_warm_credit(positions, active_slot());
     if (conversations->peek_reuse(&session())) {
         // Restored buffers save D2H copies. Do not credit warm segments they will not consume.
-        shed_park_pool();
+        shed_park_pool("park_reuse");
         warm_credit = 0;
     }
     size_t cell_peak = session().cells_capture_bytes(positions, conversations->peek_reuse(&session()));
@@ -239,7 +239,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
         ? conversations->prefault_bytes() - warm_credit : 0;
     // Discard the optional reserve before it could displace a useful park.
     if (warm_extra && estimate > conversations->prefault_room() + warm_credit) {
-        shed_park_pool();
+        shed_park_pool("park_room");
         warm_credit = 0;
     }
     const uint64_t floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, disk.enabled() ? disk_floor : 0);
@@ -271,7 +271,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
     if (to_disk && disk_estimate > estimate &&
         (!disk.fits(disk_estimate, disk_queue_cap()) || !disk.takes(disk_estimate, disk_queue_cap()))) {
         // Optional unused warm buffers must not prevent a useful disk capture.
-        shed_park_pool();
+        shed_park_pool("park_disk");
         warm_credit = 0;
         disk_estimate = estimate;
     }
@@ -290,7 +290,7 @@ bool SessionRuntime::park_current(size_t held, int64_t kept) {
         return estimate - std::min(estimate, warm_credit) + park_prefault_inflight_bytes();
     };
     if (!capture_admit(capture_need(), to_disk ? guard : floor)) {
-        shed_park_pool();
+        shed_park_pool("park_admit");
         warm_credit = 0;
     }
     const size_t need = capture_need();
