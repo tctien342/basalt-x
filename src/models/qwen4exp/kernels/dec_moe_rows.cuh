@@ -456,7 +456,10 @@ struct DmXlRows {
 
 // One group's adapter work (all of an expert's entries of a layer in this window: the CUDA0 hook's block, the peer's last gate/up item): the
 // flagged entries (row mask hit; the expert has a slice) in chunks of kXlMaxRows through xl_gu_rows -> h -> xl_dy_rows, each row with the
-// single-entry function's bits.  Entries e0..e1 of the list `tok` / `dst`; the caller has fenced the gate/up rows.
+// single-entry function's bits.  Entries e0..e1 of the list `tok` / `dst`; the caller has fenced the gate/up rows.  PHASE 0: all of it; 1: the
+// gate/up delta and h (into xl->xh; the heat is counted here); 2: the down delta from that h (the split form's second kernel: a row's bits do
+// not depend on how the rows are chunked, the chunking is rebuilt from the same flags).
+template<int PHASE = 0>
 __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int eid, int e0, int e1, const int32_t* tok, const int32_t* dst,
                                                  const block_q8_1* xq, float* gate, float* up, int H, int I) {
     const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
@@ -473,15 +476,17 @@ __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int 
                 R.e[m++] = base + (__ffs((int) fm) - 1);
                 fm &= fm - 1u;
             }
-            xl_gu_rows(slice, m, R, xl->s_gu, H, I, xl->rank);
-            for (int i = threadIdx.x; i < m * I; i += (int) blockDim.x) {
-                const int t = i / I, j = i - t * I;
-                const float g = R.gate(t)[j];
-                R.h(t)[j] = __fmul_rn(g / (1.0f + __expf(-g)), R.up(t)[j]);
+            if (PHASE != 2) {
+                xl_gu_rows(slice, m, R, xl->s_gu, H, I, xl->rank);
+                for (int i = threadIdx.x; i < m * I; i += (int) blockDim.x) {
+                    const int t = i / I, j = i - t * I;
+                    const float g = R.gate(t)[j];
+                    R.h(t)[j] = __fmul_rn(g / (1.0f + __expf(-g)), R.up(t)[j]);
+                }
+                __syncthreads();
             }
-            __syncthreads();
-            xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank);
-            if (threadIdx.x == 0) dm_xl_heat(xl, layer, eid, (unsigned int) m);
+            if (PHASE != 1) xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank);
+            if (PHASE != 2 && threadIdx.x == 0) dm_xl_heat(xl, layer, eid, (unsigned int) m);
         }
     }
 }
