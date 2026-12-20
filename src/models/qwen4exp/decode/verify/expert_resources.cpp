@@ -429,6 +429,17 @@ bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask,
     return true;
 }
 
+bool Verifier::xl_grouped_ok(int64_t l) const {
+    using namespace basalt::kernels;
+    if (g_ == nullptr || dm_ == nullptr || dm_->vram >= 0 || l < 0 || l >= g_->n_layers) return false;
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    const auto& f = lay.fmt[(size_t) l];
+    if (lay.has_per_expert(l) || tile_type(l) != 0 || f.gu_act == basalt::kernels::cpu::kNativeActF32) return false;
+    const NativeExpertLayout L = native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type);
+    return !L.gelu && L.gate_softcap <= 0.0f && L.up_softcap <= 0.0f && L.swiglu_limit <= 0.0f && f.n_ff % 32 == 0 &&
+           native_expert_supported(f.gu_type, f.d_type, f.n_embd, f.n_ff, f.up_type);
+}
+
 bool Verifier::xlora_accepts(std::string& err) const {
     using namespace basalt::kernels;
     if (g_ == nullptr) return true;
@@ -440,8 +451,8 @@ bool Verifier::xlora_accepts(std::string& err) const {
         const auto& f = lay.fmt[(size_t) l];
         if (lay.has_per_expert(l)) { err = "layer " + std::to_string(l) + " has per-expert formats"; return false; }
         if (tile_type(l) != 0) { err = "layer " + std::to_string(l) + " runs the MXFP8 / NVFP4 tiles"; return false; }
-        if (!dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type))) {
-            err = "layer " + std::to_string(l) + " has no glue chain (its expert formats)";
+        if (!dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type)) && !xl_grouped_ok(l)) {
+            err = "layer " + std::to_string(l) + " runs neither the glue chain nor native_expert_grouped's plain SwiGLU (its expert formats)";
             return false;
         }
         if (!basalt::kernels::cpu::native_gu_xl_supported(f)) {

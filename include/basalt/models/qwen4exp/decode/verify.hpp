@@ -166,6 +166,9 @@ public:
     /// Whether this stage runs expert-adapter windows (kLwExperts): the device-planned tail with its glue chain on every layer's
     /// experts, no MXFP8 / NVFP4 tiles, no peer tile build, and gate/up formats the CPU tier's xl path takes.  err: why not.
     bool xlora_accepts(std::string& err) const;
+    /// Whether layer `l`'s experts run native_expert_grouped with the adapter's gu hook (the glue chain's alternative): the plain SwiGLU on
+    /// q8_1 rows, no per-expert formats, no tiles, no VRAM share's pair kernels.
+    bool xl_grouped_ok(int64_t l) const;
     Verifier(const Verifier&) = delete;
     Verifier& operator=(const Verifier&) = delete;
     /// The peer expert tier the window drives itself (persistent kernel, mapped rings) instead of the pool launching it

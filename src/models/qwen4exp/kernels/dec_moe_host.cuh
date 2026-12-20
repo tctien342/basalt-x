@@ -45,18 +45,30 @@ bool dec_moe_glue_ok(const NativeExpertLayout& L) {
 // dec_moe_glue's launch between the gate/up kernel and the SwiGLU in an expert-adapter window (DmGlueArgs::xl): one block a plan slot;
 // a flagged entry's slice goes into its gate and up rows in place (dm_xl_entry: also h and the dy row), so the unchanged SwiGLU
 // kernel after it forms the q8_1 rows of the adapted g and u with the same bits as h.
+template<bool PDL>
 __global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, float* up, const DmPlan* __restrict__ plan,
                                                                   const int32_t* __restrict__ ids,
                                                                   const block_q8_1* __restrict__ xq, int n_embd, int n_ff,
                                                                   const __grid_constant__ DmXl xl) {
-    pdl_trigger();
-    pdl_wait();   // the gate/up rows are in (and the plan)
+    if constexpr (PDL) {
+        pdl_trigger();
+        pdl_wait();   // the gate/up rows are in (and the plan)
+    }   // (plain launch: the stream order is the wait, and no dependent starts before this grid has completed)
     const int slot = (int) blockIdx.x;
     if (slot >= plan->start[plan->counts[0]]) return;
     const int ent = plan->dst[slot], tok = plan->tok[slot], eid = ids[ent];
     if (dm_xl_slice(&xl, xl.layer, tok, eid) == nullptr) return;
     dm_xl_entry(&xl, xl.layer, eid, xq + (size_t) tok * (n_embd / 32), gate + (size_t) slot * n_ff, up + (size_t) slot * n_ff, slot,
                 ent, n_embd, n_ff);
+}
+
+void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream) {
+    const DmXlHook& h = *static_cast<const DmXlHook*>(ctx);
+    // a plain launch (no programmatic-serialization attribute, no early trigger): the grouped call's SwiGLU kernel after it may be a PDL
+    // dependent, and must wait for this grid's gate/up writes
+    dm_xl_glue_kernel<false><<<dim3((unsigned) h.cap), kDmThreads, 0, (cudaStream_t) stream>>>(
+        gate, up, h.plan, h.ids, (const block_q8_1*) h.xq, h.n_embd, h.n_ff, h.xl);
+    check("dec_moe_xl_gu_hook");
 }
 
 void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scratch, float* out, int cap, void* stream) {
@@ -104,7 +116,7 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     check("dec_moe_glue/gu");
     const DmPlan* P = a.plan;
     if (a.xl.xtab != nullptr) {   // an expert-adapter window: the slices of the flagged entries, then the SwiGLU as ever
-        launch_dependent(dm_xl_glue_kernel, dim3((unsigned) cap), s, gate, up, (const DmPlan*) P, (const int32_t*) a.ids,
+        launch_dependent(dm_xl_glue_kernel<true>, dim3((unsigned) cap), s, gate, up, (const DmPlan*) P, (const int32_t*) a.ids,
                          (const block_q8_1*) a.xq, (int) L.n_embd, (int) L.n_ff, a.xl);
         check("dec_moe_glue/xl");
     }

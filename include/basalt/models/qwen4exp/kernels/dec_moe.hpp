@@ -294,6 +294,18 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
                             float* out, void* stream, bool gu2 = false, const DmXl* xl = nullptr,
                             const int32_t* ids = nullptr);
 
+/// The adapter's step of native_expert_grouped (the grouped call of the layers the glue chain does not cover): iq_kernels.hpp's
+/// native_grouped_set_gu_hook with `ctx` = a DmXlHook; it launches dec_moe_glue's xl kernel on the call's gate/up scratch rows, so the call's own
+/// SwiGLU and down kernels follow it.
+struct DmXlHook {
+    DmXl xl;
+    const DmPlan* plan = nullptr;
+    const int32_t* ids = nullptr;
+    const void* xq = nullptr;   ///< the q8_1 rows, n_embd / 32 blocks a token
+    int n_embd = 0, n_ff = 0, cap = 0;
+};
+void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream);
+
 /// The layer's FFN output: entry i's row from its tier (CUDA0's `parts`, the peer's or the CPU pool's mapped rows,
 /// entry i at row i of each), summed with the router weights in native_moe_combine_multi's order, plus `shared`.
 /// With peer_done_m, every block first waits for the tiers the plan uses (peer_done_m / host_flag_m >= ring); null:

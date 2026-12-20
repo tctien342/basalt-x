@@ -87,11 +87,12 @@ bool Verifier::WindowRecorder::post(int64_t l) {
     // An expert-adapter window (kLwExperts, the batch key's bit 58): every tier applies the adapter's slices of the entries it computes
     // (dec_moe.hpp DmXl) - CUDA0 between the glue's gate/up and SwiGLU launches (DmGlueArgs::xl), the peer cards in their gate/up phase,
     // the CPU pool in its quantize step - and dec_moe_xl_add adds w * dy to the combined output.  That is the device-planned tail's glue
-    // chain only (record_layer.cpp's glue_on); every other path would run the experts without the adapter's delta, so it is refused.
+    // chain (record_layer.cpp's glue_on) or native_expert_grouped's launches with the adapter's step between their gate/up and SwiGLU
+    // kernels (iq_kernels.hpp's gu hook); every other path would run the experts without the adapter's delta, so it is refused.
     const bool xl_win = (v_.lora_win_ & Verifier::kLwExperts) != 0;
     DmXl xl_dm;   // CUDA0's view (null xtab: no adapter)
     if (xl_win) {
-        if (!(dm && glue_on && v_.tile_type(l) == 0 && v_.dm_->xl_dy0 != nullptr)) {
+        if (!(dm && (glue_on || v_.xl_grouped_ok(l)) && v_.tile_type(l) == 0 && v_.dm_->xl_dy0 != nullptr)) {
             err = "verify: expert adapter window: layer " + std::to_string(l) + " does not run the device-planned glue chain" +
                   (v_.dm_ == nullptr || v_.dm_->xl_dy0 == nullptr ? " (no tail or no adapter buffers)" : "");
             return false;
@@ -138,6 +139,18 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 exl3_expert_grouped_v8_dev(f.n_embd, f.n_ff, v8_layer_descs, v_.ids_, P->ptr, P->start, P->counts,
                                            P->dst, P->tok, cap, cap, (const float*) gx, v_.hit_scratch_, parts_out, cs);
             } else {
+                // an expert-adapter window: the adapter's step between the call's gate/up and SwiGLU kernels (this thread only)
+                DmXlHook xh;
+                struct HookScope {
+                    NativeGuHook prev;
+                    bool on;
+                    ~HookScope() { if (on) native_grouped_set_gu_hook(prev); }
+                } hs{{}, xl_win};
+                if (xl_win) {
+                    xh.xl = xl_dm; xh.plan = P; xh.ids = v_.ids_; xh.xq = v_.nat_xq_;
+                    xh.n_embd = (int) L.n_embd; xh.n_ff = (int) L.n_ff; xh.cap = (int) cap;
+                    hs.prev = native_grouped_set_gu_hook({&dec_moe_xl_gu_hook, &xh});
+                }
                 native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
                                       gx, v_.hit_scratch_, parts_out, cs);
             }
