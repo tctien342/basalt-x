@@ -970,6 +970,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
     // (recurrence + conv history, one contiguous range of ordinals) and the core's QSA layers' indexer tails.  `snap` holds them
     // before the chunk: the GDN rows, then one tail per core QSA layer.
     void* snap = nullptr;
+    void* ops_scr = nullptr;   // the loop ops' scratch for `chunk` rows, behind the snapshot
     int64_t g0 = 0, q0 = 0, nq = 0;
     size_t gdn_row = 0, gdn_bytes = 0, tail_bytes = 0;
     if (p1) {
@@ -990,7 +991,11 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         gdn_row = (size_t) basalt::core::gdn_layer_floats(g);
         gdn_bytes = (size_t) ng * gdn_row * sizeof(float);
         tail_bytes = (size_t) (g.idx_block - 1) * (size_t) g.idx_key_dim * sizeof(float);
-        if ((snap = loop_p1_scratch(stg[0].dev, gdn_bytes + (size_t) nq * tail_bytes, e)) == nullptr) return false;
+        // one device buffer: the snapshot, then the loop ops' scratch (the layouts carve none under loop_p1: a read that is not looped
+        // never pays for it); kept for the next looped read
+        const size_t snap_bytes = (gdn_bytes + (size_t) nq * tail_bytes + 255) / 256 * 256;
+        if ((snap = loop_p1_scratch(stg[0].dev, snap_bytes + basalt::kernels::loop_scratch_bytes((int) chunk), e)) == nullptr) return false;
+        ops_scr = (uint8_t*) snap + snap_bytes;
     }
     // the slot's core state to the snapshot (save) or back (restore), on the prompt path's stream (the piece's run follows on it)
     const auto p1_copy = [&](bool save, std::string& pe) {
@@ -1061,6 +1066,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
             lp.loop_cd = !fn && pc.pass == P - 1;
             lp.s0 = fn ? nullptr : h.s0;
         }
+        lp.scratch = ops_scr;
         lp.last = pc.le == n_layers;
         const basalt::core::SessionState& v = pc.pass == 0 || p1 ? *s.slot_view : loop_views[(size_t) (pc.pass - 1) * stg.size() + pc.k];
         const basalt::core::OnDevice on(s.dev);

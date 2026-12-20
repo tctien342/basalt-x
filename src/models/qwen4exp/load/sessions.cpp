@@ -80,7 +80,8 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
     auto& ple_table = *context.ple_table;
 
     // Looped Qwen4 / FN: every prefill layout (here and later: the loans' sizing, the stages') carves the loop ops' scratch
-    if (o.loop_depth > 1) basalt::prefill::Prefill::set_loop_scratch(true, o.loop_version);
+    // (--exp loop_p1=1: none, the layouts stay what they are without a loop file; a looped read brings its own scratch, PromptRead::read_looped)
+    if (o.loop_depth > 1 && basalt::core::exp_flag("loop_p1", 0) == 0) basalt::prefill::Prefill::set_loop_scratch(true, o.loop_version);
 
     using basalt::core::SharedKvPages;
     using basalt::kernels::KvHostPools;
