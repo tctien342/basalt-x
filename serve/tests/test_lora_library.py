@@ -192,7 +192,9 @@ class Bits(unittest.TestCase):
                 '"devices":"","kinds":"h"}]}')
         st = ll.parse_status([line])
         self.assertEqual(st["multi"], {"bit": 1, "state": "loaded", "pinned": False, "hidden": False, "runnable": True, "bytes": 1048576,
-                                       "idle_s": 12.0, "loads": 2, "load_ms": 40.5, "wait_ms": 3.0})
+                                       "devices": "0:1048576/1048576", "mapped": 1048576, "idle_s": 12.0, "loads": 2, "load_ms": 40.5, "wait_ms": 3.0})
+        self.assertIsNone(st["pi"]["mapped"])                                              # no devices reported
+        self.assertEqual(ll.mapped_bytes("0:0/23068672,1:100/200"), 100)                  # an unloaded adapter: tables sized, nothing mapped
         self.assertTrue(st["pi"]["pinned"])
         self.assertEqual(ll.info_lora(st), "_:x,multi:r,_:x,pi:r,old:x")                  # free bits keep their place
         for bad in ([], ["END"], ["name=a bit=0 state=loaded"], ['{"adapters":[{"name":"a"}]}'], ["[]"]):
@@ -258,7 +260,7 @@ class MockEngine:
         if text == "LORA":
             return [json.dumps({"lazy": True, "idle_s": 600, "graph_drops": 0, "adapters": [
                 {"name": n, "bit": i, "state": s, "pinned": False, "hidden": False, "runnable": True, "bytes": 1048576, "idle_s": 5.0, "loads": 1,
-                 "last_load_ms": 10.0, "wait_ms": 0.0, "modules": 40, "devices": "0:1/1", "kinds": "qkvo"}
+                 "last_load_ms": 10.0, "wait_ms": 0.0, "modules": 40, "devices": "0:%d/1048576" % (1048576 if s == "loaded" else 0), "kinds": "qkvo"}
                 for i, (n, s) in enumerate(self.items) if s != "retired"]})]
         if w[1] == "ADD":
             if self.fail_add:

@@ -147,8 +147,9 @@ def registry_auto_choices(registry=None) -> list[tuple[str, str]]:
 def parse_status(lines: list[str]) -> dict[str, dict]:
     """The engine's `LORA` reply (one line, `LORA ` stripped: {"lazy", "idle_s", "graph_drops", "adapters": [{name, bit, state
     loaded|unloaded|retiring, pinned, hidden, runnable, bytes, idle_s, loads, last_load_ms, wait_ms, modules, devices, kinds}]};
-    src/models/qwen4exp/serve/README.md, "The LoRA adapter pool") -> {name: {bit, state, pinned, hidden, runnable, bytes, idle_s,
-    loads, load_ms, wait_ms}}. ValueError for any other shape."""
+    src/models/qwen4exp/serve/README.md, "The LoRA adapter pool") -> {name: {bit, state, pinned, hidden, runnable, bytes, mapped, devices,
+    idle_s, loads, load_ms, wait_ms}}. `bytes` is the size of the adapter's tables (also when unloaded), `mapped` the VRAM it holds now: the
+    sum of the `mapped` of `devices` ("dev:mapped/bytes,..."; None when the engine reports no devices). ValueError for any other shape."""
     text = " ".join(l.strip() for l in lines if l.strip())
     try:
         obj = json.loads(text)
@@ -162,9 +163,16 @@ def parse_status(lines: list[str]) -> dict[str, dict]:
         if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("bit"), int):
             raise ValueError(f"the engine's LORA status has an adapter without name and bit: {str(r)[:120]!r}")
         out[r["name"]] = {"bit": r["bit"], "state": str(r.get("state")), "pinned": bool(r.get("pinned")), "hidden": bool(r.get("hidden")),
-                          "runnable": bool(r.get("runnable")), "bytes": r.get("bytes"), "idle_s": r.get("idle_s"), "loads": r.get("loads"),
+                          "runnable": bool(r.get("runnable")), "bytes": r.get("bytes"), "devices": str(r.get("devices") or ""),
+                          "mapped": mapped_bytes(r.get("devices")), "idle_s": r.get("idle_s"), "loads": r.get("loads"),
                           "load_ms": r.get("last_load_ms"), "wait_ms": r.get("wait_ms")}
     return out
+
+
+def mapped_bytes(devices) -> int | None:
+    """The VRAM an adapter holds now, from the status `devices` text "dev:mapped/bytes,..." (None without devices)."""
+    found = re.findall(r"(\d+):(\d+)/(\d+)", devices) if isinstance(devices, str) else []
+    return sum(int(m) for _, m, _ in found) if found else None
 
 
 def info_lora(status: dict[str, dict]) -> str:
@@ -285,7 +293,9 @@ class LoraLibrary:
                          "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
                          "revision": src.get("revision") or "", "engine_name": name, "rank": e.get("rank"), "license": e.get("license") or "",
-                         "engine": {"state": state, "bit": None if eng is None else eng["bit"], "vram_bytes": None if eng is None else eng["bytes"],
+                         "engine": {"state": state, "bit": None if eng is None else eng["bit"],
+                                    "vram_bytes": None if eng is None else eng["bytes"] if eng["mapped"] is None else eng["mapped"],
+                                    "table_bytes": None if eng is None else eng["bytes"], "devices": None if eng is None else eng["devices"],
                                     "pinned": bool(eng and eng["pinned"]), "idle_s": idle, "loads": None if eng is None else eng["loads"],
                                     "load_ms": None if eng is None else eng["load_ms"], "wait_ms": None if eng is None else eng["wait_ms"],
                                     "last_used": None if idle is None else round(self._clock() - idle)},
