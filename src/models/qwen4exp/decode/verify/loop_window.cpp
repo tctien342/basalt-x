@@ -72,9 +72,9 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     if (g_ == nullptr || ss_ == nullptr) { err = "verify: set_loop before init"; return false; }
     if (!slots_.empty()) { err = "verify: set_loop after init_slots"; return false; }
     const ModelGeometry& g = *g_;
-    if (dev == nullptr || back == nullptr || dev->passes < 2 || dev->passes > (dev->semantics == 2 ? 8 : 3) || dev->hc != (int) g.hc ||
+    if (dev == nullptr || dev->passes < 2 || dev->passes > (dev->semantics == 2 ? 8 : 3) || dev->hc != (int) g.hc ||
         dev->n != (int) g.n_embd) {
-        err = "verify: set_loop needs the loop weights of 2 or 3 passes (semantics 2: up to 8) at the model's width and the loop-back rows";
+        err = "verify: set_loop needs the loop weights of 2 or 3 passes (semantics 2: up to 8) at the model's width";
         return false;
     }
     if (core_lb < 1 || core_le <= core_lb || core_le >= g.n_layers) {
