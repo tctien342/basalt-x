@@ -371,6 +371,24 @@ class Module:
     b: np.ndarray               # out x rank
 
 
+def pattern_map(src: Path, value, key: str) -> dict[str, int | float]:
+    """PEFT's `rank_pattern` / `alpha_pattern`: {module-name suffix: number}; AdapterError for anything else."""
+    if not value:
+        return {}
+    ok = (lambda v: isinstance(v, int) and not isinstance(v, bool) and 1 <= v <= MAX_RANK) if key == "rank_pattern" else \
+        (lambda v: isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v))
+    if not isinstance(value, dict) or not all(isinstance(k, str) and ok(v) for k, v in value.items()):
+        raise AdapterError(f"{src}: {key} must map module names to " + (f"ranks of 1..{MAX_RANK}" if key == "rank_pattern" else "numbers"))
+    return dict(value)
+
+
+def pattern_value(pattern: dict, stem: str, default):
+    """What PEFT's pattern gives the module `stem` (its name without `base_model.model.`): the key that equals the name or is a
+    dot-bounded suffix of it (`q_proj`, `layers.3.self_attn.q_proj`; the longest wins), else `default`."""
+    hits = [k for k in pattern if stem == k or stem.endswith("." + k)]
+    return pattern[max(hits, key=len)] if hits else default
+
+
 def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
     """The modules of a PEFT adapter directory in the pack's order; AdapterError for what the engine cannot apply."""
     try:
@@ -379,7 +397,7 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         raise AdapterError(f"{src}: adapter_config.json: {e}") from None
     if not isinstance(cfg, dict) or cfg.get("peft_type", "LORA") != "LORA":
         raise AdapterError(f"{src}: not a LoRA adapter")
-    for key in ("use_dora", "fan_in_fan_out", "rank_pattern", "alpha_pattern", "modules_to_save", "layers_to_transform"):
+    for key in ("use_dora", "fan_in_fan_out", "modules_to_save", "layers_to_transform"):
         if cfg.get(key):
             raise AdapterError(f"{src}: {key} is not supported")
     if cfg.get("bias", "none") != "none":
@@ -388,9 +406,10 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
     if not isinstance(r, int) or isinstance(r, bool) or not 1 <= r <= MAX_RANK or \
             not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not math.isfinite(alpha):
         raise AdapterError(f"{src}: r must be 1..{MAX_RANK} and lora_alpha a number")
-    scale = (alpha / math.sqrt(r) if cfg.get("use_rslora") else alpha / r) * strength
+    ranks, alphas = (pattern_map(src, cfg.get(k), k) for k in ("rank_pattern", "alpha_pattern"))
     tensors = read_safetensors(src / "adapter_model.safetensors")
     pairs: dict[tuple[str, int], dict[str, np.ndarray]] = {}
+    stems: dict[tuple[str, int], str] = {}
     for name, t in tensors.items():
         m = TARGET.fullmatch(name)
         mod = None if m is None else ("lm_head" if m["head"] else m["mod"])
@@ -399,6 +418,7 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
             raise AdapterError(f"{src.name}: {name}: a target this engine cannot apply LoRA to")
         layer = -1 if m["head"] else int(m["layer"])
         pairs.setdefault((mod, layer), {})[m["ab"]] = t
+        stems[(mod, layer)] = name[len("base_model.model."):name.rindex(".lora_")]
     if not pairs:
         raise AdapterError(f"{src.name}: no LoRA tensors")
     out = []
@@ -407,8 +427,9 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         if set(ab) != {"A", "B"}:
             raise AdapterError(f"{where}: lora_A and lora_B both")
         a, b = ab["A"], ab["B"]
-        if a.shape[0] != r or b.shape[1] != r:
-            raise AdapterError(f"{where}: rank {a.shape[0]}/{b.shape[1]}, the config says {r}")
+        mr, ma = pattern_value(ranks, stems[(mod, layer)], r), pattern_value(alphas, stems[(mod, layer)], alpha)
+        if a.shape[0] != mr or b.shape[1] != mr:
+            raise AdapterError(f"{where}: rank {a.shape[0]}/{b.shape[1]}, the config says {mr}")
         if not (np.isfinite(a).all() and np.isfinite(b).all()):
             raise AdapterError(f"{where}: a non-finite weight")
         if layer >= g.n_layers:
@@ -416,15 +437,13 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         full = layer >= 0 and layer % g.attn_every == g.attn_every - 1
         if (mod in ATTN_KINDS and not full) or (mod in GDN_KINDS and full):
             raise AdapterError(f"{where}: layer {layer} has no {mod}")
-        if mod in ("in_proj_a", "in_proj_b"):
-            raise AdapterError(f"{where}: in_proj_a/in_proj_b adapters are not supported (the GDN gate inputs)")
         if mod == "lm_head" and (a.shape[1] != g.n_embd or b.shape[0] != g.n_vocab):
             raise AdapterError(f"{where}: {b.shape[0]} x {a.shape[1]}, the head is {g.n_vocab} x {g.n_embd}")
         try:
             a, b = gdn_permute(mod, a, b, g)
         except AdapterError as e:
             raise AdapterError(f"{where}: {e}") from None
-        out.append(Module(mod, layer, scale, a, b))
+        out.append(Module(mod, layer, (ma / math.sqrt(mr) if cfg.get("use_rslora") else ma / mr) * strength, a, b))
     return out
 
 
