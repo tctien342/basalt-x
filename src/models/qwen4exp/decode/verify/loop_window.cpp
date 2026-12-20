@@ -103,6 +103,8 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     for (int64_t l = ca; l < cb; ++l) (is_qsa_layer(g, l) ? nq : ng) += 1;
     const int64_t MT = max_t_, C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim;
     const int passes = dev->passes;
+    const bool p1 = exp_flag("loop_p1", 0) != 0;
+    if (p1 && dev->semantics != 1) { err = "verify: commit_p1 (--exp loop_p1) runs the rapid / Looped-Qwen4 semantics only"; return false; }
     const uint64_t row_bytes = (uint64_t) MT * g.hc * g.n_embd * sizeof(float);
     Bump count;
     auto carve = [&](Bump& b, std::vector<LoopRep>* rep) {
@@ -118,6 +120,7 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
             r.idx = b.take<float>((uint64_t) (nq * MT * ID));
             if (rep != nullptr) rep->push_back(r);
         }
+        loop_kv_save_ = p1 ? b.take<float>((uint64_t) (nq * 2 * MT * g.n_head_kv * g.head_dim)) : nullptr;
     };
     carve(count, nullptr);
     void* arena = nullptr;
@@ -141,6 +144,7 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     loop_ch_ = core_le;
     loop_back_ = back;
     loop_g0_ = g0; loop_ng_ = ng; loop_q0_ = q0; loop_nq_ = nq;
+    loop_p1_ = p1;
     (void) row_bytes;
     ov_ = LoopOverlap{};
     ov_.on = exp_flag("loop_overlap", 0) != 0;
@@ -151,8 +155,9 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
         ov_.prev_rows.assign((size_t) (core_le - core_lb), 0);
     }
     basalt::log::info("basalt verify", "looped windows: %d passes over layers [%lld, %lld); this stage [%lld, %lld) holds %lld GDN and "
-                      "%lld QSA core layers, %.1f MiB of loop buffers", passes, (long long) core_lb, (long long) core_le,
-                      (long long) lb_, (long long) le_, (long long) ng, (long long) nq, (double) count.used / 1048576.0);
+                      "%lld QSA core layers, %.1f MiB of loop buffers%s", passes, (long long) core_lb, (long long) core_le,
+                      (long long) lb_, (long long) le_, (long long) ng, (long long) nq, (double) count.used / 1048576.0,
+                      p1 ? "; commit_p1: passes >= 1 on the real slots" : "");
     return true;
 }
 
@@ -168,6 +173,7 @@ void Verifier::loop_release() {
     loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
     loop_scratch_ = nullptr;
     loop_deltas_ = nullptr;
+    loop_kv_save_ = nullptr;
     loop_rep_.clear();
 }
 
@@ -371,7 +377,7 @@ void Verifier::loop_syn_dump(const std::vector<Verifier*>& st) {
 bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
                              const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out,
                              std::string& err) {
-    if (loop_dev_ == nullptr || loop_n_sess_ <= 0 || slots_.empty()) { err = "verify: a looped window needs set_loop and loop sessions"; return false; }
+    if (loop_dev_ == nullptr || (loop_n_sess_ <= 0 && !loop_p1_) || slots_.empty()) { err = "verify: a looped window needs set_loop and loop sessions"; return false; }
     if (S_loop < 1 || S_loop > S) { err = "verify: a looped window needs 1..S looped segments"; return false; }
     for (int s = 0; keep_of != nullptr && s < S; ++s) {
         bool dup = keep_of[s] < 0 || keep_of[s] >= S;
@@ -381,7 +387,7 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     if (!loop_plan(err)) return false;
     const int P = loop_dev_->passes;
     const int first_loop = (int) slots_.size() - loop_n_sess_;
-    for (int i = 0; i < (P - 1) * S_loop; ++i) {
+    for (int i = 0; !loop_p1_ && i < (P - 1) * S_loop; ++i) {   // (commit_p1: loop_slots unused)
         bool dup = false;
         for (int j = 0; j < i; ++j) dup = dup || loop_slots[j] == loop_slots[i];
         if (loop_slots[i] < first_loop || loop_slots[i] >= (int) slots_.size() || dup) {
@@ -406,8 +412,9 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     for (Verifier* v : st)
         if (v->ov_.on) v->ov_window_begin();
     for (const LoopPiece& pc : loop_plan_) {
-        // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots)
-        const int* ids = pc.pass == 0 ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
+        // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots),
+        // or with commit_p1 on the real slots too (the pass reads their committed state, leaves it as pass 0 left it: record_qsa/record_gdn)
+        const int* ids = pc.pass == 0 || loop_p1_ ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
         const int Sp = pc.pass == 0 ? S : S_loop, Rp = pc.pass == 0 ? R : R_l;
         size_t si = 0;
         while (st[si] != pc.v) ++si;
@@ -468,6 +475,8 @@ bool Verifier::loop_commit(const int* n_keep, std::string& err) {
     };
     const size_t n = loop_runs_.size();
     std::vector<char> launched(n, 0);
+    for (size_t i = 0; loop_p1_ && i < n; ++i)   // commit_p1: a pass >= 1 piece has nothing to commit (its writes are undone)
+        if (loop_plan_[(size_t) loop_runs_[i].piece].pass >= 1) launched[i] = 1;
     for (size_t i = 0; i < n; ++i) {
         if (launched[i]) continue;
         Verifier* const v = loop_plan_[(size_t) loop_runs_[i].piece].v;
