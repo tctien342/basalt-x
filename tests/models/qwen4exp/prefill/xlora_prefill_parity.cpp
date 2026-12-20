@@ -57,6 +57,15 @@ static std::vector<uint8_t> make_slice() {
     return s;
 }
 
+static long ulps(float a, float b) {
+    int32_t x, y;
+    std::memcpy(&x, &a, 4);
+    std::memcpy(&y, &b, 4);
+    if (x < 0) x = INT32_MIN - x;
+    if (y < 0) y = INT32_MIN - y;
+    return std::labs((long) x - (long) y);
+}
+
 template <class V> static auto* up(const V& v) {
     using E = typename V::value_type;
     E* d = nullptr;
@@ -150,6 +159,7 @@ int main() {
     cudaDeviceSynchronize();
     const auto gu1 = down(gu_d, (size_t) nr * 2 * I), dm1 = down(dm_d, (size_t) nr * H);
     bool gu_bits = true, dn_bits = true, untouched = true;
+    long gu_diff = 0, gu_ulp = 0;   // gate/up values that differ from the reference, and the largest distance in float ulps
     double cpu_gu = 0, cpu_dn = 0, mx_gu = 0, mx_dn = 0;
     std::vector<float> cg(I), cu(I), cdy(H);
     for (int r = 0, q = 0; r < nr; ++r) {
@@ -157,7 +167,12 @@ int main() {
         for (int i = 0; i < I; ++i) {
             const float eg = has[q] ? gate_ref[(size_t) r * I + i] : gate0[(size_t) r * I + i];
             const float eu = has[q] ? up_ref[(size_t) r * I + i] : upv0[(size_t) r * I + i];
-            if (std::memcmp(&eg, &gu1[(size_t) r * 2 * I + i], 4) || std::memcmp(&eu, &gu1[(size_t) r * 2 * I + I + i], 4)) gu_bits = false;
+            const float gg = gu1[(size_t) r * 2 * I + i], gv = gu1[(size_t) r * 2 * I + I + i];
+            if (std::memcmp(&eg, &gg, 4) || std::memcmp(&eu, &gv, 4)) {
+                gu_bits = false;
+                ++gu_diff;
+                gu_ulp = std::max({gu_ulp, ulps(eg, gg), ulps(eu, gv)});
+            }
         }
         for (int o = 0; o < H; ++o) {
             const float e = has[q] ? dm0[(size_t) r * H + o] + dy_ref[(size_t) r * H + o] : dm0[(size_t) r * H + o];
@@ -189,6 +204,7 @@ int main() {
         for (int i = 0; i < I; ++i)
             if (gate_ref[(size_t) r * I + i] != gate0[(size_t) r * I + i] || up_ref[(size_t) r * I + i] != upv0[(size_t) r * I + i]) moved = true;
     check(moved, "gu: the decode function's delta is not zero");
+    std::printf("     gu vs xl_test_gu: %ld of %d values differ, max %ld ulp\n", gu_diff, nr * 2 * I, gu_ulp);
     check(gu_bits, "gu: bit-for-bit the decode tiers' xl_gu_entry on the same slice and q8_1 row");
     check(dn_bits, "dn: dm' = dm + dy bit-for-bit (xl_dy_entry)");
     check(untouched, "rows of an expert without a slice are untouched");
