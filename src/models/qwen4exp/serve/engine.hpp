@@ -988,6 +988,7 @@ private:
     std::string lora_status();
     std::string lora_devices(int bit); void lora_arena_carve_once(); uint64_t lora_arena_limit(int dev) const; void lora_arena_refuse_oversize(); bool lora_graph_room_side(int side, uint64_t bytes, std::string& e); void lora_graph_sync(int side = -1); std::vector<basalt::core::Verifier*> lora_side_verifiers(int side); uint64_t lora_graph_alive(int side);   // (lora_pool.cpp: the arena, its graph charge)
     std::vector<basalt::core::Verifier*> lora_verifiers();
+    bool lora_xl_give(int dev, uint64_t bytes, std::string& e); void lora_xl_resize(uint32_t busy);   // the routed experts' slice pools in the arena
 
     int init_prompt();
     int init_verify();

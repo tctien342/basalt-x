@@ -128,19 +128,15 @@ void Engine::lora_arena_carve_once() {
     if (!lora_pool_on_ || lora_arena_done_) return;
     lora_arena_done_ = true;
     std::vector<int> devs;   // the cards that run modules of some adapter
-    std::map<int, uint64_t> xl;   // per card: the largest routed-expert slice cache of one adapter
     for (int bit = 0; bit < LoraPool::kBits; ++bit)
         if (lora_pool_.live(bit))
-            for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
+            for (const K::LoraDevBytes& d : K::lora_pool_devices(bit))
                 if (std::find(devs.begin(), devs.end(), d.dev) == devs.end()) devs.push_back(d.dev);
-                xl[d.dev] = std::max(xl[d.dev], d.xl);
-            }
     std::sort(devs.begin(), devs.end());
     std::string line;
     for (const int dev : devs) {
         const int64_t head = free_mib(dev);   // (the free memory at the carve: what the base consumers left)
         uint64_t want = lora_arena_cfg_[(size_t) std::min(dev, 1)];
-        if (o.lora_arena_mib.empty()) want += xl[dev];   // (the default size is for the dense tables and graphs; an expert adapter's slice cache comes on top)
         const uint64_t cap = (uint64_t) std::max<int64_t>(0, head - kArenaKeepFreeMib) << 20;
         if (want > cap) {
             basalt::log::warn("basalt serve", "lora arena on CUDA%d: %llu MiB asked, %lld MiB free leave %llu MiB after the %lld MiB floor", dev,
@@ -206,6 +202,58 @@ std::string Engine::lora_devices(int bit) {
     return s;
 }
 
+// ---- the routed experts' slice pools (--xlora-cache-mib) in the arena: they start at their minimum with the adapter, grow from free granules and give
+// granules back to a load that finds the arena short.  A reserve stays free for adapter window graphs.
+constexpr int64_t kXlKeepFreeMib = 16;
+constexpr double kXlGrowIdleS = 30.0;   // an idle adapter is unloaded to make room for a pool's growth only after this long
+
+// give `bytes` back on `dev`: the pipeline drains, the pools shrink toward their minimum (the last, coldest slots go; their table entries return to the host)
+bool Engine::lora_xl_give(int dev, uint64_t bytes, std::string& e) {
+    if (K::lora_xl_shrinkable(dev) == 0 || !kv_drain(e)) return false;
+    const uint64_t got = K::lora_xl_shrink(dev, bytes, e);
+    if (got == 0) return false;
+    basalt::log::info("basalt serve", "lora: expert slice pool on CUDA%d shrinks by %llu MiB to %llu MiB (an adapter load needs room)", dev, (unsigned long long) (got >> 20),
+                      (unsigned long long) (K::lora_xl_pool_bytes(dev) >> 20));
+    return true;
+}
+
+// at a tick: each card's pools grow toward their size from the arena's free granules above the reserve; with none free the least lately used adapter
+// idle for kXlGrowIdleS (not an expert adapter, with tables on this card) is unloaded first, one per card and tick
+void Engine::lora_xl_resize(uint32_t busy) {
+    for (uint32_t m = K::lora_xl_growable(); m != 0; m &= m - 1) {
+        const int dev = __builtin_ctz(m);
+        const uint64_t keep = (uint64_t) kXlKeepFreeMib << 20;
+        std::string e;
+        if (K::lora_arena_state(dev).free <= keep) {
+            uint32_t protect = K::lora_xl_bits();
+            for (int bit = 0; bit < LoraPool::kBits; ++bit) {
+                bool here = false;
+                for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) here = here || (d.dev == dev && d.mapped > 0);
+                if (!here) protect |= 1u << bit;
+            }
+            const double now = lora_now();
+            int v = -1;
+            for (uint32_t c = lora_pool_.idle(now, kXlGrowIdleS, busy | protect); c != 0; c &= c - 1) {
+                const int bit = __builtin_ctz(c);
+                if (v < 0 || lora_pool_.at(bit).last_used < lora_pool_.at(v).last_used) v = bit;
+            }
+            if (v < 0 || !lora_unload_bit(v, "room for expert slices", e)) continue;
+            if (K::lora_arena_state(dev).free <= keep) continue;
+        }
+        const auto t0 = Clock::now();
+        if (!kv_drain(e)) {
+            basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+            continue;
+        }
+        const double drain_ms = ms_since(t0);
+        const uint64_t got = K::lora_xl_grow(dev, keep, e);
+        if (!e.empty()) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+        if (got != 0)
+            basalt::log::info("basalt serve", "lora: expert slice pool on CUDA%d grows by %llu MiB to %llu MiB (drain %.2f ms)", dev, (unsigned long long) (got >> 20),
+                              (unsigned long long) (K::lora_xl_pool_bytes(dev) >> 20), drain_ms);
+    }
+}
+
 // ---- load and unload
 
 // A request's adapters that are not loaded: each takes room on every device that runs it (the expert cache gives it, then the least
@@ -243,6 +291,8 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
             }
             const int v = lora_pool_.victim(busy, protect | (1u << bit));
             if (v < 0) {
+                std::string se;
+                if (a.on && need > a.free && lora_xl_give(d.dev, need - a.free, se)) continue;   // (the routed experts' slice pools give granules back before a refusal)
                 undo();
                 e = "model_busy: no room for adapter " + name + " (" + why + ")";
                 return false;
@@ -344,6 +394,7 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
         if (!lora_unload_bit(bit, why, e)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
     }
     for (uint32_t m = lora_pool_.retire_ready(busy); m != 0; m &= m - 1) lora_retire_end(__builtin_ctz(m), done);
+    lora_xl_resize(busy);
     if (K::lora_xl_prepare() > 0) {   // the routed experts' VRAM slice caches: promote the hottest slices (the pipeline drains first, as for an unload)
         std::string e;
         int moved = 0;

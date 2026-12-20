@@ -96,6 +96,16 @@ int lora_xl_prepare();
 /// Copy the planned slices into VRAM slots (evicting the least recently hit) and update the tables; no window may be in flight (the engine
 /// drains first).  `moved`: slices moved.  On an error the caches are emptied (every slice back on its host address).
 bool lora_xl_apply(std::string& err, int* moved = nullptr);
+/// The slice pools' size.  A loaded adapter's pool starts at 16 MiB (or the whole cache when smaller; part of its load bytes) and grows toward
+/// `--xlora-cache-mib` from the arena's free granules; a load that finds the arena short shrinks the pools back toward their minimum.  The
+/// pool is one reserved range, so a slot's address never changes while it is mapped; growing and shrinking map and unmap granules at its end.
+/// Both change tables: no window may be in flight (the engine drains first).  A pinned adapter's pool (mapped before the arena) is fixed.
+uint32_t lora_xl_bits();                                              ///< adapters that have expert slices
+uint32_t lora_xl_growable();                                          ///< devices with a loaded pool below its cache size (bit per device)
+uint64_t lora_xl_grow(int dev, uint64_t keep, std::string& err);      ///< grows the pools on `dev` with free granules, leaving `keep` bytes free; bytes added
+uint64_t lora_xl_shrinkable(int dev);                                 ///< bytes the pools on `dev` could give back (above their minimum)
+uint64_t lora_xl_shrink(int dev, uint64_t bytes, std::string& err);   ///< gives back about `bytes` (the last slots go: the coldest); bytes returned to the arena
+uint64_t lora_xl_pool_bytes(int dev);                                 ///< the pools' mapped bytes on `dev`
 /// "CUDA0 H hits M misses (P% miss), CUDA1 ..." since the last call: the flagged entries the slice caches served / read from the host.
 std::string lora_xl_round_stats();
 /// JSON array, one object per (adapter bit, device): slots, used, hits, misses, promotions, evictions.

@@ -406,7 +406,7 @@ int main(int argc, char** argv) {
         e2.clear();
         const uint64_t xl = lora_pool_devices(0)[0].xl;
         check(xl >= 9 * sb && xl % 2097152 == 0, "arena: the slot bytes are whole granules");
-        check(lora_arena_carve(dev, 3 * 2097152, e2) >= 3 * 2097152, "arena: carved: " + e2);
+        check(lora_arena_carve(dev, 24 * 2097152, e2) >= 24 * 2097152, "arena: carved: " + e2);
         const uint64_t free0 = lora_arena_state(dev).free;
         check(lora_pool_map(0, dev, e2) && mapped(0) >= xl && lora_arena_state(dev).free == free0 - xl, "arena: load takes the slots' granules: " + e2);
         hit(0, 0, 40, 9); hit(0, 0, 41, 8);
@@ -422,6 +422,33 @@ int main(int argc, char** argv) {
         check(same, "arena: the arena-backed slots hold the promoted slices");
         check(lora_pool_unmap(0, dev, e2) && mapped(0) == 0 && lora_arena_state(dev).free == free0, "arena: unload gives the granules back: " + e2);
         check(lora_pool_map(0, dev, e2) && lora_arena_state(dev).free == free0 - xl && lora_pool_unmap(0, dev, e2), "arena: reload and unload again: " + e2);
+        // the pool is elastic: 40 MiB cache, 16 MiB minimum at the load, grows from free granules, shrinks back (slots keep their addresses)
+        lora_xl_set_cache_mib(40);
+        const uint64_t xmin = lora_pool_devices(0)[0].xl;
+        check(xmin == (16u << 20), "elastic: the load bytes hold the minimum pool (16 MiB)");
+        const uint64_t f1 = lora_arena_state(dev).free;
+        check(lora_pool_map(0, dev, e2) && lora_arena_state(dev).free == f1 - xmin && lora_xl_pool_bytes(dev) == xmin, "elastic: the load takes only the minimum: " + e2);
+        check(((lora_xl_growable() >> dev) & 1u) != 0 && lora_xl_shrinkable(dev) == 0, "elastic: growable, nothing to give back yet");
+        const uint64_t added = lora_xl_grow(dev, 0, e2);
+        check(added > 0 && lora_xl_pool_bytes(dev) == xmin + added && lora_arena_state(dev).free == f1 - xmin - added && ((lora_xl_growable() >> dev) & 1u) == 0, "elastic: grown to the cache size from free granules: " + e2);
+        for (int e = 0; e < 300; ++e) hit(0, 0, e, (uint32_t) (1000 - e));
+        check(lora_xl_prepare() >= 300 && lora_xl_apply(e2, &moved) && moved >= 300, "elastic: 300+ slices promoted into the grown pool (hottest in the first slots): " + e2);
+        cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
+        bool far_ok = true;
+        for (int e : {0, 158, 159, 299}) {
+            std::vector<uint8_t> back(sb);
+            const uint64_t a2 = tab[(size_t) e];
+            far_ok = far_ok && a2 != t.xtab_host[0][e] && cudaMemcpy(back.data(), (const void*) (uintptr_t) a2, sb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                     std::memcmp(back.data(), (const void*) (uintptr_t) t.xtab_host[0][e], sb) == 0;
+        }
+        check(far_ok, "elastic: slices beyond the minimum range hold their slice");
+        check(lora_xl_shrinkable(dev) == added, "elastic: the grown part is shrinkable");
+        check(lora_xl_shrink(dev, added, e2) == added && lora_xl_pool_bytes(dev) == xmin && lora_arena_state(dev).free == f1 - xmin, "elastic: shrunk back to the minimum, granules returned: " + e2);
+        cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
+        const int kept = (int) (xmin / sb);   // slots left
+        check(tab[(size_t) (kept - 1)] != t.xtab_host[0][kept - 1] && tab[(size_t) kept] == t.xtab_host[0][kept] && tab[250] == t.xtab_host[0][250] && tab[0] != t.xtab_host[0][0],
+              "elastic: the coldest slices (last slots) went back to their host address, the hottest stay");
+        check(lora_pool_unmap(0, dev, e2) && lora_arena_state(dev).free == f1, "elastic: unload returns the minimum: " + e2);
     }
     std::printf("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;

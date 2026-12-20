@@ -113,7 +113,8 @@ struct XlStore {
 struct XlDev {                           // one (bit, device)
     uint64_t* tab = nullptr;             // device table [kXlLayers * E]
     uint8_t* pool = nullptr;             // the VRAM slots, while loaded
-    uint64_t pool_span = 0;              // its bytes (whole granules)
+    uint64_t pool_span = 0;              // its mapped bytes (whole granules; an arena-backed pool grows and shrinks at its end)
+    uint64_t pool_max = 0;               // the reserved range (the cache's size)
     std::vector<unsigned long long> pool_h;   // arena granules mapped under `pool` (empty: a plain allocation, e.g. a pinned adapter's before the arena)
     XlCache cache;
     std::vector<uint64_t> tabh;          // the device table's contents (one copy puts a whole round's entries)
@@ -754,6 +755,12 @@ uint64_t xl_pool_bytes(int bit, size_t n) {   // what n slots take on a device: 
     const uint64_t b = (uint64_t) n * g_xs[bit].sb, g = basalt::core::vmm::granularity();
     return g != 0 ? round_up(b, g) : b;
 }
+uint64_t xl_min_bytes(int bit) {   // the smallest pool of a loaded adapter on a device (the load bytes): 16 MiB, or the whole cache when it is smaller
+    const size_t n = xl_slots(bit);
+    if (n == 0) return 0;
+    const uint64_t g = basalt::core::vmm::granularity(), mx = xl_pool_bytes(bit, n);
+    return g != 0 ? xl_sz_min_granules(mx / g, g) * g : mx;
+}
 bool xl_tab_reset(int bit, int d, std::string& err) {   // the table back to the host addresses
     XlDev& x = g_xd[d][bit];
     const XlStore& st = g_xs[bit];
@@ -785,10 +792,10 @@ bool xl_map(int bit, int d, std::string& err) {
     const size_t n = xl_slots(bit);
     Arena& ar = g_arena[d];
     if (n > 0 && ar.on) {   // the slots are granules of the card's arena in one range, like the tables' pieces: nothing else gives room
-        const uint64_t nb = xl_pool_bytes(bit, n), ng = nb / ar.gran;
+        const uint64_t nb = xl_pool_bytes(bit, n), ng = xl_sz_min_granules(nb / ar.gran, ar.gran);   // (the range is the cache's size, the start the minimum)
         if (ar.freeh.size() < ng) {
             err = "lora: the arena on CUDA" + std::to_string(d) + " has " + std::to_string(ar.freeh.size() * ar.gran >> 20) + " MiB free, " +
-                  std::to_string(nb >> 20) + " MiB wanted for expert slices";
+                  std::to_string(ng * ar.gran >> 20) + " MiB wanted for expert slices";
             return false;
         }
         uint8_t* va = basalt::core::vmm::reserve(nb);
@@ -810,7 +817,8 @@ bool xl_map(int bit, int d, std::string& err) {
             x.pool_h.push_back(h);
         }
         x.pool = va;
-        x.pool_span = nb;
+        x.pool_span = ng * ar.gran;
+        x.pool_max = nb;
     } else if (n > 0) {
         const uint64_t nb = xl_pool_bytes(bit, n);
         if (cudaMalloc((void**) &x.pool, nb) != cudaSuccess) {
@@ -819,9 +827,9 @@ bool xl_map(int bit, int d, std::string& err) {
             err = "lora: no device memory for " + std::to_string(nb >> 20) + " MiB of expert slices on CUDA" + std::to_string(d);
             return false;
         }
-        x.pool_span = nb;
+        x.pool_span = x.pool_max = nb;
     }
-    x.cache.reset(kXlLayers * st.E, x.pool ? (int) n : 0);
+    x.cache.reset(kXlLayers * st.E, x.pool ? xl_sz_slots(x.pool_span, st.sb, (int) n) : 0);
     x.pend.assign((size_t) kXlLayers * st.E, 0);
     return xl_tab_reset(bit, d, err);
 }
@@ -834,7 +842,7 @@ bool xl_unmap(int bit, int d, std::string& err) {
         for (size_t k = 0; k < x.pool_h.size(); ++k) ok = basalt::core::vmm::unmap_only(x.pool + k * ar.gran, ar.gran) && ok;
         ar.freeh.insert(ar.freeh.end(), x.pool_h.begin(), x.pool_h.end());
         x.pool_h.clear();
-        ok = basalt::core::vmm::release_range(x.pool, x.pool_span) && ok;
+        ok = basalt::core::vmm::release_range(x.pool, x.pool_max) && ok;
     } else {
         (void) cudaFree(x.pool);
         for (uint64_t k = 0; ar.on && k < x.pool_span / ar.gran; ++k) {   // (counted in the arena's total when it was carved: it becomes granules)
@@ -844,7 +852,7 @@ bool xl_unmap(int bit, int d, std::string& err) {
         }
     }
     x.pool = nullptr;
-    x.pool_span = 0;
+    x.pool_span = x.pool_max = 0;
     x.cache.unload();   // (the heat stays: a reload starts warm)
     if (!ok && err.empty()) err = std::string("lora: expert slices: ") + cudaGetErrorString(cudaGetLastError());
     return ok;
@@ -1120,7 +1128,7 @@ std::vector<LoraDevBytes> lora_pool_devices(int bit) {
         const size_t slots = g_xreg[d] ? xl_slots(bit) : 0;   // (the routed experts' VRAM slice cache)
         if (!run && slots == 0) continue;
         const DevGuard on(d);
-        const uint64_t xb = slots != 0 ? xl_pool_bytes(bit, slots) : 0;
+        const uint64_t xb = slots != 0 ? xl_min_bytes(bit) : 0;   // (the minimum pool: it grows after the load)
         uint64_t lo = 0, hi = 0;
         const uint64_t gran = basalt::core::vmm::granularity();
         const bool img = run && gran != 0 && hull(bit, d, gran, lo, hi);
@@ -1130,7 +1138,7 @@ std::vector<LoraDevBytes> lora_pool_devices(int bit) {
         b.bytes = (img ? hi - lo : 0) + xb;
         b.xl = xb;
         const auto it = g_img[bit].dev.find(d);
-        b.mapped = (it == g_img[bit].dev.end() ? 0 : pieces_bytes(it->second)) + (g_xd[d][bit].pool ? xb : 0);
+        b.mapped = (it == g_img[bit].dev.end() ? 0 : pieces_bytes(it->second)) + (g_xd[d][bit].pool ? std::min(g_xd[d][bit].pool_span, xb) : 0);
         out.push_back(b);
     }
     return out;
@@ -1427,6 +1435,111 @@ bool lora_xl_apply(std::string& err, int* moved) {
     return true;
 }
 
+uint32_t lora_xl_bits() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    uint32_t m = 0;
+    for (int bit = 0; bit < kAdapters; ++bit) m |= g_xs[bit].on ? 1u << bit : 0u;
+    return m;
+}
+
+// arena-backed pools on `dev`: the loaded ones (a pinned adapter's pool is a plain allocation: it neither grows nor shrinks)
+uint32_t lora_xl_growable() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    uint32_t m = 0;
+    for (int d = 0; d < kDevices && d < 32; ++d)
+        for (int bit = 0; bit < kAdapters; ++bit) {
+            const XlDev& x = g_xd[d][bit];
+            if (g_xs[bit].on && !x.pool_h.empty() && x.pool_span < x.pool_max) m |= 1u << d;
+        }
+    return m;
+}
+
+uint64_t lora_xl_grow(int dev, uint64_t keep, std::string& err) {
+    if (dev < 0 || dev >= kDevices) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    Arena& ar = g_arena[dev];
+    if (!ar.on) return 0;
+    const DevGuard on(dev);
+    uint64_t added = 0;
+    for (int bit = 0; bit < kAdapters; ++bit) {
+        XlDev& x = g_xd[dev][bit];
+        const XlStore& st = g_xs[bit];
+        if (!st.on || x.pool == nullptr || x.pool_h.empty()) continue;
+        const uint64_t k = xl_sz_grow(x.pool_h.size(), x.pool_max / ar.gran, ar.freeh.size(), (keep + ar.gran - 1) / ar.gran);
+        for (uint64_t i = 0; i < k; ++i) {
+            const unsigned long long h = ar.freeh.back();
+            if (!basalt::core::vmm::map_handle(x.pool + x.pool_h.size() * ar.gran, ar.gran, h)) {
+                err = "lora: mapping the arena's granules for expert slices on CUDA" + std::to_string(dev) + " failed";
+                break;
+            }
+            ar.freeh.pop_back();
+            x.pool_h.push_back(h);
+            x.pool_span += ar.gran;
+            added += ar.gran;
+        }
+        x.cache.grow(xl_sz_slots(x.pool_span, st.sb, (int) xl_slots(bit)));
+    }
+    return added;
+}
+
+uint64_t lora_xl_shrinkable(int dev) {
+    if (dev < 0 || dev >= kDevices) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    const DevGuard on(dev);
+    const Arena& ar = g_arena[dev];
+    uint64_t n = 0;
+    for (int bit = 0; bit < kAdapters; ++bit) {
+        const XlDev& x = g_xd[dev][bit];
+        if (!g_xs[bit].on || x.pool_h.empty()) continue;
+        n += xl_sz_shrink(x.pool_h.size(), xl_min_bytes(bit) / ar.gran, x.pool_h.size()) * ar.gran;
+    }
+    return n;
+}
+
+uint64_t lora_xl_shrink(int dev, uint64_t bytes, std::string& err) {
+    if (dev < 0 || dev >= kDevices) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    Arena& ar = g_arena[dev];
+    const DevGuard on(dev);
+    uint64_t freed = 0;
+    for (int bit = 0; bit < kAdapters && freed < bytes; ++bit) {
+        XlDev& x = g_xd[dev][bit];
+        const XlStore& st = g_xs[bit];
+        if (!st.on || x.pool == nullptr || x.pool_h.empty()) continue;
+        const uint64_t k = xl_sz_shrink(x.pool_h.size(), xl_min_bytes(bit) / ar.gran, (bytes - freed + ar.gran - 1) / ar.gran);
+        if (k == 0) continue;
+        if (cudaDeviceSynchronize() != cudaSuccess) {   // (no kernel reads a slot from here)
+            err = std::string("lora: expert slice pool: ") + cudaGetErrorString(cudaGetLastError());
+            return freed;
+        }
+        const uint64_t keep_g = x.pool_h.size() - k;
+        for (const int s : x.cache.shrink(xl_sz_slots(keep_g * ar.gran, st.sb, (int) xl_slots(bit)))) x.tabh[(size_t) s] = st.host[(size_t) s];   // (the coldest: the last slots)
+        if (cudaMemcpy(x.tab, x.tabh.data(), x.tabh.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
+            err = std::string("lora: expert slice table: ") + cudaGetErrorString(cudaGetLastError());
+            std::string ignore;
+            (void) xl_tab_reset(bit, dev, ignore);
+            x.cache.reset(kXlLayers * st.E, xl_sz_slots(keep_g * ar.gran, st.sb, (int) xl_slots(bit)));
+            return freed;
+        }
+        for (uint64_t i = keep_g; i < x.pool_h.size(); ++i) {
+            (void) basalt::core::vmm::unmap_only(x.pool + i * ar.gran, ar.gran);
+            ar.freeh.push_back(x.pool_h[i]);
+        }
+        x.pool_h.resize(keep_g);
+        x.pool_span = keep_g * ar.gran;
+        freed += k * ar.gran;
+    }
+    return freed;
+}
+
+uint64_t lora_xl_pool_bytes(int dev) {
+    if (dev < 0 || dev >= kDevices) return 0;
+    std::lock_guard<std::mutex> lk(g_mu);
+    uint64_t n = 0;
+    for (int bit = 0; bit < kAdapters; ++bit) n += g_xs[bit].on && g_xd[dev][bit].pool != nullptr ? g_xd[dev][bit].pool_span : 0;
+    return n;
+}
+
 std::string lora_xl_round_stats() {
     std::lock_guard<std::mutex> lk(g_mu);
     static uint64_t last_h[kDevices], last_m[kDevices];
@@ -1454,7 +1567,7 @@ std::string lora_xl_status() {
         for (int bit = 0; bit < kAdapters; ++bit) {
             const XlDev& x = g_xd[d][bit];
             if (!g_xreg[d] || !g_xs[bit].on) continue;
-            s += std::string(s.size() > 1 ? "," : "") + "{\"bit\":" + std::to_string(bit) + ",\"dev\":" + std::to_string(d) + ",\"slots\":" +
+            s += std::string(s.size() > 1 ? "," : "") + "{\"bit\":" + std::to_string(bit) + ",\"dev\":" + std::to_string(d) + ",\"pool\":" + std::to_string(x.pool_span) + ",\"slots\":" +
                  std::to_string(x.cache.n_slots()) + ",\"used\":" + std::to_string(x.cache.used()) + ",\"hits\":" + std::to_string(x.cache.hits) +
                  ",\"misses\":" + std::to_string(x.cache.misses) + ",\"promotions\":" + std::to_string(x.cache.promotions) + ",\"evictions\":" +
                  std::to_string(x.cache.evictions) + "}";

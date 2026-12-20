@@ -84,6 +84,25 @@ int main() {
     check(m.size() == 2 && m[0].slice == 8 && m[1].slice == 3 && !h.wants_fill(), "the reload preloads the hottest slices (8, then 3)");
     h.reset(7, 2);
     check(!h.wants_fill() && h.heat(3) == 0, "a different slice count forgets the heat");
+    // the pool's size: grow adds free slots, shrink drops the slices of the slots above
+    XlCache g;
+    g.reset(10, 2);
+    std::vector<uint32_t> u(10, 0);
+    u[1] = 9; u[2] = 8; u[3] = 7;
+    g.plan(u.data(), 8);
+    check(g.used() == 2 && g.slot_of(3) == -1, "2 slots: the hottest two");
+    g.grow(4);
+    std::fill(u.begin(), u.end(), 0);
+    m = g.plan(u.data(), 8);
+    check(g.n_slots() == 4 && m.size() == 1 && m[0].slice == 3 && m[0].slot == 2 && m[0].evict == -1, "grown: the new slots are free and the heat fills them");
+    const std::vector<int> dropped = g.shrink(3);
+    check(g.n_slots() == 3 && dropped.size() == 0 && g.slot_of(3) == 2, "shrunk to 3: the empty slot goes");
+    const std::vector<int> d2 = g.shrink(2);
+    check(g.n_slots() == 2 && d2.size() == 1 && d2[0] == 3 && g.slot_of(3) == -1 && g.slot_of(1) == 0 && g.heat(3) > 0, "shrunk to 2: the slice of the last slot is dropped, its heat stays");
+    check(xl_sz_slots(2097152, 104960, 100) == 19 && xl_sz_slots(2097152, 104960, 5) == 5 && xl_sz_slots(100, 104960, 5) == 0, "slots of a pool: whole slots, at most the cache's");
+    check(xl_sz_min_granules(100, 2097152) == 8 && xl_sz_min_granules(3, 2097152) == 3 && xl_sz_min_granules(100, 6291456) == 3, "minimum pool: 16 MiB in granules, never above the maximum");
+    check(xl_sz_grow(8, 128, 100, 8) == 92 && xl_sz_grow(8, 20, 100, 8) == 12 && xl_sz_grow(8, 20, 8, 8) == 0 && xl_sz_grow(20, 20, 100, 0) == 0, "growth: up to the maximum, from the free granules above the reserve");
+    check(xl_sz_shrink(20, 8, 5) == 5 && xl_sz_shrink(20, 8, 50) == 12 && xl_sz_shrink(8, 8, 3) == 0, "shrink: what is needed, down to the minimum");
     c.reset(10, 0);
     n[1] = 3;
     check(c.plan(n.data(), 8).empty(), "no slots: everything is a miss, no moves");

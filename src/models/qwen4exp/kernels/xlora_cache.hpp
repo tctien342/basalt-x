@@ -36,6 +36,22 @@ public:
         std::fill(slot_of_.begin(), slot_of_.end(), -1);
         owner_.clear();
     }
+    /// More slots (the pool grew): the new ones are free.
+    void grow(int n_slots) {
+        if (n_slots > (int) owner_.size()) owner_.resize((size_t) n_slots, -1);
+    }
+    /// Fewer slots (the pool shrank): the slices of the slots above are dropped and returned (their table entries go back to the host).
+    std::vector<int> shrink(int n_slots) {
+        std::vector<int> dropped;
+        for (size_t k = (size_t) std::max(n_slots, 0); k < owner_.size(); ++k)
+            if (owner_[k] >= 0) {
+                slot_of_[(size_t) owner_[k]] = -1;
+                dropped.push_back(owner_[k]);
+                ++evictions;
+            }
+        if (n_slots < (int) owner_.size()) owner_.resize((size_t) std::max(n_slots, 0));
+        return dropped;
+    }
     int n_slots() const { return (int) owner_.size(); }
     int slot_of(int slice) const { return slice >= 0 && (size_t) slice < slot_of_.size() ? slot_of_[(size_t) slice] : -1; }
     int owner(int slot) const { return owner_[(size_t) slot]; }
@@ -97,5 +113,23 @@ private:
     std::vector<int32_t> slot_of_, owner_;
     std::vector<uint32_t> heat_;
 };
+
+// ---- the pool's size (lora.cu): a loaded adapter has a minimum pool, grows toward --xlora-cache-mib from the arena's free granules and gives
+// granules back down to the minimum when a load needs room.  Granule counts (gran bytes each); the slots are the first floor(bytes / sb) of the range.
+constexpr uint64_t kXlMinPoolBytes = 16ull << 20;   // a loaded expert adapter's smallest slice pool
+inline int xl_sz_slots(uint64_t pool_bytes, uint64_t sb, int max_slots) {
+    return sb == 0 ? 0 : (int) std::min<uint64_t>(pool_bytes / sb, (uint64_t) std::max(max_slots, 0));
+}
+inline uint64_t xl_sz_min_granules(uint64_t max_granules, uint64_t gran) {
+    return std::min(max_granules, (kXlMinPoolBytes + gran - 1) / gran);
+}
+/// Granules to add: up to the maximum, from the free ones above `keep_g` (left for adapter window graphs).
+inline uint64_t xl_sz_grow(uint64_t have_g, uint64_t max_g, uint64_t free_g, uint64_t keep_g) {
+    return have_g >= max_g || free_g <= keep_g ? 0 : std::min(max_g - have_g, free_g - keep_g);
+}
+/// Granules to give back toward `need_g`: down to the minimum.
+inline uint64_t xl_sz_shrink(uint64_t have_g, uint64_t min_g, uint64_t need_g) {
+    return have_g <= min_g ? 0 : std::min(have_g - min_g, need_g);
+}
 
 }  // namespace basalt::kernels
