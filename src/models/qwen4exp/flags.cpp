@@ -282,7 +282,8 @@ std::optional<int> finish_flags(Options& o) {
         o.loop_version = (int) h.version;
         o.loop_core_lb = h.core_start;
         o.loop_core_hi = h.core_end;
-        o.loop_late_bytes = (int64_t) h.size + (kLoopReplayMib << 20);
+        // (--exp loop_p1: nothing of the loop loads at the start, the first looped request takes it from the LoRA arena: the cache keeps it)
+        o.loop_late_bytes = basalt::core::exp_flag("loop_p1", 0) != 0 ? 0 : (int64_t) h.size + (kLoopReplayMib << 20);
         if (h.version != 2 && !o.loop_lora_files.empty()) {
             basalt::log::error("basalt", "--loop-lora: a version 1 loop file has no hidden adapters");
             return 2;

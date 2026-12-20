@@ -152,7 +152,9 @@ public:
     // (loop_p1 has no seats: the slot reports itself as the holder of one, so the program layer never waits or refuses)
     std::vector<int> loop_seats() const override { return e_.loop_p1_ ? std::vector<int>{b_} : e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
-    std::string loop_identity() const override { return e_.loop_identity_; }
+    // (commit_p1: none, so the disk store stays the one without the loop: plain conversations keep theirs; a looped conversation is told apart
+    // by its profile bit, and a new loop file needs the looped ones dropped by hand)
+    std::string loop_identity() const override { return e_.loop_p1_ ? std::string() : e_.loop_identity_; }
 
     // the engine's facts
     basalt::model::Result set_low_memory(bool low, int64_t& expert_slots) override;

@@ -768,8 +768,9 @@ Result Session::copy_cells_from(basalt::model::ModelSession& from, int64_t posit
 }
 
 // a layer split's later stages hold cells these do not reach
-// (nor a slot whose K/V is in the shared host pool, or one with loop sessions: their cells are saved and restored by shard)
-bool Session::streams_cells() const { return e_.n_stages <= 1 && e_.loop_depth <= 1 && !e_.slot_state(b_).host_lease; }
+// (nor a slot whose K/V is in the shared host pool, or one with loop sessions: their cells are saved and restored by shard; commit_p1 has
+// none: a looped slot's cells are its own, as a plain one's)
+bool Session::streams_cells() const { return e_.n_stages <= 1 && (e_.loop_depth <= 1 || e_.loop_p1_) && !e_.slot_state(b_).host_lease; }
 
 Result Session::cells_source(std::vector<basalt::core::ConversationKvSource>& kv, int64_t positions) {
     std::string err;
