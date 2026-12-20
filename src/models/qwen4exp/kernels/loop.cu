@@ -935,7 +935,7 @@ void mix_deltas_impl(const float* m_prev, int T, const LoopDev& L, int m0, int c
 
 }  // namespace
 
-bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::string& err) {
+bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::string& err, void* mem, bool header_only) {
     auto fail = [&](const std::string& m) {
         err = "loop: " + m;
         return false;
@@ -997,17 +997,18 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
         o_m[m][4] = take(g);
     }
     if (!ok || at + 8 != len) return fail("the file's size does not match its layout");
-    void* base = nullptr;
-    if (cudaMalloc(&base, len) != cudaSuccess) {
+    void* base = header_only ? nullptr : mem;
+    if (!header_only && base == nullptr && cudaMalloc(&base, len) != cudaSuccess) {
         (void) cudaGetLastError();
         return fail("no device memory for " + std::to_string(len >> 20) + " MiB of loop weights");
     }
-    if (basalt::core::device_copy(base, f, len, cudaMemcpyHostToDevice) != cudaSuccess) {
+    if (base != nullptr && basalt::core::device_copy(base, f, len, cudaMemcpyHostToDevice) != cudaSuccess) {
         err = std::string("loop: upload: ") + cudaGetErrorString(cudaGetLastError());
-        cudaFree(base);
+        if (mem == nullptr) cudaFree(base);
         return false;
     }
     const uint8_t* d = (const uint8_t*) base;
+    const auto at = [&](size_t off) { return d != nullptr ? d + off : nullptr; };   // (header only: null weight pointers)
     LoopDev dev;
     dev.semantics = sem;
     dev.passes = passes;
@@ -1019,27 +1020,32 @@ bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::str
     dev.core_start = (int) h[2];
     dev.core_end = (int) h[3];
     dev.omega = omega;
-    dev.norm_s = (const float*) (d + o_ns);
-    dev.norm_a = (const float*) (d + o_na);
-    dev.entry_a = (const uint16_t*) (d + o_ea);
-    dev.entry_b = (const uint16_t*) (d + o_eb);
-    dev.gs = (const float*) (d + o_gs);
-    dev.gm = (const float*) (d + o_gm);
+    dev.norm_s = (const float*) at(o_ns);
+    dev.norm_a = (const float*) at(o_na);
+    dev.entry_a = (const uint16_t*) at(o_ea);
+    dev.entry_b = (const uint16_t*) at(o_eb);
+    dev.gs = (const float*) at(o_gs);
+    dev.gm = (const float*) at(o_gm);
     for (int m = 0; m < n_mix; ++m) {
         dev.mix_layer[m] = (int) layers[m];
-        dev.mix[m].norm = (const float*) (d + o_m[m][0]);
-        dev.mix[m].a = (const uint16_t*) (d + o_m[m][1]);
-        dev.mix[m].b = (const uint16_t*) (d + o_m[m][2]);
-        dev.mix[m].gamma = (const float*) (d + o_m[m][3]);
-        dev.mix[m].opd = (const float*) (d + o_m[m][4]);
+        dev.mix[m].norm = (const float*) at(o_m[m][0]);
+        dev.mix[m].a = (const uint16_t*) at(o_m[m][1]);
+        dev.mix[m].b = (const uint16_t*) at(o_m[m][2]);
+        dev.mix[m].gamma = (const float*) at(o_m[m][3]);
+        dev.mix[m].opd = (const float*) at(o_m[m][4]);
     }
     dev.base = base;
+    dev.base_owned = mem == nullptr;
+    dev.exit_mode = out.exit_mode;   // (loop_exit_setup's, kept across a lazy load / unload)
+    dev.tau1 = out.tau1;
+    dev.tau2 = out.tau2;
+    dev.syn_hist = out.syn_hist;
     out = dev;
     return true;
 }
 
 void loop_free(LoopDev& d) {
-    if (d.base != nullptr) cudaFree(d.base);
+    if (d.base != nullptr && d.base_owned) cudaFree(d.base);
     if (d.syn_hist != nullptr) cudaFree(d.syn_hist);
     d = LoopDev();
 }

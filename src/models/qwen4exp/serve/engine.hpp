@@ -764,6 +764,13 @@ private:
     std::string loop_identity_{};                        ///< depth, the loop file's size and hash (the disk store's identity)
     std::vector<int> seat_holder_{};                     ///< per seat, the real slot that holds it (-1: free)
     std::vector<int> seat_of_{};                         ///< per real slot, its seat (-1: none); under loop_p1 0 = the slot is looped
+    std::vector<uint8_t> loop_file_{};                   ///< loop_p1: the loop file's bytes, uploaded by loop_wake
+    std::vector<void*> loop_mem_{};                      ///< loop_p1: the device memory loop_wake took (weights, verifier buffers)
+    bool loop_awake_ = false;                            ///< loop_p1: the loop's device memory is taken
+    Clock::time_point loop_used_{};                      ///< loop_p1: the last looped bind / window (loop_tick unloads after --exp loop_idle_s)
+    bool loop_wake(std::string& e);
+    void loop_sleep(const char* why);
+    void loop_tick();                                    ///< loop_p1: between windows (in the LoRA tick): unload after --exp loop_idle_s
     bool loop_p1_ = false;                               ///< --exp loop_p1=1: no loop sessions or seats, any slot may be looped (loop_index is -1)
     struct LoopSet {                                     ///< the engine slot indices of one slot's loop sessions
         int n = 0;

@@ -409,6 +409,7 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
     lora_pool_.touch(busy, now);
     lora_busy_ = busy;
     lora_graph_sync();
+    loop_tick();   // (q4n-aloop: the lazy loop's idle unload rides this tick)
     for (uint32_t m = lora_pool_.idle(now, (double) o.lora_idle_s, busy); m != 0; m &= m - 1) {
         std::string e;
         const int bit = __builtin_ctz(m);

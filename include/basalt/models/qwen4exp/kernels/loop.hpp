@@ -64,6 +64,7 @@ struct LoopDev {          // device pointers into one uploaded `.bsltloop` (loop
         const float* opd = nullptr;
     } mix[kLoopMaxMixers];
     void* base = nullptr;                // the one device allocation (loop_free)
+    bool base_owned = true;              // false: the caller's memory (loop_upload's `mem`), not freed by loop_free
     // --exp loop_exit (semantics 1, omega 0; loop_exit_setup): the per-token exit of Adaptive-Looped-Qwen4 (loop_exit below)
     int exit_mode = 0;                   // 0: LoopCD; 1: exit select; 2: measure only (syndromes counted, every row keeps the last pass)
     float tau1 = 2.536153f, tau2 = 2.607781f;
@@ -76,7 +77,9 @@ constexpr int kLoopSynBins = 800;
 /// Parse and validate a `.bsltloop` (layout in serve/engine/loop.py), copy it to the current device.  false + err on a
 /// malformed file or a shape the kernels do not run (version 1: hc 4, n 2048, ranks 128, 4 mixers, 2 or 3 passes; version 2:
 /// hc 4, n 2560, ranks 128, 1..16 mixers inside the core range, `semantics` 2, 2..8 passes).
-bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::string& err);
+/// `mem` (len bytes of device memory, the caller's): the weights go there and loop_free leaves it; `header_only`: the header's facts
+/// only, no device memory and null weight pointers (a lazy loop: loaded with its first use).  Both keep `out`'s loop_exit setup.
+bool loop_upload(const void* host_file_bytes, size_t len, LoopDev& out, std::string& err, void* mem = nullptr, bool header_only = false);
 void loop_free(LoopDev&);
 /// Scratch bytes the ops need for up to max_T rows (graph-stable: the caller owns it, any op may use all of it).  The version
 /// without the device is semantics 1 only; semantics 2 (entry, loop_mix_deltas) needs the overload with the device.

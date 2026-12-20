@@ -4,6 +4,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
+#include "prompt_read.hpp"
 #include "pool_floor_room.hpp"
 #include "../cli/kv_batch.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -398,7 +399,7 @@ bool Engine::loop_setup(std::string& e) {
     loop_dev.clear();
     for (size_t k = 0; k < n_dev; ++k) {
         const basalt::core::OnDevice on(stage_device(k));
-        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e)) { e = "CUDA" + std::to_string(stage_device(k)) + ": " + e; return false; }
+        if (!basalt::kernels::loop_upload(file.data(), file.size(), loop_devs_[k], e, nullptr, loop_p1_)) {   // (loop_p1: the header; loop_wake loads) e = "CUDA" + std::to_string(stage_device(k)) + ": " + e; return false; }
         if (loop_devs_[k].passes != o.loop_depth) {
             e = "the loop file runs " + std::to_string(loop_devs_[k].passes) + " passes, not --loop-depth " + std::to_string(o.loop_depth);
             return false;
@@ -430,8 +431,9 @@ bool Engine::loop_setup(std::string& e) {
         while (k < split_at.size() && l >= split_at[k]) ++k;
         return k;
     };
-    float* back = link_rows(stage_device(stage_of(o.loop_core_hi - 1)), stage_device(stage_of(o.loop_core_lb)), bytes, loop_back_host_);
-    if (back == nullptr) {
+    // (loop_p1: one stage, whose pieces keep their rows: no loop-back rows)
+    float* back = loop_p1_ ? nullptr : link_rows(stage_device(stage_of(o.loop_core_hi - 1)), stage_device(stage_of(o.loop_core_lb)), bytes, loop_back_host_);
+    if (back == nullptr && !loop_p1_) {
         e = "the loop-back rows could not be allocated";
         return false;
     }
@@ -444,13 +446,78 @@ bool Engine::loop_setup(std::string& e) {
                   (unsigned long long) basalt::core::conversation_store_hash(file.data(), file.size(), 1));
     loop_identity_ = id;
     loop_depth = o.loop_depth;
-    if (loop_p1_) basalt::log::info("basalt serve", "loop: commit_p1 (no loop seats)");
+    if (loop_p1_) {
+        basalt::log::info("basalt serve", "loop: commit_p1 (no loop seats); lazy: %zu MiB of weights + the verifier's buffers taken by the "
+                          "first looped request, given back after %.0f s without one", file.size() >> 20, basalt::core::exp_flag("loop_idle_s", 120));
+        loop_file_ = std::move(file);
+    }
     basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s", loop_depth, seat_holder_.size(),
                       seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
     return true;
 }
 
+// --exp loop_p1 (lazy): the loop's device memory is taken by the first looped request (loop_bind, a looped window, a looped read) and
+// given back by loop_tick after --exp loop_idle_s seconds without one: the weights on the stage's card and the verifier's buffers (its
+// looped graphs go with them).  The prompt path's snapshot scratch is taken by its first looped read and given back here too.
+bool Engine::loop_wake(std::string& e) {
+    loop_used_ = Clock::now();
+    if (!loop_p1_ || loop_awake_) return true;
+    const auto t0 = Clock::now();
+    const int dev = stage_device(0);
+    const basalt::core::OnDevice on(dev);
+    size_t f0 = 0, f1 = 0, tb = 0;
+    basalt::core::gpu_mem_info(&f0, &tb);
+    void* w = nullptr;
+    void* vb = nullptr;
+    const auto undo = [&](const std::string& why) {
+        ver.loop_unload();
+        if (vb != nullptr) cudaFree(vb);
+        std::string e2;
+        (void) basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], e2, nullptr, true);
+        if (w != nullptr) cudaFree(w);
+        (void) cudaGetLastError();
+        e = "loop: loading for a looped request: " + why;
+        basalt::log::error("basalt serve", "%s", e.c_str());
+        return false;
+    };
+    if (cudaMalloc(&w, loop_file_.size()) != cudaSuccess) { w = nullptr; return undo("no device memory for the weights"); }
+    std::string ue;
+    if (!basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], ue, w)) return undo(ue);
+    if (cudaMalloc(&vb, ver.loop_mem_bytes()) != cudaSuccess) { vb = nullptr; return undo("no device memory for the verifier's buffers"); }
+    if (!ver.loop_mem(vb, ue)) return undo(ue);
+    loop_mem_ = {w, vb};
+    loop_awake_ = true;
+    basalt::core::gpu_mem_info(&f1, &tb);
+    basalt::log::info("basalt serve", "loop: loaded on CUDA%d for a looped request (weights %.1f MiB + buffers %.1f MiB; %.1f MiB of VRAM), %.0f ms",
+                      dev, (double) loop_file_.size() / 1048576.0, (double) ver.loop_mem_bytes() / 1048576.0,
+                      ((double) f0 - (double) f1) / 1048576.0, std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+    return true;
+}
+
+void Engine::loop_sleep(const char* why) {
+    if (!loop_awake_) return;
+    const int dev = stage_device(0);
+    const basalt::core::OnDevice on(dev);
+    (void) cudaDeviceSynchronize();
+    size_t f0 = 0, f1 = 0, tb = 0;
+    basalt::core::gpu_mem_info(&f0, &tb);
+    ver.loop_unload();
+    loop_p1_release();
+    std::string e;
+    (void) basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], e, nullptr, true);   // (the header stays)
+    for (void* p : loop_mem_) cudaFree(p);
+    loop_mem_.clear();
+    loop_awake_ = false;
+    basalt::core::gpu_mem_info(&f1, &tb);
+    basalt::log::info("basalt serve", "loop: unloaded (%s): %.1f MiB of CUDA%d back", why, ((double) f1 - (double) f0) / 1048576.0, dev);
+}
+
+void Engine::loop_tick() {
+    if (loop_awake_ && Clock::now() - loop_used_ > std::chrono::duration<double>(basalt::core::exp_flag("loop_idle_s", 120))) loop_sleep("idle");
+}
+
 void Engine::loop_free() {
+    loop_sleep("stop");
     for (size_t k = 0; k < loop_devs_.size(); ++k) {
         const basalt::core::OnDevice on(stage_device(k));
         (void) cudaDeviceSynchronize();

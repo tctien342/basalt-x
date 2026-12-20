@@ -81,7 +81,9 @@ bool Engine::loop_bind(int b, bool on) {
         return true;
     }
     if (loop_depth < 2 || b < 0 || b >= (int) seat_of_.size()) return false;
-    if (loop_p1_) {   // commit_p1: no seat to take, the mark is all a looped slot has
+    if (loop_p1_) {   // commit_p1: no seat to take, the mark is all a looped slot has (and the loop's memory, loaded now if it is not)
+        std::string e;
+        if (!loop_wake(e)) return false;
         seat_of_[(size_t) b] = 0;
         return true;
     }
