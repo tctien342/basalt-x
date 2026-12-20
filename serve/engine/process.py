@@ -14,6 +14,9 @@ Protocol (one line each):
     An engine started with `--exp rope_context_profiles=1` reports `INFO rope_context_profiles=1 rope_ctx=C0,C1` (the cells of
     RoPE profile 0 and 1); `rope_profile=1` on a GEN-family command or `PMATCH` selects profile 1 (the run's YaRN scaling), its own
     conversations and its own context cap; absent is profile 0.
+    An engine that reads a prompt apart from the adapters that decode it reports `INFO pfbase=1`; ` pfbase=N` (after any `lora=`, on
+    GEN-family commands and `PMATCH`) makes bit 0 the request's lora adapters and bit 1 its ucen decode only (the prompt is read, and its
+    conversation profile kept, without them). Never sent without N != 0, and refused (EngineError) before INFO `pfbase=1`.
     `INFO decision_batch=N`: the engine answers `BGEN` lines of decisions (`lpids`, one token) that are in its input together in one
     slotless pass (up to N; numbers from `--max-running` to 63 name no slot, only the pass answers them, else `ERR BGEN: no
     slotless answer ...`): the bridge then writes those lines without waiting for the block before them (`_generate_pipelined`).

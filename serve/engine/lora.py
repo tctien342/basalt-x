@@ -73,6 +73,7 @@ class Alias:
     adapters: tuple[str, ...]
     hidden: bool = False
     defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
+    prefill: str = ""           # "base": the prompt is read by the base model; "ucen": by ucen alone; "": by every adapter
 
 
 @dataclass
@@ -134,12 +135,15 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden, defaults = False, ()
+        hidden, defaults, prefill = False, (), ""
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden", "defaults"} or not isinstance(spec.get("hidden", False), bool):
+            if set(spec) - {"adapters", "hidden", "defaults", "prefill"} or not isinstance(spec.get("hidden", False), bool):
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
-                                   f'"defaults": {{...}}}}')
+                                   f'"defaults": {{...}}, "prefill": "base" | "ucen"}}')
             defaults = alias_defaults(name, spec.get("defaults", {}))
+            prefill = spec.get("prefill", "")
+            if prefill not in ("", "base", "ucen"):
+                raise AdapterError(f'aliases.{name}.prefill: "base" or "ucen"')
             hidden, spec = spec.get("hidden", False), spec.get("adapters", [])
         if not isinstance(spec, list) or not all(isinstance(x, str) for x in spec):
             raise AdapterError(f"aliases.{name}: a list of adapter names")
@@ -148,7 +152,13 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
                 raise AdapterError(f"aliases.{name}: no adapter {x!r}")
         if len(set(spec)) != len(spec):
             raise AdapterError(f"aliases.{name}: an adapter named twice")
-        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults)
+        if prefill and not spec:
+            raise AdapterError(f"aliases.{name}.prefill: the alias has no adapter to decode apart")
+        if prefill == "ucen" and not any(plan.adapters[x].kind == "ucen" for x in spec):
+            raise AdapterError(f'aliases.{name}.prefill "ucen": the alias has no ucen adapter')
+        if prefill == "ucen" and all(plan.adapters[x].kind == "ucen" for x in spec):
+            raise AdapterError(f'aliases.{name}.prefill "ucen": the alias has no lora adapter to decode apart')
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, prefill)
     return plan
 
 
@@ -167,6 +177,7 @@ class Variant:
     loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
     rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
+    pfbase: int = 0             # the engine's `pfbase=` bits: 1 the lora adapters, 2 ucen decode only (the prompt is read without them)
 
 
 def lora_info(info: dict) -> dict[str, bool]:
@@ -189,6 +200,11 @@ def loop_info(info: dict) -> int:
     return n if isinstance(n, int) and not isinstance(n, bool) and n >= 2 else 0
 
 
+def pfbase_info(info: dict) -> bool:
+    """The engine's INFO `pfbase=1`: it can read a prompt apart from the adapters that decode it (`prefill` aliases)."""
+    return info.get("pfbase") == 1
+
+
 def rope_info(info: dict) -> bool:
     """The engine's INFO `rope_context_profiles=1`: it runs RoPE context profiles (the `-512k` aliases are served)."""
     return info.get("rope_context_profiles") == 1
@@ -206,38 +222,51 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     adapters on profile 1 (the plain alias is profile 0), and as `NAME-512k:looped` (profile 1 and the loop: the engine keys such a
     conversation by both bits). They exist when the engine reports INFO
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
-    without them has no such name."""
+    without them has no such name. A `prefill` alias sends `pfbase=` (its decode-only adapters: the base prompt read, see
+    `Alias.prefill`) and its `kv` leaves those adapters out; it is refused by an engine that reports INFO without
+    `pfbase=1`, has no `:looped` run, and keeps its pfbase in `NAME-512k`."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     out = {}
     for al in plan.aliases.values():
-        ucen, mask, kv, why = False, 0, [], None
+        ucen, mask, kv, why, pfbase = False, 0, [], None, 0
+        if al.prefill:
+            lora_on = any(plan.adapters[n].kind == "lora" for n in al.adapters)
+            ucen_on = any(plan.adapters[n].kind == "ucen" for n in al.adapters)
+            pfbase = 1 if al.prefill == "ucen" else (1 if lora_on else 0) | (2 if ucen_on else 0)
         for name in al.adapters:
             ad = plan.adapters[name]
             if ad.kind == "ucen":
                 ucen = True
-                kv.append(name)
+                if not pfbase & 2:
+                    kv.append(name)
                 if not ucen_given and why is None:
                     why = f"adapter {name!r} (ucen) is not loaded"
                 continue
             mask |= 1 << order.index(name)
             layers = kv_affecting.get(name, True)
-            if layers:
+            if layers and not pfbase & 1:
                 kv.append(name)
             runs = engine.get(name, False) if engine is not None else True
             if not runs and why is None:
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
                        f"adapter {name!r} is not run by this engine")
-        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults)
+        if pfbase and info and not pfbase_info(info) and why is None:
+            why = "this engine does not read prompts apart from the decode adapters"     # before INFO: taken as served
+        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults,
+                               pfbase=pfbase)
         if not al.hidden:
             depth = loop_info(info) if info else loop_depth
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
+            if pfbase:
+                looped = why or "an alias that reads its prompt apart from its adapters has no looped run"
             out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                            looped, depth, defaults=al.defaults)
+                                            looped, depth, defaults=al.defaults, pfbase=pfbase)
             if rope_info(info) if info else rope_given:
-                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
+                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1,
+                                              al.defaults, pfbase)
                 out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                       looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
+                                                       looped, depth, 1, al.defaults, pfbase)   # the run's YaRN scaling and the loop: both bits
     return out
 
 

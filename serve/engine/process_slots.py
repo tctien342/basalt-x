@@ -342,7 +342,7 @@ class EngineSlots:
             raise EngineError(f"the engine's reply to a prompt was not understood: {line}") from None
 
     def _meet(self, handle: int, born: int, adapter: str = "") -> tuple[list[int], set[int]]:
-        """The tokens each slot covers (the engine's matching, within the profile `adapter`'s ` ucen=1` / ` lora=<hex>`
+        """The tokens each slot covers (the engine's matching, within the profile `adapter`'s ` ucen=1` / ` lora=<hex>` / ` pfbase=N`
         keys select) and the slots whose latest turn this prompt keeps. The caller holds the control lines. The engine's
         counts of what each idle slot holds also correct ours."""
         self._send(f"PMATCH {handle}{adapter}")

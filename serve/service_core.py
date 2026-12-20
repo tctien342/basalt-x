@@ -331,12 +331,13 @@ class ServiceCore:
                         getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)))
 
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True and rope=True as it names them."""
+        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True, rope=True and pfbase=<bits> as it names them."""
         v = self.variants().get(self.request_model)
         if v is None:
             return {}
         return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
-                **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
+                **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {}),
+                **({"pfbase": v.pfbase} if v.pfbase else {})}
 
     def alias_defaults(self) -> dict:
         """The sampling and reasoning_effort defaults of this request's alias (its config's `defaults`); empty for most."""
