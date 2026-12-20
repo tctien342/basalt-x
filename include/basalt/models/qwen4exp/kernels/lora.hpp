@@ -30,8 +30,8 @@ struct LoraModuleHost {
     int in = 0, out = 0;
     float scale = 0.0f;
     std::vector<uint16_t> a, b;   // A rank x in, B out x rank (BF16)
-    uint32_t n_expert = 0;        // kinds 14 / 15 (the routed experts): n_expert Q8 records (lora_file.hpp xrecord_bytes) in `x`; a / b empty
-    std::vector<uint8_t> x;
+    uint32_t n_expert = 0;        // kinds 14 / 15 (the routed experts): n_expert Q8 records (lora_file.hpp xrecord_bytes) in `x`; a / b empty.  The pool
+    std::vector<uint8_t> x;       // copies them into the adapter's slice store and drops `x`.
 };
 
 struct LoraHeadHost {    // (the head's module, as the loader hands it over)
@@ -81,11 +81,22 @@ uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le);
 /// Upload the modules of layers [lb, le) on the current device (once per device and layer); `bytes`: their tables'
 /// size on the device (uploaded now or before).
 bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* bytes = nullptr);
-/// The routed-expert tables of `layer` on the current device (kinds 14 / 15 of every adapter that has them there; kernels/xlora.hpp), up to
-/// `max` (at most kXloraMaxTables are ever registered per layer): one XloraTable per adapter bit, pointers into the adapter's tables (the
-/// pool: its reserved range, fixed for the adapter's life, only read for rows whose mask has the bit).  `rank` / `n_expert` (optional)
-/// get the records' rank and expert count.  0 without any; throws when the tables are not on this device or more than `max` exist.
-int lora_xtable(int64_t layer, XloraTable* out, int max, int* rank = nullptr, int* n_expert = nullptr);
+/// ---- the routed experts' slices (kinds 14 / 15; kernels/xlora.hpp).  Not in the VMM image: every expert adapter's slices (one per layer and
+/// expert, gate_up + down records) sit in pinned mapped host RAM from the start; each device that computes experts has per adapter a table of
+/// slice addresses (fixed address) that points at a VRAM cache slot when the slice is cached, else at the host slice; the cache's slots
+/// (`--xlora-cache-mib`, lora_xl_set_cache_mib) are part of the adapter's load bytes on that device (lora_pool_devices / lora_pool_map).
+/// The view the window's DmXl is built from, for the device `dev` (registers it on the first call: from then on it counts and caches there);
+/// false when no expert adapter is registered.  The tables of an adapter exist from its registration (also unloaded, pointing at the host).
+bool lora_xl_args(int dev, XlTables& out);
+/// MiB of VRAM slice cache per device and adapter while it is loaded (default 256; 0: every read goes to the host); before the adapters load.
+void lora_xl_set_cache_mib(int mib);
+/// Round boundary: read (and zero) the tiers' hit counters, plan the promotions; the slices the next lora_xl_apply moves (0: nothing to do).
+int lora_xl_prepare();
+/// Copy the planned slices into VRAM slots (evicting the least recently hit) and update the tables; no window may be in flight (the engine
+/// drains first).  `moved`: slices moved.  On an error the caches are emptied (every slice back on its host address).
+bool lora_xl_apply(std::string& err, int* moved = nullptr);
+/// JSON array, one object per (adapter bit, device): slots, used, hits, misses, promotions, evictions.
+std::string lora_xl_status();
 /// Scratch floats lora_apply needs for T rows (every module's; 0 without layer modules).
 int64_t lora_scratch_floats(int T);
 

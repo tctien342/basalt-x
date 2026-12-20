@@ -3,6 +3,7 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
+#include "xlora_cache.hpp"
 
 #include <cuda_bf16.h>
 #include <cuda_fp16.h>
@@ -10,6 +11,7 @@
 
 #include <algorithm>
 #include <cstdint>
+#include <cstring>
 #include <map>
 #include <mutex>
 #include <stdexcept>
@@ -85,6 +87,33 @@ uint32_t g_boot = 0;             // the bits mapped as their device's modules ar
 bool g_boot_layers = false, g_boot_head = false;   // what the start had: the buffers a later ADD needs exist for these only
 Img g_img[kAdapters];
 DevRanges g_dr[kDevices];
+
+// ---- the routed experts' slices (kinds 14 / 15; kernels/xlora.hpp): not in the VMM image.  Per adapter bit all slices live in pinned
+// mapped host RAM (one chunk per layer); per computing device a table of slice addresses (fixed address) pointing at a VRAM cache slot or
+// the host slice, and while loaded a pool of VRAM slots.
+constexpr int kXlLayers = 64;      // layers the tables cover
+struct XlStore {
+    bool on = false;
+    int rank = 0, H = 0, I = 0, E = 0;
+    size_t sb = 0;                       // a slice's bytes (xl_slice_bytes, a multiple of 256)
+    float s_gu = 0.0f, s_dn = 0.0f;
+    uint8_t* chunk[kXlLayers] = {};      // per layer: E slices, pinned mapped host; null: none
+    std::vector<uint64_t> host;          // [kXlLayers * E] the slices' host addresses (0: none)
+};
+struct XlDev {                           // one (bit, device)
+    uint64_t* tab = nullptr;             // device table [kXlLayers * E]
+    uint8_t* pool = nullptr;             // the VRAM slots, while loaded
+    XlCache cache;
+    std::vector<uint32_t> pend;          // hit counts read since the last apply
+};
+XlStore g_xs[kAdapters];
+XlDev g_xd[kDevices][kAdapters];
+bool g_xreg[kDevices];                   // devices that compute experts (lora_xl_args)
+uint32_t* g_xhit[kDevices];              // mapped [32][kXlLayers * E] per registered device
+cudaStream_t g_xstream[kDevices];
+int g_xl_cache_mib = 256;
+int g_xl_E = 0;                          // experts per layer of the expert adapters (one value)
+constexpr int kXlMovesPerApply = 64;
 
 int cur_device() {
     int d = -1;
@@ -301,37 +330,74 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
         if (mr[r] != 0) store_y<Y16>(y, (size_t) (t0 + r) * (P.ldy ? P.ldy : P.V) + v, acc[r]);
 }
 
-// the routed experts' modules (kinds 14 / 15): their tables are the Q8 records `x`, not BF16 A / B
+// the routed experts' modules (kinds 14 / 15): their records go into the adapter's slice store, not into the image
 bool is_xkind(int kind) { return kind == basalt::models::qwen4exp::lora::kExpGateUp || kind == basalt::models::qwen4exp::lora::kExpDown; }
-// a module's tables on the device, rounded to 256 bytes
-uint64_t mod_bytes(const LoraModuleHost& m) { return ((is_xkind(m.kind) ? m.x.size() : (m.a.size() + m.b.size()) * 2) + 255) / 256 * 256; }
+
+// copy a module's records into its slice store (created with the first module of the bit)
+bool xl_add(LoraModuleHost& m, std::string& err) {
+    namespace lf = basalt::models::qwen4exp::lora;
+    const bool gu = m.kind == lf::kExpGateUp;
+    const int H = gu ? m.in : m.out, I = gu ? m.out / 2 : m.in, E = (int) m.n_expert;
+    XlStore& st = g_xs[m.bit];
+    if (m.layer >= kXlLayers || E < 1 || E > 4096 || (gu && m.out % 2 != 0) || xl_slice_bytes(m.rank, H, I) % 256 != 0 ||
+        (g_xl_E != 0 && g_xl_E != E)) {
+        err = "lora: an expert module the slice store cannot take (layer " + std::to_string(m.layer) + ", " + std::to_string(E) + " experts, slice " +
+              std::to_string(xl_slice_bytes(m.rank, H, I)) + " bytes)";
+        return false;
+    }
+    if (!st.on) {
+        int stores = 0;
+        for (int b = 0; b < kAdapters; ++b) stores += g_xs[b].on ? 1 : 0;
+        if (stores >= kXloraMaxTables) { err = "lora: more expert adapters than the " + std::to_string(kXloraMaxTables) + " a window carries"; return false; }
+        st.on = true; st.rank = m.rank; st.H = H; st.I = I; st.E = E;
+        st.sb = xl_slice_bytes(m.rank, H, I);
+        st.host.assign((size_t) kXlLayers * E, 0);
+    }
+    if (st.rank != m.rank || st.H != H || st.I != I || st.E != E || (gu ? st.s_gu != 0.0f && st.s_gu != m.scale : st.s_dn != 0.0f && st.s_dn != m.scale)) {
+        err = "lora: an adapter's expert modules differ in rank, width or scale";
+        return false;
+    }
+    g_xl_E = E;
+    (gu ? st.s_gu : st.s_dn) = m.scale;
+    if (st.chunk[m.layer] == nullptr) {
+        void* p = nullptr;
+        if (cudaHostAlloc(&p, st.sb * (size_t) E, cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = "lora: no pinned host memory for the expert slices of layer " + std::to_string(m.layer);
+            return false;
+        }
+        std::memset(p, 0, st.sb * (size_t) E);   // (a record the file lacks stays zero: no delta)
+        st.chunk[m.layer] = (uint8_t*) p;
+        for (int e = 0; e < E; ++e) st.host[(size_t) m.layer * E + e] = (uint64_t) (uintptr_t) (st.chunk[m.layer] + (size_t) e * st.sb);
+    }
+    const size_t rb = lf::xrecord_bytes(m.rank, m.in, m.out), at = gu ? 0 : xl_gu_bytes(m.rank, H, I);
+    for (int e = 0; e < E; ++e) std::memcpy(st.chunk[m.layer] + (size_t) e * st.sb + at, m.x.data() + (size_t) e * rb, rb);
+    m.x.clear();
+    m.x.shrink_to_fit();   // (the pinned store is the copy now)
+    return true;
+}
 
 bool add_module(LoraModuleHost m, std::string& err) {
     const int k = key_of(m.kind, m.layer);
     ModParams& p = g_layout[k];
     const bool xk = is_xkind(m.kind);
-    bool shape = m.bit >= 0 && m.bit < kAdapters && !((p.mask >> m.bit) & 1u) && m.rank >= 1 && m.in >= 1 && m.out >= 1 && m.in <= 16384 &&
-                 (p.mask == 0 || (p.N == m.in && p.V == m.out));
-    if (xk) {   // one Q8 record per expert; the adapters of a layer share rank and expert count (the kernels take one), at most kXloraMaxTables of them
-        namespace lf = basalt::models::qwen4exp::lora;
-        shape = shape && m.a.empty() && m.b.empty() && m.n_expert > 0 && m.in % 32 == 0 && m.rank % 16 == 0 && m.out % 4 == 0 &&
-                m.x.size() == (size_t) m.n_expert * lf::xrecord_bytes(m.rank, m.in, m.out) &&
-                (p.mask == 0 || (p.rank[__builtin_ctz(p.mask)] == m.rank && g_host[k].front().n_expert == m.n_expert)) &&
-                __builtin_popcount(p.mask) < kXloraMaxTables;
-    } else {
-        shape = shape && m.x.empty() && m.a.size() == (size_t) m.rank * m.in && m.b.size() == (size_t) m.out * m.rank;
-    }
+    const bool shape = m.bit >= 0 && m.bit < kAdapters && !((p.mask >> m.bit) & 1u) && m.rank >= 1 && m.in >= 1 && m.out >= 1 && m.in <= 16384 &&
+                       (p.mask == 0 || (p.N == m.in && p.V == m.out)) &&
+                       (xk ? m.a.empty() && m.b.empty() && m.n_expert > 0 && m.in % 32 == 0 && m.rank % 16 == 0 && m.out % 4 == 0 &&
+                                 m.x.size() == (size_t) m.n_expert * basalt::models::qwen4exp::lora::xrecord_bytes(m.rank, m.in, m.out)
+                           : m.x.empty() && m.a.size() == (size_t) m.rank * m.in && m.b.size() == (size_t) m.out * m.rank);
     if (!shape) {
         err = "lora: a module of the wrong shape (kind " + std::to_string(m.kind) + ", layer " + std::to_string(m.layer) + ")";
         return false;
     }
+    if (xk && !xl_add(m, err)) return false;
     p.N = m.in;
     p.V = m.out;
     p.mask |= 1u << m.bit;
     p.rank[m.bit] = m.rank;
     p.off[m.bit] = p.R;
     p.scale[m.bit] = m.scale;
-    if (!xk) {   // (the experts' tables use no packed-rank scratch)
+    if (!xk) {   // (the experts' slices use no packed-rank scratch)
         p.R += m.rank;
         g_max_r = std::max(g_max_r, p.R);
     }
@@ -345,7 +411,7 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
     uint64_t total = 0, resident = 0;
     for (int k : keys)
         for (const LoraModuleHost& m : g_host[k]) {
-            const uint64_t b = mod_bytes(m);
+            const uint64_t b = ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256;
             resident += b;
             if (!g_dev[d].count(k)) total += b;
         }
@@ -364,15 +430,14 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
         for (const LoraModuleHost& m : g_host[k]) {
             uint8_t* a = base + at;
             uint8_t* b = a + m.a.size() * 2;
-            at += mod_bytes(m);
-            if (is_xkind(m.kind) ? basalt::core::device_copy(a, m.x.data(), m.x.size(), cudaMemcpyHostToDevice) != cudaSuccess
-                                 : basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
-                                   basalt::core::device_copy(b, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+            at += ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256;
+            if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
+                basalt::core::device_copy(b, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
                 err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
                 return false;   // (the allocation stays: process lifetime, as the uploaded ones)
             }
             p.a[m.bit] = (const uint16_t*) a;
-            p.b[m.bit] = (const uint16_t*) (is_xkind(m.kind) ? a : b);   // (an expert module: the records at a)
+            p.b[m.bit] = (const uint16_t*) b;
         }
         g_dev[d][k] = p;
     }
@@ -464,6 +529,8 @@ struct DevGuard {   // the current device, put back
 };
 
 uint64_t round_up(uint64_t x, uint64_t a) { return (x + a - 1) / a * a; }
+uint64_t mod_bytes(const LoraModuleHost& m) { return ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256; }
+
 const LoraModuleHost* host_module(int bit, int key) {
     const auto it = g_host.find(key);
     if (it == g_host.end()) return nullptr;
@@ -480,7 +547,7 @@ void plan_img(int bit) {
     std::vector<std::pair<std::pair<int64_t, int>, int>> order;   // ((layer, kind), key)
     for (const auto& kv : g_host)
         for (const LoraModuleHost& m : kv.second)
-            if (m.bit == bit) order.push_back({{m.layer < 0 ? INT64_MAX : m.layer, m.kind}, kv.first});
+            if (m.bit == bit && !is_xkind(m.kind)) order.push_back({{m.layer < 0 ? INT64_MAX : m.layer, m.kind}, kv.first});
     std::sort(order.begin(), order.end());
     for (const auto& o : order) {
         im.off[o.second] = im.bytes;
@@ -548,7 +615,7 @@ bool rebuild_dev(int d, std::string& err) {
             if (!ensure_va(bit, d, err)) return false;
             const uint8_t* base = g_img[bit].dev[d].va + g_img[bit].off.at(kv.first);
             p.a[bit] = (const uint16_t*) base;
-            p.b[bit] = (const uint16_t*) (is_xkind(kv.first / 4096) ? base : base + (size_t) kv.second.rank[bit] * kv.second.N * 2);
+            p.b[bit] = (const uint16_t*) (base + (size_t) kv.second.rank[bit] * kv.second.N * 2);
         }
         fresh[kv.first] = p;
     }
@@ -594,9 +661,8 @@ bool map_img(int bit, int d, std::string& err) {
         if (!key_on(d, kv.first)) continue;
         const LoraModuleHost& m = *host_module(bit, kv.first);
         uint8_t* a = di.va + kv.second;
-        if (is_xkind(m.kind) ? basalt::core::device_copy(a, m.x.data(), m.x.size(), cudaMemcpyHostToDevice) != cudaSuccess
-                             : basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
-                               basalt::core::device_copy(a + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
+            basalt::core::device_copy(a + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
             err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
@@ -617,6 +683,115 @@ bool unmap_img(int bit, int d, std::string& err) {
     return ok;
 }
 
+// ---- the slice store's device side (the pool mutex is held; `d` is the current device where a CUDA call needs it)
+size_t xl_slices(int bit) {   // slices the store has
+    size_t n = 0;
+    for (int l = 0; l < kXlLayers; ++l) n += g_xs[bit].chunk[l] != nullptr ? (size_t) g_xs[bit].E : 0;
+    return n;
+}
+size_t xl_slots(int bit) {   // the VRAM slots of a device's cache
+    const XlStore& st = g_xs[bit];
+    if (!st.on || st.sb == 0) return 0;
+    return std::min<size_t>((size_t) std::max(g_xl_cache_mib, 0) * 1048576u / st.sb, xl_slices(bit));
+}
+bool xl_tab_reset(int bit, int d, std::string& err) {   // the table back to the host addresses
+    XlDev& x = g_xd[d][bit];
+    const XlStore& st = g_xs[bit];
+    if (x.tab == nullptr) return true;
+    if (cudaMemcpy(x.tab, st.host.data(), st.host.size() * 8, cudaMemcpyHostToDevice) != cudaSuccess) {
+        err = std::string("lora: expert slice table: ") + cudaGetErrorString(cudaGetLastError());
+        return false;
+    }
+    return true;
+}
+bool xl_tables(int bit, int d, std::string& err) {   // the device table of `bit` on d (the current device), once
+    XlDev& x = g_xd[d][bit];
+    const XlStore& st = g_xs[bit];
+    if (x.tab != nullptr || !st.on) return true;
+    if (cudaMalloc((void**) &x.tab, st.host.size() * 8) != cudaSuccess) {
+        (void) cudaGetLastError();
+        x.tab = nullptr;
+        err = "lora: no device memory for the expert slice table on CUDA" + std::to_string(d);
+        return false;
+    }
+    return xl_tab_reset(bit, d, err);
+}
+// back the VRAM slots of `bit` on d (the current device): a pool of the cache size, all slots free, the table on the host slices
+bool xl_map(int bit, int d, std::string& err) {
+    XlDev& x = g_xd[d][bit];
+    const XlStore& st = g_xs[bit];
+    if (!g_xreg[d] || !st.on || x.pool != nullptr) return true;
+    const size_t n = xl_slots(bit);
+    if (n > 0 && cudaMalloc((void**) &x.pool, n * st.sb) != cudaSuccess) {
+        (void) cudaGetLastError();
+        x.pool = nullptr;
+        err = "lora: no device memory for " + std::to_string((n * st.sb) >> 20) + " MiB of expert slices on CUDA" + std::to_string(d);
+        return false;
+    }
+    x.cache.reset(kXlLayers * st.E, x.pool ? (int) n : 0);
+    x.pend.assign((size_t) kXlLayers * st.E, 0);
+    return xl_tab_reset(bit, d, err);
+}
+bool xl_unmap(int bit, int d, std::string& err) {
+    XlDev& x = g_xd[d][bit];
+    if (x.pool == nullptr) return true;
+    bool ok = cudaDeviceSynchronize() == cudaSuccess && xl_tab_reset(bit, d, err);   // (no kernel reads a slot from here)
+    (void) cudaFree(x.pool);
+    x.pool = nullptr;
+    x.cache.reset(0, 0);
+    if (!ok && err.empty()) err = std::string("lora: expert slices: ") + cudaGetErrorString(cudaGetLastError());
+    return ok;
+}
+void xl_free(int bit) {   // the bit's store, tables and caches on every device
+    std::string ignore;
+    for (int d = 0; d < kDevices; ++d) {
+        XlDev& x = g_xd[d][bit];
+        if (x.tab == nullptr && x.pool == nullptr) { x = XlDev{}; continue; }
+        const DevGuard on(d);
+        (void) xl_unmap(bit, d, ignore);
+        if (x.tab != nullptr) (void) cudaFree(x.tab);
+        x = XlDev{};
+        if (g_xhit[d] != nullptr) std::memset(g_xhit[d] + (size_t) bit * kXlLayers * g_xl_E, 0, (size_t) kXlLayers * g_xl_E * 4);
+    }
+    for (uint8_t* c : g_xs[bit].chunk)
+        if (c != nullptr) (void) cudaFreeHost(c);
+    g_xs[bit] = XlStore{};
+    bool any = false;
+    for (int b = 0; b < kAdapters; ++b) any = any || g_xs[b].on;
+    if (!any) {   // no expert adapter left: the counters (sized by the expert count) and the registrations go too
+        for (int d = 0; d < kDevices; ++d) {
+            if (g_xhit[d] != nullptr) (void) cudaFreeHost(g_xhit[d]);
+            g_xhit[d] = nullptr;
+            g_xreg[d] = false;
+        }
+        g_xl_E = 0;
+    }
+}
+// device d computes experts from now on: the hit counters, the tables and (pinned adapters, or without the pool) the slots of every store
+bool xl_register(int d, std::string& err) {
+    if (g_xreg[d]) return true;
+    if (g_xl_E < 1) return true;
+    const DevGuard on(d);
+    if (g_xhit[d] == nullptr) {
+        void* p = nullptr;
+        const size_t n = (size_t) kAdapters * kXlLayers * g_xl_E * 4;
+        if (cudaHostAlloc(&p, n, cudaHostAllocPortable | cudaHostAllocMapped) != cudaSuccess) {
+            (void) cudaGetLastError();
+            err = "lora: no pinned host memory for the expert hit counters";
+            return false;
+        }
+        std::memset(p, 0, n);
+        g_xhit[d] = (uint32_t*) p;
+    }
+    g_xreg[d] = true;
+    for (int bit = 0; bit < kAdapters; ++bit) {
+        if (!g_xs[bit].on) continue;
+        if (!xl_tables(bit, d, err)) return false;
+        if ((!g_lazy || ((g_boot >> bit) & 1u)) && !xl_map(bit, d, err)) return false;
+    }
+    return true;
+}
+
 // the layouts again from the host copies (mask, offsets, packed widths): after a retired adapter's modules are gone
 void relayout() {
     std::map<int, ModParams> fresh;
@@ -630,7 +805,7 @@ void relayout() {
             p.rank[m.bit] = m.rank;
             p.off[m.bit] = p.R;
             p.scale[m.bit] = m.scale;
-            if (!is_xkind(m.kind)) p.R += m.rank;
+            p.R += m.rank;
         }
         if (p.mask != 0) {
             max_r = std::max(max_r, p.R);
@@ -759,7 +934,7 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
     std::vector<int> keys;
     for (const auto& kv : g_layout) {
         const int64_t layer = kv.first % 4096 - 1;
-        if (layer >= 0 && layer >= lb && layer < le) keys.push_back(kv.first);
+        if (layer >= 0 && layer >= lb && layer < le && !is_xkind(kv.first / 4096)) keys.push_back(kv.first);
     }
     if (keys.empty()) return true;
     const int d = cur_device();
@@ -834,16 +1009,19 @@ std::vector<LoraDevBytes> lora_pool_devices(int bit) {
     if (bit < 0 || bit >= kAdapters) return out;
     std::lock_guard<std::mutex> lk(g_mu);
     for (int d = 0; d < kDevices; ++d) {
-        if (!g_dr[d].head && g_dr[d].layers.empty()) continue;
+        const bool run = g_dr[d].head || !g_dr[d].layers.empty();
+        const size_t slots = g_xreg[d] ? xl_slots(bit) : 0;   // (the routed experts' VRAM slice cache)
+        if (!run && slots == 0) continue;
         const DevGuard on(d);
         uint64_t lo = 0, hi = 0;
         const uint64_t gran = basalt::core::vmm::granularity();
-        if (gran == 0 || !hull(bit, d, gran, lo, hi)) continue;
+        const bool img = run && gran != 0 && hull(bit, d, gran, lo, hi);
+        if (!img && slots == 0) continue;
         LoraDevBytes b;
         b.dev = d;
-        b.bytes = hi - lo;
+        b.bytes = (img ? hi - lo : 0) + slots * g_xs[bit].sb;
         const auto it = g_img[bit].dev.find(d);
-        b.mapped = it == g_img[bit].dev.end() ? 0 : pieces_bytes(it->second);
+        b.mapped = (it == g_img[bit].dev.end() ? 0 : pieces_bytes(it->second)) + (g_xd[d][bit].pool ? slots * g_xs[bit].sb : 0);
         out.push_back(b);
     }
     return out;
@@ -853,14 +1031,19 @@ bool lora_pool_map(int bit, int dev, std::string& err) {
     if (bit < 0 || bit >= kAdapters || dev < 0 || dev >= kDevices) { err = "lora: no such adapter or device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
     const DevGuard on(dev);
-    return map_img(bit, dev, err);
+    if (!map_img(bit, dev, err)) return false;
+    if (xl_map(bit, dev, err)) return true;
+    std::string ignore;
+    (void) unmap_img(bit, dev, ignore);
+    return false;
 }
 
 bool lora_pool_unmap(int bit, int dev, std::string& err) {
     if (bit < 0 || bit >= kAdapters || dev < 0 || dev >= kDevices) { err = "lora: no such adapter or device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
     const DevGuard on(dev);
-    return unmap_img(bit, dev, err);
+    const bool xl = xl_unmap(bit, dev, err);
+    return unmap_img(bit, dev, err) && xl;
 }
 
 int lora_pool_modules(int bit, std::string& kinds) {
@@ -897,6 +1080,7 @@ void lora_pool_forget(int bit) {
         if (kv.second.va != nullptr) (void) basalt::core::vmm::release_range(kv.second.va, kv.second.span);
     }
     g_img[bit] = Img{};
+    xl_free(bit);
     for (auto it = g_host.begin(); it != g_host.end();) {
         auto& v = it->second;
         v.erase(std::remove_if(v.begin(), v.end(), [&](const LoraModuleHost& m) { return m.bit == bit; }), v.end());
@@ -940,6 +1124,11 @@ bool lora_pool_add(std::vector<LoraModuleHost> modules, int bit, std::string& er
         const DevGuard on(d);
         ok = rebuild_dev(d, err);
     }
+    for (int d = 0; ok && d < kDevices; ++d) {   // the routed experts' tables on the devices that compute them
+        if (!g_xreg[d] || !g_xs[bit].on) continue;
+        const DevGuard on(d);
+        ok = xl_tables(bit, d, err);
+    }
     if (ok) return true;
     // back to without the adapter
     for (auto& kv : g_img[bit].dev) {
@@ -949,6 +1138,7 @@ bool lora_pool_add(std::vector<LoraModuleHost> modules, int bit, std::string& er
         if (kv.second.va != nullptr) (void) basalt::core::vmm::release_range(kv.second.va, kv.second.span);
     }
     g_img[bit] = Img{};
+    xl_free(bit);
     for (auto& kv : g_host) kv.second.erase(std::remove_if(kv.second.begin(), kv.second.end(), [&](const LoraModuleHost& m) { return m.bit == bit; }), kv.second.end());
     for (auto it = g_host.begin(); it != g_host.end();) it = it->second.empty() ? g_host.erase(it) : std::next(it);
     relayout();
@@ -961,38 +1151,118 @@ bool lora_pool_add(std::vector<LoraModuleHost> modules, int bit, std::string& er
     return false;
 }
 
-int lora_xtable(int64_t layer, XloraTable* out, int max, int* rank, int* n_expert) {
-    namespace lf = basalt::models::qwen4exp::lora;
-    const int kg = key_of(lf::kExpGateUp, layer), kd = key_of(lf::kExpDown, layer);
-    const auto lg = g_layout.find(kg), ld = g_layout.find(kd);
-    const uint32_t mg = lg == g_layout.end() ? 0u : lg->second.mask, md = ld == g_layout.end() ? 0u : ld->second.mask;
-    if ((mg | md) == 0) return 0;
-    const int d = cur_device();
-    const auto dg = d < 0 ? g_dev[0].end() : g_dev[d].find(kg), dd = d < 0 ? g_dev[0].end() : g_dev[d].find(kd);
-    if (d < 0 || (mg != 0 && dg == g_dev[d].end()) || (md != 0 && dd == g_dev[d].end()))
-        throw std::runtime_error("lora: expert tables not on this device (layer " + std::to_string(layer) + ")");
-    int n = 0;
-    for (uint32_t mm = mg | md; mm != 0; mm &= mm - 1) {
-        const int bit = __builtin_ctz(mm);
-        XloraTable t{};
-        t.mask = 1u << bit;
-        if (((mg >> bit) & 1u) && dg->second.a[bit] != nullptr) {
-            t.gu = (const uint8_t*) dg->second.a[bit];
-            t.s_gu = lg->second.scale[bit];
-            if (rank) *rank = lg->second.rank[bit];
-            if (n_expert) *n_expert = host_module(bit, kg)->n_expert;
-        }
-        if (((md >> bit) & 1u) && dd->second.a[bit] != nullptr) {
-            t.dn = (const uint8_t*) dd->second.a[bit];
-            t.s_dn = ld->second.scale[bit];
-            if (rank) *rank = ld->second.rank[bit];
-            if (n_expert) *n_expert = host_module(bit, kd)->n_expert;
-        }
-        if (t.gu == nullptr && t.dn == nullptr) continue;   // (a retired adapter's stale bit)
-        if (n >= max) throw std::runtime_error("lora: more expert tables on layer " + std::to_string(layer) + " than the caller takes");
-        out[n++] = t;
+// ---- the routed experts' slices
+void lora_xl_set_cache_mib(int mib) { g_xl_cache_mib = std::max(mib, 0); }
+
+bool lora_xl_args(int dev, XlTables& out) {
+    out = XlTables{};
+    if (dev < 0 || dev >= kDevices) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::string err;
+    if (!xl_register(dev, err)) throw std::runtime_error(err);
+    if (!g_xreg[dev]) return false;
+    for (int bit = 0; bit < kAdapters && out.n_tab < kXloraMaxTables; ++bit) {
+        const XlStore& st = g_xs[bit];
+        if (!st.on || g_xd[dev][bit].tab == nullptr) continue;
+        const int i = out.n_tab++;
+        out.xtab[i] = g_xd[dev][bit].tab;
+        out.xtab_host[i] = st.host.data();
+        out.mask[i] = 1u << bit;
+        out.s_gu[i] = st.s_gu;
+        out.s_dn[i] = st.s_dn;
+        out.rank = st.rank; out.H = st.H; out.I = st.I; out.n_expert = st.E;
     }
-    return n;
+    out.n_layers = kXlLayers;
+    out.xhit = g_xhit[dev];
+    return out.n_tab > 0;
+}
+
+// the hit counts of every loaded cache since the last call (zeroed here), and how many slices the next lora_xl_apply would move
+int lora_xl_prepare() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    int total = 0;
+    for (int d = 0; d < kDevices; ++d) {
+        if (!g_xreg[d] || g_xhit[d] == nullptr) continue;
+        for (int bit = 0; bit < kAdapters; ++bit) {
+            XlDev& x = g_xd[d][bit];
+            if (!g_xs[bit].on || x.pool == nullptr) continue;
+            const size_t n = (size_t) kXlLayers * g_xs[bit].E;
+            uint32_t* h = g_xhit[d] + (size_t) bit * n;
+            bool any = false;
+            for (size_t i = 0; i < n; ++i) {
+                const uint32_t c = __atomic_exchange_n(&h[i], 0u, __ATOMIC_RELAXED);
+                x.pend[i] += c;
+                any = any || x.pend[i] != 0;
+            }
+            if (!any) continue;
+            XlCache probe = x.cache;
+            total += (int) probe.plan(x.pend.data(), kXlMovesPerApply).size();
+        }
+    }
+    return total;
+}
+
+// move the slices lora_xl_prepare counted: copy into slots, then the table entries; no window may be in flight
+bool lora_xl_apply(std::string& err, int* moved) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (moved) *moved = 0;
+    for (int d = 0; d < kDevices; ++d) {
+        if (!g_xreg[d]) continue;
+        for (int bit = 0; bit < kAdapters; ++bit) {
+            XlDev& x = g_xd[d][bit];
+            const XlStore& st = g_xs[bit];
+            if (!st.on || x.pool == nullptr) continue;
+            bool any = false;
+            for (uint32_t c : x.pend) any = any || c != 0;
+            if (!any) continue;
+            const std::vector<XlMove> moves = x.cache.plan(x.pend.data(), kXlMovesPerApply);
+            std::fill(x.pend.begin(), x.pend.end(), 0u);
+            if (moves.empty()) continue;
+            const DevGuard on(d);
+            if (g_xstream[d] == nullptr && cudaStreamCreateWithFlags(&g_xstream[d], cudaStreamNonBlocking) != cudaSuccess) {
+                (void) cudaGetLastError();
+                g_xstream[d] = nullptr;
+            }
+            bool ok = cudaDeviceSynchronize() == cudaSuccess;
+            for (const XlMove& m : moves)
+                ok = ok && cudaMemcpyAsync(x.pool + (size_t) m.slot * st.sb, (const void*) (uintptr_t) st.host[(size_t) m.slice], st.sb, cudaMemcpyHostToDevice,
+                                           g_xstream[d]) == cudaSuccess;
+            ok = ok && cudaStreamSynchronize(g_xstream[d]) == cudaSuccess;
+            for (const XlMove& m : moves) {   // (the evicted slice back to its host address first, then the new slot)
+                if (m.evict >= 0) {
+                    const uint64_t h = st.host[(size_t) m.evict];
+                    ok = ok && cudaMemcpy(x.tab + m.evict, &h, 8, cudaMemcpyHostToDevice) == cudaSuccess;
+                }
+                const uint64_t a = (uint64_t) (uintptr_t) (x.pool + (size_t) m.slot * st.sb);
+                ok = ok && cudaMemcpy(x.tab + m.slice, &a, 8, cudaMemcpyHostToDevice) == cudaSuccess;
+            }
+            if (!ok) {   // all slices back on the host addresses, an empty cache
+                err = std::string("lora: expert slice promotion: ") + cudaGetErrorString(cudaGetLastError());
+                (void) cudaDeviceSynchronize();
+                std::string ignore;
+                (void) xl_tab_reset(bit, d, ignore);
+                x.cache.reset(kXlLayers * st.E, (int) xl_slots(bit));
+                return false;
+            }
+            if (moved) *moved += (int) moves.size();
+        }
+    }
+    return true;
+}
+
+std::string lora_xl_status() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    std::string s = "[";
+    for (int d = 0; d < kDevices; ++d)
+        for (int bit = 0; bit < kAdapters; ++bit) {
+            const XlDev& x = g_xd[d][bit];
+            if (!g_xreg[d] || !g_xs[bit].on) continue;
+            s += std::string(s.size() > 1 ? "," : "") + "{\"bit\":" + std::to_string(bit) + ",\"dev\":" + std::to_string(d) + ",\"slots\":" +
+                 std::to_string(x.cache.n_slots()) + ",\"used\":" + std::to_string(x.cache.used()) + ",\"hits\":" + std::to_string(x.cache.hits) +
+                 ",\"misses\":" + std::to_string(x.cache.misses) + ",\"promotions\":" + std::to_string(x.cache.promotions) + ",\"evictions\":" +
+                 std::to_string(x.cache.evictions) + "}";
+        }
+    return s + "]";
 }
 
 uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le) {

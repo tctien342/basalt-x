@@ -1,15 +1,17 @@
-// tests/models/qwen4exp/kernels/xlora_parity.cpp - the routed-expert LoRA kernels (kernels/xlora.hpp) and the pool image that carries their
-// tables (lora.cu kinds 14 / 15, lora_xtable) against an FP64 host reference of the same dequantised Q8 records (GPU).
+// tests/models/qwen4exp/kernels/xlora_parity.cpp - the routed-expert LoRA's per-entry device functions (kernels/xlora_dev.cuh), their CPU twins
+// and the slice store / device tables / VRAM slice cache of the pool (lora.cu, lora_xl_*) against an FP64 host reference of the same
+// dequantised Q8 records (GPU).
 //
-// Per case: random Q8 records (E 256, rank 16, H 2048, I 512 as the filmmaker adapter), random FFN rows x and h', ids with pads (-1) and
-// repeats, rows with / without adapter bits (and a bit with no table), 2 tables on a layer, a table with a gate/up module only, a per-row
-// mask window (decode / verify) and a uniform mask chunk (prefill).  Checks: flag exactly the entries with an id and a hit table;
-// dgu of a flagged entry within 2e-5 of its max |value|; dgu of an unflagged entry, and the out rows with no flagged entry, bit-identical;
-// out of the others within 2e-5 of the row's max |delta|; a second launch bit-identical (scheduling-independent).
-//   xlora_parity              synthetic adapters, tables uploaded once (no pool)
-//   xlora_parity --pool       the same through the pool (`--lora-lazy`): tables stable across unload / reload, bytes counted in the image
-//   xlora_parity --file F L   also the first expert layers of an engine file F (version 2) written by serve/engine/lora_experts.py
-//   xlora_parity --bench      time xlora_gu / xlora_down: a 4-row decode window and a prefill chunk of 4096 rows
+// Records: random Q8 slices (E 256, rank 16, H 2048, I 512 as the filmmaker adapter).  Checks:
+//   device functions: xl_gu_entry on the entry's q8_1 row (gate / up += delta) and xl_dy_entry on an f32 h within 2e-5 of the entry's max |value|
+//     of the FP64 reference of the dequantised records and q8_1 row; the same bits for a slice in a VRAM slot and in mapped host memory, and for
+//     block sizes 64 / 128 / 256 (the peer kernel's block differs from CUDA0's); the CPU twins within 2e-5 on the f32 row.
+//   pool: lora_xl_args tables (host addresses = the slices laid per (layer, expert): gu record then dn record; a record the file lacks is zero),
+//     hit counters -> lora_xl_prepare / lora_xl_apply promote the hot slices (table entry = slot address, slot = a copy of the slice) and evict the
+//     idle; unload puts the tables back on the host addresses.
+//   xlora_parity               store, tables, device functions (no pool)
+//   xlora_parity --pool        the same through the pool (`--lora-lazy`): load / promote / unload / reload
+//   xlora_parity --bench       time one entry's functions in a 256-thread block over 640 entries (K 10 x 64 rows), slots vs host addresses
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
@@ -21,8 +23,6 @@
 #include <cmath>
 #include <cstdio>
 #include <cstring>
-#include <fstream>
-#include <iterator>
 #include <map>
 #include <random>
 #include <string>
@@ -39,7 +39,7 @@ static void check(bool ok, const std::string& what) {
     if (!ok) ++failures;
 }
 
-// E random records of a (rank, in, out) module: int8 in [-127, 127], A scales f16 ~ 0.0005..0.02, B scales f32 ~ 1e-4..4e-3
+// a module of E random records (rank R): int8 in [-127, 127], A scales f16 ~ 0.0005..0.02, B scales f32 ~ 1e-4..4e-3
 static LoraModuleHost make_module(int kind, int layer, int bit, int in, int out, float scale) {
     LoraModuleHost m;
     m.kind = kind; m.layer = layer; m.bit = bit; m.rank = R; m.in = in; m.out = out; m.scale = scale; m.n_expert = E;
@@ -63,219 +63,211 @@ static LoraModuleHost make_module(int kind, int layer, int bit, int in, int out,
     return m;
 }
 
-// ---- the FP64 reference: s * (Bq Bd) ((Aq Ad) v) of one expert's record
-static void ref_delta(const LoraModuleHost& m, int e, const float* v, std::vector<double>& out) {
-    const size_t rb = lf::xrecord_bytes(m.rank, m.in, m.out);
-    const uint8_t* r = m.x.data() + rb * e;
-    std::vector<double> z(m.rank, 0.0);
-    for (int k = 0; k < m.rank; ++k)
-        for (int i = 0; i < m.in; ++i) {
+// ---- FP64 reference of one record on a vector v (in values): s * (Bq Bd) ((Aq Ad) v)
+static std::vector<double> ref_delta(const uint8_t* r, int in, int out, float s, const std::vector<double>& v) {
+    std::vector<double> z(R, 0.0), o(out, 0.0);
+    for (int k = 0; k < R; ++k)
+        for (int i = 0; i < in; ++i) {
             __half h;
-            std::memcpy(&h, r + lf::xrec_a_scales(m.rank, m.in) + 2 * ((size_t) k * (m.in / 32) + i / 32), 2);
-            z[k] += (double) (int8_t) r[(size_t) k * m.in + i] * (double) __half2float(h) * (double) v[i];
+            std::memcpy(&h, r + lf::xrec_a_scales(R, in) + 2 * ((size_t) k * (in / 32) + i / 32), 2);
+            z[k] += (double) (int8_t) r[(size_t) k * in + i] * (double) __half2float(h) * v[i];
         }
-    out.assign(m.out, 0.0);
-    for (int o = 0; o < m.out; ++o) {
+    for (int j = 0; j < out; ++j) {
         float d;
-        std::memcpy(&d, r + lf::xrec_b_scales(m.rank, m.in, m.out) + 4 * (size_t) o, 4);
-        double s = 0;
-        for (int k = 0; k < m.rank; ++k) s += (double) (int8_t) r[lf::xrec_b(m.rank, m.in) + (size_t) o * m.rank + k] * z[k];
-        out[o] = (double) m.scale * (double) d * s;
+        std::memcpy(&d, r + lf::xrec_b_scales(R, in, out) + 4 * (size_t) j, 4);
+        double a = 0;
+        for (int k = 0; k < R; ++k) a += (double) (int8_t) r[lf::xrec_b(R, in) + (size_t) j * R + k] * z[k];
+        o[j] = (double) s * (double) d * a;
     }
+    return o;
 }
 
-struct Host {   // the modules by (kind, layer, bit)
-    std::map<std::tuple<int, int, int>, LoraModuleHost> mod;
-    const LoraModuleHost* get(int kind, int layer, int bit) const {
-        const auto it = mod.find({kind, layer, bit});
-        return it == mod.end() ? nullptr : &it->second;
+// q8_1 of a row, as ggml's quantize_row_q8_1: d = amax / 127, q = round(x / d), s = d * sum(q); 36-byte blocks {half d, half s, int8 qs[32]}
+static std::vector<uint8_t> q8_1_row(const std::vector<float>& x, std::vector<double>& deq) {
+    std::vector<uint8_t> out((size_t) x.size() / 32 * 36);
+    deq.assign(x.size(), 0.0);
+    for (size_t b = 0; b < x.size() / 32; ++b) {
+        float amax = 0;
+        for (int i = 0; i < 32; ++i) amax = std::max(amax, std::fabs(x[b * 32 + i]));
+        const float d = amax / 127.0f, id = d != 0.0f ? 1.0f / d : 0.0f;
+        const __half dh = __float2half(d);
+        int sum = 0;
+        uint8_t* blk = out.data() + b * 36;
+        for (int i = 0; i < 32; ++i) {
+            const int q = (int) std::lround(x[b * 32 + i] * id);
+            blk[4 + i] = (uint8_t) (int8_t) q;
+            sum += q;
+            deq[b * 32 + i] = (double) q * (double) __half2float(dh);
+        }
+        const __half sh = __float2half(d * (float) sum);
+        std::memcpy(blk, &dh, 2);
+        std::memcpy(blk + 2, &sh, 2);
     }
-};
+    return out;
+}
 
-template <class T> static T* upload(const std::vector<T>& v) {
+template <class T> static T* dup(const std::vector<T>& v) {
     T* d = nullptr;
     cudaMalloc(&d, std::max<size_t>(v.size() * sizeof(T), 4));
     cudaMemcpy(d, v.data(), v.size() * sizeof(T), cudaMemcpyHostToDevice);
     return d;
 }
 
-// one case: n_tok rows of K entries on `layer`; masks != null: per-row masks, else the uniform mask.
-static void run_case(const Host& host, int layer, const char* name, int n_tok, int K, const std::vector<uint32_t>* masks, uint32_t uniform) {
-    XloraTable tab[kXloraMaxTables];
-    int rank = 0, ne = 0;
-    const int n_tab = lora_xtable(layer, tab, kXloraMaxTables, &rank, &ne);
-    if (n_tab < 1 || rank != R || ne != E) { check(false, std::string(name) + ": lora_xtable gave " + std::to_string(n_tab) + " tables"); return; }
-    const int n = n_tok * K;
+static double rel_err(const std::vector<double>& ref, const float* got, size_t n, size_t ref_off = 0, size_t got_off = 0) {
+    double mx = 0, er = 0;
+    for (size_t i = 0; i < n; ++i) mx = std::max(mx, std::fabs(ref[ref_off + i]));
+    for (size_t i = 0; i < n; ++i) er = std::max(er, std::fabs(ref[ref_off + i] - (double) got[got_off + i]));
+    return er / std::max(mx, 1e-30);
+}
+
+// the device functions on n entries (slices at `addr`): gu then dy, FP64 reference, CPU twins
+struct Entry { const uint8_t* slice; };
+static void entry_cases(const char* name, const std::vector<const uint8_t*>& slices, float s_gu, float s_dn, bool compare_modes) {
+    const int n = (int) slices.size();
     std::normal_distribution<float> nd(0.0f, 1.0f);
-    std::uniform_int_distribution<int> idd(0, E - 1), pad(0, 9);
-    std::vector<float> x((size_t) n_tok * H), hx((size_t) n * I), w(n), out0((size_t) n_tok * H), dgu0((size_t) n * 2 * I, 12345.678f);
+    std::vector<uint8_t> xq((size_t) n * (H / 32) * 36);
+    std::vector<std::vector<double>> xdeq(n);
+    std::vector<float> x((size_t) n * H), h((size_t) n * I), gate0((size_t) n * I), up0((size_t) n * I);
     for (auto& v : x) v = nd(rng);
-    for (auto& v : hx) v = nd(rng);
-    for (auto& v : w) v = 0.05f + 0.1f * std::fabs(nd(rng));
-    for (auto& v : out0) v = nd(rng);
-    std::vector<int32_t> ids(n);
-    for (int i = 0; i < n; ++i) ids[i] = pad(rng) == 0 ? -1 : idd(rng);
-    for (int t = 0; t < n_tok && K > 2; ++t) ids[t * K + 2] = ids[t * K + 1];   // a repeated expert in a row
-    std::vector<uint8_t> flag0(n, 7);
-    auto mask_of = [&](int t) { return masks ? (*masks)[t] : uniform; };
-
-    XloraArgs a{};
-    for (int i = 0; i < n_tab; ++i) a.tab[i] = tab[i];
-    a.n_tab = n_tab; a.rank = R; a.H = H; a.I = I; a.n_expert = E; a.n_tok = n_tok; a.K = K;
-    a.ids = upload(ids); a.w = upload(w); a.x = upload(x); a.hx = upload(hx);
-    uint32_t* dmask = masks ? upload(*masks) : nullptr;
-    uint32_t* dun = upload(std::vector<uint32_t>{uniform});
-    a.row_mask = dmask;
-    a.uniform = masks ? nullptr : dun;
-    a.dgu = upload(dgu0); a.flag = upload(flag0); a.out = upload(out0);
-    cudaStream_t st = nullptr;
-    xlora_gu(a, st);
-    xlora_down(a, st);
-    std::vector<float> dgu(dgu0.size()), out(out0.size());
-    std::vector<uint8_t> flag(n);
-    const bool ok_cp = cudaMemcpy(dgu.data(), a.dgu, dgu.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
-                       cudaMemcpy(out.data(), a.out, out.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess &&
-                       cudaMemcpy(flag.data(), a.flag, n, cudaMemcpyDeviceToHost) == cudaSuccess;
-    check(ok_cp, std::string(name) + ": launches complete");
-    // a second launch from the same inputs: bit-identical
-    cudaMemcpy(a.dgu, dgu0.data(), dgu0.size() * 4, cudaMemcpyHostToDevice);
-    cudaMemcpy(a.flag, flag0.data(), n, cudaMemcpyHostToDevice);
-    cudaMemcpy(a.out, out0.data(), out0.size() * 4, cudaMemcpyHostToDevice);
-    xlora_gu(a, st);
-    xlora_down(a, st);
-    std::vector<float> dgu2(dgu.size()), out2(out.size());
-    cudaMemcpy(dgu2.data(), a.dgu, dgu2.size() * 4, cudaMemcpyDeviceToHost);
-    cudaMemcpy(out2.data(), a.out, out2.size() * 4, cudaMemcpyDeviceToHost);
-
-    int bad_flag = 0, bad_untouched = 0, flagged = 0;
-    double worst_gu = 0, worst_dn = 0;
-    std::vector<double> d, acc;
-    for (int t = 0; t < n_tok; ++t) {
-        std::vector<double> row_delta(H, 0.0);
-        bool row_flagged = false;
-        for (int j = 0; j < K; ++j) {
-            const int ent = t * K + j, id = ids[ent];
-            bool hit = false;
-            for (int i = 0; i < n_tab; ++i) hit = hit || (mask_of(t) & tab[i].mask);
-            const bool want = id >= 0 && hit;
-            if (flag[ent] != (want ? 1 : 0)) ++bad_flag;
-            if (!want) {
-                if (std::memcmp(&dgu[(size_t) ent * 2 * I], &dgu0[(size_t) ent * 2 * I], 2 * I * 4) != 0) ++bad_untouched;
-                continue;
-            }
-            ++flagged;
-            row_flagged = true;
-            std::vector<double> ref_gu(2 * I, 0.0);
-            std::vector<double> ref_dn(H, 0.0);
-            for (int i = 0; i < n_tab; ++i) {
-                if (!(mask_of(t) & tab[i].mask)) continue;
-                const int bit = __builtin_ctz(tab[i].mask);
-                if (const LoraModuleHost* g = host.get(lf::kExpGateUp, layer, bit)) {
-                    ref_delta(*g, id, &x[(size_t) t * H], d);
-                    for (int o = 0; o < 2 * I; ++o) ref_gu[o] += d[o];
-                }
-                if (const LoraModuleHost* dn = host.get(lf::kExpDown, layer, bit)) {
-                    ref_delta(*dn, id, &hx[(size_t) ent * I], d);
-                    for (int o = 0; o < H; ++o) ref_dn[o] += d[o];
-                }
-            }
-            double mx = 0, er = 0;
-            for (double v : ref_gu) mx = std::max(mx, std::fabs(v));
-            for (int o = 0; o < 2 * I; ++o) er = std::max(er, std::fabs(ref_gu[o] - (double) dgu[(size_t) ent * 2 * I + o]));
-            worst_gu = std::max(worst_gu, er / std::max(mx, 1e-30));
-            for (int o = 0; o < H; ++o) row_delta[o] += (double) w[ent] * ref_dn[o];
-        }
-        if (!row_flagged) {
-            if (std::memcmp(&out[(size_t) t * H], &out0[(size_t) t * H], H * 4) != 0) ++bad_untouched;
-            continue;
-        }
-        double mx = 0, er = 0;
-        for (double v : row_delta) mx = std::max(mx, std::fabs(v));
-        for (int o = 0; o < H; ++o) er = std::max(er, std::fabs((double) out0[(size_t) t * H + o] + row_delta[o] - (double) out[(size_t) t * H + o]));
-        worst_dn = std::max(worst_dn, er / std::max(mx, 1e-30));
+    for (auto& v : h) v = nd(rng);
+    for (auto& v : gate0) v = nd(rng);
+    for (auto& v : up0) v = nd(rng);
+    for (int e = 0; e < n; ++e) {
+        const std::vector<float> row(x.begin() + (size_t) e * H, x.begin() + (size_t) (e + 1) * H);
+        const std::vector<uint8_t> q = q8_1_row(row, xdeq[e]);
+        std::memcpy(xq.data() + (size_t) e * (H / 32) * 36, q.data(), q.size());
     }
-    const std::string nm = std::string(name) + ": ";
-    char buf[160];
-    std::snprintf(buf, sizeof buf, "%s%d of %d entries flagged, flags exact (%d wrong)", nm.c_str(), flagged, n, bad_flag);
-    check(bad_flag == 0, buf);
-    std::snprintf(buf, sizeof buf, "%sdgu max rel error %.2e (limit 2e-5)", nm.c_str(), worst_gu);
-    check(worst_gu <= 2e-5, buf);
-    std::snprintf(buf, sizeof buf, "%sout max rel error %.2e (limit 2e-5)", nm.c_str(), worst_dn);
-    check(worst_dn <= 2e-5, buf);
-    check(bad_untouched == 0, nm + "unflagged entries / rows without a flagged entry untouched, bit for bit");
-    check(flagged == 0 || std::memcmp(dgu.data(), dgu2.data(), dgu.size() * 4) == 0, nm + "a second launch gives the same dgu bits");
-    check(flagged == 0 || std::memcmp(out.data(), out2.data(), out.size() * 4) == 0, nm + "a second launch gives the same out bits");
-    for (const void* p : {(const void*) a.ids, (const void*) a.w, (const void*) a.x, (const void*) a.hx, (const void*) dmask, (const void*) dun,
-                          (const void*) a.dgu, (const void*) a.flag, (const void*) a.out})
-        cudaFree(const_cast<void*>(p));
+    // the slices in mapped host memory (as the pool keeps them) and in device memory (a VRAM slot)
+    const size_t sb = xl_slice_bytes(R, H, I);
+    uint8_t* host = nullptr;
+    cudaHostAlloc((void**) &host, sb * n, cudaHostAllocPortable | cudaHostAllocMapped);
+    uint8_t* dev = nullptr;
+    cudaMalloc(&dev, sb * n);
+    std::vector<uint64_t> a_host(n), a_dev(n);
+    for (int e = 0; e < n; ++e) {
+        std::memcpy(host + sb * e, slices[e], sb);
+        cudaMemcpy(dev + sb * e, slices[e], sb, cudaMemcpyHostToDevice);
+        a_host[e] = (uint64_t) (uintptr_t) (host + sb * e);
+        a_dev[e] = (uint64_t) (uintptr_t) (dev + sb * e);
+    }
+    uint64_t* d_ah = dup(a_host);
+    uint64_t* d_ad = dup(a_dev);
+    void* dxq = dup(xq);
+    float* dh = dup(h);
+    float *dg, *du, *dz, *dy;
+    cudaMalloc(&dg, gate0.size() * 4); cudaMalloc(&du, up0.size() * 4); cudaMalloc(&dz, (size_t) n * R * 4); cudaMalloc(&dy, (size_t) n * H * 4);
+    auto run_gu = [&](const uint64_t* a, int threads, std::vector<float>& g, std::vector<float>& u) {
+        cudaMemcpy(dg, gate0.data(), gate0.size() * 4, cudaMemcpyHostToDevice);
+        cudaMemcpy(du, up0.data(), up0.size() * 4, cudaMemcpyHostToDevice);
+        xl_test_gu(a, dxq, dg, du, s_gu, H, I, R, dz, n, threads, nullptr);
+        g.resize(gate0.size()); u.resize(up0.size());
+        cudaMemcpy(g.data(), dg, g.size() * 4, cudaMemcpyDeviceToHost);
+        cudaMemcpy(u.data(), du, u.size() * 4, cudaMemcpyDeviceToHost);
+    };
+    auto run_dy = [&](const uint64_t* a, int threads, std::vector<float>& d) {
+        cudaMemset(dy, 0, (size_t) n * H * 4);
+        xl_test_dy(a, dh, dy, s_dn, H, I, R, dz, n, threads, nullptr);
+        d.resize((size_t) n * H);
+        cudaMemcpy(d.data(), dy, d.size() * 4, cudaMemcpyDeviceToHost);
+    };
+    std::vector<float> g, u, d, g2, u2, d2;
+    run_gu(d_ad, 256, g, u);
+    run_dy(d_ad, 256, d);
+    const bool launched = cudaGetLastError() == cudaSuccess;
+    check(launched, std::string(name) + ": device functions launch");
+    double w_gu = 0, w_dy = 0, c_gu = 0, c_dy = 0;
+    for (int e = 0; e < n; ++e) {
+        const uint8_t* gu = slices[e];
+        const uint8_t* dn = slices[e] + xl_gu_bytes(R, H, I);
+        const std::vector<double> rg = ref_delta(gu, H, 2 * I, s_gu, xdeq[e]);
+        std::vector<double> rgate(I), rup(I);
+        for (int o = 0; o < I; ++o) { rgate[o] = (double) gate0[(size_t) e * I + o] + rg[o]; rup[o] = (double) up0[(size_t) e * I + o] + rg[I + o]; }
+        // errors relative to the delta's max |value|: the delta is rg, the result is gate0 + rg
+        double mx = 0, ex = 0;
+        for (double v : rg) mx = std::max(mx, std::fabs(v));
+        for (int o = 0; o < I; ++o) {
+            ex = std::max(ex, std::fabs(rgate[o] - (double) g[(size_t) e * I + o]));
+            ex = std::max(ex, std::fabs(rup[o] - (double) u[(size_t) e * I + o]));
+        }
+        w_gu = std::max(w_gu, ex / std::max(mx, 1e-30));
+        std::vector<double> hd(h.begin() + (size_t) e * I, h.begin() + (size_t) (e + 1) * I);
+        const std::vector<double> rd = ref_delta(dn, I, H, s_dn, hd);
+        w_dy = std::max(w_dy, rel_err(rd, d.data(), H, 0, (size_t) e * H));
+        // CPU twins on the f32 rows
+        std::vector<float> cg(gate0.begin() + (size_t) e * I, gate0.begin() + (size_t) (e + 1) * I), cu(up0.begin() + (size_t) e * I, up0.begin() + (size_t) (e + 1) * I), cd(H);
+        xl_gu_entry_cpu(gu, &x[(size_t) e * H], cg.data(), cu.data(), s_gu, H, I, R);
+        xl_dy_entry_cpu(slices[e], &h[(size_t) e * I], cd.data(), s_dn, H, I, R);
+        std::vector<double> xd(x.begin() + (size_t) e * H, x.begin() + (size_t) (e + 1) * H);
+        const std::vector<double> rgf = ref_delta(gu, H, 2 * I, s_gu, xd);
+        double mx2 = 0, ex2 = 0;
+        for (double v : rgf) mx2 = std::max(mx2, std::fabs(v));
+        for (int o = 0; o < I; ++o) {
+            ex2 = std::max(ex2, std::fabs((double) gate0[(size_t) e * I + o] + rgf[o] - (double) cg[o]));
+            ex2 = std::max(ex2, std::fabs((double) up0[(size_t) e * I + o] + rgf[I + o] - (double) cu[o]));
+        }
+        c_gu = std::max(c_gu, ex2 / std::max(mx2, 1e-30));
+        c_dy = std::max(c_dy, rel_err(rd, cd.data(), H));
+    }
+    char buf[200];
+    std::snprintf(buf, sizeof buf, "%s: xl_gu_entry max rel error %.2e (limit 2e-5), xl_dy_entry %.2e", name, w_gu, w_dy);
+    check(w_gu <= 2e-5 && w_dy <= 2e-5, buf);
+    std::snprintf(buf, sizeof buf, "%s: CPU twins (f32 rows) max rel error %.2e / %.2e (limit 2e-5)", name, c_gu, c_dy);
+    check(c_gu <= 2e-5 && c_dy <= 2e-5, buf);
+    if (compare_modes) {
+        run_gu(d_ah, 256, g2, u2);
+        run_dy(d_ah, 256, d2);
+        check(std::memcmp(g.data(), g2.data(), g.size() * 4) == 0 && std::memcmp(u.data(), u2.data(), u.size() * 4) == 0 &&
+                  std::memcmp(d.data(), d2.data(), d.size() * 4) == 0,
+              std::string(name) + ": a VRAM slot and the mapped host slice give the same bits");
+        bool same = true;
+        for (int threads : {64, 128}) {
+            run_gu(d_ad, threads, g2, u2);
+            run_dy(d_ad, threads, d2);
+            same = same && std::memcmp(g.data(), g2.data(), g.size() * 4) == 0 && std::memcmp(u.data(), u2.data(), u.size() * 4) == 0 &&
+                   std::memcmp(d.data(), d2.data(), d.size() * 4) == 0;
+        }
+        check(same, std::string(name) + ": blocks of 64 and 128 threads give the 256-thread bits");
+    }
+    cudaFree(dev); cudaFreeHost(host); cudaFree(d_ah); cudaFree(d_ad); cudaFree(dxq); cudaFree(dh); cudaFree(dg); cudaFree(du); cudaFree(dz); cudaFree(dy);
 }
 
-// the cases of a layer; `bits`: the bits that have a table there
-static void layer_cases(const Host& host, int layer, const std::vector<int>& bits, bool big) {
-    std::vector<uint32_t> pool = {0u, 1u << 9};   // (no adapter; a bit with no table)
-    for (int b : bits) pool.push_back(1u << b);
-    for (int b : bits)
-        for (int c : bits)
-            if (b < c) pool.push_back((1u << b) | (1u << c));
-    if (!bits.empty()) pool.push_back((1u << bits[0]) | (1u << 9));
-    std::uniform_int_distribution<size_t> pick(0, pool.size() - 1);
-    const std::string l = "layer " + std::to_string(layer) + " ";
-    {
-        std::vector<uint32_t> m(8);
-        for (auto& v : m) v = pool[pick(rng)];
-        m[0] = 0; m[1] = 1u << bits[0];
-        if (bits.size() > 1) m[2] = (1u << bits[0]) | (1u << bits[1]);
-        run_case(host, layer, (l + "verify window, 8 rows, per-row masks").c_str(), 8, 10, &m, 0);
-    }
-    {
-        std::vector<uint32_t> m(1, 1u << bits[0]);
-        run_case(host, layer, (l + "decode, 1 row").c_str(), 1, 10, &m, 0);
-    }
-    run_case(host, layer, (l + "prefill chunk, uniform mask").c_str(), big ? 512 : 96, 10, nullptr, 1u << bits[0]);
-    run_case(host, layer, (l + "uniform mask without a table").c_str(), 16, 10, nullptr, 1u << 9);
-    run_case(host, layer, (l + "K 16, odd row count").c_str(), 5, 16, nullptr, (1u << bits[0]) | (bits.size() > 1 ? 1u << bits[1] : 0u));
-}
-
-static void bench(const Host& host, int layer, uint32_t bit) {
-    XloraTable tab[kXloraMaxTables];
-    int rank = 0, ne = 0;
-    const int n_tab = lora_xtable(layer, tab, kXloraMaxTables, &rank, &ne);
-    for (int T : {1, 4, 64, 4096}) {
-        const int K = 10, n = T * K;
-        std::normal_distribution<float> nd(0.0f, 1.0f);
-        std::uniform_int_distribution<int> idd(0, E - 1);
-        std::vector<float> x((size_t) T * H), hx((size_t) n * I), w(n, 0.1f);
-        for (auto& v : x) v = nd(rng);
-        for (auto& v : hx) v = nd(rng);
-        std::vector<int32_t> ids(n);
-        for (auto& v : ids) v = idd(rng);
-        XloraArgs a{};
-        for (int i = 0; i < n_tab; ++i) a.tab[i] = tab[i];
-        a.n_tab = n_tab; a.rank = R; a.H = H; a.I = I; a.n_expert = E; a.n_tok = T; a.K = K;
-        a.ids = upload(ids); a.w = upload(w); a.x = upload(x); a.hx = upload(hx);
-        a.uniform = upload(std::vector<uint32_t>{1u << bit});
-        cudaMalloc(&a.dgu, (size_t) n * 2 * I * 4);
-        cudaMalloc(&a.flag, n);
-        cudaMalloc(&a.out, (size_t) T * H * 4);
-        cudaMemset(a.out, 0, (size_t) T * H * 4);
+static void bench(const std::vector<const uint8_t*>& slices, float s_gu, float s_dn) {
+    const int n = 640;
+    const size_t sb = xl_slice_bytes(R, H, I);
+    uint8_t* host = nullptr;
+    cudaHostAlloc((void**) &host, sb * slices.size(), cudaHostAllocPortable | cudaHostAllocMapped);
+    uint8_t* dev = nullptr;
+    cudaMalloc(&dev, sb * slices.size());
+    for (size_t e = 0; e < slices.size(); ++e) { std::memcpy(host + sb * e, slices[e], sb); cudaMemcpy(dev + sb * e, slices[e], sb, cudaMemcpyHostToDevice); }
+    std::uniform_int_distribution<size_t> pick(0, slices.size() - 1);
+    std::vector<float> x((size_t) n * H, 0.5f), h((size_t) n * I, 0.25f);
+    std::vector<uint8_t> xq((size_t) n * (H / 32) * 36, 0);
+    std::vector<double> dq;
+    for (int e = 0; e < n; ++e) { const std::vector<uint8_t> q = q8_1_row(std::vector<float>(x.begin() + (size_t) e * H, x.begin() + (size_t) (e + 1) * H), dq); std::memcpy(xq.data() + (size_t) e * (H / 32) * 36, q.data(), q.size()); }
+    void* dxq = dup(xq);
+    float* dh = dup(h);
+    float *dg, *du, *dz, *dy;
+    cudaMalloc(&dg, (size_t) n * I * 4); cudaMalloc(&du, (size_t) n * I * 4); cudaMalloc(&dz, (size_t) n * R * 4); cudaMalloc(&dy, (size_t) n * H * 4);
+    cudaMemset(dg, 0, (size_t) n * I * 4); cudaMemset(du, 0, (size_t) n * I * 4);
+    for (int mode = 0; mode < 2; ++mode) {
+        std::vector<uint64_t> a(n);
+        for (int e = 0; e < n; ++e) { const size_t k = pick(rng); a[e] = (uint64_t) (uintptr_t) ((mode == 0 ? dev : host) + sb * k); }
+        uint64_t* da = dup(a);
         cudaEvent_t e0, e1;
         cudaEventCreate(&e0); cudaEventCreate(&e1);
-        for (int stage = 0; stage < 2; ++stage) {
-            auto run = [&] { if (stage == 0) xlora_gu(a, nullptr); else xlora_down(a, nullptr); };
+        for (int st = 0; st < 2; ++st) {
+            auto run = [&] { if (st == 0) xl_test_gu(da, dxq, dg, du, s_gu, H, I, R, dz, n, 256, nullptr); else xl_test_dy(da, dh, dy, s_dn, H, I, R, dz, n, 256, nullptr); };
             run();
             cudaDeviceSynchronize();
-            const int reps = T >= 1024 ? 5 : 100;
             cudaEventRecord(e0);
-            for (int r = 0; r < reps; ++r) run();
+            for (int r = 0; r < 20; ++r) run();
             cudaEventRecord(e1);
             cudaEventSynchronize(e1);
             float ms = 0;
             cudaEventElapsedTime(&ms, e0, e1);
-            std::printf("bench   T %4d K %d  xlora_%s  %9.1f us/layer\n", T, K, stage == 0 ? "gu  " : "down", 1000.0 * ms / reps);
+            std::printf("bench   %d entries, slices in %s: xl_%s %8.1f us per launch\n", n, mode == 0 ? "VRAM  " : "host  ", st == 0 ? "gu" : "dy", 1000.0 * ms / 20);
         }
-        for (const void* p : {(const void*) a.ids, (const void*) a.w, (const void*) a.x, (const void*) a.hx, (const void*) a.uniform, (const void*) a.dgu,
-                              (const void*) a.flag, (const void*) a.out})
-            cudaFree(const_cast<void*>(p));
+        cudaFree(da);
     }
 }
 
@@ -287,95 +279,120 @@ int main(int argc, char** argv) {
     }
     const bool pool = argc > 1 && std::strcmp(argv[1], "--pool") == 0;
     const bool do_bench = argc > 1 && std::strcmp(argv[1], "--bench") == 0;
-    const char* file = argc > 3 && std::strcmp(argv[1], "--file") == 0 ? argv[2] : nullptr;
+    int dev = 0;
+    cudaGetDevice(&dev);
     std::string err;
-    Host host;
+    // layer 0: bits 0 and 3, gate_up + down; layer 1: bit 0 gate_up only (its down record is zero: no delta), bit 3 down only
     std::vector<LoraModuleHost> all;
+    std::map<std::tuple<int, int, int>, std::vector<uint8_t>> rec;   // (kind, layer, bit) -> the module's E records, for the layout check
     auto add = [&](LoraModuleHost m) {
-        host.mod[{m.kind, m.layer, m.bit}] = m;
+        rec[{m.kind, m.layer, m.bit}] = m.x;
         all.push_back(std::move(m));
     };
-    std::vector<int> layers_real;
-    if (file != nullptr) {
-        std::ifstream in(file, std::ios::binary);
-        std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
-        lf::Adapter ad;
-        const std::string why = lf::parse("file", bytes, H, -1, 40, ad, E, I);
-        check(in.is_open() && why.empty(), "the engine file parses: " + why);
-        if (!why.empty()) return 1;
-        const int want = std::atoi(argv[3]);
-        for (lf::Module& m : ad.modules) {
-            if (!lf::kind_is_expert(m.kind) || m.layer >= want) continue;   // the first `want` layers
-            LoraModuleHost h;
-            h.kind = (int) m.kind; h.layer = m.layer; h.bit = 0; h.rank = (int) m.rank; h.in = (int) m.in; h.out = (int) m.out; h.scale = m.scale;
-            h.n_expert = m.n_expert; h.x = std::move(m.x);
-            if (std::find(layers_real.begin(), layers_real.end(), m.layer) == layers_real.end()) layers_real.push_back(m.layer);
-            add(std::move(h));
-        }
-    } else {
-        // layer 0: bits 0 and 3, gate_up + down; layer 1: bit 0 (both) and bit 5 (gate_up only); a non-expert module beside them (layer 1 o_proj, bit 0)
-        add(make_module(lf::kExpGateUp, 0, 0, H, 2 * I, 2.0f));
-        add(make_module(lf::kExpDown, 0, 0, I, H, 2.0f));
-        add(make_module(lf::kExpGateUp, 0, 3, H, 2 * I, 0.5f));
-        add(make_module(lf::kExpDown, 0, 3, I, H, 0.5f));
-        add(make_module(lf::kExpGateUp, 1, 0, H, 2 * I, 1.0f));
-        add(make_module(lf::kExpDown, 1, 0, I, H, 1.0f));
-        add(make_module(lf::kExpGateUp, 1, 5, H, 2 * I, 1.5f));
-        LoraModuleHost o;
-        o.kind = 4; o.layer = 1; o.bit = 0; o.rank = 16; o.in = 4096; o.out = 2048; o.scale = 1.0f;
-        o.a.assign((size_t) 16 * 4096, 0x3C00); o.b.assign((size_t) 2048 * 16, 0x3C00);
-        all.push_back(std::move(o));
-    }
+    add(make_module(lf::kExpGateUp, 0, 0, H, 2 * I, 2.0f));
+    add(make_module(lf::kExpDown, 0, 0, I, H, 0.5f));
+    add(make_module(lf::kExpGateUp, 0, 3, H, 2 * I, 1.0f));
+    add(make_module(lf::kExpDown, 0, 3, I, H, 1.5f));
+    add(make_module(lf::kExpGateUp, 1, 0, H, 2 * I, 2.0f));
+    add(make_module(lf::kExpDown, 1, 3, I, H, 1.5f));
+    LoraModuleHost o;   // a non-expert module beside them
+    o.kind = 4; o.layer = 1; o.bit = 0; o.rank = 16; o.in = 4096; o.out = 2048; o.scale = 1.0f;
+    o.a.assign((size_t) 16 * 4096, 0x3C00); o.b.assign((size_t) 2048 * 16, 0x3C00);
+    all.push_back(std::move(o));
     if (pool) lora_pool_enable(256, 48);
     if (!lora_layer_set(all, err)) { std::printf("FAIL setup: %s\n", err.c_str()); return 1; }
     if (pool) { lora_pool_boot(0); lora_pool_seal(); }
-    int dev = 0;
-    cudaGetDevice(&dev);
     if (!lora_layer_replicate(0, 64, err)) { std::printf("FAIL replicate: %s\n", err.c_str()); return 1; }
-    check(lora_module_on(lf::kExpGateUp, file ? layers_real[0] : 0) && lora_kv_mask() != 0, "the expert modules are in the layouts (a kv-affecting mask)");
-    auto mapped = [&](int bit) {
-        uint64_t m = 0;
-        for (const auto& d : lora_pool_devices(bit)) m += d.mapped;
-        return m;
-    };
-    if (pool) {
-        uint64_t expert_bytes = 0;
-        for (const auto& kv : host.mod)
-            if (std::get<2>(kv.first) == 0 && lf::kind_is_expert((uint32_t) std::get<0>(kv.first))) expert_bytes += kv.second.x.size();
-        const auto devs = lora_pool_devices(0);
-        check(!devs.empty() && devs[0].bytes >= expert_bytes && mapped(0) == 0, "pool: bit 0's image counts the expert records (>= " + std::to_string(expert_bytes >> 20) + " MiB), nothing mapped yet");
-        for (int bit : {0, 3, 5})
-            if (!lora_pool_devices(bit).empty()) { std::string e2; check(lora_pool_map(bit, dev, e2), "pool: load bit " + std::to_string(bit) + " " + e2); }
-        check(mapped(0) >= expert_bytes, "pool: bit 0 backed");
+    check(lora_module_on(lf::kExpGateUp, 0) && lora_kv_mask() != 0, "the expert modules are in the layouts (a kv-affecting mask)");
+    lora_xl_set_cache_mib(1);   // 9 slots of 104,960 B: small enough to fill
+    XlTables t;
+    check(lora_xl_args(dev, t) && t.n_tab == 2 && t.mask[0] == 1u && t.mask[1] == 8u && t.rank == R && t.H == H && t.I == I && t.n_expert == E && t.xhit != nullptr,
+          "lora_xl_args: two tables (bits 0 and 3), geometry, hit counters");
+    check(t.s_gu[0] == 2.0f && t.s_dn[0] == 0.5f && t.s_gu[1] == 1.0f && t.s_dn[1] == 1.5f, "lora_xl_args: the scales");
+    // the slices as laid in the store: gu record then dn record per (layer, expert); a missing record is zero
+    const size_t sb = xl_slice_bytes(R, H, I), gub = xl_gu_bytes(R, H, I);
+    bool laid = true;
+    std::vector<const uint8_t*> slices;
+    for (int ti = 0; ti < 2; ++ti) {
+        const int bit = ti == 0 ? 0 : 3;
+        for (int layer = 0; layer < 2; ++layer)
+            for (int e : {0, 7, 255}) {
+                const uint64_t a = t.xtab_host[ti][(size_t) layer * E + e];
+                const uint8_t* s = (const uint8_t*) (uintptr_t) a;
+                const auto gu = rec.find({lf::kExpGateUp, layer, bit}), dn = rec.find({lf::kExpDown, layer, bit});
+                laid = laid && a != 0;
+                if (a == 0) continue;
+                const uint8_t zero = 0;
+                for (size_t i = 0; i < sb; i += 997) {   // (a sample of bytes)
+                    const uint8_t want = i < gub ? (gu != rec.end() ? gu->second[lf::xrecord_bytes(R, H, 2 * I) * e + i] : zero)
+                                                 : (dn != rec.end() ? dn->second[lf::xrecord_bytes(R, I, H) * e + (i - gub)] : zero);
+                    laid = laid && s[i] == want;
+                }
+                if (layer == 0) slices.push_back(s);
+            }
     }
-    if (do_bench) { bench(host, 0, 0); return failures == 0 ? 0 : 1; }
-    if (file != nullptr) {
-        for (int l : layers_real) layer_cases(host, l, {0}, true);
-    } else {
-        XloraTable t0[kXloraMaxTables], t1[kXloraMaxTables];
-        const int n0 = lora_xtable(0, t0, kXloraMaxTables), n1 = lora_xtable(1, t1, kXloraMaxTables);
-        check(n0 == 2 && n1 == 2 && t0[0].mask == 1u && t0[1].mask == (1u << 3) && t1[0].mask == 1u && t1[1].mask == (1u << 5), "lora_xtable: the tables of layers 0 and 1 by bit");
-        check(t0[0].gu != nullptr && t0[0].dn != nullptr && t0[0].s_gu == 2.0f && t0[1].s_dn == 0.5f && t1[1].gu != nullptr && t1[1].dn == nullptr && t1[1].s_gu == 1.5f,
-              "lora_xtable: pointers and scales (bit 5 has gate_up only)");
-        XloraTable tx[1];
-        bool threw = false;
-        try { lora_xtable(0, tx, 1); } catch (const std::exception&) { threw = true; }
-        check(threw, "lora_xtable: more tables than the caller takes throws");
-        check(lora_xtable(7, tx, 1) == 0, "lora_xtable: a layer without expert modules gives none");
-        layer_cases(host, 0, {0, 3}, true);
-        layer_cases(host, 1, {0, 5}, false);
-        if (pool) {   // unload, reload: the same pointers and the same bits
-            const uint8_t* before = t0[0].gu;
-            std::string e2;
-            check(lora_pool_unmap(0, dev, e2) && mapped(0) == 0, "pool: unload bit 0");
-            XloraTable u[kXloraMaxTables];
-            check(lora_xtable(0, u, kXloraMaxTables) == 2 && u[0].gu == before, "pool: the table pointers do not move while unloaded");
-            check(lora_pool_map(0, dev, e2) && mapped(0) > 0, "pool: reload bit 0");
-            XloraTable v[kXloraMaxTables];
-            check(lora_xtable(0, v, kXloraMaxTables) == 2 && v[0].gu == before && v[0].dn == t0[0].dn, "pool: the table pointers are the same after the reload");
-            layer_cases(host, 0, {0, 3}, false);
-            check(lora_pool_unmap(0, dev, e2) && lora_pool_unmap(3, dev, e2) && lora_pool_unmap(5, dev, e2) && mapped(0) == 0 && mapped(3) == 0, "pool: unload all");
+    check(laid, "the pinned store holds each (layer, expert) slice: gu record, then dn record; a missing record is zero");
+    check(t.xtab_host[0][2 * E + 1] == 0 && t.xtab_host[0][63 * E] == 0, "a layer the adapter has no module on has no slice (address 0)");
+    if (do_bench) { bench(slices, 2.0f, 0.5f); return failures == 0 ? 0 : 1; }
+    // device functions on layer-0 slices of both adapters (6 slices) and on random slices of a third kind
+    entry_cases("store slices", slices, 2.0f, 0.5f, true);
+    {   // enough entries to fill blocks of every size and more slices than a block of threads
+        std::vector<const uint8_t*> many;
+        for (int e = 0; e < 64; ++e) many.push_back((const uint8_t*) (uintptr_t) t.xtab_host[0][(size_t) (e * 3) % E]);
+        entry_cases("64 entries of adapter 0, layer 0", many, 2.0f, 0.5f, true);
+    }
+    if (pool) {
+        auto mapped = [&](int bit) {
+            uint64_t m = 0;
+            for (const auto& d : lora_pool_devices(bit)) m += d.mapped;
+            return m;
+        };
+        const auto devs = lora_pool_devices(0);
+        check(devs.size() == 1 && devs[0].dev == dev && devs[0].bytes >= 9 * sb && mapped(0) == 0, "pool: the cache slots are part of the adapter's load bytes, nothing mapped yet");
+        std::string e2;
+        check(lora_pool_map(0, dev, e2) && mapped(0) >= 9 * sb, "pool: load bit 0 (the slot pool is backed): " + e2);
+        // hits: slices (layer 0, e 5/6/7: 9 / 8 / 7 hits), (layer 1, e 9: 2) -> promoted
+        auto hit = [&](int bit, int layer, int e, uint32_t n) { t.xhit[(size_t) bit * t.n_layers * E + (size_t) layer * E + e] += n; };
+        hit(0, 0, 5, 9); hit(0, 0, 6, 8); hit(0, 0, 7, 7); hit(0, 1, 9, 2);
+        check(lora_xl_prepare() == 4, "pool: 4 slices to promote");
+        int moved = 0;
+        check(lora_xl_apply(e2, &moved) && moved == 4, "pool: applied: " + e2);
+        std::vector<uint64_t> tab(t.n_layers * E);
+        cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
+        bool promoted = true;
+        for (auto [layer, e] : std::vector<std::pair<int, int>>{{0, 5}, {0, 6}, {0, 7}, {1, 9}}) {
+            const uint64_t a = tab[(size_t) layer * E + e];
+            const bool slot = a != t.xtab_host[0][(size_t) layer * E + e] && a != 0;
+            std::vector<uint8_t> back(sb);
+            promoted = promoted && slot && cudaMemcpy(back.data(), (const void*) (uintptr_t) a, sb, cudaMemcpyDeviceToHost) == cudaSuccess &&
+                       std::memcmp(back.data(), (const void*) (uintptr_t) t.xtab_host[0][(size_t) layer * E + e], sb) == 0;
         }
+        check(promoted && tab[(size_t) 0 * E + 4] == t.xtab_host[0][4], "pool: promoted entries point at a slot holding the slice; the others stay on the host");
+        // the slices through the slot give the host's bits (the device functions on a slot's address)
+        std::vector<const uint8_t*> via_slot;
+        for (auto [layer, e] : std::vector<std::pair<int, int>>{{0, 5}, {0, 6}, {0, 7}}) via_slot.push_back((const uint8_t*) (uintptr_t) tab[(size_t) layer * E + e]);
+        entry_cases("slices read through the table's slot addresses", via_slot, 2.0f, 0.5f, true);
+        // eviction: fill the 9 slots, then a hotter slice evicts one idle
+        for (int e = 10; e < 15; ++e) hit(0, 0, e, 3);
+        lora_xl_prepare();
+        lora_xl_apply(e2, &moved);
+        hit(0, 0, 20, 50);
+        hit(0, 0, 5, 1);
+        check(lora_xl_prepare() == 1 && lora_xl_apply(e2, &moved) && moved == 1, "pool: a hot slice is promoted into the full cache");
+        cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
+        int on_slot = 0;
+        for (int l = 0; l < 2; ++l)
+            for (int e = 0; e < E; ++e) on_slot += tab[(size_t) l * E + e] != t.xtab_host[0][(size_t) l * E + e] && t.xtab_host[0][(size_t) l * E + e] != 0;
+        check(on_slot == 9 && tab[20] != t.xtab_host[0][20] && tab[5] != t.xtab_host[0][5], "pool: 9 slots in use, the new slice in, the one hit last span (5) stays");
+        const std::string st = lora_xl_status();
+        check(st.find("\"slots\":9") != std::string::npos && st.find("\"promotions\":") != std::string::npos, "pool: status " + st);
+        check(lora_pool_unmap(0, dev, e2) && mapped(0) == 0, "pool: unload bit 0");
+        cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
+        bool host_again = true;
+        for (size_t i = 0; i < tab.size(); ++i) host_again = host_again && tab[i] == t.xtab_host[0][i];
+        check(host_again, "pool: unloaded: every table entry is back on the host address");
+        check(lora_pool_map(0, dev, e2) && mapped(0) >= 9 * sb && lora_xl_prepare() == 0, "pool: reload: an empty cache again");
+        lora_pool_unmap(0, dev, e2);
     }
     std::printf("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;

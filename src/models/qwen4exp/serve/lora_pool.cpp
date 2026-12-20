@@ -207,6 +207,12 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
         if (!lora_unload_bit(bit, why, e)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
     }
     for (uint32_t m = lora_pool_.retire_ready(busy); m != 0; m &= m - 1) lora_retire_end(__builtin_ctz(m), done);
+    if (K::lora_xl_prepare() > 0) {   // the routed experts' VRAM slice caches: promote the hottest slices (the pipeline drains first, as for an unload)
+        std::string e;
+        int moved = 0;
+        if (!kv_drain(e) || !K::lora_xl_apply(e, &moved)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+        else basalt::log::info("basalt serve", "lora: %d expert slices promoted", moved);
+    }
 }
 
 // ---- the LORA command
@@ -231,7 +237,7 @@ std::string Engine::lora_status() {
         s += (first ? "" : ",") + p->json(i, now, lora_pool_on_ ? lora_devices(i) : std::string());
         first = false;
     }
-    return s + "]}";
+    return s + "],\"expert_slices\":" + K::lora_xl_status() + "}";
 }
 
 Result Engine::lora_command(const std::string& args, uint32_t busy, std::string& reply, basalt::model::ModelSession::LoraRetired& done) {
