@@ -168,7 +168,7 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
 template<int TD>
 __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpertLayout& L, float* gate, float* up,
                                                 float* out, unsigned int* done, int b, int nb, DmGuItems gu,
-                                                const DmWatch* watch) {
+                                                const DmWatch* watch, const DmXl* xl = nullptr) {
     const int tid = threadIdx.x;
     const int ng = gu.ng, nrb = gu.nrb;
     constexpr int R = dm_down_rows<TD>(), SUB = kDmSpan / R;
@@ -197,7 +197,7 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
             const int t1 = min(t0 + kDmTileEnt, e1);
             if (g != g_staged || t0 != t_staged) {
                 if (t0 != e0) __syncthreads();   // the previous tile's reads of hq and out are done
-                dm_swiglu_q8(gate, up, t0, t1, (int) L.n_ff, sm.hq, tid);
+                dm_swiglu_q8(gate, up, t0, t1, (int) L.n_ff, sm.hq, tid, xl, sm.dst);
                 g_staged = g;
                 t_staged = t0;
                 __syncthreads();
@@ -263,7 +263,7 @@ __device__ __forceinline__ bool dm_formats_built(const NativeExpertLayout& L) {
 template<bool Q2 = false>
 __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeExpertLayout& L, float* gate, float* up,
                                float* out, unsigned int* done, int b, int nb, bool gu2 = false,
-                               const DmWatch* watch = nullptr) {
+                               const DmWatch* watch = nullptr, const DmXl* xl = nullptr) {
     if (!dm_formats_built(L)) return;
     DmGuItems gu{};
     if (L.up_type != L.gu_type) {
@@ -283,7 +283,7 @@ __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeE
         }
     }
     switch (L.d_type) {
-#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch); break;
+#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, xl); break;
         DM_D_FMTS(DM_D_CASE)
 #undef DM_D_CASE
         default: break;

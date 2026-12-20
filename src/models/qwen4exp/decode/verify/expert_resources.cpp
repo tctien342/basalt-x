@@ -12,6 +12,7 @@
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -328,6 +329,8 @@ void Verifier::dm_free() {
         if (p) cudaFree(p);
     if (d->pin) cudaFreeHost(d->pin);
     if (d->landed_pin) cudaFreeHost(d->landed_pin);
+    for (void* p : {(void*) d->h_xl_flag, (void*) d->h_xl_dgu, (void*) d->h_xl_hx})
+        if (p) cudaFreeHost(p);
     mapped_node_free(d->h_ring, d->numa_ring);
     mapped_node_free(d->h_xq, d->numa_xq);
     mapped_node_free(d->h_w, d->numa_w);
@@ -338,6 +341,48 @@ void Verifier::dm_free() {
         if (h) cudaFreeHost(h);
     delete d;
     dm_ = nullptr;
+}
+
+// The routed-expert LoRA buffers (DecMoe::xl): mapped, so CUDA0's xlora kernels and tiers, the peer card and the CPU pool all
+// reach them; zeroed (no flag set).  Once, at the first expert adapter.
+bool Verifier::dm_xl_alloc(std::string& err) {
+    if (dm_ == nullptr) { err = "the stage has no device-planned MoE tail"; return false; }
+    DecMoe& d = *dm_;
+    if (d.h_xl_flag != nullptr) return true;
+    const size_t nff = (size_t) basalt::kernels::cpu::expert_layout().fmt[0].n_ff, cap = (size_t) basalt::kernels::kDmCap;
+    void *f = nullptr, *g = nullptr, *h = nullptr, *dev = nullptr;
+    if (!mapped(cap, &f, &dev) || !mapped(cap * 2 * nff * 4, &g, &dev) || !mapped(cap * nff * 4, &h, &dev)) {
+        err = "verify: mapped expert-LoRA buffers allocation failed";
+        for (void* p : {f, g, h}) if (p != nullptr) cudaFreeHost(p);
+        return false;
+    }
+    d.h_xl_flag = (uint8_t*) f;
+    d.h_xl_dgu = (float*) g;
+    d.h_xl_hx = (float*) h;
+    return true;
+}
+
+bool Verifier::xlora_accepts(std::string& err) const {
+    using namespace basalt::kernels;
+    if (g_ == nullptr) return true;
+    if (dm_ == nullptr) { err = "the stage has no device-planned MoE tail"; return false; }
+    if (dm_->vram >= 0) { err = "the stage runs the VRAM share's pair kernels (dm vram " + std::to_string(dm_->vram) + ")"; return false; }
+    if (dm_->ptile) { err = "the peer card runs the tensor-core expert tiles"; return false; }
+    const auto& lay = basalt::kernels::cpu::expert_layout();
+    for (int64_t l = lb_; l < le_ && l < g_->n_layers; ++l) {
+        const auto& f = lay.fmt[(size_t) l];
+        if (lay.has_per_expert(l)) { err = "layer " + std::to_string(l) + " has per-expert formats"; return false; }
+        if (tile_type(l) != 0) { err = "layer " + std::to_string(l) + " runs the MXFP8 / NVFP4 tiles"; return false; }
+        if (!dec_moe_glue_ok(native_expert_layout(f.gu_type, f.d_type, f.n_embd, f.n_ff, 0.0f, f.up_type))) {
+            err = "layer " + std::to_string(l) + " has no glue chain (its expert formats)";
+            return false;
+        }
+        if (!basalt::kernels::cpu::native_gu_xl_supported(f)) {
+            err = "layer " + std::to_string(l) + ": the CPU tier's gate/up format has no adapter path";
+            return false;
+        }
+    }
+    return true;
 }
 
 std::vector<std::string> Verifier::route_report() const {

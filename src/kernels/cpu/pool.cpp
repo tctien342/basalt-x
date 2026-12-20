@@ -575,12 +575,20 @@ void ExpertPool::prefetch_until_ready(int e, const uint8_t* p, size_t bytes) con
     warm_sink_.fetch_add(acc, std::memory_order_relaxed);
 }
 
+namespace {
+ExpertXl g_expert_xl;   // the host loop writes it between windows and reads it while it serves one: one thread
+}
+void set_expert_xl(const ExpertXl& x) { g_expert_xl = x; }
+const ExpertXl& expert_xl() { return g_expert_xl; }
+
 void ExpertPool::native_gu_range(int e, int r0, int r1) {
     SplitBufMulti& sb = split_multi_[(size_t) e];
     const ExpertJobMulti& j = mjobs_[e];
     const NativeFmt& jf = j.fmt ? *j.fmt : *nfmt_;
     bool have_act = q2_native_kernels(jf.gu_type) && jf.n_embd <= kActMaxWidth && j.nt > 0;
     for (int t = 0; have_act && t < j.nt; ++t) have_act = j.act[t] != nullptr;
+    for (int t = 0; t < j.nt; ++t)   // an expert-adapter token needs native_gu_rows_xl's formats: never silently base-only
+        if (j.xl_dgu[t] != nullptr && !native_gu_xl_supported(jf)) std::abort();
     if (have_act) {
         // a native Q2_0 pack: gate and up rows on the Q2_0 kernels, then the layer's SwiGLU
         thread_local float gbuf[MAXT][kNativeMaxFF], ubuf[MAXT][kNativeMaxFF];
@@ -657,7 +665,10 @@ void ExpertPool::native_gu_range(int e, int r0, int r1) {
     }
     float* ff[MAXT];
     for (int t = 0; t < j.nt; ++t) ff[t] = sb.ff[t];
-    native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
+    bool xl = false;
+    for (int t = 0; t < j.nt; ++t) xl = xl || j.xl_dgu[t] != nullptr;
+    if (xl) native_gu_rows_xl(jf, j.blob, j.nact, j.nt, ff, r0, r1, j.xl_dgu, j.xl_hx);
+    else native_gu_rows(jf, j.blob, j.nact, j.nt, ff, r0, r1);
 }
 
 void ExpertPool::native_down_range(int e, int r0, int r1) {

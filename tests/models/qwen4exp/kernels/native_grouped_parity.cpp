@@ -6,6 +6,7 @@
 //     build/native_grouped_parity --bench   the checks, then v1/new timings of 48 calls in a graph (a window's layers)
 //     build/native_grouped_parity --glue    dec_moe_glue vs native_expert_grouped, every covered format pair, T 1..8
 //                                           (--glue-t/--bench-gu/-down/-ff pick one configuration and time it)
+//     build/native_grouped_parity --xl      the routed-expert LoRA hooks (dec_moe.hpp DmXl): glue launch vs the peer window's items vs a CPU reference
 //     --gu2 also checks the gate/up pair kernel; --bench-gu/-down/-ff/-t/-gy/-phase/-sizes/-ab shape the timings
 //
 // Every gate/up format with every down format; calls of 0..cap groups of 1..T entries each (an empty call is what the
@@ -750,12 +751,151 @@ void glue_bench(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T
     cudaFree(arena); cudaFree(d_ids); cudaFree(plan); cudaFree(out); cudaFree(ref);
 }
 
+// ------------------------------------------------------------------------------------------------ --xl
+// Routed-expert LoRA hooks (dec_moe.hpp DmXl) on synthetic experts, the window of glue_bench's shape (T tokens x top-10 of a pool),
+// one layer: random flags and deltas in mapped host memory.  Checks, over every entry of the glue plan:
+//   - a flag-0 entry's output row is BITWISE the base window's (no xl) on both the glue launch and the peer window's items
+//     (dec_moe_peer_math_test with the hook), whatever its neighbours' flags;
+//   - a flagged entry's hx (the f32 h the tier exports) is silu(g + dg) * (u + du) of the gate/up the launch itself wrote to its
+//     scratch (a CPU double reference of the hooked SwiGLU, 1e-5 relative: __expf), its q8_1 blocks in hq are those h
+//     (|q d - h| within half a step), and its row differs from the base's;
+//   - the two tiers (glue launch on CUDA0, peer items) give the SAME BITS for hx and for every output row, flagged or not.
+double f16_to_f32(uint16_t h) {
+    const int e = (h >> 10) & 31, m = h & 1023;
+    const double v = e == 0 ? std::ldexp((double) m, -24) : e == 31 ? INFINITY : std::ldexp((double) (m | 1024), e - 25);
+    return (h & 0x8000) ? -v : v;
+}
+
+void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, int pool, int64_t hidden = 2560) {
+    const int64_t H = hidden;
+    if (!k::dec_moe_formats_ok(gu, dt, H, ff, -1)) {
+        std::printf("xl %s/%s ff %d: not a shape the glue launches cover  FAIL\n", name_of(gu), name_of(dt), ff);
+        ++g_fail;
+        return;
+    }
+    const int KK = 10, NEXP = 256, n = T * KK;
+    Setup S(gu, dt, H, ff, T, KK, pool, rng, s);
+    std::vector<int32_t> ids((size_t) n);
+    {
+        std::vector<int> ord(pool);
+        for (int t = 0; t < T; ++t) {
+            std::iota(ord.begin(), ord.end(), 0);
+            std::shuffle(ord.begin(), ord.end(), rng);
+            for (int j = 0; j < KK; ++j) ids[(size_t) t * KK + j] = ord[j % pool] * 3 + 1;
+        }
+    }
+    int32_t* d_ids = dalloc<int32_t>(ids.size());
+    ck(cudaMemcpy(d_ids, ids.data(), ids.size() * 4, cudaMemcpyHostToDevice), "ids");
+    std::vector<unsigned long long> p(NEXP, 0ull);
+    for (int b = 0; b < pool; ++b)
+        if (b % 5 != 4) p[b * 3 + 1] = (unsigned long long) (S.blobs + S.slot * (size_t) b);
+    unsigned long long* ptab = dalloc<unsigned long long>(NEXP);
+    ck(cudaMemcpy(ptab, p.data(), NEXP * 8, cudaMemcpyHostToDevice), "ptab");
+    k::DmPlan* plan = dalloc<k::DmPlan>(1);
+    float* out0 = dalloc<float>((size_t) k::kDmCap * H);
+    float* outx = dalloc<float>((size_t) k::kDmCap * H);
+    float* outp = dalloc<float>((size_t) k::kDmCap * H);
+    // the mapped buffers (what DecMoe::xl holds)
+    uint8_t* flag = nullptr;
+    float *dgu = nullptr, *hx = nullptr;
+    ck(cudaHostAlloc((void**) &flag, k::kDmCap, cudaHostAllocMapped), "flag");
+    ck(cudaHostAlloc((void**) &dgu, (size_t) k::kDmCap * 2 * ff * 4, cudaHostAllocMapped), "dgu");
+    ck(cudaHostAlloc((void**) &hx, (size_t) k::kDmCap * ff * 4, cudaHostAllocMapped), "hx");
+    auto glue = [&](float* out, const k::DmXl* xl) {
+        k::DmGlueArgs a;
+        a.ids = d_ids; a.ptab = ptab; a.n_tok = T; a.k = KK; a.n_expert = NEXP; a.plan = plan; a.xq = S.xq;
+        if (xl != nullptr) a.xl = *xl;
+        ck(cudaMemset(out, 0xFF, (size_t) n * H * 4), "memset");
+        k::dec_moe_glue(S.L, a, S.scr, out, n, s);
+        ck(cudaStreamSynchronize(s), "glue");
+    };
+    auto fetch = [&](const float* d) {
+        std::vector<uint32_t> h((size_t) n * H);
+        ck(cudaMemcpy(h.data(), d, h.size() * 4, cudaMemcpyDeviceToHost), "out");
+        return h;
+    };
+    glue(out0, nullptr);
+    k::DmPlan P;
+    ck(cudaMemcpy(&P, plan, sizeof P, cudaMemcpyDeviceToHost), "plan");
+    const int ne = P.counts[1];
+    // random flags (about 60 % of the planned entries) and deltas; hx starts as NaN
+    std::memset(flag, 0, k::kDmCap);
+    std::normal_distribution<float> nd(0.f, 0.5f);
+    for (int e = 0; e < ne; ++e)
+        if (rng() % 10 < 6) flag[P.dst[e]] = 1;
+    for (size_t i = 0; i < (size_t) k::kDmCap * 2 * ff; ++i) dgu[i] = nd(rng);
+    std::memset(hx, 0xFF, (size_t) k::kDmCap * ff * 4);
+    const k::DmXl xl{flag, dgu, hx};
+    glue(outx, &xl);
+    const auto h0 = fetch(out0), hxo = fetch(outx);
+    // the launch's own gate / up / hq (dec_moe_glue's scratch layout)
+    const size_t fa = ((size_t) n * ff * 4 + 255) & ~(size_t) 255;
+    std::vector<float> g_s((size_t) n * ff), u_s((size_t) n * ff);
+    std::vector<uint8_t> hq_s((size_t) n * (ff / 32) * 36);
+    ck(cudaMemcpy(g_s.data(), S.scr, g_s.size() * 4, cudaMemcpyDeviceToHost), "gate");
+    ck(cudaMemcpy(u_s.data(), S.scr + fa, u_s.size() * 4, cudaMemcpyDeviceToHost), "up");
+    ck(cudaMemcpy(hq_s.data(), S.scr + 3 * fa, hq_s.size(), cudaMemcpyDeviceToHost), "hq");
+    const std::vector<float> hx_glue(hx, hx + (size_t) k::kDmCap * ff);
+    // the peer window's items over the same groups
+    std::vector<unsigned long long> g_ptr(P.ptr, P.ptr + P.counts[0]);
+    std::vector<int32_t> g_start(P.start, P.start + P.counts[0] + 1);
+    unsigned long long* d_gptr = dalloc<unsigned long long>(g_ptr.size() + 1);
+    int32_t *d_start = dalloc<int32_t>(g_start.size()), *d_tok = dalloc<int32_t>(k::kDmCap), *d_dst = dalloc<int32_t>(k::kDmCap);
+    ck(cudaMemcpy(d_gptr, g_ptr.data(), g_ptr.size() * 8, cudaMemcpyHostToDevice), "gptr");
+    ck(cudaMemcpy(d_start, g_start.data(), g_start.size() * 4, cudaMemcpyHostToDevice), "gstart");
+    ck(cudaMemcpy(d_tok, P.tok, k::kDmCap * 4, cudaMemcpyHostToDevice), "gtok");
+    ck(cudaMemcpy(d_dst, P.dst, k::kDmCap * 4, cudaMemcpyHostToDevice), "gdst");
+    uint8_t* pscr = dalloc<uint8_t>((size_t) k::kDmCap * ff * 2 * 4 + 4096);
+    std::memset(hx, 0xFF, (size_t) k::kDmCap * ff * 4);
+    ck(cudaMemset(outp, 0xFF, (size_t) n * H * 4), "memset");
+    k::dec_moe_peer_math_test(S.L, d_gptr, d_start, (int) g_ptr.size(), d_tok, d_dst, S.xq, pscr, outp, s, false, &xl);
+    ck(cudaStreamSynchronize(s), "peer");
+    const auto hp = fetch(outp);
+    size_t bad_row = 0, bad_tier = 0, bad_hx = 0, bad_hq = 0, same_as_base = 0, nflag = 0, nbase = 0;
+    for (int e = 0; e < ne; ++e) {
+        const int ent = P.dst[e];
+        const bool fl = flag[ent] != 0;
+        nflag += fl;
+        nbase += !fl;
+        bool differs = false;
+        for (int64_t c = 0; c < H; ++c) {
+            const size_t i = (size_t) ent * H + c;
+            bad_tier += hxo[i] != hp[i];
+            if (!fl) bad_row += hxo[i] != h0[i];
+            differs |= hxo[i] != h0[i];
+        }
+        if (fl && !differs) ++same_as_base;
+        if (!fl) continue;
+        for (int i = 0; i < ff; ++i) {
+            const double g = (double) g_s[(size_t) e * ff + i] + (double) dgu[(size_t) ent * 2 * ff + i];
+            const double u = (double) u_s[(size_t) e * ff + i] + (double) dgu[(size_t) ent * 2 * ff + ff + i];
+            const double ref = g / (1.0 + std::exp(-g)) * u;
+            bad_hx += std::fabs((double) hx[(size_t) ent * ff + i] - ref) > 1e-5 * std::fabs(ref) + 1e-30;
+            bad_tier += hx[(size_t) ent * ff + i] != hx_glue[(size_t) ent * ff + i];
+            const uint8_t* blk = hq_s.data() + ((size_t) e * ff + i) / 32 * 36;   // (slot e: the glue's hq is slot-major)
+            uint16_t dh;
+            std::memcpy(&dh, blk, 2);
+            const double step = f16_to_f32(dh), q = (int8_t) blk[4 + (i % 32)];
+            bad_hq += std::fabs(q * step - (double) hx_glue[(size_t) ent * ff + i]) > 0.51 * step + 1e-30;
+        }
+    }
+    const bool bad = bad_row || bad_tier || bad_hx || bad_hq || same_as_base || nflag == 0 || nbase == 0;
+    std::printf("xl %s/%s ff %d T %d pool %d: %d entries (%zu flagged): base rows %zu differ, tiers %zu differ, hx vs reference "
+                "%zu, hq vs hx %zu, flagged rows equal to base %zu: %s\n", name_of(gu), name_of(dt), ff, T, pool, ne, nflag,
+                bad_row, bad_tier, bad_hx, bad_hq, same_as_base, bad ? "FAIL" : "ok");
+    g_fail += bad;
+    for (void* q : {(void*) d_ids, (void*) ptab, (void*) plan, (void*) out0, (void*) outx, (void*) outp, (void*) d_gptr,
+                    (void*) d_start, (void*) d_tok, (void*) d_dst, (void*) pscr})
+        cudaFree(q);
+    cudaFreeHost(flag); cudaFreeHost(dgu); cudaFreeHost(hx);
+}
+
 }  // namespace
 
 constexpr int kGlueBenchRows = 12;   // the window rows the glue bench times (1 .. this)
 
 int main(int argc, char** argv) {
-    bool do_bench = false, gu2 = false, do_glue = false, glue_one = false;
+    bool do_bench = false, gu2 = false, do_glue = false, glue_one = false, do_xl = false;
     int glue_t = 3, glue_pool = 22, wide = 0, wide_type = 40, wide_phase = 0;
     BenchOptions bo;
     for (int i = 1; i < argc; ++i)
@@ -768,6 +908,7 @@ int main(int argc, char** argv) {
         else if (a == "--wide-type") num(wide_type);   // 40 NVFP4, 46 MXFP8
         else if (a == "--wide-phase") num(wide_phase);   // 1 gate/up + SwiGLU, 2 down
         else if (a == "--glue") do_glue = true;
+        else if (a == "--xl") do_xl = true;
         else if (a == "--glue-t") { num(glue_t); glue_one = true; }
         else if (a == "--glue-pool") num(glue_pool);
         else if (a == "--exp" && i + 1 < argc) {   // --exp NAME=V
@@ -785,7 +926,7 @@ int main(int argc, char** argv) {
         else if (a == "--bench-sizes" && i + 1 < argc) bo.sizes = argv[++i];
         else if (a == "--bench-ab" && i + 1 < argc) bo.ab = argv[++i];
         else {
-            std::printf("usage: native_grouped_parity [--wide ROWS [--wide-type 40|46] [--wide-phase 1|2]] [--gu2] [--glue [--glue-t N] [--glue-pool N]] [--bench [--bench-gu N] "
+            std::printf("usage: native_grouped_parity [--wide ROWS [--wide-type 40|46] [--wide-phase 1|2]] [--gu2] [--glue [--glue-t N] [--glue-pool N]] [--xl] [--bench [--bench-gu N] "
                         "[--bench-down N] [--bench-ff N] [--bench-t N] [--bench-gy N] [--bench-phase N] [--bench-sizes LIST] [--bench-ab gu2]]\n");
             return 2;
         }
@@ -795,6 +936,13 @@ int main(int argc, char** argv) {
     std::mt19937 rng(316);
     if (wide > 0) {   // only the wide batch call: its bits against v1 and its timing
         bench_wide(s, rng, wide, wide_type, wide_phase);
+        std::printf("native_grouped_parity: %d failures\n", g_fail);
+        return g_fail ? 1 : 0;
+    }
+    if (do_xl) {   // only the routed-expert LoRA hooks: the glue launch and the peer window's items, flagged and plain entries
+        for (int gu : {16, 21, 22})
+            for (int dt : {20, 42})
+                for (int T : {1, 3, 8, 12}) xl_check(s, rng, gu, dt, 640, T, glue_pool);
         std::printf("native_grouped_parity: %d failures\n", g_fail);
         return g_fail ? 1 : 0;
     }

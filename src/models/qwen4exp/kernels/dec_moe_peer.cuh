@@ -231,7 +231,7 @@ __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(DmPee
                 dm_tile_experts(std::bool_constant<TILE>{}, sm, (const uint16_t*) xq, a.lay[layer], (uint16_t*) gate, a.rows_m,
                                 done, blockIdx.x, nb, &w, tsmem);
             else
-                dm_experts_any<Q2>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w);
+                dm_experts_any<Q2>(sm, (const block_q8_1*) xq, a.lay[layer], gate, up, a.rows_m, done, blockIdx.x, nb, a.gu2 != 0, &w, &a.xl);
         }
         stamp(s, 3);
         __threadfence_system();

@@ -19,6 +19,8 @@
 #include "basalt/models/qwen4exp/kernels/s2_expert_grouped.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 #include "basalt/models/qwen4exp/kernels/dec_moe.hpp"
+#include "basalt/models/qwen4exp/kernels/xlora.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/shared_expert.hpp"
 #include "basalt/kernels/quantize_act.hpp"
 #include "basalt/kernels/native_mmvq.hpp"
@@ -84,6 +86,28 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
     };
+    // An expert-adapter window (kLwExperts, the batch key's bit 58): routed-expert LoRA runs on every tier of the device-planned
+    // tail's glue chain only (record_layer.cpp's glue_on, dec_moe.hpp DmXl): xlora_gu's deltas are stream-ordered before the launch
+    // that rings the peer and the CPU pool, the tiers' SwiGLU takes them (and writes h to hx), and xlora_down adds the down
+    // deltas to the combined FFN output.  Every other path would run the experts without the adapter's, so it is refused.
+    const bool xl_win = (v_.lora_win_ & Verifier::kLwExperts) != 0;
+    if (xl_win && !(dm && glue_on && v_.tile_type(l) == 0 && v_.dm_->h_xl_flag != nullptr)) {
+        err = "verify: expert adapter window: layer " + std::to_string(l) + " does not run the device-planned glue chain" +
+              (v_.dm_ == nullptr || v_.dm_->h_xl_flag == nullptr ? " (no tail or no adapter buffers)" : "");
+        return false;
+    }
+    // XloraArgs of layer l (xlora.hpp): the layer's adapter tables (lora_xtable), the router's picks and weights, the FFN input
+    // rows, the rows' adapter masks, and the mapped flag / dgu / hx buffers every tier reaches
+    auto xl_args = [&](XloraArgs& xa, float* out) {
+        xa = XloraArgs{};
+        xa.n_tab = lora_xtable(l, xa.tab, kXloraMaxTables, &xa.rank);   // this card's tables (the recorder runs on it)
+        xa.H = (int) g.n_embd; xa.I = (int) lay.fmt[(size_t) l].n_ff; xa.n_expert = (int) g.n_expert;
+        xa.ids = v_.ids_; xa.w = v_.w_; xa.n_tok = n; xa.K = (int) K;
+        xa.row_mask = v_.lora_rows_d_; xa.uniform = nullptr;
+        xa.x = v_.mixed_;
+        xa.dgu = v_.dm_->h_xl_dgu; xa.flag = v_.dm_->h_xl_flag; xa.hx = v_.dm_->h_xl_hx;
+        xa.out = out;
+    };
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
         const auto& f = lay.fmt[(size_t) l];
@@ -106,6 +130,15 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 ga.landed = v_.dm_->landed + (l - v_.lb_);
                 ga.landed_need = v_.dm_->landed + v_.dm_->rings;
                 ga.landed_stop = v_.dm_->m_w + 60;
+            }
+            if (xl_win) {   // the entries' gate/up deltas, before the launch that carries the ring's doorbell
+                try {
+                    XloraArgs xa;
+                    xl_args(xa, nullptr);
+                    PdlScope pg(false);
+                    xlora_gu(xa, cs);
+                } catch (const std::exception& e) { err = "verify expert adapter (gate/up): " + std::string(e.what()); return false; }
+                ga.xl = v_.dm_->xl();
             }
             dec_moe_glue(L, ga, v_.hit_scratch_, parts_out, (int) cap, cs);
         } else if (v_.dm_->vram >= 0 && f.gu_act != basalt::kernels::cpu::kNativeActF32) {   // the persistent kernel reads q8_1 rows
@@ -253,6 +286,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr, dm_tag ? peer_st : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
+        if (xl_win) {   // every tier's rows are in the combined output: the flagged entries' down deltas on top, before it is read
+            try {
+                XloraArgs xa;
+                xl_args(xa, v_.bo_);
+                PdlScope pd(false);
+                xlora_down(xa, cs);
+            } catch (const std::exception& e) { err = "verify expert adapter (down): " + std::string(e.what()); return false; }
+        }
     } else if (n <= comb_columns(l + 1) && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) &&
                !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N))) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a

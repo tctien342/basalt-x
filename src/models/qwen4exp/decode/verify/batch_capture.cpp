@@ -261,7 +261,7 @@ bool Verifier::evict_batch_graph(int keep) {
     int victim = -1;
     uint64_t at = UINT64_MAX;
     for (const auto& kv : exec_bm_) {
-        const int r = (int) ((kv.first >> 32) & 0x07ffffffu);   // (bkey: the row count under the flag bits 59-63)
+        const int r = (int) ((kv.first >> 32) & 0x03ffffffu);   // (bkey: the row count under the flag bits 58-63)
         if (kv.second == nullptr || r == keep || r == last_t_) continue;
         const auto u = bm_used_.find(r);
         const uint64_t used = u == bm_used_.end() ? 0 : u->second;
@@ -277,7 +277,7 @@ bool Verifier::evict_batch_graph(int keep) {
     if (victim < 0) return false;
     (void) cudaDeviceSynchronize();
     for (auto x = exec_bm_.begin(); x != exec_bm_.end();) {   // every variant of the row count (doorbell, adapters)
-        if ((int) ((x->first >> 32) & 0x07ffffffu) != victim) { ++x; continue; }
+        if ((int) ((x->first >> 32) & 0x03ffffffu) != victim) { ++x; continue; }
         if (x->second != nullptr) cudaGraphExecDestroy(x->second);
         x = exec_bm_.erase(x);
     }

@@ -192,7 +192,8 @@ __global__ void dm_wait_kernel(const DmPlan* plan, const volatile uint32_t* peer
 __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout L, const unsigned long long* grp_ptr,
                                                               const int32_t* start, int n_groups, const int32_t* tok,
                                                               const int32_t* dst, const block_q8_1* xq, float* gate,
-                                                              float* up, float* out, unsigned int* sync, bool gu2) {
+                                                              float* up, float* out, unsigned int* sync, bool gu2,
+                                                              DmXl xl) {
     __shared__ DmShared sm;
     if (threadIdx.x == 0) sm.ng = n_groups;
     for (int i = threadIdx.x; i <= n_groups; i += kDmThreads) {
@@ -204,7 +205,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout 
         sm.dst[i] = dst[i];
     }
     __syncthreads();
-    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2);
+    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2, nullptr, &xl);
     if (dm_arrive(sync, gridDim.x, sync + 1, n_groups)) sync[0] = 0u;
 }
 
