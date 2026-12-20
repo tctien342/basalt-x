@@ -5,6 +5,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
+#include "basalt/models/qwen4exp/arena.hpp"
 #include "basalt/models/qwen4exp/lora_read.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
@@ -90,6 +91,8 @@ int Engine::init_lora_pool() {
         return 1;
     }
     lora_pool_on_ = true;
+    K::lora_arena_set_hooks({[this](int) { lora_arena_carve_once(); return lora_arena_done_; },
+                             [this](int dev, uint64_t) { return lora_arena_evict(dev); }});
     lora_arena_refuse_oversize();
     lora_publish();
     basalt::log::info("basalt serve", "lora pool: %zu adapters, %.1f MiB loaded at the start, %.1f MiB on demand; idle unload after %d s",
@@ -151,6 +154,50 @@ void Engine::lora_arena_carve_once() {
     }
     basalt::log::info("basalt serve", "lora arena: %s (headroom %s MiB)", line.c_str(), lora_arena_head_.c_str());
     lora_arena_refuse_oversize();   // (a card that could not give what was asked)
+}
+
+// one idle adapter that holds tables on `dev` (least recently used, not pinned, not hidden, not one a slot ran at the last admission or tick)
+// goes, for another owner's alloc; false when none can.  Engine thread, between windows, like every unload.
+bool Engine::lora_arena_evict(int dev) {
+    uint32_t skip = 0;
+    for (;;) {
+        const int v = lora_pool_.victim(lora_busy_ | skip, 0);
+        if (v < 0) return false;
+        bool here = false;
+        for (const K::LoraDevBytes& d : K::lora_pool_devices(v)) here = here || (d.dev == dev && d.mapped > 0);
+        if (!here) { skip |= 1u << v; continue; }
+        std::string e;
+        return lora_unload_bit(v, "room for another arena owner", e);
+    }
+}
+
+// the arena per card in the LORA status: what holds it (loaded adapters, adapter window graphs, other owners) in MiB
+std::string Engine::lora_arena_json() {
+    std::vector<int> devs;
+    for (int bit = 0; bit < LoraPool::kBits; ++bit)
+        if (lora_pool_.live(bit))
+            for (const K::LoraDevBytes& d : K::lora_pool_devices(bit))
+                if (std::find(devs.begin(), devs.end(), d.dev) == devs.end()) devs.push_back(d.dev);
+    std::sort(devs.begin(), devs.end());
+    std::string s = "[";
+    for (const int dev : devs) {
+        const K::LoraArena a = K::lora_arena_state(dev);
+        if (!a.on) continue;
+        std::string owners;
+        const auto add = [&](const std::string& name, const char* kind, uint64_t bytes) {
+            owners += std::string(owners.empty() ? "" : ",") + "{\"name\":\"" + name + "\",\"kind\":\"" + kind + "\",\"mib\":" + std::to_string(bytes >> 20) + "}";
+        };
+        for (int bit = 0; bit < LoraPool::kBits; ++bit) {
+            if (!lora_pool_.live(bit)) continue;
+            for (const K::LoraDevBytes& d : K::lora_pool_devices(bit))
+                if (d.dev == dev && d.mapped > 0) add(lora_pool_.at(bit).name, "adapter", d.mapped);
+        }
+        if (a.graphs > 0) add("adapter-window-graphs", "graph", a.graphs);
+        for (const K::LoraArenaOwner& o : K::lora_arena_owners(dev)) add(o.name, o.kind.c_str(), o.bytes);
+        s += std::string(s.size() > 1 ? "," : "") + "{\"dev\":" + std::to_string(dev) + ",\"total_mib\":" + std::to_string(a.total >> 20) +
+             ",\"free_mib\":" + std::to_string(a.free >> 20) + ",\"owners\":[" + owners + "]}";
+    }
+    return s + "]";
 }
 
 std::vector<basalt::core::Verifier*> Engine::lora_side_verifiers(int side) {
@@ -259,7 +306,7 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
     std::string used;   // the arenas after the load: used of total, per card
     for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
         const K::LoraArena a = K::lora_arena_state(d.dev);
-        used += (used.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(d.dev) + " " + std::to_string((a.total - a.free - a.graphs) >> 20) + " of " +
+        used += (used.empty() ? "" : ", ") + std::string("CUDA") + std::to_string(d.dev) + " " + std::to_string((a.total - a.free - a.graphs - a.external) >> 20) + " of " +
                 std::to_string(a.total >> 20);
     }
     basalt::log::info("basalt serve", "lora %s: loaded %.1f MiB (%s) in the arena (used %s MiB) in %.1f ms (waited %.1f ms)", name.c_str(),
@@ -303,6 +350,7 @@ Result Engine::lora_admit(uint32_t want, uint32_t busy) {
     const LoraPool::Admit a = lora_pool_.admit(want);
     if (a.bad != 0) return refuse("lora: the request names an adapter that is retired or cannot run");
     lora_pool_.touch(want, lora_now());
+    lora_busy_ = busy | want;   // (what a running slot or the request being admitted may read: other owners' evictions spare it)
     for (int bit = 0; bit < LoraPool::kBits; ++bit) {
         if (!((a.load >> bit) & 1u)) continue;
         std::string e;
@@ -331,6 +379,7 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
     lora_tick_at_ = Clock::now() + std::chrono::seconds(1);
     const double now = lora_now();
     lora_pool_.touch(busy, now);
+    lora_busy_ = busy;
     lora_graph_sync();
     for (uint32_t m = lora_pool_.idle(now, (double) o.lora_idle_s, busy); m != 0; m &= m - 1) {
         std::string e;
@@ -364,7 +413,7 @@ std::string Engine::lora_status() {
         s += (first ? "" : ",") + p->json(i, now, lora_pool_on_ ? lora_devices(i) : std::string());
         first = false;
     }
-    return s + "]}";
+    return s + "],\"arena\":" + (lora_pool_on_ && lora_arena_done_ ? lora_arena_json() : std::string("[]")) + "}";
 }
 
 Result Engine::lora_command(const std::string& args, uint32_t busy, std::string& reply, basalt::model::ModelSession::LoraRetired& done) {
@@ -372,6 +421,7 @@ Result Engine::lora_command(const std::string& args, uint32_t busy, std::string&
     std::string verb, name, file, extra;
     in >> verb >> name >> file >> extra;
     for (char& c : verb) c = (char) std::toupper((unsigned char) c);
+    lora_busy_ = busy;
     if (verb.empty()) {
         reply = lora_status();
         return {};

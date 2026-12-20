@@ -143,6 +143,7 @@ struct LoraArena {
     uint64_t total = 0;    // the arena's bytes (pinned + loaded tables + free + graphs)
     uint64_t free = 0;     // granules nothing uses
     uint64_t graphs = 0;   // bytes handed to the driver for adapter-window graphs
+    uint64_t external = 0; // other owners' allocations and graph charges (arena.hpp)
 };
 LoraArena lora_arena_state(int dev);
 /// Adapter-window graphs of `dev` hold `bytes` now (the engine's count of them times their charge): the difference to the last call

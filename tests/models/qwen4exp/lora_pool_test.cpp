@@ -1,10 +1,13 @@
 // tests/models/qwen4exp/lora_pool_test.cpp - the LoRA pool's host decisions (serve/lora_pool.hpp): bit allocation, retire and reuse,
 // LRU choice, idle policy, admission split, the INFO and LORA lines.  No GPU.
+#include "basalt/models/qwen4exp/arena.hpp"
 #include "serve/lora_pool.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 using basalt::models::qwen4exp::serve::LoraPool;
 
@@ -93,6 +96,34 @@ int main() {
     const std::string j = start().json(0, 5, "0:100");
     CHECK(j.find("\"name\":\"a\"") != std::string::npos && j.find("\"state\":\"loaded\"") != std::string::npos &&
           j.find("\"pinned\":true") != std::string::npos);
+    // the arena's room-making order (arena.hpp): idle adapters first, then the owners' reclaims, then a refusal; fake granule counter
+    {
+        namespace K = basalt::kernels;
+        uint64_t freeb = 4 << 20;
+        int idle_left = 2;
+        std::string order;
+        const auto fb = [&] { return freeb; };
+        const auto ev = [&](uint64_t) {
+            if (idle_left == 0) return false;
+            --idle_left;
+            freeb += 2 << 20;
+            order += "E";
+            return true;
+        };
+        std::vector<std::pair<std::string, K::ArenaReclaim>> rc;
+        rc.emplace_back("xlora", [&](int, uint64_t) { order += "R"; freeb += 6 << 20; return (uint64_t) (6 << 20); });
+        rc.emplace_back("aloop", [&](int, uint64_t) { order += "A"; return (uint64_t) 0; });
+        std::string why;
+        CHECK(K::arena_make_room(0, 2 << 20, fb, ev, rc, why) && order.empty());           // already free: nothing is touched
+        CHECK(K::arena_make_room(0, 8 << 20, fb, ev, rc, why) && order == "EE");           // two idle adapters (LRU) are enough, no reclaim
+        order.clear(); freeb = 0; idle_left = 1;
+        CHECK(K::arena_make_room(0, 8 << 20, fb, ev, rc, why) && order == "ER");           // the one idle adapter, then xlora's reclaim; aloop not asked
+        order.clear(); freeb = 0; idle_left = 0;
+        CHECK(K::arena_make_room(0, 20 << 20, fb, ev, rc, why) == false && order == "RA");  // every owner asked in order, then refused
+        CHECK(why.find("model_busy") == 0 && why.find("CUDA0") != std::string::npos && why.find("20 MiB wanted") != std::string::npos);
+        order.clear(); freeb = 0;
+        CHECK(K::arena_make_room(1, 1, fb, nullptr, {}, why) == false && order.empty());    // no hooks: a plain refusal
+    }
     std::printf(g_fail ? "lora_pool_test: %d FAILED\n" : "lora_pool_test: ok\n", g_fail);
     return g_fail ? 1 : 0;
 }
