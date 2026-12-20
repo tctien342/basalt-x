@@ -267,6 +267,12 @@ uint64_t Verifier::lora_graph_bytes() const {
     return n;
 }
 
+bool Verifier::lora_give_graph() {
+    if (g_ == nullptr) return false;
+    const OnDevice on_device(device_);
+    return evict_lw_graph(-1, -1, -1);
+}
+
 void Verifier::lora_drop_graphs() {
     if (g_ == nullptr) return;
     const OnDevice on_device(device_);

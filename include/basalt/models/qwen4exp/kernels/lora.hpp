@@ -12,6 +12,7 @@
 // with the fused paths off, verify.hpp) and in prefill chunks of a slot with them.
 #pragma once
 
+#include "basalt/models/qwen4exp/arena.hpp"
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
 
 #include <cuda_runtime_api.h>
@@ -97,9 +98,12 @@ int lora_xl_prepare();
 /// drains first).  `moved`: slices moved.  On an error the caches are emptied (every slice back on its host address).
 bool lora_xl_apply(std::string& err, int* moved = nullptr);
 /// The slice pools' size.  A loaded adapter's pool starts at 16 MiB (or the whole cache when smaller; part of its load bytes) and grows toward
-/// `--xlora-cache-mib` from the arena's free granules; a load that finds the arena short shrinks the pools back toward their minimum.  The
-/// pool is one reserved range, so a slot's address never changes while it is mapped; growing and shrinking map and unmap granules at its end.
+/// `--xlora-cache-mib` from the arena's free granules; a load (or another arena owner) that finds the arena short shrinks the pools back toward
+/// their minimum, through the reclaim callback of lora_xl_set_reclaim.  The pool is chunks of 8 MiB from `lora_arena_alloc` (owner "xlora"; a slot
+/// never straddles two), so a slot's address never changes while its chunk is held; growing and shrinking add and free chunks at the end.
 /// Both change tables: no window may be in flight (the engine drains first).  A pinned adapter's pool (mapped before the arena) is fixed.
+/// The engine's reclaim: asked to free `bytes_wanted` on a card (drain, lora_xl_shrink); registered with the pool's arena allocations.
+void lora_xl_set_reclaim(ArenaReclaim fn);
 uint32_t lora_xl_bits();                                              ///< adapters that have expert slices
 uint32_t lora_xl_growable();                                          ///< devices with a loaded pool below its cache size (bit per device)
 uint64_t lora_xl_grow(int dev, uint64_t keep, std::string& err);      ///< grows the pools on `dev` with free granules, leaving `keep` bytes free; bytes added
@@ -177,6 +181,7 @@ struct LoraArena {
     uint64_t total = 0;    // the arena's bytes (pinned + loaded tables + free + graphs)
     uint64_t free = 0;     // granules nothing uses
     uint64_t graphs = 0;   // bytes handed to the driver for adapter-window graphs
+    uint64_t external = 0; // other owners' allocations and graph charges (arena.hpp)
 };
 LoraArena lora_arena_state(int dev);
 /// Adapter-window graphs of `dev` hold `bytes` now (the engine's count of them times their charge): the difference to the last call
