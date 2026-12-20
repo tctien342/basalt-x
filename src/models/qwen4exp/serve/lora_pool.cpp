@@ -352,7 +352,8 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
         const double drain_ms = ms_since(t0);
         const auto t1 = Clock::now();
         if (!drained || !K::lora_xl_apply(e, &moved)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
-        else basalt::log::info("basalt serve", "lora: expert slices: moved %d slices, drain %.2f ms, copy %.2f ms", moved, drain_ms, ms_since(t1));
+        else basalt::log::info("basalt serve", "lora: expert slices: moved %d slices, drain %.2f ms, copy %.2f ms; since the last apply: %s", moved, drain_ms,
+                               ms_since(t1), K::lora_xl_round_stats().c_str());
     }
 }
 

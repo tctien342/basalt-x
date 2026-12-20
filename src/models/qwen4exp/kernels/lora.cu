@@ -116,6 +116,7 @@ struct XlDev {                           // one (bit, device)
     uint64_t pool_span = 0;              // its bytes (whole granules)
     std::vector<unsigned long long> pool_h;   // arena granules mapped under `pool` (empty: a plain allocation, e.g. a pinned adapter's before the arena)
     XlCache cache;
+    std::vector<uint64_t> tabh;          // the device table's contents (one copy puts a whole round's entries)
     std::vector<uint32_t> pend;          // hit counts read since the last apply
 };
 XlStore g_xs[kAdapters];
@@ -125,7 +126,7 @@ uint32_t* g_xhit[kDevices];              // mapped [32][kXlLayers * E] per regis
 cudaStream_t g_xstream[kDevices];
 int g_xl_cache_mib = 256;
 int g_xl_E = 0;                          // experts per layer of the expert adapters (one value)
-constexpr int kXlMovesPerApply = 64;
+constexpr int kXlMovesPerApply = 256;   // replacements of a cached slice per round (free slots fill without a cap)
 
 int cur_device() {
     int d = -1;
@@ -761,6 +762,7 @@ bool xl_tab_reset(int bit, int d, std::string& err) {   // the table back to the
         err = std::string("lora: expert slice table: ") + cudaGetErrorString(cudaGetLastError());
         return false;
     }
+    x.tabh = st.host;
     return true;
 }
 bool xl_tables(int bit, int d, std::string& err) {   // the device table of `bit` on d (the current device), once
@@ -843,7 +845,7 @@ bool xl_unmap(int bit, int d, std::string& err) {
     }
     x.pool = nullptr;
     x.pool_span = 0;
-    x.cache.reset(0, 0);
+    x.cache.unload();   // (the heat stays: a reload starts warm)
     if (!ok && err.empty()) err = std::string("lora: expert slices: ") + cudaGetErrorString(cudaGetLastError());
     return ok;
 }
@@ -1367,9 +1369,14 @@ int lora_xl_prepare() {
                 x.pend[i] += c;
                 any = any || x.pend[i] != 0;
             }
-            if (!any) continue;
+            if (!any && !x.cache.wants_fill()) continue;
             XlCache probe = x.cache;
-            total += (int) probe.plan(x.pend.data(), kXlMovesPerApply).size();
+            const int k = (int) probe.plan(x.pend.data(), kXlMovesPerApply).size();
+            if (k == 0) {   // nothing to move: the round is accounted here (hits, misses, heat), no drain
+                x.cache = std::move(probe);
+                std::fill(x.pend.begin(), x.pend.end(), 0u);
+            }
+            total += k;
         }
     }
     return total;
@@ -1387,7 +1394,7 @@ bool lora_xl_apply(std::string& err, int* moved) {
             if (!st.on || x.pool == nullptr) continue;
             bool any = false;
             for (uint32_t c : x.pend) any = any || c != 0;
-            if (!any) continue;
+            if (!any && !x.cache.wants_fill()) continue;
             const std::vector<XlMove> moves = x.cache.plan(x.pend.data(), kXlMovesPerApply);
             std::fill(x.pend.begin(), x.pend.end(), 0u);
             if (moves.empty()) continue;
@@ -1401,14 +1408,11 @@ bool lora_xl_apply(std::string& err, int* moved) {
                 ok = ok && cudaMemcpyAsync(x.pool + (size_t) m.slot * st.sb, (const void*) (uintptr_t) st.host[(size_t) m.slice], st.sb, cudaMemcpyHostToDevice,
                                            g_xstream[d]) == cudaSuccess;
             ok = ok && cudaStreamSynchronize(g_xstream[d]) == cudaSuccess;
-            for (const XlMove& m : moves) {   // (the evicted slice back to its host address first, then the new slot)
-                if (m.evict >= 0) {
-                    const uint64_t h = st.host[(size_t) m.evict];
-                    ok = ok && cudaMemcpy(x.tab + m.evict, &h, 8, cudaMemcpyHostToDevice) == cudaSuccess;
-                }
-                const uint64_t a = (uint64_t) (uintptr_t) (x.pool + (size_t) m.slot * st.sb);
-                ok = ok && cudaMemcpy(x.tab + m.slice, &a, 8, cudaMemcpyHostToDevice) == cudaSuccess;
+            for (const XlMove& m : moves) {   // (the evicted slice back to its host address, the new one on its slot; one copy of the table)
+                if (m.evict >= 0) x.tabh[(size_t) m.evict] = st.host[(size_t) m.evict];
+                x.tabh[(size_t) m.slice] = (uint64_t) (uintptr_t) (x.pool + (size_t) m.slot * st.sb);
             }
+            ok = ok && cudaMemcpy(x.tab, x.tabh.data(), x.tabh.size() * 8, cudaMemcpyHostToDevice) == cudaSuccess;
             if (!ok) {   // all slices back on the host addresses, an empty cache
                 err = std::string("lora: expert slice promotion: ") + cudaGetErrorString(cudaGetLastError());
                 (void) cudaDeviceSynchronize();
@@ -1421,6 +1425,26 @@ bool lora_xl_apply(std::string& err, int* moved) {
         }
     }
     return true;
+}
+
+std::string lora_xl_round_stats() {
+    std::lock_guard<std::mutex> lk(g_mu);
+    static uint64_t last_h[kDevices], last_m[kDevices];
+    std::string s;
+    for (int d = 0; d < kDevices; ++d) {
+        if (!g_xreg[d]) continue;
+        uint64_t h = 0, m = 0;
+        for (int bit = 0; bit < kAdapters; ++bit)
+            if (g_xs[bit].on) { h += g_xd[d][bit].cache.hits; m += g_xd[d][bit].cache.misses; }
+        const uint64_t dh = h - last_h[d], dm = m - last_m[d];
+        last_h[d] = h;
+        last_m[d] = m;
+        char b[96];
+        std::snprintf(b, sizeof b, "CUDA%d %llu hits %llu misses (%.1f%% miss)", d, (unsigned long long) dh, (unsigned long long) dm,
+                      dh + dm != 0 ? 100.0 * (double) dm / (double) (dh + dm) : 0.0);
+        s += (s.empty() ? "" : ", ") + std::string(b);
+    }
+    return s;
 }
 
 std::string lora_xl_status() {

@@ -96,6 +96,8 @@ int lora_xl_prepare();
 /// Copy the planned slices into VRAM slots (evicting the least recently hit) and update the tables; no window may be in flight (the engine
 /// drains first).  `moved`: slices moved.  On an error the caches are emptied (every slice back on its host address).
 bool lora_xl_apply(std::string& err, int* moved = nullptr);
+/// "CUDA0 H hits M misses (P% miss), CUDA1 ..." since the last call: the flagged entries the slice caches served / read from the host.
+std::string lora_xl_round_stats();
 /// JSON array, one object per (adapter bit, device): slots, used, hits, misses, promotions, evictions.
 std::string lora_xl_status();
 /// Scratch floats lora_apply needs for T rows (every module's; 0 without layer modules).
