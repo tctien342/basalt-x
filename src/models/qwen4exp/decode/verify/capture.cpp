@@ -1,5 +1,6 @@
 #include "common.hpp"
 #include "basalt/core/diag.hpp"
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
 #include "basalt/kernels/pdl.hpp"
@@ -64,6 +65,8 @@ bool Verifier::capture(int T, std::string& err) {
         return false;
     }
     std::string rerr;
+    size_t free0 = 0, free1 = 0, total_b = 0;
+    if (lora_win_) (void) basalt::core::gpu_mem_info(&free0, &total_b);   // (an adapter window's graph is counted nowhere: its size is logged)
     pdl_rec_ = pdl_try;
     basalt::kernels::pdl_count() = 0;
     const bool ok = record_window(T, cs_, rerr);
@@ -93,6 +96,9 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
     const cudaError_t us = cudaStreamSynchronize(cs_);
     if (updated) return true;   // (a graph pointed at another session: no new capture to report)
+    if (lora_win_ && basalt::core::gpu_mem_info(&free1, &total_b) == cudaSuccess)
+        basalt::log::info("basalt verify", "adapter window graph (classes %u, %d tokens): %.1f MiB of VRAM", (unsigned) lora_win_, T,
+                          ((double) free0 - (double) free1) / 1048576.0);
     if (pdl_try)
         basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
                              "dependent launches", T, cudaGetErrorString(ue), cudaGetErrorString(us), pdl_n);

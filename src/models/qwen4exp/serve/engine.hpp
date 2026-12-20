@@ -971,7 +971,7 @@ private:
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows
     LoraPool lora_pool_;
-    bool lora_pool_on_ = false;
+    bool lora_pool_on_ = false, lora_room_ = false, lora_giveback_ = false;   // (room: a load asks graph_room_side to shrink; giveback: log the regrow)
     Clock::time_point lora_t0_{}, lora_tick_at_{};
     uint64_t lora_graph_drops_ = 0;
     int init_lora_pool();

@@ -2,6 +2,7 @@
 // names an adapter, unload when idle or when a load needs the room, `LORA` commands, hot ADD and RETIRE.  The decisions are
 // lora_pool.hpp's; the tables' memory is kernels/lora.hpp's (one reserved address range per adapter and device, so the
 // captured graphs' kernel parameters never change); the room comes from graph_room_side like the KV's and the graphs'.
+#include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/core/on_device.hpp"
 #include "basalt/log.hpp"
 #include "basalt/models/qwen4exp/lora_read.hpp"
@@ -22,6 +23,18 @@ namespace K = basalt::kernels;
 
 Result refuse(const std::string& why) { return {Status::Refused, why}; }
 double ms_since(Clock::time_point t) { return std::chrono::duration<double, std::milli>(Clock::now() - t).count(); }
+constexpr int64_t kLoraKeepFreeMib = 128;   // a load leaves at least this free on its card (graphs, the KV's grows, the driver)
+// the free MiB of a card, read on that card
+int64_t free_mib(int dev) {
+    const basalt::core::OnDevice on(dev);
+    size_t free_b = 0, total_b = 0;
+    if (basalt::core::gpu_mem_info(&free_b, &total_b) != cudaSuccess) {
+        (void) cudaGetLastError();
+        return 0;
+    }
+    return (int64_t) (free_b >> 20);
+}
+uint64_t need_mib(uint64_t b) { return b >> 20; }
 uint64_t total_bytes(const std::vector<K::LoraDevBytes>& v) {
     uint64_t n = 0;
     for (const auto& d : v) n += d.bytes;
@@ -88,7 +101,7 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
     const auto t0 = Clock::now();
     std::vector<int> mapped_devs;
     uint64_t bytes = 0;
-    int last_dev = 0;
+    std::string where;   // "MiB on CUDAd" per device
     const auto undo = [&] {
         std::string ignore;
         for (const int d : mapped_devs) {
@@ -105,9 +118,22 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
         for (;;) {
             std::string why;
             const std::string what = "adapter " + name;
-            if (graph_room_side(kv_side(side), d.bytes - d.mapped, why, what.c_str())) {
-                const basalt::core::OnDevice on(d.dev);
-                if (K::lora_pool_map(bit, d.dev, why)) break;
+            const int64_t need = (int64_t) (d.bytes - d.mapped);
+            // The room comes out of the side's expert cache, to the reserve the KV's grows keep (graph_room_side does nothing without the
+            // elastic KV floor, so a LoRA asks for it); then the card must keep kLoraKeepFree beyond the tables, whatever the cache gave:
+            // a side that cannot shrink (or a driver that maps less) must not be filled to the last MiB.
+            lora_room_ = true;
+            const int64_t keep = free_kept(side) - ((int64_t) o.vram_reserve_mib << 20);
+            const bool room = graph_room_side(kv_side(side), (uint64_t) need, why, what.c_str(), nullptr, keep);
+            lora_room_ = false;
+            if (room) {
+                const int64_t left = free_mib(d.dev) - (need >> 20);
+                if (left >= kLoraKeepFreeMib) {
+                    const basalt::core::OnDevice on(d.dev);
+                    if (K::lora_pool_map(bit, d.dev, why)) break;
+                } else {
+                    why = "only " + std::to_string(std::max<int64_t>(0, left)) + " MiB would stay free on CUDA" + std::to_string(d.dev);
+                }
             }
             const int v = lora_pool_.victim(busy, protect | (1u << bit));
             if (v < 0) {
@@ -124,12 +150,12 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
         }
         mapped_devs.push_back(d.dev);
         bytes += d.bytes;
-        last_dev = d.dev;
+        where += (where.empty() ? "" : ", ") + std::to_string(need_mib(d.bytes - d.mapped)) + " MiB on CUDA" + std::to_string(d.dev);
     }
     const double ms = ms_since(t0), waited = ms_since(since);
     lora_pool_.note_loaded(bit, ms, waited, total_bytes(K::lora_pool_devices(bit)), lora_now());
-    basalt::log::info("basalt serve", "lora %s: loaded %.1f MiB on CUDA%d in %.1f ms (waited %.1f ms)", name.c_str(),
-                      (double) bytes / 1048576.0, last_dev, ms, waited);
+    basalt::log::info("basalt serve", "lora %s: loaded %.1f MiB (%s) in %.1f ms (waited %.1f ms)", name.c_str(),
+                      (double) bytes / 1048576.0, where.c_str(), ms, waited);
     return true;
 }
 
@@ -157,7 +183,7 @@ bool Engine::lora_unload_bit(int bit, const char* why, std::string& e) {
     const std::string name = en.name;
     if (!unmap_all(bit, e, [this](std::string& er) { return kv_drain(er); })) return false;
     lora_pool_.note_unloaded(bit);
-    regrow_due_ = true;   // the expert cache maps the room again at a round boundary (room_take)
+    regrow_due_ = lora_giveback_ = true;   // the expert cache maps the room again at a round boundary (room_take), which says so
     basalt::log::info("basalt serve", "lora %s: unloaded %.1f MiB (%s)", name.c_str(), (double) b / 1048576.0, why);
     return true;
 }
@@ -188,7 +214,7 @@ void Engine::lora_retire_end(int bit, basalt::model::ModelSession::LoraRetired& 
     const bool kv = ((K::lora_kv_mask() >> bit) & 1u) != 0;
     K::lora_pool_forget(bit);
     lora_pool_.freed(bit);
-    regrow_due_ = true;
+    regrow_due_ = lora_giveback_ = true;
     lora_publish();
     done.bits |= 1u << bit;
     if (kv) done.kv |= 1u << bit;
