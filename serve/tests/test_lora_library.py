@@ -5,8 +5,11 @@ import tempfile
 import hashlib
 import threading
 import time
+import sys
 import unittest
 from pathlib import Path
+from types import ModuleType
+from unittest.mock import patch
 
 from serve.api import lora as lora_api
 from serve.engine import lora, lora_library as ll
@@ -38,7 +41,7 @@ class Expansion(unittest.TestCase):
         self.assertEqual(list(adapters), ["ucen", "multi", "pi-agent", "test"])           # live and testing, registry order
         self.assertEqual(adapters["multi"], {"kind": "lora", "path": "/m/multi", "strength": 1.0})
         self.assertEqual(adapters["ucen"], {"kind": "ucen"})
-        self.assertEqual(aliases["fam-multi"], ["multi"])
+        self.assertEqual(aliases["fam-multi"], {"adapters": ["multi"], "looped": False})   # a listed alias says `looped` outright
         self.assertEqual(aliases["fam-test"], {"adapters": ["test"], "hidden": True})      # testing: hidden
         self.assertEqual(aliases["fam-dec"], {"adapters": ["multi"], "hidden": True})
         for name in ("fam-plan", "fam-old"):
@@ -51,7 +54,7 @@ class Expansion(unittest.TestCase):
         reg["adapters"]["multi"]["engine_name"] = "multi.bbbbbbbb"
         adapters, aliases = ll.expand_registry(reg)
         self.assertIn("multi.bbbbbbbb", adapters)
-        self.assertEqual(aliases["fam-multi"], ["multi.bbbbbbbb"])
+        self.assertEqual(aliases["fam-multi"]["adapters"], ["multi.bbbbbbbb"])
 
     def test_live_alias_of_unserved_adapter_refused(self):
         reg = registry()
@@ -196,6 +199,93 @@ class Tool(unittest.TestCase):
         reg["aliases"]["qwen4-35b-d2"] = {"status": "testing", "hidden": True, "adapters": ["d"]}
         tool.promote(reg, "ROW\tcanary_d1\tPASS\t\nROW\tcanary_d2\tFAIL\t\n")
         self.assertEqual((reg["adapters"]["d"]["status"], reg["aliases"]["qwen4-35b-d1"]["status"]), ("testing", "live"))
+
+
+class LoopedOptIn(unittest.TestCase):
+    """The registry's alias field `looped` (default false): only an opted-in listed alias has a `NAME:looped` variant."""
+    def opted(self, **by_alias):
+        reg = registry()
+        for name, value in by_alias.items():
+            reg["aliases"][name.replace("_", "-")]["looped"] = value
+        return reg
+
+    def test_expansion_says_looped_for_every_listed_alias(self):
+        _, aliases = ll.expand_registry(self.opted(fam_base=True, fam_uncen=True, fam_pi=False))
+        self.assertEqual({n: a["looped"] for n, a in aliases.items() if "looped" in a},
+                         {"fam-base": True, "fam-multi": False, "fam-pi": False, "fam-uncen": True, "fam-auto": False})
+        self.assertNotIn("looped", aliases["fam-dec"])                  # hidden: no looped variant either way
+        self.assertNotIn("looped", aliases["fam-test"])
+        _, aliases = ll.expand_registry(self.opted(fam_dec=True))
+        self.assertNotIn("looped", aliases["fam-dec"])
+
+    def test_only_the_opted_in_aliases_have_a_looped_variant(self):
+        adapters, aliases = ll.expand_registry(self.opted(fam_base=True, fam_uncen=True))
+        plan = lora.parse_plan(adapters, aliases)
+        v = lora.variants(plan, {}, {"multi": False, "pi-agent": False, "test": False}, True, 3)
+        self.assertEqual({n for n in v if n.endswith(":looped")}, {"fam-base:looped", "fam-uncen:looped"})
+        self.assertEqual(v["fam-uncen:looped"].loop, 3)
+        self.assertEqual(v["fam-uncen:looped"].adapters, v["fam-uncen"].adapters)
+
+    def test_default_is_no_looped_variant_and_512k_twins_follow_the_opt_in(self):
+        adapters, aliases = ll.expand_registry(registry())
+        kv = {"multi": False, "pi-agent": False, "test": False}
+        v = lora.variants(lora.parse_plan(adapters, aliases), {}, kv, True, 3)
+        self.assertEqual({n for n in v if "looped" in n}, set())
+        adapters, aliases = ll.expand_registry(self.opted(fam_base=True, fam_uncen=True))
+        v = lora.variants(lora.parse_plan(adapters, aliases), {}, kv, True, 3, rope_given=True)
+        self.assertEqual({n for n in v if "looped" in n}, {"fam-base:looped", "fam-uncen:looped"})   # never a -512k:looped
+        self.assertIn("fam-base-512k", v)
+        self.assertIn("fam-multi-512k", v)
+
+    def test_aliases_without_the_field_keep_the_every_listed_rule(self):
+        plan = lora.parse_plan({"m": {"kind": "lora", "path": "m"}}, {"a": [], "b": ["m"], "c": {"adapters": ["m"], "looped": True},
+                                                                    "d": {"adapters": [], "looped": False}})
+        self.assertEqual([plan.aliases[n].looped for n in "abcd"], [None, None, True, False])
+        v = lora.variants(plan, {}, {"m": False}, True, 3, rope_given=True)
+        self.assertEqual({n for n in v if "looped" in n}, {"a:looped", "b:looped", "c:looped", "a-512k:looped", "b-512k:looped"})
+
+    def test_looped_must_be_a_boolean(self):
+        for bad in ("yes", 1, None):
+            with self.assertRaises(ll.AdapterError):
+                lora.parse_plan({}, {"a": {"adapters": [], "looped": bad}})
+
+    def test_registry_tool_keeps_the_field(self):
+        tool = load_tool()
+        reg = self.opted(fam_base=True)
+        merged = tool.merge_audit(reg, {"multi": {"status": "live", "reason": "audit"}})
+        self.assertEqual([merged["aliases"][n].get("looped") for n in ("fam-base", "fam-multi")], [True, None])   # (no field stays no field; expand_registry reads it as false)
+        self.assertEqual(ll.expand_registry(merged)[1]["fam-base"]["looped"], True)
+
+    def test_import_xlsx_keeps_the_opt_ins_of_the_file_it_replaces(self):
+        tool = load_tool()
+        lora_head = ["ID adapter", "Nguồn (HF repo hoặc local)", "Revision / commit", "Đường dẫn trên server", "Tốn VRAM khi nạp (MiB)",
+                     "Trạng thái", "Loại", "Nạp", "Strength", "Base model train", "Module đích", "Rank r", "Alpha", "Mục đích / mô tả",
+                     "Ghi chú", "File / định dạng upstream", "Ưu tiên / tương thích", "Ngày kiểm tra repo"]
+        alias_head = ["Alias (model id)", "Adapters (theo thứ tự, cách nhau dấu phẩy)", "Ẩn", "Mô tả hiển thị", "Mục đích", "Trạng thái",
+                      "Kiểm tra adapter", "Routing mode", "Auto eligibility", "Routing trigger (intent / client)", "Routing guard (điều kiện)"]
+        sheets = {"LoRA": [lora_head, ["multi", "o/r", "", "/m/multi", None, "live", "lora", "lazy", 1, "", "", 8, 16, "x", "", "", "", ""],
+                           ["ucen", "", "", "", None, "live", "ucen", "lazy", 1, "", "", None, None, "", "", "", "", ""]],
+                  "Alias": [alias_head, ["qwen4-35b-base", "", "no", "", "", "live", "", "", "no", "", ""],
+                            ["qwen4-35b-multi", "multi", "no", "", "", "live", "", "", "no", "", ""],
+                            ["qwen4-35b-new", "", "no", "", "", "live", "", "", "no", "", ""]]}
+
+        class Sheet:
+            def __init__(self, rows): self.rows = rows
+            def iter_rows(self, values_only=True): return iter(self.rows)
+
+        class Book:
+            def __getitem__(self, name): return Sheet(sheets[name])
+        fake = ModuleType("openpyxl")
+        fake.load_workbook = lambda path, data_only=True: Book()
+        old = {"aliases": {"qwen4-35b-base": {"looped": True}, "qwen4-35b-multi": {"looped": False}, "gone": {"looped": True}}}
+        with patch.dict(sys.modules, {"openpyxl": fake}):
+            fresh = tool.import_xlsx("x.xlsx")
+            kept = tool.import_xlsx("x.xlsx", old)
+        self.assertEqual({n: a["looped"] for n, a in fresh["aliases"].items() if n.startswith("qwen4-35b-")},
+                         {"qwen4-35b-base": False, "qwen4-35b-multi": False, "qwen4-35b-new": False})
+        self.assertEqual({n: a["looped"] for n, a in kept["aliases"].items() if n.startswith("qwen4-35b-")},
+                         {"qwen4-35b-base": True, "qwen4-35b-multi": False, "qwen4-35b-new": False})
+        self.assertNotIn("gone", kept["aliases"])
 
 
 class Bits(unittest.TestCase):
