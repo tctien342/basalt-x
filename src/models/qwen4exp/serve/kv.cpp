@@ -564,6 +564,7 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
     const uint64_t kv_before = basalt::core::session_kv_mapped_bytes(s);
     // a pool of slots needs window graphs (up to a few row counts at once) beyond the reserve: a slot is admitted only with
     // room left for them, so the requests past what memory admits wait instead of starving the windows
+    lora_arena_carve_once();   // (the LoRA arena is held before the free memory below is read as the start's headroom)
     if (slot_lend_on && lend_free_ < 0) {   // the first wake: every slot is still lent, so this is what the start left free
         size_t free_b = 0, total_b = 0;
         basalt::core::gpu_mem_info(&free_b, &total_b);
@@ -795,10 +796,10 @@ bool Engine::graph_room(uint64_t bytes, std::string& e, const char* what, const 
 }
 
 bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, const char* what,
-                                const basalt::core::SessionState* self, int64_t keep_free, int64_t cut, bool floorless) {
+                                const basalt::core::SessionState* self, int64_t keep_free, int64_t cut) {
     basalt::core::ExpertCache& xc = *sd.cache;
     kv_short = false;
-    if (kv_floor <= 0 && !floorless) return true;   // (`floorless`: a LoRA table or adapter graph asks for its room without the KV floor; every other caller keeps this return)
+    if (kv_floor <= 0) return true;
     // the side's own card, so the free memory read is that card's (side 0 is CUDA0)
     std::optional<basalt::core::OnDevice> dev_on;
     if (sd.dev >= 0) dev_on.emplace(sd.dev);

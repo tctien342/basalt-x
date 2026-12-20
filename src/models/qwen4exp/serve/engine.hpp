@@ -685,7 +685,7 @@ private:
     /// `cut`: where the cache is cut when this reading of the free memory lacks `bytes`, as the caller planned it from its
     /// own reading (the KV floor's cut, pool_floor_cut); -1: at the bytes this reading lacks.
     bool graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, const char* what = "batch window graphs",
-                         const basalt::core::SessionState* self = nullptr, int64_t keep_free = 0, int64_t cut = -1, bool floorless = false);
+                         const basalt::core::SessionState* self = nullptr, int64_t keep_free = 0, int64_t cut = -1);
     basalt::program::KvCeiling kv_ceiling_side(const KvSide& sd, int64_t cap = -1);
     bool kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
     bool kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e, bool regrow = true, bool to_zero = false);
@@ -971,7 +971,7 @@ private:
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows
     LoraPool lora_pool_;
-    bool lora_pool_on_ = false, lora_giveback_ = false;   // (giveback: room_take logs the regrow after an unload)
+    bool lora_pool_on_ = false, lora_arena_done_ = false; std::vector<uint64_t> lora_arena_cfg_; std::string lora_arena_head_;   // (the arena: carved once before the first wake reads lend_free_; cfg = --lora-arena-mib bytes per CUDA card)
     Clock::time_point lora_t0_{}, lora_tick_at_{};
     uint64_t lora_graph_drops_ = 0;
     int init_lora_pool();
@@ -986,7 +986,7 @@ private:
                                        basalt::model::ModelSession::LoraRetired& done);
     basalt::model::Result lora_add(const std::string& name, const std::string& file, bool pin, std::string& reply);
     std::string lora_status();
-    std::string lora_devices(int bit); bool lora_room_side(int side, uint64_t bytes, std::string& e, const char* what);   // (room for a table / an adapter graph)
+    std::string lora_devices(int bit); void lora_arena_carve_once(); uint64_t lora_arena_limit(int dev) const; void lora_arena_refuse_oversize(); bool lora_graph_room_side(int side, uint64_t bytes, std::string& e); void lora_graph_sync(int side = -1); std::vector<basalt::core::Verifier*> lora_side_verifiers(int side); uint64_t lora_graph_alive(int side);   // (lora_pool.cpp: the arena, its graph charge)
     std::vector<basalt::core::Verifier*> lora_verifiers();
 
     int init_prompt();

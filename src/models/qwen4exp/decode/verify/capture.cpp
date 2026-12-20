@@ -51,8 +51,12 @@ bool Verifier::capture(int T, std::string& err) {
     if (lora_win_ && exec_t == nullptr && lora_graph_room) {   // an adapter window's graph takes device memory nothing else counts
         std::string room_err;
         while (!lora_graph_room(kLoraWindowGraphBytes, room_err)) {
+            if (!evict_lw_graph(lora_win_, ar_off_, T)) {
+                basalt::log::warn("basalt verify", "adapter window graph (classes %u, %d tokens) is captured outside the LoRA arena: %s", (unsigned) lora_win_, T,
+                                  room_err.c_str());
+                break;
+            }
             room_err.clear();
-            if (!evict_lw_graph(lora_win_, ar_off_, T)) break;
         }
     }
     if (lora_win_) lw_used_[lora_win_][ar_off_][T] = ++lw_tick_;
@@ -104,9 +108,12 @@ bool Verifier::capture(int T, std::string& err) {
     const cudaError_t ue = cudaGraphUpload(exec_t, cs_);
     const cudaError_t us = cudaStreamSynchronize(cs_);
     if (updated) return true;   // (a graph pointed at another session: no new capture to report)
-    if (lora_win_ && basalt::core::gpu_mem_info(&free1, &total_b) == cudaSuccess)
-        basalt::log::info("basalt verify", "adapter window graph (classes %u, %d tokens): %.1f MiB of VRAM", (unsigned) lora_win_, T,
-                          ((double) free0 - (double) free1) / 1048576.0);
+    if (lora_win_ && basalt::core::gpu_mem_info(&free1, &total_b) == cudaSuccess) {
+        const double took = (double) free0 - (double) free1;
+        basalt::log::info("basalt verify", "adapter window graph (classes %u, %d tokens): %.1f MiB of VRAM", (unsigned) lora_win_, T, took / 1048576.0);
+        lw_bytes_[lora_win_][ar_off_][T] = took > 0 ? (uint64_t) took : 0;
+        if (lora_graph_done) lora_graph_done();
+    }
     if (pdl_try)
         basalt::log::info("basalt verify", "captured the %d-token window (upload %s, sync %s), %ld programmatic "
                              "dependent launches", T, cudaGetErrorString(ue), cudaGetErrorString(us), pdl_n);

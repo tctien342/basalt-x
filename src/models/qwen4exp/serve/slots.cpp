@@ -716,9 +716,6 @@ void Engine::room_take(int64_t step) {
     for (const PfPart& p : pf_parts)
         if (!stages.empty() && !p.lent.empty()) return;
     const int64_t before = xcache.mapped_bytes();
-    std::vector<int64_t> slots_before;   // (a LoRA unload's give-back: what the regrow made of it)
-    if (lora_giveback_)
-        for (int k = 0; k <= (int) stages.size(); ++k) slots_before.push_back(kv_side(k).cache->slots());
     bool all = true;
     for (int k = 0; k <= (int) stages.size(); ++k) {
         std::string e;
@@ -730,17 +727,6 @@ void Engine::room_take(int64_t step) {
     // a split side that failed stays due, so the next room_take retries it; a stepped regrow stays due until the tail is whole
     regrow_due_ = (!stages.empty() && !all) ||
                   (step >= 0 && xcache.mapped_bytes() > before && xcache.segmented() && xcache.mapped_bytes() < xcache.full_bytes());
-    if (lora_giveback_) {
-        for (int k = 0; k <= (int) stages.size(); ++k) {
-            const basalt::core::OnDevice on(stage_device((size_t) k));
-            size_t free_b = 0, total_b = 0;
-            (void) basalt::core::gpu_mem_info(&free_b, &total_b);
-            basalt::log::info("basalt serve", "lora give-back: the expert cache on CUDA%d %lld -> %lld slots, %lld MiB free%s", stage_device((size_t) k),
-                              (long long) slots_before[(size_t) k], (long long) kv_side(k).cache->slots(), (long long) (free_b >> 20),
-                              regrow_due_ ? " (regrow continues)" : "");
-        }
-        if (!regrow_due_) lora_giveback_ = false;
-    }
     // A single card retries while its slots still need their experts, including failed refills after a successful map.
     const bool was_short = regrow_short_;
     regrow_short_ = stages.empty() && xcache.segmented() && !vram_evicted.empty() &&
