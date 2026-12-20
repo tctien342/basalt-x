@@ -440,7 +440,9 @@ bool PromptRead::lend(int64_t tokens, std::string& e, int64_t chunk, int64_t hea
     // sharing the card for: the part reads alone, below.
     int64_t loan_lim = std::numeric_limits<int64_t>::max();
     if (beside_) {
-        loan_lim = rt_.kLendCapDecoding;
+        // `--exp beside_cap=N` (q4n-tune) lends up to N slots beside decoding slots instead of kLendCapDecoding (a
+        // bigger chunk beside the windows; the decoding slots keep fewer experts)
+        loan_lim = (int64_t) basalt::core::exp_flag("beside_cap", (double) rt_.kLendCapDecoding);
         // the RAM-backed slots are the cache's last ones: those still live after the KV took its share
         if (rt_.src.complement_ready())
             loan_lim = std::min<int64_t>(loan_lim, std::max<int64_t>(0, rt_.src.resident_backed_top() -
