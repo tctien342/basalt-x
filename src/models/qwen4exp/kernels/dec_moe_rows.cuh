@@ -404,8 +404,8 @@ __device__ __forceinline__ void dm_down_item(const uint8_t* rows, int e0, int e1
 // arguments): the slice's gate/up delta into the entry's gate and up rows (in place, before the SwiGLU), h = silu(g) * u as the
 // SwiGLU kernels form it (the same expression, so the same bits), the slice's down delta of h into dy row `ent`, and the slice's heat.
 // `slot` keys the scratch rows of z and xh; `gate` / `up` are the entry's rows (n_ff floats, written by the tier's gate/up items:
-// the caller has fenced them).  Kept out of line: the peer kernel's registers and stack stay what they are without an adapter.
-__device__ __noinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, const block_q8_1* xrow, float* gate, float* up,
+// the caller has fenced them).  Inline: its callers (dm_xl_group on the peer, dm_xl_glue_kernel) are the out-of-line frames.
+__device__ __forceinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, const block_q8_1* xrow, float* gate, float* up,
                                          int slot, int ent, int H, int I) {
     const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
     float* z = xl->z + (size_t) slot * xl->rank;

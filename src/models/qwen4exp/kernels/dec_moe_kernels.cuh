@@ -205,9 +205,9 @@ __global__ void __launch_bounds__(kDmThreads) dm_test_kernel(NativeExpertLayout 
         sm.dst[i] = dst[i];
         if (ids != nullptr) sm.ids[i] = ids[i];   // an expert adapter's test: the expert of each entry
     }
+    if (threadIdx.x == 0) sm.ntile = xl.layer;
     __syncthreads();
-    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2, nullptr, xl.xtab != nullptr ? &xl : nullptr,
-                   xl.layer);
+    dm_experts_any(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x, gu2, nullptr, xl.xtab != nullptr ? &xl : nullptr);
     if (dm_arrive(sync, gridDim.x, sync + 1, n_groups)) sync[0] = 0u;
 }
 

@@ -275,7 +275,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         if (xl_win) {   // every tier's rows (and dy rows) are in: the flagged entries' down deltas on top, before the output is read
             try {
                 PdlScope pd(false);
-                dec_moe_xl_add(xl_dm, P, v_.ids_, v_.w_, v_.dm_->h_xl_dy, v_.bo_, N, k_at(l), n, cs);
+                dec_moe_xl_add(xl_dm, v_.dm_->plan, v_.ids_, v_.w_, v_.dm_->h_xl_dy, v_.bo_, N, k_at(l), n, cs);
             } catch (const std::exception& e) { err = "verify expert adapter (down): " + std::string(e.what()); return false; }
         }
     } else if (n <= comb_columns(l + 1) && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) &&
