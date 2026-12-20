@@ -384,6 +384,8 @@ def loop_words(a, cfg: dict) -> None:
             path, hidden = loop.fn_files(a.loop_dir, depth, model_geometry(a), str(Path(cfg["log"]).parent))
             for name, file in hidden.items():
                 extra += ["--loop-lora", f"{name}={file}"]
+        elif (Path(a.loop_dir) / "loop_sidecar.json").is_file():   # Adaptive-Looped (loop.is_rapid): one folder, any depth; exit = --exp loop_exit
+            path = loop.rapid_engine_file(a.loop_dir, depth, cache)
         else:
             src = Path(a.loop_dir) / f"default_t{depth}"
             if not src.is_dir():
