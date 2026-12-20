@@ -685,7 +685,7 @@ private:
     /// `cut`: where the cache is cut when this reading of the free memory lacks `bytes`, as the caller planned it from its
     /// own reading (the KV floor's cut, pool_floor_cut); -1: at the bytes this reading lacks.
     bool graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, const char* what = "batch window graphs",
-                         const basalt::core::SessionState* self = nullptr, int64_t keep_free = 0, int64_t cut = -1);
+                         const basalt::core::SessionState* self = nullptr, int64_t keep_free = 0, int64_t cut = -1, bool floorless = false);
     basalt::program::KvCeiling kv_ceiling_side(const KvSide& sd, int64_t cap = -1);
     bool kv_fit(basalt::core::SessionState& s, int64_t cells, std::string& e, bool shrink = true, int64_t min_cells = -1);
     bool kv_release(basalt::core::SessionState& s, int64_t cells, std::string& e, bool regrow = true, bool to_zero = false);
@@ -971,7 +971,7 @@ private:
 
     // ---- the LoRA adapter pool (--lora-lazy; lora_pool.cpp, decisions in lora_pool.hpp); engine thread, between windows
     LoraPool lora_pool_;
-    bool lora_pool_on_ = false, lora_room_ = false, lora_giveback_ = false;   // (room: a load asks graph_room_side to shrink; giveback: log the regrow)
+    bool lora_pool_on_ = false, lora_giveback_ = false;   // (giveback: room_take logs the regrow after an unload)
     Clock::time_point lora_t0_{}, lora_tick_at_{};
     uint64_t lora_graph_drops_ = 0;
     int init_lora_pool();
@@ -986,7 +986,7 @@ private:
                                        basalt::model::ModelSession::LoraRetired& done);
     basalt::model::Result lora_add(const std::string& name, const std::string& file, bool pin, std::string& reply);
     std::string lora_status();
-    std::string lora_devices(int bit);
+    std::string lora_devices(int bit); bool lora_room_side(int side, uint64_t bytes, std::string& e, const char* what);   // (room for a table / an adapter graph)
     std::vector<basalt::core::Verifier*> lora_verifiers();
 
     int init_prompt();

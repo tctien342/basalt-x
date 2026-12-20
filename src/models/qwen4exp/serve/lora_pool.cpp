@@ -74,6 +74,13 @@ int Engine::init_lora_pool() {
     return 0;
 }
 
+// Room for a LoRA table or an adapter window graph on a side: the expert cache's tail gives it down to the side's reserve (what the KV's
+// grows keep free), with or without the KV floor.
+bool Engine::lora_room_side(int side, uint64_t bytes, std::string& e, const char* what) {
+    const int64_t keep = free_kept(side) - ((int64_t) o.vram_reserve_mib << 20);
+    return graph_room_side(kv_side(side), bytes, e, what, nullptr, keep, -1, true);
+}
+
 void Engine::lora_publish() { K::lora_register(lora_pool_.names(), lora_pool_.requestable()); }
 
 std::vector<basalt::core::Verifier*> Engine::lora_verifiers() {
@@ -122,10 +129,7 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
             // The room comes out of the side's expert cache, to the reserve the KV's grows keep (graph_room_side does nothing without the
             // elastic KV floor, so a LoRA asks for it); then the card must keep kLoraKeepFree beyond the tables, whatever the cache gave:
             // a side that cannot shrink (or a driver that maps less) must not be filled to the last MiB.
-            lora_room_ = true;
-            const int64_t keep = free_kept(side) - ((int64_t) o.vram_reserve_mib << 20);
-            const bool room = graph_room_side(kv_side(side), (uint64_t) need, why, what.c_str(), nullptr, keep);
-            lora_room_ = false;
+            const bool room = lora_room_side(side, (uint64_t) need, why, what.c_str());
             if (room) {
                 const int64_t left = free_mib(d.dev) - (need >> 20);
                 if (left >= kLoraKeepFreeMib) {

@@ -795,10 +795,10 @@ bool Engine::graph_room(uint64_t bytes, std::string& e, const char* what, const 
 }
 
 bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, const char* what,
-                                const basalt::core::SessionState* self, int64_t keep_free, int64_t cut) {
+                                const basalt::core::SessionState* self, int64_t keep_free, int64_t cut, bool floorless) {
     basalt::core::ExpertCache& xc = *sd.cache;
     kv_short = false;
-    if (kv_floor <= 0 && !lora_room_) return true;   // (a LoRA load takes its room from the cache whatever the KV mode)
+    if (kv_floor <= 0 && !floorless) return true;   // (`floorless`: a LoRA table or adapter graph asks for its room without the KV floor; every other caller keeps this return)
     // the side's own card, so the free memory read is that card's (side 0 is CUDA0)
     std::optional<basalt::core::OnDevice> dev_on;
     if (sd.dev >= 0) dev_on.emplace(sd.dev);
