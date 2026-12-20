@@ -5,6 +5,8 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
 #include "prompt_read.hpp"
+#include "basalt/models/qwen4exp/arena.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "pool_floor_room.hpp"
 #include "../cli/kv_batch.hpp"
 #include "basalt/core/load_progress.hpp"
@@ -450,6 +452,15 @@ bool Engine::loop_setup(std::string& e) {
         basalt::log::info("basalt serve", "loop: commit_p1 (no loop seats); lazy: %zu MiB of weights + the verifier's buffers taken by the "
                           "first looped request, given back after %.0f s without one", file.size() >> 20, basalt::core::exp_flag("loop_idle_s", 120));
         loop_file_ = std::move(file);
+        // the looped pieces' graphs in the LoRA arena too (no arena on the card: the cache's room, as a plain window's graphs)
+        const int dev0 = stage_device(0);
+        ver.loop_graph_room = [this, dev0](uint64_t bytes, std::string& ge) {
+            if (!basalt::kernels::lora_arena_state(dev0).on) return graph_room(bytes, ge);
+            return basalt::kernels::lora_arena_graph_room(dev0, bytes, "looped-graphs", &ge);
+        };
+        ver.loop_graph_release = [dev0](uint64_t bytes) {
+            if (basalt::kernels::lora_arena_state(dev0).on) basalt::kernels::lora_arena_graph_release(dev0, bytes, "looped-graphs");
+        };
     }
     basalt::log::info("basalt serve", "loop: depth %d, %zu seat%s, %s; loop-back rows %s", loop_depth, seat_holder_.size(),
                       seat_holder_.size() == 1 ? "" : "s", id, loop_back_host_ == nullptr ? "in VRAM (peer to peer)" : "in mapped host memory");
@@ -471,19 +482,34 @@ bool Engine::loop_wake(std::string& e) {
     void* vb = nullptr;
     const auto undo = [&](const std::string& why) {
         ver.loop_unload();
-        if (vb != nullptr) cudaFree(vb);
         std::string e2;
         (void) basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], e2, nullptr, true);
-        if (w != nullptr) cudaFree(w);
+        for (void* p : {vb, w})
+            if (p != nullptr) loop_mem_arena_ ? basalt::kernels::lora_arena_free(dev, p) : (void) cudaFree(p);
         (void) cudaGetLastError();
         e = "loop: loading for a looped request: " + why;
         basalt::log::error("basalt serve", "%s", e.c_str());
         return false;
     };
-    if (cudaMalloc(&w, loop_file_.size()) != cudaSuccess) { w = nullptr; return undo("no device memory for the weights"); }
+    // from the LoRA arena (its idle adapters go first; the reclaim below gives the loop back when another owner needs the room and no looped
+    // window ran for 5 s), else (no arena on this card) plain device memory
+    loop_mem_arena_ = basalt::kernels::lora_arena_state(dev).on;
+    const auto reclaim = [this](int, uint64_t) -> uint64_t {
+        if (!loop_awake_ || Clock::now() - loop_used_ < std::chrono::seconds(5)) return 0;
+        const uint64_t held = loop_file_.size() + ver.loop_mem_bytes();
+        loop_sleep("the arena wanted the room");
+        return held;
+    };
     std::string ue;
+    const auto take = [&](uint64_t bytes) -> void* {
+        if (loop_mem_arena_) return basalt::kernels::lora_arena_alloc(dev, bytes, "looped", &ue, reclaim);
+        void* p = nullptr;
+        if (cudaMalloc(&p, bytes) != cudaSuccess) { (void) cudaGetLastError(); ue = "no device memory"; return nullptr; }
+        return p;
+    };
+    if ((w = take(loop_file_.size())) == nullptr) return undo("the weights: " + ue);
     if (!basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], ue, w)) return undo(ue);
-    if (cudaMalloc(&vb, ver.loop_mem_bytes()) != cudaSuccess) { vb = nullptr; return undo("no device memory for the verifier's buffers"); }
+    if ((vb = take(ver.loop_mem_bytes())) == nullptr) return undo("the verifier's buffers: " + ue);
     if (!ver.loop_mem(vb, ue)) return undo(ue);
     loop_mem_ = {w, vb};
     loop_awake_ = true;
@@ -505,7 +531,7 @@ void Engine::loop_sleep(const char* why) {
     loop_p1_release();
     std::string e;
     (void) basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], e, nullptr, true);   // (the header stays)
-    for (void* p : loop_mem_) cudaFree(p);
+    for (void* p : loop_mem_) loop_mem_arena_ ? basalt::kernels::lora_arena_free(dev, p) : (void) cudaFree(p);
     loop_mem_.clear();
     loop_awake_ = false;
     basalt::core::gpu_mem_info(&f1, &tb);

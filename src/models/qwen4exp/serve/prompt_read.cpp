@@ -1,6 +1,8 @@
 // src/models/qwen4exp/serve/prompt_read.cpp - how Flash-Next lends the prompt path its buffers: slots of the expert cache, or
 // memory of its own, and gives them back.
 #include "basalt/core/diag.hpp"
+#include "basalt/models/qwen4exp/arena.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/model/beside.hpp"
 #include "basalt/core/device_copy.hpp"
 #include <algorithm>
@@ -75,6 +77,7 @@ struct LoopP1Scratch {
     void* ptr = nullptr;
     int dev = -1;
     size_t bytes = 0;
+    bool arena = false;   // from the LoRA arena (else cudaMalloc: no arena on the card)
 } g_p1_scratch;
 }  // namespace
 
@@ -82,9 +85,12 @@ void* loop_p1_scratch(int dev, size_t bytes, std::string& e) {
     if (g_p1_scratch.ptr != nullptr && g_p1_scratch.dev == dev && g_p1_scratch.bytes >= bytes) return g_p1_scratch.ptr;
     loop_p1_release();
     const basalt::core::OnDevice on(dev);
-    if (cudaMalloc(&g_p1_scratch.ptr, bytes) != cudaSuccess) {
+    std::string ae;
+    g_p1_scratch.arena = basalt::kernels::lora_arena_state(dev).on;
+    if (g_p1_scratch.arena) g_p1_scratch.ptr = basalt::kernels::lora_arena_alloc(dev, bytes, "looped-read", &ae);
+    else if (cudaMalloc(&g_p1_scratch.ptr, bytes) != cudaSuccess) g_p1_scratch.ptr = nullptr;
+    if (g_p1_scratch.ptr == nullptr) {
         (void) cudaGetLastError();
-        g_p1_scratch.ptr = nullptr;
         e = "looped read (loop_p1): the snapshot scratch (" + std::to_string(bytes >> 10) + " KiB of device memory)";
         return nullptr;
     }
@@ -96,7 +102,8 @@ void* loop_p1_scratch(int dev, size_t bytes, std::string& e) {
 void loop_p1_release() {
     if (g_p1_scratch.ptr == nullptr) return;
     const basalt::core::OnDevice on(g_p1_scratch.dev);
-    (void) cudaFree(g_p1_scratch.ptr);
+    if (g_p1_scratch.arena) basalt::kernels::lora_arena_free(g_p1_scratch.dev, g_p1_scratch.ptr);
+    else (void) cudaFree(g_p1_scratch.ptr);
     g_p1_scratch = {};
 }
 
