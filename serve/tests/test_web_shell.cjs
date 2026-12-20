@@ -9,7 +9,7 @@ const vm = require("node:vm");
 const src = fs.readFileSync(path.join(__dirname, "../web/shell.js"), "utf8");
 const { routeOf, hrefOf, nextTheme, resolveTheme, TABS } = require("../web/shell.js");
 
-assert.deepEqual(TABS, ["overview", "monitor", "notes"]);
+assert.deepEqual(TABS, ["overview", "monitor", "notes", "lora"]);
 // the hash wins
 for (const [p, h, want] of [["/", "#overview", "overview"], ["/", "#monitor", "monitor"], ["/", "#notes", "notes"], ["/", "#/notes", "notes"],
   ["/", "#api-monitor", "monitor"], ["/", "#NOTES", "notes"], ["/notes", "#monitor", "monitor"], ["/api-monitor", "#overview", "overview"]])
@@ -95,8 +95,12 @@ assert.deepEqual(shown(p), ["view-notes"]);
 assert.equal(p.events.filter(e => e[0] === "basalt:tab").length, tabEvents);
 // arrow keys move between tabs (wrapping) and focus the tab
 p.links[2].l.keydown({ key: "ArrowRight", preventDefault() {} });
+assert.deepEqual(shown(p), ["view-lora"]);
+p.links[3].l.keydown({ key: "ArrowRight", preventDefault() {} });
 assert.deepEqual(shown(p), ["view-overview"]);
 p.links[0].l.keydown({ key: "ArrowLeft", preventDefault() {} });
+assert.deepEqual(shown(p), ["view-lora"]);
+p.links[3].l.keydown({ key: "ArrowLeft", preventDefault() {} });
 assert.deepEqual(shown(p), ["view-notes"]);
 // theme button cycles and stores the choice
 p.theme.l.click(); assert.equal(p.store["basalt.theme"], "light"); assert.equal(p.root.dataset.theme, "light");

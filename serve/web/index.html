@@ -14,11 +14,13 @@
 <link rel="stylesheet" href="web/basalt-x.css">
 <link rel="stylesheet" href="web/monitor.css">
 <link rel="stylesheet" href="web/notes.css">
+<link rel="stylesheet" href="web/lora.css">
 <link rel="stylesheet" href="web/chat.css">
 <script type="module" src="web/shell.js"></script>
 <script type="module" src="web/basalt-x.js"></script>
 <script type="module" src="web/monitor.js"></script>
 <script type="module" src="web/notes.js"></script>
+<script type="module" src="web/lora.js"></script>
 <script type="module" src="web/md.js"></script>
 <script type="module" src="web/chat.js"></script>
 </head>
@@ -30,6 +32,7 @@
     <a class="shell-tab" role="tab" data-tab="overview" aria-controls="view-overview" href="./#overview">Overview</a>
     <a class="shell-tab" role="tab" data-tab="monitor" aria-controls="view-monitor" href="./#monitor">API Monitor<span class="count" id="tab-count-monitor"></span></a>
     <a class="shell-tab" role="tab" data-tab="notes" aria-controls="view-notes" href="./#notes">Notes<span class="count" id="tab-count-notes"></span></a>
+    <a class="shell-tab" role="tab" data-tab="lora" aria-controls="view-lora" href="./#lora">LoRA</a>
   </nav>
   <span class="grow"></span>
   <div class="shell-status">
@@ -236,6 +239,41 @@
 
   <div class="nt-scrim" id="nt-scrim" hidden></div>
   <aside class="nt-drawer" id="nt-drawer" role="dialog" aria-modal="true" aria-label="Dream" hidden></aside>
+</section>
+
+<!-- ============ LoRA ============ -->
+<section class="view" id="view-lora" role="tabpanel" aria-label="LoRA">
+  <div class="lr-bar">
+    <div class="seg" id="lr-mode" role="group" aria-label="Show">
+      <button type="button" data-m="served" aria-pressed="true">Served</button><button type="button" data-m="all" aria-pressed="false">All</button>
+    </div>
+    <span class="num" id="lr-count"></span>
+    <span class="lr-status" id="lr-status" role="status"></span>
+    <span class="grow"></span>
+    <button type="button" class="btn" id="lr-check">Check for updates</button>
+    <button type="button" class="btn primary" id="lr-add-toggle" aria-expanded="false" aria-controls="lr-add">+ Add adapter</button>
+  </div>
+  <div class="lr-op" id="lr-op" role="status" hidden></div>
+  <form class="card lr-add" id="lr-add" hidden>
+    <label>Hugging Face repo<input id="lr-f-repo" type="text" required placeholder="owner/name" autocomplete="off"></label>
+    <label>Id<input id="lr-f-id" type="text" required placeholder="my-adapter" pattern="[A-Za-z0-9_-]+" autocomplete="off"></label>
+    <label>Commit (optional, 40 hex)<input id="lr-f-revision" type="text" placeholder="repo head" pattern="[0-9a-f]{40}" autocomplete="off"></label>
+    <label>Subfolder (optional)<input id="lr-f-subfolder" type="text" autocomplete="off"></label>
+    <label>GGUF file (optional)<input id="lr-f-file" type="text" placeholder="adapter.gguf" autocomplete="off"></label>
+    <label>Hidden alias (optional)<input id="lr-f-alias" type="text" placeholder="qwen4-35b-&lt;id&gt;" autocomplete="off"></label>
+    <button type="submit" class="btn primary lr-add-go" id="lr-add-go">Fetch, check and add</button>
+  </form>
+  <section class="card lr-card" aria-label="LoRA adapters">
+    <table class="lr-table">
+      <thead><tr><th>Adapter</th><th>Source · revision</th><th>State</th><th>VRAM</th><th>Last used</th><th>Aliases</th><th></th></tr></thead>
+      <tbody id="lr-body"></tbody>
+    </table>
+    <p class="lr-empty" id="lr-empty" hidden>No adapters to show.</p>
+  </section>
+  <dialog class="lr-confirm" id="lr-confirm" aria-labelledby="lr-confirm-text">
+    <p id="lr-confirm-text"></p>
+    <form method="dialog"><button type="button" class="btn" id="lr-confirm-no">Cancel</button><button type="submit" class="btn primary" value="yes">Update</button></form>
+  </dialog>
 </section>
 
 </body>

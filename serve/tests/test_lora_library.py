@@ -1,0 +1,527 @@
+"""The LoRA library (serve/engine/lora_library.py): registry expansion, the engine's bits and status, the registry file, the
+update / add flows and their failure paths on a mock engine, the canary judge, and the HTTP API's routes."""
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from serve.api import lora as lora_api
+from serve.engine import lora, lora_library as ll
+
+
+def registry() -> dict:
+    ad = lambda status, **kw: {"status": status, "kind": "lora", "load": "lazy", "path": "/m/x", "strength": 1.0,
+                               "source": {"type": "hf", "repo": "o/r", "revision": "a" * 8, "subfolder": "", "format": "peft"},
+                               "update": {"latest": None, "available": False}, **kw}
+    al = lambda status, ads, **kw: {"status": status, "adapters": ads, "hidden": False, "about": "about " + status,
+                                    "auto_eligible": "no", "routing_mode": "explicit", **kw}
+    return {"version": 1, "base": {"repo": "b/b"}, "idle_s": 300, "adapters": {
+        "ucen": {"status": "live", "kind": "ucen", "load": "pinned", "source": {"type": "local"}},
+        "multi": ad("live", path="/m/multi"), "pi-agent": ad("live", path="/m/pi", load="pinned"),
+        "plan": ad("planned", path="/m/plan"), "gone": ad("removed", path="/m/gone"), "test": ad("testing", path="/m/test")},
+        "aliases": {
+            "fam-base": al("live", [], auto_eligible="yes", routing_mode="fallback"),
+            "fam-multi": al("live", ["multi"], auto_eligible="yes", routing_mode="specialist"),
+            "fam-pi": al("live", ["pi-agent"], auto_eligible="candidate"),
+            "fam-uncen": al("live", ["ucen"]),
+            "fam-auto": al("live", [], auto_eligible="yes", routing_mode="auto"),
+            "fam-dec": al("live", ["multi"], hidden=True, auto_eligible="yes", routing_mode="internal"),
+            "fam-test": al("testing", ["test"]), "fam-plan": al("planned", ["plan"]), "fam-old": al("removed", ["gone"])}}
+
+
+class Expansion(unittest.TestCase):
+    def test_served_set(self):
+        adapters, aliases = ll.expand_registry(registry())
+        self.assertEqual(list(adapters), ["ucen", "multi", "pi-agent", "test"])           # live and testing, registry order
+        self.assertEqual(adapters["multi"], {"kind": "lora", "path": "/m/multi", "strength": 1.0})
+        self.assertEqual(adapters["ucen"], {"kind": "ucen"})
+        self.assertEqual(aliases["fam-multi"], ["multi"])
+        self.assertEqual(aliases["fam-test"], {"adapters": ["test"], "hidden": True})      # testing: hidden
+        self.assertEqual(aliases["fam-dec"], {"adapters": ["multi"], "hidden": True})
+        for name in ("fam-plan", "fam-old"):
+            self.assertNotIn(name, aliases)
+        plan = lora.parse_plan(adapters, aliases)                                         # what parse_plan takes
+        self.assertEqual([a.name for a in plan.loras], ["multi", "pi-agent", "test"])
+
+    def test_engine_name_after_update(self):
+        reg = registry()
+        reg["adapters"]["multi"]["engine_name"] = "multi.bbbbbbbb"
+        adapters, aliases = ll.expand_registry(reg)
+        self.assertIn("multi.bbbbbbbb", adapters)
+        self.assertEqual(aliases["fam-multi"], ["multi.bbbbbbbb"])
+
+    def test_live_alias_of_unserved_adapter_refused(self):
+        reg = registry()
+        reg["aliases"]["fam-multi"]["adapters"] = ["plan"]
+        with self.assertRaisesRegex(lora.AdapterError, "fam-multi.*plan"):
+            ll.expand_registry(reg)
+
+    def test_too_many_adapters(self):
+        reg = registry()
+        for i in range(30):
+            reg["adapters"][f"x{i}"] = {**reg["adapters"]["multi"]}
+        with self.assertRaisesRegex(lora.AdapterError, "29"):
+            ll.expand_registry(reg)
+
+    def test_launch_words(self):
+        self.assertEqual(ll.launch_words(registry()), ["--lora-lazy", "--lora-pin", "pi-agent", "--lora-idle-s", "300"])
+        reg = registry()
+        del reg["idle_s"]
+        reg["adapters"]["pi-agent"]["load"] = "lazy"
+        self.assertEqual(ll.launch_words(reg), ["--lora-lazy"])
+
+    def test_auto_choices(self):
+        # live + auto_eligible yes; no auto or internal alias, no hidden one, no candidate
+        self.assertEqual(ll.registry_auto_choices(registry()), [("fam-base", "about live"), ("fam-multi", "about live")])
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp, "r.json")
+            p.write_text(json.dumps(registry()))
+            self.assertEqual(len(ll.registry_auto_choices(str(p))), 2)
+
+    def test_config_entry(self):
+        from serve.config import build_parser, load_config_file
+        with tempfile.TemporaryDirectory() as tmp:
+            Path(tmp, "r.json").write_text(json.dumps(registry()))
+            cfg = Path(tmp, "serve.json")
+            cfg.write_text(json.dumps({"version": 2, "models": [{
+                "model": "m.basalt", "alias": "fam-base", "lora_registry": "r.json",
+                "aliases": {"fam-extra": ["multi"]}}]}))
+            entry = load_config_file(str(cfg), build_parser()).models[0]
+            self.assertEqual(entry.lora_registry, str(Path(tmp).resolve() / "r.json"))
+            self.assertEqual([a.name for a in entry.lora.loras], ["multi", "pi-agent", "test"])
+            self.assertIn("fam-extra", entry.lora.aliases)                                # inline aliases still add
+            self.assertTrue(entry.lora.aliases["fam-test"].hidden)
+            self.assertNotIn("--lora-registry", entry.own_words + entry.shared_words)
+            cfg.write_text(json.dumps({"version": 2, "models": [{"model": "m.basalt", "lora_registry": "missing.json"}]}))
+            with self.assertRaisesRegex(ValueError, "lora_registry"):
+                load_config_file(str(cfg), build_parser())
+
+    def test_pi_rename(self):
+        """The draft registry the tools make: the renamed aliases exist, the old names do not, hidden aliases stay."""
+        path = Path("/root/Strata/q4n/lora/registry.draft.json")
+        if not path.exists():
+            self.skipTest("no draft registry on this machine")
+        reg = json.loads(path.read_text())
+        for new in ("qwen4-35b-pi", "qwen4-35b-pi-uncen"):
+            self.assertEqual(reg["aliases"][new]["status"], "live")
+        for old in ("qwen4-35b-agent", "qwen4-35b-agent-uncen"):
+            self.assertNotIn(old, reg["aliases"])
+        for hidden in ("qwen4", "qwen4-ucen", "qwen4-decision-system1", "qwen4-decision-system15"):
+            self.assertTrue(reg["aliases"][hidden]["hidden"])
+        adapters, aliases = ll.expand_registry(reg)
+        self.assertIn("qwen4-35b-pi", aliases)
+        for name in ("qwen4-35b-opencode", "qwen4-35b-auto"):                              # planned: not served
+            self.assertNotIn(name, aliases)
+        lora.parse_plan(adapters, aliases)
+
+
+class Tool(unittest.TestCase):
+    def test_merge_audit(self):
+        import importlib.util
+        spec = importlib.util.spec_from_file_location("lora_registry_tool", Path(__file__).resolve().parents[2] / "tools" / "lora_registry.py")
+        tool = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(tool)
+        reg = registry()
+        merged = tool.merge_audit(reg, {"plan": {"status": "testing", "source": {"revision": "c" * 40, "files": {"a": {"sha256": "1", "size": 2}}},
+                                                  "license": "mit"}, "newone": {"status": "rejected", "reason": "merged model"}})
+        self.assertEqual(merged["adapters"]["plan"]["status"], "testing")
+        self.assertEqual(merged["adapters"]["plan"]["source"]["repo"], "o/r")               # one level deep: the repo stays
+        self.assertEqual(merged["adapters"]["plan"]["source"]["revision"], "c" * 40)
+        self.assertEqual(merged["adapters"]["newone"]["status"], "rejected")
+        self.assertEqual(merged["aliases"], reg["aliases"])
+        self.assertEqual(reg["adapters"]["plan"]["status"], "planned")                      # the input is not changed
+        self.assertEqual(tool.words("a " * 30).count("a"), 25)
+
+
+class Bits(unittest.TestCase):
+    def test_info_order_is_the_bit(self):
+        info = {"lora": "loop-pass1:r,multi:r,old:x,pi:r"}
+        self.assertEqual(lora.lora_bits(info), {"loop-pass1": 0, "multi": 1, "old": 2, "pi": 3})
+        self.assertEqual(lora.lora_info(info), {"loop-pass1": True, "multi": True, "old": False, "pi": True})
+
+    def test_variants_use_the_engine_bits(self):
+        plan = lora.parse_plan({"a": {"kind": "lora", "path": "/a"}, "b": {"kind": "lora", "path": "/b"}},
+                               {"base": [], "ab": ["a", "b"], "b-only": ["b"], "gone": ["a"]})
+        v = lora.variants(plan, {"lora": "x:r,b:r,a:r"}, {}, False)                      # the engine lists b first (after x)
+        self.assertEqual(v["b-only"].lora, 1 << 1)
+        self.assertEqual(v["ab"].lora, (1 << 1) | (1 << 2))
+        v = lora.variants(plan, {"lora": "b:r,a:x"}, {}, False)                           # a retired
+        self.assertIn("not run", v["gone"].refused)
+        v = lora.variants(plan, {}, {}, False)                                            # before INFO: the plan's order
+        self.assertEqual(v["ab"].lora, 3)
+
+    def test_status_parsing(self):
+        rows = ["name=multi bit=1 state=loaded pinned=0 bytes=1048576 idle_s=12 loads=2 load_ms=40 wait_ms=3",
+                "name=pi bit=2 state=unloaded pinned=1", "END"]
+        st = ll.parse_status(rows)
+        self.assertEqual(st["multi"], {"bit": 1, "state": "loaded", "pinned": False, "bytes": 1048576, "idle_s": 12, "loads": 2,
+                                       "load_ms": 40, "wait_ms": 3})
+        self.assertTrue(st["pi"]["pinned"])
+        js = ll.parse_status([json.dumps({"adapters": [{"name": "a", "bit": 0, "state": "retired", "bytes": {"cuda0": 5, "cuda1": 7}}]})])
+        self.assertEqual((js["a"]["state"], js["a"]["bytes"]), ("retired", 12))
+        self.assertEqual(ll.info_lora({"a": {"bit": 1, "state": "retired"}, "b": {"bit": 0, "state": "loaded"}}), "b:r,a:x")
+
+
+class RegistryFile(unittest.TestCase):
+    def test_atomic_with_backup(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = str(Path(tmp, "registry.json"))
+            self.assertIsNone(ll.save_registry(p, registry()))
+            b = ll.save_registry(p, {**registry(), "idle_s": 1})
+            self.assertTrue(Path(b).exists() and Path(b).name.startswith("registry.json.2"))
+            self.assertEqual(json.loads(Path(b).read_text())["idle_s"], 300)               # the backup is the old file
+            self.assertEqual(ll.load_registry(p)["idle_s"], 1)
+            self.assertEqual([x.name for x in Path(tmp).glob("*.tmp")], [])
+            b2 = ll.save_registry(p, registry())                                           # a second write in the same second
+            self.assertNotEqual(b, b2)
+
+    def test_failed_write_keeps_the_old_file(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = str(Path(tmp, "registry.json"))
+            ll.save_registry(p, registry())
+            with self.assertRaises(TypeError):
+                ll.save_registry(p, {"version": 1, "adapters": {}, "aliases": {}, "x": object()})
+            self.assertEqual(ll.load_registry(p)["idle_s"], 300)
+
+    def test_bad_registry(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            p = Path(tmp, "r.json")
+            p.write_text('{"version": 2}')
+            with self.assertRaises(lora.AdapterError):
+                ll.load_registry(str(p))
+
+
+class Canary(unittest.TestCase):
+    def test_judge(self):
+        ok = "The sea is wide and blue. Waves roll in slowly. One two three four five."
+        self.assertIsNone(ll.judge_canary("base text", ok))
+        self.assertIn("empty", ll.judge_canary("x", "  "))
+        self.assertIn("garbage", ll.judge_canary("x", "ab\ufffd\ufffd cd"))
+        self.assertIn("garbage", ll.judge_canary("x", "a\x00\x01\x02\x03\x04 b"))
+        self.assertIn("repetition", ll.judge_canary("x", "the sea " * 30))
+        self.assertIn("repetition", ll.judge_canary("x", "海" * 200))
+        self.assertIn("equals the base", ll.judge_canary(ok, ok + "\n"))
+        self.assertIsNone(ll.judge_canary(ok, ok, allow_same=True))
+
+
+class MockEngine:
+    """Speaks the LORA commands: bits in ADD order, INFO lora= kept as the real engine prints it."""
+    def __init__(self, names):
+        self.items, self.calls, self.fail_add = [[n, "loaded"] for n in names], [], False
+        self.info = {}
+        self.sync()
+
+    def sync(self):
+        self.info["lora"] = ",".join(f"{n}:{'x' if s == 'retired' else 'r'}" for n, s in self.items)
+
+    def lora_command(self, text, timeout=0):
+        self.calls.append(text)
+        w = text.split()
+        if text == "LORA":
+            return [f"name={n} bit={i} state={s} pinned=0 bytes=1048576 idle_s=5 loads=1 load_ms=10 wait_ms=0" for i, (n, s) in enumerate(self.items)] + ["END"]
+        if w[1] == "ADD":
+            if self.fail_add:
+                raise ValueError("no free bit")
+            self.items.append([w[2], "loaded"])
+            self.sync()
+            return [f"OK bit={len(self.items) - 1}"]
+        for item in self.items:
+            if item[0] == w[2]:
+                item[1] = {"RETIRE": "retired", "LOAD": "loaded", "UNLOAD": "unloaded"}[w[1]]
+        self.sync()
+        return ["OK"]
+
+
+class Holder:
+    """The service's alias table, as replan_lora sets it."""
+    def __init__(self, reg):
+        a, al = ll.expand_registry(reg)
+        self.plan, self.kv, self.history = lora.parse_plan(a, al), {}, []
+
+    def replan(self, plan, kv):
+        self.plan, self.kv = plan, kv
+        self.history.append(sorted(plan.aliases))
+
+
+class Flows(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reg = registry()
+        reg["adapters"]["multi"]["path"] = str(self.tmp / "multi-aaaaaaaa")
+        (self.tmp / "multi-aaaaaaaa").mkdir()
+        self.path = str(self.tmp / "registry.json")
+        ll.save_registry(self.path, reg)
+        self.engine = MockEngine(["multi", "pi-agent", "test"])
+        self.holder = Holder(reg)
+        self.texts = {}             # alias -> canary text
+        self.verdict, self.fetched = True, []
+        self.lib = self.library()
+
+    def library(self, http=None):
+        def fetch(repo, sha, files, dest):
+            self.fetched.append((repo, sha, files))
+            Path(dest).mkdir()
+            out = {}
+            for f in files:
+                (Path(dest) / Path(f).name).write_bytes(b"data " + f.encode())
+                out[f] = {"file": Path(f).name, "size": 5 + len(f), "sha256": "0" * 64, "verified": "lfs-sha256"}
+            return out
+
+        def ask(model, prompt):
+            return self.texts.get(model, "The sea is wide and blue. Waves roll in slowly. One two three four five." if model == "fam-base"
+                                  else "A wide blue sea. The waves are slow. One, two, three, four, five.")
+        return ll.LoraLibrary(
+            self.path, self.engine, replan=self.holder.replan, plan=lambda: self.holder.plan, kv=lambda: self.holder.kv, ask=ask,
+            geometry=lambda: None, cache=self.tmp / "cache", fetch=fetch, audit=lambda d, **kw: self.verdict, gguf=None,
+            http=http or (lambda url: {"sha": "b" * 40}),
+            convert=self.convert)
+
+    def convert(self, ad, geometry, cache):
+        out = self.tmp / f"{ad.name}.bsltlora"
+        out.write_bytes(b"BSLTLORA")
+        return out, True
+
+    def run_op(self, op):
+        self.lib.wait()
+        self.assertIsNotNone(op)
+        return self.lib.operation
+
+    def test_check_marks_updates(self):
+        errs = self.lib.check()
+        self.assertEqual(errs, {})
+        reg = self.lib.registry()
+        self.assertTrue(reg["adapters"]["multi"]["update"]["available"])
+        self.assertEqual(reg["adapters"]["multi"]["update"]["latest"], "b" * 40)
+        self.assertIsNotNone(self.lib.checked_at)
+        # the pinned revision is the head: nothing to update
+        self.lib._http = lambda url: {"sha": "a" * 8 + "c" * 32}
+        self.lib.check()
+        self.assertFalse(self.lib.registry()["adapters"]["multi"]["update"]["available"])
+
+    def test_check_records_failures(self):
+        def boom(url):
+            raise OSError("offline")
+        self.lib._http = boom
+        self.assertIn("multi", self.lib.check())
+        self.assertIn("check failed", self.lib.registry()["adapters"]["multi"]["update"]["error"])
+
+    def test_update_success(self):
+        self.lib.check()
+        self.lib.update("multi")
+        op = self.run_op(True)
+        self.assertEqual((op["state"], op["error"]), ("done", None), op)
+        self.assertEqual(self.fetched[0][2], ["adapter_config.json", "adapter_model.safetensors"])
+        e = self.lib.registry()["adapters"]["multi"]
+        new = "multi." + "b" * 8
+        self.assertEqual((e["engine_name"], e["source"]["revision"], e["update"]["available"]), (new, "b" * 40, False))
+        self.assertTrue(e["path"].endswith("multi-bbbbbbbb"))
+        self.assertEqual(e["previous"]["engine_name"], "multi")
+        self.assertIn("adapter_config.json", e["source"]["files"])
+        # the alias table points at the new engine name; the canary alias is gone; the old one is retired
+        self.assertEqual(self.holder.plan.aliases["fam-multi"].adapters, (new,))
+        self.assertNotIn("canary-multi-bbbbbbbb", self.holder.plan.aliases)
+        self.assertEqual(self.engine.items[0], ["multi", "retired"])
+        self.assertTrue(self.holder.kv[new])
+        self.assertTrue(any(c.startswith(f"LORA ADD {new} ") for c in self.engine.calls))
+        # the mask of the alias is the new bit (INFO order)
+        v = lora.variants(self.holder.plan, self.engine.info, self.holder.kv, False)
+        self.assertEqual(v["fam-multi"].lora, 1 << 3)
+        self.assertEqual(len(list(self.tmp.glob("registry.json.2*"))) >= 2, True)           # a backup per write
+
+    def test_update_canary_failure_keeps_old(self):
+        self.lib.check()
+        before = self.lib.registry()
+        self.texts["canary-multi-bbbbbbbb"] = "the sea " * 40
+        self.lib.update("multi")
+        op = self.run_op(True)
+        self.assertEqual(op["state"], "failed")
+        self.assertIn("canary failed", op["error"])
+        reg = self.lib.registry()
+        e = reg["adapters"]["multi"]
+        self.assertEqual((e["engine_name"] if "engine_name" in e else None, e["source"]["revision"], e["path"]),
+                         (None, "a" * 8, before["adapters"]["multi"]["path"]))
+        self.assertIn("update failed", e["update"]["error"])
+        self.assertEqual(self.holder.plan.aliases["fam-multi"].adapters, ("multi",))        # the old bit again
+        self.assertEqual(self.engine.items[-1], ["multi." + "b" * 8, "retired"])             # the new one retired
+        self.assertEqual(self.engine.items[0], ["multi", "loaded"])
+        self.assertFalse((self.tmp / ("multi-" + "b" * 8)).exists())                         # the fetched dir is removed
+
+    def test_update_audit_failure_and_add_failure(self):
+        self.lib.check()
+        self.verdict = {"ok": False, "reason": "norm ratio 9x"}
+        self.lib.update("multi")
+        op = self.run_op(True)
+        self.assertEqual(op["state"], "failed")
+        self.assertIn("norm ratio", op["error"])
+        self.assertFalse(any("ADD" in c for c in self.engine.calls))                        # nothing reached the engine
+        self.assertEqual(self.holder.plan.aliases["fam-multi"].adapters, ("multi",))
+        self.verdict = True
+        self.engine.fail_add = True
+        self.lib.update("multi")
+        op = self.run_op(True)
+        self.assertEqual(op["state"], "failed")
+        self.assertIn("no free bit", op["error"])
+        self.assertEqual(self.holder.plan.aliases["fam-multi"].adapters, ("multi",))
+        self.assertEqual(self.lib.registry()["adapters"]["multi"]["source"]["revision"], "a" * 8)
+
+    def test_update_refused_without_available(self):
+        with self.assertRaises(ll.Refused):
+            self.lib.update("multi")
+        with self.assertRaises(ll.Refused):
+            self.lib.update("ucen")
+
+    def test_one_operation_at_a_time(self):
+        gate = threading.Event()
+        self.lib.start("check", "*", lambda step: gate.wait(5))
+        with self.assertRaises(ll.Busy):
+            self.lib.start("check", "*", lambda step: None)
+        gate.set()
+        self.lib.wait()
+        self.lib.start("check", "*", lambda step: None)
+        self.lib.wait()
+
+    def test_add_success_and_failure(self):
+        spec = {"repo": "o/newone", "id": "newone", "subfolder": "run4"}
+        self.lib.add(spec)
+        op = self.run_op(True)
+        self.assertEqual(op["state"], "done", op)
+        self.assertEqual(self.fetched[0][2], ["run4/adapter_config.json", "run4/adapter_model.safetensors"])
+        reg = self.lib.registry()
+        self.assertEqual(reg["adapters"]["newone"]["status"], "testing")
+        self.assertEqual(reg["adapters"]["newone"]["source"]["revision"], "b" * 40)
+        al = reg["aliases"]["fam-newone"]                                                   # the model's base alias minus -base
+        self.assertEqual((al["status"], al["hidden"], al["adapters"]), ("testing", True, ["newone"]))
+        self.assertTrue(self.holder.plan.aliases["fam-newone"].hidden)
+        with self.assertRaises(ll.Refused):
+            self.lib.add(spec)                                                              # already there
+        # a failing canary adds nothing
+        self.texts["fam-bad"] = ""
+        self.lib.add({"repo": "o/bad", "id": "bad", "revision": "c" * 40})
+        op = self.run_op(True)
+        self.assertEqual(op["state"], "failed")
+        reg = self.lib.registry()
+        self.assertNotIn("bad", reg["adapters"])
+        self.assertNotIn("fam-bad", self.holder.plan.aliases)
+        self.assertEqual(self.engine.items[-1], ["bad", "retired"])
+
+    def test_add_validation(self):
+        for spec in ({"id": "x", "repo": "nope"}, {"id": "a b", "repo": "o/r"}, {"id": "x", "repo": "o/r", "revision": "abc"},
+                     {"id": "x", "repo": "o/r", "subfolder": "../x"}, {"id": "x", "repo": "o/r", "file": "w.bin"},
+                     {"id": "multi", "repo": "o/r"}, {"id": "x", "repo": "o/r", "alias": "fam-multi"}):
+            with self.subTest(spec=spec), self.assertRaises(ll.Refused):
+                self.lib.add(spec)
+
+    def test_describe_and_load(self):
+        d = self.lib.describe()
+        rows = {r["id"]: r for r in d["adapters"]}
+        self.assertTrue(d["engine_up"])
+        self.assertEqual(rows["multi"]["engine"]["state"], "loaded")
+        self.assertEqual(rows["multi"]["engine"]["vram_bytes"], 1048576)
+        self.assertEqual(rows["multi"]["aliases"], ["fam-multi", "fam-dec"])
+        self.assertEqual(rows["plan"]["engine"]["state"], "not served")
+        self.assertEqual(rows["pi-agent"]["engine"]["state"], "loaded")
+        self.assertEqual(self.lib.unload("multi"), ["OK"])
+        self.assertEqual(self.engine.calls[-1], "LORA UNLOAD multi")
+        self.assertEqual(self.lib.describe()["adapters"][1]["engine"]["state"], "unloaded")
+        self.lib.load("multi")
+        self.assertEqual(self.engine.calls[-1], "LORA LOAD multi")
+        with self.assertRaises(ll.Refused):
+            self.lib.load("plan")
+
+    def test_engine_down(self):
+        self.lib.engine = object()                                                          # no lora_command
+        d = self.lib.describe()
+        self.assertFalse(d["engine_up"])
+        self.assertEqual(d["adapters"][1]["engine"]["state"], "absent")
+
+
+class Api(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        reg = registry()
+        self.path = str(self.tmp / "registry.json")
+        ll.save_registry(self.path, reg)
+        self.engine = MockEngine(["multi", "pi-agent", "test"])
+        self.lib = ll.LoraLibrary(self.path, self.engine)
+        self.svc = type("S", (), {"lora_library": self.lib})()
+
+    def test_routes(self):
+        self.assertTrue(lora_api.owns("/v1/lora") and lora_api.owns("/v1/lora/multi/update") and not lora_api.owns("/v1/models"))
+        code, body = lora_api.get(self.svc, "/v1/lora", {})
+        self.assertEqual(code, 200)
+        self.assertEqual({r["id"] for r in body["adapters"]}, set(registry()["adapters"]))
+        self.assertEqual(lora_api.get(type("S", (), {})(), "/v1/lora", {})[0], 404)
+        self.assertEqual(lora_api.get(self.svc, "/v1/lora/x", {})[0], 404)
+        self.assertEqual(lora_api.post(self.svc, "/v1/lora/multi/update", {})[0], 400)    # nothing to update
+        self.assertEqual(lora_api.post(self.svc, "/v1/lora/nope/load", {})[0], 404)
+        code, body = lora_api.post(self.svc, "/v1/lora/multi/unload", {})
+        self.assertEqual((code, body["reply"]), (200, ["OK"]))
+        self.assertEqual(lora_api.post(self.svc, "/v1/lora/add", {"id": "x"})[0], 400)
+        self.assertEqual(lora_api.post(self.svc, "/v1/lora/add", {"id": "x", "repo": "o/r", "evil": 1})[0], 400)
+
+    def test_busy_is_409(self):
+        gate = threading.Event()
+        self.lib.start("check", "*", lambda step: gate.wait(5))
+        code, body = lora_api.post(self.svc, "/v1/lora/check", {})
+        self.assertEqual(code, 409)
+        self.assertIn("another operation", body["error"]["message"])
+        self.assertEqual(lora_api.get(self.svc, "/v1/lora", {})[1]["operation"]["state"], "running")
+        gate.set()
+        self.lib.wait()
+
+    def test_engine_refusal_is_409(self):
+        def refuse(text, timeout=0):
+            raise ValueError("pinned adapters stay loaded")
+        self.engine.lora_command = refuse
+        code, body = lora_api.post(self.svc, "/v1/lora/pi-agent/unload", {})
+        self.assertEqual((code, body["error"]["message"]), (409, "pinned adapters stay loaded"))
+
+
+class Wire(unittest.TestCase):
+    """The real handler: /v1/lora needs the API key, is the console's (own page, JSON), and reaches the library."""
+
+    def test_http(self):
+        import urllib.error
+        import urllib.request
+        from unittest.mock import patch
+        from serve.engine.mock import MockEngine as Fake
+        from serve.frontend import ChatTemplate
+        from serve.handler import serve
+        from serve.service import Service
+        from serve.util.text import ByteTokenizer
+        tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        ll.save_registry(str(tmp / "registry.json"), registry())
+        template = ChatTemplate.from_file(Path(__file__).resolve().parents[1] / "chat_template.jinja")
+        tok = ByteTokenizer()
+        svc = Service(Fake(tok, ["hi"]), tok, template, model_name="fam-base")
+        svc.lora_library = ll.LoraLibrary(str(tmp / "registry.json"), MockEngine(["multi"]))
+        svc.api_key = "k"
+        with patch("serve.router.Router.start_telemetry"):
+            httpd = serve(svc, port=0)
+        self.addCleanup(httpd.server_close)
+        self.addCleanup(httpd.shutdown)
+        url = f"http://127.0.0.1:{httpd.server_address[1]}/v1/lora"
+
+        def call(path="", body=None, key="k", headers=None):
+            req = urllib.request.Request(url + path, data=None if body is None else json.dumps(body).encode(),
+                                         headers={"Content-Type": "application/json", **({"Authorization": f"Bearer {key}"} if key else {}),
+                                                  **(headers or {})})
+            try:
+                with urllib.request.urlopen(req, timeout=10) as r:
+                    return r.status, json.load(r)
+            except urllib.error.HTTPError as e:
+                with e:
+                    return e.code, json.load(e)
+        self.assertEqual(call(key=None)[0], 401)
+        code, body = call()
+        self.assertEqual(code, 200)
+        self.assertEqual(body["adapters"][1]["id"], "multi")
+        self.assertEqual(call("/multi/unload", {}, key=None)[0], 401)
+        self.assertEqual(call("/multi/unload", {}, headers={"Origin": "http://evil.example"})[0], 403)   # a foreign page
+        self.assertEqual(call("/multi/unload", {})[0], 200)
+        self.assertEqual(call("/nope/load", {})[0], 404)
+
+
+if __name__ == "__main__":
+    unittest.main()

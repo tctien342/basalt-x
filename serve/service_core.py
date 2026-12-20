@@ -589,3 +589,10 @@ class ServiceCore:
                   flush=True)
             return room
         return budget
+
+
+def replan_lora(svc, plan, kv: dict) -> None:
+    """Install a new alias table on a running service (serve.engine.lora_library: an update or an added adapter). The K/V flags
+    go first, so every adapter the new plan names has its flag the moment a request reads the plan."""
+    svc.lora_kv = dict(kv)
+    svc.lora_plan = plan

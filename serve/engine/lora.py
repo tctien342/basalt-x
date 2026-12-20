@@ -169,14 +169,21 @@ class Variant:
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
 
 
-def lora_info(info: dict) -> dict[str, bool]:
-    """The engine's INFO `lora=NAME:r,NAME:-`: each adapter it was given, and whether it runs it."""
+def lora_items(info: dict) -> list[tuple[str, str]]:
+    """The engine's INFO `lora=NAME:r,NAME:-,NAME:x`, in order: each adapter and its state (r runs, - given but not run, x retired).
+    The position is the adapter's bit of a request's `lora=` mask."""
     text = info.get("lora")
-    out = {}
-    for item in (text.split(",") if isinstance(text, str) and text else []):
-        name, _, state = item.partition(":")
-        out[name] = state == "r"
-    return out
+    return [(name, state) for name, _, state in (item.partition(":") for item in (text.split(",") if isinstance(text, str) and text else []))]
+
+
+def lora_info(info: dict) -> dict[str, bool]:
+    """The engine's INFO `lora=NAME:r,NAME:-`: each adapter it was given, and whether it runs it (`:x`, retired, does not)."""
+    return {name: state == "r" for name, state in lora_items(info)}
+
+
+def lora_bits(info: dict) -> dict[str, int]:
+    """The mask bit of each adapter the engine lists: its position in INFO `lora=` (an empty name, a freed bit, keeps its place)."""
+    return {name: bit for bit, (name, _) in enumerate(lora_items(info)) if name}
 
 
 LOOPED = ":looped"
@@ -209,6 +216,7 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     without them has no such name."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
+    bits = lora_bits(info)
     out = {}
     for al in plan.aliases.values():
         ucen, mask, kv, why = False, 0, [], None
@@ -220,7 +228,7 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                 if not ucen_given and why is None:
                     why = f"adapter {name!r} (ucen) is not loaded"
                 continue
-            mask |= 1 << order.index(name)
+            mask |= 1 << bits.get(name, order.index(name))     # the engine's bit (INFO lora= order), else the plan's
             layers = kv_affecting.get(name, True)
             if layers:
                 kv.append(name)

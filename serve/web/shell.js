@@ -1,9 +1,9 @@
 "use strict";
-/* The shell: three tabs (Overview, API Monitor, Notes) in one page, deep-linkable as #overview / #monitor / #notes (the notes view owns what follows: #notes/<category>/<id>); the old
+/* The shell: four tabs (Overview, API Monitor, Notes, LoRA) in one page, deep-linkable as #overview / #monitor / #notes (the notes view owns what follows: #notes/<category>/<id>); the old
    paths (/, /api-monitor, /monitor.html, /notes) land on their tab. Also the light/dark theme switch. No data polling here:
    each tab's script asks basaltTab() and listens for "basalt:tab". */
-const TABS = ["overview", "monitor", "notes"];
-const TITLES = { overview: "Overview", monitor: "API Monitor", notes: "Notes" };
+const TABS = ["overview", "monitor", "notes", "lora"];
+const TITLES = { overview: "Overview", monitor: "API Monitor", notes: "Notes", lora: "LoRA" };
 const ALIASES = { "api-monitor": "monitor", requests: "monitor", console: "overview" };
 
 // the tab for a location: the hash wins, then the path's last segment, else Overview
