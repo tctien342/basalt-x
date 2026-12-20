@@ -2,6 +2,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "lora_arena_internal.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
 
 #include <cuda_bf16.h>
@@ -65,16 +66,6 @@ std::map<int, ModParams> g_dev[kDevices];            // process lifetime; never 
 
 // ---- the pool (--lora-lazy): each adapter's tables in one reserved range per device, backed while the adapter is loaded
 struct Piece { uint64_t off = 0, len = 0; unsigned long long handle = 0; bool pooled = false; };   // pooled: one granule of the device's arena
-// The arena (`--lora-arena-mib`): physical granules a device holds from the moment lora_arena_carve ran, so tables and adapter-window graphs
-// take their memory from pages the expert cache's accounting already counts as taken, never from the cache.  A table maps granules out of
-// `freeh` and gives them back on unmap; a graph's charge releases granules to the driver (its capture then allocates them) until it ends.
-struct Arena {
-    bool on = false;
-    uint64_t gran = 0, total = 0;               // total = every granule the arena covers: free + mapped in tables + charged to graphs + the pinned's own
-    uint64_t graphs = 0;                        // bytes released to the driver for adapter-window graphs
-    std::vector<unsigned long long> freeh;      // free granules (handles of one granule each)
-};
-Arena g_arena[kDevices];
 struct DevImg {
     uint8_t* va = nullptr;       // the range (cuMemAddressReserve), for the adapter's lifetime
     uint64_t span = 0;
@@ -550,21 +541,11 @@ bool rebuild_dev(int d, std::string& err) {
     return true;
 }
 
-// Give a piece back (the current device is d): an arena granule returns to the arena's free list; a piece the start mapped before the arena
+// Give a piece back (device d is current): an arena granule returns to the arena's free list; a piece the start mapped before the arena
 // existed is freed and its bytes become granules of the arena (it was counted in the arena's total when it was carved).
 bool drop_piece(int d, const DevImg& di, const Piece& p) {
-    Arena& ar = g_arena[d];
-    if (p.pooled) {
-        if (!basalt::core::vmm::unmap_only(di.va + p.off, p.len)) return false;
-        ar.freeh.push_back(p.handle);
-        return true;
-    }
-    if (!basalt::core::vmm::unmap(di.va + p.off, p.len, p.handle)) return false;
-    for (uint64_t k = 0; ar.on && k < p.len / ar.gran; ++k) {
-        const unsigned long long h = basalt::core::vmm::create(ar.gran);
-        if (h == 0) { ar.total -= p.len - k * ar.gran; break; }   // (the driver gave the pages to someone else: the arena is smaller)
-        ar.freeh.push_back(h);
-    }
+    if (!(p.pooled ? basalt::core::vmm::unmap_only(di.va + p.off, p.len) : basalt::core::vmm::unmap(di.va + p.off, p.len, p.handle))) return false;
+    if (p.pooled) arena_detail::give(d, p.handle); else arena_detail::regrow(d, p.len);
     return true;
 }
 
@@ -577,28 +558,24 @@ bool map_img(int bit, int d, std::string& err) {
     DevImg& di = g_img[bit].dev[d];
     std::vector<Piece> added;
     bool ok = true;
-    Arena& ar = g_arena[d];
+    const bool pooled = arena_detail::on(d);
     const auto back = [&](uint64_t a, uint64_t b) {
-        if (ar.on) {   // granules of the arena: nothing is allocated, a short arena is a refusal
+        if (pooled) {   // granules of the arena: nothing is allocated, a short arena is a refusal
             const uint64_t n = (b - a) / gran;
-            if (ar.freeh.size() < n) {
-                err = "lora: the arena on CUDA" + std::to_string(d) + " has " + std::to_string(ar.freeh.size() * gran >> 20) + " MiB free, " +
-                      std::to_string((b - a) >> 20) + " MiB wanted";
-                return false;
-            }
+            const uint64_t fb = arena_detail::free_bytes(d);
+            if (fb < n * gran) { err = "lora: the arena on CUDA" + std::to_string(d) + " has " + std::to_string(fb >> 20) + " MiB free, " + std::to_string((b - a) >> 20) + " MiB wanted"; return false; }
             const size_t first = added.size();
             for (uint64_t k = 0; k < n; ++k) {
-                const unsigned long long h = ar.freeh.back();
-                if (!basalt::core::vmm::map_handle(di.va + a + k * gran, gran, h)) {
+                unsigned long long h = 0;
+                if (!arena_detail::take_map(d, di.va + a + k * gran, h)) {
                     for (size_t i = first; i < added.size(); ++i) {
                         (void) basalt::core::vmm::unmap_only(di.va + added[i].off, added[i].len);
-                        ar.freeh.push_back(added[i].handle);
+                        arena_detail::give(d, added[i].handle);
                     }
                     added.resize(first);
                     err = "lora: mapping the arena's granules on CUDA" + std::to_string(d) + " failed";
                     return false;
                 }
-                ar.freeh.pop_back();
                 added.push_back({a + k * gran, gran, h, true});
             }
             return true;
@@ -885,69 +862,15 @@ std::vector<LoraDevBytes> lora_pool_devices(int bit) {
     return out;
 }
 
-uint64_t lora_arena_carve(int dev, uint64_t want, std::string& err) {
+uint64_t lora_arena_carve(int dev, uint64_t want, std::string& err) {   // (the arena itself: lora_arena.cu)
     if (dev < 0 || dev >= kDevices) { err = "lora: no such device"; return 0; }
     std::lock_guard<std::mutex> lk(g_mu);
-    const DevGuard on(dev);
-    Arena& ar = g_arena[dev];
-    if (ar.on) return ar.total;
-    ar.gran = basalt::core::vmm::granularity();
-    if (ar.gran == 0 || !basalt::core::vmm::supported()) { err = "lora: virtual memory management is not available"; return 0; }
     uint64_t held = 0;   // the pinned adapters' tables, mapped at the start, count against the arena
     for (int bit = 0; bit < kAdapters; ++bit) {
         const auto it = g_img[bit].dev.find(dev);
         if (it != g_img[bit].dev.end()) held += pieces_bytes(it->second);
     }
-    const uint64_t want_r = round_up(want, ar.gran);
-    for (uint64_t have = held; have < want_r; have += ar.gran) {
-        const unsigned long long h = basalt::core::vmm::create(ar.gran);
-        if (h == 0) { err = "lora: the arena could not take its granules on CUDA" + std::to_string(dev); break; }
-        ar.freeh.push_back(h);
-    }
-    ar.total = held + ar.freeh.size() * ar.gran;
-    ar.on = true;
-    return ar.total;
-}
-
-LoraArena lora_arena_state(int dev) {
-    LoraArena a;
-    if (dev < 0 || dev >= kDevices) return a;
-    std::lock_guard<std::mutex> lk(g_mu);
-    const Arena& ar = g_arena[dev];
-    a.on = ar.on;
-    a.total = ar.total;
-    a.free = ar.freeh.size() * ar.gran;
-    a.graphs = ar.graphs;
-    return a;
-}
-
-bool lora_arena_fits_graphs(int dev, uint64_t bytes) {
-    if (dev < 0 || dev >= kDevices) return false;
-    std::lock_guard<std::mutex> lk(g_mu);
-    const Arena& ar = g_arena[dev];
-    return !ar.on || bytes <= ar.graphs + ar.freeh.size() * ar.gran;
-}
-
-bool lora_arena_graphs(int dev, uint64_t bytes) {
-    if (dev < 0 || dev >= kDevices) return false;
-    std::lock_guard<std::mutex> lk(g_mu);
-    const DevGuard on(dev);
-    Arena& ar = g_arena[dev];
-    if (!ar.on) return true;   // (no arena: nothing to charge)
-    const uint64_t want = round_up(bytes, ar.gran);
-    while (ar.graphs > want) {   // graphs ended: their pages come back as granules
-        const unsigned long long h = basalt::core::vmm::create(ar.gran);
-        if (h == 0) break;
-        ar.freeh.push_back(h);
-        ar.graphs -= ar.gran;
-    }
-    if (ar.graphs < want && ar.freeh.size() * ar.gran < want - ar.graphs) return false;
-    while (ar.graphs < want) {   // a graph about to be captured: its pages go to the driver, the capture takes them
-        (void) basalt::core::vmm::release(ar.freeh.back());
-        ar.freeh.pop_back();
-        ar.graphs += ar.gran;
-    }
-    return true;
+    return arena_detail::carve(dev, held, want, err);
 }
 
 bool lora_pool_map(int bit, int dev, std::string& err) {

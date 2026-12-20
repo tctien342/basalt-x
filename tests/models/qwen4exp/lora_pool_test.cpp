@@ -1,10 +1,13 @@
 // tests/models/qwen4exp/lora_pool_test.cpp - the LoRA pool's host decisions (serve/lora_pool.hpp): bit allocation, retire and reuse,
 // LRU choice, idle policy, admission split, the INFO and LORA lines.  No GPU.
+#include "basalt/models/qwen4exp/arena.hpp"
 #include "serve/lora_pool.hpp"
 
 #include <cstdio>
 #include <cstdlib>
 #include <string>
+#include <utility>
+#include <vector>
 
 using basalt::models::qwen4exp::serve::LoraPool;
 
@@ -93,6 +96,42 @@ int main() {
     const std::string j = start().json(0, 5, "0:100");
     CHECK(j.find("\"name\":\"a\"") != std::string::npos && j.find("\"state\":\"loaded\"") != std::string::npos &&
           j.find("\"pinned\":true") != std::string::npos);
+    // the arena's room-making order (arena.hpp): idle adapters, then adapter window graphs, then the owners' reclaim, then a refusal.  Fake granules:
+    // free bytes, `idle` adapters of 2 MiB, `graphs` window graphs of 8 MiB (they outlive the adapters that made them), a reclaim of `rec` MiB.
+    {
+        namespace K = basalt::kernels;
+        constexpr uint64_t MiB = 1 << 20;
+        uint64_t freeb = 0;
+        int idle = 0, graphs = 0;
+        uint64_t rec = 0;
+        std::string order;
+        const auto fb = [&] { return freeb; };
+        const auto ev = [&](uint64_t) { if (idle == 0) return false; --idle; freeb += 2 * MiB; order += "E"; return true; };
+        const auto gg = [&](uint64_t) { if (graphs == 0) return false; --graphs; freeb += 8 * MiB; order += "G"; return true; };
+        const auto rc = [&](uint64_t) { order += "R"; freeb += rec * MiB; return rec * MiB; };
+        std::string why;
+        const auto run = [&](uint64_t need_mib) { order.clear(); return K::arena_make_room(0, need_mib * MiB, fb, ev, gg, rc, why); };
+
+        freeb = 10 * MiB; idle = 2; graphs = 2; rec = 4;
+        CHECK(run(8) && order.empty());                               // already free: nothing is touched
+        freeb = 4 * MiB; idle = 2; graphs = 2;
+        CHECK(run(8) && order == "EE");                               // two idle adapters are enough: no graph, no reclaim
+        freeb = 0; idle = 1; graphs = 3; rec = 6;
+        CHECK(run(30) && order == "EGGGR");                           // the idle adapter, the graphs, then the reclaim, in that order
+        // the panda case: arena 256, pinned 38, 11 graphs of 8 MiB hold 88, nothing idle: free 130, the largest adapter wants 162 on CUDA0
+        freeb = 130 * MiB; idle = 0; graphs = 11; rec = 0;
+        CHECK(run(162) && order == "GGGG" && graphs == 7 && freeb >= 162 * MiB);
+        // the refusal: nothing to give: false, the numbers in `why`, nothing changed
+        freeb = 146 * MiB; idle = 0; graphs = 0; rec = 0;
+        CHECK(!run(162) && order == "R" && freeb == 146 * MiB);
+        CHECK(why == "the arena on CUDA0 has 146 MiB free, 162 MiB wanted");
+        // no hooks at all: a plain refusal
+        freeb = 0; order.clear();
+        CHECK(!K::arena_make_room(1, 1, fb, nullptr, nullptr, nullptr, why) && order.empty() && why.find("CUDA1") != std::string::npos);
+        // an eviction that fails (returns false) ends the idle step; the graphs are still tried
+        freeb = 0; idle = 0; graphs = 1;
+        CHECK(run(8) && order == "G");
+    }
     std::printf(g_fail ? "lora_pool_test: %d FAILED\n" : "lora_pool_test: ok\n", g_fail);
     return g_fail ? 1 : 0;
 }

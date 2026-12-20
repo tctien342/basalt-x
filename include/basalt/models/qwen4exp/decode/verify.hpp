@@ -167,6 +167,7 @@ public:
     void lora_drop_graphs();
     /// The device memory the live adapter-window solo graphs (classes >= 1) took, as measured at their captures (the arena's charge).
     uint64_t lora_graph_bytes() const;
+    bool lora_give_graph();   ///< destroys the least lately used adapter-window graph (the arena's room for a table load); false when none; nothing in flight
     /// Called after an adapter window's graph is captured and its size is known: the engine charges it to the LoRA arena.
     std::function<void()> lora_graph_done;
     Verifier(const Verifier&) = delete;

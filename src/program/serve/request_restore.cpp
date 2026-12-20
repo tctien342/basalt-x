@@ -113,9 +113,9 @@ Flow Request::restore() {
     r0 = Clock::now();
     PreTiming pt;
     want_cvec = cvec_wanted();
-    if (!restore_begin()) {
+    if (!restore_begin()) {   // (a refusal before anything moved, like the parse errors: this request ends with the ERR, the engine and its other conversations go on)
         std::printf("ERR %s\n", runtime_.err.c_str());
-        return Flow::error;
+        return Flow::next;
     }
     if (const Flow flow = loop_admit(); flow != Flow::proceed) return flow;
     // A request for a slot other than 0 reads its prompt in that slot: the request path works on a view of the
