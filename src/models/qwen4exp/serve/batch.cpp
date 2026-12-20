@@ -369,6 +369,7 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     if (!w.piped) pw_begin(false, n, R);
     w.w0 = Clock::now();
     w.whole = S_l > 0;   // run_loop_segs runs every stage of the window itself
+    if (S_l > 0 && !loop_wake(e)) return false;   // (loop_p1: a looped slot whose loop was unloaded while it idled loads it again)
     void* const user = w.chain != 0 ? (void*) &split_drive_b : win_pool_user;
     if (!(S_l > 0 ? ch.v0->run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, win_pool_fn, user, ch.out, e)
                   : ch.v0->run_slot_segs_one(slots, lens, n, tok, pos, win_pool_fn, user, ch.out, e))) {

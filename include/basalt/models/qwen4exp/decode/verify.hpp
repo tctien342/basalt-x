@@ -426,6 +426,11 @@ public:
     /// Allocates this stage's anchor / s0 / s_prev rows, loop scratch and per-pass commit replay rows for its core layers.
     /// Call after init (and set_stage/set_next) and before init_slots, on every stage, with the same back buffer.
     bool set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, int64_t core_le, float* back, std::string& err);
+    /// commit_p1 (--exp loop_p1) is lazy: set_loop takes no device memory; loop_mem puts the loop's buffers (loop_mem_bytes) over `mem`
+    /// (null: allocated here) before the first looped window, loop_unload drops them and the looped pieces' graphs (between windows).
+    bool loop_mem(void* mem, std::string& err);
+    uint64_t loop_mem_bytes() const { return loop_bytes_; }
+    void loop_unload() { loop_release(); }
     /// Looped FN: the hidden LoRA adapters' bits (lora.hpp row-mask bits) a looped window's rows carry on top of the real slot's: pass_bits[p - 1]
     /// on the rows of pass p's pieces (p = 1..passes - 1, null or 0 = none), coda_bit on the tail's.  Call after set_loop; the plain pieces and
     /// plain windows are untouched.  A bit that no layer module of this stage uses changes no window class.
@@ -732,6 +737,9 @@ private:
     void* loop_scratch_ = nullptr;
     float* loop_deltas_ = nullptr;        ///< semantics 2: the pass's mixer deltas, loop_mix_deltas' [n_mix][T][hc*n] (null for semantics 1)
     void* loop_arena_ = nullptr;
+    bool loop_arena_owned_ = false;       ///< loop_mem allocated loop_arena_ itself (loop_release frees it)
+    uint64_t loop_bytes_ = 0;             ///< the loop buffers' bytes (loop_carve)
+    uint64_t loop_carve(void* base);
     uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
     bool loop_p1_ = false;                ///< --exp loop_p1 (commit_p1): no loop sessions; passes >= 1 on the real slots, their state writes undone

@@ -101,51 +101,20 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     int64_t g0 = 0, q0 = 0, ng = 0, nq = 0;
     for (int64_t l = 0; l < ca; ++l) (is_qsa_layer(g, l) ? q0 : g0) += 1;
     for (int64_t l = ca; l < cb; ++l) (is_qsa_layer(g, l) ? nq : ng) += 1;
-    const int64_t MT = max_t_, C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim;
     const int passes = dev->passes;
     const bool p1 = exp_flag("loop_p1", 0) != 0;
     if (p1 && dev->semantics != 1) { err = "verify: commit_p1 (--exp loop_p1) runs the rapid / Looped-Qwen4 semantics only"; return false; }
-    const uint64_t row_bytes = (uint64_t) MT * g.hc * g.n_embd * sizeof(float);
-    Bump count;
-    auto carve = [&](Bump& b, std::vector<LoopRep>* rep) {
-        loop_anchor_ = holds_cl ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
-        loop_s0_ = holds_last ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
-        loop_sp_ = holds_cl || holds_last ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
-        loop_scratch_ = b.take<uint8_t>(dev->semantics == 2 ? loop_scratch_bytes((int) MT, *dev) : loop_scratch_bytes((int) MT));
-        loop_deltas_ = dev->semantics == 2 ? b.take<float>(loop_deltas_bytes((int) MT) / sizeof(float)) : nullptr;
-        for (int p = 1; p < passes; ++p) {
-            LoopRep r;
-            r.qkv = b.take<float>((uint64_t) (ng * MT * C)); r.h = b.take<float>((uint64_t) (ng * MT * C));
-            r.gate = b.take<float>((uint64_t) (ng * MT * HV)); r.beta = b.take<float>((uint64_t) (ng * MT * HV));
-            r.idx = b.take<float>((uint64_t) (nq * MT * ID));
-            if (rep != nullptr) rep->push_back(r);
-        }
-        loop_kv_save_ = p1 ? b.take<float>((uint64_t) (nq * 2 * MT * g.n_head_kv * g.head_dim)) : nullptr;
-    };
-    carve(count, nullptr);
-    void* arena = nullptr;
-    if (cudaMalloc(&arena, std::max<uint64_t>(count.used, 256)) != cudaSuccess) {
-        (void) cudaGetLastError();
-        loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
-        loop_scratch_ = nullptr;
-        loop_deltas_ = nullptr;
-        err = "verify: the loop's device buffers (" + std::to_string(count.used >> 20) + " MiB) do not fit";
-        return false;
-    }
-    cudaMemset(arena, 0, count.used);
+    if (back == nullptr && !p1) { err = "verify: set_loop needs the loop-back rows"; return false; }
     loop_release();
-    loop_arena_ = arena;
-    Bump b;
-    b.base = (uint8_t*) arena;
-    loop_rep_.clear();
-    carve(b, &loop_rep_);
     loop_dev_ = dev;
     loop_cl_ = core_lb;
     loop_ch_ = core_le;
     loop_back_ = back;
     loop_g0_ = g0; loop_ng_ = ng; loop_q0_ = q0; loop_nq_ = nq;
     loop_p1_ = p1;
-    (void) row_bytes;
+    loop_bytes_ = std::max<uint64_t>(loop_carve(nullptr), 256);
+    // commit_p1 is lazy: the buffers come with the loop's first use (loop_mem) and go when it idles; else they are taken now
+    if (!p1 && !loop_mem(nullptr, err)) return false;
     ov_ = LoopOverlap{};
     ov_.on = exp_flag("loop_overlap", 0) != 0;
     ov_.every = std::max(1, (int) exp_flag("loop_overlap_every", 200));
@@ -156,11 +125,64 @@ bool Verifier::set_loop(const basalt::kernels::LoopDev* dev, int64_t core_lb, in
     }
     basalt::log::info("basalt verify", "looped windows: %d passes over layers [%lld, %lld); this stage [%lld, %lld) holds %lld GDN and "
                       "%lld QSA core layers, %.1f MiB of loop buffers%s", passes, (long long) core_lb, (long long) core_le,
-                      (long long) lb_, (long long) le_, (long long) ng, (long long) nq, (double) count.used / 1048576.0,
-                      p1 ? "; commit_p1: passes >= 1 on the real slots" : "");
+                      (long long) lb_, (long long) le_, (long long) ng, (long long) nq, (double) loop_bytes_ / 1048576.0,
+                      p1 ? " (taken with the first looped window: commit_p1, passes >= 1 on the real slots)" : "");
     return true;
 }
 
+// The loop's device buffers over `base` (null: only sized, nothing kept), their bytes: the stage's own rows, the ops' scratch, the replay
+// rows of the passes p >= 1 and, with commit_p1, pass 0's raw core K/V.
+uint64_t Verifier::loop_carve(void* base) {
+    using namespace basalt::kernels;
+    Bump b;
+    b.base = (uint8_t*) base;
+    const bool reps = base != nullptr;
+    const ModelGeometry& g = *g_;
+    const LoopDev& D = *loop_dev_;
+    const bool holds_cl = lb_ <= loop_cl_ && loop_cl_ < le_, holds_last = lb_ < loop_ch_ && loop_ch_ <= le_;
+    const int64_t MT = max_t_, C = g.ssm_conv_channels, HV = g.ssm_v_heads, ID = g.idx_key_dim;
+    loop_anchor_ = holds_cl ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
+    loop_s0_ = holds_last ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
+    loop_sp_ = holds_cl || holds_last ? b.take<float>((uint64_t) MT * g.hc * g.n_embd) : nullptr;
+    loop_scratch_ = b.take<uint8_t>(D.semantics == 2 ? loop_scratch_bytes((int) MT, D) : loop_scratch_bytes((int) MT));
+    loop_deltas_ = D.semantics == 2 ? b.take<float>(loop_deltas_bytes((int) MT) / sizeof(float)) : nullptr;
+    if (reps) loop_rep_.clear();
+    for (int p = 1; p < D.passes; ++p) {
+        LoopRep r;
+        r.qkv = b.take<float>((uint64_t) (loop_ng_ * MT * C)); r.h = b.take<float>((uint64_t) (loop_ng_ * MT * C));
+        r.gate = b.take<float>((uint64_t) (loop_ng_ * MT * HV)); r.beta = b.take<float>((uint64_t) (loop_ng_ * MT * HV));
+        r.idx = b.take<float>((uint64_t) (loop_nq_ * MT * ID));
+        if (reps) loop_rep_.push_back(r);
+    }
+    loop_kv_save_ = loop_p1_ ? b.take<float>((uint64_t) (loop_nq_ * 2 * MT * g.n_head_kv * g.head_dim)) : nullptr;
+    if (!reps) {
+        loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
+        loop_scratch_ = nullptr;
+        loop_deltas_ = nullptr;
+        loop_kv_save_ = nullptr;
+    }
+    return b.used;
+}
+
+bool Verifier::loop_mem(void* mem, std::string& err) {
+    if (loop_dev_ == nullptr) { err = "verify: loop_mem before set_loop"; return false; }
+    const OnDevice on_device(device_);
+    void* arena = mem;
+    if (arena == nullptr && cudaMalloc(&arena, loop_bytes_) != cudaSuccess) {
+        (void) cudaGetLastError();
+        err = "verify: the loop's device buffers (" + std::to_string(loop_bytes_ >> 20) + " MiB) do not fit";
+        return false;
+    }
+    loop_release();
+    cudaMemset(arena, 0, loop_bytes_);
+    loop_arena_ = arena;
+    loop_arena_owned_ = mem == nullptr;
+    (void) loop_carve(arena);
+    return true;
+}
+
+// The looped pieces' graphs (they hold the buffers' addresses) and the buffers (freed when loop_mem took them itself); set_loop's facts
+// stay, so loop_mem can take them again
 void Verifier::loop_release() {
     for (auto& kv : exec_lp_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
@@ -168,8 +190,9 @@ void Verifier::loop_release() {
     for (auto& kv : commit_lp_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     commit_lp_.clear();
-    if (loop_arena_) cudaFree(loop_arena_);
+    if (loop_arena_ && loop_arena_owned_) cudaFree(loop_arena_);
     loop_arena_ = nullptr;
+    loop_arena_owned_ = false;
     loop_anchor_ = loop_s0_ = loop_sp_ = nullptr;
     loop_scratch_ = nullptr;
     loop_deltas_ = nullptr;
@@ -306,7 +329,7 @@ bool Verifier::loop_plan(std::string& err) {
             x.out = kLpKeepOut; y.in = kLpKeep;
         } else if (y.v == x.v->next_ && y.a == x.b && x.b == x.v->le_) {
             x.out = kLpHandOut; y.in = kLpHandIn;
-        } else if (y.pass >= 1 && y.a == cl && x.b == ch) {
+        } else if (y.pass >= 1 && y.a == cl && x.b == ch && loop_back_ != nullptr) {
             x.out = kLpBackOut; y.in = kLpBack;
         } else {
             err = "verify: this stage split has no looped piece sequence (piece " + std::to_string(k) + " to " + std::to_string(k + 1) + ")";
@@ -377,6 +400,7 @@ void Verifier::loop_syn_dump(const std::vector<Verifier*>& st) {
 bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos,
                              const int* loop_slots, int S_loop, const int* keep_of, PoolMultiFn pool, void* user, int32_t* out,
                              std::string& err) {
+    if (loop_arena_ == nullptr) { err = "verify: a looped window before the loop's buffers are loaded (loop_mem)"; return false; }
     if (loop_dev_ == nullptr || (loop_n_sess_ <= 0 && !loop_p1_) || slots_.empty()) { err = "verify: a looped window needs set_loop and loop sessions"; return false; }
     if (S_loop < 1 || S_loop > S) { err = "verify: a looped window needs 1..S looped segments"; return false; }
     for (int s = 0; keep_of != nullptr && s < S; ++s) {
