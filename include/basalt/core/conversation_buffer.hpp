@@ -1,5 +1,6 @@
 #pragma once
 
+#include "basalt/core/diag.hpp"
 #include "basalt/platform/memory.hpp"
 
 #include <algorithm>
@@ -114,6 +115,27 @@ private:
         template <class U> NoInit(const NoInit<U>&) noexcept {}
         template <class U> void construct(U* p) { ::new (static_cast<void*>(p)) U; }
         template <class U, class... A> void construct(U* p, A&&... a) { ::new (static_cast<void*>(p)) U(std::forward<A>(a)...); }
+        // `--exp park_thp=1` (q4n-tune): a segment of 2 MiB or more is 2 MiB-aligned and hinted for transparent huge pages
+        // (platform::advise_hugepages, budgeted to the ready huge pages), so a park's first touch faults 2 MiB at a time.
+        // Read once per process, so an allocation and its release always take the same path.
+        static bool huge() {
+            static const bool on = exp_flag("park_thp", 0) != 0;
+            return on;
+        }
+        static constexpr size_t kHuge = 2u << 20;
+        T* allocate(size_t n) {
+            const size_t bytes = n * sizeof(T);
+            if (bytes < kHuge || !huge()) return std::allocator<T>::allocate(n);
+            const size_t rounded = (bytes + kHuge - 1) & ~(kHuge - 1);
+            void* p = basalt::platform::alloc_aligned(rounded, kHuge);
+            if (p == nullptr) throw std::bad_alloc();
+            basalt::platform::advise_hugepages(p, rounded);
+            return static_cast<T*>(p);
+        }
+        void deallocate(T* p, size_t n) {
+            if (n * sizeof(T) < kHuge || !huge()) std::allocator<T>::deallocate(p, n);
+            else basalt::platform::free_aligned(p);
+        }
     };
     using Segment = std::vector<uint8_t, NoInit<uint8_t>>;
     friend class ConversationSegmentPool;
