@@ -28,6 +28,13 @@ void Engine::save_profile(const char* why) {
                      why);
     else
         basalt::log::warn("basalt serve", "the expert profile was not saved: %s", e.c_str());
+    if (basalt::core::exp_flag("heat_all", 0) != 0) {   // the raw heat beside it: n_layers x n_expert f64
+        const std::string hp = o.expert_profile_save + ".heat";
+        if (FILE* f = std::fopen(hp.c_str(), "wb")) {
+            std::fwrite(heat.data(), sizeof(double), heat.size(), f);
+            std::fclose(f);
+        }
+    }
     profile_saved_at = Clock::now();
 }
 

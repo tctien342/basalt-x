@@ -735,7 +735,10 @@ int Engine::init_tiers() {
     if (usage_counts_wanted(o.adapt_every, o.adapt_swaps, all_experts_resident, multi_gpu, kv_floor))
         drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
 
-    if (!o.expert_profile_save.empty() && !all_experts_resident) {
+    // --exp heat_all=1: count the routing even with every expert resident (a profile ranked by heat, to balance
+    // the cards); off: as before, nothing is counted when all are resident
+    if (!o.expert_profile_save.empty() &&
+        (!all_experts_resident || basalt::core::exp_flag("heat_all", 0) != 0)) {
         if (drive.d.usage.empty() || host_res.empty())
             basalt::log::warn("basalt serve", "--expert-profile-save needs the adaptive tier (--adapt-every and "
                                  "--adapt-swaps above 0) and an expert profile: nothing will be saved");
