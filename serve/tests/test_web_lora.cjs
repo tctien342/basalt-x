@@ -35,6 +35,7 @@ assert.equal(L.canLoad(ad({ engine: { state: "unloaded" } }), false), true);
 assert.equal(L.canLoad(ad(), false), false);
 assert.equal(L.engineChip(ad()).level, "ok");
 assert.equal(L.engineChip(ad({ engine: { state: "retired" } })).level, "warn");
+assert.equal(L.engineChip(ad({ engine: { state: "retiring" } })).level, "warn");
 assert.equal(L.engineChip(ad({ engine: { state: "absent" } })).label, "not in engine");
 assert.equal(L.where({ source: { repo: "o/r", subfolder: "run4" } }), "o/r · run4");
 assert.equal(L.where({ source: { repo: "" } }), "local");

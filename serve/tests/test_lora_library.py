@@ -183,15 +183,21 @@ class Bits(unittest.TestCase):
         self.assertEqual(v["ab"].lora, 3)
 
     def test_status_parsing(self):
-        rows = ["name=multi bit=1 state=loaded pinned=0 bytes=1048576 idle_s=12 loads=2 load_ms=40 wait_ms=3",
-                "name=pi bit=2 state=unloaded pinned=1", "END"]
-        st = ll.parse_status(rows)
-        self.assertEqual(st["multi"], {"bit": 1, "state": "loaded", "pinned": False, "bytes": 1048576, "idle_s": 12, "loads": 2,
-                                       "load_ms": 40, "wait_ms": 3})
+        # the engine's reply as src/models/qwen4exp/serve/README.md ("The LoRA adapter pool") words it: one JSON line
+        line = ('{"lazy":true,"idle_s":600,"graph_drops":2,"adapters":[{"name":"multi","bit":1,"state":"loaded","pinned":false,"hidden":false,'
+                '"runnable":true,"bytes":1048576,"idle_s":12.0,"loads":2,"last_load_ms":40.5,"wait_ms":3.0,"modules":40,"devices":"0:1048576/1048576",'
+                '"kinds":"qkvo"},{"name":"pi","bit":3,"state":"unloaded","pinned":true,"hidden":false,"runnable":true,"bytes":0,"idle_s":1.0,'
+                '"loads":0,"last_load_ms":0.0,"wait_ms":0.0,"modules":40,"devices":"","kinds":"qkvo"},{"name":"old","bit":4,"state":"retiring",'
+                '"pinned":false,"hidden":false,"runnable":false,"bytes":5,"idle_s":9.0,"loads":1,"last_load_ms":1.0,"wait_ms":0.0,"modules":1,'
+                '"devices":"","kinds":"h"}]}')
+        st = ll.parse_status([line])
+        self.assertEqual(st["multi"], {"bit": 1, "state": "loaded", "pinned": False, "hidden": False, "runnable": True, "bytes": 1048576,
+                                       "idle_s": 12.0, "loads": 2, "load_ms": 40.5, "wait_ms": 3.0})
         self.assertTrue(st["pi"]["pinned"])
-        js = ll.parse_status([json.dumps({"adapters": [{"name": "a", "bit": 0, "state": "retired", "bytes": {"cuda0": 5, "cuda1": 7}}]})])
-        self.assertEqual((js["a"]["state"], js["a"]["bytes"]), ("retired", 12))
-        self.assertEqual(ll.info_lora({"a": {"bit": 1, "state": "retired"}, "b": {"bit": 0, "state": "loaded"}}), "b:r,a:x")
+        self.assertEqual(ll.info_lora(st), "_:x,multi:r,_:x,pi:r,old:x")                  # free bits keep their place
+        for bad in ([], ["END"], ["name=a bit=0 state=loaded"], ['{"adapters":[{"name":"a"}]}'], ["[]"]):
+            with self.assertRaises(ValueError):
+                ll.parse_status(bad)
 
 
 class RegistryFile(unittest.TestCase):
@@ -244,19 +250,22 @@ class MockEngine:
         self.sync()
 
     def sync(self):
-        self.info["lora"] = ",".join(f"{n}:{'x' if s == 'retired' else 'r'}" for n, s in self.items)
+        self.info["lora"] = ",".join("_:x" if s == "retired" else f"{n}:r" for n, s in self.items)      # a retired adapter's bit is free
 
     def lora_command(self, text, timeout=0):
         self.calls.append(text)
         w = text.split()
         if text == "LORA":
-            return [f"name={n} bit={i} state={s} pinned=0 bytes=1048576 idle_s=5 loads=1 load_ms=10 wait_ms=0" for i, (n, s) in enumerate(self.items)] + ["END"]
+            return [json.dumps({"lazy": True, "idle_s": 600, "graph_drops": 0, "adapters": [
+                {"name": n, "bit": i, "state": s, "pinned": False, "hidden": False, "runnable": True, "bytes": 1048576, "idle_s": 5.0, "loads": 1,
+                 "last_load_ms": 10.0, "wait_ms": 0.0, "modules": 40, "devices": "0:1/1", "kinds": "qkvo"}
+                for i, (n, s) in enumerate(self.items) if s != "retired"]})]
         if w[1] == "ADD":
             if self.fail_add:
                 raise ValueError("no free bit")
             self.items.append([w[2], "loaded"])
             self.sync()
-            return [f"OK bit={len(self.items) - 1}"]
+            return [f"OK added {w[2]} bit {len(self.items) - 1} bytes 1048576"]
         for item in self.items:
             if item[0] == w[2]:
                 item[1] = {"RETIRE": "retired", "LOAD": "loaded", "UNLOAD": "unloaded"}[w[1]]

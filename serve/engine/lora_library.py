@@ -14,10 +14,10 @@ hidden). `LoraLibrary` joins it with the engine's `LORA` status and runs the ope
 
 One operation (update, add, check) runs at a time, on its own thread; `describe()` shows its progress. The registry is written
 with a backup (`registry.json.<UTC>`) and an atomic rename. Engine commands go through `engine.lora_command(text, timeout)` (the
-pump's `LORA` reply lines, serve/engine/process.py); the fetch, audit, GGUF conversion, HTTP and canary calls are parameters so the
-flows run on a mock. Wire format the parser accepts (serve/README.md, "LORA commands"): the status as `LORA name=<n> bit=<i>
-state=loaded|unloaded|retired pinned=0|1 bytes=<n> idle_s=<n> loads=<n> load_ms=<n> wait_ms=<n>` lines closed by `LORA END`, or as
-one `LORA {json}` line; an error as `LORA ERR <why>`; ADD answers with `bit=<i>`.
+pump's one `LORA` reply line, serve/engine/process.py); the fetch, audit, GGUF conversion, HTTP and canary calls are parameters so the
+flows run on a mock. Wire format (src/models/qwen4exp/serve/README.md, "The LoRA adapter pool"): `LORA` answers one line
+`LORA {"adapters": [{name, bit, state loaded|unloaded|retiring, pinned, hidden, runnable, bytes, idle_s, loads, last_load_ms, wait_ms,
+...}]}`; LOAD, UNLOAD, ADD and RETIRE answer `LORA OK ...` (ADD: `OK added <name> bit <n> bytes <n>`); an error is `ERR LORA: <why>`.
 """
 from __future__ import annotations
 
@@ -145,49 +145,40 @@ def registry_auto_choices(registry=None) -> list[tuple[str, str]]:
 # ---- the engine's LORA status ----
 
 def parse_status(lines: list[str]) -> dict[str, dict]:
-    """The engine's `LORA` reply -> {name: {bit, state, pinned, bytes, idle_s, loads, load_ms, wait_ms}}. One JSON line
-    (an object with "adapters", or a list), or one `name=<n> key=value ...` line per adapter."""
-    rows = []
-    for line in lines:
-        s = line.strip()
-        if s in ("", "END"):
-            continue
-        if s[0] in "{[":
-            obj = json.loads(s)
-            rows += obj.get("adapters", []) if isinstance(obj, dict) else obj
-            continue
-        row = {}
-        for kv in s.split():
-            k, _, v = kv.partition("=")
-            row[k] = v
-        rows.append(row)
+    """The engine's `LORA` reply (one line, `LORA ` stripped: {"lazy", "idle_s", "graph_drops", "adapters": [{name, bit, state
+    loaded|unloaded|retiring, pinned, hidden, runnable, bytes, idle_s, loads, last_load_ms, wait_ms, modules, devices, kinds}]};
+    src/models/qwen4exp/serve/README.md, "The LoRA adapter pool") -> {name: {bit, state, pinned, hidden, runnable, bytes, idle_s,
+    loads, load_ms, wait_ms}}. ValueError for any other shape."""
+    text = " ".join(l.strip() for l in lines if l.strip())
+    try:
+        obj = json.loads(text)
+        rows = obj["adapters"]
+        if not isinstance(rows, list):
+            raise TypeError
+    except (ValueError, KeyError, TypeError):
+        raise ValueError(f"the engine's LORA status is not {{\"adapters\": [...]}}: {text[:120]!r}") from None
     out = {}
     for r in rows:
-        if not isinstance(r, dict) or not r.get("name"):
-            continue
-
-        def n(*keys):
-            for k in keys:
-                v = r.get(k)
-                if isinstance(v, bool):
-                    return int(v)
-                if isinstance(v, (int, float)):
-                    return v
-                if isinstance(v, str) and re.fullmatch(r"-?\d+(\.\d+)?", v):
-                    return float(v) if "." in v else int(v)
-            return None
-        raw = r.get("bytes")
-        total = sum(v for v in raw.values() if isinstance(v, (int, float))) if isinstance(raw, dict) else n("bytes")
-        out[str(r["name"])] = {"bit": n("bit"), "state": str(r.get("state") or "unknown"), "pinned": bool(n("pinned")),
-                               "bytes": total, "idle_s": n("idle_s", "idle"), "loads": n("loads"),
-                               "load_ms": n("load_ms", "last_load_ms"), "wait_ms": n("wait_ms", "total_wait_ms")}
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("bit"), int):
+            raise ValueError(f"the engine's LORA status has an adapter without name and bit: {str(r)[:120]!r}")
+        out[r["name"]] = {"bit": r["bit"], "state": str(r.get("state")), "pinned": bool(r.get("pinned")), "hidden": bool(r.get("hidden")),
+                          "runnable": bool(r.get("runnable")), "bytes": r.get("bytes"), "idle_s": r.get("idle_s"), "loads": r.get("loads"),
+                          "load_ms": r.get("last_load_ms"), "wait_ms": r.get("wait_ms")}
     return out
 
 
 def info_lora(status: dict[str, dict]) -> str:
-    """INFO `lora=` text from a status: names in bit order, `:r` runs, `:x` retired."""
-    items = sorted((v["bit"], k, v["state"]) for k, v in status.items() if v.get("bit") is not None)
-    return ",".join(f"{k}:{'x' if s == 'retired' else 'r'}" for _, k, s in items)
+    """INFO `lora=` text from a status, as the engine prints it: one item per bit in bit order, `name:r` runs, `name:-` given but not
+    run, `name:x` retiring, `_:x` a free bit."""
+    by_bit = {v["bit"]: (k, v) for k, v in status.items()}
+    items = []
+    for bit in range(max(by_bit, default=-1) + 1):
+        if bit not in by_bit:
+            items.append("_:x")
+        else:
+            name, v = by_bit[bit]
+            items.append(f"{name}:{'x' if v['state'] == 'retiring' else 'r' if v.get('runnable') else '-'}")
+    return ",".join(items)
 
 
 # ---- the canary ----
@@ -521,7 +512,7 @@ class LoraLibrary:
 
     def _add_engine(self, name: str, file: str, pinned: bool) -> int:
         reply = self.cmd(f"LORA ADD {name} {file}" + (" pin" if pinned else ""), 300.0)
-        m = re.search(r"bit=(\d+)", " ".join(reply))
+        m = re.search(r"\bbit[ =](\d+)", " ".join(reply))
         if not m:
             raise RuntimeError(f"LORA ADD answered {reply!r}, no bit")
         return int(m.group(1))

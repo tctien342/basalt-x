@@ -31,7 +31,7 @@ function engineChip(a) {
   const s = a.engine && a.engine.state;
   if (s === "loaded") return { label: T("lora.loaded", "loaded"), level: "ok" };
   if (s === "unloaded") return { label: T("lora.unloaded", "unloaded"), level: "" };
-  if (s === "retired") return { label: T("lora.retired", "retired"), level: "warn" };
+  if (s === "retired" || s === "retiring") return { label: T("lora.retired", "retired"), level: "warn" };
   return { label: s === "absent" ? T("lora.absent", "not in engine") : T("lora.notServed", "not served"), level: "" };
 }
 const statusLevel = s => s === "live" ? "ok" : s === "testing" ? "warn" : s === "rejected" ? "err" : "";
