@@ -158,7 +158,8 @@ public:
     /// The LoRA pool's hot ADD (serve/lora_pool.cpp): whether this stage can take an adapter with modules in `layers` (it has the row
     /// masks and scratch of a stage that had adapters at the start), the adapter sets again from the changed layouts, and every captured
     /// graph dropped (they carry the old tables' kernel parameters; they capture again on use).  Between windows, nothing in flight.
-    bool lora_accepts(const std::vector<int64_t>& layers, std::string& err) const;
+    /// `experts`: `layers` carry routed-expert modules (kinds 14 / 15): a stage that runs one of them must also pass xlora_accepts.
+    bool lora_accepts(const std::vector<int64_t>& layers, std::string& err, bool experts = false) const;
 
     void lora_refresh();
     void lora_drop_graphs();

@@ -295,8 +295,11 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
     if (const std::string why = basalt::models::qwen4exp::lora::read(g, name, file, bit, -1, r); !why.empty()) return refuse("LORA ADD " + name + ": " + why);
     if (!r.runnable) return refuse("LORA ADD " + name + ": this build does not run " + r.not_run);
     std::vector<K::LoraModuleHost> mods = std::move(r.layers);
-    std::vector<int64_t> layers;
-    for (const K::LoraModuleHost& m : mods) layers.push_back(m.layer);
+    std::vector<int64_t> layers, xl_layers;   // (xl_layers: the layers with routed-expert modules, which a stage must run on every tier)
+    for (const K::LoraModuleHost& m : mods) {
+        layers.push_back(m.layer);
+        if (m.kind >= 14) xl_layers.push_back(m.layer);
+    }
     for (K::LoraHeadHost& h : r.heads) {
         K::LoraModuleHost m;
         m.kind = 0; m.layer = -1; m.bit = bit; m.rank = h.rank; m.in = (int) g.n_embd; m.out = (int) r.head_vocab; m.scale = h.scale;
@@ -306,7 +309,7 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
     }
     const std::vector<basalt::core::Verifier*> vs = lora_verifiers();
     for (basalt::core::Verifier* v : vs)
-        if (!v->lora_accepts(layers, e)) return refuse("LORA ADD " + name + ": " + e);
+        if (!v->lora_accepts(layers, e) || !v->lora_accepts(xl_layers, e, true)) return refuse("LORA ADD " + name + ": " + e);
     if (!kv_drain(e)) return refuse("LORA ADD " + name + ": " + e);   // no window or prompt chunk is in flight from here
     bool changed = false;
     const bool ok = K::lora_pool_add(std::move(mods), bit, e, changed);

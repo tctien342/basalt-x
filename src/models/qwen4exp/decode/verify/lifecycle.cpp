@@ -227,13 +227,21 @@ void Verifier::give_back() {
 }
 
 // ---- the LoRA pool's hot ADD
-bool Verifier::lora_accepts(const std::vector<int64_t>& layers, std::string& err) const {
+bool Verifier::lora_accepts(const std::vector<int64_t>& layers, std::string& err, bool experts) const {
     if (g_ == nullptr) return true;
     for (const int64_t l : layers)
         if (l >= lb_ && l < le_ && lora_rows_d_ == nullptr) {
             err = "the stage of layers [" + std::to_string(lb_) + ", " + std::to_string(le_) + ") started without adapters (no row masks)";
             return false;
         }
+    if (experts)
+        for (const int64_t l : layers)
+            if (l >= lb_ && l < le_) {
+                std::string why;
+                if (xlora_accepts(why)) break;
+                err = "expert adapter on the stage of layers [" + std::to_string(lb_) + ", " + std::to_string(le_) + "): " + why;
+                return false;
+            }
     return true;
 }
 
