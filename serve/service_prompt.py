@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
-from serve import mini_batch
+from serve import auto_route, mini_batch
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
@@ -397,6 +397,23 @@ class ServicePrompt:
         n = len(head)
         return n if 0 < n < len(prompt) and list(prompt[:n]) == list(head) else None
 
+    def route(self, messages, tools) -> dict | None:
+        """An `auto` request (its alias has a `router`, serve/auto_route.py): ask the decision which alias answers it and bind that
+        one as `request_ctx.routed` (its adapters and context). Returns the route's note for the done line, None for any other alias."""
+        self.request_ctx.__dict__.pop("routed", None)
+        v = self.variants().get(self.request_model)
+        if v is None or v.route is None or v.refused is not None or getattr(self.request_ctx, "routing", False):
+            return None
+        self.request_ctx.routing = True       # the decision's own prompt is never routed
+        try:
+            alias, note = auto_route.choose(self, v, messages, tools)
+        finally:
+            self.request_ctx.routing = False
+        self.request_ctx.routed = alias
+        self.accounting.prom.note_route(v.name, alias, note["fallback"], note["ms"] / 1000.0)
+        print(auto_route.log_line(v.name, note), flush=True)
+        return note
+
     def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
@@ -405,10 +422,11 @@ class ServicePrompt:
         with the private helper's instructions and offers its tool after the client's; "python" adds python items."""
         self.embeddings.path = None
         self.request_ctx.__dict__.pop("prepared", None)
+        route = self.route(messages, tools)
         kwargs = self.thinking_kwargs(kwargs)
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
-        prepared = {"reasoning_effort": effort}
+        prepared = {"reasoning_effort": effort, **({"route": route} if route else {})}
         if mini and self.thinking_on(effective):
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"

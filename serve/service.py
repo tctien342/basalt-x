@@ -797,6 +797,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 "timings": timings, "reasoning_tokens": thinking_n, "prompt_tokens": len(ids)}
         if guard_terminated:
             done["loop_guard"] = "terminated"
+        if prepared.get("route"):
+            done["route"] = prepared["route"]
         if stops is not None and stops.hit is not None:
             done["stop_sequence"] = stops.hit
         if markup_retried is not None:

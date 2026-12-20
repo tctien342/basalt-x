@@ -457,6 +457,9 @@ def load_config_file(path: str, ap: argparse.ArgumentParser, errors: list[str] |
                     entry_engine[name] = engine_words(key, value)
             except ValueError as e:
                 refuse(e)
+        for al in plan.aliases.values() if plan is not None else ():       # an auto alias asks one of this entry's decision arms
+            if al.route is not None and (decisions is None or al.route.arm not in decisions.arms):
+                refuse(ValueError(f'{where}.aliases.{al.name}.router.arm: {al.route.arm!r} is not an arm of this entry\'s "decisions"'))
         argv = [w for k, words in shared_model.items() if k not in entry_model for w in words]
         argv += [w for words in entry_model.values() for w in words]
         s_words = [w for k, words in shared_engine.items() if k not in entry_engine for w in words]

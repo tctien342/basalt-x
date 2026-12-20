@@ -4,6 +4,7 @@ from __future__ import annotations
 import collections
 import threading
 import time
+from dataclasses import replace
 
 from serve.engine.mock import Engine
 from serve.frontend import LITERAL_TAGS, ChatTemplate
@@ -327,12 +328,25 @@ class ServiceCore:
             if self.ucen_name is not None:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
         info = getattr(self.engine, "info", None) or {}
-        return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
-                        getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)))
+        out = variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
+                       getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)))
+        for name, v in out.items():     # an auto alias needs its decision arm served
+            if v.route is not None and v.refused is None:
+                arm = None
+                try:
+                    arm = self.decisions.arm(v.route.arm) if self.decisions is not None else None
+                except ValueError:
+                    pass
+                served = out.get(arm.alias) if arm is not None else None
+                if served is None or served.refused is not None:
+                    why = "no decisions arm " + repr(v.route.arm) if served is None else f"its decision arm is not served: {served.refused}"
+                    out[name] = replace(v, refused=why)
+        return out
 
-    def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True, rope=True and pfbase=<bits> as it names them."""
-        v = self.variants().get(self.request_model)
+    def request_adapter(self, name: str | None = None) -> dict:
+        """The engine keywords of this request's alias (or of the alias `name`): ucen=True, lora=<mask>, loop=True, rope=True and
+        pfbase=<bits> as it names them."""
+        v = self.variants().get(name or self.effective_model)
         if v is None:
             return {}
         return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
@@ -347,7 +361,7 @@ class ServiceCore:
     def request_context(self) -> int:
         """The context this request's alias may reach: the engine's, capped by its RoPE profile (the engine's own when the
         engine reports no profiles)."""
-        v = self.variants().get(self.request_model)
+        v = self.variants().get(self.effective_model)
         ctx_for = getattr(self.engine, "context_for", None)
         return ctx_for(bool(v and v.rope)) if ctx_for is not None else self.engine.max_context
 
@@ -355,6 +369,17 @@ class ServiceCore:
     def request_model(self) -> str:
         """Name bound by the HTTP handler on this request's thread, never a Service-wide switch."""
         return getattr(self.request_ctx, "model", self.model)
+
+    @property
+    def effective_model(self) -> str:
+        """The alias whose adapters this request runs: the one an `auto` alias chose (`request_ctx.routed`), else its own."""
+        return getattr(self.request_ctx, "routed", None) or self.request_model
+
+    @property
+    def status_model(self) -> str:
+        """The model name of the request's status row: `auto` shows `auto→<chosen alias>`."""
+        routed = getattr(self.request_ctx, "routed", None)
+        return f"{self.request_model}→{routed}" if routed else self.request_model
 
     def served_names(self) -> list[str]:
         """The model names a request may use: the one /v1/models lists, and the model file's own name."""

@@ -23,7 +23,7 @@ import math
 import os
 import re
 import struct
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 import numpy as np
@@ -68,12 +68,22 @@ class Adapter:
 
 
 @dataclass(frozen=True)
+class Route:
+    """An `auto` alias: the decision that picks, per request, which of `choices` (alias, about) runs it."""
+    arm: str                    # the decisions arm that asks
+    choices: tuple[tuple[str, str], ...]
+    threshold: float = 0.35     # the top choice needs this much confidence, else the first choice (the default) runs
+    timeout_s: float = 3.0
+
+
+@dataclass(frozen=True)
 class Alias:
     name: str
     adapters: tuple[str, ...]
     hidden: bool = False
     defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
     prefill: str = ""           # "base": the prompt is read by the base model; "ucen": by ucen alone; "": by every adapter
+    route: Route | None = None  # an `auto` alias (config `{"router": {...}}`): it has no adapters of its own
 
 
 @dataclass
@@ -102,6 +112,36 @@ def alias_defaults(name: str, spec) -> tuple[tuple[str, object], ...]:
         elif isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
             raise AdapterError(f"aliases.{name}.defaults.{k}: a number")
     return tuple(sorted(spec.items()))
+
+
+ROUTER_KEYS = ("arm", "choices", "threshold", "timeout_s")
+MAX_CHOICES, MAX_ABOUT = 26, 400
+
+
+def parse_route(name: str, spec) -> Route:
+    """An alias's `router`: {"arm": ARM, "choices": [[alias, about], ...], "threshold": 0..1, "timeout_s": > 0}."""
+    here = f"aliases.{name}.router"
+    if not isinstance(spec, dict) or set(spec) - set(ROUTER_KEYS):
+        raise AdapterError(f'{here}: an object of {", ".join(ROUTER_KEYS)}')
+    arm, choices = spec.get("arm"), spec.get("choices")
+    if not isinstance(arm, str) or not arm.strip():
+        raise AdapterError(f'{here}.arm: the name of a decisions arm')
+    if not isinstance(choices, list) or not 2 <= len(choices) <= MAX_CHOICES:
+        raise AdapterError(f"{here}.choices: 2 to {MAX_CHOICES} pairs of [alias, about]")
+    pairs = []
+    for c in choices:
+        if not (isinstance(c, list) and len(c) == 2 and all(isinstance(x, str) and x.strip() for x in c)) \
+                or len(c[1]) > MAX_ABOUT:
+            raise AdapterError(f"{here}.choices: each is [alias, about] (about: text of at most {MAX_ABOUT} characters)")
+        pairs.append((c[0], c[1]))
+    if len({a for a, _ in pairs}) != len(pairs):
+        raise AdapterError(f"{here}.choices: an alias named twice")
+    threshold, timeout = spec.get("threshold", 0.35), spec.get("timeout_s", 3.0)
+    if isinstance(threshold, bool) or not isinstance(threshold, (int, float)) or not 0 <= threshold <= 1:
+        raise AdapterError(f"{here}.threshold: a number from 0 to 1")
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or not math.isfinite(timeout) or timeout <= 0:
+        raise AdapterError(f"{here}.timeout_s: a number above 0")
+    return Route(arm, tuple(pairs), float(threshold), float(timeout))
 
 
 def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
@@ -135,11 +175,15 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden, defaults, prefill = False, (), ""
+        hidden, defaults, prefill, route = False, (), "", None
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden", "defaults", "prefill"} or not isinstance(spec.get("hidden", False), bool):
+            if set(spec) - {"adapters", "hidden", "defaults", "prefill", "router"} or not isinstance(spec.get("hidden", False), bool):
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
-                                   f'"defaults": {{...}}, "prefill": "base" | "ucen"}}')
+                                   f'"defaults": {{...}}, "prefill": "base" | "ucen", "router": {{...}}}}')
+            if "router" in spec:
+                if set(spec) & {"adapters", "prefill", "hidden"}:
+                    raise AdapterError(f"aliases.{name}: a router alias has no adapters, prefill or hidden")
+                route = parse_route(name, spec["router"])
             defaults = alias_defaults(name, spec.get("defaults", {}))
             prefill = spec.get("prefill", "")
             if prefill not in ("", "base", "ucen"):
@@ -158,7 +202,13 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
             raise AdapterError(f'aliases.{name}.prefill "ucen": the alias has no ucen adapter')
         if prefill == "ucen" and all(plan.adapters[x].kind == "ucen" for x in spec):
             raise AdapterError(f'aliases.{name}.prefill "ucen": the alias has no lora adapter to decode apart')
-        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, prefill)
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, prefill, route)
+    for al in plan.aliases.values():
+        for choice, _ in (al.route.choices if al.route else ()):
+            if choice not in plan.aliases:
+                raise AdapterError(f"aliases.{al.name}.router.choices: no alias {choice!r}")
+            if choice == al.name or plan.aliases[choice].route is not None:
+                raise AdapterError(f"aliases.{al.name}.router.choices: {choice!r} is a router alias or itself")
     return plan
 
 
@@ -178,6 +228,7 @@ class Variant:
     rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
     pfbase: int = 0             # the engine's `pfbase=` bits: 1 the lora adapters, 2 ucen decode only (the prompt is read without them)
+    route: Route | None = None  # an `auto` alias: the decision that picks the alias that runs a request
 
 
 def lora_info(info: dict) -> dict[str, bool]:
@@ -224,7 +275,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
     without them has no such name. A `prefill` alias sends `pfbase=` (its decode-only adapters: the base prompt read, see
     `Alias.prefill`) and its `kv` leaves those adapters out; it is refused by an engine that reports INFO without
-    `pfbase=1`, has no `:looped` run, and keeps its pfbase in `NAME-512k`."""
+    `pfbase=1`, has no `:looped` run, and keeps its pfbase in `NAME-512k`. An alias with a `router` (`Variant.route`) is a plain
+    base variant with no `:looped` or `-512k`; it is refused while any alias it chooses among is."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
     out = {}
@@ -254,8 +306,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
         if pfbase and info and not pfbase_info(info) and why is None:
             why = "this engine does not read prompts apart from the decode adapters"     # before INFO: taken as served
         out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults,
-                               pfbase=pfbase)
-        if not al.hidden:
+                               pfbase=pfbase, route=al.route)
+        if not al.hidden and al.route is None:
             depth = loop_info(info) if info else loop_depth
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
             if pfbase:
@@ -267,6 +319,11 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                                               al.defaults, pfbase)
                 out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
                                                        looped, depth, 1, al.defaults, pfbase)   # the run's YaRN scaling and the loop: both bits
+    for name, v in list(out.items()):       # an auto alias is served while every alias it chooses among is
+        if v.route is not None and v.refused is None:
+            bad = next((f"{c!r}: {out[c].refused}" for c, _ in v.route.choices if out[c].refused is not None), None)
+            if bad:
+                out[name] = replace(v, refused=f"the choice alias {bad}")
     return out
 
 

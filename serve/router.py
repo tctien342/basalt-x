@@ -271,7 +271,8 @@ class Router(RouterStatus):
             for v in svc.variants().values():
                 if v.name != svc.model and not v.hidden and v.refused is None:
                     rows.append({**by_name[svc.model], "id": v.name, "adapters": list(v.adapters),
-                                 **({"loop": v.loop} if v.loop else {})})
+                                 **({"loop": v.loop} if v.loop else {}),
+                                 **({"routes": [a for a, _ in v.route.choices]} if v.route else {})})
         return rows
 
     def _row(self, svc) -> dict:

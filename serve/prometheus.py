@@ -56,6 +56,19 @@ class PromStats:
         self.finished: dict[str, int] = {}
         self.drafts_offered = 0
         self.drafts_accepted = 0
+        self.route_lock = threading.Lock()
+        self.routes: dict[tuple[str, str], int] = {}              # (auto alias, chosen alias) -> requests
+        self.route_fallbacks: dict[str, int] = {}                 # why the default ran -> requests
+        self.route_seconds = [0.0, 0]                             # the decisions' time, their count
+
+    def note_route(self, alias: str, choice: str, fallback: str | None, seconds: float) -> None:
+        """One `auto` request routed (serve/auto_route.py)."""
+        with self.route_lock:
+            self.routes[(alias, choice)] = self.routes.get((alias, choice), 0) + 1
+            if fallback:
+                self.route_fallbacks[fallback] = self.route_fallbacks.get(fallback, 0) + 1
+            self.route_seconds[0] += seconds
+            self.route_seconds[1] += 1
 
     def record(self, *, finish: str, ttft_s: float | None, duration_s: float | None,
                decode_ms: float | None, output_tokens: int,
@@ -88,7 +101,18 @@ class PromStats:
             "finished": dict(self.finished),
             "drafts_offered": self.drafts_offered,
             "drafts_accepted": self.drafts_accepted,
+            **self._route_snapshot(),
         }
+
+    def _route_snapshot(self) -> dict:
+        with self.route_lock:
+            if not self.routes:
+                return {}
+            nested: dict[str, dict[str, int]] = {}
+            for (alias, choice), n in self.routes.items():
+                nested.setdefault(alias, {})[choice] = n
+            return {"routes": nested, "route_fallbacks": dict(self.route_fallbacks),
+                    "route_seconds": tuple(self.route_seconds)}
 
 
 class Peaks:
@@ -294,6 +318,16 @@ def render_prometheus(entries: list[tuple[dict, dict]]) -> str:
             b.add("basalt_requests_finished_total", "counter", "Count of finished requests by finish reason.",
                   ml + [("finished_reason", reason)], count)
 
+        for alias, chosen in sorted((p.get("routes") or {}).items()):
+            for choice, count in sorted(chosen.items()):
+                b.add("basalt_auto_route_total", "counter", "Requests of an auto alias by the alias its decision chose.",
+                      ml + [("alias", alias), ("choice", choice)], count)
+        for reason, count in sorted((p.get("route_fallbacks") or {}).items()):
+            b.add("basalt_auto_route_fallback_total", "counter", "Auto requests that ran the default choice, by reason.",
+                  ml + [("reason", reason)], count)
+        if p.get("route_seconds"):
+            b.add("basalt_auto_route_seconds_sum", "counter", "Time the auto decisions took, in seconds.", ml, p["route_seconds"][0])
+            b.add("basalt_auto_route_seconds_count", "counter", "Auto decisions made.", ml, p["route_seconds"][1])
         b.add("basalt_draft_tokens_total", "counter",
               "Total number of speculative draft tokens proposed.", ml, int(p.get("drafts_offered") or 0))
         b.add("basalt_draft_tokens_accepted_total", "counter",
