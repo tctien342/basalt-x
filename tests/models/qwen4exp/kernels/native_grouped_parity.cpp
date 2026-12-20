@@ -1066,7 +1066,7 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
             }
     }
     const bool bad = bad_plain || bad_gu || bad_dy || bad_tier || bad_dy_untouched || same_as_base || bad_hit || bad_add ||
-                     nflag == 0 || nplain == 0 || hit_sum_g != nflag;
+                     nflag == 0 || (nplain == 0 && T > 1) || hit_sum_g != nflag;   // (T 1: all entries may be flagged)
     std::printf("xl %s/%s ff %d T %d pool %d: %d entries (%zu flagged): plain rows %zu differ, dy of plain %zu written, gate/up vs ref %zu, "
                 "dy vs ref %zu, tiers (host slices, peer items) %zu differ, heat %zu/%zu (%zu), flagged rows equal to base %zu, xl_add %zu: %s\n",
                 name_of(gu), name_of(dt), ff, T, pool, ne, nflag, bad_plain, bad_dy_untouched, bad_gu, bad_dy, bad_tier, hit_sum_g,
