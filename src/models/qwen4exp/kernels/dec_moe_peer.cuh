@@ -226,6 +226,7 @@ __global__ void __launch_bounds__(kDmThreads, TILE ? 2 : 4) dm_peer_kernel(DmPee
             if (tid == 0) sm.ntile = dm_tile_count(sm);
             __syncthreads();
         }
+        w.st = a.stamps_m != nullptr && blockIdx.x == 0 ? a.stamps_m + (size_t) s * 8 : nullptr;
         if (!bad && !big) {
             if constexpr (TILE)
                 dm_tile_experts(std::bool_constant<TILE>{}, sm, (const uint16_t*) xq, a.lay[layer], (uint16_t*) gate, a.rows_m,

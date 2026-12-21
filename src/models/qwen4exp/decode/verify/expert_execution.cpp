@@ -133,6 +133,12 @@ void Verifier::dm_stamps() {
             d.st_ns[3] += (double) (e - t2);
             prev = e;
             ++d.st_served;
+            const unsigned long long t5 = st[s * 8 + 5], t6 = st[s * 8 + 6];
+            if (t5 > t2 && t6 >= t5 && t3 >= t6) {   // block 0's gate/up, its wait for its first down item, its down, the last block's tail
+                d.st_split[0] += (double) (t5 - t2); d.st_split[1] += (double) (t6 - t5); d.st_split[2] += (double) (t3 - t6);
+                d.st_split[3] += t4 > t3 ? (double) (t4 - t3) : 0.0;
+                ++d.st_split_n;
+            }
             d.st_tok += d.h_ring[s].n_tok;
             d.st_peer += d.h_ring[s].n_peer;
         }
@@ -145,6 +151,14 @@ void Verifier::dm_stamps() {
                       (long long) d.st_windows, d.st_ns[0] / w / 1e6, d.st_ns[1] / w / 1e6, d.st_ns[2] / w / 1e6,
                       d.st_ns[3] / w / 1e6, d.st_rings / w, d.st_served / w, d.st_tok / sv, d.st_peer / sv,
                       d.st_ns[3] / sv / 1e3);
+    if (d.st_split_n > 0) {
+        const double n = (double) d.st_split_n;
+        basalt::log::info("basalt verify", "peer expert pass over %lld rings (us a ring, block 0): gate/up %.1f, down wait %.1f, down %.1f, "
+                          "last block's tail %.1f", (long long) d.st_split_n, d.st_split[0] / n / 1e3, d.st_split[1] / n / 1e3,
+                          d.st_split[2] / n / 1e3, d.st_split[3] / n / 1e3);
+    }
+    for (double& x : d.st_split) x = 0.0;
+    d.st_split_n = 0;
     for (double& x : d.st_ns) x = 0.0;
     d.st_windows = d.st_rings = d.st_served = d.st_tok = d.st_peer = 0;
 }

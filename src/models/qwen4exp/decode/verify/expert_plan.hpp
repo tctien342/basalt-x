@@ -68,7 +68,8 @@ struct DecMoe {
     unsigned long long* h_st = nullptr; unsigned long long* m_st = nullptr;
     // --exp dm_numa=1: the buffers placed on a node (mapped_node): their lengths, 0 for a cudaHostAlloc'ed one
     size_t numa_ring = 0, numa_xq = 0, numa_w = 0, numa_rows = 0;
-    double st_ns[4] = {};
+    double st_ns[4] = {}, st_split[4] = {};   ///< st_split: gate/up, down wait, down, tail (rings with [5] and [6])
+    int64_t st_split_n = 0;
     int64_t st_windows = 0, st_rings = 0, st_served = 0, st_tok = 0, st_peer = 0;
     /// a further peer card: its own residency, ring, doorbell and done word ([0], [16], [32] of h_w as the first's)
     /// and its own persistent window; the FFN input's q8_1 rows and the rows it writes are the first peer's.  With

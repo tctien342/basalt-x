@@ -50,6 +50,7 @@ struct DmWatch {
     uint32_t ring = 0;
     int layer = 0, n_tok = 0, n = 0;
     const int32_t* hdr_ids = nullptr;                      // the device copy of the ring's ids (the record's checksum)
+    unsigned long long* st = nullptr;                      // --exp peer_stamps: block 0's stamp row of the ring ([5], [6]), or null
 };
 
 __device__ __forceinline__ unsigned long long dm_now() {
@@ -189,6 +190,7 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
             }
             __syncthreads();
             if (sm.stop) return;
+            if (g_waited < 0 && watch != nullptr && watch->st != nullptr && tid == 0) watch->st[6] = dm_now();
             g_waited = g;
         }
         // a group of more entries than hq holds runs as tiles of kDmTileEnt entries: every entry's rows are its own dot
@@ -282,6 +284,7 @@ __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeE
             default: break;
         }
     }
+    if (watch != nullptr && watch->st != nullptr && threadIdx.x == 0) watch->st[5] = dm_now();
     switch (L.d_type) {
 #define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch); break;
         DM_D_FMTS(DM_D_CASE)
