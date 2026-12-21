@@ -753,10 +753,11 @@ int Engine::init_tiers() {
     // the cards); off: as before, nothing is counted when all are resident
     if (!o.expert_profile_save.empty() &&
         (!all_experts_resident || basalt::core::exp_flag("heat_all", 0) != 0)) {
-        if (drive.d.usage.empty() || host_res.empty())
-            basalt::log::warn("basalt serve", "--expert-profile-save needs the adaptive tier (--adapt-every and "
-                                 "--adapt-swaps above 0) and an expert profile: nothing will be saved");
-        else
+        if (drive.d.usage.empty() || host_res.empty()) {
+            if (basalt::core::exp_flag("heat_only", 0) == 0 || host_res.empty())   // (heat_only counts below instead)
+                basalt::log::warn("basalt serve", "--expert-profile-save needs the adaptive tier (--adapt-every and "
+                                     "--adapt-swaps above 0) and an expert profile: nothing will be saved");
+        } else
             heat.assign(drive.d.usage.size(), 0.0);
     }
     // --exp heat_only=1 (with --expert-profile-save): the decode routing is counted into heat_counts (not `usage`,
