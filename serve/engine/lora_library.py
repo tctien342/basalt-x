@@ -506,10 +506,10 @@ class LoraLibrary:
         ads = list(al.get("adapters") or [])
         live = set(getattr(plan, "aliases", {}) or {}) if plan is not None else set()
         served = status in SERVED and (name in live if live else True)
-        return {"name": name, "adapters": ads, "display": al.get("display") or "", "purpose": al.get("purpose") or "",
-                "about": al.get("about") or "", "trigger": al.get("trigger") or "", "guard": al.get("guard") or "",
-                "status": status, "hidden": bool(al.get("hidden")) or status == "testing", "looped": al.get("looped") is True,
-                "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
+        return {"name": name, "adapters": ads, "weights": dict(al.get("weights") or {}), "display": al.get("display") or "",
+                "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
+                "guard": al.get("guard") or "", "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
+                "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "served": served, "protected": alias_protection(reg, name)}
 
@@ -529,7 +529,7 @@ class LoraLibrary:
         errors, warnings = [], []
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
-        allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped"}
+        allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -569,6 +569,38 @@ class LoraLibrary:
                 errors.append(f"adapter {ident!r} does not exist")
             elif e.get("status") not in SERVED:
                 errors.append(f"adapter {ident!r} is not served (status {e.get('status')})")
+        if "weights" in spec:
+            raw_w = spec["weights"]
+            if not isinstance(raw_w, dict):
+                errors.append("weights: an object {adapter: number}")
+                raw_w = {}
+        elif current is not None and isinstance(current.get("weights"), dict):
+            raw_w = {k: v for k, v in current["weights"].items() if k in unique}   # dropped adapters lose their weight
+        else:
+            raw_w = {}
+        clean_w = {}
+        for k, v in raw_w.items():
+            if not isinstance(k, str) or k not in unique:
+                errors.append(f"weights: {k!r} is not one of the alias's adapters")
+                continue
+            e = reg["adapters"].get(k)
+            if e is not None and e.get("kind") == "ucen":
+                errors.append(f"weights.{k}: a ucen adapter has no weight")
+                continue
+            if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                errors.append(f"weights.{k}: a number")
+                continue
+            if not 0.0 <= float(v) <= 4.0:
+                errors.append(f"weights.{k}: outside [0, 4]")
+                continue
+            w = float(v)
+            if w == 1.0:
+                continue
+            if w > 1.5:
+                warnings.append(f"adapter {k!r}: weight {self._num_text(w)} is above 1.5 and may degrade output")
+            if w == 0.0:
+                warnings.append(f"adapter {k!r}: weight 0 turns the adapter off")
+            clean_w[k] = w
         lm_head, routed, ranks = [], [], {}
         for ident in unique:
             e = reg["adapters"].get(ident)
@@ -669,6 +701,8 @@ class LoraLibrary:
                      "status": status, "adapter_check": "OK", "routing_mode": "explicit", "auto_eligible": "no",
                      "about": vals["about"] or vals["purpose"], "trigger": vals["trigger"], "guard": "",
                      "defaults": {}, "looped": bool(looped), "prefill": "ucen" if "ucen" in unique else "base"}
+            if clean_w:
+                entry["weights"] = clean_w
         elif current is not None:
             entry = copy.deepcopy(current)
             entry["adapters"] = list(unique)
@@ -678,8 +712,12 @@ class LoraLibrary:
             entry["status"] = status
             entry["looped"] = bool(looped)
             entry["prefill"] = "ucen" if "ucen" in unique else "base"
+            if clean_w:
+                entry["weights"] = clean_w
+            else:
+                entry.pop("weights", None)
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
-                "adapters": list(unique), "status": status, "hidden": hidden, "looped": bool(looped),
+                "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 
     def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:

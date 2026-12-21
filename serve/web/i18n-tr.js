@@ -520,6 +520,8 @@ window.BASALT_LOCALES.tr = {
   "aliases.thinking": "Reasoning",
   "aliases.thinkingStatus": "Generating…",
   "aliases.valid": "OK · {rank}",
+  "aliases.logEmpty": "Henüz yok. Bu takma adı denemek için bir istem gönderin.",
+  "aliases.weight": "{id} ağırlığı",
   "lora.absent": "not in engine",
   "lora.adding": "Adding {id}",
   "lora.checked": "Checked {when}",

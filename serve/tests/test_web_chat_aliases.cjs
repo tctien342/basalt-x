@@ -92,10 +92,19 @@ function boot({ llm, net }) {
   assert.deepEqual(sch("delete_alias").required, ["name"]);
   assert.deepEqual(sch("test_alias").required, ["name", "prompt"]);
   assert.deepEqual(Object.keys(sch("test_alias").properties).sort(), ["compare_base", "max_tokens", "name", "prompt"]);
-  assert.deepEqual(Object.keys(sch("validate_alias").properties).sort(), ["about", "adapters", "display", "name", "purpose", "status"]);
+  assert.deepEqual(Object.keys(sch("validate_alias").properties).sort(), ["about", "adapters", "display", "name", "purpose", "status", "weights"]);
+  for (const n of ["validate_alias", "create_alias", "update_alias"]) {
+    const w = sch(n).properties.weights;
+    assert.equal(w.type, "object", `${n} weights schema`);
+    assert.deepEqual(w.additionalProperties, { type: "number", minimum: 0, maximum: 4 });
+    assert.match(w.description, /0, 4\]/);
+    assert.match(w.description, /ucen adapter has no weight/);
+    assert.match(w.description, /above 1\.5 warns/);
+    assert.match(w.description, /stem defaults to 0\.5/);
+  }
   assert.deepEqual(sch("suggest_test_prompts").required, []);
   const sys = body.messages[0].content;
-  for (const w of ["list_adapters", "list_aliases", "validate_alias", "delete_alias", "test_alias", "lm_head", "routed-expert", "rank", "protected"])
+  for (const w of ["list_adapters", "list_aliases", "validate_alias", "delete_alias", "test_alias", "lm_head", "routed-expert", "rank", "protected", "weights", "0 to 4", "stem", "ucen", "1.5"])
     assert.ok(sys.includes(w), `system hint names ${w}`);
   assert.ok(!JSON.stringify(body.tools).includes("lm_head"), "server validation stays the source of truth");
 
@@ -301,6 +310,33 @@ function boot({ llm, net }) {
   await page.chat.send("nothing");
   assert.equal(page.posts("/v1/lora/aliases/test-prompts").length, 0);
   assert.match(toolMsg(page).error, /name or adapters/);
+
+  // 7b. weights: list returns them; validate/create/update carry them (and {} clears)
+  const WEIGHTED = [{ name: "pol", adapters: ["a"], weights: { a: 1.5 }, status: "live", hidden: false, served: true, protected: "", display: "" }];
+  const wsteps = [
+    ["w1", "list_aliases", "{}"],
+    ["w2", "validate_alias", '{"name":"pol","adapters":["a"],"weights":{"a":1.5}}'],
+    ["w3", "create_alias", '{"name":"fresh","adapters":["a"],"weights":{"a":1.5}}'],
+    ["w4", "update_alias", '{"name":"pol","weights":{"a":0.5}}'],
+    ["w5", "update_alias", '{"name":"pol","weights":{}}'],
+  ];
+  page = boot({
+    llm: i => (i <= wsteps.length ? toolTurn(wsteps[i - 1][0], wsteps[i - 1][1], wsteps[i - 1][2]) : textTurn("weighted")),
+    net: r => {
+      if (r.method === "GET" && r.url === "/v1/lora/aliases") return json({ aliases: WEIGHTED, base: "base", r_cap: 1536 });
+      if (r.method === "POST" && r.url === "/v1/lora/aliases/validate") return json({ ok: true, errors: [], warnings: [], weights: { a: 1.5 }, r_cap: 1536 });
+      if (r.method === "POST" && r.url === "/v1/lora/aliases") return json({ alias: { name: "fresh", adapters: ["a"], weights: { a: 1.5 } } });
+      if (r.method === "POST" && r.url === "/v1/lora/aliases/pol") return json({ alias: { name: "pol", adapters: ["a"], weights: r.body.weights } });
+      return json({}, 404);
+    },
+  });
+  await page.chat.send("weights");
+  assert.deepEqual(toolMsg(page, 1).aliases, [{ name: "pol", adapters: ["a"], weights: { a: 1.5 }, status: "live", hidden: false, served: true,
+    looped: false, protected: "" }]);
+  assert.deepEqual(page.posts("/v1/lora/aliases/validate")[0].body, { name: "pol", adapters: ["a"], weights: { a: 1.5 }, creating: false });
+  assert.deepEqual(page.posts("/v1/lora/aliases")[0].body, { name: "fresh", adapters: ["a"], weights: { a: 1.5 } });
+  assert.deepEqual(page.posts("/v1/lora/aliases/pol").map(r => r.body), [{ weights: { a: 0.5 } }, { weights: {} }]);
+  assert.equal(page.llm().length, 6);
 
   // 8. the alias tools run through the same bounded loop: 12 rounds at most, every call answered
   page = boot({

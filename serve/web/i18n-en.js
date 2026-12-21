@@ -520,6 +520,8 @@ window.BASALT_LOCALES.en = {
   "aliases.thinking": "Reasoning",
   "aliases.thinkingStatus": "Generating…",
   "aliases.valid": "OK · {rank}",
+  "aliases.logEmpty": "Nothing yet. Send a prompt to test this alias.",
+  "aliases.weight": "Weight for {id}",
   "lora.absent": "not in engine",
   "lora.adding": "Adding {id}",
   "lora.checked": "Checked {when}",

@@ -56,6 +56,18 @@ class Expansion(unittest.TestCase):
         self.assertIn("multi.bbbbbbbb", adapters)
         self.assertEqual(aliases["fam-multi"]["adapters"], ["multi.bbbbbbbb"])
 
+    def test_alias_weights_pass_through_expand_registry(self):
+        reg = registry()
+        reg["aliases"]["fam-multi"]["weights"] = {"multi": 1.5}
+        adapters, aliases = ll.expand_registry(reg)
+        self.assertEqual(aliases["fam-multi"]["weights"], {"multi": 1.5})
+        self.assertNotIn("weights", aliases["fam-base"])
+        reg["adapters"]["multi"]["engine_name"] = "multi.bbbbbbbb"
+        adapters, aliases = ll.expand_registry(reg)
+        self.assertEqual(aliases["fam-multi"]["weights"], {"multi.bbbbbbbb": 1.5})
+        plan = lora.parse_plan(adapters, aliases)
+        self.assertEqual(plan.aliases["fam-multi"].weights, (("multi.bbbbbbbb", 1.5),))
+
     def test_live_alias_of_unserved_adapter_refused(self):
         reg = registry()
         reg["aliases"]["fam-multi"]["adapters"] = ["plan"]

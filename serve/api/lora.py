@@ -8,8 +8,8 @@ only) and reads the body.
     POST /v1/lora/<id>/update             update to the checked latest commit (background, 202)
     POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?}: fetch, audit, add and canary (background, 202)
     POST /v1/lora/<id>/load | /unload     `LORA LOAD|UNLOAD` now (200 and the engine's reply)
-    GET  /v1/lora/aliases                 the registry's aliases with their stacks, metadata, protected flag, served state, r_cap and arena
-    POST /v1/lora/aliases/validate        {name, adapters, display?, purpose?, about?, trigger?, status?, looped?} -> {ok, errors, warnings, packed_rank, ...}
+    GET  /v1/lora/aliases                 the registry's aliases with their stacks, weights, metadata, protected flag, served state, r_cap and arena
+    POST /v1/lora/aliases/validate        {name, adapters, weights?, display?, purpose?, about?, trigger?, status?, looped?} -> {ok, errors, warnings, packed_rank, ...}
     POST /v1/lora/aliases                 create an alias (same body; 200 and {alias})
     POST /v1/lora/aliases/<name>          update an alias (same body; 200 and {alias})
     POST /v1/lora/aliases/<name>/delete   delete an alias (200 and {name, deleted: true})

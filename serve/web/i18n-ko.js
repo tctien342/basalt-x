@@ -520,6 +520,8 @@ window.BASALT_LOCALES.ko = {
   "aliases.thinking": "Reasoning",
   "aliases.thinkingStatus": "Generating…",
   "aliases.valid": "OK · {rank}",
+  "aliases.logEmpty": "아직 없습니다. 이 별칭을 시험할 프롬프트를 보내세요.",
+  "aliases.weight": "{id}의 가중치",
   "lora.absent": "not in engine",
   "lora.adding": "Adding {id}",
   "lora.checked": "Checked {when}",

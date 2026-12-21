@@ -412,6 +412,115 @@ class PoolParsing(unittest.TestCase):
         self.assertEqual(ll.parse_status([line]), {})
         self.assertEqual(ll.device_bytes("0:0/18874368,1:0/12582912"), {0: 18874368, 1: 12582912})
 
+class Weights(Base):
+    def val(self, **over):
+        spec = {"name": "weighted-draft", "adapters": ["multi", "pi-agent"], "status": "live", "weights": {"multi": 1.5, "pi-agent": 0.5}}
+        spec.update(over)
+        return self.lib.validate_alias(spec)
+
+    def test_validate_weights_round_trip_and_ranges(self):
+        v = self.val()
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["weights"], {"multi": 1.5, "pi-agent": 0.5})
+        self.assertFalse(any("degrade" in w for w in v["warnings"]))
+        v = self.val(weights={"multi": 1.75})
+        self.assertTrue(v["ok"], v)
+        self.assertTrue(any("may degrade output" in w and "multi" in w for w in v["warnings"]), v["warnings"])
+        v = self.val(weights={"multi": 0})
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["weights"], {"multi": 0.0})
+        self.assertTrue(any("weight 0" in w and "off" in w for w in v["warnings"]), v["warnings"])
+        self.assertTrue(self.val(weights={"multi": 4})["ok"])
+        self.assertTrue(self.val(weights={"multi": 1.0})["ok"])
+        self.assertEqual(self.val(weights={"multi": 1.0})["weights"], {})
+
+    def test_validate_weights_refusals(self):
+        for bad in ("x", [], None, 3):
+            with self.subTest(weights=bad):
+                v = self.val(weights=bad)
+                self.assertFalse(v["ok"])
+                self.assertTrue(any("weights: an object" in e for e in v["errors"]), v["errors"])
+        v = self.val(weights={"nope": 1.2})
+        self.assertFalse(v["ok"])
+        self.assertTrue(any("not one of the alias's adapters" in e and "nope" in e for e in v["errors"]), v["errors"])
+        v = self.val(adapters=["ucen", "multi"], weights={"ucen": 1.2, "multi": 1.5})
+        self.assertFalse(v["ok"])
+        self.assertTrue(any("weights.ucen" in e and "ucen adapter has no weight" in e for e in v["errors"]), v["errors"])
+        for bad in (True, False, "1.2", None, float("nan"), float("inf"), -float("inf")):
+            with self.subTest(value=bad):
+                v = self.val(weights={"multi": bad})
+                self.assertFalse(v["ok"])
+                self.assertTrue(any("weights.multi" in e for e in v["errors"]), v["errors"])
+        for bad in (-0.01, 4.01, -1, 5):
+            with self.subTest(value=bad):
+                v = self.val(weights={"multi": bad})
+                self.assertFalse(v["ok"])
+                self.assertTrue(any("weights.multi" in e and "[0, 4]" in e for e in v["errors"]), v["errors"])
+
+    def test_create_update_round_trip_registry_plan_and_list(self):
+        row = self.lib.create_alias({"name": "qwen4-35b-weighted", "adapters": ["multi", "pi-agent"],
+                                     "weights": {"multi": 1.5, "pi-agent": 0.5}})
+        self.assertEqual(row["weights"], {"multi": 1.5, "pi-agent": 0.5})
+        al = self.lib.registry()["aliases"]["qwen4-35b-weighted"]
+        self.assertEqual(al["weights"], {"multi": 1.5, "pi-agent": 0.5})
+        listed = {r["name"]: r for r in self.lib.aliases()["aliases"]}
+        self.assertEqual(listed["qwen4-35b-weighted"]["weights"], {"multi": 1.5, "pi-agent": 0.5})
+        self.assertEqual(listed["fam-base"]["weights"], {})
+        plan_alias = self.holder.plan.aliases["qwen4-35b-weighted"]
+        self.assertEqual(plan_alias.weights, (("multi", 1.5), ("pi-agent", 0.5)))
+        v = lora.variants(self.holder.plan, {"lora": "multi:r,pi-agent:r"}, {}, False, 0)
+        self.assertEqual(v["qwen4-35b-weighted"].lweights, ((0, 1.5), (1, 0.5)))
+        # an update without weights keeps them; changing adapters drops removed ids
+        row = self.lib.update_alias("qwen4-35b-weighted", {"display": "Kept"})
+        self.assertEqual(row["weights"], {"multi": 1.5, "pi-agent": 0.5})
+        row = self.lib.update_alias("qwen4-35b-weighted", {"adapters": ["pi-agent"]})
+        self.assertEqual(row["weights"], {"pi-agent": 0.5})
+        self.assertEqual(self.lib.registry()["aliases"]["qwen4-35b-weighted"]["weights"], {"pi-agent": 0.5})
+        # explicit all-1.0 clears the key from the registry
+        row = self.lib.update_alias("qwen4-35b-weighted", {"weights": {"pi-agent": 1.0}})
+        self.assertEqual(row["weights"], {})
+        self.assertNotIn("weights", self.lib.registry()["aliases"]["qwen4-35b-weighted"])
+        self.assertEqual(self.holder.plan.aliases["qwen4-35b-weighted"].weights, ())
+        # explicit {} clears too
+        self.lib.update_alias("qwen4-35b-weighted", {"weights": {"pi-agent": 2.0}})
+        self.assertEqual(self.lib.registry()["aliases"]["qwen4-35b-weighted"]["weights"], {"pi-agent": 2.0})
+        row = self.lib.update_alias("qwen4-35b-weighted", {"weights": {}})
+        self.assertEqual(row["weights"], {})
+        self.assertNotIn("weights", self.lib.registry()["aliases"]["qwen4-35b-weighted"])
+
+    def test_all_ones_omitted_and_expanded_with_engine_names(self):
+        row = self.lib.create_alias({"name": "qwen4-35b-plain", "adapters": ["multi"], "weights": {"multi": 1.0}})
+        self.assertEqual(row["weights"], {})
+        self.assertNotIn("weights", self.lib.registry()["aliases"]["qwen4-35b-plain"])
+        adapters, aliases = ll.expand_registry(self.lib.registry())
+        self.assertNotIn("weights", aliases["qwen4-35b-plain"])
+        self.assertEqual(lora.parse_plan(adapters, aliases).aliases["qwen4-35b-plain"].weights, ())
+        self.reg["adapters"]["multi"]["engine_name"] = "multi.bbbbbbbb"
+        self.reg["aliases"]["fam-multi"]["weights"] = {"multi": 1.25}
+        ll.save_registry(self.path, self.reg)
+        adapters, aliases = ll.expand_registry(self.reg)
+        self.assertEqual(aliases["fam-multi"]["weights"], {"multi.bbbbbbbb": 1.25})
+        self.assertEqual(lora.parse_plan(adapters, aliases).aliases["fam-multi"].weights, (("multi.bbbbbbbb", 1.25),))
+
+    def test_api_accepts_weights_and_refuses_ucen(self):
+        svc = type("S", (), {"lora_library": self.lib})()
+        code, body = lora_api.post(svc, "/v1/lora/aliases/validate", {"name": "api-weighted", "adapters": ["multi"], "weights": {"multi": 1.75}})
+        self.assertEqual(code, 200)
+        self.assertTrue(body["ok"], body)
+        self.assertEqual(body["weights"], {"multi": 1.75})
+        self.assertTrue(any("may degrade output" in w for w in body["warnings"]))
+        code, body = lora_api.post(svc, "/v1/lora/aliases", {"name": "api-weighted", "adapters": ["multi", "pi-agent"], "weights": {"multi": 1.5},
+                                                            "status": "testing"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["alias"]["weights"], {"multi": 1.5})
+        code, body = lora_api.post(svc, "/v1/lora/aliases/api-weighted", {"weights": {"pi-agent": 0.25}})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["alias"]["weights"], {"pi-agent": 0.25})
+        code, body = lora_api.post(svc, "/v1/lora/aliases", {"name": "api-ucen", "adapters": ["ucen"], "weights": {"ucen": 1.2}})
+        self.assertEqual(code, 400)
+        self.assertIn("ucen", body["error"]["message"])
+        self.assertNotIn("api-ucen", self.lib.registry()["aliases"])
+
 
 if __name__ == "__main__":
     unittest.main()

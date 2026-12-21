@@ -520,6 +520,8 @@ window.BASALT_LOCALES.ru = {
   "aliases.thinking": "Reasoning",
   "aliases.thinkingStatus": "Generating…",
   "aliases.valid": "OK · {rank}",
+  "aliases.logEmpty": "Пока ничего. Отправьте запрос, чтобы проверить этот псевдоним.",
+  "aliases.weight": "Вес {id}",
   "lora.absent": "not in engine",
   "lora.adding": "Adding {id}",
   "lora.checked": "Checked {when}",

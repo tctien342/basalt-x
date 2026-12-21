@@ -520,6 +520,8 @@ window.BASALT_LOCALES.zh = {
   "aliases.thinking": "Reasoning",
   "aliases.thinkingStatus": "Generating…",
   "aliases.valid": "OK · {rank}",
+  "aliases.logEmpty": "还没有内容。发送提示词来测试这个别名。",
+  "aliases.weight": "{id} 的权重",
   "lora.absent": "not in engine",
   "lora.adding": "Adding {id}",
   "lora.checked": "Checked {when}",

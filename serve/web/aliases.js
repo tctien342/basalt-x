@@ -32,9 +32,22 @@ const targetsText = a => String((a && a.targets) || (a && a.kind) || "-");
 const adapterLabel = a => `${a.id} · ${rankText(a)} · ${targetsText(a)} · ${size(a.engine_bytes || (a.engine && a.engine.table_bytes))}`;
 const statusLabel = a => a.status === "testing" ? T("aliases.statusTesting", "testing · hidden") : String(a.status || "-");
 const protectedText = a => String(a && a.protected || "");
+const WEIGHT_DEFAULTS = { stem: 0.5 };
+const defaultWeight = id => Object.prototype.hasOwnProperty.call(WEIGHT_DEFAULTS, id) ? WEIGHT_DEFAULTS[id] : 1.0;
+const weightText = w => String(Number(Number(w).toFixed(3)));
+const clampWeight = v => !num(v) ? 1.0 : Math.min(4, Math.max(0, Math.round(v * 1000) / 1000));
+const draftWeights = d => {
+  const out = {};
+  for (const id of (d.adapters || [])) {
+    const w = d.weights && d.weights[id];
+    if (num(w) && w !== 1.0) out[id] = w;
+  }
+  return out;
+};
 const draftBody = d => ({
   name: String(d.name || "").trim(),
   adapters: (d.adapters || []).slice(),
+  weights: draftWeights(d),
   display: String(d.display || "").trim(),
   purpose: String(d.purpose || "").trim(),
   about: String(d.about || "").trim(),
@@ -64,13 +77,15 @@ function drawTable(body, rows, S, on) {
     if (a.protected) name.append(el("div", "al-prot", protectedText(a)));
     const ads = el("td", "al-ads");
     if ((a.adapters || []).length) {
-      (a.adapters || []).forEach((id, i) => {
-        const ad = S.adapters[id] || {};
-        ads.append(i ? " " : "", chip({ label: id, level: "" }, adapterLabel({ id, ...ad })));
+      (a.adapters || []).forEach(id => {
+        const ad = S.adapters[id] || {}, w = a.weights && a.weights[id];
+        const weighted = num(w) && w !== 1.0;
+        const label = weighted ? `${id} ×${weightText(w)}` : id;
+        ads.append(chip({ label, level: weighted ? "weight" : "" }, adapterLabel({ id, ...ad })));
       });
-    } else ads.append("-");
+    } else ads.append(el("span", "al-none", "-"));
     const st = el("td", "al-st");
-    st.append(chip({ label: String(a.status || "-"), level: a.status === "live" ? "ok" : a.status === "testing" ? "warn" : "" }));
+    st.append(chip({ label: statusLabel(a), level: a.status === "live" ? "ok" : a.status === "testing" ? "warn" : "" }));
     if (a.served) st.append(" ", chip({ label: T("aliases.served", "served"), level: "" }));
     const fl = el("td", "al-flags");
     if (a.prefill === "ucen") fl.append(chip({ label: T("aliases.prefillUcen", "prefill ucen"), level: "" }));
@@ -88,7 +103,7 @@ function drawTable(body, rows, S, on) {
     return tr;
   }));
 }
-function drawStack(box, ids, adapters, on, busy) {
+function drawStack(box, ids, adapters, weights, on, busy) {
   if (!(ids || []).length) {
     box.replaceChildren(el("p", "al-empty", T("aliases.stackEmpty", "No adapters selected: add one from the list below.")));
     return;
@@ -98,9 +113,35 @@ function drawStack(box, ids, adapters, on, busy) {
     const row = el("div", "al-stack-row");
     row.dataset.id = id;
     const ord = el("span", "al-ord", i + 1);
+    const w = num(weights && weights[id]) ? weights[id] : 1.0;
+    if (w !== 1.0) row.className += " weighted";
+    row.dataset.weight = weightText(w);
     const name = el("div", "al-stack-name");
-    name.append(el("b", "", id), el("span", "al-targets", ` ${targetsText(a)}`));
+    name.append(el("b", "", id), el("span", "al-targets", targetsText(a)));
     const meta = el("span", "al-meta", `${rankText(a)} · ${size(a.engine_bytes || (a.engine && a.engine.table_bytes))}`);
+    const wbox = el("span", "al-stack-w");
+    const label = T("aliases.weight", "Weight for {id}", { id });
+    const rng = el("input", "al-w-range");
+    rng.type = "range"; rng.min = "0"; rng.max = "2"; rng.step = "0.05"; rng.value = String(Math.min(2, w));
+    rng.disabled = busy; rng.setAttribute("aria-label", label);
+    const numBox = el("input", "al-w-num");
+    numBox.type = "number"; numBox.min = "0"; numBox.max = "4"; numBox.step = "0.05"; numBox.value = weightText(w);
+    numBox.disabled = busy; numBox.setAttribute("aria-label", label);
+    const sync = cw => {
+      rng.value = String(Math.min(2, cw));
+      if (on.weight) on.weight(id, cw);
+    };
+    const mark = cw => { row.className = "al-stack-row" + (cw !== 1.0 ? " weighted" : ""); row.dataset.weight = weightText(cw); };
+    rng.addEventListener("input", () => { const cw = clampWeight(parseFloat(rng.value)); numBox.value = weightText(cw); mark(cw); sync(cw); });
+    numBox.addEventListener("input", () => {
+      const v = parseFloat(numBox.value);
+      if (!Number.isFinite(v)) return;
+      const cw = clampWeight(v);
+      if (cw !== v) numBox.value = weightText(cw);
+      mark(cw); sync(cw);
+    });
+    numBox.addEventListener("change", () => { const cw = clampWeight(parseFloat(numBox.value)); numBox.value = weightText(cw); mark(cw); sync(cw); });
+    wbox.append(el("span", "al-w-x", "×"), rng, numBox);
     const controls = el("span", "al-stack-btns");
     const up = button("↑", "ghost", () => on.move(i, -1));
     up.setAttribute("aria-label", T("aliases.moveUp", "Move {id} up", { id }));
@@ -112,7 +153,7 @@ function drawStack(box, ids, adapters, on, busy) {
     rm.setAttribute("aria-label", T("aliases.remove", "Remove {id}", { id }));
     rm.disabled = busy;
     controls.append(up, down, rm);
-    row.append(ord, name, meta, controls);
+    row.append(ord, name, meta, wbox, controls);
     return row;
   }));
 }
@@ -191,7 +232,7 @@ function boot() {
     drawBar();
     if (S.draft) {
       const busy = false;
-      drawStack($("#al-stack"), S.draft.adapters, S.adapters, { move: moveAdapter, remove: removeAdapter }, busy);
+      drawStack($("#al-stack"), S.draft.adapters, S.adapters, S.draft.weights, { move: moveAdapter, remove: removeAdapter, weight: setWeight }, busy);
       const picker = $("#al-add-adapter");
       drawPicker(picker, S.draft.adapters, S.adapters);
       $("#al-add-btn").disabled = picker.disabled;
@@ -250,7 +291,7 @@ function boot() {
     $("#al-save").textContent = d.editingName ? T("aliases.save", "Save alias") : T("aliases.create", "Create alias");
   }
   function openNew() {
-    S.draft = { name: "", adapters: [], display: "", purpose: "", about: "", status: "live", looped: false, editingName: null };
+    S.draft = { name: "", adapters: [], weights: {}, display: "", purpose: "", about: "", status: "live", looped: false, editingName: null };
     S.val = null;
     $("#al-editor").hidden = false;
     writeDraft();
@@ -259,7 +300,7 @@ function boot() {
     $("#al-f-name").focus();
   }
   function openEdit(a) {
-    S.draft = { name: a.name, adapters: (a.adapters || []).slice(), display: a.display || "", purpose: a.purpose || "",
+    S.draft = { name: a.name, adapters: (a.adapters || []).slice(), weights: { ...(a.weights || {}) }, display: a.display || "", purpose: a.purpose || "",
       about: a.about || "", status: a.status === "testing" ? "testing" : "live", looped: !!a.looped, editingName: a.name };
     S.val = null;
     $("#al-editor").hidden = false;
@@ -284,7 +325,8 @@ function boot() {
   }
   function removeAdapter(i) {
     if (!S.draft) return;
-    S.draft.adapters.splice(i, 1);
+    const [id] = S.draft.adapters.splice(i, 1);
+    if (S.draft.weights) delete S.draft.weights[id];
     draw();
     scheduleValidate(200);
   }
@@ -293,13 +335,23 @@ function boot() {
     const id = $("#al-add-adapter").value;
     if (!id || S.draft.adapters.includes(id)) return;
     S.draft.adapters.push(id);
+    S.draft.weights = S.draft.weights || {};
+    if (defaultWeight(id) !== 1.0) S.draft.weights[id] = defaultWeight(id); else delete S.draft.weights[id];
     draw();
     scheduleValidate(200);
   }
-  function scheduleValidate(ms = 250) {
+  function setWeight(id, w) {
+    if (!S.draft) return;
+    S.draft.weights = S.draft.weights || {};
+    if (w === 1.0) delete S.draft.weights[id]; else S.draft.weights[id] = w;
+    readDraft();
+    clearTimeout(S.valTimer);
+    S.valTimer = setTimeout(validateNow, 300);
+  }
+  function scheduleValidate(ms = 250, redraw = true) {
     if (!S.draft) return;
     readDraft();
-    draw();
+    if (redraw) draw();
     clearTimeout(S.valTimer);
     S.valTimer = setTimeout(validateNow, ms);
   }
@@ -377,6 +429,8 @@ function boot() {
     const cmp = $("#al-t-compare").checked;
     $("#al-t-base-col").hidden = !cmp;
     $("#al-t-chat").dataset.compare = String(cmp);
+    logHint($("#al-t-alias-log"));
+    logHint($("#al-t-base-log"));
     $("#al-t-send").disabled = S.test.busy || !S.test.alias;
     $("#al-t-stop").hidden = !S.test.busy;
     $("#al-t-prompts-btn").disabled = S.test.busy || !S.test.alias;
@@ -391,9 +445,11 @@ function boot() {
     clearLogs();
     drawTest();
   }
+  function logHint(log) {
+    if (log && !log.childNodes.length) log.replaceChildren(el("p", "al-log-empty", T("aliases.logEmpty", "Nothing yet. Send a prompt to test this alias.")));
+  }
   function clearLogs() {
-    $("#al-t-alias-log").replaceChildren();
-    $("#al-t-base-log").replaceChildren();
+    for (const id of ["#al-t-alias-log", "#al-t-base-log"]) { const log = $(id); if (log) log.replaceChildren(); }
   }
   function clearTest() {
     if (S.test.ctl) S.test.ctl.abort();
@@ -408,6 +464,7 @@ function boot() {
     return t => { container.textContent = t; };
   }
   function addBubble(log, cls, text) {
+    if (log.firstElementChild && log.firstElementChild.className === "al-log-empty") log.firstElementChild.remove();
     const b = el("div", "al-bubble " + cls, text);
     log.append(b);
     log.scrollTop = log.scrollHeight;
@@ -556,4 +613,4 @@ function boot() {
 }
 
 if (typeof document !== "undefined" && document.querySelector && document.querySelector("#al-body")) boot();
-if (typeof module !== "undefined") module.exports = { size, testAliases, baseAlias, stackSize, rankText, targetsText, adapterLabel, statusLabel, protectedText, draftBody, maxPacked, chip, drawTable, drawStack, drawPicker, drawMessages, drawPrompts };
+if (typeof module !== "undefined") module.exports = { size, testAliases, baseAlias, stackSize, rankText, targetsText, adapterLabel, statusLabel, protectedText, draftBody, draftWeights, defaultWeight, weightText, clampWeight, maxPacked, chip, drawTable, drawStack, drawPicker, drawMessages, drawPrompts };
