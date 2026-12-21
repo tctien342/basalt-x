@@ -138,7 +138,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                                  *(mini_batch.SKILL_TOOLS if mini_skills is not None else ()))
         if mini_skills is not None and self.dialect.mini_turns is not None:
             # a client skill tool call that addresses an attached alias skill runs as our own helper item instead
-            parser.skill_route = mini_skills.client_item
+            parser.skill_route = mini_skills.client_items
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         declared = [t.get("name") for t in tools or [] if t.get("name")]
         # The answer's text from a call opener at the start of a line is held until the reply shows whether it was a

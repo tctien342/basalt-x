@@ -737,12 +737,14 @@ class OutputParser(CodeTracker):
                         route = self.skill_route(call.name, call.arguments)
                     except Exception:           # noqa: BLE001 - a router error never loses the client's call
                         route = None
-                if route is not None:
+                if isinstance(route, dict):
+                    route = [route]
+                if isinstance(route, list) and route and all(isinstance(x, dict) for x in route):
                     self.mini_from = origin
                     self.state, self.lead = origin, False
                     self._reset_track()
                     self.buf = ""
-                    out.append(Event("mini_batch", json.dumps({"calls": [route]})))
+                    out.append(Event("mini_batch", json.dumps({"calls": route})))
                     return out
                 if think:                       # a client call written in the thinking ends it
                     self.think_open = True
@@ -968,7 +970,8 @@ class OutputParser(CodeTracker):
         gt = rest.find(">", len(FUNC_START))
         if gt < 0:
             return False if final else None
-        return "skill" in rest[len(FUNC_START):gt].lower()
+        name = rest[len(FUNC_START):gt].lower()
+        return "skill" in name or name == "call_tool"
 
     def _private(self, rest: str) -> str | None:
         """For the text after a call's opening tag: the name of the private call it starts (internal_mini_batch or

@@ -1095,6 +1095,53 @@ class SkillSession:
             return item
         return {"id": "n1", "tool": "internal_load_skill", "name": target}
 
+    @staticmethod
+    def _nested_params(value) -> dict | None:
+        """Open WebUI call_tool entry `params`: an object, or the JSON text of one (None when unreadable)."""
+        if isinstance(value, str):
+            try:
+                value = json.loads(value)
+            except ValueError:
+                return None
+        return value if isinstance(value, dict) else None
+
+    def client_items(self, tool_name, arguments) -> list[dict] | None:
+        """The helper item(s) for a CLIENT call that targets attached alias skills, else None. A single skill tool call
+        follows client_item; Open WebUI's call_tool {calls: [{tool_name, params}]} routes only when EVERY entry targets
+        an attached alias skill (one item per entry, params as JSON text or object). Mixed batches pass through
+        unchanged and log a warning; batches with no alias-skill entry pass through silently."""
+        if isinstance(tool_name, str) and tool_name.lower() == "call_tool" and isinstance(arguments, dict):
+            calls = arguments.get("calls")
+            if isinstance(calls, str):
+                try:
+                    calls = json.loads(calls)
+                except ValueError:
+                    calls = None
+        else:
+            calls = None
+        if isinstance(calls, list):
+            items, matched = [], 0
+            for entry in calls:
+                target = None
+                if isinstance(entry, dict):
+                    params = self._nested_params(entry.get("params"))
+                    if params is not None:
+                        target = self.client_item(entry.get("tool_name"), params)
+                if target is not None:
+                    matched += 1
+                    items.append(target)
+            if not calls or matched == 0:
+                return None
+            if matched < len(calls):
+                print(f"[server] warning: client call_tool mixes alias-skill and other calls "
+                      f"({matched}/{len(calls)} target alias skills); passing the whole call through unchanged", flush=True)
+                return None
+            for i, item in enumerate(items, 1):
+                item["id"] = f"n{i}"
+            return items
+        item = self.client_item(tool_name, arguments)
+        return [item] if item is not None else None
+
     def read(self, name, rel_path, offset=0) -> dict:
         e, folder = self._resolve(name)
         if not isinstance(rel_path, str) or not rel_path.strip():

@@ -4,6 +4,8 @@ search proxy, the lazy runtime tools' visibility and offsets, and the alias inst
 (placement, bytes, forced bodies and caps). No network: GitHub and skills.sh are mocked."""
 from __future__ import annotations
 
+import contextlib
+import io
 import json
 import os
 import tempfile
@@ -945,6 +947,8 @@ class ClientSkillIntercept(unittest.TestCase):
         self.view = {"name": "view_skill", "parameters": {"type": "object", "properties": {
             "id": {"type": "string"}, "name": {"type": "string"}, "path": {"type": "string"},
             "__labels__": {"type": "object"}, "__approval__": {"type": "object"}}}}
+        self.call_tool = {"name": "call_tool", "parameters": {"type": "object", "properties": {
+            "calls": {"type": "array", "items": {"type": "object"}}}}}
 
     def make(self, scripts, attached):
         class Lora:
@@ -1037,6 +1041,63 @@ class ClientSkillIntercept(unittest.TestCase):
         self.assertIn("Final answer.", "".join(e.text or "" for e in events if e.kind == "content"))
         self.assertEqual(len(engine.requests), 2)
         self.assertIn("Alpha body.", svc.tok.decode(engine.requests[1][0]))
+
+    def call_tool_call(self, entries):
+        return self.call("call_tool", {"calls": json.dumps(entries)})
+
+    def test_call_tool_all_alias_skill_entries_becomes_one_helper_batch(self):
+        entries = [
+            {"tool_name": "view_skill", "params": json.dumps({"id": "alpha"})},          # params as JSON string
+            {"tool_name": "read_skill_file", "params": {"name": "alpha", "path": "guide.md"}},  # params as object
+        ]
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                svc, engine = self.make(["Checking.\n" + self.call_tool_call(entries),
+                                         "Loaded.</think>\n\nDone."], ["alpha"])
+                events, done, _ = self.request(svc, [self.view, self.call_tool], stream)
+                self.assertFalse([e for e in events if e.kind in ("tool_call", "tool_start", "tool_args")])
+                self.assertEqual(len(engine.requests), 2)
+                second = svc.tok.decode(engine.requests[1][0])
+                self.assertIn("Alpha body.", second)
+                self.assertIn("Guide body", second)
+                reasoning = "".join(e.text or "" for e in events if e.kind == "reasoning")
+                self.assertIn("2/2 ok", reasoning)
+                self.assertIn("7/8 left", reasoning)
+                self.assertIn("Done.", "".join(e.text or "" for e in events if e.kind == "content"))
+
+    def test_call_tool_with_no_alias_skill_passes_through_unchanged(self):
+        entries = [
+            {"tool_name": "view_skill", "params": json.dumps({"id": "some-openwebui-skill"})},
+            {"tool_name": "list_files", "params": {"path": "."}},
+        ]
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                svc, engine = self.make(["Plan.\n</think>\n\n" + self.call_tool_call(entries)], ["alpha"])
+                events, done, _ = self.request(svc, [self.view, self.call_tool], stream)
+                calls = [e for e in events if e.kind == "tool_call"]
+                self.assertEqual([e.call.name for e in calls], ["call_tool"])
+                self.assertEqual(len(calls[0].call.arguments["calls"]), 2)
+                self.assertEqual(len(engine.requests), 1)
+                self.assertNotIn("Tools**", "".join(e.text or "" for e in events if e.kind == "reasoning"))
+                self.assertNotIn("Alpha body.", svc.tok.decode(engine.requests[0][0]))
+
+    def test_call_tool_mixed_entries_pass_through_unchanged_and_warn(self):
+        entries = [
+            {"tool_name": "view_skill", "params": json.dumps({"id": "alpha"})},
+            {"tool_name": "view_skill", "params": {"id": "some-openwebui-skill"}},
+        ]
+        for stream in (True, False):
+            with self.subTest(stream=stream):
+                svc, engine = self.make(["Plan.\n</think>\n\n" + self.call_tool_call(entries)], ["alpha"])
+                out = io.StringIO()
+                with contextlib.redirect_stdout(out):
+                    events, done, _ = self.request(svc, [self.view, self.call_tool], stream)
+                calls = [e for e in events if e.kind == "tool_call"]
+                self.assertEqual([e.call.name for e in calls], ["call_tool"])
+                self.assertEqual(calls[0].call.arguments["calls"], entries)
+                self.assertEqual(len(engine.requests), 1)
+                self.assertIn("warning: client call_tool mixes alias-skill and other calls", out.getvalue())
+                self.assertNotIn("Tools**", "".join(e.text or "" for e in events if e.kind == "reasoning"))
 
     def test_an_alias_without_skills_forwards_the_call_unchanged(self):
         svc, engine = self.make(["Plan.\n</think>\n\n" + self.call("view_skill", {"id": "alpha"})], [])
