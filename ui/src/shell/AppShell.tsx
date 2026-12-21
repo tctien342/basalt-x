@@ -5,6 +5,7 @@ import { useEffect, useRef, useState } from "react"
 import { Outlet } from "react-router"
 
 import { FormSheet } from "@/components/FormSheet"
+import { ChatOrb } from "@/features/chat/ChatOrb"
 import { t } from "@/lib/strings"
 import { watchSystemTheme } from "@/lib/theme"
 
@@ -51,6 +52,9 @@ export function AppShell() {
           onFlow={setFlow}
         />
         <FlowReviewSheet flow={flow} onClose={() => setFlow(null)} />
+        {/* the quick ask: the orb is a shell-level floating surface (DESIGN.md §3);
+            it hides itself on the /chat route, where the Chat tab is the workspace */}
+        <ChatOrb />
       </div>
     </ShellStateProvider>
   )
