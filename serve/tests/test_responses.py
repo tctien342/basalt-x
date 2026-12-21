@@ -223,6 +223,10 @@ class Parsing(unittest.TestCase):
         self.assertEqual(template_kwargs({"reasoning": {"effort": "none"}}), {"enable_thinking": False})
         self.assertEqual(template_kwargs({"reasoning": {"effort": "high"}}), {"reasoning_effort": "high"})
         self.assertEqual(template_kwargs({"reasoning": {"effort": "max"}}), {"reasoning_effort": "max"})
+        self.assertEqual(template_kwargs({"reasoning_effort": "max"}), {"reasoning_effort": "max"})
+        self.assertEqual(template_kwargs({"reasoning_effort": "none"}), {"enable_thinking": False})
+        self.assertEqual(template_kwargs({"reasoning": {"effort": "low"}, "reasoning_effort": "max"}),
+                         {"reasoning_effort": "low"})
         self.assertEqual(template_kwargs({"reasoning": {"effort": 40}}), {"reasoning_effort": 40})
         self.assertEqual(template_kwargs({"reasoning": {"summary": "auto"}}), {})      # the default
         with self.assertRaises(ResponsesError):

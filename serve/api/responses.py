@@ -491,7 +491,12 @@ def requested_logprobs(req: dict) -> int | None:
 
 
 def template_kwargs(req: dict) -> dict:
-    effort = (req.get("reasoning") or {}).get("effort")
+    # Responses-style "reasoning": {"effort": ...}; some clients (Open WebUI) send the Chat Completions
+    # top-level "reasoning_effort" to /v1/responses instead, so it counts when "reasoning.effort" is absent
+    reasoning = req.get("reasoning") if isinstance(req.get("reasoning"), dict) else {}
+    effort = reasoning.get("effort")
+    if effort is None:
+        effort = req.get("reasoning_effort")
     try:
         return effort_kwargs(effort)
     except ValueError as e:
