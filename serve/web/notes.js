@@ -197,7 +197,7 @@ function emptyText(cat, q) {
   if (q) return `No notes match “${q}”.`;
   if (cat === "deleted") return "Nothing deleted.";
   if (cat === "inbox") return T("notes.inboxEmpty", "Nothing in the inbox: no note is waiting for review.");
-  return `${cat === "all" ? "No notes" : `No notes in ${catLabel(cat)}`} yet. The model saves notes with take_notes; press n to add one.`;
+  return `${cat === "all" ? "No notes" : `No notes in ${catLabel(cat)}`} yet. The model saves notes with internal_take_notes; press n to add one.`;
 }
 function runTime(id) {   // the dream run id is its UTC start: 20261216T031200Z
   const m = /^(\d{4})(\d\d)(\d\d)T(\d\d)(\d\d)(\d\d)Z$/.exec(String(id));

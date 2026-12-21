@@ -1,4 +1,4 @@
-"""The private engine_mini_batch helper and max thinking on the Qwen dialect (Flash-Next, `serve/chat_template.jinja`):
+"""The private internal_mini_batch helper and max thinking on the Qwen dialect (Flash-Next, `serve/chat_template.jinja`):
 the capabilities the dialects declare (`mini_turns`, `max_thinking`), the tool-result turn FN's template writes, and that
 Qwen4's turn text is unchanged. No engine, no pack."""
 from __future__ import annotations
@@ -146,8 +146,8 @@ class Continuation(unittest.TestCase):
 
     def test_python_items_run_in_parallel_in_one_batch(self):
         box = FakeSandbox(stdout="391\n")
-        first = "Checking.\n" + frame({"id": "p", "tool": "python", "code": "print(17*23)"},
-                                      {"id": "q", "tool": "python", "code": "print(1)"})
+        first = "Checking.\n" + frame({"id": "p", "tool": "internal_python", "code": "print(17*23)"},
+                                      {"id": "q", "tool": "internal_python", "code": "print(1)"})
         svc, engine = service([first, "Matches.\n</think>\n\n391"], box=box)
         _, evs, _ = run(svc, [{"role": "user", "content": "17*23?"}], {"reasoning_effort": "high"})
         self.assertEqual(sorted(code for code, _ in box.calls), ["print(1)", "print(17*23)"])
@@ -156,7 +156,7 @@ class Continuation(unittest.TestCase):
 
     def test_a_python_item_over_64_kib_is_refused_not_run(self):
         box = FakeSandbox(stdout="x\n")
-        svc, engine = service(["Go.\n" + frame({"id": "p", "tool": "python", "code": "#" * (mini_batch.MAX_CODE + 1)}),
+        svc, engine = service(["Go.\n" + frame({"id": "p", "tool": "internal_python", "code": "#" * (mini_batch.MAX_CODE + 1)}),
                                "Ok.\n</think>\n\nfine"], box=box)
         run(svc, [{"role": "user", "content": "go"}], {"reasoning_effort": "high"})
         self.assertEqual(box.calls, [])

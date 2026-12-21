@@ -108,7 +108,7 @@ class Placement(unittest.TestCase):
         self.assertEqual(s.conv_get(conversation_keys([SYSTEM, user("hi")]))["rev"], 0)
         svc.notes = None
         text = prompt(svc, [SYSTEM, user("no store")])
-        self.assertNotIn("take_notes", text)
+        self.assertNotIn("internal_take_notes", text)
         self.assertNotIn("Saved notes", text)
         self.assertIsNone(s.conv_get(conversation_keys([SYSTEM, user("no store")])))
 

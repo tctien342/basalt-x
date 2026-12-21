@@ -1,6 +1,6 @@
 # tools/sandbox — private Python sandbox for the mini tools
 
-Runs short, model-written Python scripts (the `python` item of `engine_mini_batch`) in a throw-away, network-less,
+Runs short, model-written Python scripts (the `python` item of `internal_mini_batch`) in a throw-away, network-less,
 read-only environment on the serving host. The runner is `serve/sandbox.py` (stdlib only, no engine dependency); this
 folder holds the installer and the pinned requirements. Tests: `serve/tests/test_sandbox.py`.
 

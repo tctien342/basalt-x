@@ -51,9 +51,9 @@ class PassEngine(MockEngine):
 
 READ = {"name": "read", "description": "Read a file",
         "parameters": {"type": "object", "properties": {"path": {"type": "string"}}, "required": ["path"]}}
-LONG_CALL = ("<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"words = ["
+LONG_CALL = ("<tool_call>\n<function=internal_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"words = ["
              + ",".join(f"'w{i}'" for i in range(900)))   # no repeat: only its length stops it
-MINI_LOOP = "<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"x = [" + "'ai'," * 40
+MINI_LOOP = "<tool_call>\n<function=internal_mini_batch>\n<parameter=calls>\n[{\"id\": \"p\", \"code\": \"x = [" + "'ai'," * 40
 
 
 class Qwen4LoopGuard(unittest.TestCase):
@@ -118,7 +118,7 @@ class Qwen4LoopGuard(unittest.TestCase):
                 self.assertEqual(passes[1][1].count(" loop_phase=1"), int(thinking_after))
                 msg = body["choices"][0]["message"]
                 self.assertEqual(msg["content"].strip(), "Answer: 17" if not thinking_after else "17")
-                self.assertNotIn("engine_mini_batch", (msg.get("reasoning_content") or "") + msg["content"])
+                self.assertNotIn("internal_mini_batch", (msg.get("reasoning_content") or "") + msg["content"])
                 self.assertEqual(body["choices"][0]["finish_reason"], "stop")
                 self.assertNotIn("loop_guard", body["usage"])
 

@@ -1,6 +1,6 @@
 """The notes' pieces that face the engine and the parser (serve/service_prompt.py `_block_mark`, serve/output_parser.py `_private`): the
 engine's mark at the start of the global notes block, so a changed block still reads from there, and a call the model
-writes under a helper item's own name (`<function=get_note>`) read as the private call. The Flash-Next chat template, a
+writes under a helper item's own name (`<function=internal_get_note>`) read as the private call. The Flash-Next chat template, a
 mock engine; no GPU."""
 from __future__ import annotations
 
@@ -151,8 +151,8 @@ class BlockMark(unittest.TestCase):
 
 
 def mini_batch_call():
-    return ("<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n"
-            + json.dumps([{"id": "a", "tool": "calculate", "expr": "1+1"}]) + "\n</parameter>\n</function>\n</tool_call>")
+    return ("<tool_call>\n<function=internal_mini_batch>\n<parameter=calls>\n"
+            + json.dumps([{"id": "a", "tool": "internal_calculate", "expr": "1+1"}]) + "\n</parameter>\n</function>\n</tool_call>")
 
 
 def native(name, **params):
@@ -161,7 +161,7 @@ def native(name, **params):
     return f"<tool_call>\n<function={name}>\n{body}</function>\n</tool_call>"
 
 
-def feed(text, width, tools=(), items=("calculate", "datetime", "regex", "take_notes", "get_note")):
+def feed(text, width, tools=(), items=("internal_calculate", "internal_datetime", "internal_regex", "internal_take_notes", "internal_get_note")):
     p = OutputParser(thinking=True, tools=[{"name": t} for t in tools], stream_tools=True)
     p.mini, p.mini_items = True, tuple(items)
     evs = []
@@ -171,9 +171,9 @@ def feed(text, width, tools=(), items=("calculate", "datetime", "regex", "take_n
 
 
 class NativeItem(unittest.TestCase):
-    """A call written for an item's own name (`<function=get_note>`) is the private call, unless a client tool has the name."""
+    """A call written for an item's own name (`<function=internal_get_note>`) is the private call, unless a client tool has the name."""
 
-    CALL = native("get_note", queries='["apple pie"]', category="quizlm")
+    CALL = native("internal_get_note", queries='["apple pie"]', category="quizlm")
 
     def test_in_the_thinking_at_every_split_it_is_a_private_batch_of_one_item(self):
         text = "Let me look.\n" + self.CALL
@@ -182,18 +182,18 @@ class NativeItem(unittest.TestCase):
                 p, evs = feed(text, width)
                 self.assertEqual([e.kind for e in evs if e.kind != "reasoning"], ["mini_batch"])
                 batch = next(e for e in evs if e.kind == "mini_batch")
-                self.assertEqual(json.loads(batch.text), {"calls": [{"id": "n1", "tool": "get_note", "queries": ["apple pie"],
+                self.assertEqual(json.loads(batch.text), {"calls": [{"id": "n1", "tool": "internal_get_note", "queries": ["apple pie"],
                                                                      "category": "quizlm"}]})
-                self.assertEqual(batch.call.name, "get_note")
+                self.assertEqual(batch.call.name, "internal_get_note")
                 self.assertEqual("".join(e.text for e in evs if e.kind == "reasoning"), "Let me look.\n")
                 self.assertEqual(p.mini_from, "reasoning")
 
     def test_before_the_first_client_call_in_the_answer_too_and_typed_by_the_item_schema(self):
-        text = "Done.</think>\n\n" + native("datetime", operation="add", value="2026-01-31", amount="1", unit="months")
+        text = "Done.</think>\n\n" + native("internal_datetime", operation="add", value="2026-01-31", amount="1", unit="months")
         for width in (1, 5, 1000):
             p, evs = feed(text, width)
             batch = next(e for e in evs if e.kind == "mini_batch")
-            self.assertEqual(json.loads(batch.text)["calls"][0], {"id": "n1", "tool": "datetime", "operation": "add",
+            self.assertEqual(json.loads(batch.text)["calls"][0], {"id": "n1", "tool": "internal_datetime", "operation": "add",
                                                                   "value": "2026-01-31", "amount": 1, "unit": "months"})
             self.assertFalse(any(e.kind in ("tool_call", "tool_start") for e in evs))
 
@@ -202,22 +202,35 @@ class NativeItem(unittest.TestCase):
         _, evs = feed(text, 3)
         batch = next(e for e in evs if e.kind == "mini_batch")
         self.assertIsNone(batch.call)
-        self.assertEqual(json.loads(batch.text), {"calls": [{"id": "a", "tool": "calculate", "expr": "1+1"}]})
+        self.assertEqual(json.loads(batch.text), {"calls": [{"id": "a", "tool": "internal_calculate", "expr": "1+1"}]})
+
+    def test_old_unprefixed_item_name_is_still_accepted_and_mapped_to_the_internal_name(self):
+        old = native("get_note", queries='["apple pie"]', category="quizlm")
+        for width in (1, 3, 1000):
+            with self.subTest(width=width):
+                _, evs = feed("Let me look.\n" + old, width)
+                batch = next(e for e in evs if e.kind == "mini_batch")
+                self.assertEqual(json.loads(batch.text)["calls"][0]["tool"], "internal_get_note")
+                self.assertEqual(batch.call.name, "internal_get_note")
+                self.assertFalse(any(e.kind in ("tool_call", "tool_start") for e in evs))
 
     def test_a_client_tool_with_that_name_is_still_a_client_call(self):
         for width in (1, 4, 1000):
-            _, evs = feed("Plan.\n" + self.CALL, width, tools=("get_note",))
+            _, evs = feed("Plan.\n" + self.CALL, width, tools=("internal_get_note",))
             self.assertFalse(any(e.kind == "mini_batch" for e in evs))
-            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["get_note"])
+            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["internal_get_note"])
 
     def test_a_name_that_is_not_an_offered_item_is_a_client_call(self):
         for width in (1, 1000):
-            _, evs = feed("Plan.\n" + native("python", code="print(1)"), width, items=("calculate", "datetime", "regex"))
+            _, evs = feed("Plan.\n" + native("internal_python", code="print(1)"), width,
+                          items=("internal_calculate", "internal_datetime", "internal_regex"))
             self.assertFalse(any(e.kind == "mini_batch" for e in evs))
-            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["python"])
-            _, evs = feed("Plan.\n" + native("get_note", ids="[1]"), width, items=("calculate", "datetime", "regex"))
+            self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["internal_python"])
+            _, evs = feed("Plan.\n" + native("internal_get_note", ids="[1]"), width,
+                          items=("internal_calculate", "internal_datetime", "internal_regex"))
             self.assertFalse(any(e.kind == "mini_batch" for e in evs))
-        _, evs = feed("Plan.\n" + native("python", code="print(1)"), 3, items=("calculate", "python"))
+        _, evs = feed("Plan.\n" + native("internal_python", code="print(1)"), 3,
+                      items=("internal_calculate", "internal_python"))
         self.assertTrue(any(e.kind == "mini_batch" for e in evs))
 
     def test_after_a_client_call_it_is_dropped(self):
@@ -227,7 +240,7 @@ class NativeItem(unittest.TestCase):
         self.assertEqual([e.call.name for e in evs if e.kind == "tool_call"], ["read_file"])
 
     def test_the_service_runs_it_as_a_batch_and_the_reply_goes_on(self):
-        svc, engine, s = setup(scripts=["Check my notes.\n" + native("get_note", queries='["apple pie recipe"]'), REPLY])
+        svc, engine, s = setup(scripts=["Check my notes.\n" + native("internal_get_note", queries='["apple pie recipe"]'), REPLY])
         put_notes(s)
         with mock.patch("builtins.print") as shown:
             text, events, row, requests = reply(svc, [user("how do I make an apple pie")], cap=8192)
@@ -236,13 +249,13 @@ class NativeItem(unittest.TestCase):
         self.assertEqual(content(events), "Answer one.")
         self.assertIn("quizlm#1", svc.tok.decode(requests[1][0]))                  # the result turn holds the note found
         lines = [str(c.args[0]) for c in shown.call_args_list if c.args]
-        self.assertEqual([x for x in lines if "native" in x], ["[server] mini batch: native get_note call read as a helper item"])
+        self.assertEqual([x for x in lines if "native" in x], ["[server] mini batch: native internal_get_note call read as a helper item"])
 
     def test_the_header_points_to_the_helper(self):
-        self.assertIn("engine_mini_batch get_note item", notes.HEADER)
+        self.assertIn("internal_mini_batch internal_get_note item", notes.HEADER)
         svc, engine, s = setup()
         put_notes(s)
-        self.assertIn("engine_mini_batch get_note item", s.global_text())
+        self.assertIn("internal_mini_batch internal_get_note item", s.global_text())
 
 
 if __name__ == "__main__":

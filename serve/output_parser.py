@@ -335,18 +335,25 @@ class OutputParser(CodeTracker):
         self._reset_scan()
 
     trim_newlines = True        # newlines after </think> and before a call are not the answer's text (those after a call never are)
-    # The server's private engine_mini_batch call (serve/mini_batch.py), on for a request that offers it: the call is
-    # read silently, in the thinking or before the reply's first client call, and ends in a "mini_batch" event (text:
-    # its arguments as JSON, None for a call too long to read). mini_ok: no client call yet; mini_from: the state the
-    # call was written in.
-    # `mini_items`: the helper's item names this request offers (calculate, take_notes, ...). The model sometimes writes
-    # one as a call of its own, `<function=get_note>`: unless a client tool has that name, it is read as the private call
-    # with that one item (its parameters typed by the item's schema).
+    # The server's private internal_mini_batch call (serve/mini_batch.py; the old engine_mini_batch name is accepted
+    # too), on for a request that offers it: the call is read silently, in the thinking or before the reply's first
+    # client call, and ends in a "mini_batch" event (text: its arguments as JSON, None for a call too long to read).
+    # mini_ok: no client call yet; mini_from: the state the call was written in.
+    # `mini_items`: the helper's item names this request offers (internal_calculate, internal_take_notes, ...), old
+    # unprefixed names accepted when the same item is offered. The model sometimes writes one as a call of its own,
+    # `<function=internal_get_note>`: unless a client tool has that name, it is read as the private call with that one
+    # item (its parameters typed by the item's schema).
+    # `skill_route`: callable (name, arguments) -> helper item dict or None, set when the request's alias has attached
+    # skills; a CLIENT tool call whose name contains "skill" and whose args target an attached alias skill is held
+    # until its arguments are complete and run as that private helper item instead of being sent to the client.
     mini = False
     mini_ok = True
     mini_from = ""
     mini_over = False
     mini_items: tuple = ()
+    skill_route = None
+    skill_from = ""
+    skill_think = False
     think_close, call_open, call_close = THINK_END, CALL_START, CALL_END   # the tags as the fed text spells them
     # by_id: the tags are the Detokenizer's marks of control tokens, so each one is the model's token and text that
     # spells a tag is text: no tag is a mention (quoted or in code), a call opens on its tag and ends on the next close
@@ -704,6 +711,50 @@ class OutputParser(CodeTracker):
             self._buf += delta
         out: list[Event] = []
         while True:
+            if self.state == "skill":
+                i = self._call_end(final)
+                if i < 0:
+                    if final:       # an unfinished held call is the ordinary unfinished client call
+                        self.state = "call"
+                        self.scall = None
+                        self._reset_scan()
+                    return out
+                body, self.buf = self.buf[:i], self.buf[i + len(self.call_close):]
+                origin, think = self.skill_from, self.skill_think
+                name = body.strip()[len(FUNC_START):].split(">", 1)[0]
+                try:
+                    call = parse_tool_call(body, self.schemas.get(name))
+                except ValueError:
+                    out.append(Event("reasoning" if think else "content", self.call_open + body + self.call_close))
+                    self._reset_scan()
+                    self.state, self.lead = "content", True
+                    if think:
+                        self.think_open = True
+                    continue
+                route = None
+                if self.skill_route is not None:
+                    try:
+                        route = self.skill_route(call.name, call.arguments)
+                    except Exception:           # noqa: BLE001 - a router error never loses the client's call
+                        route = None
+                if route is not None:
+                    self.mini_from = origin
+                    self.state, self.lead = origin, False
+                    self._reset_track()
+                    self.buf = ""
+                    out.append(Event("mini_batch", json.dumps({"calls": [route]})))
+                    return out
+                if think:                       # a client call written in the thinking ends it
+                    self.think_open = True
+                    self._reset_track()
+                if self.stream_tools:
+                    out.append(Event("tool_start", call=call))
+                    out.append(Event("tool_args", json.dumps(call.arguments, ensure_ascii=False), call=call))
+                out.append(Event("tool_call", call=call))
+                self._reset_scan()
+                self.state, self.lead = "content", True
+                self.mini_ok = False            # a private call after a client call is dropped
+                continue
             if self.state == "mini":
                 i = self._call_end(final)
                 if i < 0:
@@ -724,9 +775,10 @@ class OutputParser(CodeTracker):
                 if not self.mini_over:
                     name = body.strip()[len("<function="):].split(">", 1)[0]
                     try:
-                        if name == mini_batch.TOOL_NAME:
+                        if name in (mini_batch.TOOL_NAME, mini_batch.OLD_TOOL_NAME):
                             args = json.dumps(parse_tool_call(body, mini_batch.TOOL).arguments)
                         else:
+                            name = mini_batch.canonical_tool(name)
                             native = ToolCall(name=name, arguments={})
                             fields = mini_batch.TOOL_PYTHON_NOTES["parameters"]["properties"]["calls"]["items"]
                             params = parse_tool_call(body, {"parameters": fields}).arguments
@@ -769,6 +821,15 @@ class OutputParser(CodeTracker):
                     if not (opens and rest.startswith(FUNC_START)):
                         out.append(self._reasoning(self.buf[:c + len(self.call_open)]))
                         self.buf = self.buf[c + len(self.call_open):]
+                        continue
+                    held = self._skill_tool_here(rest, final)
+                    if held is None:
+                        return out                  # hold until the function name is complete
+                    if held:
+                        if c:
+                            out.append(self._reasoning(self.buf[:c]))
+                        self.buf = self.buf[c + len(self.call_open):]
+                        self.state, self.skill_from, self.skill_think = "skill", "reasoning", True
                         continue
                     if c:
                         out.append(self._reasoning(self.buf[:c]))
@@ -840,17 +901,25 @@ class OutputParser(CodeTracker):
                         out.append(Event("content", self._track(self.buf[:i + len(self.call_open)])))
                         self.buf = self.buf[i + len(self.call_open):]
                         continue
+                rest = self.buf[i + len(self.call_open):].lstrip()
                 mini = False
                 if self.mini:
-                    private = self._private(self.buf[i + len(self.call_open):].lstrip())
+                    private = self._private(rest)
                     if private == "":
                         return out                  # hold until the name tells the private call from a client's
                     mini = bool(private)
+                held = self._skill_tool_here(rest, final)
+                if held is None:
+                    return out                      # hold until the function name is complete
                 if i and (self.buf[:i].strip() or not self.trim_newlines):
                     out.append(Event("content", self._track(self.buf[:i].rstrip("\n") if self.trim_newlines else self.buf[:i])))
                 if mini:
                     self.buf = self.buf[i + len(self.call_open):]
                     self.state, self.mini_from, self.mini_over = "mini", "content", False
+                    continue
+                if held:
+                    self.buf = self.buf[i + len(self.call_open):]
+                    self.state, self.skill_from, self.skill_think = "skill", "content", False
                     continue
                 self._open_call(i)
             else:
@@ -889,11 +958,33 @@ class OutputParser(CodeTracker):
                 self.state, self.lead = "content", True
                 self.mini_ok = False            # a private call after a client call is dropped
 
+    def _skill_tool_here(self, rest: str, final: bool) -> bool | None:
+        """For the text after a call's opening tag: True for a client skill-tool call this request may route through
+        the helper, False when it is not one, None while the function name has not arrived."""
+        if self.skill_route is None:
+            return False
+        if not rest.startswith(FUNC_START):
+            return None if not final and FUNC_START.startswith(rest) else False
+        gt = rest.find(">", len(FUNC_START))
+        if gt < 0:
+            return False if final else None
+        return "skill" in rest[len(FUNC_START):gt].lower()
+
     def _private(self, rest: str) -> str | None:
-        """For the text after a call's opening tag: the name of the private call it starts (engine_mini_batch, or a helper
-        item the request offers and no client tool has), "" when it may still become one (hold), None when it is not."""
+        """For the text after a call's opening tag: the name of the private call it starts (internal_mini_batch or
+        its old engine_mini_batch name, or a helper item the request offers and no client tool has; old unprefixed
+        item names accepted), "" when it may still become one (hold), None when it is not."""
         wait = False
-        for name in (mini_batch.TOOL_NAME, *(n for n in self.mini_items if n not in self.schemas)):
+        names = [mini_batch.TOOL_NAME, mini_batch.OLD_TOOL_NAME]
+        for item in self.mini_items:
+            canonical = mini_batch.canonical_tool(item)
+            names.append(canonical)
+            names.extend(old for old, new in mini_batch.LEGACY_TOOLS.items() if new == canonical)
+        seen = set()
+        for name in names:
+            if name in seen or name in self.schemas:      # a client tool with that name stays the client's
+                continue
+            seen.add(name)
             head = FUNC_START + name + ">"
             if rest.startswith(head):
                 return name

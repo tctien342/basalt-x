@@ -239,8 +239,8 @@ const marks = all(list).filter(e => e.tagName === "MARK");
 assert.ok(marks.length >= 4 && marks.every(m => m.children.length === 0 && ["ssh", "img"].includes(m.textContent.toLowerCase())), marks.map(m => m.textContent).join());
 assert.ok(!hasTag(list, "script") && !hasTag(list, "img"), "no element made from data");
 // the empty states say what to do
-for (const [o, want] of [[{ cat: "mistakes", q: "" }, "No notes in Mistakes yet. The model saves notes with take_notes; press n to add one."], [{ cat: "deleted", q: "" }, "Nothing deleted."],
-  [{ cat: "all", q: "" }, "No notes yet. The model saves notes with take_notes; press n to add one."], [{ cat: "x", q: "zz" }, "No notes match “zz”."],
+for (const [o, want] of [[{ cat: "mistakes", q: "" }, "No notes in Mistakes yet. The model saves notes with internal_take_notes; press n to add one."], [{ cat: "deleted", q: "" }, "Nothing deleted."],
+  [{ cat: "all", q: "" }, "No notes yet. The model saves notes with internal_take_notes; press n to add one."], [{ cat: "x", q: "zz" }, "No notes match “zz”."],
   [{ cat: "inbox", q: "" }, "Nothing in the inbox: no note is waiting for review."]]) {
   api.renderList(list, { total: 0, notes: [] }, { ...o0, ...o });
   assert.equal(list.children[0].textContent, want);

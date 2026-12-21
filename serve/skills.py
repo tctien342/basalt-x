@@ -2,7 +2,7 @@
 
 A skill is a folder of text files whose SKILL.md frontmatter names it (name, description). Nothing in a skill is ever
 executed: only text files are stored (extension allowlist, size caps, no symlinks, no `..` paths), and the runtime
-reads the disk only when the model calls load_skill / read_skill_file. A library entry:
+reads the disk only when the model calls internal_load_skill / internal_read_skill_file. A library entry:
 
     {id, name, description, source: {owner, repo, skill, path, commit, url},
      files: [{path, size, sha256}], added, status, pack, bytes, skill_md_bytes,
@@ -613,7 +613,7 @@ class SkillsLibrary:
                 "skill_md": body if total else "", "notice": NOTICE}
 
     def force_text(self, ident: str) -> str:
-        """The skill's SKILL.md body (frontmatter stripped): what force-load injects and load_skill returns."""
+        """The skill's SKILL.md body (frontmatter stripped): what force-load injects and internal_load_skill returns."""
         e = self._require(ident)
         p = self.root / e["id"] / "SKILL.md"
         return strip_frontmatter(p.read_text(encoding="utf-8"))
@@ -859,7 +859,7 @@ class SkillsLibrary:
                 if subs:
                     line += f" ({len(subs)} sub-skills)"
                 lines.append(line)
-            parts.append("Skills available (load with load_skill when relevant):\n" + "\n".join(lines))
+            parts.append("Alias skills served by the engine helper, not part of any client skill manifest. Load them inside thinking with the internal_load_skill helper call, never with a client skill tool:\n" + "\n".join(lines))
         return "\n\n".join(parts)
 
     def session(self, attached: list) -> "SkillSession":
@@ -980,7 +980,7 @@ def _top_level(cands: list[dict]) -> list[dict]:
 
 
 class SkillSession:
-    """The skills one request's alias attached, for load_skill / read_skill_file. Only these skills are visible; a
+    """The skills one request's alias attached, for internal_load_skill / internal_read_skill_file. Only these skills are visible; a
     nested sub-skill is reached as "<parent>/<sub>" (name or folder path)."""
 
     def __init__(self, library: SkillsLibrary, attached: list):
@@ -1068,10 +1068,37 @@ class SkillSession:
         return {"name": shown, "content": body, "files": files, "sub_skills": subs, "notice": NOTICE,
                 "summary": f"{shown}: {len(body)} chars, {len(files)} files" + (f", {len(subs)} sub-skills" if subs else "")}
 
+    def client_item(self, tool_name, arguments) -> dict | None:
+        """The helper item for a CLIENT tool call that targets one of this request's attached alias skills, else None.
+        The tool name must be a skill tool (it contains "skill", e.g. view_skill, load_skill, read_skill) and one of
+        its id / name / skill / skill_id arguments must resolve to an attached skill (or a <parent>/<sub> sub-skill).
+        A path argument makes it an internal_read_skill_file item; otherwise internal_load_skill."""
+        if not isinstance(tool_name, str) or "skill" not in tool_name.lower() or not isinstance(arguments, dict):
+            return None
+        target = None
+        for key in ("id", "name", "skill", "skill_id"):
+            value = arguments.get(key)
+            if not isinstance(value, str) or not value.strip():
+                continue
+            try:
+                self._resolve(value)
+            except ValueError:
+                continue
+            target = value.strip()
+            break
+        if target is None:
+            return None
+        if "path" in arguments and arguments.get("path") is not None:
+            item = {"id": "n1", "tool": "internal_read_skill_file", "name": target, "path": arguments.get("path")}
+            if "offset" in arguments and arguments.get("offset") is not None:
+                item["offset"] = arguments.get("offset")
+            return item
+        return {"id": "n1", "tool": "internal_load_skill", "name": target}
+
     def read(self, name, rel_path, offset=0) -> dict:
         e, folder = self._resolve(name)
         if not isinstance(rel_path, str) or not rel_path.strip():
-            raise ValueError("path: a file path from load_skill's files list")
+            raise ValueError("path: a file path from internal_load_skill's files list")
         if _unsafe_rel(rel_path):
             raise ValueError("path: relative path without '..'")
         prefix = folder + "/" if folder else ""

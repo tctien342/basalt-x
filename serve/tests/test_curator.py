@@ -1,8 +1,8 @@
-"""The notes inbox and its curator (serve/notes.py `inbox`, serve/curator.py): take_notes queues a note as processing
+"""The notes inbox and its curator (serve/notes.py `inbox`, serve/curator.py): internal_take_notes queues a note as processing
 (an exact or near duplicate of a live note is merged at once), the curator (a mocked base-model `ask`) accepts, merges
 or rejects it, a reply that is not valid JSON is retried once and then left processing for later, a rejected or
 over-cap note is kept for the owner (restore as-is, dismiss), a processing note is visible only to the conversation
-that wrote it, get_note_status reports an inbox id, and the global rule: only a note written for `global` may write it.
+that wrote it, internal_get_note_status reports an inbox id, and the global rule: only a note written for `global` may write it.
 Temp stores with the fake embed, no engine, no GPU."""
 from __future__ import annotations
 
@@ -387,7 +387,7 @@ class BridgeCall(unittest.TestCase):
             self.assertEqual((out[0]["calls"], out[0]["applied"], out[0]["left"]), (1, {"accepted": 1}, []))
             self.assertEqual(rows(s, "SELECT id, title, alias, conv FROM notes"), [(1, "key rotation", svc.model, "conv-1")])
             self.assertEqual(len(engine.requests), 1)                  # one normal generation on the base alias
-            self.assertNotIn("engine_mini_batch", svc.tok.decode(engine.requests[0][0]))   # thinking off: no helper and no tools
+            self.assertNotIn("internal_mini_batch", svc.tok.decode(engine.requests[0][0]))   # thinking off: no helper and no tools
         finally:
             httpd.shutdown()
             httpd.server_close()

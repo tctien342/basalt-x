@@ -44,7 +44,7 @@ def batch(*items):
 
 
 def ctx_item(name="c", **kw):
-    return {"id": name, "tool": "context", **kw}
+    return {"id": name, "tool": "internal_context", **kw}
 
 
 class TextEngine(MockEngine):
@@ -117,17 +117,17 @@ class ContextItem(unittest.TestCase):
 
     def test_it_takes_no_field(self):
         row = self.one(ctx_item(expr="1"))
-        self.assertEqual(row["error"], "context has no field expr; its fields are none")
+        self.assertEqual(row["error"], "internal_context has no field expr; its fields are none")
 
     def test_without_a_context_it_is_unavailable(self):
-        self.assertEqual(self.one(ctx_item(), None)["error"], "context is not available here")
+        self.assertEqual(self.one(ctx_item(), None)["error"], "internal_context is not available here")
 
     def test_it_is_offered_in_all_four_variants(self):
         for python in (False, True):
             for notes in (False, True):
                 _, tool = mini_batch.helper(python, notes)
                 enum = tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"]
-                self.assertIn("context", enum, (python, notes))
+                self.assertIn("internal_context", enum, (python, notes))
 
     def test_it_runs_without_a_sandbox_or_a_store_and_next_to_other_items(self):
         rows_ = mini_batch.execute(batch(calc("a", "2+2"), ctx_item()), "", 1, context=(10, 100))
@@ -136,8 +136,8 @@ class ContextItem(unittest.TestCase):
 
     def test_the_notice_line_shows_the_summary(self):
         rows_ = mini_batch.execute(batch(ctx_item()), "", 1, context=(341000, 524288))
-        self.assertIn("context → 341K / 524K (65%)", mini_batch.notice(rows_))
-        self.assertIn("✗ context is not available here", mini_batch.notice(mini_batch.execute(batch(ctx_item()), "", 1)))
+        self.assertIn("internal_context → 341K / 524K (65%)", mini_batch.notice(rows_))
+        self.assertIn("✗ internal_context is not available here", mini_batch.notice(mini_batch.execute(batch(ctx_item()), "", 1)))
 
 
 class Sentence(unittest.TestCase):
@@ -156,7 +156,7 @@ class Sentence(unittest.TestCase):
 
     def test_the_sentence_says_what_the_model_can_use(self):
         text = mini_batch.context_sentence(524288)
-        self.assertEqual(text, "Your context window is 524,288 tokens. A context item (no other fields) gives the exact "
+        self.assertEqual(text, "Your context window is 524,288 tokens. An internal_context item (no other fields) gives the exact "
                                "tokens used and left, and a [context: ...] line at the start of your thinking reports a "
                                "milestone; use these and never guess or estimate your context usage.")
 
@@ -514,7 +514,7 @@ class Reply(unittest.TestCase):
         held = len(a) + len(svc.tok.encode(first, parse_special=True))
         self.assertIn(f'"used":{held},"max":16384,"left":{16384 - held},"percent":{round(100 * held / 16384, 1)}',
                       svc.tok.decode(b))
-        self.assertIn(f"context → {round(held / 1000)}K / 16K ({100 * held // 16384}%)", "".join(
+        self.assertIn(f"internal_context → {round(held / 1000)}K / 16K ({100 * held // 16384}%)", "".join(
             e.text or "" for e in events if e.kind == "reasoning"))
 
     def test_a_context_item_in_a_text_prompt_counts_the_engines_prompt_and_the_reply(self):

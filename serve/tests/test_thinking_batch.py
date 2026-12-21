@@ -1,4 +1,4 @@
-"""The private engine_mini_batch helper on a thinking Qwen4 reply (--mini-tools-helper, serve/mini_batch.py).
+"""The private internal_mini_batch helper on a thinking Qwen4 reply (--mini-tools-helper, serve/mini_batch.py).
 
 The model calls the tool in its ordinary format; the server runs the batch, appends the results as a tool turn and a
 new assistant turn that thinks, to exactly the ids the engine holds, and the reply goes on. The call and its results
@@ -37,11 +37,11 @@ class Tok(ByteTokenizer):
 
 
 def calc(name, expr):
-    return {"id": name, "tool": "calculate", "expr": expr}
+    return {"id": name, "tool": "internal_calculate", "expr": expr}
 
 
 def frame(*calls):
-    return ("<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n" + json.dumps(list(calls))
+    return ("<tool_call>\n<function=internal_mini_batch>\n<parameter=calls>\n" + json.dumps(list(calls))
             + "\n</parameter>\n</function>\n</tool_call>")
 
 
@@ -165,8 +165,8 @@ class Parser(unittest.TestCase):
 class Notice(unittest.TestCase):
     def test_the_notice_shows_what_the_model_got(self):
         text = mini_batch.notice(mini_batch.execute(json.dumps({"calls": [
-            calc("a", "1000/7"), {"id": "h", "tool": "calculate", "expr": "0xDEADBEEF*3", "base": 16},
-            {"id": "r", "tool": "regex", "operation": "count", "pattern": "r", "text": "strawberry"},
+            calc("a", "1000/7"), {"id": "h", "tool": "internal_calculate", "expr": "0xDEADBEEF*3", "base": 16},
+            {"id": "r", "tool": "internal_regex", "operation": "count", "pattern": "r", "text": "strawberry"},
             calc("bad", "1/0")]}), "", 1))
         self.assertIn("**🧮 Tools** · 3/4 ok", text)
         self.assertIn("1000/7       → 1000/7 ≈ 142.857", text)
@@ -200,6 +200,17 @@ class Continuation(unittest.TestCase):
                 # the reply's tokens are the model's own: the results take room, not completion tokens
                 self.assertEqual(done["completion_tokens"],
                                  len(svc.tok.encode(first + "Verified.</think>10", parse_special=True)) + 1)
+
+    def test_legacy_function_and_item_names_are_still_accepted(self):
+        old = ("<tool_call>\n<function=engine_mini_batch>\n<parameter=calls>\n"
+               + json.dumps([{"id": "a", "tool": "calculate", "expr": "6*7"}])
+               + "\n</parameter>\n</function>\n</tool_call>")
+        svc, engine = service(["Checking.\n" + old, "Verified.</think>42"])
+        _, evs, done = run(svc, [{"role": "user", "content": "compute"}], {"reasoning_effort": "high"})
+        self.assertEqual(len(engine.requests), 2)
+        self.assertIn("1/1 ok", joined(evs, "reasoning"))
+        self.assertEqual(joined(evs, "content").strip(), "42")
+        self.assertFalse([e for e in evs if e.kind in ("tool_call", "tool_start")])
 
     def test_a_call_after_the_thinking_resumes_thinking_without_a_second_close(self):
         first = "Plan.</think>\n\n" + frame(calc("a", "6*7"))
@@ -378,6 +389,10 @@ class Policy(unittest.TestCase):
         self.assertEqual(a.count(mini_batch.INSTRUCTIONS), 1)
         self.assertLess(a.index(mini_batch.INSTRUCTIONS), a.index("Fixed prefix."))
         self.assertIn(mini_batch.TOOL_NAME, a)
+        self.assertIn("Tools whose names start with `internal_` are run by the engine inside your thinking", a)
+        self.assertIn("Client tools never start with `internal_`.", a)
+        self.assertIn("Use `internal_load_skill` for the alias skills listed below, not any client skill tool.", a)
+        self.assertNotIn("engine_mini_batch", a)
         none = openai_to_messages({"messages": one, "reasoning_effort": "none"})[2]
         for kw in ({"enable_thinking": False}, {"reasoning_effort": "minimal"}, none):
             with self.subTest(kw=kw):
@@ -393,8 +408,11 @@ class Policy(unittest.TestCase):
         self.assertFalse(svc.mini_tools_on(None, tools, {}, {"type": "json_object"}))
         self.assertFalse(svc.mini_tools_on(None, tools, {}, {"type": "json_schema", "json_schema": {"schema": {}}}))
         self.assertFalse(svc.mini_tools_on(None, tools, {}, None, True))
-        with self.assertRaisesRegex(ValueError, "reserved"):
-            svc.mini_tools_on(None, [mini_batch.TOOL], {})
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            self.assertFalse(svc.mini_tools_on(None, [mini_batch.TOOL], {}))
+            self.assertTrue(svc.mini_tools_on(None, [{"name": "internal_custom"}], {}))
+        self.assertIn("start with internal_", out.getvalue())
         off, _ = service(["OK"], enabled=False)
         self.assertFalse(off.mini_tools_on(None, [mini_batch.TOOL], {}))
 
@@ -524,7 +542,7 @@ def python_service(scripts, box=None, **kw):
 
 
 def python_call(code="print(17*23)"):
-    return frame({"id": "p", "tool": "python", "code": code})
+    return frame({"id": "p", "tool": "internal_python", "code": code})
 
 
 class PythonItems(unittest.TestCase):
@@ -557,12 +575,12 @@ class PythonItems(unittest.TestCase):
         a, b = render(one, high), render(two, high)
         self.assertEqual(a.split("First.")[0], b.split("First.")[0])
         self.assertEqual(a.count(mini_batch.INSTRUCTIONS_PYTHON), 1)
-        self.assertIn('"python"', a)
+        self.assertIn('"internal_python"', a)
         self.assertLess(a.index(mini_batch.INSTRUCTIONS_PYTHON), a.index("Fixed prefix."))
         shell = render(one, high, [{"type": "function", "function": {"name": "bash"}}])
         self.assertEqual(shell.count(mini_batch.INSTRUCTIONS), 1)
         self.assertNotIn(mini_batch.INSTRUCTIONS_PYTHON, shell)
-        self.assertNotIn('"python"', shell)
+        self.assertNotIn('"internal_python"', shell)
         self.assertNotIn(mini_batch.TOOL_NAME, render(one, {"enable_thinking": False}))
         self.assertEqual(render(one, {"enable_thinking": False}), render(one, {"enable_thinking": False}, [{"type": "local_shell"}]))
 
@@ -570,8 +588,8 @@ class PythonItems(unittest.TestCase):
         svc, _ = python_service(["OK"], grammar=True, grammar_engine=True)
         tools = [{"name": "get_weather", "parameters": {"type": "object", "properties": {}}}]
         text = json.dumps(svc.grammar_for(tools, None, tools, None, "python"))
-        self.assertIn('"python"', text)
-        self.assertNotIn('"python"', json.dumps(svc.grammar_for(tools, None, tools, None, True)))
+        self.assertIn('"internal_python"', text)
+        self.assertNotIn('"internal_python"', json.dumps(svc.grammar_for(tools, None, tools, None, True)))
 
     def test_a_python_item_runs_in_the_sandbox_and_the_model_reads_its_output(self):
         box = FakeSandbox(stdout="391\n")
@@ -606,7 +624,7 @@ class PythonItems(unittest.TestCase):
         _, evs, _ = run(svc, [{"role": "user", "content": "go"}], {"reasoning_effort": "high"}, tools=tools)
         self.assertEqual(box.calls, [])
         (a, _), (b, _) = engine.requests
-        self.assertIn("tool must be calculate, datetime or regex", svc.tok.decode(b[len(a):]))
+        self.assertIn("tool must be internal_calculate, internal_datetime or internal_regex", svc.tok.decode(b[len(a):]))
         self.assertNotIn("Python", joined(evs, "reasoning"))
 
     def test_eight_batches_are_allowed_and_a_ninth_is_answered_then_stopped(self):

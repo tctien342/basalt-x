@@ -125,16 +125,20 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         mini_python = bool(prepared.get("mini_python"))
         mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
         mini_skills = None
-        if thinking and prepared.get("mini_skills"):
+        if prepared.get("mini_skills"):
             skill_lib = self._skills_library()
             attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
             if skill_lib is not None and attached:
                 mini_skills = skill_lib.session(attached)
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
-            parser.mini_items = ("calculate", "datetime", "regex", "context", *(("python",) if mini_python else ()),
+            parser.mini_items = ("internal_calculate", "internal_datetime", "internal_regex", "internal_context",
+                                 *(("internal_python",) if mini_python else ()),
                                  *(mini_batch.NOTE_TOOLS if mini_notes is not None else ()),
                                  *(mini_batch.SKILL_TOOLS if mini_skills is not None else ()))
+        if mini_skills is not None and self.dialect.mini_turns is not None:
+            # a client skill tool call that addresses an attached alias skill runs as our own helper item instead
+            parser.skill_route = mini_skills.client_item
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         declared = [t.get("name") for t in tools or [] if t.get("name")]
         # The answer's text from a call opener at the start of a line is held until the reply shows whether it was a
@@ -582,7 +586,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             reasoning = parser.mini_from == "reasoning"
                             # past the limit, or after the server closed the thinking: the reply answers now (a new
                             # thinking turn would think again with no budget left)
-                            final = batches == mini_batch.MAX_BATCHES + 1 or closed_by_server
+                            final = batches == mini_batch.MAX_BATCHES + 1 or closed_by_server or not thinking
                             left = max(mini_batch.MAX_BATCHES - batches, 0)
                             extra = mini_batch.result_ids(self.tok, results, reasoning, final, left, self.dialect.mini_turns,
                                                           self.dialect.reasoning_close)
