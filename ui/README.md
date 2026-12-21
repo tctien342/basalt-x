@@ -10,7 +10,8 @@ NvidiaLLM workspace; visual target: `docs/plans/javis-ui-preview.html`.
 pipeline, the router, the one-nav top bar, theme, the component kit, the
 command palette and the feature route stubs are in. Feature tabs are being
 replaced per-directory by the feature agents; `src/api` + `src/lib` data layer
-is another agent's scope.
+(typed client, `usePoll`, the `variantParts` port) is in — see
+`docs/reports/2026-12-21-javis-data.md`.
 
 ## Stack
 
@@ -56,12 +57,26 @@ ui/
     App.tsx           # the routing table + RouterProvider (appRoutes)
     test-setup.ts     # happy-dom global registration for bun test
     __tests__/        # scaffold smoke
+    api/
+      endpoints.ts    # URL builders for every handler route (pure functions;
+                      # the client tests pin the exact wire shape of each family)
+      client.ts       # same-origin fetch wrapper: Bearer from the basalt.key
+                      # session key, no-store, ApiError{status,message}, the
+                      # api.* families and the chat SSE stream handle
+      types.ts        # typed responses for every endpoint (no any at the boundary)
+      __tests__/      # URL shapes + error mapping + the real-handler
+                      # integration (:8091, mock engine)
     lib/
       storage.ts      # typed access to basalt.theme/key/chat/notes.sort
       theme.ts        # useTheme (useSyncExternalStore store) + vanilla ports
       strings.ts      # English-first strings under BTI18N key names (t())
       useMediaQuery.ts# reactive matchMedia (nav breakpoint, auto theme)
-      usePoll.ts, variants.ts, …   # data-layer agent's scope
+      usePoll.ts      # the console's one polling owner: one loop per resource,
+                      # visibility/off-screen gating, stale-response drops,
+                      # StrictMode-safe; the vanilla cadences (docs inside)
+      useVisibility.ts# document-visibility gate
+      variants.ts     # the ported vanilla variantParts (serve/web/basalt-x.js)
+      __tests__/      # usePoll fake-clock/StrictMode tests; variants port
     shell/
       routes.ts       # THE route source: TABS/TAB_META/hash aliases — TabNav,
                       # MenuButton and the palette all render from it
@@ -85,7 +100,6 @@ ui/
     features/
       overview/ monitor/ notes/ lora/ aliases/ chat/ not-found/
                       # route stubs; each feature agent replaces its own dir
-    api/              # typed API client + tests (data-layer agent)
   public/
     fonts/            # Geist + Geist Mono variable woff2 (self-hosted)
     favicon.svg

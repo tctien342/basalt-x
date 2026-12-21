@@ -1,0 +1,373 @@
+/**
+ * The console's typed API client: one same-origin fetch wrapper behind every
+ * bridge endpoint (plan Task 2).
+ *
+ * - Same-origin root-relative URLs (endpoints.ts); `baseUrl` overrides for tests.
+ * - `Authorization: Bearer <key>` whenever the session holds an API key
+ *   (sessionStorage `basalt.key`, verbatim vanilla key).
+ * - `cache: "no-store"` on every request, as every vanilla poll sets it.
+ * - `?model=` where the handler reads it (`/metrics` names a model for
+ *   multi-model routing; no vanilla tab sends it today, the handler contract does).
+ * - Every failure is an `ApiError{status, message}` mapped from the handler's
+ *   `{"error": {"message"}}` / `{"error": "text"}` bodies.
+ */
+
+import type {
+  AliasValidation,
+  ChatCompletionRequest,
+  ChatStream,
+  Health,
+  LoraAliasesResponse,
+  LoraAliasRow,
+  LoraListResponse,
+  LoraOperationResponse,
+  LogsResponse,
+  Metrics,
+  ModelEntry,
+  MonitorResponse,
+  NoteDetail,
+  NotesBatchResult,
+  NotesInbox,
+  NotesListResponse,
+  NotesOverview,
+  NotesStamp,
+  Props,
+  SkillsResponse,
+  SlotRow,
+  SseEvent,
+} from "./types"
+import { url } from "./endpoints"
+
+export class ApiError extends Error {
+  readonly status: number
+
+  constructor(status: number, message: string) {
+    super(message)
+    this.name = "ApiError"
+    this.status = status
+  }
+}
+
+export interface ApiClientOptions {
+  /** Prefix for every request; the default "" keeps URLs same-origin relative. */
+  baseUrl?: string
+  /** Where the console's API key lives; the default reads sessionStorage `basalt.key`. */
+  getKey?: () => string
+  /** fetch implementation; tests inject one. */
+  fetchImpl?: typeof globalThis.fetch
+}
+
+export interface Api {
+  /** GET /metrics — `model` names one service for multi-model routing (?model=). */
+  metrics(query?: { model?: string }): Promise<Metrics>
+  /** GET /slots — logical scheduler slot rows. */
+  slots(): Promise<SlotRow[]>
+  /** GET /api/logs?after=&limit= — server log lines after `after`, plus the newest id. */
+  logs(query?: { after?: number; limit?: number }): Promise<LogsResponse>
+  /** GET /health. */
+  health(): Promise<Health>
+  /** GET /v1/models — the served models in both OpenAI list shapes. */
+  models(): Promise<{ object?: string; data?: ModelEntry[]; models?: ModelEntry[] }>
+  /** GET /props — the server's own description (llama.cpp shape + the basalt block). */
+  props(): Promise<Props>
+  /** GET /api/monitor — the request monitor; `id` fetches one request's detail. */
+  monitor(query?: { id?: string | number }): Promise<MonitorResponse>
+
+  notes: {
+    list(query?: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string }): Promise<NotesListResponse>
+    get(id: string): Promise<NoteDetail>
+    overview(): Promise<NotesOverview>
+    stamp(): Promise<NotesStamp>
+    global(): Promise<NotesInbox>
+    batch(id: string): Promise<NotesBatchResult>
+    inbox(): Promise<NotesInbox>
+    create(body: Record<string, unknown>): Promise<NotesBatchResult>
+    edit(body: Record<string, unknown>): Promise<NotesBatchResult>
+    delete(body: Record<string, unknown>): Promise<NotesBatchResult>
+    restore(body: Record<string, unknown>): Promise<NotesBatchResult>
+    revert(body: Record<string, unknown>): Promise<NotesBatchResult>
+    undo(body: { batch?: string }): Promise<NotesBatchResult>
+    inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
+    inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
+    dream: {
+      log(): Promise<NotesInbox>
+      run(body?: Record<string, unknown>): Promise<NotesInbox>
+      cancel(): Promise<NotesInbox>
+    }
+  }
+
+  lora: {
+    /** GET /v1/lora — adapters + any running operation. */
+    list(): Promise<LoraListResponse>
+    /** POST /v1/lora/check — 202 with the check operation. */
+    check(): Promise<LoraOperationResponse>
+    /** POST /v1/lora/add — 202 with the add operation. */
+    add(body: { repo: string; id: string; revision?: string; subfolder?: string; file?: string; alias?: string }): Promise<LoraOperationResponse>
+    /** POST /v1/lora/<id>/(update|load|unload). */
+    adapter(id: string, verb: "update" | "load" | "unload", body?: Record<string, unknown>): Promise<LoraOperationResponse>
+    /** GET /v1/lora/aliases. */
+    aliases(): Promise<LoraAliasesResponse>
+    /** POST /v1/lora/aliases/validate — `creating` checks a new name as a create. */
+    validate(body: Record<string, unknown> & { creating?: boolean }): Promise<AliasValidation>
+    /** POST /v1/lora/aliases — create. */
+    createAlias(body: Record<string, unknown>): Promise<{ alias?: LoraAliasRow }>
+    /** POST /v1/lora/aliases/<name> — update. */
+    updateAlias(name: string, body: Record<string, unknown>): Promise<{ alias?: LoraAliasRow }>
+    /** POST /v1/lora/aliases/<name>/delete. */
+    deleteAlias(name: string): Promise<NotesBatchResult>
+    /** POST /v1/lora/aliases/test-prompts. */
+    testPrompts(body: Record<string, unknown> & { n?: number }): Promise<unknown>
+  }
+
+  skills: {
+    list(): Promise<SkillsResponse>
+    get(id: string): Promise<unknown>
+    add(body: Record<string, unknown>): Promise<unknown>
+    search(query: { q: string; limit?: number }): Promise<unknown>
+    update(id: string, body: Record<string, unknown>): Promise<unknown>
+    remove(id: string): Promise<unknown>
+  }
+
+  control: {
+    /** POST /v1/load — every control names its model. */
+    load(model: string): Promise<unknown>
+    unload(model: string): Promise<unknown>
+    sleep(model?: string): Promise<unknown>
+    wake(model?: string): Promise<unknown>
+    pricing(body: Record<string, unknown>): Promise<unknown>
+    totalsReset(): Promise<unknown>
+    cacheClear(): Promise<unknown>
+    trace(body?: Record<string, unknown>): Promise<unknown>
+    vram(body: Record<string, unknown>): Promise<unknown>
+    answerNow(body?: Record<string, unknown>): Promise<unknown>
+    monitorClear(): Promise<unknown>
+  }
+
+  chat: {
+    /** POST /v1/chat/completions (non-streamed). */
+    completions(body: ChatCompletionRequest, signal?: AbortSignal): Promise<unknown>
+    /** POST /v1/chat/completions with `stream: true` — the SSE reader handle. */
+    stream(body: ChatCompletionRequest, signal?: AbortSignal): Promise<ChatStream>
+  }
+}
+
+/* ---------- plumbing ---------- */
+
+function sessionKey(): string {
+  try {
+    return sessionStorage.getItem("basalt.key") ?? ""
+  } catch {
+    return "" // private mode / no storage
+  }
+}
+
+function errorMessage(data: unknown, status: number): string {
+  const error = (data as { error?: unknown } | null)?.error
+  if (typeof error === "string" && error) return error
+  const message = error && typeof error === "object" ? (error as { message?: unknown }).message : undefined
+  return (typeof message === "string" && message) || `HTTP ${status}`
+}
+
+/** Parse one SSE block into an event; comment-only and empty blocks yield null. */
+function parseSseBlock(block: string): SseEvent | null {
+  let event: string | undefined
+  const data: string[] = []
+  for (const line of block.split("\n")) {
+    if (!line || line.startsWith(":")) continue
+    const colon = line.indexOf(":")
+    const field = colon < 0 ? line : line.slice(0, colon)
+    let value = colon < 0 ? "" : line.slice(colon + 1)
+    if (value.startsWith(" ")) value = value.slice(1)
+    if (field === "event") event = value
+    else if (field === "data") data.push(value)
+  }
+  if (data.length === 0 && event === undefined) return null
+  return { ...(event === undefined ? {} : { event }), data: data.join("\n") }
+}
+
+/** Wrap a fetch Response body as the chat stream handle: events in arrival order, `[DONE]` ends it. */
+function sseStream(response: Response): ChatStream {
+  const body = response.body
+  if (!body) {
+    return { response, read: async function* () {}, close: () => {} }
+  }
+  const reader = body.getReader()
+  const decoder = new TextDecoder()
+  let buffer = ""
+  let done = false
+
+  async function* read(): AsyncGenerator<SseEvent, void, void> {
+    try {
+      while (!done) {
+        const { value, done: streamDone } = await reader.read()
+        if (streamDone) {
+          done = true
+          break
+        }
+        buffer += decoder.decode(value, { stream: true }).replaceAll("\r\n", "\n")
+        let gap = buffer.indexOf("\n\n")
+        while (gap >= 0) {
+          const block = buffer.slice(0, gap)
+          buffer = buffer.slice(gap + 2)
+          const parsed = parseSseBlock(block)
+          if (parsed) {
+            if (parsed.data === "[DONE]") {
+              done = true
+              return
+            }
+            yield parsed
+          }
+          gap = buffer.indexOf("\n\n")
+        }
+      }
+      const tail = parseSseBlock(buffer) // a final block without its blank line
+      if (tail && tail.data !== "[DONE]") yield tail
+    } finally {
+      done = true
+    }
+  }
+
+  return {
+    response,
+    read,
+    close: () => {
+      done = true
+      void reader.cancel().catch(() => {})
+    },
+  }
+}
+
+export function createApi(options: ApiClientOptions = {}): Api {
+  const base = options.baseUrl ?? ""
+  const getKey = options.getKey ?? sessionKey
+  const doFetch = options.fetchImpl ?? ((input: string, init: RequestInit) => globalThis.fetch(input, init))
+
+  async function request<T>(
+    path: string,
+    init: { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal; accept?: string } = {},
+  ): Promise<T> {
+    const headers: Record<string, string> = {}
+    const key = getKey()
+    if (key) headers.Authorization = `Bearer ${key}`
+    if (init.accept) headers.Accept = init.accept
+    if (init.body !== undefined) headers["Content-Type"] = "application/json"
+    const response = await doFetch(base + path, {
+      method: init.method ?? "GET",
+      cache: "no-store",
+      headers,
+      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      signal: init.signal,
+    })
+    let data: unknown = null
+    try {
+      data = await response.json()
+    } catch {
+      /* no JSON body */
+    }
+    if (!response.ok) throw new ApiError(response.status, errorMessage(data, response.status))
+    return data as T
+  }
+
+  const get = <T>(path: string) => request<T>(path)
+  /** POST with the vanilla convention: no body given still sends `{}` (control routes read a body). */
+  const post = <T>(path: string, body?: unknown) => request<T>(path, { method: "POST", body: body ?? {} })
+
+  return {
+    metrics: (query) => get<Metrics>(url.metrics(query)),
+    slots: () => get<SlotRow[]>(url.slots()),
+    logs: (query) => get<LogsResponse>(url.logs(query)),
+    health: () => get<Health>(url.health()),
+    models: () => get(url.models()),
+    props: () => get<Props>(url.props()),
+    monitor: (query) => get<MonitorResponse>(url.monitor(query)),
+
+    notes: {
+      list: (query) => get<NotesListResponse>(url.notes.list(query)),
+      get: (id) => get<NoteDetail>(url.notes.note(id)),
+      overview: () => get<NotesOverview>(url.notes.overview()),
+      stamp: () => get<NotesStamp>(url.notes.stamp()),
+      global: () => get<NotesInbox>(url.notes.global()),
+      batch: (id) => get<NotesBatchResult>(url.notes.batch(id)),
+      inbox: () => get<NotesInbox>(url.notes.inbox()),
+      create: (body) => post<NotesBatchResult>(url.notes.create(), body),
+      edit: (body) => post<NotesBatchResult>(url.notes.edit(), body),
+      delete: (body) => post<NotesBatchResult>(url.notes.delete(), body),
+      restore: (body) => post<NotesBatchResult>(url.notes.restore(), body),
+      revert: (body) => post<NotesBatchResult>(url.notes.revert(), body),
+      undo: (body) => post<NotesBatchResult>(url.notes.undo(), body),
+      inboxRestore: (body) => post<NotesBatchResult>(url.notes.inboxRestore(), body),
+      inboxDismiss: (body) => post<NotesBatchResult>(url.notes.inboxDismiss(), body),
+      dream: {
+        log: () => get<NotesInbox>(url.notes.dreamLog()),
+        run: (body) => post<NotesInbox>(url.notes.dreamRun(), body),
+        cancel: () => post<NotesInbox>(url.notes.dreamCancel()),
+      },
+    },
+
+    lora: {
+      list: () => get<LoraListResponse>(url.lora.list()),
+      check: () => post<LoraOperationResponse>(url.lora.check()),
+      add: (body) => post<LoraOperationResponse>(url.lora.add(), body),
+      adapter: (id, verb, body) => post<LoraOperationResponse>(url.lora.adapter(id, verb), body),
+      aliases: () => get<LoraAliasesResponse>(url.lora.aliases()),
+      validate: (body) => post<AliasValidation>(url.lora.aliasValidate(), body),
+      createAlias: (body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(), body),
+      updateAlias: (name, body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(name), body),
+      deleteAlias: (name) => post<NotesBatchResult>(url.lora.aliasDelete(name)),
+      testPrompts: (body) => post(url.lora.aliasTestPrompts(), body),
+    },
+
+    skills: {
+      list: () => get<SkillsResponse>(url.skills.list()),
+      get: (id) => get(url.skills.skill(id)),
+      add: (body) => post(url.skills.list(), body),
+      search: (query) => get(url.skills.search(query)),
+      update: (id, body) => post(url.skills.update(id), body),
+      remove: (id) => post(url.skills.remove(id)),
+    },
+
+    control: {
+      load: (model) => post(url.control.load(), { model }),
+      unload: (model) => post(url.control.unload(), { model }),
+      sleep: (model) => post(url.control.sleep(), model === undefined ? {} : { model }),
+      wake: (model) => post(url.control.wake(), model === undefined ? {} : { model }),
+      pricing: (body) => post(url.control.pricing(), body),
+      totalsReset: () => post(url.control.totalsReset()),
+      cacheClear: () => post(url.control.cacheClear()),
+      trace: (body) => post(url.control.trace(), body),
+      vram: (body) => post(url.control.vram(), body),
+      answerNow: (body) => post(url.control.answerNow(), body),
+      monitorClear: () => post(url.control.monitorClear()),
+    },
+
+    chat: {
+      completions: (body, signal) =>
+        request<unknown>(url.chat.completions(), { method: "POST", body: { ...body, stream: false }, signal }),
+      stream: async (body, signal) => {
+        const headers: Record<string, string> = { "Content-Type": "application/json", Accept: "text/event-stream" }
+        const key = getKey()
+        if (key) headers.Authorization = `Bearer ${key}`
+        const response = await doFetch(base + url.chat.completions(), {
+          method: "POST",
+          cache: "no-store",
+          headers,
+          body: JSON.stringify({ ...body, stream: true }),
+          signal,
+        })
+        if (!response.ok) {
+          let data: unknown = null
+          try {
+            data = await response.json()
+          } catch {
+            /* no JSON body */
+          }
+          throw new ApiError(response.status, errorMessage(data, response.status))
+        }
+        return sseStream(response)
+      },
+    },
+  }
+}
+
+/** The console's client: same-origin, keyed by the session's `basalt.key`. */
+export const api: Api = createApi()
