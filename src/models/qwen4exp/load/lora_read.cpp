@@ -16,7 +16,7 @@ std::string read(const basalt::core::ModelGeometry& g, const std::string& name, 
     std::vector<char> bytes((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
     if (!in.is_open() || bytes.empty()) return "cannot read " + path;
     Adapter a;
-    const std::string why = parse(name, bytes, g.n_embd, -1, g.n_layers, a);
+    const std::string why = parse(name, bytes, g.n_embd, -1, g.n_layers, a, g.n_expert, g.n_ff);
     if (!why.empty()) return why;
     out.modules = a.modules.size();
     out.runnable = a.runnable();
@@ -46,6 +46,8 @@ std::string read(const basalt::core::ModelGeometry& g, const std::string& name, 
                 case kRouter: wi = N; wo = g.n_expert; break;
                 case kShGate: case kShUp: wi = N; wo = FF; break;
                 case kShDown: wi = FF; wo = N; break;
+                case kExpGateUp: wi = N; wo = 2 * FF; break;   // the routed experts (parse checked the geometry and the expert count)
+                case kExpDown: wi = FF; wo = N; break;
                 default: break;
             }
             if ((int64_t) m.in != wi || (int64_t) m.out != wo)
@@ -57,6 +59,8 @@ std::string read(const basalt::core::ModelGeometry& g, const std::string& name, 
             h.in = (int) m.in; h.out = (int) m.out; h.scale = m.scale;
             h.a = std::move(m.a);
             h.b = std::move(m.b);
+            h.n_expert = m.n_expert;
+            h.x = std::move(m.x);
             out.layers.push_back(std::move(h));
             continue;
         }

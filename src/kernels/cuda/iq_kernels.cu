@@ -149,6 +149,14 @@ bool native_grouped_set_dependents(bool on) {
     t_dependents = on;
     return prev;
 }
+namespace {
+thread_local NativeGuHook t_gu_hook;
+}
+NativeGuHook native_grouped_set_gu_hook(NativeGuHook hook) {
+    const NativeGuHook prev = t_gu_hook;
+    t_gu_hook = hook;
+    return prev;
+}
 bool iq_old_kernels() { return g_old_kernels; }
 void iq_set_mmvq_mma(bool on) { g_mmvq_mma = on; g_mmvq_mma_min_t = 1; }   // tests: every column count
 bool iq_mmvq_mma() { return g_mmvq_mma; }
@@ -479,6 +487,7 @@ void grouped_impl(const NativeExpertLayout& L, const unsigned long long* grp_ptr
         default: basalt::log::error("basalt", "native_expert_grouped: gate/up type %d", L.gu_type); std::exit(1);
     }
     check("native_expert_grouped/gu");
+    if (t_gu_hook.fn != nullptr) t_gu_hook.fn(t_gu_hook.ctx, gate, up, stream);
     const int64_t n_ffk = down_k(L.d_type, L.n_ff);
     if (n_ffk != L.n_ff && ACT != Act::Gelu) {
         basalt::log::error("basalt", "native_expert_grouped: an MXFP8 down at n_ff %lld needs the GELU gate", (long long) L.n_ff);

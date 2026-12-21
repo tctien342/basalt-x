@@ -133,6 +133,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
         if (in_place) gu.w_ptrs = ptrs + mmq::kGatherGroupMax;
     }
     m.mmq_ctx->run(gu, m.cs);
+    if (xl_l && !xl_gu(j0, ngx, r0, nr)) return false;   // the routed-expert adapter's gate/up delta, before the SwiGLU
     const bool scaled = lay.native && lay.fmt[(size_t) l].tail != 0;
     mmq::swiglu(m.GU + r0 * 2 * FF, m.H + r0 * FF, nr, FF, !lay.native, m.cs,
                 scaled ? grp_scales(m.grp_d) : nullptr,
@@ -146,6 +147,7 @@ bool Prefill::Run::Chunk::Experts::Group::compute_mmq(size_t j, const uint8_t* b
     dn.tiling = owner.decision_moe_;
     if (in_place) dn.w_ptrs = ptrs + 2 * mmq::kGatherGroupMax;
     m.mmq_ctx->run(dn, m.cs);
+    if (xl_l && !xl_dn(r0, nr)) return false;   // and its down delta onto the rows
     if (in_place && gg_nslots > 0) {   // the blobs are read: give the ring slots back
         const int rel = gg_slots[gg_nslots - 1];
         cudaEventRecord(m.used[rel], m.cs);

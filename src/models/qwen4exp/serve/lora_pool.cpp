@@ -94,6 +94,7 @@ int Engine::init_lora_pool() {
     K::lora_arena_set_hooks({[this](int) { lora_arena_carve_once(); return lora_arena_done_; },
                              [this](int dev, uint64_t) { return lora_arena_evict(dev); },
                              [this](int dev, uint64_t want) { std::string e; return lora_graph_give(dev, K::lora_arena_state(dev).free + want, e); }});
+    K::lora_xl_set_reclaim([this](int dev, uint64_t bytes) { return lora_xl_reclaim(dev, bytes); });
     lora_arena_refuse_oversize();
     lora_publish();
     basalt::log::info("basalt serve", "lora pool: %zu adapters, %.1f MiB loaded at the start, %.1f MiB on demand; idle unload after %d s",
@@ -280,6 +281,61 @@ std::string Engine::lora_devices(int bit) {
     return s;
 }
 
+// ---- the routed experts' slice pools (--xlora-cache-mib) in the arena: they start at their minimum with the adapter, grow from free granules and give
+// granules back to a load that finds the arena short.  A reserve stays free for adapter window graphs.
+constexpr int64_t kXlKeepFreeMib = 16;
+constexpr double kXlGrowIdleS = 30.0;   // an idle adapter is unloaded to make room for a pool's growth only after this long
+
+// the arena's reclaim for the slice pools (an adapter load or another owner needs room): the pipeline drains, the pools shrink toward their minimum
+// (the last, coldest slots go; their table entries return to the host); the bytes freed
+uint64_t Engine::lora_xl_reclaim(int dev, uint64_t bytes) {
+    std::string e;
+    if (K::lora_xl_shrinkable(dev) == 0 || !kv_drain(e)) return 0;
+    const uint64_t got = K::lora_xl_shrink(dev, bytes, e);
+    if (!e.empty()) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+    if (got != 0)
+        basalt::log::info("basalt serve", "lora: expert slice pool on CUDA%d shrinks by %llu MiB to %llu MiB (the arena needs room)", dev, (unsigned long long) (got >> 20),
+                          (unsigned long long) (K::lora_xl_pool_bytes(dev) >> 20));
+    return got;
+}
+
+// at a tick: each card's pools grow toward their size from the arena's free granules above the reserve; with none free the least lately used adapter
+// idle for kXlGrowIdleS (not an expert adapter, with tables on this card) is unloaded first, one per card and tick
+void Engine::lora_xl_resize(uint32_t busy) {
+    for (uint32_t m = K::lora_xl_growable(); m != 0; m &= m - 1) {
+        const int dev = __builtin_ctz(m);
+        const uint64_t keep = (uint64_t) kXlKeepFreeMib << 20;
+        std::string e;
+        if (K::lora_arena_state(dev).free <= keep) {
+            uint32_t protect = K::lora_xl_bits();
+            for (int bit = 0; bit < LoraPool::kBits; ++bit) {
+                bool here = false;
+                for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) here = here || (d.dev == dev && d.mapped > 0);
+                if (!here) protect |= 1u << bit;
+            }
+            const double now = lora_now();
+            int v = -1;
+            for (uint32_t c = lora_pool_.idle(now, kXlGrowIdleS, busy | protect); c != 0; c &= c - 1) {
+                const int bit = __builtin_ctz(c);
+                if (v < 0 || lora_pool_.at(bit).last_used < lora_pool_.at(v).last_used) v = bit;
+            }
+            if (v < 0 || !lora_unload_bit(v, "room for expert slices", e)) continue;
+            if (K::lora_arena_state(dev).free <= keep) continue;
+        }
+        const auto t0 = Clock::now();
+        if (!kv_drain(e)) {
+            basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+            continue;
+        }
+        const double drain_ms = ms_since(t0);
+        const uint64_t got = K::lora_xl_grow(dev, keep, e);
+        if (!e.empty()) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+        if (got != 0)
+            basalt::log::info("basalt serve", "lora: expert slice pool on CUDA%d grows by %llu MiB to %llu MiB (drain %.2f ms)", dev, (unsigned long long) (got >> 20),
+                              (unsigned long long) (K::lora_xl_pool_bytes(dev) >> 20), drain_ms);
+    }
+}
+
 // ---- load and unload
 
 // A request's adapters that are not loaded: each takes room on every device that runs it (the expert cache gives it, then the least
@@ -418,6 +474,18 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
         if (!lora_unload_bit(bit, why, e)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
     }
     for (uint32_t m = lora_pool_.retire_ready(busy); m != 0; m &= m - 1) lora_retire_end(__builtin_ctz(m), done);
+    lora_xl_resize(busy);
+    if (K::lora_xl_prepare() > 0) {   // the routed experts' VRAM slice caches: promote the hottest slices (the pipeline drains first, as for an unload)
+        std::string e;
+        int moved = 0;
+        const auto t0 = Clock::now();
+        const bool drained = kv_drain(e);
+        const double drain_ms = ms_since(t0);
+        const auto t1 = Clock::now();
+        if (!drained || !K::lora_xl_apply(e, &moved)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
+        else basalt::log::info("basalt serve", "lora: expert slices: moved %d slices, drain %.2f ms, copy %.2f ms; since the last apply: %s", moved, drain_ms,
+                               ms_since(t1), K::lora_xl_round_stats().c_str());
+    }
 }
 
 // ---- the LORA command
@@ -442,7 +510,7 @@ std::string Engine::lora_status() {
         s += (first ? "" : ",") + p->json(i, now, lora_pool_on_ ? lora_devices(i) : std::string());
         first = false;
     }
-    return s + "],\"arena\":" + (lora_pool_on_ && lora_arena_done_ ? lora_arena_json() : std::string("[]")) + "}";
+    return s + "],\"arena\":" + (lora_pool_on_ && lora_arena_done_ ? lora_arena_json() : std::string("[]")) + ",\"expert_slices\":" + K::lora_xl_status() + "}";
 }
 
 Result Engine::lora_command(const std::string& args, uint32_t busy, std::string& reply, basalt::model::ModelSession::LoraRetired& done) {
@@ -507,8 +575,11 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
     if (const std::string why = basalt::models::qwen4exp::lora::read(g, name, file, bit, -1, r); !why.empty()) return refuse("LORA ADD " + name + ": " + why);
     if (!r.runnable) return refuse("LORA ADD " + name + ": this build does not run " + r.not_run);
     std::vector<K::LoraModuleHost> mods = std::move(r.layers);
-    std::vector<int64_t> layers;
-    for (const K::LoraModuleHost& m : mods) layers.push_back(m.layer);
+    std::vector<int64_t> layers, xl_layers;   // (xl_layers: the layers with routed-expert modules, which a stage must run on every tier)
+    for (const K::LoraModuleHost& m : mods) {
+        layers.push_back(m.layer);
+        if (m.kind >= 14) xl_layers.push_back(m.layer);
+    }
     for (K::LoraHeadHost& h : r.heads) {
         K::LoraModuleHost m;
         m.kind = 0; m.layer = -1; m.bit = bit; m.rank = h.rank; m.in = (int) g.n_embd; m.out = (int) r.head_vocab; m.scale = h.scale;
@@ -518,7 +589,7 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
     }
     const std::vector<basalt::core::Verifier*> vs = lora_verifiers();
     for (basalt::core::Verifier* v : vs)
-        if (!v->lora_accepts(layers, e)) return refuse("LORA ADD " + name + ": " + e);
+        if (!v->lora_accepts(layers, e) || !v->lora_accepts(xl_layers, e, true)) return refuse("LORA ADD " + name + ": " + e);
     if (!kv_drain(e)) return refuse("LORA ADD " + name + ": " + e);   // no window or prompt chunk is in flight from here
     bool changed = false;
     const bool ok = K::lora_pool_add(std::move(mods), bit, e, changed);

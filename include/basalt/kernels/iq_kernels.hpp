@@ -133,6 +133,15 @@ void native_grouped_set_gu2(int mode);
 /// same. The peer stream turns it off: there, a dependent launch never completes while the main graph runs.
 bool native_grouped_set_dependents(bool on);   // returns the previous value, for save/restore
 
+/// A launch this thread's grouped calls make between the gate/up kernels and the SwiGLU (an adapter on the gate/up rows,
+/// which `gate` and `up` hold, [entry slot][n_ff] f32, when `fn` runs on `stream`): nothing while `fn` is null; not run in
+/// the bench's down-only phase.  Returns the previous hook, for save/restore.
+struct NativeGuHook {
+    void (*fn)(void* ctx, float* gate, float* up, void* stream) = nullptr;
+    void* ctx = nullptr;
+};
+NativeGuHook native_grouped_set_gu_hook(NativeGuHook hook);
+
 /// The bench only: the kernel layout (EXP_MODE values; -1 = the environment's) and the phase
 /// (0 all, 1 gate/up + SwiGLU + quantize, 2 down).
 void native_expert_set_mode(int mode, int phase);

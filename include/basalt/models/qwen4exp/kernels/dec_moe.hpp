@@ -22,7 +22,42 @@ namespace basalt::kernels {
 
 constexpr int kDmCap = 256;          ///< entries per window (one entry per thread of a 256-thread block)
 constexpr int kDmMixMaxT = 12;       ///< rows of a solo window the peer's GDN mixer split holds (the recurrence block keeps a register row a token)
-constexpr int kDmMaxX = 2;           ///< peer cards past the first, each with its own ring, doorbell and done word
+constexpr int kDmMaxX = 2;
+constexpr int kDmXlMaxRank = 64;     ///< the widest expert-adapter rank the tiers' z scratch holds (floats an entry)           ///< peer cards past the first, each with its own ring, doorbell and done word
+
+/// Routed-expert LoRA of an expert-adapter window (xlora.hpp: per-expert slices, xlora_dev.cuh): every tier applies the slice of
+/// each flagged entry it computes.  Entry e = t * K + j (the ring index on the peer, `dst[slot]` of a grouped list) is flagged when
+/// `row_mask[t] & mask` and its expert's slice address `xtab[layer * n_expert + id]` is not 0.  A flagged entry's gate/up delta is
+/// added to g and u (f32) before its SwiGLU, h = silu(g) * u (the base expression) feeds the down delta, and dy[e] (n_embd floats) is
+/// written; dec_moe_xl_add then adds w * dy to the combined output.  Unflagged entries and a null `xtab` (every window with no expert
+/// adapter) run the base code, bit for bit.  Per device: `xtab` (slice addresses valid on that device), `z` (scratch: kDmCap * 64 floats)
+/// and `xh` (scratch: kDmCap * n_ff floats) are device memory of the computing device; `row_mask` and `xhit` are mapped host memory;
+/// `dy` is device memory on CUDA0 and mapped host memory for the peer cards and the CPU pool (kDmCap * n_embd floats).
+struct DmXl {
+    const uint64_t* xtab = nullptr;
+    const uint32_t* row_mask = nullptr;
+    uint32_t mask = 0;
+    float s_gu = 0.0f, s_dn = 0.0f;
+    int n_expert = 0, rank = 0;
+    int layer = 0;                  ///< the layer a launch serves (the peer window reads each ring's own)
+    float* dy = nullptr;
+    float* z = nullptr;
+    float* xh = nullptr;
+    uint32_t* xhit = nullptr;       ///< + layer * n_expert + e: +1 per flagged entry computed (the slice cache's heat), mapped host memory
+    uint32_t* hdev = nullptr;       ///< the heat in DEVICE memory of the computing card ([n_layers * n_expert], same index): when set it is counted
+                                    ///< instead of `xhit` (a host atomic is a PCIe round trip per entry); the verifier copies it out between windows
+    int n_layers = 0;
+    uint32_t flags = 0;             ///< kXl* below (--exp xl_group / xl_heat / xl_ablate)
+    /// CUDA0's split form (--exp xl_fork, default on; CUDA0 only, the grouped form only): the hook's down-delta kernel (K2) runs on `fork_stream`,
+    /// forked by `fork_ev` right after the gate/up kernel (K1) and joined by `join_ev` in dec_moe_xl_join, so the SwiGLU and the base down kernel
+    /// overlap it.  cudaStream_t / cudaEvent_t, opaque here; all three null = the single kernel.
+    void* fork_stream = nullptr;
+    void* fork_ev = nullptr;
+    void* join_ev = nullptr;
+};
+/// DmXl::flags.  kXlPerEntry: one block an entry / one entry at a time (the first form: the A/B reference); the others switch a piece of the
+/// adapter's work OFF for a timing attribution (the window's output is then wrong: never in production).
+constexpr uint32_t kXlPerEntry = 1, kXlSkipHook = 2, kXlSkipAdd = 4, kXlSkipPeer = 8, kXlNoHeat = 16;
 
 /// One ring (layer) as the route kernel publishes it to mapped memory.
 struct DmRing {
@@ -119,6 +154,7 @@ struct DmGlueArgs {
     const unsigned int* landed = nullptr;
     const unsigned int* landed_need = nullptr;
     const unsigned int* landed_stop = nullptr;   ///< mapped: UINT32_MAX ends the wait (a released window)
+    DmXl xl;                                     ///< an expert-adapter window (xtab != null): a launch between gate/up and the SwiGLU applies the slices
 };
 /// Whether dec_moe_glue covers L (the DEC_GU2=2 chain's formats and settings).
 bool dec_moe_glue_ok(const NativeExpertLayout& L);
@@ -212,7 +248,10 @@ bool dec_moe_formats_ok(int gu_type, int d_type, int64_t n_embd, int64_t n_ff, i
 /// without a peer. The route kernel needs whole 256-value rows.
 bool dec_moe_layer_ok(const basalt::kernels::cpu::NativeFmt& f, bool has_peer);
 /// Launches the peer window (cooperative) on `stream` of the current device; false on a launch error.
-bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2 = false, bool tile = false);
+/// `xl` (null or without an xtab: no adapter): an expert-adapter window's slices on this card (a kernel parameter of its own: DmPeerArgs
+/// is copied by value into the warm-up's frames); each ring applies them at its own layer (xl->layer is not read).
+bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2 = false, bool tile = false,
+                         const DmXl* xl = nullptr);
 /// Entries one dec_moe_table_put launch carries in its arguments.
 constexpr int kDmTablePutMax = 320;
 /// Changes to a device table of blob addresses: tab[idx[i]] = val[i] for i < n.
@@ -264,10 +303,24 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
 
 /// The tests: the persistent kernel's per-group math against native_expert_grouped on one device, without rings.
 /// Entries [start[g], start[g+1]) of group g read q8_1 row tok[e] and write row dst[e] of `out` (device).  `gu2`:
-/// the gate/up rows two a warp, as the peer window runs them.
+/// the gate/up rows two a warp, as the peer window runs them.  `xl` (non-null xtab): the window's expert adapter, applied as the peer
+/// kernel does (`ids[e]`: entry e's expert id, indexed by dst).
 void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* start,
                             int n_groups, const int32_t* tok, const int32_t* dst, const void* xq, void* scratch,
-                            float* out, void* stream, bool gu2 = false);
+                            float* out, void* stream, bool gu2 = false, const DmXl* xl = nullptr,
+                            const int32_t* ids = nullptr);
+
+/// The adapter's step of native_expert_grouped (the grouped call of the layers the glue chain does not cover): iq_kernels.hpp's
+/// native_grouped_set_gu_hook with `ctx` = a DmXlHook; it launches dec_moe_glue's xl kernel on the call's gate/up scratch rows, so the call's own
+/// SwiGLU and down kernels follow it.
+struct DmXlHook {
+    DmXl xl;
+    const DmPlan* plan = nullptr;
+    const int32_t* ids = nullptr;
+    const void* xq = nullptr;   ///< the q8_1 rows, n_embd / 32 blocks a token
+    int n_embd = 0, n_ff = 0, cap = 0;
+};
+void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream);
 
 /// The layer's FFN output: entry i's row from its tier (CUDA0's `parts`, the peer's or the CPU pool's mapped rows,
 /// entry i at row i of each), summed with the router weights in native_moe_combine_multi's order, plus `shared`.
@@ -285,6 +338,16 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
 /// `peer_stamp` (profile stamps, else null; with tag_done): raised (atomicMax) to the GPU time (globaltimer ns) the
 /// launch's last warp finished polling the peers' rows, before the sums; the sums are unchanged.
 constexpr uint32_t dec_moe_tag_word() { return 0x7fa5a5a5u; }
+/// Joins the hook's forked down-delta kernel (DmXl::fork_*) into `stream`: a no-op when this layer's hook did not fork.  Called once a layer
+/// in every expert-adapter window before dec_moe_xl_add (or, with the add skipped, before the window's capture ends).
+void dec_moe_xl_join(const DmXl& xl, void* stream);
+/// An expert-adapter window's down delta: output[t] += sum_j weights[t * k + j] * dy[t * k + j] over t's flagged entries, in j order
+/// (after dec_moe_combine on `stream`; `dep`: a programmatic dependent of it - it waits for its completion before reading anything, and
+/// the next kernels may start during it - else a plain launch).  `xl.dy` is CUDA0's rows (plan->kind 0/1), `dy_m` the mapped rows of the peer
+/// cards and the CPU pool; ids / weights / plan as the combine's.  A pad (kind -2), an id < 0, a row without the adapter's bit and
+/// an expert with no slice add nothing.
+void dec_moe_xl_add(const DmXl& xl, const DmPlan* plan, const int32_t* ids, const float* weights, const float* dy_m, float* output,
+                    int64_t n_embd, int k, int n_tok, void* stream, bool dep = false);
 void dec_moe_combine(const float* parts, const float* peer_rows_m, const float* cpu_rows_m, const DmPlan* plan,
                      const float* weights, const float* shared, float* output, int64_t n_embd, int64_t k, int n_tok,
                      const volatile uint32_t* peer_done_m, const volatile uint32_t* host_flag_m, uint32_t ring,

@@ -208,8 +208,8 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     SoloGraphs cur;
     std::copy(std::begin(exec_), std::end(exec_), std::begin(cur.exec));
     std::copy(std::begin(exec_nr_), std::end(exec_nr_), std::begin(cur.exec_nr));
-    std::copy(&exec_lw_[0][0][0], &exec_lw_[0][0][0] + 8 * 2 * 9, &cur.exec_lw[0][0][0]);
-    std::copy(&stale_lw_[0][0][0], &stale_lw_[0][0][0] + 8 * 2 * 9, &cur.stale_lw[0][0][0]);
+    std::copy(&exec_lw_[0][0][0], &exec_lw_[0][0][0] + kLwClasses * 2 * 9, &cur.exec_lw[0][0][0]);
+    std::copy(&stale_lw_[0][0][0], &stale_lw_[0][0][0] + kLwClasses * 2 * 9, &cur.stale_lw[0][0][0]);
     std::copy(std::begin(commit_exec_), std::end(commit_exec_), std::begin(cur.commit));
     std::copy(std::begin(stale_), std::end(stale_), std::begin(cur.stale));
     std::copy(std::begin(stale_nr_), std::end(stale_nr_), std::begin(cur.stale_nr));
@@ -218,7 +218,7 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     if (std::any_of(std::begin(cur.commit), std::end(cur.commit), [](cudaGraphExec_t e) { return e != nullptr; }) ||
         std::any_of(std::begin(cur.exec), std::end(cur.exec), [](cudaGraphExec_t e) { return e != nullptr; }) ||
         std::any_of(std::begin(cur.exec_nr), std::end(cur.exec_nr), [](cudaGraphExec_t e) { return e != nullptr; }) ||
-        std::any_of(&cur.exec_lw[0][0][0], &cur.exec_lw[0][0][0] + 8 * 2 * 9, [](cudaGraphExec_t e) { return e != nullptr; }))
+        std::any_of(&cur.exec_lw[0][0][0], &cur.exec_lw[0][0][0] + kLwClasses * 2 * 9, [](cudaGraphExec_t e) { return e != nullptr; }))
         solo_sets_[ss_] = cur;   // (a session that captured nothing keeps no set)
     SoloGraphs nx;
     bool other = false;   // the set is another session's: each graph is pointed at `s` before it runs
@@ -233,12 +233,12 @@ bool Verifier::bind_session(SessionState* s, std::string& err, bool fresh) {
     }
     std::copy(std::begin(nx.exec), std::end(nx.exec), std::begin(exec_));
     std::copy(std::begin(nx.exec_nr), std::end(nx.exec_nr), std::begin(exec_nr_));
-    std::copy(&nx.exec_lw[0][0][0], &nx.exec_lw[0][0][0] + 8 * 2 * 9, &exec_lw_[0][0][0]);
+    std::copy(&nx.exec_lw[0][0][0], &nx.exec_lw[0][0][0] + kLwClasses * 2 * 9, &exec_lw_[0][0][0]);
     std::copy(std::begin(nx.commit), std::end(nx.commit), std::begin(commit_exec_));
     for (int t = 0; t < 9; ++t) {
         stale_[t] = (other || nx.stale[t]) && exec_[t] != nullptr;
         stale_nr_[t] = (other || nx.stale_nr[t]) && exec_nr_[t] != nullptr;
-        for (int c = 0; c < 8; ++c)
+        for (int c = 0; c < kLwClasses; ++c)
             for (int a = 0; a < 2; ++a)
                 stale_lw_[c][a][t] = (other || nx.stale_lw[c][a][t]) && exec_lw_[c][a][t] != nullptr;
     }

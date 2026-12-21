@@ -46,6 +46,7 @@ bool Prefill::Run::execute() {
     s.idx_top_k = g.idx_top_k; s.idx_block = g.idx_block; s.n_rot = g.n_rot;
     if (looped && !loop_check()) return false;
     if (multi() && !multi_check()) return false;
+    if (xl_on && !xl_begin()) return false;
     owner.rows_in_place_ = false;
     // (a piece counts its tokens once per stage: at its pass-0 read of the stage's first layer)
     if (m.hist_on && !rows_in_place && (!looped || (lp.pass == 0 && lp.lb == owner.stage_lb_))) m.hist_tokens += n;   // a kept chunk's tokens counted in the run that kept it

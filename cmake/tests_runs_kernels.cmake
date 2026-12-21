@@ -422,6 +422,13 @@ target_include_directories(lora_head_parity PRIVATE ${_gpu_include_directories})
 target_link_libraries(lora_head_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
 basalt_gpu_test(NAME lora_head_parity COMMAND lora_head_parity)
 set_tests_properties(lora_head_parity PROPERTIES SKIP_RETURN_CODE 77)
+# the routed-expert LoRA per-entry device functions, CPU twins, slice store and VRAM slice cache against an FP64 reference (synthetic, GPU;
+# --pool, --bench)
+add_executable(xlora_parity tests/models/qwen4exp/kernels/xlora_parity.cpp)
+target_include_directories(xlora_parity PRIVATE ${_gpu_include_directories})
+target_link_libraries(xlora_parity PRIVATE model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME xlora_parity COMMAND xlora_parity)
+set_tests_properties(xlora_parity PROPERTIES SKIP_RETURN_CODE 77)
 # the Looped-Qwen4 loop ops (entry, mixers, LoopCD) against an FP64 reference: pending and flushed states, T = 1..600
 # (synthetic, GPU; --fixture FIX ENGINE_FILE for tools/looped/loop_ref.py's fixture; --bench)
 add_executable(loop_parity tests/models/qwen4exp/kernels/loop_parity.cpp)
@@ -452,6 +459,12 @@ add_executable(gdn_chunk_parity tests/models/qwen4exp/prefill/gdn_chunk_parity.c
 target_link_libraries(gdn_chunk_parity PRIVATE model_qwen4exp_prefill ${_gpu_runtime_target})
 target_include_directories(gdn_chunk_parity PRIVATE ${CMAKE_SOURCE_DIR}/include)
 basalt_gpu_test(NAME gdn_chunk_parity COMMAND gdn_chunk_parity)
+# the prompt path's routed-expert LoRA launches (prefill/xlora_prefill.cu) against the decode tiers' per-entry device functions and the CPU
+# twins, bit-for-bit, over one MMQ group with an expert without a slice (GPU, synthetic, no model)
+add_executable(xlora_prefill_parity tests/models/qwen4exp/prefill/xlora_prefill_parity.cpp)
+target_include_directories(xlora_prefill_parity PRIVATE ${CMAKE_SOURCE_DIR}/include ${CMAKE_SOURCE_DIR}/src/models/qwen4exp/prefill)
+target_link_libraries(xlora_prefill_parity PRIVATE model_qwen4exp_prefill model_qwen4exp_kernels ${_gpu_runtime_target})
+basalt_gpu_test(NAME xlora_prefill_parity COMMAND xlora_prefill_parity)
 # the hyper-connection reads and prompt-path products on matrices held only as 8-bit copies
 # against the bf16 ones (GPU, synthetic, no model; --bench adds timings)
 add_executable(hc8_parity tests/models/qwen4exp/kernels/hc8_parity.cpp)

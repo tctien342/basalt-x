@@ -28,7 +28,7 @@ struct DmShared {
     int32_t start[kDmCap + 1], tok[kDmCap], dst[kDmCap];
     unsigned long long gptr[kDmCap];
     int32_t ng, ne;
-    int32_t ntile;                                         // the tensor-core experts' tiles (dm_tile_experts)
+    int32_t ntile;                                         // the tensor-core experts' tiles (dm_tile_experts); in the other builds the ring's layer for an expert adapter (dm_xl_group)
     int32_t stop;                                          // this block left its ring (the window aborted)
 };
 
@@ -117,6 +117,27 @@ __device__ __forceinline__ bool dm_wait_ge(const DmWatch& w, const DmShared* sm,
 // items on the down format alone, so a kernel that serves every format pair (dm_experts_any) holds one body a
 // gate/up format and one a down format, not one a pair.
 
+// dm_xl_group: the adapter of group g's flagged entries on this block (the last gate/up item of the group: every other item's rows
+// are in, fenced before their counts).  Entry e of the list is ring entry sm.dst[e] of token sm.tok[e] and expert sm.ids[dst];
+// its gate/up rows are slot e's.  The dy rows and the heat go where the DmXl says, the rows to the host with a system fence.
+__device__ __noinline__ void dm_xl_group(DmShared& sm, int g, const block_q8_1* xq, const NativeExpertLayout& L, float* gate,
+                                         float* up, const DmXl* xl) {
+    const int H = (int) L.n_embd, I = (int) L.n_ff, layer = sm.ntile;   // (sm.ntile: the ring's layer in an expert-adapter window)
+    asm volatile("fence.acq_rel.gpu;" ::: "memory");   // the other items' rows: loads after this are not served from a stale L1 line
+    if (xl->flags & kXlSkipPeer) {   // (timing attribution only)
+    } else if (xl->flags & kXlPerEntry) {
+        for (int e = sm.start[g]; e < sm.start[g + 1]; ++e) {
+            const int ent = sm.dst[e], tok = sm.tok[e], eid = sm.ids[ent];
+            if (dm_xl_slice(xl, layer, tok, eid) == nullptr) continue;
+            dm_xl_entry(xl, layer, eid, xq + (size_t) tok * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, e, ent, H, I);
+        }
+    } else if (sm.start[g + 1] > sm.start[g]) {   // the group's entries share the slice: loaded once for all of them
+        dm_xl_group_rows(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I);
+    }
+    __threadfence_system();   // dy rows are mapped host memory on the peer cards
+    __syncthreads();
+}
+
 // What the gate/up phase hands the down phase: the groups, and the gate/up items a group has (what done[g] counts
 // up to).
 struct DmGuItems {
@@ -124,10 +145,13 @@ struct DmGuItems {
 };
 
 // dm_experts_gu: the block's gate/up items.
-template<int TG, bool Q2 = false, int TU = TG>
+// An expert-adapter window (xl: DmXl with an xtab): the last gate/up item of a group applies the adapter of the group's flagged
+// entries (dm_xl_group) before it hands the group to the down phase, which then waits for one more count (nrb + 1).
+template<int TG, bool Q2 = false, int TU = TG, bool XL = true>
 __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_1* __restrict__ xq,
                                                    const NativeExpertLayout& L, float* gate, float* up,
-                                                   unsigned int* done, int b, int nb, bool gu2) {
+                                                   unsigned int* done, int b, int nb, bool gu2,
+                                                   const DmXl* xl = nullptr) {
     const int tid = threadIdx.x;
     if (tid == 0) sm.stop = 0;
     constexpr bool SG = kStageIqGrid<TG>;
@@ -159,7 +183,14 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
         }
         __threadfence();
         __syncthreads();
-        if (tid == 0) atomicAdd(done + g, 1u);
+        unsigned int old = 0u;
+        if (tid == 0) old = atomicAdd(done + g, 1u);
+        if constexpr (XL) {   // (the build without the adapter has none of this: its instructions are the pre-adapter ones)
+            if (xl != nullptr && xl->xtab != nullptr && __syncthreads_or(tid == 0 && old + 1u == (unsigned int) nrb)) {
+                dm_xl_group(sm, g, xq, L, gate, up, xl);
+                if (tid == 0) atomicAdd(done + g, 1u);   // the down phase's count of the group is nrb + 1
+            }
+        }
     }
     return {ng, nrb};
 }
@@ -168,9 +199,10 @@ __device__ __forceinline__ DmGuItems dm_experts_gu(DmShared& sm, const block_q8_
 template<int TD>
 __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpertLayout& L, float* gate, float* up,
                                                 float* out, unsigned int* done, int b, int nb, DmGuItems gu,
-                                                const DmWatch* watch) {
+                                                const DmWatch* watch, bool xl_adapter = false) {
     const int tid = threadIdx.x;
     const int ng = gu.ng, nrb = gu.nrb;
+    const unsigned int xl_on = xl_adapter ? 1u : 0u;   // the adapter's count on top of the gate/up items'
     constexpr int R = dm_down_rows<TD>(), SUB = kDmSpan / R;
     const int nsp = (int) ((L.n_embd + kDmSpan - 1) / kDmSpan);
     int g_waited = -1, g_staged = -1, t_staged = -1;
@@ -181,9 +213,9 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
         if (g != g_waited) {
             if (tid == 0) {
                 if (watch == nullptr) {
-                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb) __nanosleep(20);
+                    while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb + xl_on) __nanosleep(20);
                     __threadfence();
-                } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb, 1u, g, true)) {
+                } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb + xl_on, 1u, g, true)) {
                     sm.stop = 1;   // the window is aborted: its rows are not needed
                 }
             }
@@ -218,12 +250,12 @@ __device__ __forceinline__ void dm_experts_down(DmShared& sm, const NativeExpert
     }
 }
 
-template<int TG, int TD, bool Q2 = false, int TU = TG>
+template<int TG, int TD, bool Q2 = false, int TU = TG, bool XL = true>
 __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, const NativeExpertLayout& L, float* gate,
                            float* up, float* out, unsigned int* done, int b, int nb, bool gu2 = false,
-                           const DmWatch* watch = nullptr) {
-    const DmGuItems gu = dm_experts_gu<TG, Q2, TU>(sm, xq, L, gate, up, done, b, nb, gu2);
-    dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch);
+                           const DmWatch* watch = nullptr, const DmXl* xl = nullptr) {
+    const DmGuItems gu = dm_experts_gu<TG, Q2, TU, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl);
+    dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, XL && xl != nullptr && xl->xtab != nullptr);
 }
 
 #define DM_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(40) X(46) X(12) X(13) X(14) X(8)
@@ -260,30 +292,30 @@ __device__ __forceinline__ bool dm_formats_built(const NativeExpertLayout& L) {
 
 // dm_experts for the layer's formats, whichever built combination they are: the gate/up phase of its gate/up formats,
 // then the down phase of its down format.
-template<bool Q2 = false>
+template<bool Q2 = false, bool XL = true>
 __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeExpertLayout& L, float* gate, float* up,
                                float* out, unsigned int* done, int b, int nb, bool gu2 = false,
-                               const DmWatch* watch = nullptr) {
+                               const DmWatch* watch = nullptr, const DmXl* xl = nullptr) {
     if (!dm_formats_built(L)) return;
     DmGuItems gu{};
     if (L.up_type != L.gu_type) {
         switch (L.gu_type * 100 + L.up_type) {
 #define DM_MIX_GU(TG, TU, TD) \
-            case TG * 100 + TU: gu = dm_experts_gu<TG, Q2, TU>(sm, xq, L, gate, up, done, b, nb, gu2); break;
+            case TG * 100 + TU: gu = dm_experts_gu<TG, Q2, TU, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl); break;
             DM_MIX(DM_MIX_GU)
 #undef DM_MIX_GU
             default: break;
         }
     } else {
         switch (L.gu_type) {
-#define DM_GU_CASE(TG) case TG: gu = dm_experts_gu<TG, Q2>(sm, xq, L, gate, up, done, b, nb, gu2); break;
+#define DM_GU_CASE(TG) case TG: gu = dm_experts_gu<TG, Q2, TG, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl); break;
             DM_GU_FMTS(DM_GU_CASE)
 #undef DM_GU_CASE
             default: break;
         }
     }
     switch (L.d_type) {
-#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch); break;
+#define DM_D_CASE(TD) case TD: dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, XL && xl != nullptr && xl->xtab != nullptr); break;
         DM_D_FMTS(DM_D_CASE)
 #undef DM_D_CASE
         default: break;

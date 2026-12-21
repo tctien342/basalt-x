@@ -227,28 +227,40 @@ void Verifier::give_back() {
 }
 
 // ---- the LoRA pool's hot ADD
-bool Verifier::lora_accepts(const std::vector<int64_t>& layers, std::string& err) const {
+bool Verifier::lora_accepts(const std::vector<int64_t>& layers, std::string& err, bool experts) const {
     if (g_ == nullptr) return true;
     for (const int64_t l : layers)
         if (l >= lb_ && l < le_ && lora_rows_d_ == nullptr) {
             err = "the stage of layers [" + std::to_string(lb_) + ", " + std::to_string(le_) + ") started without adapters (no row masks)";
             return false;
         }
+    if (experts)
+        for (const int64_t l : layers)
+            if (l >= lb_ && l < le_) {
+                std::string why;
+                if (xlora_accepts(why)) break;
+                err = "expert adapter on the stage of layers [" + std::to_string(lb_) + ", " + std::to_string(le_) + "): " + why;
+                return false;
+            }
     return true;
 }
 
 void Verifier::lora_refresh() {
     if (g_ == nullptr) return;
     lora_layers_ = lora_rows_d_ != nullptr ? basalt::kernels::lora_layer_mask(lb_, le_) : 0u;
-    static const int gdn[] = {5, 6, 7, 8, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12, 13};
+    static const int gdn[] = {5, 6, 7, 8, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12, 13}, xl[] = {14, 15};
     lora_cls_[0] = basalt::kernels::lora_kind_mask(gdn, 5, lb_, le_);
     lora_cls_[1] = basalt::kernels::lora_kind_mask(qsa, 4, lb_, le_);
     lora_cls_[2] = basalt::kernels::lora_kind_mask(sh, 4, lb_, le_);
+    lora_cls_[3] = basalt::kernels::lora_kind_mask(xl, 2, lb_, le_);
+    std::string xerr;   // an adapter with expert modules is in: the tail's buffers, and whether this stage can run them (its windows refuse otherwise)
+    if (lora_cls_[3] != 0 && (!xlora_accepts(xerr) || !dm_xl_alloc(xerr)))
+        basalt::log::error("basalt verify", "expert adapter on layers [%lld, %lld): %s", (long long) lb_, (long long) le_, xerr.c_str());
 }
 
 uint64_t Verifier::lora_graph_bytes() const {
     uint64_t n = 0;
-    for (int c = 1; c < 8; ++c)
+    for (int c = 1; c < kLwClasses; ++c)
         for (int a = 0; a < 2; ++a)
             for (int t = 0; t < 9; ++t)
                 if (exec_lw_[c][a][t] != nullptr) n += lw_bytes_[c][a][t] != 0 ? lw_bytes_[c][a][t] : kLoraWindowGraphBytes;
@@ -509,10 +521,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
     lora_win_ = 0;
     {
         // (lora_file.hpp's kinds; the router, kind 13, is of the feed-forward's class with the shared expert)
-        static const int gdn[] = {5, 6, 7, 8, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12, 13};
+        static const int gdn[] = {5, 6, 7, 8, 9}, qsa[] = {1, 2, 3, 4}, sh[] = {10, 11, 12, 13}, xl[] = {14, 15};
         lora_cls_[0] = basalt::kernels::lora_kind_mask(gdn, 5, lb_, le_);
         lora_cls_[1] = basalt::kernels::lora_kind_mask(qsa, 4, lb_, le_);
         lora_cls_[2] = basalt::kernels::lora_kind_mask(sh, 4, lb_, le_);
+        lora_cls_[3] = basalt::kernels::lora_kind_mask(xl, 2, lb_, le_);
     }
     if (lora_head_on_ && !basalt::kernels::lora_head_replicate(g.n_embd, n_vocab_, err)) return false;
     if (lora_layers_ != 0) {
@@ -721,6 +734,11 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
         }
     }
     if (!dm_init(err)) return false;
+    if (lora_cls_[3] != 0) {   // an adapter with routed-expert modules: this stage must run them on every tier, or the start fails
+        std::string why;
+        if (!xlora_accepts(why)) { err = "verify: expert adapter on layers [" + std::to_string(lb_) + ", " + std::to_string(le_) + "): " + why; return false; }
+        if (!dm_xl_alloc(err)) return false;
+    }
     // max thinking widens the zero-doorbell graph's rows per row (record.hpp wide_at), and on a stage that serves experts from
     // host RAM a window whose rows all think (pick_wide_window) through the device-planned tail; the host plan is laid out
     // for the model's picks, so without that tail every row would route narrow: refuse that instead of running without the setting

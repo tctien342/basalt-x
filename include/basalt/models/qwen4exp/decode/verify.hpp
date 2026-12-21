@@ -45,8 +45,8 @@
 #include <string>
 #include <vector>
 
-namespace basalt::kernels::cpu { class ExpertPool; }
-namespace basalt::kernels { struct DmMixLayer; struct LoopDev; }
+namespace basalt::kernels::cpu { class ExpertPool; struct ExpertXl; }
+namespace basalt::kernels { struct DmMixLayer; struct LoopDev; struct DmXl; }
 
 namespace basalt::core {
 class LoadPlan;
@@ -166,9 +166,17 @@ public:
     /// The LoRA pool's hot ADD (serve/lora_pool.cpp): whether this stage can take an adapter with modules in `layers` (it has the row
     /// masks and scratch of a stage that had adapters at the start), the adapter sets again from the changed layouts, and every captured
     /// graph dropped (they carry the old tables' kernel parameters; they capture again on use).  Between windows, nothing in flight.
-    bool lora_accepts(const std::vector<int64_t>& layers, std::string& err) const;
+    /// `experts`: `layers` carry routed-expert modules (kinds 14 / 15): a stage that runs one of them must also pass xlora_accepts.
+    bool lora_accepts(const std::vector<int64_t>& layers, std::string& err, bool experts = false) const;
+
     void lora_refresh();
     void lora_drop_graphs();
+    /// Whether this stage runs expert-adapter windows (kLwExperts): the device-planned tail with its glue chain on every layer's
+    /// experts, no MXFP8 / NVFP4 tiles, no peer tile build, and gate/up formats the CPU tier's xl path takes.  err: why not.
+    bool xlora_accepts(std::string& err) const;
+    /// Whether layer `l`'s experts run native_expert_grouped with the adapter's gu hook (the glue chain's alternative): the plain SwiGLU on
+    /// q8_1 rows, no per-expert formats, no tiles, no VRAM share's pair kernels.
+    bool xl_grouped_ok(int64_t l) const;
     /// The device memory the live adapter-window solo graphs (classes >= 1) took, as measured at their captures (the arena's charge).
     uint64_t lora_graph_bytes() const;
     bool lora_give_graph();   ///< destroys the least lately used adapter-window graph (the arena's room for a table load); false when none; nothing in flight
@@ -594,6 +602,17 @@ private:
     /// with every expert resident only while some are out (ar_off_); its zero-doorbell windows use nothing of the tail.
     bool tail_on() const { return dm_ != nullptr && !ar_on(); }
     bool dm_init(std::string& err);
+    /// The routed-expert LoRA buffers of the device-planned tail (DecMoe::xl_*), once, and the adapter's tables checked on every card that
+    /// computes experts (one expert adapter at a time, its geometry the model's); false (err) when the tail is off, the adapter does not fit
+    /// or the buffers cannot be allocated.
+    bool dm_xl_alloc(std::string& err);
+    void dm_xl_free();
+    /// The expert adapter's slice heat counted in device memory: copied out and added to the pool's counters every few windows (dm_begin).
+    void xl_heat_tick(bool xl_win);
+    /// The routed-expert LoRA of this window on device `dev`, from the pool's tables (lora_xl_args) with the card's scratch `zh` and the dy
+    /// rows `dy`: false without exactly one registered expert adapter.  `cpu` (optional): the CPU tier's view of the same.
+    bool xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,
+                  basalt::kernels::cpu::ExpertXl* cpu = nullptr) const;
     // the head split by vocabulary with the peer card, when the peer streams its rows faster than CUDA0 does
     void hs_init();
     void hs_free();
@@ -670,7 +689,7 @@ private:
     std::chrono::steady_clock::time_point commit_t0_;   ///< commit_slots_begin
     std::vector<int> commit_next_keep_;                 ///< its counts, for the next stage
     uint64_t bkey(int S) const {
-        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) lora_win_ << 59);   // (classes: bits 59-61, a wide window bit 62)
+        return (uint64_t) S << 32 | (ar_off_ ? (1ull << 63) : 0ull) | (wide_win_ ? (1ull << 62) : 0ull) | ((uint64_t) (lora_win_ & 7) << 59) | ((uint64_t) (lora_win_ >> 3) << 58);   // (classes: bits 59-61 and the experts' bit 58, a wide window bit 62)
     }
     /// Instantiates a finished batch capture as the executable of a new key.
     bool instantiate_batch(cudaGraphExec_t& ex, cudaGraph_t graph, std::string& err, bool priority = false);
@@ -896,14 +915,14 @@ private:
     bool ple_side_[2] = {};          // the window's graph computes them there (the host raises h_flag_[8] with the rows), per graph variant (exec_, exec_nr_)
     cudaGraphExec_t exec_[9] = {};
     cudaGraphExec_t exec_nr_[9] = {};   // the doorbell variant of a stage that is all-resident otherwise
-    cudaGraphExec_t exec_lw_[8][2][9] = {};   // adapter windows, [lora_win_ (the classes)][ar_off_][T]
-    uint64_t lw_used_[8][2][9] = {}, lw_tick_ = 0;
-    uint64_t lw_bytes_[8][2][9] = {};   // the device memory each adapter graph took at its capture (0: not measured)   // the window counter of each adapter graph's last use (the least lately used go first)
+    cudaGraphExec_t exec_lw_[16][2][9] = {};   // adapter windows, [lora_win_ (the classes)][ar_off_][T]
+    uint64_t lw_used_[16][2][9] = {}, lw_tick_ = 0;   // the window counter of each adapter graph's last use (the least lately used go first)
+    uint64_t lw_bytes_[16][2][9] = {};   // the device memory each adapter graph took at its capture (0: not measured)
     bool evict_lw_graph(int keep_cls, int keep_ar, int keep_t);   ///< destroys the oldest adapter-window graph but the one asked for; false when none
     cudaGraphExec_t commit_exec_[2] = {};   // the commit by its form: every GDN layer, or the first with the later ones lazy (lazy_on)
     struct SoloGraphs {
-        cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, exec_lw[8][2][9] = {}, commit[2] = {};
-        bool stale[9] = {}, stale_nr[9] = {}, stale_lw[8][2][9] = {}, stale_commit[2] = {};   // still pointed at an earlier session
+        cudaGraphExec_t exec[9] = {}, exec_nr[9] = {}, exec_lw[16][2][9] = {}, commit[2] = {};
+        bool stale[9] = {}, stale_nr[9] = {}, stale_lw[16][2][9] = {}, stale_commit[2] = {};   // still pointed at an earlier session
         uint64_t bound = 0;   // when its session was last bound (bind_tick_)
     };
     uint64_t bind_tick_ = 0;
@@ -912,7 +931,7 @@ private:
     // captured); a session bound without one and not given a new one takes the least recently bound slot's set, and each
     // graph is pointed at it on its next capture (cudaGraphExecUpdate of the same work, no new memory).
     SessionState* home_ss_ = nullptr;
-    bool stale_[9] = {}, stale_nr_[9] = {}, stale_lw_[8][2][9] = {}, stale_commit_[2] = {};
+    bool stale_[9] = {}, stale_nr_[9] = {}, stale_lw_[16][2][9] = {}, stale_commit_[2] = {};
     /// The solo graph of a T-row window as the next window runs it (adapter / doorbell / zero-doorbell).
     // (a wide window, never a lora one, keeps its graphs at class 0 of the adapter table, which no adapter window uses)
     cudaGraphExec_t& solo_exec(int T) { return lora_win_ || wide_win_ ? exec_lw_[lora_win_][ar_off_][T] : ar_off_ ? exec_nr_[T] : exec_[T]; }
@@ -951,7 +970,7 @@ private:
     uint8_t* ucen_rows_d_ = nullptr;
     // LoRA adapters (kernels/lora.hpp).  A window with a row whose slot names an adapter with layer modules in
     // [lb_, le_) is an "adapter window".  Its classes (the module groups its adapters have on this stage: GDN, QSA,
-    // shared expert) pick its own graphs (exec_lw_[classes], the batch key's bits 59-61): the masked hooks of those
+    // shared expert) pick its own graphs (exec_lw_[classes], the batch key's bits 59-61 and 58): the masked hooks of those
     // groups after each adapted projection, and, for those groups only, the paths that never materialize a
     // projection's output off (GDN: the mid chain, the key-head split, the forked z; QSA: the wide prelude).  Other
     // windows keep their graphs, untouched.
@@ -961,14 +980,15 @@ private:
     float* lora_sh_scratch_ = nullptr;   // the shared expert's hooks (its side stream)
     bool lora_head_on_ = false;          // the head's stage, with head adapters
     uint32_t lora_layers_ = 0;           // the adapters with layer modules in [lb_, le_)
-    static constexpr uint8_t kLwGdn = 1, kLwQsa = 2, kLwShared = 4;
-    uint32_t lora_cls_[3] = {};          // the adapters with GDN / QSA / shared-expert modules in [lb_, le_)
+    static constexpr uint8_t kLwGdn = 1, kLwQsa = 2, kLwShared = 4, kLwExperts = 8;
+    static constexpr int kLwClasses = 16;   // the class combinations (exec_lw_'s first index)
+    uint32_t lora_cls_[4] = {};          // the adapters with GDN / QSA / shared-expert / routed-expert modules in [lb_, le_)
     uint8_t lora_win_ = 0;               // the next window's classes (kLw*); 0: not an adapter window
-    /// A layer module kind's class (lora_file.hpp's kinds: q/k/v/o 1-4, GDN 5-9, shared expert 10-12).
-    static uint8_t lora_class_of(int kind) { return kind >= 10 ? kLwShared : kind >= 5 ? kLwGdn : kLwQsa; }
+    /// A layer module kind's class (lora_file.hpp's kinds: q/k/v/o 1-4, GDN 5-9, shared expert 10-13, routed experts 14-15).
+    static uint8_t lora_class_of(int kind) { return kind >= 14 ? kLwExperts : kind >= 10 ? kLwShared : kind >= 5 ? kLwGdn : kLwQsa; }
     /// The classes of the adapters `m` on this stage.
     uint8_t lora_classes(uint32_t m) const {
-        return (uint8_t) ((m & lora_cls_[0] ? kLwGdn : 0) | (m & lora_cls_[1] ? kLwQsa : 0) | (m & lora_cls_[2] ? kLwShared : 0));
+        return (uint8_t) ((m & lora_cls_[0] ? kLwGdn : 0) | (m & lora_cls_[1] ? kLwQsa : 0) | (m & lora_cls_[2] ? kLwShared : 0) | (m & lora_cls_[3] ? kLwExperts : 0));
     }
     /// y (T rows) += layer l's module `kind` of each row's adapters (an adapter window's hook; throws on a launch error).
     void lora_layer(int kind, int64_t l, const void* x, const float* x2, int input, float* y, int T, cudaStream_t s,

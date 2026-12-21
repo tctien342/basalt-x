@@ -42,6 +42,83 @@ bool dec_moe_glue_ok(const NativeExpertLayout& L) {
            native_expert_phase() == 0;
 }
 
+// dec_moe_glue's launch between the gate/up kernel and the SwiGLU in an expert-adapter window (DmGlueArgs::xl): the slices of the flagged
+// entries go into their gate and up rows in place (also h and the dy rows), so the unchanged SwiGLU kernel after it forms the q8_1 rows of
+// the adapted g and u with the same bits as h.  MODE 1: one block a plan group (an expert's entries share the slice, loaded once:
+// dm_xl_group_rows); 0: one block a plan slot (dm_xl_entry; kXlPerEntry, the first form, the reference); 2 / 3: the group form split in two
+// kernels (K1: the gate/up delta, h and the heat; K2: the down delta from that h), the rows the same bits as MODE 1.
+template<bool PDL, int MODE>
+__global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, float* up, const DmPlan* __restrict__ plan,
+                                                                  const int32_t* __restrict__ ids,
+                                                                  const block_q8_1* __restrict__ xq, int n_embd, int n_ff,
+                                                                  const __grid_constant__ DmXl xl) {
+    if constexpr (PDL) {
+        pdl_trigger();
+        pdl_wait();   // the gate/up rows are in (and the plan)
+    }   // (plain launch: the stream order is the wait, and no dependent starts before this grid has completed)
+    if constexpr (MODE != 0) {
+        const int g = (int) blockIdx.x;
+        if (g >= plan->counts[0]) return;
+        const int e0 = plan->start[g], e1 = plan->start[g + 1];
+        if (e1 <= e0) return;
+        dm_xl_group_rows<MODE == 1 ? 0 : MODE - 1>(&xl, xl.layer, ids[plan->dst[e0]], e0, e1, plan->tok, plan->dst, xq, gate, up, n_embd, n_ff);
+    } else {
+        const int slot = (int) blockIdx.x;
+        if (slot >= plan->start[plan->counts[0]]) return;
+        const int ent = plan->dst[slot], tok = plan->tok[slot], eid = ids[ent];
+        if (dm_xl_slice(&xl, xl.layer, tok, eid) == nullptr) return;
+        dm_xl_entry(&xl, xl.layer, eid, xq + (size_t) tok * (n_embd / 32), gate + (size_t) slot * n_ff, up + (size_t) slot * n_ff, slot,
+                    ent, n_embd, n_ff);
+    }
+}
+
+// The layer's hook forked its down-delta kernel (the host thread that records the windows: one layer at a time): dec_moe_xl_join must follow.
+static thread_local bool t_xl_forked = false;
+
+// The launch: a programmatic dependent of the gate/up kernel (`pdl`, the glue chain) or a plain launch (native_expert_grouped's hook).  With
+// DmXl::fork_*: K1 on `s`, then K2 on the fork stream (after an event on `s` behind K1), joined by dec_moe_xl_join.
+static void dm_xl_between(const DmXl& xl, const DmPlan* plan, const int32_t* ids, const block_q8_1* xq, float* gate, float* up, int n_embd,
+                          int n_ff, int cap, cudaStream_t s, bool pdl) {
+    if (xl.flags & kXlSkipHook) return;
+    const bool per = (xl.flags & kXlPerEntry) != 0;
+    const bool fork = !per && xl.fork_stream != nullptr;
+    const unsigned grid = (unsigned) (per ? cap : std::min(cap, xl.n_expert));
+    if (pdl) {
+        if (per) launch_dependent(dm_xl_glue_kernel<true, 0>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
+        else if (fork) launch_dependent(dm_xl_glue_kernel<true, 2>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
+        else launch_dependent(dm_xl_glue_kernel<true, 1>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
+    } else if (per) {
+        dm_xl_glue_kernel<false, 0><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
+    } else if (fork) {
+        dm_xl_glue_kernel<false, 2><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
+    } else {
+        dm_xl_glue_kernel<false, 1><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
+    }
+    if (!fork) return;
+    cudaStream_t aux = (cudaStream_t) xl.fork_stream;
+    // K2 starts when K1 has completed (a full dependency, stream-captured as a graph edge); the SwiGLU and the base down kernel on `s` do not wait for it
+    if (cudaEventRecord((cudaEvent_t) xl.fork_ev, s) != cudaSuccess || cudaStreamWaitEvent(aux, (cudaEvent_t) xl.fork_ev, 0) != cudaSuccess)
+        check("dec_moe_xl fork");
+    dm_xl_glue_kernel<false, 3><<<dim3(grid), kDmThreads, 0, aux>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
+    check("dec_moe_xl K2");
+    if (cudaEventRecord((cudaEvent_t) xl.join_ev, aux) != cudaSuccess) check("dec_moe_xl join record");
+    t_xl_forked = true;
+}
+
+void dec_moe_xl_join(const DmXl& xl, void* stream) {
+    if (!t_xl_forked) return;
+    t_xl_forked = false;
+    if (cudaStreamWaitEvent((cudaStream_t) stream, (cudaEvent_t) xl.join_ev, 0) != cudaSuccess) check("dec_moe_xl join");
+}
+
+void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream) {
+    const DmXlHook& h = *static_cast<const DmXlHook*>(ctx);
+    // a plain launch (no programmatic-serialization attribute, no early trigger): the grouped call's SwiGLU kernel after it may be a PDL
+    // dependent, and must wait for this grid's gate/up writes
+    dm_xl_between(h.xl, h.plan, h.ids, (const block_q8_1*) h.xq, gate, up, h.n_embd, h.n_ff, h.cap, (cudaStream_t) stream, false);
+    check("dec_moe_xl_gu_hook");
+}
+
 void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scratch, float* out, int cap, void* stream) {
     const DmGlueArgs& a = a_in;
     if (a.n_tok * a.k > kDmCap || cap < 1 || cap > kDmCap || a.n_tok > kDmGlueTokens || a.n_expert > kDmGlueExperts ||
@@ -86,6 +163,10 @@ void dec_moe_glue(const NativeExpertLayout& L, const DmGlueArgs& a_in, void* scr
     }
     check("dec_moe_glue/gu");
     const DmPlan* P = a.plan;
+    if (a.xl.xtab != nullptr) {   // an expert-adapter window: the slices of the flagged entries, then the SwiGLU as ever
+        dm_xl_between(a.xl, P, (const int32_t*) a.ids, (const block_q8_1*) a.xq, gate, up, (int) L.n_embd, (int) L.n_ff, cap, s, true);
+        check("dec_moe_glue/xl");
+    }
     const long long nh = (long long) cap * L.n_ff;
     launch_dependent(swiglu_q8_1_entries_pdl_kernel, dim3((unsigned) ((nh + 255) / 256)), s, (const float*) gate,
                      (const float*) up, (const int32_t*) P->start, (const int32_t*) P->counts, (int) L.n_ff, hq);
@@ -288,8 +369,12 @@ bool dec_moe_layer_ok(const cpu::NativeFmt& f, bool has_peer) {
     return !has_peer && f.gu_act == cpu::kNativeActF32 && f.up_type == f.gu_type && f.n_embd % kDmThreads == 0;
 }
 
-static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false) {
+static const void* dm_peer_fn(bool q2, bool mix = false, bool tile = false, bool xl = false) {
     if (tile) return mix ? dm_peer_fn_t_m1() : dm_peer_fn_t_m0();
+    if (xl) {
+        if (mix) return q2 ? dm_peer_fn_q1_m1_x() : dm_peer_fn_q0_m1_x();
+        return q2 ? dm_peer_fn_q1_m0_x() : dm_peer_fn_q0_m0_x();
+    }
     if (mix) return q2 ? dm_peer_fn_q1_m1() : dm_peer_fn_q0_m1();
     return q2 ? dm_peer_fn_q1_m0() : dm_peer_fn_q0_m0();
 }
@@ -325,11 +410,14 @@ int dec_moe_peer_blocks(bool q2, bool tile) {
     return sms * per;
 }
 
-bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2, bool tile) {
+bool dec_moe_peer_launch(const DmPeerArgs& a, int blocks, void* stream, bool q2, bool tile, const DmXl* xl) {
     DmPeerArgs args = a;
     args.gu2 = 1;
-    void* params[] = {&args};
-    const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile);
+    DmXl xlv = xl != nullptr && !tile ? *xl : DmXl{};   // (the tile build has no adapter hook: xlora_accepts refuses ptile)
+    void* params[] = {&args, &xlv};
+    // an expert-adapter window runs the adapter build (same registers and shared memory, so the same grid fits); every other window the
+    // pre-adapter kernel, which takes the first parameter only
+    const void* fn = dm_peer_fn(q2, a.mixl != nullptr, tile, xlv.xtab != nullptr);
     if (tile && !dm_peer_tile_prepare(fn)) {
         basalt::log::error("basalt", "dec_moe_peer_launch: %s", cudaGetErrorString(cudaGetLastError()));
         return false;
@@ -466,7 +554,7 @@ void dec_moe_vram(const NativeExpertLayout& L, const DmPlan* plan, const void* x
 
 void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long long* grp_ptr, const int32_t* start,
                             int n_groups, const int32_t* tok, const int32_t* dst, const void* xq, void* scratch,
-                            float* out, void* stream, bool gu2) {
+                            float* out, void* stream, bool gu2, const DmXl* xl, const int32_t* ids) {
     float* gate = (float*) scratch;
     float* up = gate + (size_t) kDmCap * L.n_ff;
     unsigned int* sync = (unsigned int*) (up + (size_t) kDmCap * L.n_ff);   // zeroed by the caller, left zeroed
@@ -475,7 +563,7 @@ void dec_moe_peer_math_test(const NativeExpertLayout& L, const unsigned long lon
     cudaDeviceGetAttribute(&sms, cudaDevAttrMultiProcessorCount, dev);
     dm_test_kernel<<<(unsigned) sms, kDmThreads, 0, (cudaStream_t) stream>>>(L, grp_ptr, start, n_groups, tok, dst,
                                                                               (const block_q8_1*) xq, gate, up, out, sync,
-                                                                              gu2);
+                                                                              gu2, xl != nullptr ? *xl : DmXl{}, ids);
     check("dec_moe_peer_math_test");
 }
 

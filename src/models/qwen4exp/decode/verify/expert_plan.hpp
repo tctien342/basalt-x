@@ -45,6 +45,28 @@ struct DecMoe {
     uint8_t* h_xh = nullptr; uint8_t* m_xh = nullptr;   ///< the peers' f16 rows when they run the tensor-core experts (ptile)
     uint32_t* h_w = nullptr; uint32_t* m_w = nullptr;
     float* h_rows = nullptr; float* m_rows = nullptr;
+    /// routed-expert LoRA (dec_moe.hpp DmXl; allocated by dm_xl_alloc when an expert adapter is registered): CUDA0's dy rows and
+    /// scratch (device), the peer cards' and the CPU pool's dy rows (mapped; [kDmCap][n_embd] floats), the first peer's scratch (z, xh).
+    float* xl_dy0 = nullptr;
+    float* xl_zh0 = nullptr;
+    float* xl_zhp = nullptr;
+    float* h_xl_dy = nullptr;
+    /// the slice heat counted in device memory of each computing card (DmXl::hdev; slot 0 CUDA0, then the first peer, then the further
+    /// peers): copied to pinned memory every few windows and added to the pool's mapped counters (Verifier::xl_heat_tick)
+    struct XlHeat {
+        int dev = -1;
+        uint32_t* d = nullptr;       ///< device [n]
+        uint32_t* h = nullptr;       ///< pinned staging [n]
+        cudaEvent_t ev = nullptr;
+        size_t n = 0;
+        bool pending = false;        ///< a copy is in flight (its event not seen yet)
+        bool dirty = false;          ///< expert-adapter windows ran since the last copy
+        int since = 0;               ///< windows since the last copy
+    };
+    std::vector<XlHeat> xl_heat;
+    cudaStream_t xl_aux = nullptr;   ///< CUDA0's down-delta kernel of the hook runs here (--exp xl_fork, default on): forked and joined with the two events
+    cudaEvent_t xl_ev_fork = nullptr, xl_ev_join = nullptr;
+    uint32_t xl_flags = 0;           ///< DmXl::flags of every window (--exp xl_group / xl_heat / xl_ablate), read once
     bool tag = false;       ///< the combine polls the peer's rows (each dword not yet written holds the tag word)
     bool tags = false;      ///< the combine waits for the CPU pool's word itself: no wait launch (without --wait-stats)
     size_t rows_words = 0;
@@ -83,6 +105,7 @@ struct DecMoe {
         basalt::kernels::NativeExpertLayout* lay = nullptr;
         void* pscr = nullptr;
         unsigned int* parr = nullptr;
+        float* xl_zh = nullptr;                  ///< routed-expert LoRA scratch of its card (dm_xl_alloc)
         int pblocks = 0;
         int8_t* rq = nullptr;
         float* rs = nullptr;

@@ -33,7 +33,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_vram_kernel(const DmPlan* __res
     }
     if (tid == 0) sm.ng = ng;
     __syncthreads();
-    dm_experts<TG, TD>(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x);
+    dm_experts<TG, TD, false, TG, false>(sm, xq, L, gate, up, out, sync + 1, blockIdx.x, gridDim.x);
     if (dm_arrive(sync, gridDim.x, sync + 1, ng)) sync[0] = 0u;
 }
 

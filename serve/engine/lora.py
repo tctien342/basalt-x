@@ -9,7 +9,8 @@ A model entry declares each adapter once and each alias as a list of them (docs:
 A `lora` adapter is a PEFT directory: only `adapter_config.json` and `adapter_model.safetensors` are read, as data (no
 code, tokenizer or template of the repo is used). It is converted once into the engine's file (`--lora NAME=FILE`,
 the engine's own LoRA file format): each module in the pack's tensor order, alpha / r x strength folded
-into its scale, A and B as BF16. The file is cached by the hash of its inputs. A `ucen` adapter is the engine's
+into its scale, A and B as BF16 (a routed-expert LoRA, `target_parameters` mlp.experts.{gate_up_proj,down_proj}, becomes Q8 modules of
+kinds 14/15 and a version 2 file: serve/engine/lora_experts.py). The file is cached by the hash of its inputs. A `ucen` adapter is the engine's
 `--ucen-artifact` (its `path`, else the one the command line gives).
 
 Each `lora` adapter owns one bit of a request's `lora=<hex>` mask, in the order declared. An alias is served only when
@@ -29,6 +30,7 @@ from pathlib import Path
 import numpy as np
 
 FORMAT_VERSION = 1
+FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
 CONVERTER_VERSION = 1           # bump when the conversion changes: the cache key includes it
 MAX_ADAPTERS = 32
 MAX_RANK = 256                  # the engine's kMaxRank (qwen4exp lora_file.hpp)
@@ -45,6 +47,9 @@ KIND = {"lm_head": 0, "q_proj": 1, "k_proj": 2, "v_proj": 3, "o_proj": 4, "in_pr
 # the loop adapters (serve/engine/loop.py) also write the MoE router `mlp.gate` (kind 13, lora_file.hpp kRouter); a PEFT adapter
 # never does (KIND is what a PEFT adapter may name)
 LOOP_KIND = {**KIND, "router": 13}
+# the routed experts' fused gate/up and down projections (PEFT target_parameters; serve/engine/lora_experts.py makes these modules)
+EXPERT_KIND = {"experts.gate_up_proj": 14, "experts.down_proj": 15}
+PEFT_KIND = {**KIND, **EXPERT_KIND}
 ATTN_KINDS = {"q_proj", "k_proj", "v_proj", "o_proj"}
 GDN_KINDS = {"in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj"}
 TARGET = re.compile(r"base_model\.model\.(?:model\.)?(?:language_model\.)?(?:"
@@ -267,6 +272,8 @@ class Geometry:
     v_heads: int                # GDN value heads, key heads and head width
     k_heads: int
     head: int
+    n_expert: int = 0           # routed experts per layer and their FFN width (0: not in the meta)
+    n_ff_exp: int = 0
 
     @classmethod
     def from_meta(cls, meta: dict) -> "Geometry":
@@ -278,7 +285,8 @@ class Geometry:
             vocab = int(max(out["shape"])) if out is not None else int(meta["head_i8"]["out"])
             return cls(int(kv[f"{arch}.embedding_length"]), vocab, int(kv[f"{arch}.block_count"]),
                        int(kv.get(f"{arch}.full_attention_interval", 4)), int(kv[f"{arch}.ssm.time_step_rank"]),
-                       int(kv[f"{arch}.ssm.group_count"]), int(kv[f"{arch}.ssm.state_size"]))
+                       int(kv[f"{arch}.ssm.group_count"]), int(kv[f"{arch}.ssm.state_size"]),
+                       int(kv.get(f"{arch}.expert_count", 0)), int(kv.get(f"{arch}.expert_feed_forward_length", 0)))
         except (KeyError, StopIteration, TypeError, ValueError) as e:
             raise AdapterError(f"the model's geometry is not in its meta ({e}): LoRA adapters need it") from None
 
@@ -325,8 +333,9 @@ def gdn_permute(kind: str, a: np.ndarray, b: np.ndarray, g: Geometry) -> tuple[n
     return a, b
 
 
-def read_safetensors(path: Path) -> dict[str, np.ndarray]:
-    """Every tensor of a .safetensors file as float32, read as data; AdapterError for anything malformed."""
+def read_safetensors(path: Path, skip=None) -> dict[str, np.ndarray]:
+    """Every tensor of a .safetensors file as float32, read as data; AdapterError for anything malformed. `skip(name)`: a tensor to leave
+    unread (its entry is still checked); each tensor is read on its own, never the whole file."""
     with open(path, "rb") as f:
         raw = f.read(8)
         if len(raw) != 8:
@@ -338,22 +347,25 @@ def read_safetensors(path: Path) -> dict[str, np.ndarray]:
             header = json.loads(f.read(hlen))
         except (UnicodeDecodeError, json.JSONDecodeError):
             raise AdapterError(f"{path.name}: unreadable header") from None
-        body = f.read()
-    if not isinstance(header, dict):
-        raise AdapterError(f"{path.name}: unreadable header")
-    out = {}
-    for name, t in header.items():
-        if name == "__metadata__":
-            continue
-        try:
-            dt, shape, (lo, hi) = DTYPES[t["dtype"]], [int(x) for x in t["shape"]], t["data_offsets"]
-        except (KeyError, TypeError, ValueError):
-            raise AdapterError(f"{path.name}: {name}: unsupported dtype or entry") from None
-        if len(shape) != 2 or min(shape) < 1 or not (0 <= lo <= hi <= len(body)) or hi - lo != dt.itemsize * shape[0] * shape[1]:
-            raise AdapterError(f"{path.name}: {name}: bad shape or offsets")
-        a = np.frombuffer(body, dtype=dt, count=shape[0] * shape[1], offset=lo).reshape(shape)
-        a = read_bf16(a, shape) if t["dtype"] == "BF16" else a.astype(np.float32)
-        out[name] = a
+        if not isinstance(header, dict):
+            raise AdapterError(f"{path.name}: unreadable header")
+        size = os.fstat(f.fileno()).st_size - 8 - hlen
+        out = {}
+        for name, t in header.items():
+            if name == "__metadata__":
+                continue
+            try:
+                dt, shape, (lo, hi) = DTYPES[t["dtype"]], [int(x) for x in t["shape"]], t["data_offsets"]
+            except (KeyError, TypeError, ValueError):
+                raise AdapterError(f"{path.name}: {name}: unsupported dtype or entry") from None
+            if len(shape) != 2 or min(shape) < 1 or not (0 <= lo <= hi <= size) or hi - lo != dt.itemsize * shape[0] * shape[1]:
+                raise AdapterError(f"{path.name}: {name}: bad shape or offsets")
+            if skip is not None and skip(name):
+                continue
+            f.seek(8 + hlen + lo)
+            a = np.frombuffer(f.read(hi - lo), dtype=dt).reshape(shape)
+            a = read_bf16(a, shape) if t["dtype"] == "BF16" else a.astype(np.float32)
+            out[name] = a
     return out
 
 
@@ -375,6 +387,11 @@ class Module:
     scale: float
     a: np.ndarray               # rank x in, the pack's order
     b: np.ndarray               # out x rank
+
+    @property
+    def nbytes(self) -> int:
+        """Its bytes in the engine's file: the header and A and B as BF16."""
+        return 24 + 2 * (self.a.size + self.b.size)
 
 
 def pattern_map(src: Path, value, key: str) -> dict[str, int | float]:
@@ -413,7 +430,10 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
             not isinstance(alpha, (int, float)) or isinstance(alpha, bool) or not math.isfinite(alpha):
         raise AdapterError(f"{src}: r must be 1..{MAX_RANK} and lora_alpha a number")
     ranks, alphas = (pattern_map(src, cfg.get(k), k) for k in ("rank_pattern", "alpha_pattern"))
-    tensors = read_safetensors(src / "adapter_model.safetensors")
+    from serve.engine import lora_experts       # here: lora_experts imports this module
+    wrap = lora_experts.wrappers(cfg)
+    tensors = read_safetensors(src / "adapter_model.safetensors", skip=lora_experts.takes)
+    experts = lora_experts.modules(src, wrap, g, strength, r, alpha, ranks, alphas, bool(cfg.get("use_rslora")))
     pairs: dict[tuple[str, int], dict[str, np.ndarray]] = {}
     stems: dict[tuple[str, int], str] = {}
     for name, t in tensors.items():
@@ -425,7 +445,7 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         layer = -1 if m["head"] else int(m["layer"])
         pairs.setdefault((mod, layer), {})[m["ab"]] = t
         stems[(mod, layer)] = name[len("base_model.model."):name.rindex(".lora_")]
-    if not pairs:
+    if not pairs and not experts:
         raise AdapterError(f"{src.name}: no LoRA tensors")
     out = []
     for (mod, layer), ab in sorted(pairs.items(), key=lambda kv: (kv[0][1], KIND[kv[0][0]])):
@@ -450,18 +470,28 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
         except AdapterError as e:
             raise AdapterError(f"{where}: {e}") from None
         out.append(Module(mod, layer, (ma / math.sqrt(mr) if cfg.get("use_rslora") else ma / mr) * strength, a, b))
+    out.extend(experts)
+    out.sort(key=lambda m: (m.layer, PEFT_KIND[m.kind]))
     return out
+
+
+def lora_chunks(modules: list[Module]):
+    """The engine's LoRA file (lora_file.hpp) for these modules, in pieces. A routed-expert module (lora_experts.ExpertModule: it has
+    `chunks()`) makes the file version 2; a file without one is version 1 as ever."""
+    experts = any(hasattr(m, "chunks") for m in modules)
+    yield b"BSLTLORA" + struct.pack("<II", FORMAT_VERSION_EXPERTS if experts else FORMAT_VERSION, len(modules))
+    for m in modules:
+        if hasattr(m, "chunks"):
+            yield from m.chunks()
+            continue
+        rank, n_in = m.a.shape
+        yield struct.pack("<IiIIIf", LOOP_KIND[m.kind], m.layer, rank, n_in, m.b.shape[0], m.scale) + \
+            to_bf16(m.a).tobytes() + to_bf16(m.b).tobytes()
 
 
 def lora_bytes(modules: list[Module]) -> bytes:
     """The engine's LoRA file (lora_file.hpp) for these modules."""
-    parts = [b"BSLTLORA", struct.pack("<II", FORMAT_VERSION, len(modules))]
-    for m in modules:
-        rank, n_in = m.a.shape
-        parts.append(struct.pack("<IiIIIf", LOOP_KIND[m.kind], m.layer, rank, n_in, m.b.shape[0], m.scale))
-        parts.append(to_bf16(m.a).tobytes())
-        parts.append(to_bf16(m.b).tobytes())
-    return b"".join(parts)
+    return b"".join(lora_chunks(modules))
 
 
 def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
@@ -487,8 +517,14 @@ def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
     modules = peft_modules(src, ad.strength, g)
     cache.mkdir(parents=True, exist_ok=True)
     kv = any(m.kind != "lm_head" for m in modules)
-    for path, data in ((out, lora_bytes(modules)), (meta, json.dumps({"kv_affecting": kv}).encode())):
+    for path, chunks in ((out, lora_chunks(modules)), (meta, [json.dumps({"kv_affecting": kv}).encode()])):
         tmp = path.with_suffix(path.suffix + f".{os.getpid()}.tmp")
-        tmp.write_bytes(data)
+        try:
+            with open(tmp, "wb") as f:
+                for chunk in chunks:
+                    f.write(chunk)
+        except BaseException:
+            tmp.unlink(missing_ok=True)
+            raise
         os.replace(tmp, path)
     return out, kv

@@ -84,6 +84,25 @@ bool Verifier::WindowRecorder::post(int64_t l) {
         basalt::kernels::moe::gate_up_tile(ex, tp, v_.mixed_, n, v_.xh16_, h16, cs);
         basalt::kernels::moe::down_tile(ex, tp, h16, dst_buf, cs);
     };
+    // An expert-adapter window (kLwExperts, the batch key's bit 58): every tier applies the adapter's slices of the entries it computes
+    // (dec_moe.hpp DmXl) - CUDA0 between the glue's gate/up and SwiGLU launches (DmGlueArgs::xl), the peer cards in their gate/up phase,
+    // the CPU pool in its quantize step - and dec_moe_xl_add adds w * dy to the combined output.  That is the device-planned tail's glue
+    // chain (record_layer.cpp's glue_on) or native_expert_grouped's launches with the adapter's step between their gate/up and SwiGLU
+    // kernels (iq_kernels.hpp's gu hook); every other path would run the experts without the adapter's delta, so it is refused.
+    const bool xl_win = (v_.lora_win_ & Verifier::kLwExperts) != 0;
+    DmXl xl_dm;   // CUDA0's view (null xtab: no adapter)
+    if (xl_win) {
+        if (!(dm && (glue_on || v_.xl_grouped_ok(l)) && v_.tile_type(l) == 0 && v_.dm_->xl_dy0 != nullptr)) {
+            err = "verify: expert adapter window: layer " + std::to_string(l) + " does not run the device-planned glue chain" +
+                  (v_.dm_ == nullptr || v_.dm_->xl_dy0 == nullptr ? " (no tail or no adapter buffers)" : "");
+            return false;
+        }
+        if (!v_.xl_build(v_.device_, v_.dm_->xl_zh0, v_.dm_->xl_dy0, v_.lora_rows_d_, xl_dm)) {
+            err = "verify: expert adapter window: no expert adapter tables on this card";
+            return false;
+        }
+        xl_dm.layer = (int) l;
+    }
     if (dm) {   // CUDA0's entries straight into their parts rows; the other tiers are read by the combine
         stamp(l, 19);
         const auto& f = lay.fmt[(size_t) l];
@@ -107,6 +126,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 ga.landed_need = v_.dm_->landed + v_.dm_->rings;
                 ga.landed_stop = v_.dm_->m_w + 60;
             }
+            if (xl_win) ga.xl = xl_dm;   // the slices of CUDA0's flagged entries, between gate/up and the SwiGLU
             dec_moe_glue(L, ga, v_.hit_scratch_, parts_out, (int) cap, cs);
         } else if (v_.dm_->vram >= 0 && f.gu_act != basalt::kernels::cpu::kNativeActF32) {   // the persistent kernel reads q8_1 rows
             v_.landed_glue_ = false;
@@ -119,6 +139,18 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                 exl3_expert_grouped_v8_dev(f.n_embd, f.n_ff, v8_layer_descs, v_.ids_, P->ptr, P->start, P->counts,
                                            P->dst, P->tok, cap, cap, (const float*) gx, v_.hit_scratch_, parts_out, cs);
             } else {
+                // an expert-adapter window: the adapter's step between the call's gate/up and SwiGLU kernels (this thread only)
+                DmXlHook xh;
+                struct HookScope {
+                    NativeGuHook prev;
+                    bool on;
+                    ~HookScope() { if (on) native_grouped_set_gu_hook(prev); }
+                } hs{{}, xl_win};
+                if (xl_win) {
+                    xh.xl = xl_dm; xh.plan = P; xh.ids = v_.ids_; xh.xq = v_.nat_xq_;
+                    xh.n_embd = (int) L.n_embd; xh.n_ff = (int) L.n_ff; xh.cap = (int) cap;
+                    hs.prev = native_grouped_set_gu_hook({&dec_moe_xl_gu_hook, &xh});
+                }
                 native_expert_grouped(L, P->ptr, P->start, P->counts, P->dst, P->tok, cap, cap,
                                       gx, v_.hit_scratch_, parts_out, cs);
             }
@@ -253,6 +285,14 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                             ring, cs, !v_.dm_->tags, tag_done, v_.dm_->tags ? v_.m_flag_ : nullptr, v_.dm_->cseen,
                             sh_read ? v_.sh_g_ : nullptr, dm_tag ? peer_st : nullptr);
         } catch (const std::exception& e) { err = "verify combine: " + std::string(e.what()); return false; }
+        if (xl_win) dec_moe_xl_join(xl_dm, cs);   // the hook's forked down-delta kernel (an ablated add too: a capture ends joined)
+        if (xl_win && !(xl_dm.flags & kXlSkipAdd)) {   // every tier's rows (and dy rows) are in: the flagged entries' down deltas on top, before the output is read
+            try {
+                // a programmatic dependent of the combine (it waits for the combine's completion, the layer tail's first kernel then starts
+                // during it, as it did during the combine): the window's PDL state decides, none in a profiled window
+                dec_moe_xl_add(xl_dm, v_.dm_->plan, v_.ids_, v_.w_, v_.dm_->h_xl_dy, v_.bo_, N, k_at(l), n, cs, pdl);
+            } catch (const std::exception& e) { err = "verify expert adapter (down): " + std::string(e.what()); return false; }
+        }
     } else if (n <= comb_columns(l + 1) && l + 1 < b_ && !cvec().covers(l) && dec_hc && K <= 16 && !wide_at(l) &&
                !(v_.ucen_rows_d_ != nullptr && ucen_covers(l, N))) {
         // a narrow window: the next layer's first read forms it (flush_comb when that read does not apply it); a

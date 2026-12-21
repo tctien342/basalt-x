@@ -82,6 +82,13 @@ constexpr bool native_scales_supported(int gu, int up, int down) noexcept {
 /// native_down_rows.
 void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
                     int r0, int r1);
+/// Whether native_gu_rows_xl covers the layer's gate/up format (the single-token ggml dot: not Q2_0, EXL3 or STQ).
+bool native_gu_xl_supported(const NativeFmt& f);
+/// native_gu_rows where token t may be a routed-expert LoRA entry: a token with `raw_u[t]` set gets its raw gate dots in ff[t] and its raw
+/// up dots in raw_u[t] (no SwiGLU: the adapter's step adds its delta first); the others run native_gu_rows, as in a window with no adapter.
+/// `f` must satisfy native_gu_xl_supported.
+void native_gu_rows_xl(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
+                       int r0, int r1, float* const* raw_u);
 /// out[t][r] = down_r . hq[t] for rows r in [r0, r1) (NVFP4: times s_down).
 void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,
                       int r0, int r1);

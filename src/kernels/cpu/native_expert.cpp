@@ -33,7 +33,7 @@ SwiGlu glu_of(const NativeFmt& f) { return {f.swiglu_limit, f.gate_softcap, f.up
 
 // The gate/up rows through ggml's single-token dot, then the layer's SwiGLU.
 void gu_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff, int r0,
-                  int r1, float sg, float su) {
+                  int r1, float sg, float su, float* const* raw_u = nullptr) {
     const SwiGlu glu = glu_of(f);
     const ggml_vec_dot_t dot = traits(f.gu_type)->vec_dot, dot_u = traits(f.up_type)->vec_dot;
     const int n = (int) f.n_embd;
@@ -48,7 +48,12 @@ void gu_rows_ggml(const NativeFmt& f, const uint8_t* blob, const void* const* ac
                 g *= sg;
                 u *= su;
             }
-            ff[t][r] = swiglu(glu, g, u);
+            if (raw_u != nullptr && raw_u[t] != nullptr) {   // routed-expert LoRA: the raw rows, the adapter's step forms h
+                ff[t][r] = g;
+                raw_u[t][r] = u;
+            } else {
+                ff[t][r] = swiglu(glu, g, u);
+            }
         }
     }
 }
@@ -486,6 +491,40 @@ void native_gu_rows(const NativeFmt& f, const uint8_t* blob, const void* const* 
         }
     }
     gu_rows_ggml(f, blob, act, nt, ff, r0, r1, sg, su);
+}
+
+bool native_gu_xl_supported(const NativeFmt& f) {
+    return !exl3_supported(f.gu_type) && !stq_pair_supported(f.gu_type) && !q2_native_kernels(f.gu_type) &&
+           traits(f.gu_type) != nullptr && traits(f.gu_type)->vec_dot != nullptr &&
+           traits(f.up_type) != nullptr && traits(f.up_type)->vec_dot != nullptr;
+}
+
+void native_gu_rows_xl(const NativeFmt& f, const uint8_t* blob, const void* const* act, int nt, float* const* ff,
+                       int r0, int r1, float* const* raw_u) {
+    const void* a0[MAXT];
+    float* f0[MAXT];
+    const void* a1[MAXT];
+    float* f1[MAXT];
+    float* u1[MAXT];
+    int n0 = 0, n1 = 0;
+    for (int t = 0; t < nt; ++t) {
+        if (raw_u[t] == nullptr) {
+            a0[n0] = act[t];
+            f0[n0++] = ff[t];
+        } else {
+            a1[n1] = act[t];
+            f1[n1] = ff[t];
+            u1[n1++] = raw_u[t];
+        }
+    }
+    if (n0 > 0) native_gu_rows(f, blob, a0, n0, f0, r0, r1);
+    if (n1 == 0) return;
+    float sg = 1.f, su = 1.f;
+    if (f.gu_type == GGML_TYPE_NVFP4) {
+        std::memcpy(&sg, blob + f.bytes - f.tail, 4);
+        std::memcpy(&su, blob + f.bytes - f.tail + 4, 4);
+    }
+    gu_rows_ggml(f, blob, a1, n1, f1, r0, r1, sg, su, u1);
 }
 
 void native_down_rows(const NativeFmt& f, const uint8_t* blob, const void* const* hq, int nt, float* const* out,

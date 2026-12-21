@@ -12,6 +12,9 @@
 // with the fused paths off, verify.hpp) and in prefill chunks of a slot with them.
 #pragma once
 
+#include "basalt/models/qwen4exp/arena.hpp"
+#include "basalt/models/qwen4exp/kernels/xlora.hpp"
+
 #include <cuda_runtime_api.h>
 
 #include <cstdint>
@@ -28,6 +31,8 @@ struct LoraModuleHost {
     int in = 0, out = 0;
     float scale = 0.0f;
     std::vector<uint16_t> a, b;   // A rank x in, B out x rank (BF16)
+    uint32_t n_expert = 0;        // kinds 14 / 15 (the routed experts): n_expert Q8 records (lora_file.hpp xrecord_bytes) in `x`; a / b empty.  The pool
+    std::vector<uint8_t> x;       // copies them into the adapter's slice store and drops `x`.
 };
 
 struct LoraHeadHost {    // (the head's module, as the loader hands it over)
@@ -77,6 +82,38 @@ uint32_t lora_kind_mask(const int* kinds, int n, int64_t lb, int64_t le);
 /// Upload the modules of layers [lb, le) on the current device (once per device and layer); `bytes`: their tables'
 /// size on the device (uploaded now or before).
 bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* bytes = nullptr);
+/// ---- the routed experts' slices (kinds 14 / 15; kernels/xlora.hpp).  Not in the VMM image: every expert adapter's slices (one per layer and
+/// expert, gate_up + down records) sit in pinned mapped host RAM from the start; each device that computes experts has per adapter a table of
+/// slice addresses (fixed address) that points at a VRAM cache slot when the slice is cached, else at the host slice; the cache's slots
+/// (`--xlora-cache-mib`, lora_xl_set_cache_mib) are part of the adapter's load bytes on that device (lora_pool_devices / lora_pool_map): granules of
+/// that device's LoRA arena (one range per adapter and device), so a card that computes experts without dense modules still has an arena share.
+/// The view the window's DmXl is built from, for the device `dev` (registers it on the first call: from then on it counts and caches there);
+/// false when no expert adapter is registered.  The tables of an adapter exist from its registration (also unloaded, pointing at the host).
+bool lora_xl_args(int dev, XlTables& out);
+/// MiB of VRAM slice cache per device and adapter while it is loaded (default 256; 0: every read goes to the host); before the adapters load.
+void lora_xl_set_cache_mib(int mib);
+/// Round boundary: read (and zero) the tiers' hit counters, plan the promotions; the slices the next lora_xl_apply moves (0: nothing to do).
+int lora_xl_prepare();
+/// Copy the planned slices into VRAM slots (evicting the least recently hit) and update the tables; no window may be in flight (the engine
+/// drains first).  `moved`: slices moved.  On an error the caches are emptied (every slice back on its host address).
+bool lora_xl_apply(std::string& err, int* moved = nullptr);
+/// The slice pools' size.  A loaded adapter's pool starts at 16 MiB (or the whole cache when smaller; part of its load bytes) and grows toward
+/// `--xlora-cache-mib` from the arena's free granules; a load (or another arena owner) that finds the arena short shrinks the pools back toward
+/// their minimum, through the reclaim callback of lora_xl_set_reclaim.  The pool is chunks of 8 MiB from `lora_arena_alloc` (owner "xlora"; a slot
+/// never straddles two), so a slot's address never changes while its chunk is held; growing and shrinking add and free chunks at the end.
+/// Both change tables: no window may be in flight (the engine drains first).  A pinned adapter's pool (mapped before the arena) is fixed.
+/// The engine's reclaim: asked to free `bytes_wanted` on a card (drain, lora_xl_shrink); registered with the pool's arena allocations.
+void lora_xl_set_reclaim(ArenaReclaim fn);
+uint32_t lora_xl_bits();                                              ///< adapters that have expert slices
+uint32_t lora_xl_growable();                                          ///< devices with a loaded pool below its cache size (bit per device)
+uint64_t lora_xl_grow(int dev, uint64_t keep, std::string& err);      ///< grows the pools on `dev` with free granules, leaving `keep` bytes free; bytes added
+uint64_t lora_xl_shrinkable(int dev);                                 ///< bytes the pools on `dev` could give back (above their minimum)
+uint64_t lora_xl_shrink(int dev, uint64_t bytes, std::string& err);   ///< gives back about `bytes` (the last slots go: the coldest); bytes returned to the arena
+uint64_t lora_xl_pool_bytes(int dev);                                 ///< the pools' mapped bytes on `dev`
+/// "CUDA0 H hits M misses (P% miss), CUDA1 ..." since the last call: the flagged entries the slice caches served / read from the host.
+std::string lora_xl_round_stats();
+/// JSON array, one object per (adapter bit, device): slots, used, hits, misses, promotions, evictions.
+std::string lora_xl_status();
 /// Scratch floats lora_apply needs for T rows (every module's; 0 without layer modules).
 int64_t lora_scratch_floats(int T);
 
@@ -130,6 +167,7 @@ struct LoraDevBytes {
     int dev = -1;
     uint64_t bytes = 0;    // the adapter's tables on `dev`, rounded up to the VMM granularity (what a load takes there)
     uint64_t mapped = 0;   // of which backed now
+    uint64_t xl = 0;       // of `bytes`: the routed experts' VRAM slice cache (whole granules; carved from the arena like the tables)
 };
 /// The devices that run modules of `bit` with their bytes (empty before the stages have registered their layers).
 std::vector<LoraDevBytes> lora_pool_devices(int bit);
