@@ -407,7 +407,7 @@ int main(int argc, char** argv) {
         // (bit 0 also has a dense module above: its table is one granule, so a load takes `bytes` = dense + slots)
         const uint64_t xl = lora_pool_devices(0)[0].xl, xlb = lora_pool_devices(0)[0].bytes;
         check(xl >= 9 * sb && xl % 2097152 == 0 && xlb >= xl, "arena: the slot bytes are whole granules");
-        check(lora_arena_carve(dev, 24 * 2097152, e2) >= 24 * 2097152, "arena: carved: " + e2);
+        check(lora_arena_carve(dev, 40 * 2097152, e2) >= 40 * 2097152, "arena: carved: " + e2);
         const uint64_t free0 = lora_arena_state(dev).free;
         check(lora_pool_map(0, dev, e2) && mapped(0) >= xlb && lora_arena_state(dev).free == free0 - xlb,
               "arena: load takes the dense table's and the slots' granules: " + e2 + " free " + std::to_string(lora_arena_state(dev).free) + " of " + std::to_string(free0) + ", want " + std::to_string(xlb));
@@ -425,7 +425,7 @@ int main(int argc, char** argv) {
         check(lora_pool_unmap(0, dev, e2) && mapped(0) == 0 && lora_arena_state(dev).free == free0, "arena: unload gives the granules back: " + e2);
         const bool again = lora_pool_map(0, dev, e2) && lora_arena_state(dev).free == free0 - xlb;
         check(lora_pool_unmap(0, dev, e2) && again, "arena: reload and unload again: " + e2);   // (unloads in any case: the next phase starts unloaded)
-        // the pool is elastic: 40 MiB cache, 16 MiB minimum at the load, grows from free granules, shrinks back (slots keep their addresses)
+        // the pool is elastic: 40 MiB cache = 6 chunks of 8 MiB (399 slots in 474), 16 MiB (2 chunks) minimum at the load, grows from free granules (the arena is 80 MiB), shrinks back (slots keep their addresses)
         lora_xl_set_cache_mib(40);
         const uint64_t xmin = lora_pool_devices(0)[0].xl;
         check(xmin == (16u << 20), "elastic: the load bytes hold the minimum pool (16 MiB)");
@@ -449,7 +449,7 @@ int main(int argc, char** argv) {
         check(lora_xl_shrinkable(dev) == added, "elastic: the grown part is shrinkable");
         check(lora_xl_shrink(dev, added, e2) == added && lora_xl_pool_bytes(dev) == xmin && lora_arena_state(dev).free == f1 - xminb, "elastic: shrunk back to the minimum, granules returned: " + e2);
         cudaMemcpy(tab.data(), t.xtab[0], tab.size() * 8, cudaMemcpyDeviceToHost);
-        const int kept = (int) (xmin / sb);   // slots left
+        const int kept = (int) (2 * ((8u << 20) / sb));   // slots left: the two chunks of the minimum pool (79 slots each)
         check(tab[(size_t) (kept - 1)] != t.xtab_host[0][kept - 1] && tab[(size_t) kept] == t.xtab_host[0][kept] && tab[250] == t.xtab_host[0][250] && tab[0] != t.xtab_host[0][0],
               "elastic: the coldest slices (last slots) went back to their host address, the hottest stay");
         check(lora_pool_unmap(0, dev, e2) && lora_arena_state(dev).free == f1, "elastic: unload returns the minimum: " + e2);
