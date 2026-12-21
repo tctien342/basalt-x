@@ -579,7 +579,9 @@ function boot() {
         S.choices = r.data.choices;
         S.choicesSource = { source: src, skill: skillName || "" };
         drawSkillChoices($("#al-skill-choices"), S.choices, { add: names => addSkillSource(src, skillName, names) });
-        say(T("aliases.skillChoicesMsg", "{n} skills found: pick the ones to add.", { n: S.choices.length }));
+        say(r.data.truncated
+          ? T("aliases.skillChoicesTruncated", "Showing {n} of {total} skills; name the skill to add one directly.", { n: S.choices.length, total: r.data.total })
+          : T("aliases.skillChoicesMsg", "{n} skills found: pick the ones to add.", { n: S.choices.length }));
         return;
       }
       const added = (r.data && (r.data.added || (r.data.skill ? [r.data.skill] : []))) || [];

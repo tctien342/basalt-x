@@ -585,6 +585,7 @@ window.BASALT_LOCALES.ko = {
   "aliases.skillSourceNeeded": "skills.sh URL, GitHub URL 또는 npx skills add 명령을 붙여넣으세요.",
   "aliases.skillAddFailed": "스킬 추가 실패: {why}",
   "aliases.skillChoicesMsg": "스킬 {n}개를 찾았습니다. 추가할 것을 선택하세요.",
+  "aliases.skillChoicesTruncated": "스킬 {total}개 중 {n}개 표시; 스킬 이름을 지정하면 하나를 직접 추가할 수 있습니다.",
   "aliases.skillAdded": "라이브러리에 스킬 {n}개를 추가했습니다.",
   "aliases.skillUpdateFailed": "업데이트 실패: {why}",
   "aliases.skillUpdated": "{id} 업데이트됨",

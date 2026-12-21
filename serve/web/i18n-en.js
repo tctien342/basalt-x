@@ -585,6 +585,7 @@ window.BASALT_LOCALES.en = {
   "aliases.skillSourceNeeded": "Paste a skills.sh URL, a GitHub URL or an npx skills add command.",
   "aliases.skillAddFailed": "Add skill failed: {why}",
   "aliases.skillChoicesMsg": "{n} skills found: pick the ones to add.",
+  "aliases.skillChoicesTruncated": "Showing {n} of {total} skills; name the skill to add one directly.",
   "aliases.skillAdded": "Added {n} skill(s) to the library.",
   "aliases.skillUpdateFailed": "Update failed: {why}",
   "aliases.skillUpdated": "Updated {id}",

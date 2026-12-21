@@ -585,6 +585,7 @@ window.BASALT_LOCALES.ru = {
   "aliases.skillSourceNeeded": "Вставьте URL skills.sh, URL GitHub или команду npx skills add.",
   "aliases.skillAddFailed": "Не удалось добавить навык: {why}",
   "aliases.skillChoicesMsg": "Найдено навыков: {n}. Выберите, какие добавить.",
+  "aliases.skillChoicesTruncated": "Показано навыков: {n} из {total}; назовите навык, чтобы добавить его напрямую.",
   "aliases.skillAdded": "В библиотеку добавлено навыков: {n}.",
   "aliases.skillUpdateFailed": "Обновление не удалось: {why}",
   "aliases.skillUpdated": "Обновлено {id}",

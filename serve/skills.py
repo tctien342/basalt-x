@@ -25,12 +25,14 @@ import time
 import urllib.error
 import urllib.parse
 import urllib.request
+from concurrent.futures import ThreadPoolExecutor
 from datetime import datetime, timezone
 from pathlib import Path
 
 DEFAULT_ROOT = "/srv/qwen38-models/qwen4-skills"
 LIBRARY = "library.json"
 MAX_DISCOVER = 500
+DISCOVER_WORKERS = 8
 MAX_FILE_BYTES = 256 * 1024
 MAX_SKILL_BYTES = 2 * 1024 * 1024
 MAX_FILES = 200
@@ -335,30 +337,44 @@ class SkillsLibrary:
         return _text_of(data, path)
 
     # -- discovery --
+    def _discover_one(self, owner: str, repo: str, commit: str, path: str, entry: dict) -> dict | None:
+        """One SKILL.md from the tree as a candidate {name, description, path, skill_md, body} (None: skipped)."""
+        folder = path.rsplit("/", 1)[0] if "/" in path else ""
+        size = entry.get("size")
+        if isinstance(size, int) and size > MAX_FILE_BYTES:
+            name = folder.rsplit("/", 1)[-1] if folder else repo
+            return {"name": name, "description": "", "path": folder, "skill_md": path, "body": ""}
+        try:
+            text = self.fetch_text(owner, repo, commit, path)
+        except Refused:
+            return None
+        if text is None:
+            return None
+        meta = parse_frontmatter(text)
+        name = _one_line(meta.get("name")) or (folder.rsplit("/", 1)[-1] if folder else repo)
+        return {"name": name, "description": _one_line(meta.get("description")), "path": folder,
+                "skill_md": path, "body": strip_frontmatter(text)}
+
+    def _scan(self, owner: str, repo: str, commit: str, tree, cap: int | None = None) -> tuple[list[dict], int]:
+        """(candidates for the first `cap` SKILL.md paths, total SKILL.md count). SKILL.md files are fetched in
+        parallel; candidates keep the sorted tree-path order."""
+        entries = _skill_md_entries(tree)
+        total = len(entries)
+        picked = entries[:MAX_DISCOVER if cap is None else cap]
+        if not picked:
+            return [], total
+        if len(picked) == 1:
+            got = [self._discover_one(owner, repo, commit, picked[0][0], picked[0][1])]
+        else:
+            with ThreadPoolExecutor(max_workers=DISCOVER_WORKERS, thread_name_prefix="skills-discover") as pool:
+                got = list(pool.map(lambda pe: self._discover_one(owner, repo, commit, pe[0], pe[1]), picked))
+        return [c for c in got if c is not None], total
+
     def discover(self, owner: str, repo: str, commit: str, top_only: bool = True, tree=None) -> list[dict]:
         """Every skill folder in the repo at `commit`: {name, description, path, skill_md, body}. Nested SKILL.md
         folders are part of their parent; `top_only` lists only the outermost skills."""
         tree = self.tree(owner, repo, commit) if tree is None else tree
-        blobs = {e["path"]: e for e in tree if e.get("type") == "blob"}
-        paths = sorted(p for p in blobs if p.rsplit("/", 1)[-1] == "SKILL.md")
-        out = []
-        for p in paths[:MAX_DISCOVER]:
-            folder = p.rsplit("/", 1)[0] if "/" in p else ""
-            size = blobs[p].get("size")
-            if isinstance(size, int) and size > MAX_FILE_BYTES:
-                name = folder.rsplit("/", 1)[-1] if folder else repo
-                out.append({"name": name, "description": "", "path": folder, "skill_md": p, "body": ""})
-                continue
-            try:
-                text = self.fetch_text(owner, repo, commit, p)
-            except Refused:
-                continue
-            if text is None:
-                continue
-            meta = parse_frontmatter(text)
-            name = _one_line(meta.get("name")) or (folder.rsplit("/", 1)[-1] if folder else repo)
-            out.append({"name": name, "description": _one_line(meta.get("description")), "path": folder,
-                        "skill_md": p, "body": strip_frontmatter(text)})
+        out, _ = self._scan(owner, repo, commit, tree)
         return _top_level(out) if top_only else out
 
     def _choose(self, cands: list[dict], target: str, where: str) -> dict:
@@ -366,16 +382,15 @@ class SkillsLibrary:
         if not matches:
             names = ", ".join(c["name"] for c in cands[:12]) or "none"
             raise Refused(f"no skill named {target!r} in {where} (found: {names})")
-        def score(c):
-            p = c["path"]
-            if p == f"skills/{target}" or p == f".claude/skills/{target}":
-                return 0
-            if p == target:
-                return 1
-            if p == "":
-                return 3
-            return 2 + p.count("/")
-        return sorted(matches, key=lambda c: (score(c), c["path"]))[0]
+        return sorted(matches, key=lambda c: (_path_score(c["path"], target), c["path"]))[0]
+
+    def _choose_named(self, owner: str, repo: str, commit: str, target: str, tree) -> dict:
+        """The skill folder named `target`: from the tree paths first (no downloads), else by frontmatter name."""
+        path_cands = _tree_cands(tree, target)
+        if path_cands:
+            return min(path_cands, key=lambda c: (_path_score(c["path"], target), c["path"]))
+        allc, _ = self._scan(owner, repo, commit, tree)
+        return self._choose(allc, target, f"{owner}/{repo}")
 
     # -- fetch one skill's files --
     def fetch_skill(self, owner: str, repo: str, commit: str, cand: dict, url: str, tree=None) -> dict:
@@ -450,52 +465,54 @@ class SkillsLibrary:
     # -- add --
     def add(self, source: str, skill: str | None = None, pick=None) -> dict:
         """Add from a source. One named skill: {'added': [entry]}. A repo with several skills and no pick:
-        {'choices': [{name, description, path}]}. With pick (list of names or 'all'): {'added': [entries]}."""
+        {'choices': [{name, description, path}], commit, truncated, total}. With pick (list of names or 'all'):
+        {'added': [entries]}."""
         src = parse_source(source, skill)
         owner, repo = src["owner"], src["repo"]
-        with self._lock:
-            commit = self.head(owner, repo)
-            tree = self.tree(owner, repo, commit)
-            allc = self.discover(owner, repo, commit, top_only=False, tree=tree)
-            cands = _top_level(allc)
-            if src["skill"]:
-                cand = self._choose(allc, src["skill"], f"{owner}/{repo}")
-                return self._add_one(src, owner, repo, commit, cand, url=src["url"], tree=tree)
-            if not cands:
-                raise Refused(f"{owner}/{repo}@{commit[:8]}: no SKILL.md skill found")
-            if pick is None:
-                if len(cands) == 1:
-                    return self._add_one(src, owner, repo, commit, cands[0], url=src["url"], tree=tree)
-                return {"choices": [{"name": c["name"], "description": short_description(c["description"]),
-                                     "path": c["path"]} for c in cands], "commit": commit}
-            if pick == "all":
-                picked = cands
-            elif isinstance(pick, list) and pick and all(isinstance(x, str) for x in pick):
-                by_name, by_path = {}, {}
-                for c in cands:
-                    by_name.setdefault(c["name"], []).append(c)
-                    by_path[c["path"]] = c
-                picked, missing = [], []
-                for nm in pick:
-                    if nm in by_path:
-                        picked.append(by_path[nm])
-                    elif nm in by_name:
-                        picked.extend(by_name[nm])
-                    else:
-                        missing.append(nm)
-                if missing:
-                    raise Refused(f"pick: unknown skill(s) {', '.join(missing)}; choices: {', '.join(sorted(by_name))}")
-                seen, uniq = set(), []
-                for c in picked:
-                    if c["path"] not in seen:
-                        seen.add(c["path"])
-                        uniq.append(c)
-                picked = uniq
-            else:
-                raise Refused('pick: a list of skill names from choices, or "all"')
-            if len(picked) > MAX_PACK_SKILLS:
-                raise Refused(f"{owner}/{repo}: {len(picked)} skills, over the {MAX_PACK_SKILLS}-skill pack cap")
-            return self._add_pack(src, owner, repo, commit, picked, url=src["url"], tree=tree)
+        commit = self.head(owner, repo)
+        tree = self.tree(owner, repo, commit)
+        if src["skill"]:
+            cand = self._choose_named(owner, repo, commit, src["skill"], tree)
+            return self._add_one(src, owner, repo, commit, cand, url=src["url"], tree=tree)
+        allc, total = self._scan(owner, repo, commit, tree)
+        cands = _top_level(allc)
+        if not cands:
+            raise Refused(f"{owner}/{repo}@{commit[:8]}: no SKILL.md skill found")
+        truncated = total > MAX_DISCOVER
+        if pick is None:
+            if len(cands) == 1 and not truncated:
+                return self._add_one(src, owner, repo, commit, cands[0], url=src["url"], tree=tree)
+            return {"choices": [{"name": c["name"], "description": short_description(c["description"]),
+                                 "path": c["path"]} for c in cands], "commit": commit,
+                    "truncated": truncated, "total": total}
+        if pick == "all":
+            picked = cands
+        elif isinstance(pick, list) and pick and all(isinstance(x, str) for x in pick):
+            by_name, by_path = {}, {}
+            for c in cands:
+                by_name.setdefault(c["name"], []).append(c)
+                by_path[c["path"]] = c
+            picked, missing = [], []
+            for nm in pick:
+                if nm in by_path:
+                    picked.append(by_path[nm])
+                elif nm in by_name:
+                    picked.extend(by_name[nm])
+                else:
+                    missing.append(nm)
+            if missing:
+                raise Refused(f"pick: unknown skill(s) {', '.join(missing)}; choices: {', '.join(sorted(by_name))}")
+            seen, uniq = set(), []
+            for c in picked:
+                if c["path"] not in seen:
+                    seen.add(c["path"])
+                    uniq.append(c)
+            picked = uniq
+        else:
+            raise Refused('pick: a list of skill names from choices, or "all"')
+        if len(picked) > MAX_PACK_SKILLS:
+            raise Refused(f"{owner}/{repo}: {len(picked)} skills, over the {MAX_PACK_SKILLS}-skill pack cap")
+        return self._add_pack(src, owner, repo, commit, picked, url=src["url"], tree=tree)
 
     def _next_id(self, lib: dict, name: str, taken: set[str]) -> str:
         base = re.sub(r"[^A-Za-z0-9._-]+", "-", _one_line(name).lower()).strip("-.")
@@ -511,12 +528,12 @@ class SkillsLibrary:
 
     def _add_one(self, src, owner, repo, commit, cand, url, tree=None) -> dict:
         built = self.fetch_skill(owner, repo, commit, cand, url, tree=tree)
-        lib = self.read_library()
-        ident = self._next_id(lib, built["name"], set())
-        return {"added": self._store_new([(ident, built)], lib)}
+        with self._lock:
+            lib = self.read_library()
+            ident = self._next_id(lib, built["name"], set())
+            return {"added": self._store_new([(ident, built)], lib)}
 
     def _add_pack(self, src, owner, repo, commit, picked, url, tree=None) -> dict:
-        lib = self.read_library()
         built = []
         total = 0
         for c in picked:
@@ -525,13 +542,16 @@ class SkillsLibrary:
             if total > MAX_PACK_BYTES:
                 raise Refused(f"{owner}/{repo}: pack text is over the {MAX_PACK_BYTES // 1048576} MiB pack cap")
             built.append(b)
-        ids, taken = [], set()
-        for b in built:
-            ids.append(self._next_id(lib, b["name"], taken))
-        return {"added": self._store_new(list(zip(ids, built)), lib)}
+        with self._lock:
+            lib = self.read_library()
+            ids, taken = [], set()
+            for b in built:
+                ids.append(self._next_id(lib, b["name"], taken))
+            return {"added": self._store_new(list(zip(ids, built)), lib)}
 
     def _store_new(self, pairs: list[tuple[str, dict]], lib: dict) -> list[dict]:
-        """Write every new skill's folder (temp dirs first) then save the library once."""
+        """Write every new skill's folder (temp dirs first) then save the library once. Called under self._lock with a
+        freshly read library, so ids are re-checked against the current library and disk."""
         entries, tmps, done = [], [], []
         try:
             self.root.mkdir(parents=True, exist_ok=True)
@@ -601,20 +621,27 @@ class SkillsLibrary:
     # -- update / check / delete --
     def check(self) -> dict:
         """Compare each pack's GitHub head commit with its pinned one; update.available / latest / checked_at."""
+        with self._lock:
+            keys = []
+            for e in self.read_library()["skills"].values():
+                src = e.get("source") or {}
+                key = (src.get("owner"), src.get("repo"))
+                if all(isinstance(x, str) and x for x in key) and key not in keys:
+                    keys.append(key)
+        heads: dict[tuple[str, str], tuple[str | None, str | None]] = {}
+        for key in keys:
+            try:
+                heads[key] = (self.head(*key), None)
+            except (FetchError, Refused, OSError, ValueError) as ex:
+                heads[key] = (None, str(ex)[:200])
         errors, now = {}, utc()
         with self._lock:
             lib = self.read_library()
-            heads: dict[tuple[str, str], tuple[str | None, str | None]] = {}
             for e in lib["skills"].values():
                 src = e.get("source") or {}
                 key = (src.get("owner"), src.get("repo"))
-                if not all(isinstance(x, str) and x for x in key):
-                    continue
                 if key not in heads:
-                    try:
-                        heads[key] = (self.head(*key), None)
-                    except (FetchError, Refused, OSError, ValueError) as ex:
-                        heads[key] = (None, str(ex)[:200])
+                    continue
                 latest, err = heads[key]
                 upd = e.setdefault("update", {})
                 if err:
@@ -626,6 +653,20 @@ class SkillsLibrary:
             self.save_library(lib)
         return errors
 
+    def _member_cand(self, owner: str, repo: str, commit: str, tree, e: dict) -> dict:
+        """A stored member's folder at the new head: its stored path from the tree when still there, else the folder
+        named like the skill (tree paths first, frontmatter scan only as fallback)."""
+        target = (e.get("source") or {}).get("skill") or e.get("name")
+        stored_path = (e.get("source") or {}).get("path")
+        if isinstance(stored_path, str):
+            md = (stored_path + "/SKILL.md") if stored_path else "SKILL.md"
+            if any(p == md for p, _ in _skill_md_entries(tree)):
+                name = target or (stored_path.rsplit("/", 1)[-1] if stored_path else repo)
+                return {"name": name, "description": "", "path": stored_path, "skill_md": md, "body": ""}
+        if not isinstance(target, str) or not target:
+            raise Refused(f"skill {e.get('id')!r}: no stored path or skill name in {owner}/{repo}")
+        return self._choose_named(owner, repo, commit, target, tree)
+
     def update(self, ident: str, pack: bool = False) -> dict:
         """Re-fetch the skill (or every member of its pack) at the repo head, replacing the stored copy only after
         every new copy is complete. Returns {'updated': [entries]}."""
@@ -634,31 +675,31 @@ class SkillsLibrary:
             if ident not in lib["skills"]:
                 raise Refused(f"no skill {ident!r}")
             if pack:
-                members = [e for e in lib["skills"].values() if e.get("pack") == lib["skills"][ident].get("pack")]
+                members = [dict(e) for e in lib["skills"].values() if e.get("pack") == lib["skills"][ident].get("pack")]
             else:
-                members = [lib["skills"][ident]]
-            by_repo: dict[tuple[str, str], list[dict]] = {}
-            for e in members:
-                s = e.get("source") or {}
-                key = (s.get("owner"), s.get("repo"))
-                if not all(isinstance(x, str) and x for x in key):
-                    raise Refused(f"skill {e['id']!r}: no GitHub source to update")
-                by_repo.setdefault(key, []).append(e)
-            built: list[tuple[str, dict, dict]] = []
-            for (owner, repo), group in by_repo.items():
-                commit = self.head(owner, repo)
-                tree = self.tree(owner, repo, commit)
-                allc = self.discover(owner, repo, commit, top_only=False, tree=tree)
-                for e in group:
-                    target = (e.get("source") or {}).get("skill") or e.get("name")
-                    stored_path = (e.get("source") or {}).get("path")
-                    cand = next((c for c in allc if stored_path is not None and c["path"] == stored_path), None)
-                    if cand is None:
-                        cand = self._choose(allc, target, f"{owner}/{repo}")
-                    b = self.fetch_skill(owner, repo, commit, cand, (e.get("source") or {}).get("url") or "", tree=tree)
-                    texts = b.pop("file_texts")
-                    b["added"] = e.get("added") or utc(self._clock())
-                    built.append((e["id"], {"id": e["id"], **b}, texts))
+                members = [dict(lib["skills"][ident])]
+        by_repo: dict[tuple[str, str], list[dict]] = {}
+        for e in members:
+            s = e.get("source") or {}
+            key = (s.get("owner"), s.get("repo"))
+            if not all(isinstance(x, str) and x for x in key):
+                raise Refused(f"skill {e['id']!r}: no GitHub source to update")
+            by_repo.setdefault(key, []).append(e)
+        built: list[tuple[str, dict, dict]] = []
+        for (owner, repo), group in by_repo.items():
+            commit = self.head(owner, repo)
+            tree = self.tree(owner, repo, commit)
+            for e in group:
+                cand = self._member_cand(owner, repo, commit, tree, e)
+                b = self.fetch_skill(owner, repo, commit, cand, (e.get("source") or {}).get("url") or "", tree=tree)
+                texts = b.pop("file_texts")
+                b["added"] = e.get("added") or utc(self._clock())
+                built.append((e["id"], {"id": e["id"], **b}, texts))
+        with self._lock:
+            lib = self.read_library()
+            gone = [eid for eid, _, _ in built if eid not in lib["skills"]]
+            if gone:
+                raise Refused(f"no skill {gone[0]!r}")
             tmps, swaps = [], []
             try:
                 self.root.mkdir(parents=True, exist_ok=True)
@@ -884,6 +925,45 @@ def _write_tree(base: Path, texts: dict[str, str]) -> None:
             raise Refused(f"path: {rel!r} escapes the skill folder")
         p.parent.mkdir(parents=True, exist_ok=True)
         p.write_text(text, encoding="utf-8")
+
+
+def _skill_md_entries(tree) -> list[tuple[str, dict]]:
+    """[(path, blob entry)] for every SKILL.md blob in the tree (symlinks skipped), sorted by path."""
+    out = []
+    for e in tree:
+        if not isinstance(e, dict) or e.get("type") != "blob":
+            continue
+        p = e.get("path")
+        if not isinstance(p, str) or p.rsplit("/", 1)[-1] != "SKILL.md":
+            continue
+        if str(e.get("mode") or "") == "120000":
+            continue
+        out.append((p, e))
+    out.sort(key=lambda pe: pe[0])
+    return out
+
+
+def _path_score(path: str, target: str) -> int:
+    """How well a folder path fits a skill named `target` (the order of `_choose`: skills/<n>, .claude/skills/<n>, <n>,
+    then the shallowest)."""
+    if path == f"skills/{target}" or path == f".claude/skills/{target}":
+        return 0
+    if path == target:
+        return 1
+    if path == "":
+        return 3
+    return 2 + path.count("/")
+
+
+def _tree_cands(tree, target: str) -> list[dict]:
+    """Skill folder candidates from tree paths only: every SKILL.md whose folder's last segment is `target` (no
+    downloads; its SKILL.md is confirmed when the chosen folder is fetched)."""
+    out = []
+    for p, _ in _skill_md_entries(tree):
+        folder = p.rsplit("/", 1)[0] if "/" in p else ""
+        if folder and folder.rsplit("/", 1)[-1] == target:
+            out.append({"name": target, "description": "", "path": folder, "skill_md": p, "body": ""})
+    return out
 
 
 def _is_inside(path: str, parent: str) -> bool:

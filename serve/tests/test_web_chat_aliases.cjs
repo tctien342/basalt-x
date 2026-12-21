@@ -429,7 +429,7 @@ function boot({ llm, net }) {
     vm.runInNewContext(fs.readFileSync(path.join(webDir, `i18n-${code}.js`), "utf8"), ctx);
     dicts[code] = ctx.window.BASALT_LOCALES[code].strings;
   }
-  const keys = ["chat.aliasCreated", "chat.aliasDeleted", "chat.aliasUpdated", "chat.deleteAlias"];
+  const keys = ["chat.aliasCreated", "chat.aliasDeleted", "chat.aliasUpdated", "chat.deleteAlias", "aliases.skillChoicesTruncated"];
   const ph = v => [...v.matchAll(/\{(\w+)\}/g)].map(m => m[1]).sort();
   for (const code of codes) for (const k of keys) {
     assert.equal(typeof dicts[code][k], "string", `${code}.${k}`);

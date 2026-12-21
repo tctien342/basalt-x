@@ -586,6 +586,7 @@ window.BASALT_LOCALES.zh = {
   "aliases.skillSourceNeeded": "粘贴 skills.sh URL、GitHub URL 或 npx skills add 命令。",
   "aliases.skillAddFailed": "添加技能失败：{why}",
   "aliases.skillChoicesMsg": "找到 {n} 个技能：选择要添加的项。",
+  "aliases.skillChoicesTruncated": "显示 {total} 个技能中的 {n} 个；直接写出技能名称即可添加。",
   "aliases.skillAdded": "已向库中添加 {n} 个技能。",
   "aliases.skillUpdateFailed": "更新失败：{why}",
   "aliases.skillUpdated": "已更新 {id}",

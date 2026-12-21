@@ -585,6 +585,7 @@ window.BASALT_LOCALES.tr = {
   "aliases.skillSourceNeeded": "Bir skills.sh URL'si, GitHub URL'si veya npx skills add komutu yapıştırın.",
   "aliases.skillAddFailed": "Beceri eklenemedi: {why}",
   "aliases.skillChoicesMsg": "{n} beceri bulundu: eklenecekleri seçin.",
+  "aliases.skillChoicesTruncated": "{total} beceriden {n} tanesi gösteriliyor; birini doğrudan eklemek için becerinin adını yazın.",
   "aliases.skillAdded": "Kütüphaneye {n} beceri eklendi.",
   "aliases.skillUpdateFailed": "Güncelleme başarısız: {why}",
   "aliases.skillUpdated": "{id} güncellendi",

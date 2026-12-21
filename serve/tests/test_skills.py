@@ -7,6 +7,7 @@ from __future__ import annotations
 import json
 import os
 import tempfile
+import threading
 import unittest
 import urllib.parse
 from pathlib import Path
@@ -272,6 +273,66 @@ class Library(unittest.TestCase):
         with self.assertRaises(skills.Refused) as cm:
             self.lib.add("https://skills.sh/o/bigmd/b")
         self.assertIn("file cap", str(cm.exception))
+
+    def test_named_skill_in_big_tree_fetches_only_its_folder(self):
+        files = {f"skills/other-{i:03d}/SKILL.md": skill(f"other-{i:03d}") for i in range(900)}
+        files["skills/wanted/SKILL.md"] = skill("wanted", "Wanted skill")
+        files["skills/wanted/guide.md"] = "guide\n"
+        files["skills/wanted/nested/SKILL.md"] = skill("sub", "A nested sub-skill")
+        self.git.repo("o/big", files)
+        self.git.calls.clear()
+        e = self.lib.add("https://skills.sh/o/big/wanted")["added"][0]
+        self.assertEqual((e["name"], e["source"]["path"]), ("wanted", "skills/wanted"))
+        self.assertEqual([f["path"] for f in e["files"]], ["SKILL.md", "guide.md", "nested/SKILL.md"])
+        raw_calls = [urllib.parse.unquote(c) for c in self.git.calls if "raw.githubusercontent.com" in c]
+        self.assertEqual(len(raw_calls), 3, raw_calls)
+        self.assertTrue(all("/skills/wanted/" in c for c in raw_calls), raw_calls)
+
+    def test_named_skill_falls_back_to_frontmatter_name(self):
+        self.git.repo("o/fm", {
+            "skills/folder-one/SKILL.md": skill("target-name", "By frontmatter"),
+            "skills/other/SKILL.md": skill("other"),
+        })
+        e = self.lib.add("https://skills.sh/o/fm/target-name")["added"][0]
+        self.assertEqual((e["name"], e["source"]["path"]), ("target-name", "skills/folder-one"))
+        # a folder name match wins over deeper folders and needs no frontmatter scan
+        self.git.repo("o/dup2", {"deep/x/SKILL.md": skill("x-deep"), "skills/x/SKILL.md": skill("x-top")})
+        self.git.calls.clear()
+        e = self.lib.add("https://github.com/o/dup2", "x")["added"][0]
+        self.assertEqual(e["source"]["path"], "skills/x")
+        raw_calls = [c for c in self.git.calls if "raw.githubusercontent.com" in c]
+        self.assertEqual(len(raw_calls), 1, raw_calls)
+
+    def test_choices_truncated_flag_and_total(self):
+        self.git.repo("o/huge", {f"skills/s{i:03d}/SKILL.md": skill(f"s{i:03d}") for i in range(23)})
+        with mock.patch.object(skills, "MAX_DISCOVER", 10):
+            r = self.lib.add("https://github.com/o/huge")
+            r_again = self.lib.add("https://github.com/o/huge")
+        self.assertTrue(r["truncated"])
+        self.assertEqual(r["total"], 23)
+        self.assertEqual([c["name"] for c in r["choices"]], [f"s{i:03d}" for i in range(10)])
+        self.assertEqual(r["choices"], r_again["choices"], "deterministic order")
+        self.git.repo("o/small", {"skills/a/SKILL.md": skill("a"), "skills/b/SKILL.md": skill("b")})
+        s = self.lib.add("https://github.com/o/small")
+        self.assertEqual((s["truncated"], s["total"]), (False, 2))
+
+    def test_pack_update_fetches_only_member_folders(self):
+        files = {f"skills/m{i:02d}/SKILL.md": skill(f"m{i:02d}") for i in range(30)}
+        files.update({"skills/a/SKILL.md": skill("a", "A1"), "skills/a/extra.md": "a1\n",
+                      "skills/b/SKILL.md": skill("b", "B1"), "skills/b/guide.md": "g1\n"})
+        self.git.repo("o/many", files, commit="a" * 40)
+        self.lib.add("https://github.com/o/many", pick=["a", "b"])
+        files = dict(files)
+        files.update({"skills/a/SKILL.md": skill("a", "A2"), "skills/a/extra.md": "a2\n",
+                      "skills/b/SKILL.md": skill("b", "B2"), "skills/b/guide.md": "g2\n"})
+        self.git.repo("o/many", files, commit="b" * 40)
+        self.git.calls.clear()
+        out = self.lib.update("a", pack=True)
+        self.assertEqual({e["id"] for e in out["updated"]}, {"a", "b"})
+        self.assertEqual((self.root / "b" / "guide.md").read_text(), "g2\n")
+        raws = [urllib.parse.unquote(c) for c in self.git.calls if "raw.githubusercontent.com" in c]
+        self.assertEqual(len(raws), 4, raws)
+        self.assertTrue(all("/skills/a/" in c or "/skills/b/" in c for c in raws), raws)
 
 
 class PacksAndNested(unittest.TestCase):
@@ -830,6 +891,62 @@ class Prompt(unittest.TestCase):
         i_alias = text.index("Alias instructions:\nBe terse and kind.")
         i_conv = text.index("hello there")
         self.assertEqual([i_client, i_notes, i_alias, i_conv], sorted([i_client, i_notes, i_alias, i_conv]))
+
+
+class Locking(unittest.TestCase):
+    """Network I/O happens outside self._lock; library ids are re-checked under the lock when storing."""
+
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.root = self.tmp / "skills"
+        self.git = Git()
+        self.lock_free = []
+        self.lib = skills.SkillsLibrary(self.root, api=self._api, raw=self._raw)
+
+    def _check_free(self):
+        lk = self.lib._lock
+        got = []
+        def attempt():
+            if lk.acquire(timeout=0.3):
+                lk.release()
+                got.append(True)
+        t = threading.Thread(target=attempt)
+        t.start()
+        t.join(1.0)
+        self.lock_free.append(bool(got))
+
+    def _api(self, url):
+        self._check_free()
+        return self.git.api(url)
+
+    def _raw(self, url):
+        self._check_free()
+        return self.git.raw(url)
+
+    def test_add_update_check_do_not_hold_lock_during_fetch(self):
+        self.git.repo("o/pack", {"skills/a/SKILL.md": skill("a", "A1"), "skills/b/SKILL.md": skill("b", "B1")}, commit="a" * 40)
+        out = self.lib.add("https://github.com/o/pack", pick="all")
+        self.assertEqual(len(out["added"]), 2)
+        self.assertTrue(self.lock_free and all(self.lock_free), "all fetches ran with the lock free")
+        self.git.repo("o/pack", {"skills/a/SKILL.md": skill("a", "A2"), "skills/b/SKILL.md": skill("b", "B2")}, commit="b" * 40)
+        self.lock_free.clear()
+        self.lib.check()
+        self.lib.update("a", pack=True)
+        self.assertTrue(self.lock_free and all(self.lock_free), "check and update fetches ran with the lock free")
+        self.assertEqual((self.root / "b" / "SKILL.md").read_text(), skill("b", "B2"))
+
+    def test_concurrent_adds_recheck_ids_under_lock(self):
+        self.git.repo("o/same", {"skills/same/SKILL.md": skill("same")})
+        ids = []
+        def worker():
+            ids.append(self.lib.add("https://skills.sh/o/same/same")["added"][0]["id"])
+        threads = [threading.Thread(target=worker) for _ in range(2)]
+        for t in threads:
+            t.start()
+        for t in threads:
+            t.join()
+        self.assertEqual(sorted(ids), ["same", "same-2"])
+        self.assertEqual(sorted(e["id"] for e in self.lib.entries()), ["same", "same-2"])
 
 
 if __name__ == "__main__":
