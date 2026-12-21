@@ -776,8 +776,9 @@ class SkillsLibrary:
         return {"skills": rows, "query": q, "count": len(rows)}
 
     # -- runtime prompt pieces --
-    def prompt_block(self, instructions: str, attached: list) -> str:
-        """The alias's system block: instructions, forced SKILL.md bodies, lazy skills catalogue (stable bytes)."""
+    def prompt_block(self, instructions: str, attached: list, catalogue: bool = True) -> str:
+        """The alias's system block: instructions, forced SKILL.md bodies and (when `catalogue`, i.e. the request gets the
+        skill mini tools) the lazy skills catalogue; stable bytes."""
         parts = []
         if isinstance(instructions, str) and instructions.strip():
             parts.append("Alias instructions:\n" + instructions.strip())
@@ -807,7 +808,7 @@ class SkillsLibrary:
                 parts.append(f"Third-party skill content: {e.get('name') or item['id']}\n{body}")
             else:
                 lazy.append(e)
-        if lazy:
+        if lazy and catalogue:
             lines = []
             for e in lazy:
                 name = e.get("name") or e.get("id")

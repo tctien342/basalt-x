@@ -787,6 +787,11 @@ class Prompt(unittest.TestCase):
         self.assertLess(i_client, i_alias)
         self.assertLess(i_alias, i_conv)
         self.assertNotIn("Server-internal helpers", text, "thinking off offers no mini helper")
+        # no skill tools on this request: instructions and forced skills stay, the lazy catalogue is omitted
+        self.assertIn("Third-party skill content: forced", text)
+        self.assertIn("FORCED TEXT", text)
+        self.assertNotIn("Skills available", text)
+        self.assertNotIn("load_skill", text)
         # stable bytes across identical requests
         self.assertEqual(text, self.prompt("fam-extras", msgs, {"reasoning_effort": "off"}, mini=False))
 

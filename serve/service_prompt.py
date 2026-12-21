@@ -423,10 +423,11 @@ class ServicePrompt:
             return {"instructions": "", "skills": []}
         return meta if isinstance(meta, dict) else {"instructions": "", "skills": []}
 
-    def _with_alias(self, messages, prepared):
-        """Insert the alias's system block (instructions, forced skill bodies, lazy skills catalogue) after the
-        client's leading system messages and after any notes block, before the conversation. Aliases without
-        instructions or skills get the messages unchanged; the block is identical on every request."""
+    def _with_alias(self, messages, prepared, catalogue: bool = False):
+        """Insert the alias's system block (instructions, forced skill bodies, and the lazy skills catalogue only when
+        `catalogue`, i.e. this request offers the skill mini tools) after the client's leading system messages and after
+        any notes block, before the conversation. Aliases without instructions or skills get the messages unchanged;
+        the block is identical on every request of the same kind."""
         meta = self._alias_meta()
         instructions = meta.get("instructions") or ""
         attached = skills_mod.normalize_attached(meta.get("skills"))
@@ -435,7 +436,7 @@ class ServicePrompt:
         if (isinstance(instructions, str) and instructions.strip()) or attached:
             if lib is not None:
                 try:
-                    block = lib.prompt_block(instructions if isinstance(instructions, str) else "", attached)
+                    block = lib.prompt_block(instructions if isinstance(instructions, str) else "", attached, catalogue)
                 except Exception as exc:            # noqa: BLE001 - never fails a request
                     print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
                     block = ""
@@ -466,14 +467,14 @@ class ServicePrompt:
             prepared["mini_notes"] = self.notes is not None
             if self.notes is not None:
                 messages = self._with_notes(messages, prepared)
-            messages = self._with_alias(messages, prepared)
+            messages = self._with_alias(messages, prepared, catalogue=True)
             # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
             instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context(),
                                                    bool(prepared.get("mini_skills")))
             messages = [{"role": "system", "content": instructions}, *messages]
             tools = [*(tools or ()), tool]
         else:
-            messages = self._with_alias(messages, prepared)
+            messages = self._with_alias(messages, prepared, catalogue=False)
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
