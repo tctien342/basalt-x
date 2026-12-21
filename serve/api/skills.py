@@ -1,0 +1,115 @@
+"""The skills library's HTTP API (serve/skills.py): the console's Aliases tab and the chat tools use it.
+
+    GET  /v1/skills                    the library: {root, skills: [entry + users + update]}
+    GET  /v1/skills/search?q=&limit=   proxy skills.sh search: {skills: [{id, source, skill, name, installs, url, supported, added}]}
+    GET  /v1/skills/<id>               metadata + SKILL.md body (and a short preview)
+    POST /v1/skills                    {source, skill?, pick?}: add one skill ({"added": [...]}), or a pack with pick; a repo
+                                       with several skills and no pick answers 200 {"choices": [{name, description, path}]}
+    POST /v1/skills/<id>/update        {"pack": true}?: re-fetch the skill (or its whole pack) at the repo head
+    POST /v1/skills/<id>/delete        remove it (refused while an alias uses it, naming the aliases)
+
+404: no skill library / unknown skill; 400: bad input, unknown pick or skill, cap exceeded, skill in use; 502: GitHub or
+skills.sh could not be read; 503: library.json unreadable.
+"""
+from __future__ import annotations
+
+from serve.skills import FetchError, Refused, short_description
+
+PREFIX = "/v1/skills"
+OWN_WHAT = "the skills library can be changed"
+
+
+def owns(path: str) -> bool:
+    return path == PREFIX or path.startswith(PREFIX + "/")
+
+
+def _error(code: int, message: str) -> tuple[int, dict]:
+    return code, {"error": {"message": message}}
+
+
+def _lib(svc):
+    return getattr(svc, "skills", None)
+
+
+def _users(svc, ident: str) -> list[str]:
+    """Aliases whose `skills` name `ident`."""
+    lib = getattr(svc, "lora_library", None)
+    if lib is None:
+        return []
+    try:
+        reg = lib.registry()
+    except (OSError, ValueError):
+        return []
+    out = []
+    for name, al in (reg.get("aliases") or {}).items():
+        for item in al.get("skills") or ():
+            sid = item if isinstance(item, str) else (item.get("id") if isinstance(item, dict) else None)
+            if sid == ident:
+                out.append(name)
+                break
+    return out
+
+
+def _entry(lib, svc, e: dict) -> dict:
+    return {**e, "users": _users(svc, e.get("id"))}
+
+
+def get(svc, path: str, query: dict) -> tuple[int, dict]:
+    lib = _lib(svc)
+    if lib is None:
+        return _error(404, "this model has no skills library")
+    try:
+        if path == PREFIX:
+            return 200, {"root": str(lib.root), "skills": [_entry(lib, svc, e) for e in lib.entries()]}
+        if path == PREFIX + "/search":
+            q = (query.get("q") or [""])[0]
+            limit = (query.get("limit") or [10])[0]
+            return 200, lib.search(q, limit)
+        if path.startswith(PREFIX + "/") and path.count("/") == 3:
+            ident = path[len(PREFIX) + 1:]
+            e = lib.get(ident)
+            if e is None:
+                return _error(404, f"no skill {ident!r}")
+            return 200, {**_entry(lib, svc, lib.detail(ident)), "users": _users(svc, ident)}
+        return _error(404, "not found")
+    except Refused as exc:
+        return _error(400, str(exc))
+    except FetchError as exc:
+        return _error(502, str(exc))
+    except OSError as exc:
+        return _error(503, f"the skills library cannot be read: {exc}")
+
+
+def post(svc, path: str, req: dict) -> tuple[int, dict]:
+    lib = _lib(svc)
+    if lib is None:
+        return _error(404, "this model has no skills library")
+    try:
+        if path == PREFIX:
+            extra = set(req) - {"source", "skill", "pick"}
+            if extra:
+                raise Refused("send source, and optionally skill or pick")
+            if not isinstance(req.get("source"), str):
+                raise Refused("source: a skills.sh URL, a GitHub URL or an npx skills add command")
+            return 200, lib.add(req["source"], req.get("skill"), req.get("pick"))
+        if not path.startswith(PREFIX + "/"):
+            return _error(404, "not found")
+        rest = path[len(PREFIX) + 1:]
+        parts = rest.split("/")
+        if len(parts) == 2 and parts[1] in ("update", "delete"):
+            ident, action = parts
+            if lib.get(ident) is None:
+                return _error(404, f"no skill {ident!r}")
+            if action == "update":
+                pack = req.get("pack")
+                if pack is not None and not isinstance(pack, bool):
+                    raise Refused("pack: true or false")
+                return 200, lib.update(ident, bool(pack))
+            return 200, lib.delete(ident, _users(svc, ident))
+        return _error(404, "not found")
+    except Refused as exc:
+        return _error(400, str(exc))
+    except FetchError as exc:
+        return _error(502, str(exc))
+    except OSError as exc:
+        return _error(503, f"the skills library cannot be read: {exc}")

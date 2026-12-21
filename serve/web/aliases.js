@@ -44,6 +44,20 @@ const draftWeights = d => {
   }
   return out;
 };
+const MAX_INSTR = 8000;
+const instrCount = v => String(v == null ? "" : v).length;
+const normalizeSkill = x => typeof x === "string" ? (x ? { id: x, force: false } : null)
+  : (x && typeof x === "object" && typeof x.id === "string" && x.id ? { id: x.id, force: x.force === true } : null);
+const draftSkillList = list => {
+  const out = [], seen = new Set();
+  for (const x of (list || [])) {
+    const n = normalizeSkill(x);
+    if (!n || seen.has(n.id)) continue;
+    seen.add(n.id);
+    out.push(n.force ? { id: n.id, force: true } : n.id);
+  }
+  return out;
+};
 const draftBody = d => ({
   name: String(d.name || "").trim(),
   adapters: (d.adapters || []).slice(),
@@ -51,6 +65,8 @@ const draftBody = d => ({
   display: String(d.display || "").trim(),
   purpose: String(d.purpose || "").trim(),
   about: String(d.about || "").trim(),
+  instructions: String(d.instructions || "").trim(),
+  skills: draftSkillList(d.skills),
   status: d.status === "testing" ? "testing" : "live",
   looped: !!d.looped,
 });
@@ -90,6 +106,9 @@ function drawTable(body, rows, S, on) {
     const fl = el("td", "al-flags");
     if (a.prefill === "ucen") fl.append(chip({ label: T("aliases.prefillUcen", "prefill ucen"), level: "" }));
     if (a.looped) fl.append(" ", chip({ label: T("aliases.looped", "looped"), level: "" }, T("aliases.loopedHint", "This alias also serves NAME:looped")));
+    if (a.instructions) fl.append(" ", chip({ label: T("aliases.instrMarker", "instructions"), level: "" }, T("aliases.instrMarkerHint", "An alias instructions block is added to every request")));
+    const nsk = (a.skills || []).length;
+    if (nsk) fl.append(" ", chip({ label: T("aliases.skillsMarker", "{n} skills", { n: nsk }), level: "" }, T("aliases.skillsMarkerHint", "Skills attached to this alias")));
     if (!fl.childNodes.length) fl.append("-");
     const act = el("td", "al-act");
     const editable = !a.protected;
@@ -195,9 +214,153 @@ function drawPrompts(box, prompts, onPick) {
   box.replaceChildren(head, list);
 }
 
+function libMap(library) {
+  const m = {};
+  for (const e of (library || [])) if (e && e.id) m[e.id] = e;
+  return m;
+}
+function skillLabel(e, id) {
+  return e ? String(e.name || id) : String(id || "");
+}
+function drawSkillChips(box, skills, library, on, busy) {
+  const map = libMap(library);
+  const list = (skills || []).map(normalizeSkill).filter(Boolean);
+  if (!list.length) {
+    box.replaceChildren(el("p", "al-empty", T("aliases.skillsEmpty", "No skills attached: attach one from the library below.")));
+    return;
+  }
+  box.replaceChildren(...list.map(sk => {
+    const e = map[sk.id];
+    const row = el("div", "al-skill-chip" + (sk.force ? " forced" : ""));
+    row.dataset.id = sk.id;
+    const nm = el("div", "al-skill-name");
+    nm.append(el("b", "", skillLabel(e, sk.id)), el("span", "al-skill-id", sk.id));
+    const sz = el("span", "al-skill-size", num(e && e.skill_md_bytes) ? size(e.skill_md_bytes) : "-");
+    sz.title = T("aliases.skillSizeHint", "SKILL.md size");
+    const lab = el("label", "al-check al-skill-force");
+    lab.title = T("aliases.skillForceHint", "Force load: inject this skill's SKILL.md into the system prompt on every request");
+    const chk = el("input");
+    chk.type = "checkbox"; chk.checked = !!sk.force; chk.disabled = !!busy;
+    chk.addEventListener("change", () => { if (on.force) on.force(sk.id, !!chk.checked); });
+    lab.append(chk, el("span", "", T("aliases.skillForce", "Force load")));
+    const rm = button("×", "ghost danger", () => { if (on.remove) on.remove(sk.id); });
+    rm.disabled = !!busy;
+    rm.setAttribute("aria-label", T("aliases.skillDetach", "Detach {name}", { name: skillLabel(e, sk.id) }));
+    row.append(nm, sz, lab, rm);
+    return row;
+  }));
+}
+function drawSkillPicker(sel, attached, library) {
+  const cur = sel.value;
+  const have = new Set((attached || []).map(normalizeSkill).filter(Boolean).map(x => x.id));
+  const opts = (library || []).filter(e => e && e.id && !have.has(e.id));
+  sel.replaceChildren(...opts.map(e => {
+    const o = el("option", "", `${e.name || e.id}${e.description ? " · " + String(e.description).slice(0, 72) : ""}`);
+    o.value = e.id;
+    return o;
+  }));
+  if (cur && opts.some(e => e.id === cur)) sel.value = cur;
+  sel.disabled = !opts.length;
+}
+function packGroups(library) {
+  const groups = new Map();
+  for (const e of (library || [])) {
+    if (!e || !e.id) continue;
+    const pack = e.pack || "";
+    if (!groups.has(pack)) groups.set(pack, []);
+    groups.get(pack).push(e);
+  }
+  return [...groups.entries()].map(([pack, rows]) => ({ pack, rows: rows.slice().sort((a, b) => String(a.name || a.id).localeCompare(String(b.name || b.id))) }));
+}
+function updateText(e) {
+  const u = (e && e.update) || {};
+  if (u.error) return T("aliases.skillCheckFailed", "check failed");
+  if (u.available) return T("aliases.skillUpdateAvailable", "update available");
+  if (u.checked_at) return T("aliases.skillUpToDate", "up to date");
+  return T("aliases.skillNotChecked", "not checked");
+}
+function drawSkillLibrary(box, library, on, busy) {
+  const groups = packGroups(library);
+  if (!groups.length) { box.replaceChildren(); return; }
+  const nodes = [];
+  for (const g of groups) {
+    if (g.pack && (g.rows.length > 1 || g.rows.some(e => (e.update || {}).available))) {
+      const hd = el("div", "al-lib-pack");
+      hd.append(el("b", "", g.pack), el("span", "al-lib-pack-n", T("aliases.packCount", "{n} skills", { n: g.rows.length })));
+      const anyUp = g.rows.find(e => (e.update || {}).available);
+      if (anyUp) {
+        const up = button(T("aliases.updatePack", "Update pack"), "ghost", () => { if (on.updatePack) on.updatePack(anyUp.id); });
+        up.disabled = !!busy;
+        hd.append(up);
+      }
+      nodes.push(hd);
+    }
+    for (const e of g.rows) {
+      const row = el("div", "al-lib-row");
+      row.dataset.id = e.id;
+      const main = el("div", "al-lib-main");
+      main.append(el("b", "", e.name || e.id), el("span", "al-lib-id", e.id));
+      if (e.description) main.append(el("div", "al-lib-desc", e.description));
+      if (e.skill_md_bytes != null || e.bytes != null) {
+        const subs = (e.sub_skills || []).length;
+        main.append(el("span", "al-lib-meta", `${(e.files || []).length} files · ${size(e.bytes || 0)}` +
+          (num(e.skill_md_bytes) ? ` · SKILL.md ${size(e.skill_md_bytes)}` : "") +
+          (subs ? ` · ${subs} sub-skills` : "") + ` · ${String((e.source || {}).commit || "").slice(0, 8)}`));
+      }
+      const st = el("div", "al-lib-state");
+      st.append(chip({ label: updateText(e), level: (e.update || {}).available ? "warn" : (e.update || {}).error ? "err" : "" },
+        (e.update || {}).error || T("aliases.skillCommit", "pinned {commit}", { commit: String((e.source || {}).commit || "").slice(0, 8) })));
+      if ((e.users || []).length) st.append(" ", el("span", "al-lib-users", T("aliases.skillUsedBy", "used by {names}", { names: e.users.join(", ") })));
+      const act = el("div", "al-act");
+      if ((e.update || {}).available) {
+        const up = button(T("aliases.update", "Update"), "", () => { if (on.update) on.update(e.id); });
+        up.disabled = !!busy;
+        act.append(up);
+      }
+      const rm = button(T("aliases.remove", "Remove"), "danger", () => { if (on.remove) on.remove(e); });
+      rm.disabled = !!busy || (e.users || []).length > 0;
+      if ((e.users || []).length) rm.title = T("aliases.skillUsedBy", "used by {names}", { names: e.users.join(", ") });
+      act.append(rm);
+      row.append(main, st, act);
+      nodes.push(row);
+    }
+  }
+  box.replaceChildren(...nodes);
+}
+function drawSkillChoices(box, choices, on, addLabel) {
+  if (!(choices || []).length) { box.hidden = true; box.replaceChildren(); return; }
+  box.hidden = false;
+  const head = el("div", "al-choices-hd");
+  const all = el("label", "al-check");
+  const allBox = el("input"); allBox.type = "checkbox"; allBox.className = "al-choice-all"; allBox.checked = true;
+  all.append(allBox, el("span", "", T("aliases.skillSelectAll", "Select all")));
+  const add = button(addLabel || T("aliases.addSelected", "Add selected"), "primary");
+  add.className = "btn primary al-choice-add";
+  head.append(el("b", "", T("aliases.skillChoices", "Pick the skills to add")), all, add);
+  const rows = choices.map(c => {
+    const row = el("label", "al-choice");
+    const chk = el("input"); chk.type = "checkbox"; chk.checked = true; chk.value = c.name; chk.dataset.path = c.path || "";
+    const txt = el("span", "al-choice-txt");
+    txt.append(el("b", "", c.name), el("span", "al-choice-path", c.path || "."), el("span", "al-choice-desc", c.description || ""));
+    row.append(chk, txt);
+    return { row, chk, choice: c };
+  });
+  const items = rows.map(r => r.row);
+  allBox.addEventListener("change", () => { for (const r of rows) r.chk.checked = !!allBox.checked; });
+  add.onclick = () => {
+    const counts = {};
+    for (const c of choices) counts[c.name] = (counts[c.name] || 0) + 1;
+    const names = rows.filter(r => r.chk.checked).map(r => (counts[r.choice.name] > 1 && r.choice.path ? r.choice.path : r.choice.name));
+    if (!names.length) return;
+    if (on.add) on.add(names);
+  };
+  box.replaceChildren(head, ...items);
+}
+
 /* ---- page ---- */
 function boot() {
   const S = { rows: [], adapters: {}, rCap: null, arena: [], base: "", editing: null, draft: null, val: null, valTimer: 0, valSeq: 0,
+    library: [], skillBusy: false, choices: null, choicesSource: null,
     test: { alias: "", prompts: [], busy: false, ctl: null, hist: {}, baseHist: [] } };
   let timer = 0;
   const key = () => { try { if (typeof BTLock !== "undefined" && BTLock) return BTLock.key() || ""; return sessionStorage.getItem("basalt.key") || ""; } catch (e) { return ""; } };
@@ -230,12 +393,24 @@ function boot() {
     drawTable($("#al-body"), S.rows, S, { edit: openEdit, delete: askDelete });
     $("#al-empty").hidden = S.rows.length > 0;
     drawBar();
+    drawSkillLibrary($("#al-skill-lib-body"), S.library, { update: updateSkill, updatePack: updatePack, remove: askRemoveSkill }, S.skillBusy);
+    $("#al-skill-lib").hidden = !S.library.length;
     if (S.draft) {
-      const busy = false;
-      drawStack($("#al-stack"), S.draft.adapters, S.adapters, S.draft.weights, { move: moveAdapter, remove: removeAdapter, weight: setWeight }, busy);
+      const busy = S.skillBusy;
+      drawStack($("#al-stack"), S.draft.adapters, S.adapters, S.draft.weights, { move: moveAdapter, remove: removeAdapter, weight: setWeight }, false);
       const picker = $("#al-add-adapter");
       drawPicker(picker, S.draft.adapters, S.adapters);
       $("#al-add-btn").disabled = picker.disabled;
+      const instr = $("#al-f-instructions");
+      if (instr && document.activeElement !== instr) instr.value = S.draft.instructions || "";
+      const ic = $("#al-instr-count");
+      if (ic) ic.textContent = `${instrCount(instr ? instr.value : S.draft.instructions)} / ${MAX_INSTR}`;
+      drawSkillChips($("#al-skill-chips"), S.draft.skills, S.library,
+        { force: setSkillForce, remove: removeSkill }, busy);
+      const sp = $("#al-skill-pick");
+      if (sp) drawSkillPicker(sp, S.draft.skills, S.library);
+      const sbtn = $("#al-skill-add-lib");
+      if (sbtn) sbtn.disabled = busy || !sp || sp.disabled;
       drawMessages($("#al-msgs"), S.val);
       $("#al-f-looped").disabled = S.draft.status !== "live";
       if (S.draft.status !== "live") { S.draft.looped = false; $("#al-f-looped").checked = false; }
@@ -245,9 +420,10 @@ function boot() {
 
   async function load() {
     try {
-      const [lr, la] = await Promise.all([call("v1/lora"), call("v1/lora/aliases")]);
+      const [lr, la, ls] = await Promise.all([call("v1/lora"), call("v1/lora/aliases"), call("v1/skills")]);
       if (!la.ok) { say(la.status === 404 ? T("aliases.none", "This model has no LoRA library.") : errText(la), true); return; }
       if (lr.ok && lr.data && Array.isArray(lr.data.adapters)) S.adapters = Object.fromEntries(lr.data.adapters.map(a => [a.id, a]));
+      S.library = ls.ok && ls.data && Array.isArray(ls.data.skills) ? ls.data.skills : [];
       S.rows = la.data.aliases || [];
       S.rCap = la.data.r_cap;
       S.arena = la.data.arena || [];
@@ -268,7 +444,7 @@ function boot() {
   }
 
   /* ---- editor ---- */
-  const valInputs = ["name", "display", "status", "purpose", "about"];
+  const valInputs = ["name", "display", "status", "purpose", "about", "instructions"];
   function readDraft() {
     if (!S.draft) return;
     S.draft.name = $("#al-f-name").value;
@@ -277,6 +453,8 @@ function boot() {
     S.draft.looped = $("#al-f-looped").checked;
     S.draft.purpose = $("#al-f-purpose").value;
     S.draft.about = $("#al-f-about").value;
+    const ins = $("#al-f-instructions");
+    S.draft.instructions = ins ? ins.value : (S.draft.instructions || "");
   }
   function writeDraft() {
     const d = S.draft;
@@ -287,11 +465,16 @@ function boot() {
     $("#al-f-looped").checked = !!d.looped;
     $("#al-f-purpose").value = d.purpose || "";
     $("#al-f-about").value = d.about || "";
+    const ins = $("#al-f-instructions");
+    if (ins) ins.value = d.instructions || "";
+    const ic = $("#al-instr-count");
+    if (ic) ic.textContent = `${instrCount(d.instructions)} / ${MAX_INSTR}`;
     $("#al-editor-title").textContent = d.editingName ? T("aliases.editTitle", "Edit {name}", { name: d.editingName }) : T("aliases.newTitle", "New alias");
     $("#al-save").textContent = d.editingName ? T("aliases.save", "Save alias") : T("aliases.create", "Create alias");
   }
   function openNew() {
-    S.draft = { name: "", adapters: [], weights: {}, display: "", purpose: "", about: "", status: "live", looped: false, editingName: null };
+    S.draft = { name: "", adapters: [], weights: {}, display: "", purpose: "", about: "", instructions: "", skills: [],
+      status: "live", looped: false, editingName: null };
     S.val = null;
     $("#al-editor").hidden = false;
     writeDraft();
@@ -301,7 +484,9 @@ function boot() {
   }
   function openEdit(a) {
     S.draft = { name: a.name, adapters: (a.adapters || []).slice(), weights: { ...(a.weights || {}) }, display: a.display || "", purpose: a.purpose || "",
-      about: a.about || "", status: a.status === "testing" ? "testing" : "live", looped: !!a.looped, editingName: a.name };
+      about: a.about || "", instructions: a.instructions || "",
+      skills: (a.skills || []).map(normalizeSkill).filter(Boolean),
+      status: a.status === "testing" ? "testing" : "live", looped: !!a.looped, editingName: a.name };
     S.val = null;
     $("#al-editor").hidden = false;
     writeDraft();
@@ -348,6 +533,97 @@ function boot() {
     clearTimeout(S.valTimer);
     S.valTimer = setTimeout(validateNow, 300);
   }
+  function setSkillForce(id, force) {
+    if (!S.draft) return;
+    const item = (S.draft.skills || []).map(normalizeSkill).find(x => x && x.id === id);
+    if (!item) return;
+    item.force = !!force;
+    S.draft.skills = S.draft.skills.map(x => { const n = normalizeSkill(x); return n && n.id === id ? { id, force: !!force } : x; });
+    draw();
+    scheduleValidate(150);
+  }
+  function removeSkill(id) {
+    if (!S.draft) return;
+    S.draft.skills = (S.draft.skills || []).filter(x => { const n = normalizeSkill(x); return !(n && n.id === id); });
+    draw();
+    scheduleValidate(150);
+  }
+  function attachSkill() {
+    if (!S.draft) return;
+    const sp = $("#al-skill-pick");
+    const id = sp && sp.value;
+    if (!id) return;
+    if (!(S.draft.skills || []).some(x => normalizeSkill(x) && normalizeSkill(x).id === id)) S.draft.skills.push({ id, force: false });
+    draw();
+    scheduleValidate(150);
+  }
+  async function refreshLibrary() {
+    try {
+      const ls = await call("v1/skills");
+      if (ls.ok && ls.data && Array.isArray(ls.data.skills)) S.library = ls.data.skills;
+    } catch (e) { if (!e.locked) say(String(e.message || e), true); }
+    draw();
+  }
+  async function addSkillSource(source, skillName, pick) {
+    const src = String(source || "").trim();
+    if (!src) { say(T("aliases.skillSourceNeeded", "Paste a skills.sh URL, a GitHub URL or an npx skills add command."), true); return; }
+    if (S.skillBusy) return;
+    S.skillBusy = true; draw();
+    try {
+      const body = { source: src };
+      if (skillName) body.skill = String(skillName).trim();
+      if (pick !== undefined) body.pick = pick;
+      const r = await call("v1/skills", body);
+      if (!r.ok) { say(T("aliases.skillAddFailed", "Add skill failed: {why}", { why: errText(r) }), true); return; }
+      if (r.data && Array.isArray(r.data.choices)) {
+        S.choices = r.data.choices;
+        S.choicesSource = { source: src, skill: skillName || "" };
+        drawSkillChoices($("#al-skill-choices"), S.choices, { add: names => addSkillSource(src, skillName, names) });
+        say(T("aliases.skillChoicesMsg", "{n} skills found: pick the ones to add.", { n: S.choices.length }));
+        return;
+      }
+      const added = (r.data && (r.data.added || (r.data.skill ? [r.data.skill] : []))) || [];
+      S.choices = null; S.choicesSource = null;
+      drawSkillChoices($("#al-skill-choices"), null, {});
+      const si = $("#al-skill-source"), ni = $("#al-skill-name");
+      if (si) si.value = "";
+      if (ni) ni.value = "";
+      say(T("aliases.skillAdded", "Added {n} skill(s) to the library.", { n: added.length }));
+      await refreshLibrary();
+    } catch (e) { if (!e.locked) say(String(e.message || e), true); }
+    finally { S.skillBusy = false; draw(); }
+  }
+  async function updateSkill(id, pack) {
+    if (S.skillBusy) return;
+    S.skillBusy = true; draw();
+    try {
+      const r = await call(`v1/skills/${encodeURIComponent(id)}/update`, pack ? { pack: true } : {});
+      if (!r.ok) { say(T("aliases.skillUpdateFailed", "Update failed: {why}", { why: errText(r) }), true); return; }
+      say(T("aliases.skillUpdated", "Updated {id}", { id }));
+      await refreshLibrary();
+    } catch (e) { if (!e.locked) say(String(e.message || e), true); }
+    finally { S.skillBusy = false; draw(); }
+  }
+  function updatePack(id) { return updateSkill(id, true); }
+  function askRemoveSkill(e) {
+    const text = T("aliases.confirmRemoveSkill", "Remove skill {name} from the library? Its stored files are deleted.", { name: e.name || e.id });
+    const d = $("#al-confirm");
+    if (!d || typeof d.showModal !== "function") { if (window.confirm(text)) doRemoveSkill(e); return; }
+    $("#al-confirm-text").textContent = text;
+    d.returnValue = "";
+    d.onclose = () => { if (d.returnValue === "yes") doRemoveSkill(e); };
+    d.showModal();
+  }
+  async function doRemoveSkill(e) {
+    try {
+      const r = await call(`v1/skills/${encodeURIComponent(e.id)}/delete`, {});
+      if (!r.ok) { say(T("aliases.skillRemoveFailed", "Remove failed: {why}", { why: errText(r) }), true); return; }
+      say(T("aliases.skillRemoved", "Removed {id}", { id: e.id }));
+      if (S.draft) S.draft.skills = (S.draft.skills || []).filter(x => { const n = normalizeSkill(x); return !(n && n.id === e.id); });
+      await refreshLibrary();
+    } catch (err) { if (!err.locked) say(String(err.message || err), true); }
+  }
+
   function scheduleValidate(ms = 250, redraw = true) {
     if (!S.draft) return;
     readDraft();
@@ -587,12 +863,18 @@ function boot() {
   $("#al-refresh").onclick = () => { say(""); load(); };
   $("#al-cancel").onclick = closeEditor;
   $("#al-form").onsubmit = e => { e.preventDefault(); save(); };
-  for (const id of ["#al-f-name", "#al-f-display", "#al-f-status", "#al-f-purpose", "#al-f-about", "#al-f-looped"]) {
+  for (const id of ["#al-f-name", "#al-f-display", "#al-f-status", "#al-f-purpose", "#al-f-about", "#al-f-looped", "#al-f-instructions"]) {
     const node = $(id);
-    node.addEventListener("input", () => scheduleValidate(250));
+    if (!node) continue;
+    node.addEventListener("input", () => {
+      if (id === "#al-f-instructions") { const c = $("#al-instr-count"); if (c) c.textContent = `${instrCount(node.value)} / ${MAX_INSTR}`; }
+      scheduleValidate(250);
+    });
     node.addEventListener("change", () => scheduleValidate(150));
   }
   $("#al-add-btn").onclick = addAdapter;
+  if ($("#al-skill-add-lib")) $("#al-skill-add-lib").onclick = attachSkill;
+  if ($("#al-skill-add-src")) $("#al-skill-add-src").onclick = () => addSkillSource($("#al-skill-source") ? $("#al-skill-source").value : "", $("#al-skill-name") ? $("#al-skill-name").value : "");
   $("#al-t-alias").onchange = () => selectTestAlias($("#al-t-alias").value);
   $("#al-t-compare").onchange = drawTest;
   $("#al-t-form").onsubmit = e => { e.preventDefault(); const input = $("#al-t-input"); const t = input.value; input.value = ""; runPrompt(t); };
@@ -613,4 +895,5 @@ function boot() {
 }
 
 if (typeof document !== "undefined" && document.querySelector && document.querySelector("#al-body")) boot();
-if (typeof module !== "undefined") module.exports = { size, testAliases, baseAlias, stackSize, rankText, targetsText, adapterLabel, statusLabel, protectedText, draftBody, draftWeights, defaultWeight, weightText, clampWeight, maxPacked, chip, drawTable, drawStack, drawPicker, drawMessages, drawPrompts };
+if (typeof module !== "undefined") module.exports = { size, testAliases, baseAlias, stackSize, rankText, targetsText, adapterLabel, statusLabel, protectedText, draftBody, draftWeights, defaultWeight, weightText, clampWeight, maxPacked, chip, drawTable, drawStack, drawPicker, drawMessages, drawPrompts,
+  MAX_INSTR, instrCount, normalizeSkill, draftSkillList, drawSkillChips, drawSkillPicker, drawSkillLibrary, drawSkillChoices, packGroups, updateText };

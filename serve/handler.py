@@ -18,6 +18,7 @@ from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
 from serve import ROOT, notes_api
 from serve.api import lora as lora_api
+from serve.api import skills as skills_api
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerStarting)
@@ -109,7 +110,7 @@ WEB_PATHS = frozenset({
     "/load", "/unload", "/sleep", "/wake", "/models/load", "/models/unload",
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear",
 })
-WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX)    # the LoRA library is the console's: it answers on the web listener
+WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, skills_api.PREFIX)    # the libraries are the console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -452,6 +453,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*lora_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
+            if skills_api.owns(path):                       # the skills library: a key is needed
+                if self._authorized():
+                    self._json(*skills_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
+                return
             if path in notes_api.GET:                       # notes are private: a key is needed
                 if self._authorized():
                     self._json(*notes_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
@@ -596,7 +601,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._drain_body()
                 return
             # own page and JSON only before reading any body: a form POST from any site must not control the server
-            own_what = lora_api.OWN_WHAT if lora_api.owns(path) else OWN_PAGE_ROUTES.get(path)
+            own_what = (lora_api.OWN_WHAT if lora_api.owns(path) else
+                        skills_api.OWN_WHAT if skills_api.owns(path) else OWN_PAGE_ROUTES.get(path))
             if own_what is not None and not self._own_page(own_what):
                 return
             if path in ("/unload", "/load", "/api/monitor/clear", "/notes/dream") and not self._control_body():
@@ -640,6 +646,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*notes_api.post(router.shown(), path, req))
                 if lora_api.owns(path):
                     return self._json(*lora_api.post(router.shown(), path, req))
+                if skills_api.owns(path):
+                    return self._json(*skills_api.post(router.shown(), path, req))
                 if path in ("/sleep", "/wake"):
                     if req and set(req) != {"model"}:
                         raise ValueError('send an empty JSON object, or {"model": NAME}')

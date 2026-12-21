@@ -29,10 +29,16 @@ assert.equal(A.targetsText({ targets: "lm_head×1" }), "lm_head×1");
 assert.equal(A.adapterLabel({ id: "multi", rank: 37, targets: "lm_head×1", engine_bytes: 18874368 }), "multi · r37 · lm_head×1 · 18.0 MiB");
 assert.equal(A.statusLabel({ status: "testing" }), "testing · hidden");
 assert.equal(A.protectedText({ protected: "a hidden alias" }), "a hidden alias");
-assert.deepEqual(A.draftBody({ name: " n ", adapters: ["a"], display: " d ", purpose: "p", about: "a", status: "testing", looped: true }),
-  { name: "n", adapters: ["a"], weights: {}, display: "d", purpose: "p", about: "a", status: "testing", looped: true });
+assert.deepEqual(A.draftBody({ name: " n ", adapters: ["a"], display: " d ", purpose: "p", about: "a", instructions: " be kind ", skills: ["s1", { id: "s2", force: true }, { id: "s3", force: false }, "s1"], status: "testing", looped: true }),
+  { name: "n", adapters: ["a"], weights: {}, display: "d", purpose: "p", about: "a", instructions: "be kind", skills: ["s1", { id: "s2", force: true }, "s3"], status: "testing", looped: true });
 assert.deepEqual(A.draftBody({ name: "w", adapters: ["a", "b"], weights: { a: 1.5, b: 1.0, gone: 0.5 } }),
-  { name: "w", adapters: ["a", "b"], weights: { a: 1.5 }, display: "", purpose: "", about: "", status: "live", looped: false });
+  { name: "w", adapters: ["a", "b"], weights: { a: 1.5 }, display: "", purpose: "", about: "", instructions: "", skills: [], status: "live", looped: false });
+assert.equal(A.instrCount("abc"), 3);
+assert.equal(A.MAX_INSTR, 8000);
+assert.deepEqual(A.draftSkillList([{ id: "a", force: true }, "a", { id: "b", force: false }]), [{ id: "a", force: true }, "b"]);
+assert.deepEqual(A.normalizeSkill({ id: "a", force: true }), { id: "a", force: true });
+assert.equal(A.normalizeSkill(""), null);
+assert.equal(A.normalizeSkill(3), null);
 assert.equal(A.defaultWeight("stem"), 0.5, "author-recommended default for stem");
 assert.equal(A.defaultWeight("multi"), 1.0);
 assert.equal(A.weightText(1.5), "1.5");
@@ -129,6 +135,75 @@ const pbtns = prompts.all(n => n.tag === "button");
 pbtns[0].onclick(); pbtns[1].onclick();
 assert.deepEqual(picked, ["Write a poem", evil]);
 assert.ok(prompts.textContent.includes(evil));
+
+// instructions/skills markers in the table
+const body2 = new Node("tbody");
+A.drawTable(body2, [{ name: "with-extras", status: "live", served: true, adapters: [], instructions: "Be brief", skills: ["s1", { id: "s2", force: true }] }], S, {});
+assert.ok(body2.textContent.includes("instructions"));
+assert.ok(body2.textContent.includes("2 skills"));
+
+// skill chips: force toggle and detach; library sizes shown
+const lib = [
+  { id: "s1", name: "find-skills", description: "Find skills", skill_md_bytes: 2048, bytes: 4096, files: [{ path: "SKILL.md" }],
+    source: { commit: "a".repeat(40) }, update: { available: true, latest: "b".repeat(40), checked_at: "now" }, pack: "o/r", users: [] },
+  { id: "s2", name: "react", description: "React rules", skill_md_bytes: 1024, bytes: 2048, files: [{ path: "SKILL.md" }],
+    source: { commit: "a".repeat(40) }, update: { available: false }, pack: "o/r", users: ["pol"] },
+  { id: "s3", name: "next", description: "Next rules", skill_md_bytes: 512, bytes: 1024, files: [{ path: "SKILL.md" }],
+    source: { commit: "a".repeat(40) }, update: { available: false }, pack: "o/r", users: [] },
+];
+const chips = new Node("div");
+const chipEvents = [];
+A.drawSkillChips(chips, ["s1", { id: "s2", force: true }], lib, { force: (id, f) => chipEvents.push(["force", id, f]), remove: id => chipEvents.push(["rm", id]) }, false);
+assert.equal(chips.children.length, 2);
+assert.ok(chips.textContent.includes("find-skills") && chips.textContent.includes("2 KiB"));
+const chk0 = chips.children[0].all(n => n.tag === "input")[0];
+assert.equal(chk0.checked, false);
+chk0.checked = true; chk0.fire("change");
+assert.deepEqual(chipEvents.at(-1), ["force", "s1", true]);
+const chk1 = chips.children[1].all(n => n.tag === "input")[0];
+assert.equal(chk1.checked, true);
+chips.children[1].all(n => n.tag === "button")[0].onclick();
+assert.deepEqual(chipEvents.at(-1), ["rm", "s2"]);
+A.drawSkillChips(chips, [], lib, {}, false);
+assert.match(chips.textContent, /No skills attached/);
+
+const sp = new Node("select");
+A.drawSkillPicker(sp, ["s1"], lib);
+assert.deepEqual(sp.children.map(o => o.value), ["s2", "s3"]);
+assert.ok(sp.textContent.includes("react"));
+A.drawSkillPicker(sp, ["s1", "s2", "s3"], lib);
+assert.equal(sp.disabled, true);
+
+const libBox = new Node("div");
+const libEvents = [];
+A.drawSkillLibrary(libBox, lib, { update: id => libEvents.push(["update", id]), updatePack: id => libEvents.push(["pack", id]), remove: e => libEvents.push(["remove", e.id]) }, false);
+assert.ok(libBox.textContent.includes("find-skills") && libBox.textContent.includes("o/r"));
+assert.ok(libBox.textContent.includes("update available"));
+assert.ok(libBox.textContent.includes("used by pol"));
+const libBtns = libBox.all(n => n.tag === "button");
+const upd = libBtns.find(b => b.textContent === "Update");
+upd.onclick();
+assert.deepEqual(libEvents.at(-1), ["update", "s1"]);
+const upPack = libBtns.find(b => b.textContent === "Update pack");
+assert.ok(upPack, "pack update when a member has an update");
+const rmS2 = libBox.children.find(n => n.dataset && n.dataset.id === "s2").all(n => n.tag === "button").find(b => b.textContent === "Remove");
+assert.equal(rmS2.disabled, true, "a skill in use cannot be removed");
+const rmS3 = libBox.children.find(n => n.dataset && n.dataset.id === "s3").all(n => n.tag === "button").find(b => b.textContent === "Remove");
+rmS3.onclick();
+assert.deepEqual(libEvents.at(-1), ["remove", "s3"]);
+
+const choices = new Node("div");
+const pickedSkills = [];
+A.drawSkillChoices(choices, [{ name: "a", path: "skills/a", description: "A" }, { name: "b", path: "skills/b", description: "B" }], { add: n => pickedSkills.push(n) });
+const boxes = choices.all(n => n.tag === "input" && n.type === "checkbox");
+assert.equal(boxes.length, 3);
+boxes[2].checked = false;
+choices.all(n => n.tag === "button" && n.className.includes("al-choice-add"))[0].onclick();
+assert.deepEqual(pickedSkills.at(-1), ["a"]);
+boxes[0].checked = false; boxes[0].fire("change");
+assert.ok(boxes.every(b => b.checked === false));
+A.drawSkillChoices(choices, [], {});
+assert.equal(choices.hidden, true);
 
 const src = fs.readFileSync(path.join(__dirname, "../web/aliases.js"), "utf8");
 assert.ok(!/\.innerHTML\s*=/.test(src), "aliases.js must not assign innerHTML");

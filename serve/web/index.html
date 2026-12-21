@@ -310,12 +310,35 @@
         <label>Purpose<input id="al-f-purpose" type="text" autocomplete="off"></label>
         <label>About<input id="al-f-about" type="text" autocomplete="off"></label>
       </div>
+      <div class="al-instr">
+        <label class="al-instr-hd" for="al-f-instructions"><b>Instructions</b><span class="num" id="al-instr-count">0 / 8000</span></label>
+        <textarea id="al-f-instructions" rows="4" maxlength="8000" placeholder="Injected into every request to this alias as the alias owner's instructions"></textarea>
+      </div>
+      <div class="al-skills">
+        <div class="al-skills-hd"><b>Skills</b><span>Lazy skills appear in a short catalogue; Force load injects SKILL.md into every request</span></div>
+        <div class="al-skill-chips" id="al-skill-chips"></div>
+        <div class="al-picker">
+          <select id="al-skill-pick" aria-label="Attach a skill from the library"></select>
+          <button type="button" class="btn" id="al-skill-add-lib">Attach skill</button>
+        </div>
+        <div class="al-skill-from">
+          <input id="al-skill-source" type="text" autocomplete="off" placeholder="https://skills.sh/owner/repo/skill or npx skills add ... --skill name">
+          <input id="al-skill-name" type="text" autocomplete="off" placeholder="skill name (for a repo URL)">
+          <button type="button" class="btn" id="al-skill-add-src">Add from skills.sh</button>
+        </div>
+        <div class="al-skill-choices" id="al-skill-choices" hidden></div>
+      </div>
       <div class="al-msgs" id="al-msgs" role="status"></div>
       <div class="al-actions">
         <button type="button" class="btn" id="al-cancel">Cancel</button>
         <button type="submit" class="btn primary" id="al-save">Create alias</button>
       </div>
     </form>
+  </section>
+  <section class="card al-skill-lib" id="al-skill-lib" aria-label="Skills library" hidden>
+    <div class="hd"><b>Skills library</b><span id="al-skill-lib-count"></span></div>
+    <div class="al-skill-lib-body" id="al-skill-lib-body"></div>
+    <p class="al-empty" id="al-skill-lib-empty" hidden>No skills in the library yet.</p>
   </section>
   <div class="al-grid">
     <section class="card al-card al-list" aria-label="Aliases">

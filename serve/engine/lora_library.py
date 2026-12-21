@@ -36,6 +36,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan
+from serve import skills as skills_mod
 
 DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
 SERVED = ("live", "testing")                 # adapter statuses the engine runs
@@ -49,6 +50,7 @@ SHA40 = re.compile(r"[0-9a-f]{40}")
 CANARY_PROMPT = "Write two short sentences about the sea, then count from one to five in words."
 CANARY_TOKENS = 64
 SKIP_AUTO = ("auto", "internal")
+LONG_ALIAS_SUFFIX = "-512k"
 
 
 class Busy(RuntimeError):
@@ -415,8 +417,9 @@ class LoraLibrary:
 
     def __init__(self, path: str, engine=None, *, replan=None, plan=None, kv=None, ask=None, geometry=None, cache=None,
                  fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S,
-                 engine_args=None):
+                 engine_args=None, skills=None):
         self.path, self.engine, self.every_s, self.check_wait_s = path, engine, every_s, check_wait_s
+        self.skills = skills
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
         self._ask, self._geometry, self.cache = ask, geometry, cache
         self._fetch, self._audit, self._gguf, self._pack, self._http, self._convert, self._clock = fetch, audit, gguf, pack, http, convert, clock
@@ -508,7 +511,8 @@ class LoraLibrary:
         served = status in SERVED and (name in live if live else True)
         return {"name": name, "adapters": ads, "weights": dict(al.get("weights") or {}), "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
-                "guard": al.get("guard") or "", "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
+                "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
+                "skills": list(al.get("skills") or []), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "served": served, "protected": alias_protection(reg, name)}
@@ -521,6 +525,23 @@ class LoraLibrary:
         _, arena = self._pool()
         return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena}
 
+    def alias_meta(self, name: str) -> dict:
+        """The registry alias's prompt extras for a request that names it (the alias, or its NAME:looped / NAME-512k
+        form): {instructions, skills}. Empty for an unknown alias."""
+        try:
+            aliases = self.registry()["aliases"]
+        except (OSError, ValueError):
+            return {"instructions": "", "skills": []}
+        base = name[:-len(":looped")] if isinstance(name, str) and name.endswith(":looped") else name
+        cands = [name, base]
+        if isinstance(base, str) and base.endswith(LONG_ALIAS_SUFFIX):
+            cands.append(base[:-len(LONG_ALIAS_SUFFIX)])
+        for c in cands:
+            if isinstance(c, str) and c in aliases:
+                al = aliases[c]
+                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or [])}
+        return {"instructions": "", "skills": []}
+
     @staticmethod
     def _num_text(v):
         return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
@@ -529,7 +550,8 @@ class LoraLibrary:
         errors, warnings = [], []
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
-        allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights"}
+        allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights",
+                   "instructions", "skills"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -695,12 +717,85 @@ class LoraLibrary:
             info = getattr(self.engine, "info", None) or {}
             if "loop" in info and loop_info(info) < 2:
                 errors.append("looped: the engine was started without the loop (loop depth 1)")
+        # alias instructions (system prompt injection) and attached skills (lazy or force-loaded)
+        if "instructions" in spec:
+            raw_i = spec["instructions"]
+            if raw_i is None:
+                raw_i = ""
+            if not isinstance(raw_i, str):
+                errors.append("instructions: a string")
+                raw_i = ""
+            instructions = raw_i.strip()
+            if len(instructions) > skills_mod.MAX_INSTRUCTIONS:
+                errors.append(f"instructions: {len(instructions)} characters, over the "
+                              f"{skills_mod.MAX_INSTRUCTIONS}-character limit")
+        elif current is not None:
+            instructions = current.get("instructions") or ""
+        else:
+            instructions = ""
+        if "skills" in spec:
+            raw_sk = spec["skills"]
+        elif current is not None:
+            raw_sk = current.get("skills") or []
+        else:
+            raw_sk = []
+        clean_sk, forced_bytes, skill_lib = [], 0, None
+        if not isinstance(raw_sk, list):
+            errors.append('skills: a list of skill ids, or {"id": ..., "force": true} objects')
+            raw_sk = []
+        seen_sk = set()
+        for item in raw_sk:
+            if isinstance(item, str):
+                sid, force = item, False
+            elif isinstance(item, dict):
+                extra_sk = sorted(set(item) - {"id", "force"})
+                if extra_sk:
+                    errors.append(f"skills: unknown field(s) {', '.join(extra_sk)} in an attached skill")
+                sid, force = item.get("id"), item.get("force", False)
+                if not isinstance(sid, str) or not sid.strip():
+                    errors.append("skills: each attached skill needs an id")
+                    continue
+                if not isinstance(force, bool):
+                    errors.append(f"skills.{sid}: force is true or false")
+                    force = False
+            else:
+                errors.append("skills: each entry is a skill id or {id, force}")
+                continue
+            sid = sid.strip()
+            if sid in seen_sk:
+                errors.append(f"skills: {sid!r} is listed twice")
+                continue
+            seen_sk.add(sid)
+            if skill_lib is None:
+                skill_lib = self.skills
+                if skill_lib is None:
+                    skill_lib = skills_mod.SkillsLibrary()
+            try:
+                entry_sk = skill_lib.get(sid)
+            except (OSError, ValueError) as exc:
+                errors.append(f"skills: the skills library cannot be read: {str(exc)[:120]}")
+                entry_sk = None
+            if entry_sk is None:
+                errors.append(f"skills: {sid!r} is not in the skills library")
+            elif force:
+                try:
+                    forced_bytes += len(skill_lib.force_text(sid).encode("utf-8"))
+                except (OSError, ValueError) as exc:
+                    errors.append(f"skills.{sid}: cannot read SKILL.md: {str(exc)[:100]}")
+            clean_sk.append({"id": sid, "force": True} if force else sid)
+        if forced_bytes > skills_mod.MAX_FORCED_BYTES:
+            errors.append(f"skills: forced skill text is {forced_bytes} bytes, over the "
+                          f"{skills_mod.MAX_FORCED_BYTES}-byte cap")
         entry = None
         if creating:
             entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],
                      "status": status, "adapter_check": "OK", "routing_mode": "explicit", "auto_eligible": "no",
                      "about": vals["about"] or vals["purpose"], "trigger": vals["trigger"], "guard": "",
                      "defaults": {}, "looped": bool(looped), "prefill": "ucen" if "ucen" in unique else "base"}
+            if instructions:
+                entry["instructions"] = instructions
+            if clean_sk:
+                entry["skills"] = clean_sk
             if clean_w:
                 entry["weights"] = clean_w
         elif current is not None:
@@ -712,12 +807,21 @@ class LoraLibrary:
             entry["status"] = status
             entry["looped"] = bool(looped)
             entry["prefill"] = "ucen" if "ucen" in unique else "base"
+            if instructions:
+                entry["instructions"] = instructions
+            else:
+                entry.pop("instructions", None)
+            if clean_sk:
+                entry["skills"] = clean_sk
+            else:
+                entry.pop("skills", None)
             if clean_w:
                 entry["weights"] = clean_w
             else:
                 entry.pop("weights", None)
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
                 "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
+                "instructions": instructions, "skills": clean_sk,
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 
     def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:

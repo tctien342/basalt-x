@@ -348,6 +348,8 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
         raise ModelError("--ucen-artifact: the -ucen alias would shadow the model file name; choose a different --alias")
     if a.lora_plan is not None:
         lora_words(a, cfg, file_engine + cli_engine)
+    if getattr(a, "skills_root", None):
+        cfg["skills_root"] = a.skills_root
     loop_words(a, cfg)
     return cfg
 
@@ -526,7 +528,7 @@ def mini_sandbox_of(a):
     return sandbox
 
 
-def lora_library_of(a, cfg: dict, svc, engine):
+def lora_library_of(a, cfg: dict, svc, engine, skills=None):
     """The LoRA library of a model started from a registry (serve.engine.lora_library), None for none; its periodic HF revision
     check starts here."""
     if not cfg.get("lora_registry") or a.mock_engine:
@@ -539,7 +541,7 @@ def lora_library_of(a, cfg: dict, svc, engine):
         kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), geometry=lambda: model_geometry(a),
         cache=Path(cfg["log"]).parent / "lora",
         pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
-        engine_args=cfg.get("args"))
+        engine_args=cfg.get("args"), skills=skills)
     lib.start_checks()
     return lib
 
@@ -680,7 +682,11 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
                   more_samplers=more_samplers, gbnf_grammar=gbnf_grammar)
     svc.logs = logs
     svc.lora_plan, svc.lora_kv = cfg.get("lora_plan"), cfg.get("lora_kv") or {}
-    svc.lora_library = lora_library_of(a, cfg, svc, engine)
+    from serve.skills import SkillsLibrary, DEFAULT_ROOT
+    svc.skills = SkillsLibrary(cfg.get("skills_root") or DEFAULT_ROOT)
+    if not a.mock_engine:
+        svc.skills.start_checks()
+    svc.lora_library = lora_library_of(a, cfg, svc, engine, svc.skills)
     svc.loop_depth = cfg.get("loop_depth") or 0
     svc.decisions = a.decisions
     svc.idle_unload_s = a.idle_unload or 0

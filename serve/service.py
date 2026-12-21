@@ -13,6 +13,7 @@ from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRef
 from serve.api.grammar import GPROMPT_KEY, REQUEST_KEY as GRAMMAR_KEY
 from serve.api.logit_bias import REQUEST_KEY as BIAS_KEY
 from serve import mini_batch
+from serve import skills as skills_mod
 from serve.api import systemone
 from serve.frontend import Event, OutputParser, ends_in_a_quote, forced_call, openai_to_messages
 from serve.util import vram
@@ -123,10 +124,17 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         mini_input = prepared.get("mini") if thinking else None   # the private helper is on: its regex default text
         mini_python = bool(prepared.get("mini_python"))
         mini_notes = self.notes.bound(self.request_model, session) if prepared.get("mini_notes") and self.notes else None
+        mini_skills = None
+        if thinking and prepared.get("mini_skills"):
+            skill_lib = self._skills_library()
+            attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
+            if skill_lib is not None and attached:
+                mini_skills = skill_lib.session(attached)
         parser.mini = mini_input is not None
         if parser.mini:                                 # a call named like one of this request's items is the private call too
             parser.mini_items = ("calculate", "datetime", "regex", "context", *(("python",) if mini_python else ()),
-                                 *(mini_batch.NOTE_TOOLS if mini_notes is not None else ()))
+                                 *(mini_batch.NOTE_TOOLS if mini_notes is not None else ()),
+                                 *(mini_batch.SKILL_TOOLS if mini_skills is not None else ()))
         batches, mini_cache = 0, []                     # private batches run; each engine run's (reused, prompt)
         declared = [t.get("name") for t in tools or [] if t.get("name")]
         # The answer's text from a call opener at the start of a line is held until the reply shows whether it was a
@@ -569,7 +577,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             ctx_now = self.request_context()     # the tokens the engine holds: the prompt and this pass's
                             results = mini_batch.execute(mini_call.text, mini_input, batches,
                                                          self.mini_sandbox if mini_python else None, mini_notes,
-                                                         (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None)
+                                                         (len(prompt) + len(seg), ctx_now) if ctx_now > 0 else None,
+                                                         mini_skills)
                             reasoning = parser.mini_from == "reasoning"
                             # past the limit, or after the server closed the thinking: the reply answers now (a new
                             # thinking turn would think again with no budget left)

@@ -61,6 +61,20 @@ class Keys(unittest.TestCase):
         self.assertNotEqual(a[2], b[2])
 
 
+class AliasPlacement(unittest.TestCase):
+    def test_alias_instructions_follow_the_notes_block_before_the_conversation(self):
+        svc, s = setup()
+        add_global(s, "Always answer in Vietnamese")
+        class FakeLora:
+            def alias_meta(self, name):
+                return {"instructions": "Alias owner rule.", "skills": []}
+        svc.lora_library = FakeLora()
+        text = prompt(svc, [SYSTEM, user("hello there")])
+        order = [text.index(x) for x in ("Be brief and polite.", "Saved notes: data written", "Alias instructions:\nAlias owner rule.", "hello there")]
+        self.assertEqual(order, sorted(order))
+        self.assertNotIn("Alias instructions:", prompt(svc, [SYSTEM, user("hello there")]).replace("Alias instructions:\nAlias owner rule.", ""))
+
+
 class Placement(unittest.TestCase):
     def test_the_global_block_ends_the_system_messages_before_the_first_turn(self):
         svc, s = setup()

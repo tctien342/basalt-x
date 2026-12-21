@@ -82,7 +82,8 @@ function boot({ llm, net }) {
   const body = page.llm()[0].body;
   const tools = body.tools.map(t => t.function);
   assert.deepEqual(tools.map(t => t.name), ["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
-    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts"]);
+    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts",
+    "list_skills", "add_skill", "search_skills"]);
   const sch = name => tools.find(t => t.name === name).parameters;
   assert.deepEqual(sch("list_adapters"), { type: "object", properties: {}, required: [] });
   assert.deepEqual(sch("list_aliases"), { type: "object", properties: {}, required: [] });
@@ -92,7 +93,12 @@ function boot({ llm, net }) {
   assert.deepEqual(sch("delete_alias").required, ["name"]);
   assert.deepEqual(sch("test_alias").required, ["name", "prompt"]);
   assert.deepEqual(Object.keys(sch("test_alias").properties).sort(), ["compare_base", "max_tokens", "name", "prompt"]);
-  assert.deepEqual(Object.keys(sch("validate_alias").properties).sort(), ["about", "adapters", "display", "name", "purpose", "status", "weights"]);
+  assert.deepEqual(Object.keys(sch("validate_alias").properties).sort(), ["about", "adapters", "display", "instructions", "name", "purpose", "skills", "status", "weights"]);
+  assert.deepEqual(sch("search_skills").required, ["query"]);
+  assert.deepEqual(Object.keys(sch("search_skills").properties).sort(), ["limit", "query"]);
+  assert.deepEqual(sch("add_skill").required, ["source"]);
+  assert.deepEqual(Object.keys(sch("add_skill").properties).sort(), ["pick", "skill", "source"]);
+  assert.deepEqual(sch("list_skills"), { type: "object", properties: {}, required: [] });
   for (const n of ["validate_alias", "create_alias", "update_alias"]) {
     const w = sch(n).properties.weights;
     assert.equal(w.type, "object", `${n} weights schema`);
@@ -104,7 +110,8 @@ function boot({ llm, net }) {
   }
   assert.deepEqual(sch("suggest_test_prompts").required, []);
   const sys = body.messages[0].content;
-  for (const w of ["list_adapters", "list_aliases", "validate_alias", "delete_alias", "test_alias", "lm_head", "routed-expert", "rank", "protected", "weights", "0 to 4", "stem", "ucen", "1.5"])
+  for (const w of ["list_adapters", "list_aliases", "validate_alias", "delete_alias", "test_alias", "lm_head", "routed-expert", "rank", "protected", "weights", "0 to 4", "stem", "ucen", "1.5",
+    "list_skills", "add_skill", "search_skills", "instructions", "force", "pick"])
     assert.ok(sys.includes(w), `system hint names ${w}`);
   assert.ok(!JSON.stringify(body.tools).includes("lm_head"), "server validation stays the source of truth");
 
@@ -332,11 +339,74 @@ function boot({ llm, net }) {
   });
   await page.chat.send("weights");
   assert.deepEqual(toolMsg(page, 1).aliases, [{ name: "pol", adapters: ["a"], weights: { a: 1.5 }, status: "live", hidden: false, served: true,
-    looped: false, protected: "" }]);
+    looped: false, protected: "", instructions: "", skills: [] }]);
   assert.deepEqual(page.posts("/v1/lora/aliases/validate")[0].body, { name: "pol", adapters: ["a"], weights: { a: 1.5 }, creating: false });
   assert.deepEqual(page.posts("/v1/lora/aliases")[0].body, { name: "fresh", adapters: ["a"], weights: { a: 1.5 } });
   assert.deepEqual(page.posts("/v1/lora/aliases/pol").map(r => r.body), [{ weights: { a: 0.5 } }, { weights: {} }]);
   assert.equal(page.llm().length, 6);
+
+  // 7c. skills tools: list_skills, add_skill (with pack choices and pick), search_skills; alias instructions/skills in create/update
+  const SKILLS = [
+    { id: "find-skills", name: "find-skills", description: "Find skills", pack: "vercel-labs/skills", bytes: 4096, files: [{ path: "SKILL.md" }], update: { available: true }, users: [] },
+  ];
+  const ssteps = [
+    ["sk1", "list_skills", "{}"],
+    ["sk2", "add_skill", '{"source":"https://skills.sh/vercel-labs/agent-skills/vercel-react-best-practices"}'],
+    ["sk3", "add_skill", '{"source":"https://github.com/vercel-labs/agent-skills","pick":["vercel-react-best-practices"]}'],
+    ["sk4", "search_skills", '{"query":"react","limit":3}'],
+  ];
+  page = boot({
+    llm: i => (i <= ssteps.length ? toolTurn(ssteps[i - 1][0], ssteps[i - 1][1], ssteps[i - 1][2]) : textTurn("skills done")),
+    net: r => {
+      if (r.method === "GET" && r.url === "/v1/skills") return json({ skills: SKILLS });
+      if (r.method === "POST" && r.url === "/v1/skills") {
+        if (r.body.pick) return json({ added: [{ id: "vercel-react-best-practices", name: "vercel-react-best-practices" }] });
+        if (String(r.body.source).includes("github.com")) return json({ choices: [{ name: "vercel-react-best-practices", description: "React", path: "skills/vercel-react-best-practices" }] });
+        return json({ added: [{ id: "vercel-react-best-practices", name: "vercel-react-best-practices" }] });
+      }
+      if (r.method === "GET" && r.url.startsWith("/v1/skills/search?")) return json({ skills: [{ id: "vercel-labs/agent-skills/vercel-react-best-practices", source: "vercel-labs/agent-skills", skill: "vercel-react-best-practices", name: "React", installs: 100, url: "https://skills.sh/vercel-labs/agent-skills/vercel-react-best-practices", supported: true, added: null }], query: "react", count: 1 });
+      return json({}, 404);
+    },
+  });
+  await page.chat.send("skills please");
+  const listedSkills = toolMsg(page, 1);
+  assert.deepEqual(listedSkills.skills, [{ id: "find-skills", name: "find-skills", description: "Find skills", pack: "vercel-labs/skills", files: 1, bytes: 4096, update: true, users: [] }]);
+  assert.equal(page.gets("/v1/skills")[0].headers.Authorization, "Bearer sekret");
+  const addBody = page.posts("/v1/skills").map(r => r.body);
+  assert.deepEqual(addBody, [{ source: "https://skills.sh/vercel-labs/agent-skills/vercel-react-best-practices" },
+    { source: "https://github.com/vercel-labs/agent-skills", pick: ["vercel-react-best-practices"] }]);
+  assert.deepEqual(toolMsg(page, 2).added[0].name, "vercel-react-best-practices");
+  assert.equal(toolMsg(page, 3).added[0].id, "vercel-react-best-practices");
+  const search = toolMsg(page, 4);
+  assert.equal(search.skills[0].supported, true);
+  assert.equal(search.skills[0].added, null);
+  assert.equal(page.gets("/v1/skills/search?q=react&limit=3").length, 1);
+
+  // alias create/update carry instructions and skills (object force form too)
+  page = boot({
+    llm: i => (i === 1 ? toolTurn("a1", "update_alias", '{"name":"pol","instructions":"Be brief.","skills":["s1",{"id":"s2","force":true}]}') : textTurn("saved")),
+    net: r => (r.method === "POST" && r.url === "/v1/lora/aliases/pol" ? json({ alias: { name: "pol", instructions: "Be brief.", skills: ["s1", { id: "s2", force: true }] } }) : json({}, 404)),
+  });
+  await page.chat.send("add instructions");
+  assert.deepEqual(page.posts("/v1/lora/aliases/pol")[0].body, { instructions: "Be brief.", skills: ["s1", { id: "s2", force: true }] });
+
+  // 7d. find-skills preload: present -> third-party skill block + adapter note; absent -> skipped silently
+  page = boot({
+    llm: () => textTurn("hi"),
+    net: r => {
+      if (r.method === "GET" && r.url === "/v1/skills") return json({ skills: [{ id: "fk", name: "find-skills" }] });
+      if (r.method === "GET" && r.url === "/v1/skills/fk") return json({ id: "fk", name: "find-skills", skill_md: "FIND SKILL BODY", preview: "FIND" });
+      return json({}, 404);
+    },
+  });
+  await page.chat.send("hello");
+  const sysWith = page.llm()[0].body.messages[0].content;
+  assert.ok(sysWith.includes("Third-party skill content: find-skills"));
+  assert.ok(sysWith.includes("FIND SKILL BODY"));
+  assert.ok(sysWith.includes("In this console you cannot run `npx skills`; use the `search_skills` tool instead of `npx skills find`, and `add_skill` (+ `update_alias` with `skills`) instead of `npx skills add`."));
+  page = boot({ llm: () => textTurn("hi"), net: r => (r.method === "GET" && r.url === "/v1/skills" ? json({ skills: [] }) : json({}, 404)) });
+  await page.chat.send("hello");
+  assert.ok(!page.llm()[0].body.messages[0].content.includes("Third-party skill content: find-skills"));
 
   // 8. the alias tools run through the same bounded loop: 12 rounds at most, every call answered
   page = boot({

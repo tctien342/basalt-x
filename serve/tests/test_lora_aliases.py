@@ -327,6 +327,34 @@ class Changes(Base):
         self.assertNotIn("qwen4-35b-bad", calls[1])
 
 
+class AliasExtras(Base):
+    def test_instructions_roundtrip_and_validation(self):
+        row = self.lib.create_alias({"name": "qwen4-35b-terse", "adapters": ["multi"], "instructions": "  Be brief.  "})
+        self.assertEqual(row["instructions"], "Be brief.")
+        self.assertEqual(self.lib.registry()["aliases"]["qwen4-35b-terse"]["instructions"], "Be brief.")
+        self.assertNotIn("instructions", self.lib.registry()["aliases"]["qwen4-35b-mymix"] if "qwen4-35b-mymix" in self.lib.registry()["aliases"] else {})
+        v = self.lib.validate_alias({"name": "qwen4-35b-terse", "adapters": ["multi"], "instructions": "x" * 8001}, creating=False)
+        self.assertFalse(v["ok"])
+        self.assertTrue(any("over the 8000" in e for e in v["errors"]), v["errors"])
+        self.assertFalse(self.lib.validate_alias({"name": "x2", "adapters": ["multi"], "instructions": 5})["ok"])
+        row = self.lib.update_alias("qwen4-35b-terse", {"instructions": ""})
+        self.assertEqual(row["instructions"], "")
+        self.assertNotIn("instructions", self.lib.registry()["aliases"]["qwen4-35b-terse"])
+        # no extras: the row still carries the empty defaults
+        row = self.lib.aliases()["aliases"][0]
+        self.assertEqual((row["instructions"], row["skills"]), ("", []))
+
+    def test_skills_requires_known_ids(self):
+        from serve import skills as skills_mod
+        import tempfile
+        with tempfile.TemporaryDirectory() as d:
+            self.lib.skills = skills_mod.SkillsLibrary(d)
+            v = self.lib.validate_alias({"name": "x-sk", "adapters": ["multi"], "skills": ["missing"]})
+            self.assertFalse(v["ok"])
+            self.assertTrue(any("not in the skills library" in e for e in v["errors"]), v["errors"])
+            self.assertFalse(self.lib.validate_alias({"name": "x-sk", "adapters": ["multi"], "skills": "x"})["ok"])
+
+
 class Prompts(Base):
     def test_prompts_ask_base_with_adapter_and_alias_text(self):
         self.reg["adapters"]["multi"]["about"] = "multilingual fix about"
