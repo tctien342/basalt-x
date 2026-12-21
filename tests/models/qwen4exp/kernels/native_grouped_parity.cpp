@@ -931,21 +931,15 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     ck(cudaHostAlloc((void**) &rm, 4 * 64, cudaHostAllocMapped | cudaHostAllocPortable), "row mask");
     const uint32_t MASK = 8u;
     for (int t = 0; t < T; ++t) rm[t] = t % 3 == 1 ? 0u : MASK | (t % 2 ? 1u : 0u);
-    const size_t zh_floats = (size_t) k::kDmCap * (k::kDmXlMaxRank + ff);
-    // the split form's fork stream and events (DmXl::fork_*): the hook's down-delta kernel on a second stream, joined before the host syncs
-    cudaStream_t aux = nullptr;
-    cudaEvent_t ev_fork = nullptr, ev_join = nullptr;
-    ck(cudaStreamCreateWithFlags(&aux, cudaStreamNonBlocking), "aux");
-    ck(cudaEventCreateWithFlags(&ev_fork, cudaEventDisableTiming), "ev");
-    ck(cudaEventCreateWithFlags(&ev_join, cudaEventDisableTiming), "ev");
-    auto mk = [&](const uint64_t* xt, float* dy, uint32_t* hit, uint32_t flags = 0, uint32_t* hdev = nullptr, bool fork = false) {
+    const size_t zh_floats = (size_t) k::kDmCap * (k::kDmXlMaxRank + ff) + k::kDmCap;   // + the peer's per-group flagged masks (DmXl::fl)
+    auto mk = [&](const uint64_t* xt, float* dy, uint32_t* hit, uint32_t flags = 0, uint32_t* hdev = nullptr) {
         k::DmXl x;
         x.xtab = xt; x.row_mask = rm; x.mask = MASK; x.s_gu = 2.0f; x.s_dn = 1.5f; x.n_expert = NEXP; x.rank = r; x.layer = LAYER;
         x.flags = flags; x.hdev = hdev; x.n_layers = NLAY;
-        if (fork) { x.fork_stream = aux; x.fork_ev = ev_fork; x.join_ev = ev_join; }
         float* zh = dalloc<float>(zh_floats);
         ck(cudaMemset(zh, 0, zh_floats * 4), "zh");
         x.dy = dy; x.z = zh; x.xh = zh + (size_t) k::kDmCap * k::kDmXlMaxRank; x.xhit = hit;
+        x.fl = reinterpret_cast<uint32_t*>(x.xh + (size_t) k::kDmCap * ff);
         return x;
     };
     auto hit_alloc = [&]() {
@@ -969,14 +963,12 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
             a.ids = d_ids; a.ptab = ptab; a.n_tok = T; a.k = KK; a.n_expert = NEXP; a.plan = plan; a.xq = S.xq;
             if (xl != nullptr) a.xl = *xl;
             k::dec_moe_glue(S.L, a, S.scr, out, n, s);
-            if (xl != nullptr) k::dec_moe_xl_join(*xl, s);
         } else {
             k::DmXlHook hk;
             if (xl != nullptr) { hk.xl = *xl; hk.plan = plan; hk.ids = d_ids; hk.xq = S.xq; hk.n_embd = H; hk.n_ff = ff; hk.cap = n; }
             const k::NativeGuHook prev = k::native_grouped_set_gu_hook(xl != nullptr ? k::NativeGuHook{&k::dec_moe_xl_gu_hook, &hk} : k::NativeGuHook{});
             k::native_expert_grouped(S.L, plan->ptr, plan->start, (const int32_t*) plan, plan->dst, plan->tok, n, n, S.xq, S.scr, out, s);
             k::native_grouped_set_gu_hook(prev);
-            if (xl != nullptr) k::dec_moe_xl_join(*xl, s);
         }
         ck(cudaStreamSynchronize(s), "glue");
     };
@@ -1013,16 +1005,6 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     }
     const auto be = fetch(oute, (size_t) n * H);
     const auto de = fetch(dy_e, dyn);
-    // the split form (K1 / K2 on a fork stream) on the same launch path: the same rows, dy rows and heat as the single kernel
-    float *dy_f = dalloc<float>(dyn), *outf = dalloc<float>((size_t) k::kDmCap * H);
-    ck(cudaMemset(dy_f, 0xFF, dyn * 4), "dy");
-    uint32_t* hit_f = hit_alloc();
-    {
-        const k::DmXl xf = mk(xtab_dev, dy_f, hit_f, 0, nullptr, true);
-        glue(outf, &xf);
-    }
-    const auto bf = fetch(outf, (size_t) n * H);
-    const auto df = fetch(dy_f, dyn);
     // native_expert_grouped with the gu hook (the layers the glue chain does not cover) on the plan the glue launch left
     float *dy_k = dalloc<float>(dyn), *outk = dalloc<float>((size_t) k::kDmCap * H);
     ck(cudaMemset(dy_k, 0xFF, dyn * 4), "dy");
@@ -1040,23 +1022,6 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     }
     const auto bk = fetch(outk, (size_t) n * H);
     const auto dk = fetch(dy_k, dyn);
-    // the grouped hook, split
-    float *dy_kf = dalloc<float>(dyn), *outkf = dalloc<float>((size_t) k::kDmCap * H);
-    ck(cudaMemset(dy_kf, 0xFF, dyn * 4), "dy");
-    ck(cudaMemset(outkf, 0xFF, (size_t) n * H * 4), "memset");
-    uint32_t* hit_kf = hit_alloc();
-    {
-        const k::DmXl xkf = mk(xtab_dev, dy_kf, hit_kf, 0, nullptr, true);
-        k::DmXlHook hk;
-        hk.xl = xkf; hk.plan = plan; hk.ids = d_ids; hk.xq = S.xq; hk.n_embd = H; hk.n_ff = ff; hk.cap = n;
-        const k::NativeGuHook prev = k::native_grouped_set_gu_hook({&k::dec_moe_xl_gu_hook, &hk});
-        k::native_expert_grouped(S.L, plan->ptr, plan->start, (const int32_t*) plan, plan->dst, plan->tok, n, n, S.xq, S.scr, outkf, s);
-        k::native_grouped_set_gu_hook(prev);
-        k::dec_moe_xl_join(xkf, s);
-        ck(cudaStreamSynchronize(s), "grouped hook split");
-    }
-    const auto bkf = fetch(outkf, (size_t) n * H);
-    const auto dkf = fetch(dy_kf, dyn);
     // the peer window's items over the same groups
     std::vector<unsigned long long> g_ptr(P.ptr, P.ptr + P.counts[0]);
     std::vector<int32_t> g_start(P.start, P.start + P.counts[0] + 1);
@@ -1095,13 +1060,13 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
         bool differs = false;
         for (int c = 0; c < H; ++c) {
             const size_t i = (size_t) ent * H + c;
-            bad_tier += (bx[i] != bh[i]) + (bx[i] != bp[i]) + (bx[i] != bk[i]) + (bx[i] != be[i]) + (bp[i] != bpe[i]) + (bx[i] != bf[i]) + (bk[i] != bkf[i]);
+            bad_tier += (bx[i] != bh[i]) + (bx[i] != bp[i]) + (bx[i] != bk[i]) + (bx[i] != be[i]) + (bp[i] != bpe[i]);
             if (!fl) bad_plain += bx[i] != b0[i];
             differs |= bx[i] != b0[i];
         }
         for (int c = 0; c < H; ++c) {
             const size_t i = (size_t) ent * H + c;
-            bad_tier += (dg[i] != dh[i]) + (dg[i] != dpp[i]) + (dg[i] != dk[i]) + (dg[i] != de[i]) + (dpp[i] != dpe[i]) + (dg[i] != df[i]) + (dk[i] != dkf[i]);
+            bad_tier += (dg[i] != dh[i]) + (dg[i] != dpp[i]) + (dg[i] != dk[i]) + (dg[i] != de[i]) + (dpp[i] != dpe[i]);
             if (!fl) bad_dy_untouched += dg[i] != 0xFFFFFFFFu;
         }
         if (!fl) continue;
@@ -1130,7 +1095,7 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     size_t hit_sum_g = 0, bad_hit = 0;
     for (size_t i = 0; i < (size_t) NLAY * NEXP; ++i) {
         hit_sum_g += hit_g[i];
-        bad_hit += (hit_g[i] != hit_h[i]) + (hit_g[i] != hit_p[i]) + (hit_g[i] != hit_e[i]) + (hit_g[i] != hit_pe[i]) + (hit_g[i] != hit_f[i]) + (hit_g[i] != hit_kf[i]);
+        bad_hit += (hit_g[i] != hit_h[i]) + (hit_g[i] != hit_p[i]) + (hit_g[i] != hit_e[i]) + (hit_g[i] != hit_pe[i]);
     }
     {   // the grouped hook's device counters equal the glue launch's mapped ones
         std::vector<uint32_t> hk((size_t) NLAY * NEXP);
@@ -1187,7 +1152,7 @@ void xl_check(cudaStream_t s, std::mt19937& rng, int gu, int dt, int ff, int T, 
     const bool bad = bad_plain || bad_gu || bad_dy || bad_tier || bad_dy_untouched || same_as_base || bad_hit || bad_add ||
                      nflag == 0 || (nplain == 0 && T > 1) || hit_sum_g != nflag;   // (T 1: all entries may be flagged)
     std::printf("xl %s/%s ff %d T %d pool %d: %d entries (%zu flagged): plain rows %zu differ, dy of plain %zu written, gate/up vs ref %zu, "
-                "dy vs ref %zu, tiers (host slices, peer items, grouped hook, the per-entry form of glue and peer, the split form of glue and the grouped hook) %zu differ, heat %zu/%zu (%zu), flagged rows equal to base %zu, xl_add %zu: %s\n",
+                "dy vs ref %zu, tiers (host slices, peer items, grouped hook, the per-entry form of glue and peer) %zu differ, heat %zu/%zu (%zu), flagged rows equal to base %zu, xl_add %zu: %s\n",
                 name_of(gu), name_of(dt), ff, T, pool, ne, nflag, bad_plain, bad_dy_untouched, bad_gu, bad_dy, bad_tier, hit_sum_g,
                 nflag, bad_hit, same_as_base, bad_add, bad ? "FAIL" : "ok");
     g_fail += bad;

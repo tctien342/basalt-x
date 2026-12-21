@@ -188,8 +188,10 @@ __device__ inline void xl_gu_rows(const uint8_t* slice, int m, const Rows& R, fl
     __syncthreads();
 }
 
+// [o0, o1) = the dy outputs this call writes (o1 < 0: all H): the z of the rows is always formed whole, so the slabs of one group written by
+// different blocks have the single call's bits
 template<class Rows>
-__device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, float s_dn, int H, int I, int r) {
+__device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, float s_dn, int H, int I, int r, int o0 = 0, int o1 = -1) {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nw = (int) blockDim.x >> 5;
     const int nb = I / 32;
     const uint8_t* d = slice + xl_gu_bytes(r, H, I);
@@ -227,7 +229,8 @@ __device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, fl
         }
     }
     __syncthreads();
-    for (int o = tid; o < H; o += (int) blockDim.x) {
+    if (o1 < 0) o1 = H;
+    for (int o = o0 + tid; o < o1; o += (int) blockDim.x) {
         float sum[kXlMaxRows];
 #pragma unroll
         for (int t = 0; t < kXlMaxRows; ++t) sum[t] = 0.0f;

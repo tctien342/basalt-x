@@ -64,8 +64,6 @@ struct DecMoe {
         int since = 0;               ///< windows since the last copy
     };
     std::vector<XlHeat> xl_heat;
-    cudaStream_t xl_aux = nullptr;   ///< CUDA0's down-delta kernel of the hook runs here (--exp xl_fork, default on): forked and joined with the two events
-    cudaEvent_t xl_ev_fork = nullptr, xl_ev_join = nullptr;
     uint32_t xl_flags = 0;           ///< DmXl::flags of every window (--exp xl_group / xl_heat / xl_ablate), read once
     bool tag = false;       ///< the combine polls the peer's rows (each dword not yet written holds the tag word)
     bool tags = false;      ///< the combine waits for the CPU pool's word itself: no wait launch (without --wait-stats)

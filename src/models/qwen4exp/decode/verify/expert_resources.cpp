@@ -356,7 +356,7 @@ bool Verifier::dm_xl_alloc(std::string& err) {
     if (dm_ == nullptr) { err = "the stage has no device-planned MoE tail"; return false; }
     DecMoe& d = *dm_;
     const size_t H = (size_t) g_->n_embd, I = (size_t) basalt::kernels::cpu::expert_layout().fmt[0].n_ff, cap = (size_t) kDmCap;
-    const size_t zh = cap * ((size_t) kDmXlMaxRank + I) * sizeof(float);
+    const size_t zh = cap * ((size_t) kDmXlMaxRank + I) * sizeof(float) + cap * sizeof(uint32_t);   // z, h, and the peer's per-group flagged masks (DmXl::fl)
     size_t n_heat = 0;   // the heat counters of one adapter on a card: n_layers * n_expert (XlTables)
     auto geometry = [&](int dev) {
         XlTables t;
@@ -392,12 +392,6 @@ bool Verifier::dm_xl_alloc(std::string& err) {
         if (!ok) break;
         const OnDevice onx(x.dev);
         ok = cudaMalloc((void**) &x.xl_zh, zh) == cudaSuccess && cudaMemset(x.xl_zh, 0, zh) == cudaSuccess;
-    }
-    if (ok && d.xl_aux == nullptr && basalt::core::exp_flag("xl_fork", 1) != 0) {   // the split hook's fork stream and events (CUDA0)
-        const OnDevice on0(device_);
-        ok = cudaStreamCreateWithFlags(&d.xl_aux, cudaStreamNonBlocking) == cudaSuccess &&
-             cudaEventCreateWithFlags(&d.xl_ev_fork, cudaEventDisableTiming) == cudaSuccess &&
-             cudaEventCreateWithFlags(&d.xl_ev_join, cudaEventDisableTiming) == cudaSuccess;
     }
     // the options: --exp xl_group=0 (one block an entry, the first form), xl_heat=0|1|2 (none | mapped host atomics | device counters, the
     // default), xl_ablate=<bits 1 hook, 2 combine add, 4 peer group> (timing attribution only: the window's output is then wrong)
@@ -445,14 +439,6 @@ void Verifier::dm_xl_free() {
         if (hs.h) cudaFreeHost(hs.h);
     }
     d.xl_heat.clear();
-    {
-        const OnDevice on0(device_);
-        if (d.xl_ev_fork) cudaEventDestroy(d.xl_ev_fork);
-        if (d.xl_ev_join) cudaEventDestroy(d.xl_ev_join);
-        if (d.xl_aux) cudaStreamDestroy(d.xl_aux);
-        d.xl_ev_fork = d.xl_ev_join = nullptr;
-        d.xl_aux = nullptr;
-    }
 }
 
 // The slice heat of the expert-adapter windows: the kernels count in device memory of their card (DmXl::hdev); every 16 windows the counters
@@ -508,11 +494,11 @@ bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask,
     out.xtab = t.xtab[0]; out.row_mask = row_mask; out.mask = t.mask[0]; out.s_gu = t.s_gu[0]; out.s_dn = t.s_dn[0];
     out.n_expert = t.n_expert; out.rank = t.rank;
     out.dy = dy; out.z = zh; out.xh = zh != nullptr ? zh + (size_t) kDmCap * kDmXlMaxRank : nullptr;
+    out.fl = zh != nullptr ? reinterpret_cast<uint32_t*>(out.xh + (size_t) kDmCap * t.I) : nullptr;
     out.xhit = t.xhit + (size_t) __builtin_ctz(t.mask[0]) * (size_t) t.n_layers * (size_t) t.n_expert;
     out.n_layers = t.n_layers;
     if (dm_ != nullptr) {
         out.flags = dm_->xl_flags;
-        if (dev == device_ && dm_->xl_aux != nullptr) { out.fork_stream = dm_->xl_aux; out.fork_ev = dm_->xl_ev_fork; out.join_ev = dm_->xl_ev_join; }
         for (const DecMoe::XlHeat& hs : dm_->xl_heat)
             if (hs.dev == dev) out.hdev = hs.d;
     }

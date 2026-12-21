@@ -446,29 +446,34 @@ struct DmXlRows {
     float* up_base;
     int H, I;
     int e[kXlMaxRows];
+    float* zsm = nullptr;   ///< the z rows in shared memory (m * rank floats) when set: the down-delta slabs of different blocks do not share a scratch
     __device__ const block_q8_1* xq(int t) const { return xq_base + (size_t) tok[e[t]] * (H / 32); }
     __device__ float* gate(int t) const { return gate_base + (size_t) e[t] * I; }
     __device__ float* up(int t) const { return up_base + (size_t) e[t] * I; }
-    __device__ float* z(int t) const { return xl->z + (size_t) e[t] * xl->rank; }
+    __device__ float* z(int t) const { return zsm != nullptr ? zsm + t * xl->rank : xl->z + (size_t) e[t] * xl->rank; }
     __device__ float* h(int t) const { return xl->xh + (size_t) e[t] * I; }
     __device__ float* dy(int t) const { return xl->dy + (size_t) dst[e[t]] * H; }
 };
 
 // One group's adapter work (all of an expert's entries of a layer in this window: the CUDA0 hook's block, the peer's last gate/up item): the
 // flagged entries (row mask hit; the expert has a slice) in chunks of kXlMaxRows through xl_gu_rows -> h -> xl_dy_rows, each row with the
-// single-entry function's bits.  Entries e0..e1 of the list `tok` / `dst`; the caller has fenced the gate/up rows.  PHASE 0: all of it; 1: the
-// gate/up delta and h (into xl->xh; the heat is counted here); 2: the down delta from that h (the split form's second kernel: a row's bits do
-// not depend on how the rows are chunked, the chunking is rebuilt from the same flags).
+// single-entry function's bits.  Entries e0..e1 of the list `tok` / `dst`; the caller has fenced the gate/up rows.
+// PHASE 1 (the peer: the gate/up half; the down delta is dm_xl_dn_rows, run by the other blocks): the gate/up delta, h (into xl->xh) and the heat,
+// and `fl_out` (one word, e1 - e0 <= 32 entries) = the mask of the flagged entries, 0 when there are none or the expert has no slice.
 template<int PHASE = 0>
 __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int eid, int e0, int e1, const int32_t* tok, const int32_t* dst,
-                                                 const block_q8_1* xq, float* gate, float* up, int H, int I) {
+                                                 const block_q8_1* xq, float* gate, float* up, int H, int I, uint32_t* fl_out = nullptr) {
     const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
-    if (slice == nullptr) return;
+    if (slice == nullptr) {
+        if (PHASE == 1 && threadIdx.x == 0) *fl_out = 0u;
+        return;
+    }
     const int lane = threadIdx.x & 31;
     for (int base = e0; base < e1; base += 32) {
         const int e = base + lane;
         const bool fl = e < e1 && (__ldcv(xl->row_mask + tok[e]) & xl->mask) != 0u;
         unsigned int fm = __ballot_sync(0xffffffffu, fl);
+        if (PHASE == 1 && threadIdx.x == 0) *fl_out = fm;
         while (fm != 0u) {
             DmXlRows R{xl, tok, dst, xq, gate, up, H, I, {}};
             int m = 0;
@@ -476,18 +481,33 @@ __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int 
                 R.e[m++] = base + (__ffs((int) fm) - 1);
                 fm &= fm - 1u;
             }
-            if (PHASE != 2) {
-                xl_gu_rows(slice, m, R, xl->s_gu, H, I, xl->rank);
-                for (int i = threadIdx.x; i < m * I; i += (int) blockDim.x) {
-                    const int t = i / I, j = i - t * I;
-                    const float g = R.gate(t)[j];
-                    R.h(t)[j] = __fmul_rn(g / (1.0f + __expf(-g)), R.up(t)[j]);
-                }
-                __syncthreads();
+            xl_gu_rows(slice, m, R, xl->s_gu, H, I, xl->rank);
+            for (int i = threadIdx.x; i < m * I; i += (int) blockDim.x) {
+                const int t = i / I, j = i - t * I;
+                const float g = R.gate(t)[j];
+                R.h(t)[j] = __fmul_rn(g / (1.0f + __expf(-g)), R.up(t)[j]);
             }
-            if (PHASE != 1) xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank);
-            if (PHASE != 2 && threadIdx.x == 0) dm_xl_heat(xl, layer, eid, (unsigned int) m);
+            __syncthreads();
+            if (PHASE == 0) xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank);
+            if (threadIdx.x == 0) dm_xl_heat(xl, layer, eid, (unsigned int) m);
         }
+    }
+}
+
+// The down half of a PHASE 1 group, one slab [o0, o1) of the dy outputs: the flagged entries `fm` (bit i = entry e0 + i) in chunks of kXlMaxRows,
+// z from h in shared memory `zsm` (m * rank floats), each output with xl_dy_rows' bits.
+__device__ __forceinline__ void dm_xl_dn_rows(const DmXl* xl, int layer, int eid, int e0, unsigned int fm, const int32_t* dst, int H, int I, int o0, int o1,
+                                              float* zsm) {
+    const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
+    if (slice == nullptr) return;
+    while (fm != 0u) {
+        DmXlRows R{xl, nullptr, dst, nullptr, nullptr, nullptr, H, I, {}, zsm};
+        int m = 0;
+        while (fm != 0u && m < kXlMaxRows) {
+            R.e[m++] = e0 + (__ffs((int) fm) - 1);
+            fm &= fm - 1u;
+        }
+        xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank, o0, o1);
     }
 }
 

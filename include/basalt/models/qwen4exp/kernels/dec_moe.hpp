@@ -48,12 +48,8 @@ struct DmXl {
                                     ///< instead of `xhit` (a host atomic is a PCIe round trip per entry); the verifier copies it out between windows
     int n_layers = 0;
     uint32_t flags = 0;             ///< kXl* below (--exp xl_group / xl_heat / xl_ablate)
-    /// CUDA0's split form (--exp xl_fork, default on; CUDA0 only, the grouped form only): the hook's down-delta kernel (K2) runs on `fork_stream`,
-    /// forked by `fork_ev` right after the gate/up kernel (K1) and joined by `join_ev` in dec_moe_xl_join, so the SwiGLU and the base down kernel
-    /// overlap it.  cudaStream_t / cudaEvent_t, opaque here; all three null = the single kernel.
-    void* fork_stream = nullptr;
-    void* fork_ev = nullptr;
-    void* join_ev = nullptr;
+    uint32_t* fl = nullptr;         ///< [kDmCap] words after xh in the scratch: the peer's per-group mask of the flagged entries (bit i = entry start[g] + i), written by the
+                                    ///< gate/up half of a group (dm_xl_group), read by the down-delta items of the other blocks (dm_xl_dn_items)
 };
 /// DmXl::flags.  kXlPerEntry: one block an entry / one entry at a time (the first form: the A/B reference); the others switch a piece of the
 /// adapter's work OFF for a timing attribution (the window's output is then wrong: never in production).
@@ -338,9 +334,6 @@ void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream);
 /// `peer_stamp` (profile stamps, else null; with tag_done): raised (atomicMax) to the GPU time (globaltimer ns) the
 /// launch's last warp finished polling the peers' rows, before the sums; the sums are unchanged.
 constexpr uint32_t dec_moe_tag_word() { return 0x7fa5a5a5u; }
-/// Joins the hook's forked down-delta kernel (DmXl::fork_*) into `stream`: a no-op when this layer's hook did not fork.  Called once a layer
-/// in every expert-adapter window before dec_moe_xl_add (or, with the add skipped, before the window's capture ends).
-void dec_moe_xl_join(const DmXl& xl, void* stream);
 /// An expert-adapter window's down delta: output[t] += sum_j weights[t * k + j] * dy[t * k + j] over t's flagged entries, in j order
 /// (after dec_moe_combine on `stream`; `dep`: a programmatic dependent of it - it waits for its completion before reading anything, and
 /// the next kernels may start during it - else a plain launch).  `xl.dy` is CUDA0's rows (plan->kind 0/1), `dy_m` the mapped rows of the peer
