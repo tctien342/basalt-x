@@ -453,6 +453,8 @@ bool Verifier::WindowRecorder::pre(int64_t l) {
         ra.ring = (uint32_t) (r + 1); ra.ctr = v_.dm_->ctr;
         ra.stats = v_.dm_->wstat;
         ra.peer_cap = 0;
+        static const bool dual_peer = basalt::core::exp_flag("dual_peer", 0) != 0;
+        ra.dual_peer = dual_peer && ra.res1 != nullptr;
         ra.rows = v_.dm_->rq != nullptr || v_.dm_->warm != nullptr;
         PdlScope pr(false);   // after the router's kernel: a plain launch
         if (glue_on) {   // the ring's work inside post's gate/up launch, released by the read's counts

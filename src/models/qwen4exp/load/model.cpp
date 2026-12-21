@@ -108,7 +108,8 @@ int model(Context& context) {
         // --expert-profile-save's file from an earlier run of this model: the start places what that run's adaptive
         // tier learned instead of the model's profile (the same format; another model's file is refused by its shape)
         bool learned = false;
-        if (o.serve && !o.expert_profile_save.empty()) {
+        // (--exp heat_only: the save file is a measurement, never placed from)
+        if (o.serve && !o.expert_profile_save.empty() && basalt::core::exp_flag("heat_only", 0) == 0) {
             uint64_t bytes = 0;
             std::string perr;
             if (basalt::platform::file_size(o.expert_profile_save, bytes) && bytes > 0) {
