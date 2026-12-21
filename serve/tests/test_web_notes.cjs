@@ -27,7 +27,8 @@ const mk = () => ({ createElement: t => new El(t), createTextNode: t => new Txt(
 const ctx = { document: mk(), console, Date, Intl, URLSearchParams };
 vm.createContext(ctx);
 vm.runInContext(src + `\nthis.api = { parseRoute, routeHash, keyAction, highlight, snippet, isStale, relTime, nextWindow, chipText, groupResults, windowLabel, dreamLabel, splitResults, catLabel, moveSel, railOrder, emptyText,
-  renderRail, renderCatSelect, renderListHead, renderGlobalPreview, renderList, renderPager, renderDetail, renderEditor, renderDrawer, renderRuns, renderBatch, runLine, runTime };`, ctx);
+  renderRail, renderCatSelect, renderListHead, renderGlobalPreview, renderList, renderPager, renderDetail, renderEditor, renderDrawer, renderRuns, renderBatch, runLine, runTime,
+  renderInbox, renderInboxDetail, inboxChanges, inboxCount, inboxBadge, inboxRow };`, ctx);
 const api = ctx.api;
 const J = x => JSON.parse(JSON.stringify(x));   // across the vm realm
 assert.ok(api.renderList, "render functions load without the page root (no boot)");
@@ -124,7 +125,7 @@ assert.deepEqual(J(api.railOrder({ stats: { categories: [{ slug: "zed" }, { slug
 assert.deepEqual(J(api.railOrder(null)), ["global", "mistakes"]);
 
 /* ---- one category name rule, literal vs related ---- */
-for (const [c, want] of [["global", "Global"], ["mistakes", "Mistakes"], ["infra", "Infra"], ["projects", "Projects"], ["all", "All notes"], ["deleted", "Deleted"], ["éa", "Éa"], ["", ""]]) assert.equal(api.catLabel(c), want);
+for (const [c, want] of [["global", "Global"], ["mistakes", "Mistakes"], ["infra", "Infra"], ["projects", "Projects"], ["all", "All notes"], ["deleted", "Deleted"], ["inbox", "Inbox"], ["éa", "Éa"], ["", ""]]) assert.equal(api.catLabel(c), want);
 const sp = api.splitResults([{ id: 1, title: "Nested SSH", text: "x" }, { id: 2, title: "t", text: "use ssh keys" }, { id: 3, title: "other", text: "none" }, { id: 4, title: "a.*(", text: "b" }], "ssh");
 assert.deepEqual(J([sp.literal.map(r => r.id), sp.related.map(r => r.id)]), [[1, 2], [3, 4]]);
 assert.deepEqual(J(api.splitResults([{ id: 1, title: "x", text: "y" }], "a").literal.map(r => r.id)), [1], "no usable word = everything is literal");
@@ -181,22 +182,23 @@ assert.equal(api.runTime("20261216T031200Z").slice(0, 4), "2026"); assert.equal(
 
 /* ---- rail / select / head / global preview ---- */
 const cats = [{ slug: "global", about: "", live: 4, deleted: 0 }, { slug: EVIL, about: EVIL, live: 8, deleted: 3 }, { slug: "mistakes", about: "bad habits", live: 2, deleted: 1 }, { slug: "infra", about: "", live: 1, deleted: 0 }];
-const ov = { stats: { live: 15, deleted: 4, bytes: 20480, categories: cats }, global: { rev: 2, tokens: 1700, cap: 2048, target: 1536 },
+const ov = { stats: { live: 15, deleted: 4, bytes: 20480, inbox: { processing: 1, rejected: 2 }, categories: cats }, global: { rev: 2, tokens: 1700, cap: 2048, target: 1536 },
   dream: { active: false, run: null, step: null, started: null, window: "02:00-05:00", tz: "UTC", idle_min: 20, last_night: "2026-12-15" } };
 const rail = new El("nav"), picked = [];
 api.renderRail(rail, ov, "mistakes", c => picked.push(c));
 const items = all(rail).filter(e => e.tagName === "BUTTON");
-assert.deepEqual(items.map(b => b.children[0].textContent), ["Global", "Mistakes", EVIL, "Infra", "All notes", "Deleted"], "order: global, mistakes, others by slug, all, deleted");
-assert.deepEqual(items.map(b => b.children[1].textContent), ["4", "2", "8", "1", "15", "4"], "Deleted shows the deleted count");
-assert.deepEqual(items.map(b => b.attrs["aria-current"]), ["false", "true", "false", "false", "false", "false"]);
-assert.equal(items[1].title, "bad habits"); items[2].onclick(); items[4].onclick(); assert.deepEqual(picked, [EVIL, "all"]);
+assert.deepEqual(items.map(b => b.children[0].textContent), ["Global", "Mistakes", EVIL, "Infra", "Inbox", "All notes", "Deleted"], "order: global, mistakes, others by slug, inbox, all, deleted");
+assert.deepEqual(items.map(b => b.children[1].textContent), ["4", "2", "8", "1", "3", "15", "4"], "inbox = processing + rejected; Deleted shows the deleted count");
+assert.deepEqual(items.map(b => b.attrs["aria-current"]), ["false", "true", "false", "false", "false", "false", "false"]);
+assert.equal(items[1].title, "bad habits"); items[2].onclick(); items[5].onclick(); items[4].onclick(); assert.deepEqual(picked, [EVIL, "all", "inbox"]);
 assert.ok(!hasTag(rail, "img") && rail.textContent.includes("15 live · 4 deleted · 20.0 KiB") && rail.textContent.includes("1700 / 2048 tok"));
 assert.ok(all(rail).some(e => e.className.includes("nt-gbar") && e.children[1].style.left === "75%"), "dream target marked at 1536 / 2048");
+assert.equal(api.inboxCount({ stats: {} }), 0); assert.equal(api.inboxCount({ stats: { inbox: { processing: 2, rejected: 1 } } }), 3);
 api.renderRail(rail, { stats: {}, global: {} }, "global", null);
-assert.equal(all(rail).filter(e => e.tagName === "BUTTON").length, 4);
+assert.equal(all(rail).filter(e => e.tagName === "BUTTON").length, 5);
 const sel = new El("select");
 api.renderCatSelect(sel, ov, "deleted");
-assert.equal(sel.value, "deleted"); assert.equal(sel.children[1].textContent, "Mistakes (2)"); assert.equal(sel.children.at(-1).textContent, "Deleted (4)");
+assert.equal(sel.value, "deleted"); assert.equal(sel.children[1].textContent, "Mistakes (2)"); assert.equal(sel.children[4].textContent, "Inbox (3)"); assert.equal(sel.children.at(-1).textContent, "Deleted (4)");
 assert.ok(!hasTag(sel, "img"));
 const head = new El("div");
 api.renderListHead(head, { cat: "mistakes", count: 2, about: EVIL, q: "" });
@@ -238,7 +240,8 @@ assert.ok(marks.length >= 4 && marks.every(m => m.children.length === 0 && ["ssh
 assert.ok(!hasTag(list, "script") && !hasTag(list, "img"), "no element made from data");
 // the empty states say what to do
 for (const [o, want] of [[{ cat: "mistakes", q: "" }, "No notes in Mistakes yet. The model saves notes with take_notes; press n to add one."], [{ cat: "deleted", q: "" }, "Nothing deleted."],
-  [{ cat: "all", q: "" }, "No notes yet. The model saves notes with take_notes; press n to add one."], [{ cat: "x", q: "zz" }, "No notes match “zz”."]]) {
+  [{ cat: "all", q: "" }, "No notes yet. The model saves notes with take_notes; press n to add one."], [{ cat: "x", q: "zz" }, "No notes match “zz”."],
+  [{ cat: "inbox", q: "" }, "Nothing in the inbox: no note is waiting for review."]]) {
   api.renderList(list, { total: 0, notes: [] }, { ...o0, ...o });
   assert.equal(list.children[0].textContent, want);
 }
@@ -291,6 +294,50 @@ all(box).find(e => e.tagName === "BUTTON" && e.textContent === "Cancel").onclick
 api.renderEditor(box, note({ title: "t", text: EVIL, category: "infra", kind: "pref" }), eh);
 assert.equal(field("f-etext").value, EVIL); assert.equal(field("f-ecat").value, "infra"); assert.equal(field("f-ekind").value, "pref"); assert.ok(!hasTag(box, "img"));
 
+/* ---- inbox: rows, notes waiting for review, raw vs final ---- */
+const inboxItem = (over = {}) => ({ id: "inbox#7", category: "ops", title: "deploy key", text: EVIL, kind: "fact", replaces: null, alias: "qwen4-base", conv: "conv-1",
+  created: NOW - 30, status: "processing", note: null, reason: null, revised: null, batch: null, tries: 1, tried: NOW - 20, at: null, ...over });
+assert.deepEqual(J(api.inboxChanges(inboxItem())), []);
+assert.deepEqual(J(api.inboxChanges(inboxItem({ revised: { category: "ops", title: "new title", text: EVIL, kind: "fact" } }))),
+  [{ field: "title", raw: "deploy key", final: "new title" }]);
+assert.deepEqual(J(api.inboxChanges(inboxItem({ revised: { category: "infra", title: "deploy key", text: EVIL, kind: "pref" } })).map(c => c.field)),
+  ["category", "kind"], "every changed field, text too when it differs");
+assert.equal(api.inboxBadge("processing"), "accent"); assert.equal(api.inboxBadge("rejected"), "err"); assert.equal(api.inboxBadge("accepted"), "ok"); assert.equal(api.inboxBadge("merged"), "ok");
+const ibox = new El("div"), ibPick = [];
+api.renderInbox(ibox, [inboxItem(), inboxItem({ id: "inbox#2", status: "rejected", reason: EVIL, title: "junk" })], { sel: 2, now: NOW, pick: n => ibPick.push(n.id) });
+assert.equal(ibox.children.length, 2);
+assert.equal(ibox.children[0].attrs["aria-current"], "false"); assert.equal(ibox.children[1].attrs["aria-current"], "true");
+assert.ok(ibox.children[0].textContent.includes("processing") && ibox.children[1].textContent.includes("rejected"));
+assert.ok(ibox.children[0].textContent.includes("Ops") && ibox.children[0].textContent.includes("just now") && ibox.children[0].textContent.includes(EVIL));
+assert.ok(!hasTag(ibox, "img") && !hasTag(ibox, "script"));
+ibox.children[0].onclick(); assert.deepEqual(ibPick, ["inbox#7"]);
+api.renderInbox(ibox, [], {}); assert.equal(ibox.textContent, "Nothing in the inbox: no note is waiting for review.");
+const idbox = new El("div"), ih = { calls: [], open: id => ih.calls.push("open:" + id), restore: () => ih.calls.push("restore"), dismiss: () => ih.calls.push("dismiss") };
+const ibtns = t => all(idbox).filter(e => e.tagName === "BUTTON" && e.textContent === t);
+const showInbox = (item) => api.renderInboxDetail(idbox, item, { ...ih, open: id => ih.calls.push("open:" + id), restore: m => ih.calls.push("restore"), dismiss: m => ih.calls.push("dismiss") });
+showInbox(inboxItem());
+assert.ok(!hasTag(idbox, "img") && !hasTag(idbox, "script") && !hasTag(idbox, "mark"));
+assert.ok(all(idbox).some(e => e.tagName === "H2" && e.textContent === "deploy key") && all(idbox).some(e => e.className === "nt-dx" && e.textContent === EVIL));
+assert.ok(idbox.textContent.includes("inbox#7") && idbox.textContent.includes("qwen4-base") && idbox.textContent.includes("conv-1") && idbox.textContent.includes("Raw note"));
+assert.equal(ibtns("Restore").length, 1); assert.equal(ibtns("Dismiss").length, 1); assert.equal(ibtns("Edit").length, 0);
+assert.ok(idbox.textContent.includes("Select an inbox note") === false && !idbox.textContent.includes("Final note"));
+ibtns("Restore")[0].onclick(); ibtns("Dismiss")[0].onclick(); assert.deepEqual(ih.calls, ["restore", "dismiss"]);
+showInbox(inboxItem({ status: "rejected", reason: EVIL }));
+assert.ok(idbox.textContent.includes(`Rejected: ${EVIL}`) && ibtns("Restore").length === 1 && !idbox.textContent.includes("Final note"));
+showInbox(inboxItem({ status: "accepted", note: "ops#9", revised: { category: "ops", title: "Rotated key", text: "new text", kind: "pref" } }));
+assert.equal(ibtns("Restore").length, 0); assert.equal(ibtns("Dismiss").length, 1);
+const fin = all(idbox).find(e => e.tagName === "BUTTON" && e.textContent === "ops#9");
+assert.ok(fin && idbox.textContent.includes("Final note") && idbox.textContent.includes("Final note fields"));
+fin.onclick(); assert.deepEqual(ih.calls.slice(-1), ["open:ops#9"]);
+const idiffs = all(idbox).filter(e => e.className.startsWith("nt-df"));
+assert.ok(idiffs.some(e => e.textContent === "title: deploy key") && idiffs.some(e => e.textContent === "title: Rotated key") &&
+  idiffs.some(e => e.textContent === "text: new text") && idiffs.some(e => e.textContent === "kind: pref"), "raw vs final for every changed field");
+assert.ok(!hasTag(idbox, "img") && !hasTag(idbox, "script"));
+showInbox(inboxItem({ status: "merged", note: "ops#9", reason: "near duplicate (cosine 0.96)", revised: { category: "ops", title: "deploy key", text: EVIL, kind: "fact" } }));
+assert.ok(idbox.textContent.includes("near duplicate (cosine 0.96)") && idbox.textContent.includes("Unchanged by the curator."));
+showInbox(inboxItem({ status: "merged", note: "ops#9" }));
+assert.ok(idbox.textContent.includes("Final note") && !idbox.textContent.includes("Final note fields"));
+
 /* ---- drawer, runs, batch ---- */
 const dbox = new El("div"), closed = [];
 const refs = api.renderDrawer(dbox, ov.dream, { run() {}, cancel() {}, close: () => closed.push(1) });
@@ -339,14 +386,15 @@ assert.equal(slot.textContent, "No ops.");
 /* ---- boot on a fake page: routing, the stamp poll, keys, search, sort, the editor guard ---- */
 (async () => {
   const els = new Map(), q = sel => { if (!els.has(sel)) els.set(sel, new El("div")); return els.get(sel); };
-  const urls = [], timers = [], listeners = {}, winL = {}, store = {};
+  const urls = [], posts = [], timers = [], listeners = {}, winL = {}, store = {};
   const loc = { hash: "" }, hist = [];
   let stamp = 1, noteRevs = 1, active = null, confirmed = true, narrowNow = false;
   const allNotes = [note({ id: "mistakes#7", note: 7, title: "Seven" }), note({ id: "mistakes#6", note: 6, title: "Six", category: "mistakes" }), note({ id: "global#1", note: 1, category: "global", title: "One" })];
   const fx = u => {
     if (u.startsWith("notes/stamp")) return { stamp, dream_active: false };
-    if (u.startsWith("notes/overview")) return { stamp, stats: { live: 3, deleted: 0, bytes: 10, categories: [{ slug: "global", about: "", live: 1, deleted: 0 }, { slug: "mistakes", about: "", live: 2, deleted: 0 }] },
+    if (u.startsWith("notes/overview")) return { stamp, stats: { live: 3, deleted: 0, bytes: 10, inbox: { processing: 1, rejected: 1 }, categories: [{ slug: "global", about: "", live: 1, deleted: 0 }, { slug: "mistakes", about: "", live: 2, deleted: 0 }] },
       global: { rev: "r", tokens: 1, cap: 2048, target: 1536 }, dream: ov.dream };
+    if (u.startsWith("notes/inbox?")) return { total: 2, items: [inboxItem({ id: "inbox#2", title: "Rejected one", status: "rejected", reason: "filler" }), inboxItem({ id: "inbox#1", title: "Pending one", text: "pending text" })] };
     if (u.startsWith("notes/list")) {
       const p = new URLSearchParams(u.split("?")[1]);
       const rows = p.get("q") ? allNotes.map(n => ({ ...n, score: 1 })) : allNotes.filter(n => !p.get("category") || n.category === p.get("category"));
@@ -363,7 +411,11 @@ assert.equal(slot.textContent, "No ops.");
     localStorage: { getItem: k => store[k] ?? null, setItem: (k, v) => { store[k] = v; } }, sessionStorage: { getItem: () => null, setItem() {} },
     confirm: () => confirmed, matchMedia: () => ({ matches: narrowNow }), console, Date, Intl, URLSearchParams, encodeURIComponent,
     setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
-    fetch: async u => { urls.push(u); const d = fx(u); return { status: 200, ok: true, json: async () => d }; } };
+    fetch: async (u, o) => {
+      urls.push(u);
+      if (o && o.method === "POST") { posts.push([u, JSON.parse(o.body || "{}")]); return { status: 200, ok: true, json: async () => ({ batch: "ui-1", result: { id: "inbox#2", status: "accepted", note: "ops#5" } }) }; }
+      const d = fx(u); return { status: 200, ok: true, json: async () => d };
+    } };
   q("#notes-root"); q("#nt-drawer").hidden = true; q("#nt-scrim").hidden = true; q("#toast").hidden = true; q("#stale").hidden = true; q("#dream-chip").hidden = true;
   vm.createContext(bctx);
   vm.runInContext(src, bctx);
@@ -427,6 +479,23 @@ assert.equal(slot.textContent, "No ops.");
   assert.equal(q("#nt-drawer").hidden, false); assert.equal(q("#nt-scrim").hidden, false); assert.ok(q("#nt-drawer").textContent.includes("Runs"));
   assert.equal(press("j"), false, "no shortcuts under the drawer");
   press("Escape"); assert.equal(q("#nt-drawer").hidden, true); assert.equal(q("#nt-scrim").hidden, true);
+  // the Inbox view: rail button with its count, rows, the selected item's detail, Restore posts the route
+  const inboxBtn = all(q("#nt-rail")).find(e => e.tagName === "BUTTON" && e.textContent.startsWith("Inbox"));
+  assert.ok(inboxBtn && inboxBtn.textContent.includes("2"), "the inbox rail count is processing + rejected");
+  inboxBtn.onclick(); await settle();
+  assert.ok(urls.some(u => u.startsWith("notes/inbox?limit=50")), "the inbox view fetches /notes/inbox");
+  assert.deepEqual(hist.slice(-2), [["push", "#notes/inbox"], ["replace", "#notes/inbox/2"]], "desktop opens the first inbox item");
+  assert.ok(q("#nt-rows").textContent.includes("Rejected one") && q("#nt-rows").textContent.includes("Pending one") && q("#nt-lh").textContent.includes("Inbox"));
+  assert.ok(q("#detail").textContent.includes("filler") && q("#detail").textContent.includes("Rejected: filler") && q("#detail").textContent.includes("Raw note"));
+  assert.equal(press("e"), false, "no edit key in the inbox view");
+  assert.equal(press("j"), true); await settle(); assert.deepEqual(hist.at(-1), ["replace", "#notes/inbox/1"]);
+  assert.ok(q("#detail").textContent.includes("Pending one") && q("#detail").textContent.includes("pending text"));
+  const ibRestore = all(q("#detail")).find(e => e.tagName === "BUTTON" && e.textContent === "Restore");
+  assert.ok(ibRestore, "a processing item can be restored as-is");
+  ibRestore.onclick(); await settle();
+  assert.ok(posts.some(p => p[0] === "notes/inbox/restore" && p[1].id === "inbox#1"), "Restore posts notes/inbox/restore");
+  assert.equal(q("#toast").hidden, false); assert.ok(q("#toast").textContent.includes("Restored ops#5"));
+  timers.shift()(); await settle();                                  // back on the regular routes after the toast
   // narrow: a category without a note keeps the list (no auto-open)
   narrowNow = true;
   all(q("#nt-rail")).find(e => e.tagName === "BUTTON" && e.textContent.startsWith("Global")).onclick(); await settle();

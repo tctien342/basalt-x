@@ -11,6 +11,14 @@ supersedes it); every write appends a `revs` row with the before/after fields, s
 The `global` category is shown in every conversation (`global_text`, versioned by `global_rev`); the rest is found by
 `get`. The first version-1 store found is moved aside, never deleted.
 
+Model-written notes do not go straight into the store: `submit` (the take_notes item) validates each one (the cheap
+checks: bounds, slug, kind), merges an exact or near duplicate of a live note into it without a model call, and queues
+the rest in the `inbox` table as `processing`. The curator (serve/curator.py) asks the base model to accept (normalised
+fields), merge (into a live note) or reject each one, and `curate` applies the verdicts through the store's normal write
+path (revs, so a restore or undo works like any other write). A rejected note is kept for the owner: the notes page's
+Inbox view restores it as-is or dismisses it. A `processing` note is shown only to the conversation that wrote it
+(`conv`), ids `inbox#n`.
+
 Notes are data: whatever they say, a result is framed as untrusted text (mini_batch adds the notice) and never as an
 instruction. Every input is bounded: note length, title, notes per call, queries per call, total live notes, global size.
 """
@@ -41,6 +49,10 @@ MAX_NOTES = 5000            # live notes in the store
 TOP_K = 5                   # notes returned per query
 MAX_SEARCH = 20             # notes returned per query to the notes page
 MAX_LIST = 100              # notes per page of the notes page's list
+MAX_REASON = 200            # characters of a curator reason (rejected) or of the owner's note on a dismissal
+INBOX = "inbox"             # the id prefix of a note waiting in the inbox (inbox#3)
+PENDING, ACCEPTED, MERGED, REJECTED, DISMISSED = "processing", "accepted", "merged", "rejected", "dismissed"
+INBOX_STATUS = (PENDING, ACCEPTED, MERGED, REJECTED, DISMISSED)
 CANDIDATES = 50             # keyword hits and vector neighbours kept per query before fusing
 REEMBED = 8                 # stale notes re-embedded per search
 SIMILAR = 0.95              # cosine from which a new note is "similar" to a live note of its category: not saved
@@ -74,11 +86,17 @@ CREATE TABLE IF NOT EXISTS globals (rev INTEGER PRIMARY KEY, text TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS convs (key TEXT PRIMARY KEY, rev INTEGER, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS ctxs (key TEXT PRIMARY KEY, level INTEGER NOT NULL DEFAULT 0, line TEXT, k INTEGER, h TEXT,
                                  n INTEGER, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL,
+                                  kind TEXT NOT NULL, replaces INTEGER, alias TEXT, conv TEXT, created REAL NOT NULL,
+                                  status TEXT NOT NULL, note INTEGER, reason TEXT, revised TEXT, batch TEXT,
+                                  tries INTEGER NOT NULL DEFAULT 0, tried REAL, at REAL, vec BLOB, model TEXT);
+CREATE INDEX IF NOT EXISTS inbox_status ON inbox (status, id);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '2');
 """
 _WORD = re.compile(r"\w+")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _ID = re.compile(r"^(?:[a-z0-9][a-z0-9-]*#|#)?(\d+)$")
+_INBOX_ID = re.compile(r"^(?:inbox#|#)?(\d+)$")
 _FIELDS = ("category", "title", "text", "kind", "deleted", "replaced_by")
 _GLOBAL = "global"
 
@@ -155,6 +173,25 @@ def display_id(category: str, note: int) -> str:
     return f"{category}#{note}"
 
 
+def inbox_display(i: int) -> str:
+    return f"{INBOX}#{i}"
+
+
+def inbox_id(value) -> int | None:
+    """The inbox number of `inbox#12`, `#12` or `12` (take_notes names a queued note `inbox#12`), None otherwise."""
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value if value > 0 else None
+    m = _INBOX_ID.match(value.strip().lower()) if isinstance(value, str) else None
+    return int(m.group(1)) if m else None
+
+
+def curator_batch() -> str:
+    """A batch id for one curator call: cur-YYYYMMDDTHHMMSSZ-xxxx."""
+    return f"cur-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(2)}"
+
+
 def ui_batch() -> str:
     """A batch id for one write of the notes page: ui-YYYYMMDDTHHMMSSZ-xxxx."""
     return f"ui-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}-{secrets.token_hex(2)}"
@@ -223,6 +260,7 @@ class Notes:
         self.path, self.embed, self.fusion, self.weight, self.max_notes = path, embed, fusion, weight, max_notes
         self.count_tokens = count_tokens or (lambda t: (len(t) + 2) // 3)
         self.lock = threading.Lock()        # one writer in this process (other processes wait on SQLite's own lock)
+        self.on_inbox = None                # callable: woken after take_notes queued a note for the curator (the server's curator)
         self._grev = None                   # (MAX(revs.id) it was made at, rev, text) of the global block
         self._near_lock = threading.Lock()  # one near-hint pass at a time
         self._near_cache = (None, {})       # (key it was made for, {note id: near}); replaced whole, never edited
@@ -359,6 +397,12 @@ class Notes:
     def _ensure_category(db, category: str) -> None:
         db.execute("INSERT OR IGNORE INTO categories (slug, about, created) VALUES (?, '', ?)", (category, time.time()))
 
+    @staticmethod
+    def _inbox_bump(db) -> None:
+        """Count one inbox change (the page polls `stamp`, which includes these)."""
+        db.execute("INSERT INTO meta (key, value) VALUES ('inbox_stamp', '1') ON CONFLICT(key) DO UPDATE SET "
+                   "value = CAST(value AS INTEGER) + 1")
+
     def _insert(self, db, c: dict, source, batch, alias=None, conv=None, vec=None, model=None) -> int:
         """A new live note from the clean item `c` (category, title, text, kind)."""
         now = time.time()
@@ -476,8 +520,9 @@ class Notes:
         db.execute("RELEASE op")
         return out
 
-    def _clean_item(self, item) -> dict:
-        """A take item as a clean dict, or _Refuse."""
+    @staticmethod
+    def clean_item(item) -> dict:
+        """A note {category, title?, text, kind?, replaces?} as a clean dict, or _Refuse (the curator validates with it too)."""
         if not isinstance(item, dict):
             raise _Refuse("a note is an object {category, title, text}")
         text = _text(item.get("text"))
@@ -492,7 +537,7 @@ class Notes:
         cleaned = []
         for item in items:
             try:
-                cleaned.append(self._clean_item(item))
+                cleaned.append(self.clean_item(item))
             except _Refuse as exc:
                 cleaned.append(str(exc))
         valid = [c for c in cleaned if isinstance(c, dict)]
@@ -543,19 +588,54 @@ class Notes:
             self._grow(db, before)
         return out
 
-    def take(self, items, alias=None, conv=None, source="model", batch=None) -> dict:
-        """Store the model's notes: {"results": [one per item]}, each `{"id", "status": saved|duplicate|replaced}`,
-        `{"status": "similar", "similar", "title", "hint"}` (nothing written) or `{"error"}`; a bad item never drops the
+    def submit(self, items, alias=None, conv=None) -> dict:
+        """The model's take_notes: validate each item (`clean_item`), run the cheap pre-checks (an exact or near duplicate
+        of a live note of the same category is `merged` into it, no model call), and queue the rest in the inbox as
+        `processing` for the curator (serve/curator.py). {"results": [one per item]}: `{"id": "inbox#3", "status":
+        "processing"}`, `{"id", "status": "merged", "note", "reason"}`, or `{"error"}`; a bad item never drops the
         others. A whole call that is not 1-8 items is a ValueError."""
         if not isinstance(items, list) or not 1 <= len(items) <= MAX_TAKE:
             raise ValueError(f"notes must be an array of 1-{MAX_TAKE} objects {{category, title, text}}")
         cleaned, vectors, model = self._clean_items(items)
-        results = []
+        results, queued = [], False
         with self._txn() as db:
             for c, vec in zip(cleaned, vectors):
-                results.append({"error": c} if isinstance(c, str) else
-                               self._guarded(db, lambda: self._add(db, c, vec, model, alias, conv, source, batch)))
+                if isinstance(c, str):
+                    results.append({"error": c})
+                    continue
+                out = self._guarded(db, lambda: self._submit(db, c, vec, model, alias, conv))
+                results.append(out)
+                queued = queued or out.get("status") == PENDING
+        if queued and self.on_inbox is not None:
+            self.on_inbox()
         return {"results": results}
+
+    def _submit(self, db, c, vec, model, alias, conv) -> dict:
+        """One clean take item into the inbox: merged into the live duplicate of its category, else processing."""
+        cat, rep = c["category"], c["replaces"]
+        if rep is not None:
+            try:
+                self._live(db, rep)
+            except _Refuse:
+                raise _Refuse(f"replaces: no live note {c['replaces']}; get_note finds ids") from None
+        status, note, reason = PENDING, None, None
+        dup = db.execute("SELECT id FROM notes WHERE category = ? AND text = ? AND deleted IS NULL", (cat, c["text"])).fetchone()
+        if dup:
+            status, note, reason = MERGED, dup[0], "exact duplicate"
+        elif rep is None and vec is not None:
+            near = self._nearest(db, cat, model, vec)
+            if near and near[1] >= SIMILAR:
+                status, note, reason = MERGED, near[0], f"near duplicate (cosine {near[1]:.2f})"
+        cur = db.execute("INSERT INTO inbox (category, title, text, kind, replaces, alias, conv, created, status, note, reason, at, "
+                         "vec, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         (cat, c["title"], c["text"], c["kind"], rep, alias, conv, time.time(), status, note, reason,
+                          None if status == PENDING else time.time(), None if vec is None else vec.tobytes(),
+                          model if vec is not None else None))
+        self._inbox_bump(db)
+        out = {"id": inbox_display(cur.lastrowid), "status": status}
+        if note is not None:
+            out.update(note=display_id(cat, note), reason=reason)
+        return out
 
     def apply(self, ops: list, source: str = "dream", batch: str | None = None) -> list[dict]:
         """Apply dream ops, one result per op: add, edit, move, merge, delete, describe, rename (see README). An invalid op is
@@ -805,6 +885,294 @@ class Notes:
         if db.execute("SELECT COUNT(*) FROM notes WHERE deleted IS NULL").fetchone()[0] >= self.max_notes:
             raise _Refuse(f"the note store is full ({self.max_notes} notes); nothing more is saved")
 
+    # ---- the inbox: curator calls and the notes page's review ----
+
+    _INBOX_ROW = ("SELECT id, category, title, text, kind, replaces, alias, conv, created, status, note, reason, revised, "
+                  "batch, tries, tried, at FROM inbox")
+    _INBOX_FIELDS = ("id", "category", "title", "text", "kind", "replaces", "alias", "conv", "created", "status", "note",
+                     "reason", "revised", "batch", "tries", "tried", "at")
+
+    @classmethod
+    def _inbox_dict(cls, r, db) -> dict:
+        d = dict(zip(cls._INBOX_FIELDS, r))
+        out = {"id": inbox_display(d["id"]), **{k: d[k] for k in ("category", "title", "text", "kind", "alias", "conv",
+                                                                  "created", "status", "reason", "batch", "tries", "tried", "at")},
+               "replaces": None, "note": None, "revised": json.loads(d["revised"]) if d["revised"] else None}
+        if d["replaces"] is not None:
+            row = db.execute("SELECT category FROM notes WHERE id = ?", (d["replaces"],)).fetchone()
+            out["replaces"] = display_id(row[0], d["replaces"]) if row else f"#{d['replaces']}"
+        if d["note"] is not None:
+            row = db.execute("SELECT category FROM notes WHERE id = ?", (d["note"],)).fetchone()
+            out["note"] = display_id(row[0], d["note"]) if row else f"#{d['note']}"
+        return out
+
+    def inbox_pending(self, limit: int, retry_s: float, now: float | None = None) -> list[dict]:
+        """Up to `limit` processing inbox notes a curator call may take now (never tried, or last tried at least
+        `retry_s` seconds ago), oldest first: {id, category, title, text, kind, replaces, created}."""
+        now = time.time() if now is None else now
+        with closing(self._db()) as db:
+            rows = db.execute("SELECT id, category, title, text, kind, replaces, created FROM inbox "
+                              "WHERE status = ? AND (tried IS NULL OR tried <= ?) ORDER BY id LIMIT ?",
+                              (PENDING, now - retry_s, limit)).fetchall()
+        return [dict(zip(("id", "category", "title", "text", "kind", "replaces", "created"), r)) for r in rows]
+
+    def inbox_attempt(self, ids: list[int], now: float | None = None) -> None:
+        """Record one curator attempt on each processing inbox note (tries + 1, tried = now): one whose call could not
+        be read waits `retry_s` before it is offered again."""
+        now = time.time() if now is None else now
+        with self._txn() as db:
+            db.executemany("UPDATE inbox SET tries = tries + 1, tried = ? WHERE id = ? AND status = ?",
+                           [(now, i, PENDING) for i in ids])
+
+    def inbox_neighbours(self, ids: list[int], limit: int = 3) -> dict[int, list[dict]]:
+        """{inbox number: [{"id", "title", "text", "cos"}]}: the live notes nearest each inbox note's stored vector
+        (same embed model, highest cosine first, at most `limit`); [] when the note or the store has no vector of that
+        model. Each model's vectors are read once for the batch."""
+        out = {i: [] for i in ids}
+        if not ids:
+            return out
+        with closing(self._db()) as db:
+            inbox = {}
+            for i, blob, model in db.execute(f"SELECT id, vec, model FROM inbox WHERE id IN ({','.join('?' * len(ids))})", ids):
+                if blob is not None and model is not None:
+                    v = array.array("f")
+                    v.frombytes(blob)
+                    inbox[i] = (model, v)
+            live = {}
+            for model in {m for m, _ in inbox.values()}:
+                rows = []
+                for nid, cat, title, text, blob in db.execute(
+                        "SELECT id, category, title, text, vec FROM notes WHERE deleted IS NULL AND vec IS NOT NULL AND model = ? "
+                        "ORDER BY id", (model,)):
+                    v = array.array("f")
+                    v.frombytes(blob)
+                    rows.append((nid, cat, title, text, v))
+                live[model] = rows
+            for i, (model, v) in inbox.items():
+                best = sorted(((math.sumprod(v, n[4]), n) for n in live[model]), key=lambda p: -p[0])[:limit]
+                out[i] = [{"id": display_id(n[1], n[0]), "title": n[2], "text": n[3], "cos": round(cos, 3)} for cos, n in best]
+        return out
+
+    def inbox_processing(self, conv) -> list[dict]:
+        """The processing inbox notes written in conversation `conv` (never another conversation's, and none at all
+        when `conv` is None): what get_note and the prompt's notes block show as [processing]."""
+        if conv is None:
+            return []
+        with closing(self._db()) as db:
+            rows = db.execute("SELECT id, category, title, kind, text, created, replaces FROM inbox WHERE status = ? AND conv = ? "
+                              "ORDER BY id", (PENDING, conv)).fetchall()
+        return [{"id": inbox_display(i), "status": PENDING, "category": c, "title": t, "kind": k, "text": x,
+                 "updated": _day(ts), "created": ts, "replaces": r} for i, c, t, k, x, ts, r in rows]
+
+    def pending_block(self, conv) -> str:
+        """The notes block section for conversation `conv`'s processing notes, "" when it has none (the prompt lists them
+        as data, marked [processing])."""
+        rows = self.inbox_processing(conv)
+        if not rows:
+            return ""
+        lines = ["Pending review (notes written in this conversation, not yet in the store; status processing):"]
+        lines += [f"- [processing] {r['id']} ({r['kind']}) {r['title']}: {' '.join(r['text'].split())}" for r in rows]
+        return "\n".join(lines)
+
+    def status(self, ids) -> dict:
+        """get_note_status: {"notes": [one per id]} -> {"id", "status"} with `note` (the final note id) after accept or
+        merge and `reason` when rejected; an unknown id is {"id", "error": "no such note"}. No note text."""
+        if not isinstance(ids, list) or not 1 <= len(ids) <= MAX_IDS:
+            raise ValueError(f"ids must be an array of 1-{MAX_IDS} note ids")
+        out = []
+        with closing(self._db()) as db:
+            for raw in ids:
+                iid = inbox_id(raw)
+                row = db.execute(f"{self._INBOX_ROW} WHERE id = ?", (iid,)).fetchone() if iid is not None else None
+                if row is None:
+                    out.append({"id": str(raw), "error": "no such note"})
+                    continue
+                d = self._inbox_dict(row, db)
+                item = {"id": d["id"], "status": d["status"]}
+                if d["status"] in (ACCEPTED, MERGED) and d["note"]:
+                    item["note"] = d["note"]
+                if d["status"] == REJECTED and d["reason"]:
+                    item["reason"] = d["reason"]
+                out.append(item)
+        return {"notes": out}
+
+    def _resolved(self, db, iid: int, status: str, note, reason, revised, batch=None) -> dict:
+        db.execute("UPDATE inbox SET status = ?, note = ?, reason = ?, revised = ?, batch = ?, at = ? WHERE id = ?",
+                   (status, note, reason, None if revised is None else json.dumps(revised, ensure_ascii=False), batch,
+                    time.time(), iid))
+        self._inbox_bump(db)
+        out = {"id": inbox_display(iid), "status": status}
+        if note is not None:
+            row = db.execute("SELECT category FROM notes WHERE id = ?", (note,)).fetchone()
+            out["note"] = display_id(row[0], note) if row else f"#{note}"
+        if status == REJECTED and reason:
+            out["reason"] = reason
+        return out
+
+    def curate(self, decisions: list, batch: str) -> list[dict]:
+        """Apply the curator's verdicts (serve/curator.py) for processing inbox notes, one result per verdict:
+        `{"id": "inbox#3", "status": "accepted", "note": "ops#9"}` (a new live note from the normalised fields, the raw
+        note's `replaces` applied), `{"id", "status": "merged", "note": "ops#2"}` (the live target edited with the merged
+        text) or `{"id", "status": "rejected", "reason"}` (the curator's reason, or why the store refused the write).
+        Decisions: `{"id", "action": "accept", "category", "title", "text", "kind"}`; `{"id", "action": "merge",
+        "into": note id, "text", "title"?}`; `{"id", "action": "reject", "why"}`. Each verdict runs in its own
+        savepoint; the note writes go through the store's normal path (revs, source model, `batch`). An id no longer
+        processing answers `{"id", "error": ...}` and changes nothing."""
+        if not isinstance(batch, str) or not batch:
+            raise ValueError("curate needs a curator batch id")
+        if not isinstance(decisions, list):
+            raise ValueError("decisions must be a list")
+        out, touched = [], set()
+        with self._txn() as db:
+            for d in decisions:
+                out.append(self._guarded(db, lambda: self._curate_one(db, d, batch, touched)))
+            self._embed_notes(db, touched)
+        return out
+
+    def _curate_one(self, db, d, batch, touched) -> dict:
+        if not isinstance(d, dict):
+            raise _Refuse("a verdict is an object")
+        iid = inbox_id(d.get("id"))
+        if iid is None:
+            raise _Refuse('id is an inbox id like "inbox#3"')
+        row = db.execute("SELECT category, title, text, kind, replaces, alias, conv, status FROM inbox WHERE id = ?", (iid,)).fetchone()
+        if row is None:
+            raise _Refuse(f"no inbox note {iid}")
+        raw = dict(zip(("category", "title", "text", "kind", "replaces", "alias", "conv", "status"), row))
+        if raw["status"] != PENDING:
+            raise _Refuse(f"inbox note {iid} is {raw['status']}")
+        action = d.get("action")
+        if action == "reject":
+            why = d.get("why")
+            if not isinstance(why, str) or not why.strip() or len(why.strip()) > MAX_REASON:
+                raise _Refuse(f"a reject needs a why of 1-{MAX_REASON} characters")
+            return self._resolved(db, iid, REJECTED, None, why.strip(), None, batch)
+        if action == "accept":
+            c = self.clean_item({k: d.get(k) for k in ("category", "title", "text", "kind")})
+            if c["category"] == _GLOBAL and raw["category"] != _GLOBAL:
+                raise _Refuse("global is only written by a note the model wrote for global")
+            c["replaces"] = raw["replaces"]
+            vecs, model = self._embed([_etext(c["title"], c["text"])])
+            vec = vecs[0] if len(vecs) == 1 else None
+            db.execute("SAVEPOINT curate_apply")
+            try:
+                res = self._add(db, c, vec, model if vec is not None else None, raw["alias"], raw["conv"], "model", batch)
+                db.execute("RELEASE curate_apply")
+            except _Refuse as exc:
+                db.execute("ROLLBACK TO curate_apply")
+                db.execute("RELEASE curate_apply")
+                return self._resolved(db, iid, REJECTED, None, f"store refused: {exc}"[:MAX_REASON], None, batch)
+            if res.get("status") in ("saved", "replaced"):
+                note = parse_id(res["id"])
+                final = {"category": c["category"], "title": c["title"], "text": c["text"], "kind": c["kind"]}
+                return self._resolved(db, iid, ACCEPTED, note, None, final, batch)
+            if res.get("status") == "duplicate":
+                note = parse_id(res["id"])
+                return self._resolved(db, iid, MERGED, note, "exact duplicate", self._note_fields(db, note), batch)
+            return self._resolved(db, iid, REJECTED, None,
+                                  f"store refused: similar to {res.get('similar')}; pass replaces to update it"[:MAX_REASON], None, batch)
+        if action == "merge":
+            note = parse_id(d.get("into"))
+            if note is None:
+                raise _Refuse('into is a note id like "ops#4"')
+            cur = self._snap(db, note)
+            if cur is None or cur["deleted"] is not None:
+                return self._resolved(db, iid, REJECTED, None, f"store refused: no live note {note}"[:MAX_REASON], None, batch)
+            if cur["category"] == _GLOBAL and raw["category"] != _GLOBAL:
+                raise _Refuse("global is only written by a note the model wrote for global")
+            op = {"id": display_id(cur["category"], note), "text": d.get("text")}
+            if d.get("title") is not None:
+                op["title"] = d["title"]
+            db.execute("SAVEPOINT curate_apply")
+            try:
+                self._edit(db, op, "model", batch, touched)
+                db.execute("RELEASE curate_apply")
+            except _Refuse as exc:
+                db.execute("ROLLBACK TO curate_apply")
+                db.execute("RELEASE curate_apply")
+                return self._resolved(db, iid, REJECTED, None, f"store refused: {exc}"[:MAX_REASON], None, batch)
+            final = self._note_fields(db, note)
+            return self._resolved(db, iid, MERGED, note, None, final, batch)
+        raise _Refuse("action must be accept, merge or reject")
+
+    @staticmethod
+    def _note_fields(db, note: int) -> dict:
+        row = db.execute("SELECT category, title, text, kind FROM notes WHERE id = ?", (note,)).fetchone()
+        return dict(zip(("category", "title", "text", "kind"), row))
+
+    def inbox_restore(self, ident, batch: str) -> dict:
+        """The owner accepts the raw inbox note as-is into the store (the notes page's Restore) through the normal write
+        path (source ui, `batch`: revs, undoable). Its raw `replaces` applies when that note is still live, else is
+        dropped. `{"id": "inbox#3", "status": "accepted", "note": "ops#9"}` (or `merged` when the store already held
+        that text), or `{"error"}` for a store refusal (the inbox note keeps its state); a settled note (accepted,
+        merged, dismissed) or unknown id is an error."""
+        if not isinstance(batch, str) or not batch:
+            raise ValueError("inbox_restore needs a batch id")
+        iid = inbox_id(ident)
+        if iid is None:
+            raise ValueError('id is an inbox id like "inbox#3"')
+        with self._txn() as db:
+            return self._guarded(db, lambda: self._inbox_restore(db, iid, batch))
+
+    def _inbox_restore(self, db, iid, batch) -> dict:
+        row = db.execute("SELECT category, title, text, kind, replaces, alias, conv, status FROM inbox WHERE id = ?", (iid,)).fetchone()
+        if row is None:
+            raise _Refuse(f"no inbox note {iid}")
+        cat, title, text, kind, rep, alias, conv, status = row
+        if status not in (PENDING, REJECTED):
+            raise _Refuse(f"inbox note {iid} is {status}")
+        c = self.clean_item({"category": cat, "title": title, "text": text, "kind": kind, "replaces": rep})
+        if c["replaces"] is not None and db.execute("SELECT 1 FROM notes WHERE id = ? AND deleted IS NULL", (c["replaces"],)).fetchone() is None:
+            c["replaces"] = None
+        vecs, model = self._embed([_etext(c["title"], c["text"])])
+        vec = vecs[0] if len(vecs) == 1 else None
+        res = self._add(db, c, vec, model if vec is not None else None, alias, conv, "ui", batch)
+        if "error" in res or res.get("status") == "similar":
+            raise _Refuse(res.get("error") or f"similar to {res.get('similar')}: nothing saved")
+        note = parse_id(res["id"])
+        if res["status"] == "duplicate":
+            return self._resolved(db, iid, MERGED, note, "exact duplicate", self._note_fields(db, note), batch)
+        final = {"category": c["category"], "title": c["title"], "text": c["text"], "kind": c["kind"]}
+        return self._resolved(db, iid, ACCEPTED, note, None, final, batch)
+
+    def inbox_dismiss(self, ident, why=None) -> dict:
+        """The owner dismisses an inbox note (the notes page's Dismiss): status `dismissed`, the row is kept forever
+        (never deleted) and no longer offered to the curator. A rejected note keeps the curator's reason; an optional
+        `why` on another note is kept as its reason. `{"id": "inbox#3", "status": "dismissed"}`, or `{"error"}`."""
+        iid = inbox_id(ident)
+        if iid is None:
+            raise ValueError('id is an inbox id like "inbox#3"')
+        if why is not None and (not isinstance(why, str) or len(why.strip()) > MAX_REASON):
+            raise ValueError(f"why is a string of at most {MAX_REASON} characters")
+        with self._txn() as db:
+            return self._guarded(db, lambda: self._inbox_dismiss(db, iid, why))
+
+    def _inbox_dismiss(self, db, iid, why) -> dict:
+        row = db.execute("SELECT status, reason FROM inbox WHERE id = ?", (iid,)).fetchone()
+        if row is None:
+            raise _Refuse(f"no inbox note {iid}")
+        if row[0] == DISMISSED:
+            raise _Refuse(f"inbox note {iid} is already dismissed")
+        reason = row[1] if row[0] == REJECTED else (why.strip() if why and why.strip() else None)
+        db.execute("UPDATE inbox SET status = ?, reason = ?, at = ? WHERE id = ?", (DISMISSED, reason, time.time(), iid))
+        self._inbox_bump(db)
+        return {"id": inbox_display(iid), "status": DISMISSED}
+
+    def inbox_listing(self, limit: int = MAX_LIST, offset: int = 0) -> dict:
+        """{"total", "items": [...]}: the inbox notes the notes page shows (every status but dismissed), newest first;
+        each the raw note as the model wrote it (category, title, text, kind, replaces), alias, conv, created, status,
+        note (final note id), reason, revised (final fields as the curator left them), batch, at. limit 1-100."""
+        if isinstance(limit, bool) or not isinstance(limit, int) or not 1 <= limit <= MAX_LIST:
+            raise ValueError(f"limit is a whole number of 1-{MAX_LIST}")
+        if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
+            raise ValueError("offset is a whole number, 0 or more")
+        with closing(self._db()) as db:
+            total = db.execute("SELECT COUNT(*) FROM inbox WHERE status != ?", (DISMISSED,)).fetchone()[0]
+            rows = db.execute(f"{self._INBOX_ROW} WHERE status != ? ORDER BY id DESC LIMIT ? OFFSET ?",
+                              (DISMISSED, limit, offset)).fetchall()
+            items = [self._inbox_dict(r, db) for r in rows]
+        return {"total": total, "items": items}
+
     # ---- reads: get, dump ----
 
     def dump(self, category: str | None = None) -> list[dict]:
@@ -836,10 +1204,14 @@ class Notes:
             vectors[i].frombytes(blob)
         return vectors
 
-    def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None, count_hits=True) -> dict:
+    def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None, count_hits=True,
+            conv=None) -> dict:
         """The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
-        omitted). `ids`: 1-16 note ids; `queries`: 1-4 strings, per query the top 5 live notes by BM25 + cosine, within
-        `category` when given, at most `k` (1-20). Every returned note counts a hit unless `count_hits` is False (the notes
+        omitted). `ids`: 1-16 note ids, or inbox ids (`inbox#3`): a note still `processing` in this conversation (`conv`,
+        never another conversation's) is returned as `{"id", "status": "processing", ...}` ("[processing]" in the
+        prompt), an accepted or merged one as its final note; `queries`: 1-4 strings, per query the top 5 live notes by
+        BM25 + cosine, within `category` when given, at most `k` (1-20), then this conversation's processing notes whose
+        title or text matches a query word. Every returned store note counts a hit unless `count_hits` is False (the notes
         page's search)."""
         if queries is None and ids is None:
             raise ValueError("pass ids or queries")
@@ -865,22 +1237,24 @@ class Notes:
                 if not db.execute("SELECT 1 FROM categories WHERE slug = ?", (cat,)).fetchone():
                     raise ValueError(f"no category {cat}")
             for raw in ids or []:
-                note = parse_id(raw)
-                row = db.execute("SELECT id, category, title, kind, text, updated, deleted, replaced_by FROM notes WHERE id = ?",
-                                 (note,)).fetchone() if note is not None else None
-                if row is None or (row[6] is not None and row[7] is None):
+                if isinstance(raw, str) and raw.strip().lower().startswith(INBOX + "#"):
+                    iid = inbox_id(raw)
+                    row = db.execute("SELECT id, category, title, kind, text, conv, created, status, note FROM inbox WHERE id = ?",
+                                     (iid,)).fetchone() if iid is not None else None
+                    if row is not None and row[7] == PENDING and row[5] is not None and row[5] == conv:
+                        notes.setdefault(f"i{row[0]}", {"id": inbox_display(row[0]), "status": PENDING, "category": row[1],
+                                                            "title": row[2], "kind": row[3], "text": row[4],
+                                                            "updated": _day(row[6])})
+                        continue
+                    if row is not None and row[7] in (ACCEPTED, MERGED) and row[8] is not None:
+                        nrow = db.execute("SELECT category FROM notes WHERE id = ?", (row[8],)).fetchone()
+                        notes.setdefault(f"i{row[0]}", {"id": inbox_display(row[0]),
+                                                        "note": display_id(nrow[0], row[8]) if nrow else None})
+                        self._lookup(db, notes, seen, row[8])
+                        continue
                     notes.setdefault(f"?{raw}", {"id": str(raw), "error": "no such note"})
                     continue
-                if row[6] is not None:
-                    notes.setdefault(f"#{row[0]}", {"id": f"#{row[0]}", "replaced_by": None})
-                    row = db.execute("SELECT id, category, title, kind, text, updated, deleted, replaced_by FROM notes WHERE id = ?",
-                                     (row[7],)).fetchone()
-                    notes[f"#{note}"]["replaced_by"] = display_id(row[1], row[0]) if row else None
-                    if row is None or row[6] is not None:
-                        continue
-                notes.setdefault(row[0], {"id": display_id(row[1], row[0]), "category": row[1], "title": row[2],
-                                          "kind": row[3], "text": row[4], "updated": _day(row[5])})
-                seen.add(row[0])
+                self._lookup(db, notes, seen, raw)
             if queries:
                 vectors = self._vectors(db, model, cat) if qvecs else {}
                 for q, qv in zip(queries, qvecs or [None] * len(queries)):
@@ -895,6 +1269,7 @@ class Notes:
                         found.append({"id": display_id(c, i), "title": title, "kind": kind, "text": text,
                                       "score": round(score, 3), "updated": _day(updated)})
                         seen.add(i)
+                    found += self._pending_hits(db, conv, words, cat)
                     results.append({"query": q, "notes": found})
         if seen and count_hits:
             with self._txn() as db:
@@ -904,6 +1279,41 @@ class Notes:
             out["notes"] = list(notes.values())
         if results:
             out["results"] = results
+        return out
+
+    def _lookup(self, db, notes, seen, raw) -> None:
+        """One `ids` entry into `notes` in request order: a note by id (a replaced note: its pointer first, then the
+        replacement), or `{"id", "error": "no such note"}`."""
+        note = parse_id(raw)
+        sql = "SELECT id, category, title, kind, text, updated, deleted, replaced_by FROM notes WHERE id = ?"
+        row = db.execute(sql, (note,)).fetchone() if note is not None else None
+        if row is None or (row[6] is not None and row[7] is None):
+            notes.setdefault(f"?{raw}", {"id": str(raw), "error": "no such note"})
+            return
+        if row[6] is not None:
+            ptr_key = f"#{row[0]}"
+            notes.setdefault(ptr_key, {"id": f"#{row[0]}", "replaced_by": None})
+            row = db.execute(sql, (row[7],)).fetchone()
+            notes[ptr_key]["replaced_by"] = display_id(row[1], row[0]) if row else None
+            if row is None or row[6] is not None:
+                return
+        notes.setdefault(row[0], {"id": display_id(row[1], row[0]), "category": row[1], "title": row[2],
+                                  "kind": row[3], "text": row[4], "updated": _day(row[5])})
+        seen.add(row[0])
+
+    def _pending_hits(self, db, conv, words, cat) -> list[dict]:
+        """This conversation's `processing` notes whose title or text holds one of the query `words` (within `cat` when
+        given), as get_note query rows marked status processing (never counts a hit)."""
+        if conv is None or not words:
+            return []
+        out = []
+        for i, c, title, kind, text, created in db.execute(
+                "SELECT id, category, title, kind, text, created FROM inbox WHERE status = ? AND conv = ? ORDER BY id",
+                (PENDING, conv)):
+            hay = f"{title}\n{text}".lower()
+            if (cat is None or c == cat) and any(w.lower() in hay for w in words):
+                out.append({"id": inbox_display(i), "status": PENDING, "category": c, "title": title, "kind": kind,
+                            "text": text, "updated": _day(created)})
         return out
 
     # ---- reads for the notes page ----
@@ -927,9 +1337,12 @@ class Notes:
         return out
 
     def stamp(self) -> int:
-        """MAX(revs.id), 0 when empty: it changes with every note write, from any process (the notes page polls it)."""
+        """MAX(revs.id) plus the count of inbox changes (0 on an empty store): it changes with every note write and
+        every inbox insert or verdict, from any process (the notes page polls it)."""
         with closing(self._db()) as db:
-            return db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0]
+            revs = db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0]
+            row = db.execute("SELECT value FROM meta WHERE key = 'inbox_stamp'").fetchone()
+        return revs + (int(row[0]) if row else 0)
 
     def stats(self) -> dict:
         """Counts for the notes page: live and deleted notes, per category (with its `about`), the global block's tokens
@@ -941,9 +1354,13 @@ class Notes:
             tokens = self._gtok(db)
         size = sum(os.path.getsize(f) for f in (self.path, self.path + "-wal") if os.path.exists(f))
         cats.sort(key=lambda c: (c[0] != _GLOBAL, c[0] != "mistakes", c[0]))
+        with closing(self._db()) as db:
+            inbox = dict(db.execute("SELECT status, COUNT(*) FROM inbox WHERE status IN (?, ?, ?, ?) GROUP BY status",
+                                    (PENDING, ACCEPTED, MERGED, REJECTED)).fetchall())
         return {"live": sum(c[2] for c in cats), "deleted": sum(c[3] for c in cats),
                 "categories": [{"slug": s, "about": a, "live": n, "deleted": d} for s, a, n, d in cats],
-                "global_tokens": tokens, "global_cap": GLOBAL_CAP, "global_target": GLOBAL_TARGET, "bytes": size}
+                "global_tokens": tokens, "global_cap": GLOBAL_CAP, "global_target": GLOBAL_TARGET, "bytes": size,
+                "inbox": {s: inbox.get(s, 0) for s in (PENDING, REJECTED)}}
 
     @staticmethod
     def _pairs(vecs, skip=None):
@@ -1119,7 +1536,8 @@ def _category_or_value(category) -> str:
 
 
 class Session:
-    """The store as one request sees it: the alias and conversation its notes are labelled with."""
+    """The store as one request sees it: the alias and conversation its notes are labelled with, and the conversation
+    whose pending (processing) notes its get_note may see."""
     __slots__ = ("store", "alias", "conv")
 
     def __init__(self, store: Notes, alias, conv):
@@ -1127,14 +1545,21 @@ class Session:
 
     def take(self, items) -> dict:
         try:
-            return self.store.take(items, self.alias, self.conv)
+            return self.store.submit(items, self.alias, self.conv)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             raise ValueError("the note store is unavailable; go on without it") from None
 
     def get(self, queries=None, ids=None, category=None) -> dict:
         try:
-            return self.store.get(queries, ids, category)
+            return self.store.get(queries, ids, category, conv=self.conv)
+        except sqlite3.Error as exc:
+            print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
+            raise ValueError("the note store is unavailable; go on without it") from None
+
+    def status(self, ids) -> dict:
+        try:
+            return self.store.status(ids)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             raise ValueError("the note store is unavailable; go on without it") from None

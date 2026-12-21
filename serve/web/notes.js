@@ -26,6 +26,13 @@ function link(label, onclick) {
   b.type = "button"; b.onclick = onclick;
   return b;
 }
+// one sentence per key (English here, the dictionary's when it has the key), {name} placeholders
+function T(key, en, params) {
+  const i18n = typeof window !== "undefined" && window.BTI18N;
+  let s = i18n && i18n.t(key) !== key ? i18n.t(key) : en;
+  for (const k of Object.keys(params || {})) s = s.replace(new RegExp(`\\{${k}\\}`, "g"), params[k]);
+  return s;
+}
 function field(label, input, id) {
   const f = el("div", "nt-field"), l = el("label", "", label);
   input.id = id; l.htmlFor = id;
@@ -180,7 +187,7 @@ function chipText(d, last, nowMs) {
   return t;
 }
 // one rule for every place a category is named: first letter capitalized (ids like mistakes#3 stay as they are)
-const catLabel = c => c === "all" ? "All notes" : String(c ?? "").charAt(0).toUpperCase() + String(c ?? "").slice(1);
+const catLabel = c => c === "all" ? "All notes" : c === "inbox" ? T("notes.inbox", "Inbox") : String(c ?? "").charAt(0).toUpperCase() + String(c ?? "").slice(1);
 // rail order: global, mistakes, the others by slug
 function railOrder(ov) {
   const cats = (((ov && ov.stats) || {}).categories || []).map(c => c.slug).filter(s => s !== "global" && s !== "mistakes").sort();
@@ -189,6 +196,7 @@ function railOrder(ov) {
 function emptyText(cat, q) {
   if (q) return `No notes match “${q}”.`;
   if (cat === "deleted") return "Nothing deleted.";
+  if (cat === "inbox") return T("notes.inboxEmpty", "Nothing in the inbox: no note is waiting for review.");
   return `${cat === "all" ? "No notes" : `No notes in ${catLabel(cat)}`} yet. The model saves notes with take_notes; press n to add one.`;
 }
 function runTime(id) {   // the dream run id is its UTC start: 20261216T031200Z
@@ -242,6 +250,11 @@ function railCounts(ov) {
   for (const c of st.categories || []) by[c.slug] = c;
   return { st, by };
 }
+// the inbox rail count: the notes still processing plus the rejected ones kept for review
+function inboxCount(ov) {
+  const ib = (ov && ov.stats && ov.stats.inbox) || {};
+  return (num(ib.processing) ? ib.processing : 0) + (num(ib.rejected) ? ib.rejected : 0);
+}
 // ov = /notes/overview; cat = selected; pick(cat)
 function renderRail(box, ov, cat, pick) {
   const { st, by } = railCounts(ov), g = (ov && ov.global) || {};
@@ -263,7 +276,8 @@ function renderRail(box, ov, cat, pick) {
     }
     kids.push(it);
   }
-  kids.push(el("hr", "nt-sep"), item("all", st.live, "All notes"), item("deleted", st.deleted, "Deleted"));
+  kids.push(el("hr", "nt-sep"), item("inbox", inboxCount(ov), catLabel("inbox")),
+    item("all", st.live, T("notes.allNotes", "All notes")), item("deleted", st.deleted, T("notes.deleted", "Deleted")));
   kids.push(el("div", "nt-foot", `${st.live ?? "-"} live · ${st.deleted ?? "-"} deleted · ${size(st.bytes)}`));
   box.replaceChildren(...kids);
 }
@@ -272,7 +286,7 @@ function renderCatSelect(sel, ov, cat) {
   const { st, by } = railCounts(ov), opts = [];
   const add = (slug, count) => { const o = el("option", "", `${catLabel(slug)} (${count ?? 0})`); o.value = slug; opts.push(o); };
   for (const slug of railOrder(ov)) add(slug, by[slug] ? by[slug].live : 0);
-  add("all", st.live); add("deleted", st.deleted);
+  add("inbox", inboxCount(ov)); add("all", st.live); add("deleted", st.deleted);
   sel.replaceChildren(...opts);
   sel.value = cat;
 }
@@ -330,6 +344,77 @@ function renderList(box, data, o) {
   };
   for (const g of groupResults(literal, o.order)) group(catLabel(g.cat), g.rows);
   if (related.length) group("Related by meaning", related, "quiet");
+  box.replaceChildren(...kids);
+}
+/* ---- inbox: notes waiting for the curator's review, or rejected and kept for the owner ---- */
+const inboxBadge = s => s === "rejected" ? "err" : s === "accepted" || s === "merged" ? "ok" : "accent";
+const inboxOpen = item => !!item && (item.status === "processing" || item.status === "rejected");
+const inboxStatusText = s => T("notes.status." + s, String(s ?? ""));
+// what the curator changed between the raw note the model wrote and the final fields it left: [{ field, raw, final }]
+function inboxChanges(item) {
+  const r = item && item.revised && typeof item.revised === "object" ? item.revised : null;
+  if (!r) return [];
+  const out = [];
+  for (const f of ["category", "title", "kind", "text"]) if (r[f] != null && String(r[f]) !== String(item[f] ?? "")) out.push({ field: f, raw: item[f], final: r[f] });
+  return out;
+}
+function inboxRow(n, o) {
+  const row = el("button", "nt-row"), now = o.now ?? Date.now() / 1000;
+  row.type = "button";
+  row.setAttribute("aria-current", String(noteNum(n.id) === o.sel));
+  const t = el("div", "nt-t", n.title || String(n.text ?? "").split("\n")[0]);
+  const p = el("div", "nt-p", String(n.text ?? "").replace(/\s+/g, " "));
+  const m = el("div", "nt-m");
+  m.append(el("span", "nt-mc", catLabel(n.category)));
+  const at = el("span", "", relTime(n.created, now));
+  at.title = `created ${when(n.created)}`;
+  m.append(at);
+  const tags = el("span", "nt-tags");
+  tags.append(el("span", "badge " + inboxBadge(n.status), inboxStatusText(n.status)));
+  m.append(tags);
+  row.append(t, p, m);
+  if (o.pick) row.onclick = () => o.pick(n);
+  return row;
+}
+// items = /notes/inbox .items; o = { sel (inbox number), now, pick(item) }
+function renderInbox(box, items, o) {
+  const list = items || [];
+  if (!list.length) { box.replaceChildren(el("p", "nt-none", T("notes.inboxEmpty", "Nothing in the inbox: no note is waiting for review."))); return; }
+  box.replaceChildren(...list.map(n => inboxRow(n, o)));
+}
+// item = one /notes/inbox row; h = { restore(msg), dismiss(msg), open(note id) }
+function renderInboxDetail(box, item, h) {
+  const kids = [], msg = el("div", "nt-msg"), acts = el("div", "nt-actions"), dh = el("div", "nt-dh");
+  const title = el("h2", "nt-dt", item.title || T("notes.untitled", "(untitled)"));
+  if (h.restore && inboxOpen(item)) acts.append(btn(T("notes.restore", "Restore"), "primary", () => h.restore(msg)));
+  if (h.dismiss) acts.append(btn(T("notes.dismiss", "Dismiss"), "danger", () => h.dismiss(msg)));
+  dh.append(title, acts);
+  kids.push(dh, msg);
+  const meta = [item.id, catLabel(item.category), item.kind, `created ${when(item.created)}`,
+    item.alias ? `${T("notes.alias", "alias")} ${item.alias}` : null, item.conv ? `${T("notes.conv", "conv")} ${item.conv}` : null,
+    item.replaces ? `${T("notes.replaces", "replaces")} ${item.replaces}` : null].filter(Boolean);
+  kids.push(el("div", "nt-dm", meta.join(" · ")));
+  const st = el("div", "nt-hint");
+  st.append(el("span", "badge " + inboxBadge(item.status), inboxStatusText(item.status)));
+  if (item.status === "rejected" && item.reason) st.append(el("span", "", " " + T("notes.reasonLine", "Rejected: {reason}", { reason: item.reason })));
+  if (item.status === "merged" && item.reason) st.append(el("span", "", " " + item.reason));
+  if (item.note) st.append(el("span", "", " " + T("notes.finalNote", "Final note") + ": "), link(String(item.note), () => h.open(item.note)));
+  kids.push(st);
+  kids.push(el("div", "nt-sub", T("notes.rawNote", "Raw note")));
+  kids.push(el("div", "nt-dm", [catLabel(item.category), item.kind, item.title].filter(Boolean).join(" · ")));
+  kids.push(el("div", "nt-dx", item.text));
+  if (item.revised && typeof item.revised === "object") {
+    const changed = inboxChanges(item);
+    kids.push(el("div", "nt-sub", T("notes.finalFields", "Final note fields")));
+    if (changed.length) {
+      const diff = el("div", "nt-diff");
+      for (const c of changed) {
+        diff.append(el("div", "nt-df del", `${c.field}: ${c.raw ?? ""}`), el("div", "nt-df add", `${c.field}: ${c.final ?? ""}`));
+      }
+      kids.push(diff);
+    } else kids.push(el("div", "nt-la", T("notes.unchanged", "Unchanged by the curator.")));
+  }
+  kids.push(el("div", "nt-la", T("notes.inboxHint", "Restore saves the raw note as written into the store (undoable); Dismiss hides it from the inbox and keeps it in the database.")));
   box.replaceChildren(...kids);
 }
 function renderPager(box, totalN, offset, limit, go) {
@@ -533,20 +618,27 @@ function boot() {
   }
   function applyRoute() {
     const r = parseRoute(location.hash), cat = r.cat || defaultCat();
-    if (cat !== S.cat) { S.cat = cat; S.offset = 0; S.glob = null; $("#toast").hidden = true; loadList(); if (cat === "global") loadGlobal(); drawRail(); drawHead(); }
-    if (!S.drawn) { S.drawn = true; drawDetail(); }
-    if (r.id !== S.sel || (r.id === null && S.editing === null && S.note)) {
-      S.sel = r.id; S.note = null; S.editing = null; S.dirty = false;
-      if (r.id) openNote(r.id); else { drawDetail(); drawList(); }
+    let changed = !S.drawn;
+    if (cat !== S.cat) { changed = true; S.cat = cat; S.offset = 0; S.glob = null; $("#toast").hidden = true; loadList(); if (cat === "global") loadGlobal(); drawRail(); drawHead(); }
+    if (!S.drawn) S.drawn = true;
+    if (changed || r.id !== S.sel || (r.id === null && S.editing === null && S.note)) {
+      S.sel = r.id; S.note = null; S.inboxItem = null; S.editing = null; S.dirty = false;
+      if (r.id) openItem(r.id); else { drawDetail(); drawList(); }
     } else drawList();
     drawLayout();
     autoOpen();
   }
-  // desktop: a category route without a note opens the category's first note (narrow keeps the list)
+  // desktop: a category or inbox route without an id opens its first row (narrow keeps the list)
   function autoOpen() {
-    if (S.sel || S.editing || S.q || S.missing || narrow() || !S.list || S.listCat !== S.cat || S.listQ) return;
+    if (S.sel || S.editing || S.q || S.missing || narrow() || parseRoute(location.hash).id !== null) return;
+    if (S.cat === "inbox") {
+      const first = S.inbox && S.inbox[0];
+      if (first) nav("inbox", noteNum(first.id), true);
+      return;
+    }
+    if (!S.list || S.listCat !== S.cat || S.listQ) return;
     const first = S.list.notes[0];
-    if (first && parseRoute(location.hash).id === null) nav(S.cat, first.note, true);
+    if (first) nav(S.cat, first.note, true);
   }
   const drawLayout = () => { $("#notes-root").dataset.open = S.sel || S.editing ? "1" : "0"; };
 
@@ -567,13 +659,22 @@ function boot() {
   function drawHead() {
     if (S.missing) { $("#nt-lh").replaceChildren(); return; }
     const row = S.ov && S.ov.stats ? (S.ov.stats.categories || []).find(c => c.slug === S.cat) : null;
-    const count = S.list ? (S.q ? S.list.notes.length : S.list.total) : 0;
-    renderListHead($("#nt-lh"), { cat: S.cat, q: S.q, count, about: row && row.about });   // always the box's current query
+    const inboxView = S.cat === "inbox" && !S.q;
+    const count = inboxView ? (num(S.inboxTotal) ? S.inboxTotal : (S.inbox || []).length) : S.list ? (S.q ? S.list.notes.length : S.list.total) : 0;
+    renderListHead($("#nt-lh"), { cat: S.cat, q: S.q, count,        // always the box's current query
+      about: inboxView ? T("notes.inboxAbout", "Notes the model wrote, checked by the curator before they enter the store.") : row && row.about });
     $("#nt-gprev").hidden = S.q || S.cat !== "global";
   }
   function drawList() {
     const box = $("#nt-rows");
     if (S.missing) { box.replaceChildren(el("p", "nt-none", "This model has no notes (--mini-tools-notes).")); renderPager($("#pager"), 0, 0, PAGE); return; }
+    if (!S.q && S.cat === "inbox") {
+      S.ids = (S.inbox || []).map(n => noteNum(n.id));
+      renderInbox(box, S.inbox, { sel: S.sel, now: now(), pick: n => nav("inbox", noteNum(n.id)) });
+      renderPager($("#pager"), num(S.inboxTotal) ? S.inboxTotal : 0, S.offset, PAGE, o => { S.offset = o; loadInbox(); box.scrollTop = 0; });
+      drawHead();
+      return;
+    }
     if (!S.list) return;
     const lq = S.listQ, order = railOrder(S.ov);   // rows are shown for the query they were fetched with
     if (lq) { const sp = splitResults(S.list.notes, lq); S.ids = [...groupResults(sp.literal, order).flatMap(g => g.rows), ...sp.related].map(n => n.note); }
@@ -584,9 +685,14 @@ function boot() {
     drawHead();
   }
   function drawDetail() {
-    const box = $("#detail"), d = { category: ["all", "deleted"].includes(S.cat) ? "" : S.cat, kind: S.cat === "mistakes" ? "mistake" : S.cat === "global" ? "pref" : "fact" };
+    const box = $("#detail"), d = { category: ["all", "deleted", "inbox"].includes(S.cat) ? "" : S.cat, kind: S.cat === "mistakes" ? "mistake" : S.cat === "global" ? "pref" : "fact" };
     S.editor = null;
     if (S.missing) { box.replaceChildren(); return; }
+    if (S.cat === "inbox" && !S.q) {
+      if (S.inboxItem) renderInboxDetail(box, S.inboxItem, inboxHandlers());
+      else box.replaceChildren(el("p", "nt-none", T("notes.inboxPick", "Select an inbox note to review it.")));
+      return;
+    }
     if (S.editing === "new") S.editor = renderEditor(box, null, handlers(d));
     else if (S.note && S.editing === "edit") S.editor = renderEditor(box, S.note, handlers(d));
     else if (S.note) renderDetail(box, S.note, { ...handlers(d), q: S.q });
@@ -654,7 +760,22 @@ function boot() {
       } else { S.note = cur; drawDetail(); }
     } catch (e) { /* the stamp poll reports */ }
   }
+  async function loadInbox() {
+    const want = `${S.cat}|${S.q}`;
+    try {
+      const d = await get(`notes/inbox?limit=${PAGE}&offset=${S.offset}`);
+      if (want !== `${S.cat}|${S.q}`) return;                 // another category or query is on its way
+      S.inbox = d.items || [];
+      S.inboxTotal = num(d.total) ? d.total : S.inbox.length;
+      S.listQ = ""; S.listCat = S.cat;
+      S.inboxItem = S.sel == null ? null : (S.inbox || []).find(n => noteNum(n.id) === S.sel) || null;
+      drawList();
+      autoOpen();
+      if (S.cat === "inbox" && !S.q && !S.editing) drawDetail();
+    } catch (e) { if (!e.locked && e.status !== 404) status(e.message, true); }
+  }
   async function loadList() {
+    if (S.cat === "inbox" && !S.q) return loadInbox();
     const q = new URLSearchParams({ limit: String(S.q ? SEARCH_MAX : PAGE), offset: String(S.q ? 0 : S.offset) });
     if (S.q) q.set("q", S.q);
     else {
@@ -680,6 +801,15 @@ function boot() {
   async function loadDreamLog() {
     try { S.runs = (await get("notes/dream/log?limit=20")).runs || []; chipUpdate(); if (!$("#nt-drawer").hidden) drawRuns(); } catch (e) { /* the overview poll reports */ }
   }
+  function openInbox(id) {
+    S.sel = id; S.note = null; S.dirty = false; S.editing = null; $("#stale").hidden = true;
+    S.inboxItem = (S.inbox || []).find(n => noteNum(n.id) === id) || null;
+    drawDetail(); drawList(); drawLayout();
+  }
+  function openItem(id) {
+    if (S.cat === "inbox" && !S.q) openInbox(id);
+    else openNote(id);
+  }
   async function openNote(id) {
     S.sel = noteNum(id);
     try {
@@ -697,6 +827,27 @@ function boot() {
   }
 
   /* writes */
+  // the inbox view's actions: Restore writes the raw note into the store (a ui batch, undoable); Dismiss hides it
+  function inboxHandlers() {
+    return {
+      open(id) { const c = String(id).split("#")[0]; nav(c, noteNum(id)); },
+      async restore(msg) {
+        const id = S.inboxItem && S.inboxItem.id;
+        if (!id) return;
+        const r = await call("notes/inbox/restore", { id });
+        if (!r.ok || (r.data.result || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
+        toast(T("notes.restoredNote", "Restored {note}", { note: (r.data.result || {}).note || id }), r.data.batch);
+        reloadAll();
+      },
+      async dismiss(msg) {
+        const id = S.inboxItem && S.inboxItem.id;
+        if (!id) return;
+        const r = await call("notes/inbox/dismiss", { id });
+        if (!r.ok || (r.data.result || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
+        reloadAll();
+      },
+    };
+  }
   function handlers(defaults) {
     return {
       cats: cats(), defaults, q: S.q,
@@ -824,7 +975,7 @@ function boot() {
     return { tab: typeof window !== "undefined" && window.basaltTab ? window.basaltTab() : "notes", drawer: !$("#nt-drawer").hidden,
       typing: !!a && (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT" || a.isContentEditable === true),
       chat: !!(a && a.closest && a.closest(".bxc")), editing: !!S.editing, q: S.q, searchFocus: a === $("#f-q"),
-      canEdit: !!S.note && !S.note.deleted, narrow: narrow(), open: !!(S.sel || S.editing) };
+      canEdit: !!S.note && !S.note.deleted && S.cat !== "inbox", narrow: narrow(), open: !!(S.sel || S.editing) };
   }
   function onKey(ev) {
     const act = keyAction(ev, ctxNow());

@@ -55,8 +55,8 @@ def item(category, text, title=None, kind="fact"):
 def seeded(*items):
     s = notes.Notes(os.path.join(tempfile.mkdtemp(), "notes.sqlite"), embed)
     assert s.problem() is None
-    for it in items:
-        r = s.take([it])["results"][0]
+    for it in items:                                        # into the store through the normal add path, not the inbox
+        r = s.apply([{"op": "add", **it}], source="ui", batch=notes.ui_batch())[0]
         assert r.get("status") == "saved", r
     return s
 

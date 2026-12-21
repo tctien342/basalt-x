@@ -77,10 +77,11 @@ def service(scripts, enabled=True, **kw):
     return svc, engine
 
 
-def run(svc, messages, kwargs, tools=None, cap=2048, sampling=None):
+def run(svc, messages, kwargs, tools=None, cap=2048, sampling=None, session=None):
     mini = svc.mini_tools_on(None, tools, kwargs)
+    svc.request_ctx.session = session                       # as the handler sets it before prepare
     ids, thinking, cap = svc.prepare(messages, tools, kwargs, cap, mini=mini)
-    out = list(svc.run(ids, thinking, tools, cap, dict(sampling or {}), threading.Event()))
+    out = list(svc.run(ids, thinking, tools, cap, dict(sampling or {}), threading.Event(), session=session))
     return ids, [x for kind, x in out if kind == "event"], out[-1][1]
 
 
