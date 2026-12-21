@@ -306,6 +306,7 @@ class LoraLibrary:
                                     "load_ms": None if eng is None else eng["load_ms"], "wait_ms": None if eng is None else eng["wait_ms"],
                                     "last_used": None if idle is None else round(self._clock() - idle)},
                          "aliases": aliases.get(ident, []),
+                         "looped": [an for an in aliases.get(ident, []) if reg["aliases"][an].get("looped") is True],   # (they serve NAME:looped too)
                          "update": {"available": bool(upd.get("available")), "latest": upd.get("latest"),
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
         return {"registry": self.path, "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "adapters": rows}

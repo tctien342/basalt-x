@@ -79,7 +79,11 @@ function drawTable(body, rows, S, on) {
     if (a.engine && a.engine.pinned) st.append(" ", chip({ label: T("lora.pinned", "pinned"), level: "" }));
     const mem = el("td", "num", a.engine && a.engine.state === "loaded" ? size(a.engine.vram_bytes) : "-");
     const used = el("td", "num", ago(a.engine && a.engine.idle_s));
-    const al = el("td", "lr-alias", (a.aliases || []).join(", ") || "-");
+    const al = el("td", "lr-alias", (a.aliases || []).length ? "" : "-");
+    (a.aliases || []).forEach((n, i) => {   // an alias that serves NAME:looped too carries a looped chip
+      al.append(i ? ", " : "", n);
+      if ((a.looped || []).includes(n)) al.append(" ", chip({ label: T("lora.looped", "looped"), level: "" }));
+    });
     const act = el("td", "lr-act");
     if (a.update && a.update.available) {
       const u = canUpdate(a, busy);

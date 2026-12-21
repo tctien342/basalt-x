@@ -722,6 +722,7 @@ class Flows(unittest.TestCase):
         self.assertEqual(rows["multi"]["engine"]["state"], "loaded")
         self.assertEqual(rows["multi"]["engine"]["vram_bytes"], 1048576)
         self.assertEqual(rows["multi"]["aliases"], ["fam-multi", "fam-dec"])
+        self.assertEqual(rows["multi"]["looped"], [])
         self.assertEqual(rows["plan"]["engine"]["state"], "not served")
         self.assertEqual(rows["pi-agent"]["engine"]["state"], "loaded")
         self.assertEqual(self.lib.unload("multi"), ["OK"])
@@ -731,6 +732,13 @@ class Flows(unittest.TestCase):
         self.assertEqual(self.engine.calls[-1], "LORA LOAD multi")
         with self.assertRaises(ll.Refused):
             self.lib.load("plan")
+
+    def test_describe_looped(self):                                                         # the LoRA page's looped chip
+        reg = ll.load_registry(self.path)
+        reg["aliases"]["fam-multi"]["looped"] = True
+        ll.save_registry(self.path, reg)
+        rows = {r["id"]: r for r in self.lib.describe()["adapters"]}
+        self.assertEqual(rows["multi"]["looped"], ["fam-multi"])
 
     def test_engine_down(self):
         self.lib.engine = object()                                                          # no lora_command
