@@ -92,7 +92,8 @@ function boot(net, stored) {
   assert.equal(req[0].body.reasoning_effort, "max");
   assert.equal(req[0].body.temperature, 0.7);
   assert.equal(req[0].body.messages[0].role, "system");
-  assert.deepEqual(req[0].body.tools.map(t => t.function.name), ["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting"]);
+  assert.deepEqual(req[0].body.tools.map(t => t.function.name), ["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
+    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts"]);
   const m2 = req[1].body.messages;
   assert.deepEqual(m2.map(m => m.role), ["system", "user", "assistant", "tool"]);
   assert.equal(m2[2].tool_calls[0].id, "c1");

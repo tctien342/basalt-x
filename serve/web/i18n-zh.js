@@ -543,6 +543,10 @@ window.BASALT_LOCALES.zh = {
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
   "lora.update": "Update to {rev}",
+  "chat.deleteAlias": "删除别名 {name}？在另选模型别名之前，指定此名称的请求将停止工作。",
+  "chat.aliasCreated": "别名已创建：{name}",
+  "chat.aliasUpdated": "别名已更新：{name}",
+  "chat.aliasDeleted": "别名已删除：{name}"
   },
   states: {
   "idle": "空闲",

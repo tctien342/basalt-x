@@ -542,7 +542,11 @@ window.BASALT_LOCALES.ru = {
   "lora.retiring": "retiring",
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
-  "lora.update": "Update to {rev}"
+  "lora.update": "Update to {rev}",
+  "chat.deleteAlias": "Удалить псевдоним {name}? Запросы с этим именем перестанут работать, пока не будет выбран другой псевдоним модели.",
+  "chat.aliasCreated": "Псевдоним создан: {name}",
+  "chat.aliasUpdated": "Псевдоним обновлён: {name}",
+  "chat.aliasDeleted": "Псевдоним удалён: {name}"
 },
   states: {
   "idle": "Простой",

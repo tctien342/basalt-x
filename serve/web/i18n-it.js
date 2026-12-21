@@ -542,7 +542,11 @@ window.BASALT_LOCALES.it = {
   "lora.retiring": "retiring",
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
-  "lora.update": "Update to {rev}"
+  "lora.update": "Update to {rev}",
+  "chat.deleteAlias": "Eliminare l'alias {name}? Le richieste che lo indicano smetteranno di funzionare finché non si sceglie un altro alias di modello.",
+  "chat.aliasCreated": "Alias creato: {name}",
+  "chat.aliasUpdated": "Alias aggiornato: {name}",
+  "chat.aliasDeleted": "Alias eliminato: {name}"
 },
   states: {
   "idle": "Inattivo",

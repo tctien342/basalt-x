@@ -542,7 +542,11 @@ window.BASALT_LOCALES.ko = {
   "lora.retiring": "retiring",
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
-  "lora.update": "Update to {rev}"
+  "lora.update": "Update to {rev}",
+  "chat.deleteAlias": "별칭 {name}을(를) 삭제할까요? 다른 모델 별칭을 선택할 때까지 이 이름을 지정한 요청이 작동을 멈춥니다.",
+  "chat.aliasCreated": "별칭 생성됨: {name}",
+  "chat.aliasUpdated": "별칭 업데이트됨: {name}",
+  "chat.aliasDeleted": "별칭 삭제됨: {name}"
 },
   states: {
   "idle": "대기",

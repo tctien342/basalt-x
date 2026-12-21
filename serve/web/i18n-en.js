@@ -542,7 +542,11 @@ window.BASALT_LOCALES.en = {
   "lora.retiring": "retiring",
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
-  "lora.update": "Update to {rev}"
+  "lora.update": "Update to {rev}",
+  "chat.deleteAlias": "Delete alias {name}? Requests that name it will stop working until another model alias is chosen.",
+  "chat.aliasCreated": "Alias created: {name}",
+  "chat.aliasUpdated": "Alias updated: {name}",
+  "chat.aliasDeleted": "Alias deleted: {name}"
 },
   states: {
   "idle": "Idle",

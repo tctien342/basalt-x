@@ -542,7 +542,11 @@ window.BASALT_LOCALES.tr = {
   "lora.retiring": "retiring",
   "lora.unload": "Unload",
   "lora.unloaded": "unloaded",
-  "lora.update": "Update to {rev}"
+  "lora.update": "Update to {rev}",
+  "chat.deleteAlias": "{name} takma adı silinsin mi? Başka bir model takma adı seçilene kadar bu adı kullanan istekler çalışmayı durdurur.",
+  "chat.aliasCreated": "Takma ad oluşturuldu: {name}",
+  "chat.aliasUpdated": "Takma ad güncellendi: {name}",
+  "chat.aliasDeleted": "Takma ad silindi: {name}"
 },
   states: {
   "idle": "Boşta",
