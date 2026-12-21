@@ -8,10 +8,11 @@ import { defineConfig } from "vitest/config"
 // `npm test` (vitest run). dist/ is shipped into ../serve/web by scripts/ship.mjs.
 export default defineConfig({
   plugins: [react(), tailwindcss()],
-  // The bundle is served by the bridge handler from serve/web/ at page URLs
-  // (/, /api-monitor, /monitor.html, /notes); relative asset URLs keep the
-  // shipped bundle location-independent.
-  base: "./",
+  // The bridge handler serves the shipped bundle under /web/ (serve/handler.py:
+  // WEB_PREFIXES), so built asset URLs are absolute /web/... and resolve from
+  // every page URL (/, /api-monitor, /monitor.html, /notes). The dev server
+  // serves the app under /web/ too.
+  base: "/web/",
   resolve: {
     alias: { "@": path.resolve(import.meta.dirname, "src") },
   },

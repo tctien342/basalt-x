@@ -424,10 +424,14 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if path.startswith("/web/"):
                 name = path[len("/web/"):]
                 types = {".css": "text/css; charset=utf-8", ".js": "text/javascript; charset=utf-8",
-                         ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp"}
-                f = ROOT / "serve" / "web" / name
+                         ".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp",
+                         ".woff2": "font/woff2"}
+                # Subpaths are allowed (the Vite bundle ships hashed assets under
+                # assets/); containment replaces the old flat-name "/" guard.
+                web_root = (ROOT / "serve" / "web").resolve()
+                f = (web_root / name).resolve()
                 ext = os.path.splitext(name)[1]
-                if "/" in name or "\\" in name or ext not in types or not f.is_file():
+                if not f.is_relative_to(web_root) or ext not in types or not f.is_file():
                     self._json(404, {"error": {"message": "not found"}})
                     return
                 body = f.read_bytes()
