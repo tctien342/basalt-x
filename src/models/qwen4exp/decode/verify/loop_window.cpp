@@ -202,13 +202,12 @@ void Verifier::loop_release() {
     }
     uint64_t charge = 0;
     for (const auto& c : lp_charge_) charge += c.second;
-    lp_uncharge(UINT64_MAX);
-    if (charged) {
-        (void) cudaMemGetInfo(&f3, &tb);
-        basalt::log::info("basalt verify", "loop: graphs released on CUDA%d: charge %.1f MiB; free %+.1f MiB after destroy, %+.1f after trim, %+.1f after the "
-                          "arena's charge came back", device_, (double) charge / 1048576.0, ((double) f1 - (double) f0) / 1048576.0,
-                          ((double) f2 - (double) f1) / 1048576.0, ((double) f3 - (double) f2) / 1048576.0);
-    }
+    lp_kept_ += charge;   // (kept: lp_drop_kept)
+    lp_charge_.clear();
+    if (charged)
+        basalt::log::info("basalt verify", "loop: graphs released on CUDA%d: charge %.1f MiB kept (%.1f in all); free %+.1f MiB after destroy, %+.1f after trim",
+                          device_, (double) charge / 1048576.0, (double) lp_kept_ / 1048576.0, ((double) f1 - (double) f0) / 1048576.0,
+                          ((double) f2 - (double) f1) / 1048576.0);
     if (loop_arena_ && loop_arena_owned_) cudaFree(loop_arena_);
     loop_arena_ = nullptr;
     loop_arena_owned_ = false;
@@ -217,6 +216,13 @@ void Verifier::loop_release() {
     loop_deltas_ = nullptr;
     loop_kv_save_ = nullptr;
     loop_rep_.clear();
+}
+
+uint64_t Verifier::lp_drop_kept() {
+    const uint64_t b = lp_kept_;
+    if (b != 0 && loop_graph_release) loop_graph_release(b);
+    lp_kept_ = 0;
+    return b;
 }
 
 void Verifier::lp_uncharge(uint64_t key) {

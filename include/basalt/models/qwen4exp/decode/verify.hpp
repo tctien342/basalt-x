@@ -157,6 +157,9 @@ public:
     /// loop_graph_release when they are destroyed) instead of graph_room
     std::function<bool(uint64_t bytes, std::string& err)> loop_graph_room;
     std::function<void(uint64_t bytes)> loop_graph_release;
+    /// the charge of the looped graphs loop_release destroyed, kept (a destroyed graph's pages stay with the driver; giving the charge back
+    /// would rebuild the arena's granules from fresh memory): the next captures use it first; lp_drop_kept gives it back (the arena's reclaim)
+    uint64_t lp_drop_kept();
     static constexpr uint64_t kLoraWindowGraphBytes = 8ull << 20;   ///< budget for one adapter window graph (measured in window 2: 2-6 MiB each)
     Verifier() = default;
     ~Verifier();
@@ -765,6 +768,7 @@ private:
     uint64_t loop_carve(void* base);
     std::unordered_map<uint64_t, uint64_t> lp_charge_;   ///< loop_graph_room's charge per looped piece graph (exec_lp_'s key)
     void lp_uncharge(uint64_t key);                      ///< UINT64_MAX: every one
+    uint64_t lp_kept_ = 0;                               ///< see lp_drop_kept
     uint32_t loop_pass_bits_[8] = {}, loop_coda_bit_ = 0;   ///< set_loop_adapters
     struct LoopRep { float *qkv = nullptr, *h = nullptr, *gate = nullptr, *beta = nullptr, *idx = nullptr; };
     bool loop_p1_ = false;                ///< --exp loop_p1 (commit_p1): no loop sessions; passes >= 1 on the real slots, their state writes undone
