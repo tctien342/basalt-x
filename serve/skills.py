@@ -786,7 +786,7 @@ class SkillsLibrary:
             lib = self.read_library()["skills"]
         except Refused:
             lib = {}
-        lazy = []
+        lazy, forced_used = [], 0
         for item in norm:
             e = lib.get(item["id"])
             if e is None:
@@ -796,6 +796,14 @@ class SkillsLibrary:
                     body = self.force_text(item["id"])
                 except (OSError, Refused):
                     continue
+                left = MAX_FORCED_BYTES - forced_used
+                data = body.encode("utf-8")
+                if len(data) > left:                    # a skill grew after the alias was saved: keep the block bounded
+                    if left > 0:
+                        body = data[:left].decode("utf-8", "ignore") + "\n[forced skill text truncated at the alias cap]"
+                    else:
+                        body = "[forced skill text omitted: alias cap reached]"
+                forced_used = min(MAX_FORCED_BYTES, forced_used + len(body.encode("utf-8")))
                 parts.append(f"Third-party skill content: {e.get('name') or item['id']}\n{body}")
             else:
                 lazy.append(e)

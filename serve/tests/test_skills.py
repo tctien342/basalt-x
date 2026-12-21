@@ -541,6 +541,13 @@ class Runtime(unittest.TestCase):
         self.assertEqual(mini_batch.helper(False)[0], mini_batch.INSTRUCTIONS)
         self.assertEqual(mini_batch.helper(False)[1], mini_batch.TOOL)
 
+    def test_prompt_block_caps_forced_text_after_a_skill_growth(self):
+        with mock.patch.object(skills, "MAX_FORCED_BYTES", 10):
+            block = self.lib.prompt_block("", [{"id": "forceful", "force": True}])
+        self.assertIn("Third-party skill content: forceful", block)
+        self.assertLessEqual(len(block.split("\n", 1)[1].encode()), 10 + len("[forced skill text truncated at the alias cap]".encode()) + 1)
+        self.assertIn("truncated at the alias cap", block)
+
     def test_prompt_block_format_forced_and_lazy(self):
         block = self.lib.prompt_block("Be terse.", ["alpha", {"id": "forceful", "force": True}])
         self.assertTrue(block.startswith("Alias instructions:\nBe terse.\n\nThird-party skill content: forceful\n"))
