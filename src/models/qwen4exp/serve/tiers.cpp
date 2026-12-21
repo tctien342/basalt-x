@@ -2,6 +2,9 @@
 #include "basalt/models/qwen4exp/serve/usage_counts.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
+#include "tier_profile.hpp"
+
+#include <cstdio>
 
 namespace basalt::models::qwen4exp::serve {
 
@@ -287,15 +290,26 @@ void Engine::apply_pending(bool wait, bool exchanges) {
     promoted.clear();
 }
 
+// --exp adapt_copy_only=1: a swap evicts only a CUDA0 expert the peer also holds (copy_only_filter; the peer's own
+// round drops only second copies), and a promoted expert keeps its peer slot (the victim is there already): no swap
+// makes a routed expert CPU-only
+static bool adapt_copy_only() {
+    static const bool on = basalt::core::exp_flag("adapt_copy_only", 0) != 0;
+    return on;
+}
+
 SwapRankInput Engine::rank_input() {
     const std::span<const int32_t> peers = peer.valid() ? std::span<const int32_t>(peer.residency()) : std::span<const int32_t>{};
-    return {g.n_layers, g.n_expert, drive.d.usage, host_res, prof_rank, peers, loan_return_.state.protected_experts};
+    return {g.n_layers, g.n_expert, drive.d.usage, host_res, prof_rank, peers, loan_return_.state.protected_experts,
+            adapt_copy_only()};
 }
 
 bool Engine::rank_swaps(const SwapRankInput& input, bool across, size_t base, size_t cap, size_t saturation,
                            std::vector<Swap>& swaps) {
-    if (across) return swap_ranker_.across(input, base, cap, saturation, swaps);
-    return swap_ranker_.by_layer(input, promote_load, cap, saturation, swaps);
+    const bool sat = across ? swap_ranker_.across(input, base, cap, saturation, swaps)
+                            : swap_ranker_.by_layer(input, promote_load, cap, saturation, swaps);
+    copy_only_filter(input, swaps);   // --exp adapt_copy_only (off: nothing dropped)
+    return sat;
 }
 
 // When the next round_begin starts a round, its ranking is made here, while the host waits on the lone slot's
@@ -390,7 +404,7 @@ bool Engine::adapt() {
         host_res[out] = basalt::core::kNotResident;   // evicted now: the CPU computes it meanwhile
         srcp->prefetch(s.layer, s.out);   // a file-backed arena released its pages: read them back ahead
         pending.emplace_back((int32_t) in, slot);      // resident once the copy has landed
-        if (peer.valid() && peer.has(s.layer, s.in)) promoted.push_back({s.layer, s.in, s.out});
+        if (peer.valid() && peer.has(s.layer, s.in) && !adapt_copy_only()) promoted.push_back({s.layer, s.in, s.out});
     }
     if (!swaps.empty()) cudaEventRecord(adapt_ev, adapt_stream);
     (void) main_live;
@@ -710,7 +724,7 @@ bool Engine::xq_advance(bool wait) {
     }
     for (size_t i = 0; i < xq.size(); ++i) {   // a promoted expert's peer slot takes the one CUDA0 gave up, from any layer
         const XSwap& x = xq[i];
-        if (!x.promo || (i < xq_copy_ok.size() && xq_copy_ok[i] == 0)) continue;
+        if (!x.promo || adapt_copy_only() || (i < xq_copy_ok.size() && xq_copy_ok[i] == 0)) continue;
         std::string perr;
         if (!peer.reassign(x.layer, x.in, x.lout, x.out, srcp->blob(x.lout, x.out), perr))
             basalt::log::warn("basalt serve", "%s", perr.c_str());
@@ -735,12 +749,32 @@ int Engine::init_tiers() {
     if (usage_counts_wanted(o.adapt_every, o.adapt_swaps, all_experts_resident, multi_gpu, kv_floor))
         drive.d.usage.assign((size_t) (g.n_layers * g.n_expert), 0.0f);
 
-    if (!o.expert_profile_save.empty() && !all_experts_resident) {
+    // --exp heat_all=1: count the routing even with every expert resident (a profile ranked by heat, to balance
+    // the cards); off: as before, nothing is counted when all are resident
+    if (!o.expert_profile_save.empty() &&
+        (!all_experts_resident || basalt::core::exp_flag("heat_all", 0) != 0)) {
         if (drive.d.usage.empty() || host_res.empty())
             basalt::log::warn("basalt serve", "--expert-profile-save needs the adaptive tier (--adapt-every and "
                                  "--adapt-swaps above 0) and an expert profile: nothing will be saved");
         else
             heat.assign(drive.d.usage.size(), 0.0);
+    }
+    // --exp heat_only=1 (with --expert-profile-save): the decode routing is counted into heat_counts (not `usage`,
+    // which other choices read) and saved every --expert-profile-save-every minutes, with no adaptive round and no
+    // other change; an existing <save>.heat of this shape is the starting heat, so restarts add up
+    // (with the adaptive tier on, its rounds fold the decayed counts into heat: use heat_all there, not heat_only)
+    if (!o.expert_profile_save.empty() && basalt::core::exp_flag("heat_only", 0) != 0 && !drive.d.usage.empty())
+        basalt::log::warn("basalt serve", "--exp heat_only is for --adapt-every 0 (heat_all with the adaptive tier): ignored");
+    if (!o.expert_profile_save.empty() && heat.empty() && drive.d.usage.empty() &&
+        basalt::core::exp_flag("heat_only", 0) != 0 && !host_res.empty()) {
+        const size_t n = (size_t) (g.n_layers * g.n_expert);
+        heat.assign(n, 0.0);
+        drive.d.heat_counts.assign(n, 0.0f);
+        const std::string hp = o.expert_profile_save + ".heat";
+        if (read_heat_file(hp, n, heat))
+            basalt::log::info("basalt serve", "heat_only: continuing the heat of %s", hp.c_str());
+        basalt::log::info("basalt serve", "heat_only: decode routing counted for %s every %.1f min, no adaptive swaps",
+                          o.expert_profile_save.c_str(), o.expert_profile_save_min);
     }
     profile_saved_at = Clock::now();
     adapt_stream = nullptr;

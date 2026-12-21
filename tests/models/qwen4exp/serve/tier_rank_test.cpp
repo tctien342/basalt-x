@@ -279,6 +279,26 @@ int main() {
             bench_tables.push_back(std::move(f));
         }
     }
+    {   // --exp adapt_copy_only: every kept swap's victim is peer-held, for peer and CPU-only candidates alike
+        Fixture f(1, 8);
+        f.res = {0, 1, 2, 3, -1, -1, -1, -1};
+        f.peer = {-1, 5, -1, -1, 0, 1, -1, -1};   // 1: CUDA0 + peer copy; 4, 5: peer only; 6, 7: CPU only
+        f.usage = {0.0f, 0.5f, 0.25f, 0.125f, 40.0f, 30.0f, 20.0f, 15.0f};
+        for (const bool across : {true, false}) {
+            SwapRankInput in = f.input();
+            std::vector<Swap> s;
+            SwapRanker r;
+            if (across) r.across(in, 4, 4, 0, s); else r.by_layer(in, 0.0f, 4, 0, s);
+            const size_t n_off = s.size();
+            in.copy_only = true;
+            const size_t dropped = basalt::models::qwen4exp::serve::copy_only_filter(in, s);
+            bool bad = false;
+            for (const Swap& w : s) bad |= f.peer[(size_t) w.out] < 0;
+            std::printf("copy_only %s: %zu swaps off, %zu dropped, %zu kept (victim expert 1 only); a sole copy evicted: %s\n",
+                        across ? "across" : "by_layer", n_off, dropped, s.size(), bad ? "YES  FAIL" : "none");
+            if (bad || s.size() != 1 || dropped == 0) return 1;
+        }
+    }
     if (!snapshot_checks(bench_tables.front())) return 1;
     benchmark(bench_tables);
     std::printf("tier rank: %d ordered parity comparisons passed\n", compare.comparisons);

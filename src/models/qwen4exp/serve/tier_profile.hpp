@@ -4,6 +4,8 @@
 #include <chrono>
 #include <cstddef>
 #include <cstdint>
+#include <cstdio>
+#include <string>
 #include <utility>
 #include <vector>
 
@@ -39,6 +41,36 @@ std::vector<uint8_t> profile_residency(int64_t n_expert, const std::vector<int32
     for (size_t i = loan_published; i < loan_entries.size(); ++i)
         resident[(size_t) loan_entries[i].first] = 1;
     return resident;
+}
+
+/// --exp heat_only: the routing counts since the last save join the heat, and the counts start again at zero
+inline void fold_heat_counts(std::vector<double>& heat, std::vector<float>& counts) {
+    for (size_t i = 0; i < heat.size() && i < counts.size(); ++i) heat[i] += (double) counts[i];
+    for (float& c : counts) c = 0.0f;
+}
+
+/// A raw heat file (n f64, the layout save_profile writes) into `out`; false, `out` untouched, when it is absent or
+/// holds another count of entries (another model's file).
+inline bool read_heat_file(const std::string& path, size_t n, std::vector<double>& out) {
+    FILE* f = std::fopen(path.c_str(), "rb");
+    if (f == nullptr) return false;
+    std::vector<double> v(n + 1);
+    const size_t got = std::fread(v.data(), sizeof(double), n + 1, f);
+    std::fclose(f);
+    if (got != n) return false;
+    v.pop_back();
+    out = std::move(v);
+    return true;
+}
+
+/// The heat written whole to `<path>.tmp`, then renamed over `path` (a reader never sees half a file).
+inline bool write_heat_file(const std::string& path, const std::vector<double>& heat) {
+    const std::string tmp = path + ".tmp";
+    FILE* f = std::fopen(tmp.c_str(), "wb");
+    if (f == nullptr) return false;
+    bool ok = std::fwrite(heat.data(), sizeof(double), heat.size(), f) == heat.size();
+    ok = std::fclose(f) == 0 && ok;
+    return ok && std::rename(tmp.c_str(), path.c_str()) == 0;
 }
 
 }  // namespace basalt::models::qwen4exp::serve
