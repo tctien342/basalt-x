@@ -184,13 +184,31 @@ bool Verifier::loop_mem(void* mem, std::string& err) {
 // The looped pieces' graphs (they hold the buffers' addresses) and the buffers (freed when loop_mem took them itself); set_loop's facts
 // stay, so loop_mem can take them again
 void Verifier::loop_release() {
+    // (commit_p1: the card's free memory around the graphs' destruction and the arena's charge coming back, logged: where their pages go)
+    const bool charged = !lp_charge_.empty();
+    size_t f0 = 0, f1 = 0, f2 = 0, f3 = 0, tb = 0;
+    if (charged) { (void) cudaDeviceSynchronize(); (void) cudaMemGetInfo(&f0, &tb); }
     for (auto& kv : exec_lp_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     exec_lp_.clear();
     for (auto& kv : commit_lp_)
         if (kv.second) cudaGraphExecDestroy(kv.second);
     commit_lp_.clear();
+    if (charged) {
+        (void) cudaDeviceSynchronize();
+        (void) cudaMemGetInfo(&f1, &tb);
+        (void) cudaDeviceGraphMemTrim(device_);
+        (void) cudaMemGetInfo(&f2, &tb);
+    }
+    uint64_t charge = 0;
+    for (const auto& c : lp_charge_) charge += c.second;
     lp_uncharge(UINT64_MAX);
+    if (charged) {
+        (void) cudaMemGetInfo(&f3, &tb);
+        basalt::log::info("basalt verify", "loop: graphs released on CUDA%d: charge %.1f MiB; free %+.1f MiB after destroy, %+.1f after trim, %+.1f after the "
+                          "arena's charge came back", device_, (double) charge / 1048576.0, ((double) f1 - (double) f0) / 1048576.0,
+                          ((double) f2 - (double) f1) / 1048576.0, ((double) f3 - (double) f2) / 1048576.0);
+    }
     if (loop_arena_ && loop_arena_owned_) cudaFree(loop_arena_);
     loop_arena_ = nullptr;
     loop_arena_owned_ = false;
