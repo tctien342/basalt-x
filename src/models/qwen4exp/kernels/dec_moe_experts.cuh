@@ -117,9 +117,11 @@ __device__ __forceinline__ bool dm_wait_ge(const DmWatch& w, const DmShared* sm,
 // items on the down format alone, so a kernel that serves every format pair (dm_experts_any) holds one body a
 // gate/up format and one a down format, not one a pair.
 
-// dm_xl_group: the adapter of group g's flagged entries on this block (the last gate/up item of the group: every other item's rows
-// are in, fenced before their counts).  Entry e of the list is ring entry sm.dst[e] of token sm.tok[e] and expert sm.ids[dst];
-// its gate/up rows are slot e's.  The dy rows and the heat go where the DmXl says, the rows to the host with a system fence.
+// dm_xl_group: the gate/up half of the adapter of group g's flagged entries on this block (the last gate/up item of the group: every other
+// item's rows are in, fenced before their counts): the gate/up delta, h (xl->xh), the heat and the group's flagged mask (xl->fl[g]).  Entry e of the
+// list is ring entry sm.dst[e] of token sm.tok[e] and expert sm.ids[dst]; its gate/up rows are slot e's.  The down delta is dm_xl_dn_items, run by
+// every block once its own down items are done (the base down phase does not wait for it); kXlPerEntry, the first form, does all of it here and
+// writes its dy rows to the host with a system fence.
 __device__ __noinline__ void dm_xl_group(DmShared& sm, int g, const block_q8_1* xq, const NativeExpertLayout& L, float* gate,
                                          float* up, const DmXl* xl) {
     const int H = (int) L.n_embd, I = (int) L.n_ff, layer = sm.ntile;   // (sm.ntile: the ring's layer in an expert-adapter window)
@@ -131,11 +133,47 @@ __device__ __noinline__ void dm_xl_group(DmShared& sm, int g, const block_q8_1* 
             if (dm_xl_slice(xl, layer, tok, eid) == nullptr) continue;
             dm_xl_entry(xl, layer, eid, xq + (size_t) tok * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, e, ent, H, I);
         }
+        __threadfence_system();   // dy rows are mapped host memory on the peer cards
     } else if (sm.start[g + 1] > sm.start[g]) {   // the group's entries share the slice: loaded once for all of them
-        dm_xl_group_rows(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I);
+        dm_xl_group_rows<1>(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I, xl->fl + g);
+        __threadfence();   // h and the mask: the dn items on the other blocks read them behind the group's count
+    } else if (threadIdx.x == 0) {
+        xl->fl[g] = 0u;
+        __threadfence();
     }
-    __threadfence_system();   // dy rows are mapped host memory on the peer cards
     __syncthreads();
+}
+
+// dm_xl_dn_items: the down half of the adapter of every group, in slabs of the dy outputs, over the blocks (after each block's own down items:
+// the base down phase does not wait for the dy rows, only the ring's end does).  An item is (group g, slab s): it waits for the group's count
+// nrb + 1 (the gate/up items and dm_xl_group), takes the flagged mask xl->fl[g], forms z from h in shared memory and writes its slab of the dy rows
+// (xl_dy_rows' bits).  The dy rows are the peer's mapped host memory: the kernel's final system fence (before the ring's arrival) covers them.
+constexpr int kDmXlSlabs = 4;
+__device__ __noinline__ void dm_xl_dn_items(DmShared& sm, const NativeExpertLayout& L, unsigned int* done, int b, int nb, int ng, int nrb,
+                                            const DmWatch* watch, const DmXl* xl) {
+    if (xl->flags & (kXlSkipPeer | kXlPerEntry)) return;
+    const int tid = threadIdx.x, H = (int) L.n_embd, I = (int) L.n_ff, layer = sm.ntile;
+    const int slab = (H + kDmXlSlabs - 1) / kDmXlSlabs;
+    __syncthreads();
+    if (sm.stop) return;
+    for (int it = b; it < ng * kDmXlSlabs; it += nb) {
+        const int g = it / kDmXlSlabs, s = it - g * kDmXlSlabs;
+        if (tid == 0) {
+            if (watch == nullptr) {
+                while (*(volatile unsigned int*) (done + g) < (unsigned int) nrb + 1u) __nanosleep(20);
+                __threadfence();
+            } else if (!dm_wait_ge(*watch, &sm, done + g, (unsigned int) nrb + 1u, 1u, g, true)) {
+                sm.stop = 1;
+            }
+        }
+        __syncthreads();
+        if (sm.stop) return;
+        asm volatile("fence.acq_rel.gpu;" ::: "memory");   // the group's h and mask: loads after this are not served from a stale L1 line
+        const unsigned int fm = __ldcv(xl->fl + g);
+        if (fm == 0u || s * slab >= H) continue;
+        const int e0 = sm.start[g];
+        dm_xl_dn_rows(xl, layer, sm.ids[sm.dst[e0]], e0, fm, sm.dst, H, I, s * slab, min(H, (s + 1) * slab), sm.out);
+    }
 }
 
 // What the gate/up phase hands the down phase: the groups, and the gate/up items a group has (what done[g] counts
@@ -256,6 +294,8 @@ __device__ void dm_experts(DmShared& sm, const block_q8_1* __restrict__ xq, cons
                            const DmWatch* watch = nullptr, const DmXl* xl = nullptr) {
     const DmGuItems gu = dm_experts_gu<TG, Q2, TU, XL>(sm, xq, L, gate, up, done, b, nb, gu2, xl);
     dm_experts_down<TD>(sm, L, gate, up, out, done, b, nb, gu, watch, XL && xl != nullptr && xl->xtab != nullptr);
+    if constexpr (XL)
+        if (xl != nullptr && xl->xtab != nullptr) dm_xl_dn_items(sm, L, done, b, nb, gu.ng, gu.nrb, watch, xl);
 }
 
 #define DM_GU_FMTS(X) X(16) X(17) X(18) X(21) X(22) X(23) X(29) X(42) X(40) X(46) X(12) X(13) X(14) X(8)
@@ -320,6 +360,8 @@ __device__ void dm_experts_any(DmShared& sm, const block_q8_1* xq, const NativeE
 #undef DM_D_CASE
         default: break;
     }
+    if constexpr (XL)
+        if (xl != nullptr && xl->xtab != nullptr) dm_xl_dn_items(sm, L, done, b, nb, gu.ng, gu.nrb, watch, xl);
 }
 
 }  // namespace

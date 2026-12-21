@@ -44,10 +44,9 @@ bool dec_moe_glue_ok(const NativeExpertLayout& L) {
 
 // dec_moe_glue's launch between the gate/up kernel and the SwiGLU in an expert-adapter window (DmGlueArgs::xl): the slices of the flagged
 // entries go into their gate and up rows in place (also h and the dy rows), so the unchanged SwiGLU kernel after it forms the q8_1 rows of
-// the adapted g and u with the same bits as h.  MODE 1: one block a plan group (an expert's entries share the slice, loaded once:
-// dm_xl_group_rows); 0: one block a plan slot (dm_xl_entry; kXlPerEntry, the first form, the reference); 2 / 3: the group form split in two
-// kernels (K1: the gate/up delta, h and the heat; K2: the down delta from that h), the rows the same bits as MODE 1.
-template<bool PDL, int MODE>
+// the adapted g and u with the same bits as h.  GROUP: one block a plan group (an expert's entries share the slice, loaded once: dm_xl_group_rows);
+// else one block a plan slot (dm_xl_entry; kXlPerEntry, the first form, the reference).  The rows are the same bits either way.
+template<bool PDL, bool GROUP>
 __global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, float* up, const DmPlan* __restrict__ plan,
                                                                   const int32_t* __restrict__ ids,
                                                                   const block_q8_1* __restrict__ xq, int n_embd, int n_ff,
@@ -56,12 +55,12 @@ __global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, flo
         pdl_trigger();
         pdl_wait();   // the gate/up rows are in (and the plan)
     }   // (plain launch: the stream order is the wait, and no dependent starts before this grid has completed)
-    if constexpr (MODE != 0) {
+    if constexpr (GROUP) {
         const int g = (int) blockIdx.x;
         if (g >= plan->counts[0]) return;
         const int e0 = plan->start[g], e1 = plan->start[g + 1];
         if (e1 <= e0) return;
-        dm_xl_group_rows<MODE == 1 ? 0 : MODE - 1>(&xl, xl.layer, ids[plan->dst[e0]], e0, e1, plan->tok, plan->dst, xq, gate, up, n_embd, n_ff);
+        dm_xl_group_rows(&xl, xl.layer, ids[plan->dst[e0]], e0, e1, plan->tok, plan->dst, xq, gate, up, n_embd, n_ff);
     } else {
         const int slot = (int) blockIdx.x;
         if (slot >= plan->start[plan->counts[0]]) return;
@@ -72,43 +71,20 @@ __global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, flo
     }
 }
 
-// The layer's hook forked its down-delta kernel (the host thread that records the windows: one layer at a time): dec_moe_xl_join must follow.
-static thread_local bool t_xl_forked = false;
-
-// The launch: a programmatic dependent of the gate/up kernel (`pdl`, the glue chain) or a plain launch (native_expert_grouped's hook).  With
-// DmXl::fork_*: K1 on `s`, then K2 on the fork stream (after an event on `s` behind K1), joined by dec_moe_xl_join.
+// The launch: a programmatic dependent of the gate/up kernel (`pdl`, the glue chain) or a plain launch (native_expert_grouped's hook).
 static void dm_xl_between(const DmXl& xl, const DmPlan* plan, const int32_t* ids, const block_q8_1* xq, float* gate, float* up, int n_embd,
                           int n_ff, int cap, cudaStream_t s, bool pdl) {
     if (xl.flags & kXlSkipHook) return;
     const bool per = (xl.flags & kXlPerEntry) != 0;
-    const bool fork = !per && xl.fork_stream != nullptr;
     const unsigned grid = (unsigned) (per ? cap : std::min(cap, xl.n_expert));
     if (pdl) {
-        if (per) launch_dependent(dm_xl_glue_kernel<true, 0>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
-        else if (fork) launch_dependent(dm_xl_glue_kernel<true, 2>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
-        else launch_dependent(dm_xl_glue_kernel<true, 1>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
+        if (per) launch_dependent(dm_xl_glue_kernel<true, false>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
+        else launch_dependent(dm_xl_glue_kernel<true, true>, dim3(grid), s, gate, up, plan, ids, xq, n_embd, n_ff, xl);
     } else if (per) {
-        dm_xl_glue_kernel<false, 0><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
-    } else if (fork) {
-        dm_xl_glue_kernel<false, 2><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
+        dm_xl_glue_kernel<false, false><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
     } else {
-        dm_xl_glue_kernel<false, 1><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
+        dm_xl_glue_kernel<false, true><<<dim3(grid), kDmThreads, 0, s>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
     }
-    if (!fork) return;
-    cudaStream_t aux = (cudaStream_t) xl.fork_stream;
-    // K2 starts when K1 has completed (a full dependency, stream-captured as a graph edge); the SwiGLU and the base down kernel on `s` do not wait for it
-    if (cudaEventRecord((cudaEvent_t) xl.fork_ev, s) != cudaSuccess || cudaStreamWaitEvent(aux, (cudaEvent_t) xl.fork_ev, 0) != cudaSuccess)
-        check("dec_moe_xl fork");
-    dm_xl_glue_kernel<false, 3><<<dim3(grid), kDmThreads, 0, aux>>>(gate, up, plan, ids, xq, n_embd, n_ff, xl);
-    check("dec_moe_xl K2");
-    if (cudaEventRecord((cudaEvent_t) xl.join_ev, aux) != cudaSuccess) check("dec_moe_xl join record");
-    t_xl_forked = true;
-}
-
-void dec_moe_xl_join(const DmXl& xl, void* stream) {
-    if (!t_xl_forked) return;
-    t_xl_forked = false;
-    if (cudaStreamWaitEvent((cudaStream_t) stream, (cudaEvent_t) xl.join_ev, 0) != cudaSuccess) check("dec_moe_xl join");
 }
 
 void dec_moe_xl_gu_hook(void* ctx, float* gate, float* up, void* stream) {
