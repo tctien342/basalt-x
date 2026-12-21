@@ -6,9 +6,11 @@ tree as committed static files. Design language: `DESIGN.md` (glass cyber
 console); implementation plan: `docs/plans/2026-12-21-javis-webui.md` in the
 NvidiaLLM workspace; visual target: `docs/plans/javis-ui-preview.html`.
 
-**Status: scaffold.** Tokens, toolchain, shadcn base and the ship pipeline are
-in; the shell/router (TopBar, TabNav, command palette) and feature tabs are the
-following tasks. `src/App.tsx` is a placeholder that proves the token pipeline.
+**Status: shell (Task 1) complete.** Tokens, toolchain, shadcn base, ship
+pipeline, the router, the one-nav top bar, theme, the component kit, the
+command palette and the feature route stubs are in. Feature tabs are being
+replaced per-directory by the feature agents; `src/api` + `src/lib` data layer
+is another agent's scope.
 
 ## Stack
 
@@ -21,8 +23,13 @@ following tasks. `src/App.tsx` is a placeholder that proves the token pipeline.
 - shadcn/ui (CLI 4.x, `radix` base + `nova` preset, CSS variables mapped onto
   the DESIGN.md §5 table). Icons: `@tabler/icons-react` (`iconLibrary` in
   `components.json`; the template's lucide was removed).
+- Routing: `react-router` v8 `createBrowserRouter` (pushState); legacy hash
+  deep links (`#monitor`, `#api-monitor`, `#notes/<cat>/<n>`, …) redirect in
+  `src/shell/LegacyHashRedirect.tsx`.
 - Tests: `bun test` + Testing Library with **happy-dom** globals registered by
-  `src/test-setup.ts` via `bunfig.toml` `[test] preload`.
+  `src/test-setup.ts` via `bunfig.toml` `[test] preload` (the registration
+  carries an explicit URL — react-router's DOM router needs a real origin,
+  the registrator default `about:blank` does not provide one).
 - Pre-installed for the upcoming tasks (later agents should not need to touch
   `package.json`): `@tabler/icons-react`, `recharts`, `cmdk`, `react-router`,
   `@ai-sdk/react`, `ai`, `@testing-library/react`, `happy-dom`.
@@ -42,13 +49,43 @@ ui/
   scripts/ship.mjs    # dist -> ../serve/web additive copy (the deploy step)
   src/
     index.css         # THE token source: DESIGN.md §5 palette (dark default +
-                      # [data-theme="light"]), glass-panel utility, theme-light
-                      # variant, shadcn variable mapping, Geist @font-face
+                      # [data-theme="light"]), glass-panel/glass-bar/
+                      # corner-bracket/pop-detail utilities, ambient layer,
+                      # theme-light variant, shadcn variable mapping, Geist
     main.tsx          # React entry
-    App.tsx           # scaffold placeholder (replaced by AppShell in Task 1)
+    App.tsx           # the routing table + RouterProvider (appRoutes)
     test-setup.ts     # happy-dom global registration for bun test
-    __tests__/        # scaffold smoke; feature tests land with the tabs
-    components/ui/    # shadcn primitives (button, card; more via bunx shadcn add)
+    __tests__/        # scaffold smoke
+    lib/
+      storage.ts      # typed access to basalt.theme/key/chat/notes.sort
+      theme.ts        # useTheme (useSyncExternalStore store) + vanilla ports
+      strings.ts      # English-first strings under BTI18N key names (t())
+      useMediaQuery.ts# reactive matchMedia (nav breakpoint, auto theme)
+      usePoll.ts, variants.ts, …   # data-layer agent's scope
+    shell/
+      routes.ts       # THE route source: TABS/TAB_META/hash aliases — TabNav,
+                      # MenuButton and the palette all render from it
+      shellState.tsx  # engine status + tab badge counts (slots, no polling)
+      TopBar.tsx      # wordmark + one nav per breakpoint + status + theme + K
+      TabNav.tsx      # wide-screen flat tabs (badges, mint underline, arrows)
+      MenuButton.tsx  # <900px labelled menu replacing the tabs (never both)
+      LiveStatus.tsx  # square + word, never colour alone
+      ThemeSwitch.tsx # auto → light → dark cycle
+      CommandPalette.tsx # Cmd/Ctrl+K: shared route list, theme, flows
+      LegacyHashRedirect.tsx # old hash deep links → routes
+      AppShell.tsx    # workspace layout + palette/flow wiring
+      __tests__/      # shell acceptance tests (tabs.test.tsx)
+    components/
+      ConfirmDialog.tsx # Modal: every destructive/one-shot action
+      FormSheet.tsx     # right Sheet: every form and drawer
+      InfoPopover.tsx   # inline-pinned detail + InfoHint tooltips
+      FeatureStub.tsx   # the "in progress" placeholder panel
+      ui/               # shadcn primitives (button, card, dialog, sheet,
+                        # popover, tooltip, command, badge, input, …)
+    features/
+      overview/ monitor/ notes/ lora/ aliases/ chat/ not-found/
+                      # route stubs; each feature agent replaces its own dir
+    api/              # typed API client + tests (data-layer agent)
   public/
     fonts/            # Geist + Geist Mono variable woff2 (self-hosted)
     favicon.svg
@@ -66,7 +103,8 @@ bun run build         # tsc -b && vite build -> dist/
 bun test              # bun test (happy-dom + Testing Library)
 bun run lint          # oxlint
 bun scripts/ship.mjs  # dist/ -> ../serve/web/ (additive)
-bunx shadcn@latest add dialog sheet tooltip popover command   # component kit
+bunx shadcn@latest add <component>   # kit additions (dialog/sheet/popover/
+                                     # tooltip/command/badge already in)
 ```
 
 ## Deploy contract
@@ -74,7 +112,8 @@ bunx shadcn@latest add dialog sheet tooltip popover command   # component kit
 - `bun run build` writes `ui/dist/` (gitignored). `bun scripts/ship.mjs`
   copies the dist file set into `../serve/web/`, overwriting same-named files
   and **never** emptying or deleting legacy files — the vanilla console stays
-  the baseline until the cutover task removes it.
+  the baseline until the cutover task removes it. Drop stale hashed assets by
+  hand after shipping (the committed bundle references only the new hashes).
 - The committed `serve/web/` output is what ships: `serve/handler.py` serves
   `ROOT/serve/web/<name>` under `/web/` (subpaths included — the javis branch
   relaxed the handler's flat-name guard) plus `/fonts/`; the page URLs
@@ -96,8 +135,14 @@ bunx shadcn@latest add dialog sheet tooltip popover command   # component kit
   Dark is the default theme; light swaps the same names under
   `[data-theme="light"]` (never a `.dark` class — the `dark` variant is
   re-keyed onto the attribute).
+- The nav/palette route list has ONE source: `src/shell/routes.ts` (`TAB_META`).
+  Add a tab there and all three surfaces follow.
+- Strings: every visible string goes through `t()` from `src/lib/strings.ts`
+  under a BTI18N key name (Task 10 ports the dictionaries).
+- Storage: typed accessors in `src/lib/storage.ts`; keys stay verbatim
+  (`basalt.theme`, `basalt.key`, `basalt.chat.v1`, `basalt.notes.sort`).
+- Status/badge slots: fill them through `useShellState()` — no component
+  invents its own interval or polling.
 - TypeScript strict; no `any` at the API/data boundary; `.tsx` for components.
-- Storage keys stay verbatim: `basalt.theme`, `basalt.key`, `basalt.chat.v1`,
-  `basalt.notes.sort`.
 - Commit style on branch `javis-ui`: `javis: ...`. Work happens in the
   `wt-javis` worktree only; never edit the shared checkout.

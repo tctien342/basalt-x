@@ -232,4 +232,96 @@
   html {
     @apply font-sans;
   }
+}/* ==========================================================================
+   Shell surfaces (Task 1): the top-bar glass, the corner bracket detail,
+   the pinned-detail block and the ambient cyber layer (DESIGN.md §3/§4/§8).
+   Appended to the token source above — same rules, same tokens.
+   ========================================================================== */
+
+:root {
+  --bloom: color-mix(in oklab, var(--accent) 4%, transparent);
+}
+[data-theme="light"] {
+  --bloom: color-mix(in oklab, var(--accent) 2%, transparent);
+}
+
+/* The top bar: the glass recipe without panel radius — one structural line. */
+@utility glass-bar {
+  background: var(--panel-bg);
+  backdrop-filter: blur(18px) saturate(1.25);
+  border-bottom: 1px solid var(--panel-line);
+}
+
+/* Corner bracket detail (9px, top-right, --corner): the console lineage —
+   panels keep it (DESIGN.md §4). */
+@utility corner-bracket {
+  position: relative;
+
+  &::after {
+    content: "";
+    position: absolute;
+    top: 0;
+    right: 0;
+    width: 9px;
+    height: 9px;
+    border-top: 1px solid var(--corner);
+    border-right: 1px solid var(--corner);
+    border-top-right-radius: var(--radius-panel);
+    pointer-events: none;
+  }
+}
+
+/* Pinned detail under its row (InfoPopover): accent-tinted line, surface-3
+   fill — never a floating layer covering neighbouring values (§7). */
+@utility pop-detail {
+  border: 1px solid color-mix(in oklab, var(--accent) 30%, var(--panel-line));
+  background: var(--surface-3);
+  border-radius: 9px;
+}
+
+/* Ambient cyber layer (§8): one static grid + one faint accent bloom, fixed
+   behind everything. No drift, no scanlines, no particles. */
+.ambient-layer {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  pointer-events: none;
+}
+.ambient-layer::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background:
+    linear-gradient(color-mix(in oklab, var(--fg) 4%, transparent) 1px, transparent 1px) 0 0 / 44px 44px,
+    linear-gradient(90deg, color-mix(in oklab, var(--fg) 4%, transparent) 1px, transparent 1px) 0 0 / 44px 44px;
+  mask-image: radial-gradient(120% 90% at 70% 0%, #000 0%, transparent 70%);
+}
+.ambient-layer::after {
+  content: "";
+  position: absolute;
+  inset: 0;
+  background: radial-gradient(60% 45% at 75% -5%, var(--bloom), transparent 70%);
+}
+
+/* The live square breathes only while something is actually live (§8): the
+   same 3.4s cadence as the vanilla console's idle breath. */
+@keyframes live-breathe {
+  50% {
+    opacity: 0.45;
+  }
+}
+.live-pulse {
+  animation: live-breathe 3.4s ease-in-out infinite;
+}
+
+/* Decorative motion stops under reduced motion; rings, dots, words and
+   values keep the state (§8/§10). */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+  }
 }

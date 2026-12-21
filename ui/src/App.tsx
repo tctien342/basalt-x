@@ -1,20 +1,36 @@
-// Scaffold placeholder: proves the Tailwind 4 token pipeline and the glass
-// recipe render end to end. The AppShell (TopBar, TabNav, router) replaces
-// this in the Task 1 shell step — no shell/router work lives here yet.
+// The routing table (plan Task 1 step 3): the handler-served page URLs keep
+// their old paths; /api-monitor and /monitor.html both land on Monitor;
+// /notes /lora /aliases /chat are the feature routes; anything else is the
+// 404 card inside the shell. Legacy hashes redirect in <LegacyHashRedirect/>
+// (inside the shell), so deep links like /#monitor keep working.
+import { createBrowserRouter, RouterProvider, type RouteObject } from "react-router"
+
+import AliasesPage from "@/features/aliases"
+import ChatPage from "@/features/chat"
+import LoraPage from "@/features/lora"
+import MonitorPage from "@/features/monitor"
+import NotFoundPage from "@/features/not-found"
+import NotesPage from "@/features/notes"
+import OverviewPage from "@/features/overview"
+import { AppShell } from "@/shell/AppShell"
+
+export const appRoutes: RouteObject[] = [
+  {
+    path: "/",
+    element: <AppShell />,
+    children: [
+      { index: true, element: <OverviewPage /> },
+      { path: "api-monitor", element: <MonitorPage /> },
+      { path: "monitor.html", element: <MonitorPage /> },
+      { path: "notes", element: <NotesPage /> },
+      { path: "lora", element: <LoraPage /> },
+      { path: "aliases", element: <AliasesPage /> },
+      { path: "chat", element: <ChatPage /> },
+      { path: "*", element: <NotFoundPage /> },
+    ],
+  },
+]
+
 export default function App() {
-  return (
-    <main className="min-h-dvh bg-bg p-4 font-sans text-fg">
-      <div className="glass-panel mx-auto max-w-md p-4">
-        <p className="font-mono text-[11px] font-semibold uppercase tracking-[0.12em] text-accent">
-          BASALT-X
-        </p>
-        <p className="mt-2 text-sm text-fg-2">
-          Javis scaffold — glass tokens active. Shell lands in the next task.
-        </p>
-        <p className="tnum mt-2 font-mono text-xs text-fg-3">
-          dark default · theme-light variant · Geist self-hosted
-        </p>
-      </div>
-    </main>
-  )
+  return <RouterProvider router={createBrowserRouter(appRoutes)} />
 }
