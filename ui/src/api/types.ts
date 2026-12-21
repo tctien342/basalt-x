@@ -22,6 +22,35 @@ export interface MetricsEngineInfo {
   spill?: unknown
   expert_total?: number | null
   kv?: string | null
+  /** Speculative decoding window (the Scheduler's Engine policy box). */
+  spec?: number | null
+  mtp_max?: number | null
+  /** Suffix-lookup minimum; 0/false reports "Off". */
+  lookup?: number | boolean | null
+  preempted?: number | null
+  preemptions?: number | null
+  /** Engine RAM expert complement, MiB (the Memory Detail's Host memory box). */
+  ram_experts_mib?: number | null
+  /** Configured conversation-cache budget, MiB. */
+  conversation_cache_mib?: number | null
+}
+
+/** One queued waiter as /metrics.live.queue reports it (the Scheduler's queue table). */
+export interface QueueRow {
+  api?: string | null
+  model?: string | null
+  prompt_tokens?: number | null
+  waited_s?: number | null
+  [key: string]: unknown
+}
+
+/** The expert cube's residency sample: one home-tier index per sampled expert + recent lookup weights. */
+export interface ExpertsMap {
+  /** Home tier per sampled expert (0 Local VRAM, 1 Other GPU VRAM, 2 Host RAM, 3 SSD). */
+  tier?: number[]
+  total?: number
+  /** Recent lookup weight per sampled expert (drives cell brightness). */
+  recent?: number[]
 }
 
 export interface MetricsSlotCounts {
@@ -41,7 +70,7 @@ export interface MetricsLive {
   load?: { kind?: string; percent?: number | null } | null
   queued?: number | null
   slots?: MetricsSlotCounts | null
-  queue?: unknown[]
+  queue?: QueueRow[] | null
   kv?: { used_tokens?: number | null; capacity_tokens?: number | null } | null
   preempted?: number | null
 }
@@ -54,6 +83,8 @@ export interface MetricsRequest {
   api?: string | null
   finish?: string | null
   time?: number | null
+  decode_tok_s?: number | null
+  output_tokens?: number | null
   n_ctx?: number | null
   reasoning_effort?: string | null
   vision_route?: string | null
@@ -68,14 +99,23 @@ export interface GpuReading {
   mem_total?: number | null
   /** Per-source VRAM split (experts, kv, ...); the KPI row sums `experts` + `kv`. */
   vram_parts?: Record<string, number> | null
+  util?: number | null
+  power?: number | null
+  power_limit?: number | null
+  temp?: number | null
+  pcie_gen?: number | null
+  pcie_width?: number | null
+  /** Expert slots resident on this card (the Memory Detail's per-GPU box). */
+  expert_slots?: number | null
   [key: string]: unknown
 }
 
 export interface MetricsHardware {
   gpus?: GpuReading[] | null
-  cpu?: unknown
+  cpu?: number | null
   ram_used?: number | null
   ram_total?: number | null
+  disk_read_mb?: number | null
   [key: string]: unknown
 }
 
@@ -146,17 +186,41 @@ export interface ModelEntry {
   [key: string]: unknown
 }
 
+/** One best-record row (best.decode / best.prefill). */
+export interface BestRecord {
+  id?: string
+  tok_s?: number | null
+  output_tokens?: number | null
+  read_tokens?: number | null
+  time?: number | null
+  [key: string]: unknown
+}
+
+/** The conversation cache as /metrics.conversation reports it. */
+export interface ConversationCache {
+  parked?: number | null
+  bytes?: number | null
+  evictions?: number | null
+  refused?: number | null
+  restored?: number | null
+  restored_ms?: number | null
+  [key: string]: unknown
+}
+
 export interface Metrics {
   engine: MetricsEngineInfo
   live: MetricsLive
   requests: MetricsRequest[]
   best: Record<string, unknown>
-  /** The expert cube's sampled experts; the renderer (Task 3) narrows it. */
-  experts_map: unknown
+  /** The expert cube's sampled experts (Task 3 narrows the renderer side). */
+  experts_map: ExpertsMap | null
   gaps: { engine_start?: number; [key: string]: unknown } | null
   started?: number
   totals?: MetricsTotals
-  conversation?: Record<string, unknown>
+  /** This worker's best eligible decode/prompt-read records (the Speed footer chips). */
+  best?: { decode?: BestRecord; prefill?: BestRecord } | null
+  /** The parked-conversation cache figures (the Slots KPI chip + Memory Detail box). */
+  conversation?: ConversationCache | null
   hardware?: MetricsHardware | null
   hardware_static?: MetricsHardwareStatic | null
   history?: MetricsHistory | null
@@ -196,6 +260,15 @@ export interface SlotRow {
   accept_pos?: unknown
   accept_hist?: unknown
   hit?: unknown
+  /** The last dispatched native command for this slot's decode (GEN/SGEN/BGEN). */
+  decode_mode?: string | null
+  /** Zero-based native slot index (the decode_mode tooltip carries it). */
+  native_slot?: number | null
+  request_id?: string | null
+  /** Image encoding route + the encoder's own time (not request wall time). */
+  vision_route?: string | null
+  vision_encode_ms?: number | null
+  reasoning_effort?: string | null
   [key: string]: unknown
 }
 
