@@ -24,6 +24,7 @@ from __future__ import annotations
 import copy
 import hashlib
 import json
+import math
 import os
 import re
 import shutil
@@ -34,10 +35,13 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from serve.engine.lora import NAME, AdapterError, Adapter, converted, parse_plan
+from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan
 
 DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
 SERVED = ("live", "testing")                 # adapter statuses the engine runs
+DEFAULT_R_CAP = 1024                         # the engine's --lora-r-cap default
+DEFAULT_ARENA_MIB = (256, 112)               # the engine's --lora-arena-mib default (CUDA0, CUDA1)
+PROTECTED_ALIASES = frozenset({"qwen4", "qwen4-35b-base", "qwen4-35b-uncen", "qwen4-ucen"})
 MAX_LORA = 29                                # the engine's adapter bits (bit 0 is ucen, 30 the RoPE profile)
 CHECK_EVERY_S = 6 * 3600
 CHECK_WAIT_S = 120.0                         # an update or add that arrives during a revision check waits this long for it to end
@@ -143,7 +147,159 @@ def registry_auto_choices(registry=None) -> list[tuple[str, str]]:
             and a.get("routing_mode") not in SKIP_AUTO]
 
 
+def _flag_value(args, flag: str):
+    """The last value of an engine flag in `args` (`--flag value` or `--flag=value`), else None."""
+    out = None
+    args = list(args or [])
+    for i, a in enumerate(args):
+        if not isinstance(a, str):
+            continue
+        if a == flag and i + 1 < len(args) and isinstance(args[i + 1], str):
+            out = args[i + 1]
+        elif a.startswith(flag + "="):
+            out = a[len(flag) + 1:]
+    return out
+
+
+def _int_flag(args, flag: str, default: int) -> int:
+    value = _flag_value(args, flag)
+    try:
+        n = int(value)
+    except (TypeError, ValueError):
+        return default
+    return n if n > 0 else default
+
+
+def alias_modules(entry: dict) -> set[str]:
+    """The module names an adapter targets, from its registry `targets` text (e.g. "lm_head×1, q_proj×10")."""
+    if entry.get("kind") == "ucen":
+        return set()
+    text = entry.get("targets")
+    if not isinstance(text, str):
+        return set()
+    out = set()
+    for part in re.split(r"[,;]", text):
+        part = part.strip()
+        if not part:
+            continue
+        name = re.split(r"[×*]", part, maxsplit=1)[0].strip()
+        if re.fullmatch(r"[A-Za-z0-9_]+(?:\.[A-Za-z0-9_]+)*", name):
+            out.add(name)
+    return out
+
+
+def base_alias_name(reg: dict) -> str | None:
+    """The model's base alias: the first live, listed alias with no adapters (else the first alias)."""
+    return next((n for n, a in reg.get("aliases", {}).items()
+                 if not a.get("adapters") and a.get("status") == "live" and not a.get("hidden")), None) \
+        or next(iter(reg.get("aliases", {})), None)
+
+
+def alias_protection(reg: dict, name: str) -> str | None:
+    """Why the Aliases page may not edit or delete `name` (None: it may): base/internal/canary/hidden aliases stay as they are."""
+    al = reg.get("aliases", {}).get(name)
+    if al is None:
+        return None
+    if name in PROTECTED_ALIASES:
+        return "a protected base alias"
+    if name == base_alias_name(reg):
+        return "the model's base alias"
+    if name.startswith("canary-"):
+        return "a canary alias"
+    if al.get("status") not in SERVED:
+        return f"a {al.get('status') or 'not served'} alias"
+    if al.get("hidden") and al.get("status") != "testing":     # a hidden live alias (internal/canary); testing aliases stay editable
+        return "a hidden alias"
+    if al.get("routing_mode") in ("internal", "auto", "fallback") or not al.get("adapters"):
+        return "a base/internal alias"
+    return None
+
+
+def parse_prompts(text: str, n: int) -> list[str]:
+    """N short test prompts from the base model's answer: a JSON array (possibly fenced), else one per line."""
+    raw = (text or "").strip()
+    if not raw:
+        return []
+    if raw.startswith("```"):
+        lines = raw.splitlines()
+        if lines and lines[0].startswith("```"):
+            lines = lines[1:]
+        if lines and lines[-1].strip().startswith("```"):
+            lines = lines[:-1]
+        raw = "\n".join(lines).strip()
+    items = None
+    try:
+        obj = json.loads(raw)
+        if isinstance(obj, list):
+            items = obj
+    except (ValueError, TypeError):
+        pass
+    if items is None:
+        lo, hi = raw.find("["), raw.rfind("]")
+        if lo >= 0 and hi > lo:
+            try:
+                obj = json.loads(raw[lo:hi + 1])
+                if isinstance(obj, list):
+                    items = obj
+            except (ValueError, TypeError):
+                pass
+    if items is None:
+        items = []
+        for line in raw.splitlines():
+            line = line.strip()
+            line = re.sub(r"^(?:[-*•]|\d+[.)])\s*", "", line).strip()
+            line = line.strip(" \t\"'")
+            if line and not line.startswith("[") and not line.startswith("]"):
+                items.append(line)
+    out = []
+    for item in items:
+        if isinstance(item, str):
+            item = " ".join(item.split()).strip(" \t\"'")
+            if item:
+                out.append(item)
+        if len(out) >= n:
+            break
+    return out
+
+
 # ---- the engine's LORA status ----
+
+def _status_obj(lines: list[str]) -> dict:
+    text = " ".join(l.strip() for l in lines if l.strip())
+    try:
+        obj = json.loads(text)
+        rows = obj["adapters"]
+        if not isinstance(rows, list):
+            raise TypeError
+        return obj
+    except (ValueError, KeyError, TypeError):
+        raise ValueError(f"the engine's LORA status is not {{\"adapters\": [...]}}: {text[:120]!r}") from None
+
+
+def parse_pool(lines: list[str]) -> tuple[dict[str, dict], list[dict]]:
+    """The engine's `LORA` reply as (adapters, arena). `adapters` is `parse_status`; `arena` is the reported per-card arena
+    (`{"dev", "total_mib", "free_mib"}`; [] when the engine has not carved it or a fake omits it)."""
+    obj = _status_obj(lines)
+    out = {}
+    for r in obj["adapters"]:
+        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("bit"), int):
+            raise ValueError(f"the engine's LORA status has an adapter without name and bit: {str(r)[:120]!r}")
+        out[r["name"]] = {"bit": r["bit"], "state": str(r.get("state")), "pinned": bool(r.get("pinned")), "hidden": bool(r.get("hidden")),
+                          "runnable": bool(r.get("runnable")), "bytes": r.get("bytes"), "devices": str(r.get("devices") or ""),
+                          "mapped": mapped_bytes(r.get("devices")), "idle_s": r.get("idle_s"), "loads": r.get("loads"),
+                          "load_ms": r.get("last_load_ms"), "wait_ms": r.get("wait_ms")}
+    arena = []
+    for a in obj.get("arena") or []:
+        if not isinstance(a, dict) or not isinstance(a.get("dev"), int) or isinstance(a.get("dev"), bool):
+            continue
+        total = a.get("total_mib")
+        if isinstance(total, bool) or not isinstance(total, (int, float)) or not math.isfinite(total) or total < 0:
+            continue
+        free = a.get("free_mib")
+        arena.append({"dev": a["dev"], "total_mib": total,
+                      "free_mib": free if isinstance(free, (int, float)) and not isinstance(free, bool) and math.isfinite(free) else None})
+    return out, arena
+
 
 def parse_status(lines: list[str]) -> dict[str, dict]:
     """The engine's `LORA` reply (one line, `LORA ` stripped: {"lazy", "idle_s", "graph_drops", "adapters": [{name, bit, state
@@ -151,29 +307,22 @@ def parse_status(lines: list[str]) -> dict[str, dict]:
     src/models/qwen4exp/serve/README.md, "The LoRA adapter pool") -> {name: {bit, state, pinned, hidden, runnable, bytes, mapped, devices,
     idle_s, loads, load_ms, wait_ms}}. `bytes` is the size of the adapter's tables (also when unloaded), `mapped` the VRAM it holds now: the
     sum of the `mapped` of `devices` ("dev:mapped/bytes,..."; None when the engine reports no devices). ValueError for any other shape."""
-    text = " ".join(l.strip() for l in lines if l.strip())
-    try:
-        obj = json.loads(text)
-        rows = obj["adapters"]
-        if not isinstance(rows, list):
-            raise TypeError
-    except (ValueError, KeyError, TypeError):
-        raise ValueError(f"the engine's LORA status is not {{\"adapters\": [...]}}: {text[:120]!r}") from None
-    out = {}
-    for r in rows:
-        if not isinstance(r, dict) or not isinstance(r.get("name"), str) or not isinstance(r.get("bit"), int):
-            raise ValueError(f"the engine's LORA status has an adapter without name and bit: {str(r)[:120]!r}")
-        out[r["name"]] = {"bit": r["bit"], "state": str(r.get("state")), "pinned": bool(r.get("pinned")), "hidden": bool(r.get("hidden")),
-                          "runnable": bool(r.get("runnable")), "bytes": r.get("bytes"), "devices": str(r.get("devices") or ""),
-                          "mapped": mapped_bytes(r.get("devices")), "idle_s": r.get("idle_s"), "loads": r.get("loads"),
-                          "load_ms": r.get("last_load_ms"), "wait_ms": r.get("wait_ms")}
-    return out
+    return parse_pool(lines)[0]
 
 
 def mapped_bytes(devices) -> int | None:
     """The VRAM an adapter holds now, from the status `devices` text "dev:mapped/bytes,..." (None without devices)."""
     found = re.findall(r"(\d+):(\d+)/(\d+)", devices) if isinstance(devices, str) else []
     return sum(int(m) for _, m, _ in found) if found else None
+
+
+def device_bytes(devices) -> dict[int, int]:
+    """Each card's table bytes, from the status `devices` text "dev:mapped/bytes,..."."""
+    found = re.findall(r"(\d+):(\d+)/(\d+)", devices) if isinstance(devices, str) else []
+    out = {}
+    for dev, _, total in found:
+        out[int(dev)] = out.get(int(dev), 0) + int(total)
+    return out
 
 
 def info_lora(status: dict[str, dict]) -> str:
@@ -232,12 +381,12 @@ def hf_json(url: str, timeout: float = 15.0):
 
 
 def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
-    """The canary's `ask(model, prompt)`: one greedy, thinking-off chat completion to this server's own port; its text."""
+    """`ask(model, prompt, max_tokens=CANARY_TOKENS)`: one greedy, thinking-off chat completion to this server's own port; its text."""
     import http.client
 
-    def ask(model: str, prompt: str) -> str:
+    def ask(model: str, prompt: str, max_tokens: int = CANARY_TOKENS) -> str:
         body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
-                           "max_tokens": CANARY_TOKENS, "reasoning_effort": "none"})
+                           "max_tokens": int(max_tokens), "reasoning_effort": "none"})
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})}
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
         try:
@@ -254,17 +403,20 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
 
 class LoraLibrary:
     """`engine`: has `.info` and `.lora_command(text, timeout)`. `replan(plan, kv)` installs an alias table (service_core.replan_lora);
-    `plan()`/`kv()` read the live ones. `ask(model, prompt)` answers a greedy chat completion for the canary. `geometry()` is the
-    model's Geometry and `cache` the converted-file cache (as server.lora_words). `fetch(repo, sha, files, dest)`, `audit(dir)`
-    and `gguf(file, dest_dir, geometry, rslora)` are serve.engine.lora_audit / lora_gguf (looked up when first needed); `pack()` is
-    the model's lora_audit.Pack (the audit's norms), None without."""
+    `plan()`/`kv()` read the live ones. `ask(model, prompt, max_tokens=)` answers a greedy chat completion for the canary and
+    test-prompt helper. `geometry()` is the model's Geometry and `cache` the converted-file cache (as server.lora_words).
+    `fetch(repo, sha, files, dest)`, `audit(dir)` and `gguf(file, dest_dir, geometry, rslora)` are serve.engine.lora_audit / lora_gguf
+    (looked up when first needed); `pack()` is the model's lora_audit.Pack (the audit's norms), None without.
+    `engine_args`: the engine's command line (for `--lora-r-cap` / `--lora-arena-mib`), else the engine object's `spawn` args."""
 
     def __init__(self, path: str, engine=None, *, replan=None, plan=None, kv=None, ask=None, geometry=None, cache=None,
-                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S):
+                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S,
+                 engine_args=None):
         self.path, self.engine, self.every_s, self.check_wait_s = path, engine, every_s, check_wait_s
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
         self._ask, self._geometry, self.cache = ask, geometry, cache
         self._fetch, self._audit, self._gguf, self._pack, self._http, self._convert, self._clock = fetch, audit, gguf, pack, http, convert, clock
+        self._engine_args = list(engine_args) if engine_args is not None else None
         self.models_dir = Path(path).parent
         self._op, self._rw, self.operation = threading.Lock(), threading.RLock(), None
         self.checked_at, self._seq, self._stop = None, 0, threading.Event()
@@ -298,6 +450,7 @@ class LoraLibrary:
             rows.append({"id": ident, "status": e.get("status"), "kind": e.get("kind"), "load": e.get("load"), "about": e.get("about") or "",
                          "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
+                         "targets": e.get("targets") or "", "engine_bytes": e.get("engine_bytes"),
                          "revision": src.get("revision") or "", "engine_name": name, "rank": e.get("rank"), "license": e.get("license") or "",
                          "engine": {"state": state, "bit": None if eng is None else eng["bit"],
                                     "vram_bytes": None if eng is None else eng["bytes"] if eng["mapped"] is None else eng["mapped"],
@@ -310,6 +463,362 @@ class LoraLibrary:
                          "update": {"available": bool(upd.get("available")), "latest": upd.get("latest"),
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
         return {"registry": self.path, "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "adapters": rows}
+
+    # -- aliases (the console's Aliases page) --
+    def _args(self) -> list:
+        if self._engine_args is not None:
+            return list(self._engine_args)
+        if self.engine is not None:
+            spawn = getattr(self.engine, "spawn", None)
+            if isinstance(spawn, (tuple, list)) and len(spawn) > 1 and isinstance(spawn[1], (tuple, list)):
+                return list(spawn[1])
+            args = getattr(self.engine, "args", None)
+            if isinstance(args, (tuple, list)):
+                return list(args)
+        return []
+
+    def r_cap(self) -> int:
+        """The engine's live `--lora-r-cap` (engine info, else the engine command line, else its 1024 default)."""
+        info = getattr(self.engine, "info", None) or {}
+        for key in ("lora_r_cap", "lora-r-cap"):
+            value = info.get(key)
+            if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+                return value
+            if isinstance(value, str) and value.isdigit() and int(value) > 0:
+                return int(value)
+        return _int_flag(self._args(), "--lora-r-cap", DEFAULT_R_CAP)
+
+    def _pool(self) -> tuple[dict[str, dict], list[dict]]:
+        if self.engine is None or not hasattr(self.engine, "lora_command"):
+            return {}, []
+        try:
+            return parse_pool(self.engine.lora_command("LORA", 15.0))
+        except (OSError, ValueError, RuntimeError, TimeoutError):
+            return {}, []
+
+    def _alias_row(self, reg: dict, name: str, plan=None) -> dict:
+        al = reg["aliases"][name]
+        status = al.get("status")
+        ads = list(al.get("adapters") or [])
+        live = set(getattr(plan, "aliases", {}) or {}) if plan is not None else set()
+        served = status in SERVED and (name in live if live else True)
+        return {"name": name, "adapters": ads, "display": al.get("display") or "", "purpose": al.get("purpose") or "",
+                "about": al.get("about") or "", "trigger": al.get("trigger") or "", "guard": al.get("guard") or "",
+                "status": status, "hidden": bool(al.get("hidden")) or status == "testing", "looped": al.get("looped") is True,
+                "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
+                "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
+                "defaults": al.get("defaults") or {}, "served": served, "protected": alias_protection(reg, name)}
+
+    def aliases(self) -> dict:
+        """The registry's aliases with their stacks, metadata and whether the running alias table serves them."""
+        reg = self.registry()
+        plan = self._plan()
+        rows = [self._alias_row(reg, name, plan) for name in reg["aliases"]]
+        _, arena = self._pool()
+        return {"aliases": rows, "base": base_alias_name(reg), "r_cap": self.r_cap(), "arena": arena}
+
+    @staticmethod
+    def _num_text(v):
+        return str(int(v)) if isinstance(v, float) and v.is_integer() else str(v)
+
+    def _alias_check(self, reg: dict, spec, name, *, creating: bool, current: dict | None) -> dict:
+        errors, warnings = [], []
+        if not isinstance(spec, dict):
+            return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
+        allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped"}
+        extra = sorted(set(spec) - allowed)
+        if extra:
+            errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
+        if not isinstance(name, str) or not NAME.fullmatch(name):
+            errors.append('name: letters, digits, "-", "_" or "."')
+        elif creating:
+            base = base_alias_name(reg)
+            if name in PROTECTED_ALIASES or (base and name == base) or name.startswith("canary-"):
+                errors.append(f"name {name!r}: a reserved base/internal/canary alias")
+            elif name in reg["aliases"]:
+                errors.append(f"name {name!r}: an alias with this name already exists")
+        else:
+            if current is None:
+                errors.append(f"alias {name!r} does not exist")
+            else:
+                prot = alias_protection(reg, name)
+                if prot:
+                    errors.append(f"alias {name!r} is {prot} and cannot be edited")
+        if "adapters" in spec:
+            ads = spec["adapters"]
+        elif current is not None:
+            ads = list(current.get("adapters") or [])
+        else:
+            ads = []
+        if not isinstance(ads, list) or not all(isinstance(x, str) for x in ads):
+            errors.append("adapters: a list of adapter ids")
+            ads = []
+        unique, seen = [], set()
+        for ident in ads:
+            if ident in seen:
+                errors.append(f"adapters: {ident!r} is listed twice")
+                continue
+            seen.add(ident)
+            unique.append(ident)
+            e = reg["adapters"].get(ident)
+            if e is None:
+                errors.append(f"adapter {ident!r} does not exist")
+            elif e.get("status") not in SERVED:
+                errors.append(f"adapter {ident!r} is not served (status {e.get('status')})")
+        lm_head, routed, ranks = [], [], {}
+        for ident in unique:
+            e = reg["adapters"].get(ident)
+            if e is None or e.get("status") not in SERVED or e.get("kind") == "ucen":
+                continue
+            mods = alias_modules(e)
+            if "lm_head" in mods:
+                lm_head.append(ident)
+            if any(m == "experts" or m.startswith("experts.") for m in mods):
+                routed.append(ident)
+            rank = e.get("rank")
+            if isinstance(rank, bool) or not isinstance(rank, (int, float)) or not math.isfinite(rank) or rank <= 0:
+                warnings.append(f"adapter {ident!r}: no rank in the registry; its packed rank was not checked")
+            elif not mods:
+                warnings.append(f"adapter {ident!r}: no target modules in the registry; its packed rank was not checked")
+            else:
+                for m in mods:
+                    ranks[m] = ranks.get(m, 0) + rank
+        if len(lm_head) > 1:
+            errors.append("at most one adapter targeting lm_head may be in a stack: " + ", ".join(lm_head))
+        if len(routed) > 1:
+            errors.append("at most one routed-expert adapter (targets experts.*) may be in a stack: " + ", ".join(routed))
+        r_cap = self.r_cap()
+        for m, total in sorted(ranks.items()):
+            if total > r_cap:
+                errors.append(f"packed rank for {m} is {self._num_text(total)}, over the engine's --lora-r-cap {r_cap}")
+        st, arena = self._pool()
+        if not arena:
+            warnings.append("the engine reports no LoRA arena; the stack's table fit was not checked")
+        else:
+            per_card = {a["dev"]: 0 for a in arena}
+            for ident in unique:
+                e = reg["adapters"].get(ident)
+                if e is None or e.get("status") not in SERVED or e.get("kind") == "ucen":
+                    continue
+                eng = st.get(engine_name(e, ident))
+                devs = device_bytes(eng.get("devices")) if isinstance(eng, dict) else {}
+                if devs:
+                    for dev, b in devs.items():
+                        if dev in per_card:
+                            per_card[dev] += b
+                        else:
+                            warnings.append(f"adapter {ident!r}: CUDA{dev} is not in the reported LoRA arena")
+                else:
+                    b = eng.get("bytes") if isinstance(eng, dict) else None
+                    if not isinstance(b, (int, float)) or isinstance(b, bool) or b <= 0:
+                        b = e.get("engine_bytes")
+                    if isinstance(b, (int, float)) and not isinstance(b, bool) and b > 0:
+                        if len(per_card) == 1:
+                            per_card[next(iter(per_card))] += int(b)
+                        else:
+                            for dev in per_card:
+                                per_card[dev] += int(b)
+                            warnings.append(f"adapter {ident!r}: per-card table bytes are not reported; counted on every card")
+                    else:
+                        warnings.append(f"adapter {ident!r}: table size is not reported; arena fit not checked")
+            for a in arena:
+                total_bytes = int(round(a["total_mib"] * 1048576))
+                used = per_card.get(a["dev"], 0)
+                if used > total_bytes:
+                    errors.append(f"the stack's tables need {used / 1048576:.1f} MiB on CUDA{a['dev']} but the LoRA arena holds {a['total_mib']:g} MiB")
+        vals = {}
+        for k in ("display", "purpose", "about", "trigger"):
+            if k in spec:
+                v = spec[k]
+                if v is None:
+                    v = ""
+                if not isinstance(v, str):
+                    errors.append(f"{k}: a string")
+                    v = ""
+                vals[k] = v
+            elif current is not None:
+                vals[k] = current.get(k) or ""
+            else:
+                vals[k] = "explicit alias only" if k == "trigger" else ""
+        status = spec.get("status", current.get("status") if current is not None else "live")
+        if status not in ("live", "testing"):
+            errors.append('status: "live" or "testing" (testing is hidden)')
+        hidden = status == "testing"
+        if "looped" in spec:
+            looped = spec["looped"]
+        elif current is not None and status == "live":
+            looped = current.get("looped") is True
+        else:
+            looped = False
+        if not isinstance(looped, bool):
+            errors.append("looped: true or false")
+            looped = False
+        elif looped:
+            if status != "live" or hidden:
+                errors.append("looped: only a live, listed alias can opt into :looped")
+            info = getattr(self.engine, "info", None) or {}
+            if "loop" in info and loop_info(info) < 2:
+                errors.append("looped: the engine was started without the loop (loop depth 1)")
+        entry = None
+        if creating:
+            entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],
+                     "status": status, "adapter_check": "OK", "routing_mode": "explicit", "auto_eligible": "no",
+                     "about": vals["about"] or vals["purpose"], "trigger": vals["trigger"], "guard": "",
+                     "defaults": {}, "looped": bool(looped), "prefill": "ucen" if "ucen" in unique else "base"}
+        elif current is not None:
+            entry = copy.deepcopy(current)
+            entry["adapters"] = list(unique)
+            entry["hidden"] = hidden
+            for k in ("display", "purpose", "about", "trigger"):
+                entry[k] = vals[k]
+            entry["status"] = status
+            entry["looped"] = bool(looped)
+            entry["prefill"] = "ucen" if "ucen" in unique else "base"
+        return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
+                "adapters": list(unique), "status": status, "hidden": hidden, "looped": bool(looped),
+                "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
+
+    def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:
+        reg = self.registry()
+        nm = name if name is not None else (spec.get("name") if isinstance(spec, dict) else None)
+        current = reg["aliases"].get(nm) if isinstance(nm, str) else None
+        if creating is None:
+            creating = True                                   # validate as a new alias unless the caller says it edits one
+        if creating:
+            nm = spec.get("name") if isinstance(spec, dict) else name
+            current = reg["aliases"].get(nm) if isinstance(nm, str) else None
+        chk = self._alias_check(reg, spec, nm, creating=creating, current=None if creating else current)
+        return {k: v for k, v in chk.items() if k != "entry"}
+
+    def _alias_write(self, kind: str, name: str, spec, creating: bool) -> dict:
+        if not self._op.acquire(blocking=False):
+            running = self.operation or {}
+            raise Busy(f"another operation is running ({running.get('kind')} {running.get('adapter')})")
+        try:
+            with self._rw:
+                reg = self.registry()
+                current = None if creating else reg["aliases"].get(name)
+                if not creating and current is None:
+                    raise Refused(f"no alias {name!r}")
+                if not creating and isinstance(spec, dict) and "name" in spec and spec["name"] != name:
+                    raise Refused("name: an alias cannot be renamed; create a new one and delete this one")
+                chk = self._alias_check(reg, spec, name, creating=creating, current=current)
+                if not chk["ok"]:
+                    raise Refused("; ".join(chk["errors"]))
+                newreg = copy.deepcopy(reg)
+                newreg["aliases"][name] = chk["entry"]
+                try:
+                    adapters, aliases = expand_registry(newreg)
+                    parse_plan(adapters, aliases)
+                except AdapterError as e:
+                    raise Refused(str(e)) from None
+                save_registry(self.path, newreg)
+                try:
+                    self._install(newreg)
+                except BaseException:
+                    save_registry(self.path, reg)
+                    try:
+                        self._install(reg)
+                    except BaseException:
+                        pass
+                    raise
+                return self._alias_row(newreg, name, self._plan())
+        finally:
+            self._op.release()
+
+    def create_alias(self, spec: dict) -> dict:
+        name = spec.get("name") if isinstance(spec, dict) else None
+        return self._alias_write("alias-add", name, spec, True)
+
+    def update_alias(self, name: str, spec: dict) -> dict:
+        return self._alias_write("alias-update", name, spec, False)
+
+    def delete_alias(self, name: str) -> dict:
+        if not self._op.acquire(blocking=False):
+            running = self.operation or {}
+            raise Busy(f"another operation is running ({running.get('kind')} {running.get('adapter')})")
+        try:
+            with self._rw:
+                reg = self.registry()
+                if name not in reg["aliases"]:
+                    raise Refused(f"no alias {name!r}")
+                prot = alias_protection(reg, name)
+                if prot:
+                    raise Refused(f"alias {name!r} is {prot} and cannot be deleted")
+                newreg = copy.deepcopy(reg)
+                del newreg["aliases"][name]
+                try:
+                    adapters, aliases = expand_registry(newreg)
+                    parse_plan(adapters, aliases)
+                except AdapterError as e:
+                    raise Refused(str(e)) from None
+                save_registry(self.path, newreg)
+                try:
+                    self._install(newreg)
+                except BaseException:
+                    save_registry(self.path, reg)
+                    try:
+                        self._install(reg)
+                    except BaseException:
+                        pass
+                    raise
+                return {"name": name, "deleted": True}
+        finally:
+            self._op.release()
+
+    def test_prompts(self, spec: dict, n: int = 5) -> dict:
+        """Ask the base alias (greedy, thinking off) for n short test prompts for an alias, from its and its adapters' text."""
+        if not isinstance(spec, dict):
+            raise Refused("send a JSON object")
+        if isinstance(n, bool) or not isinstance(n, int) or not 1 <= n <= 20:
+            raise Refused("n: a whole number from 1 to 20")
+        reg = self.registry()
+        name = spec.get("name")
+        if "adapters" in spec:
+            ads = spec.get("adapters")
+            if not isinstance(ads, list) or not all(isinstance(x, str) for x in ads):
+                raise Refused("adapters: a list of adapter ids")
+            for ident in ads:
+                e = reg["adapters"].get(ident)
+                if e is None or e.get("status") not in SERVED:
+                    raise Refused(f"adapter {ident!r} is not served")
+            meta = {k: spec.get(k) or "" for k in ("about", "purpose", "trigger", "display")}
+            display = spec.get("display") or name or "the alias"
+        else:
+            if not isinstance(name, str) or name not in reg["aliases"]:
+                raise Refused(f"no alias {name!r}")
+            al = reg["aliases"][name]
+            ads = list(al.get("adapters") or [])
+            meta = al
+            display = al.get("display") or name
+        lines = [f"Alias: {name}" + (f" ({display})" if display and display != name else "")]
+        for k in ("about", "purpose", "trigger"):
+            v = meta.get(k)
+            if isinstance(v, str) and v.strip():
+                lines.append(f"{k}: {v.strip()[:300]}")
+        for ident in ads:
+            e = reg["adapters"].get(ident) or {}
+            bits = [v.strip()[:240] for k in ("about", "reason", "notes") if isinstance((v := e.get(k)), str) and v.strip()]
+            if bits:
+                lines.append(f"- adapter {ident}: " + " | ".join(bits))
+        prompt = (f"Write exactly {n} short, varied user test prompts to compare the base model with an alias. "
+                  "Each prompt is one natural request that would show whether the alias's adapters change the answer. "
+                  f"Answer with only a JSON array of {n} strings, no commentary.\n\n" + "\n".join(lines))
+        base = self._base_alias(reg)
+        if not base:
+            raise Refused("the registry has no base alias to ask")
+        if self._ask is None:
+            raise RuntimeError("no ask: the library has no way to ask the model")
+        try:
+            text = self._ask(base, prompt, max_tokens=max(256, 96 * n))
+        except TypeError as e:
+            if "max_tokens" not in str(e):
+                raise
+            text = self._ask(base, prompt)
+        prompts = parse_prompts(text, n)
+        if not prompts:
+            raise RuntimeError("the base model returned no test prompts")
+        return {"alias": name, "base": base, "prompts": prompts}
 
     # -- one operation at a time --
     def start(self, kind: str, ident: str, fn) -> dict:

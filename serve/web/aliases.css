@@ -1,0 +1,99 @@
+/* Aliases tab: the alias table, the create/edit form, the validation messages and the side-by-side test chat.
+   Tokens from ui.css only; the table and confirm dialog reuse the LoRA tab's patterns. */
+#view-aliases { padding: var(--s4); }
+.al-bar { display: flex; align-items: center; gap: var(--s3); min-height: 32px; margin-bottom: var(--s3); flex-wrap: wrap; }
+.al-bar .btn { height: 32px; }
+.al-title { font: 600 var(--t-md)/1.3 var(--font-sans); color: var(--fg); }
+.al-status { font: 400 var(--t-sm)/1.3 var(--font-mono); color: var(--fg-3); }
+.al-status[data-s="err"] { color: var(--err); }
+.al-status:empty { display: none; }
+.al-grid { display: grid; gap: var(--s3); }
+.al-card { overflow-x: auto; }
+.al-table { width: 100%; border-collapse: collapse; font: 400 var(--t-md)/1.4 var(--font-sans); }
+.al-table th { padding: var(--s2) var(--s3); text-align: left; font: 500 var(--t-xs)/1.2 var(--font-sans); letter-spacing: .04em; text-transform: uppercase; color: var(--fg-3);
+  border-bottom: 1px solid var(--line); white-space: nowrap; }
+.al-table td { padding: var(--s2) var(--s3); vertical-align: top; border-bottom: 1px solid var(--line-soft); }
+.al-row:hover { background: var(--surface-2); }
+.al-name b { font: 600 var(--t-md)/1.3 var(--font-mono); color: var(--fg); }
+.al-about { max-width: 38ch; margin-top: 2px; font: 400 var(--t-sm)/1.4 var(--font-sans); color: var(--fg-3); overflow-wrap: anywhere; }
+.al-prot { margin-top: 3px; font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--fg-3); }
+.al-ads { max-width: 46ch; font: 400 var(--t-sm)/1.6 var(--font-mono); color: var(--fg-2); overflow-wrap: anywhere; }
+.al-ads .badge { margin: 1px 0; }
+.al-st { white-space: nowrap; }
+.al-st .badge { margin: 1px 0; }
+.al-flags { white-space: nowrap; }
+.al-flags .badge { margin: 1px 0; }
+.al-act { white-space: nowrap; }
+.al-act .btn { height: 26px; margin-inline-end: var(--s2); }
+.al-empty { padding: var(--s4); color: var(--fg-3); }
+
+.al-editor { margin-bottom: var(--s3); }
+.al-form { display: grid; gap: var(--s3); padding: var(--s3) var(--s4) var(--s4); }
+.al-fields { display: grid; gap: var(--s3); grid-template-columns: repeat(auto-fit, minmax(190px, 1fr)); }
+.al-fields label { display: flex; flex-direction: column; gap: 4px; font: 500 var(--t-xs)/1 var(--font-sans); color: var(--fg-3); }
+.al-fields input, .al-fields select { height: 30px; }
+.al-fields input[readonly] { opacity: .7; }
+.al-check { flex-direction: row !important; align-items: center; gap: 6px !important; align-self: end; height: 30px; }
+.al-check input { height: auto; }
+.al-adapters { display: grid; gap: var(--s2); padding: var(--s3); border: 1px solid var(--line-soft); border-radius: var(--r1); background: var(--surface-2); }
+.al-adapters-hd { display: flex; align-items: baseline; gap: var(--s2); flex-wrap: wrap; }
+.al-adapters-hd b { font: 600 var(--t-sm)/1.3 var(--font-sans); color: var(--fg); }
+.al-adapters-hd span { font: 400 var(--t-xs)/1.3 var(--font-mono); color: var(--fg-3); }
+.al-stack { display: grid; gap: var(--s1); }
+.al-stack-row { display: flex; align-items: center; gap: var(--s2); padding: var(--s1) var(--s2); border: 1px solid var(--line); border-radius: var(--r1); background: var(--surface); }
+.al-ord { display: inline-grid; place-items: center; width: 20px; height: 20px; flex: none; border: 1px solid var(--line); border-radius: var(--r1); font: 500 var(--t-xs)/1 var(--font-mono); color: var(--fg-3); }
+.al-stack-name { display: flex; flex-direction: column; min-width: 0; flex: 1; }
+.al-stack-name b { font: 600 var(--t-sm)/1.3 var(--font-mono); color: var(--fg); }
+.al-targets { font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--fg-3); overflow-wrap: anywhere; }
+.al-meta { flex: none; font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--fg-3); white-space: nowrap; }
+.al-stack-btns { display: flex; gap: 2px; flex: none; }
+.al-stack-btns .btn { width: 24px; height: 24px; padding: 0; }
+.al-picker { display: flex; gap: var(--s2); align-items: center; flex-wrap: wrap; }
+.al-picker select { flex: 1 1 260px; min-width: 0; }
+.al-picker .btn { height: 30px; }
+.al-msgs { display: grid; gap: 3px; }
+.al-msg { padding: 4px 8px; border-left: 2px solid var(--line); font: 400 var(--t-xs)/1.5 var(--font-mono); color: var(--fg-2); overflow-wrap: anywhere; }
+.al-msg.err { border-color: var(--err); color: var(--err); background: var(--err-soft); }
+.al-msg.warn { border-color: var(--warn); color: var(--warn); background: var(--warn-soft); }
+.al-msg.ok { border-color: var(--ok); color: var(--ok); }
+.al-actions { display: flex; justify-content: flex-end; gap: var(--s2); }
+
+.al-test { margin-top: var(--s3); }
+.al-test-controls { display: flex; align-items: flex-end; gap: var(--s3); flex-wrap: wrap; padding: var(--s3) var(--s4) 0; }
+.al-test-controls label { display: flex; flex-direction: column; gap: 4px; font: 500 var(--t-xs)/1 var(--font-sans); color: var(--fg-3); }
+.al-test-controls select { min-width: 180px; height: 30px; }
+.al-test-controls input[type="number"] { width: 76px; height: 30px; }
+.al-test-controls .btn { height: 30px; }
+.al-prompts { margin: var(--s3) var(--s4) 0; padding: var(--s3); border: 1px solid var(--line-soft); border-radius: var(--r1); background: var(--surface-2); }
+.al-prompts-hd { margin-bottom: var(--s2); font: 500 var(--t-xs)/1.2 var(--font-sans); text-transform: uppercase; letter-spacing: .04em; color: var(--fg-3); }
+.al-prompt-list { display: grid; gap: var(--s1); }
+.al-prompt { text-align: left; padding: 5px 8px; border: 1px solid var(--line); border-radius: var(--r1); background: var(--surface); color: var(--fg-2);
+  font: 400 var(--t-sm)/1.4 var(--font-sans); overflow-wrap: anywhere; }
+.al-prompt:hover { border-color: var(--accent-line); color: var(--fg); }
+.al-t-form { display: flex; gap: var(--s2); align-items: flex-end; padding: var(--s3) var(--s4) 0; }
+.al-t-form textarea { flex: 1; min-width: 0; resize: vertical; font: 400 var(--t-md)/1.45 var(--font-sans); }
+.al-t-form .btn { height: 30px; }
+.al-test-status { min-height: 18px; padding: 4px var(--s4) 0; font: 400 var(--t-xs)/1.4 var(--font-mono); color: var(--fg-3); }
+.al-test-status[data-s="err"] { color: var(--err); }
+.al-chat { display: grid; grid-template-columns: minmax(0, 1fr); gap: var(--s3); padding: var(--s3) var(--s4) var(--s4); }
+.al-chat[data-compare="true"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.al-col { min-width: 0; border: 1px solid var(--line-soft); border-radius: var(--r1); background: var(--surface-2); overflow: hidden; }
+.al-col-hd { padding: var(--s2) var(--s3); border-bottom: 1px solid var(--line-soft); font: 500 var(--t-xs)/1.3 var(--font-mono); color: var(--fg-3); overflow-wrap: anywhere; }
+.al-log { display: flex; flex-direction: column; gap: var(--s2); min-height: 120px; max-height: 420px; overflow: auto; padding: var(--s3); }
+.al-bubble { min-width: 0; overflow-wrap: anywhere; font: 400 var(--t-md)/1.5 var(--font-sans); }
+.al-user { align-self: flex-end; max-width: 92%; padding: 5px 9px; border: 1px solid var(--line-soft); border-radius: var(--r2) var(--r2) var(--r1) var(--r2); background: var(--surface); white-space: pre-wrap; }
+.al-assistant { display: flex; flex-direction: column; gap: var(--s1); }
+.al-think summary { cursor: pointer; color: var(--fg-3); font: 500 var(--t-xs)/1.6 var(--font-sans); list-style: none; width: fit-content; }
+.al-think summary::-webkit-details-marker { display: none; }
+.al-think summary::before { content: "▸"; display: inline-block; width: 1.1em; transition: transform var(--fast); }
+.al-think[open] > summary::before { transform: rotate(90deg); }
+.al-think-body { margin: var(--s1) 0 0; padding: 2px 0 2px var(--s3); border-left: 2px solid var(--line); color: var(--fg-2); max-height: 220px; overflow: auto; font-size: var(--t-sm); }
+.al-answer { min-width: 0; }
+
+@media (max-width: 860px) {
+  .al-bar { flex-wrap: wrap; }
+  .al-chat[data-compare="true"] { grid-template-columns: minmax(0, 1fr); }
+}
+@media (prefers-reduced-motion: reduce) {
+  #view-aliases *, #view-aliases *::before, #view-aliases *::after { animation: none !important; transition: none !important; }
+}

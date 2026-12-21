@@ -538,7 +538,8 @@ def lora_library_of(a, cfg: dict, svc, engine):
         cfg["lora_registry"], engine, replan=lambda plan, kv: replan_lora(svc, plan, kv), plan=lambda: svc.lora_plan,
         kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), geometry=lambda: model_geometry(a),
         cache=Path(cfg["log"]).parent / "lora",
-        pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"))
+        pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
+        engine_args=cfg.get("args"))
     lib.start_checks()
     return lib
 

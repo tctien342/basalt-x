@@ -15,6 +15,7 @@
 <link rel="stylesheet" href="web/monitor.css">
 <link rel="stylesheet" href="web/notes.css">
 <link rel="stylesheet" href="web/lora.css">
+<link rel="stylesheet" href="web/aliases.css">
 <link rel="stylesheet" href="web/chat.css">
 <script type="module" src="web/shell.js"></script>
 <script type="module" src="web/basalt-x.js"></script>
@@ -22,6 +23,7 @@
 <script type="module" src="web/notes.js"></script>
 <script type="module" src="web/lora.js"></script>
 <script type="module" src="web/md.js"></script>
+<script type="module" src="web/aliases.js"></script>
 <script type="module" src="web/chat.js"></script>
 </head>
 <body>
@@ -33,6 +35,7 @@
     <a class="shell-tab" role="tab" data-tab="monitor" aria-controls="view-monitor" href="./#monitor">API Monitor<span class="count" id="tab-count-monitor"></span></a>
     <a class="shell-tab" role="tab" data-tab="notes" aria-controls="view-notes" href="./#notes">Notes<span class="count" id="tab-count-notes"></span></a>
     <a class="shell-tab" role="tab" data-tab="lora" aria-controls="view-lora" href="./#lora">LoRA</a>
+    <a class="shell-tab" role="tab" data-tab="aliases" aria-controls="view-aliases" href="./#aliases">Aliases</a>
   </nav>
   <span class="grow"></span>
   <div class="shell-status">
@@ -273,6 +276,81 @@
   <dialog class="lr-confirm" id="lr-confirm" aria-labelledby="lr-confirm-text">
     <p id="lr-confirm-text"></p>
     <form method="dialog"><button type="button" class="btn" id="lr-confirm-no">Cancel</button><button type="submit" class="btn primary" value="yes">Update</button></form>
+  </dialog>
+</section>
+
+<!-- ============ Aliases ============ -->
+<section class="view" id="view-aliases" role="tabpanel" aria-label="Aliases">
+  <div class="al-bar">
+    <span class="al-title">Model aliases</span>
+    <span class="num" id="al-count"></span>
+    <span class="al-status" id="al-status" role="status"></span>
+    <span class="grow"></span>
+    <button type="button" class="btn" id="al-refresh">Refresh</button>
+    <button type="button" class="btn primary" id="al-new">+ New alias</button>
+  </div>
+  <section class="card al-editor" id="al-editor" aria-label="Alias editor" hidden>
+    <div class="hd"><b id="al-editor-title">New alias</b><span id="al-editor-mode"></span></div>
+    <form class="al-form" id="al-form">
+      <div class="al-fields">
+        <label>Name<input id="al-f-name" type="text" required pattern="[A-Za-z0-9._-]+" autocomplete="off" placeholder="qwen4-35b-my-mix"></label>
+        <label>Display<input id="al-f-display" type="text" autocomplete="off"></label>
+        <label>Status<select id="al-f-status"><option value="live">live</option><option value="testing">testing (hidden)</option></select></label>
+        <label class="al-check"><input id="al-f-looped" type="checkbox"> Opt into :looped</label>
+      </div>
+      <div class="al-adapters">
+        <div class="al-adapters-hd"><b>Adapter stack</b><span>Ordered; at most one lm_head adapter and one routed-expert adapter</span></div>
+        <div class="al-stack" id="al-stack"></div>
+        <div class="al-picker">
+          <select id="al-add-adapter" aria-label="Add adapter"></select>
+          <button type="button" class="btn" id="al-add-btn">Add adapter</button>
+        </div>
+      </div>
+      <div class="al-fields">
+        <label>Purpose<input id="al-f-purpose" type="text" autocomplete="off"></label>
+        <label>About<input id="al-f-about" type="text" autocomplete="off"></label>
+      </div>
+      <div class="al-msgs" id="al-msgs" role="status"></div>
+      <div class="al-actions">
+        <button type="button" class="btn" id="al-cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="al-save">Create alias</button>
+      </div>
+    </form>
+  </section>
+  <div class="al-grid">
+    <section class="card al-card al-list" aria-label="Aliases">
+      <div class="hd"><b>Aliases</b><span id="al-limits"></span></div>
+      <table class="al-table">
+        <thead><tr><th>Alias</th><th>Adapters</th><th>Status</th><th>Flags</th><th></th></tr></thead>
+        <tbody id="al-body"></tbody>
+      </table>
+      <p class="al-empty" id="al-empty" hidden>No aliases to show.</p>
+    </section>
+    <section class="card al-test" id="al-test" aria-label="Test alias">
+      <div class="hd"><b>Test</b><span id="al-test-meta">streams /v1/chat/completions</span></div>
+      <div class="al-test-controls">
+        <label>Alias<select id="al-t-alias"></select></label>
+        <label class="al-check"><input id="al-t-compare" type="checkbox"> Compare with base</label>
+        <label>Temperature<input id="al-t-temp" type="number" min="0" max="2" step="0.1" value="0.7"></label>
+        <button type="button" class="btn" id="al-t-prompts-btn">Generate test prompts from base</button>
+        <button type="button" class="btn" id="al-t-clear">Clear</button>
+      </div>
+      <div class="al-prompts" id="al-t-prompts" hidden></div>
+      <form class="al-t-form" id="al-t-form">
+        <textarea id="al-t-input" rows="2" placeholder="Prompt to test the alias" aria-label="Test prompt"></textarea>
+        <button type="submit" class="btn primary" id="al-t-send">Send</button>
+        <button type="button" class="btn" id="al-t-stop" hidden>Stop</button>
+      </form>
+      <div class="al-test-status" id="al-t-status" role="status"></div>
+      <div class="al-chat" id="al-t-chat" data-compare="false">
+        <div class="al-col" id="al-t-alias-col"><div class="al-col-hd" id="al-t-alias-hd">Alias</div><div class="al-log" id="al-t-alias-log"></div></div>
+        <div class="al-col" id="al-t-base-col" hidden><div class="al-col-hd" id="al-t-base-hd">Base</div><div class="al-log" id="al-t-base-log"></div></div>
+      </div>
+    </section>
+  </div>
+  <dialog class="lr-confirm" id="al-confirm" aria-labelledby="al-confirm-text">
+    <p id="al-confirm-text"></p>
+    <form method="dialog"><button type="button" class="btn" id="al-confirm-no">Cancel</button><button type="submit" class="btn primary" value="yes">Delete</button></form>
   </dialog>
 </section>
 

@@ -9,10 +9,10 @@ const vm = require("node:vm");
 const src = fs.readFileSync(path.join(__dirname, "../web/shell.js"), "utf8");
 const { routeOf, hrefOf, nextTheme, resolveTheme, TABS } = require("../web/shell.js");
 
-assert.deepEqual(TABS, ["overview", "monitor", "notes", "lora"]);
+assert.deepEqual(TABS, ["overview", "monitor", "notes", "lora", "aliases"]);
 // the hash wins
 for (const [p, h, want] of [["/", "#overview", "overview"], ["/", "#monitor", "monitor"], ["/", "#notes", "notes"], ["/", "#/notes", "notes"],
-  ["/", "#api-monitor", "monitor"], ["/", "#NOTES", "notes"], ["/notes", "#monitor", "monitor"], ["/api-monitor", "#overview", "overview"]])
+  ["/", "#api-monitor", "monitor"], ["/", "#NOTES", "notes"], ["/", "#aliases", "aliases"], ["/notes", "#monitor", "monitor"], ["/api-monitor", "#overview", "overview"]])
   assert.equal(routeOf(p, h), want, `${p}${h}`);
 // old URLs land on their tab
 for (const [p, want] of [["/", "overview"], ["", "overview"], ["/api-monitor", "monitor"], ["/monitor.html", "monitor"], ["/notes", "notes"],
@@ -97,11 +97,13 @@ assert.equal(p.events.filter(e => e[0] === "basalt:tab").length, tabEvents);
 p.links[2].l.keydown({ key: "ArrowRight", preventDefault() {} });
 assert.deepEqual(shown(p), ["view-lora"]);
 p.links[3].l.keydown({ key: "ArrowRight", preventDefault() {} });
+assert.deepEqual(shown(p), ["view-aliases"]);
+p.links[4].l.keydown({ key: "ArrowRight", preventDefault() {} });
 assert.deepEqual(shown(p), ["view-overview"]);
 p.links[0].l.keydown({ key: "ArrowLeft", preventDefault() {} });
+assert.deepEqual(shown(p), ["view-aliases"]);
+p.links[4].l.keydown({ key: "ArrowLeft", preventDefault() {} });
 assert.deepEqual(shown(p), ["view-lora"]);
-p.links[3].l.keydown({ key: "ArrowLeft", preventDefault() {} });
-assert.deepEqual(shown(p), ["view-notes"]);
 // theme button cycles and stores the choice
 p.theme.l.click(); assert.equal(p.store["basalt.theme"], "light"); assert.equal(p.root.dataset.theme, "light");
 assert.deepEqual(p.events.at(-1), ["basalt:theme", "light"]);
@@ -112,4 +114,5 @@ p = page("/api-monitor", "", "light");
 assert.deepEqual(shown(p), ["view-monitor"]); assert.equal(p.root.dataset.theme, "light");
 p = page("/monitor.html", "", null); assert.deepEqual(shown(p), ["view-monitor"]);
 p = page("/", "", null); assert.deepEqual(shown(p), ["view-overview"]);
+p = page("/", "#aliases", null); assert.deepEqual(shown(p), ["view-aliases"]); assert.equal(p.ctx.document.title, "BASALT-X · Aliases");
 console.log("ok");

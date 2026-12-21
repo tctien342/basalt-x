@@ -1,0 +1,417 @@
+"""The Aliases page's backend (serve.engine.lora_library + serve.api.lora): registry alias create / update / delete,
+live alias-table updates on a mock, validation (name, adapters, lm_head, routed experts, packed rank, arena, looped),
+the test-prompt helper, and the HTTP routes. No GPU, no engine process."""
+import copy
+import json
+import tempfile
+import threading
+import unittest
+from pathlib import Path
+
+from serve.api import lora as lora_api
+from serve.engine import lora, lora_library as ll
+
+
+def registry() -> dict:
+    def ad(ident, status="live", kind="lora", rank=32, targets="q_proj×10, o_proj×10", engine_bytes=1048576, **kw):
+        return {"status": status, "kind": kind, "load": "lazy", "path": f"/m/{ident}", "strength": 1.0,
+                "source": {"type": "hf", "repo": "o/r", "revision": "a" * 8, "subfolder": "", "format": "peft"},
+                "update": {"latest": None, "available": False}, "rank": rank, "targets": targets,
+                "engine_bytes": engine_bytes, "about": f"about {ident}", **kw}
+    def al(status, ads, **kw):
+        return {"status": status, "adapters": ads, "hidden": False, "display": "D", "purpose": "P", "about": "A",
+                "auto_eligible": "no", "routing_mode": "explicit", **kw}
+    return {"version": 1, "base": {"repo": "b/b"}, "adapters": {
+        "ucen": {"status": "live", "kind": "ucen", "load": "lazy", "source": {"type": "local", "format": "pack"}},
+        "multi": ad("multi", rank=64),
+        "pi-agent": ad("pi-agent", rank=32, targets="q_proj×10, shared_expert.down_proj×40"),
+        "lm-a": ad("lm-a", rank=32, targets="lm_head×1"),
+        "lm-b": ad("lm-b", rank=32, targets="lm_head×1"),
+        "film-a": ad("film-a", rank=16, targets="experts.down_proj×40, q_proj×10"),
+        "film-b": ad("film-b", rank=16, targets="experts.gate_up_proj×40, q_proj×10"),
+        "heavy-a": ad("heavy-a", rank=800, targets="q_proj×10"),
+        "heavy-b": ad("heavy-b", rank=900, targets="q_proj×10"),
+        "test": ad("test", status="testing", rank=8),
+        "plan": ad("plan", status="planned", rank=8),
+        "gone": ad("gone", status="removed", rank=8),
+    }, "aliases": {
+        "fam-base": al("live", [], routing_mode="fallback", auto_eligible="yes"),
+        "fam-multi": al("live", ["multi"], routing_mode="specialist"),
+        "fam-hidden": al("live", ["multi"], hidden=True, routing_mode="internal"),
+        "fam-test": al("testing", ["test"], hidden=True),
+        "fam-old": al("removed", ["gone"]),
+    }}
+
+
+class MockEngine:
+    def __init__(self, reg, arena=None):
+        self.reg, self.arena, self.calls = reg, arena, []
+        self.info = {"loop": 3}
+
+    def lora_command(self, text, timeout=0):
+        self.calls.append(text)
+        if text != "LORA":
+            raise ValueError("unexpected command")
+        rows = []
+        for i, (ident, e) in enumerate((k, v) for k, v in self.reg["adapters"].items() if v.get("status") in ll.SERVED):
+            name = ll.engine_name(e, ident)
+            bytes_ = 1000000 if ident != "heavy-b" else 900 * 1024 * 1024
+            rows.append({"name": name, "bit": i, "state": "unloaded", "pinned": False, "hidden": False, "runnable": True,
+                         "bytes": bytes_, "idle_s": 1.0, "loads": 0, "last_load_ms": 0.0, "wait_ms": 0.0,
+                         "modules": 1, "devices": f"0:0/{bytes_}", "kinds": "q"})
+        out = {"lazy": True, "idle_s": 600, "graph_drops": 0, "adapters": rows}
+        if self.arena is not None:
+            out["arena"] = self.arena
+        return [json.dumps(out)]
+
+
+class Holder:
+    def __init__(self, reg):
+        a, al = ll.expand_registry(reg)
+        self.plan, self.kv, self.history = lora.parse_plan(a, al), {}, []
+
+    def replan(self, plan, kv):
+        self.plan, self.kv = plan, kv
+        self.history.append(sorted(plan.aliases))
+
+
+class Base(unittest.TestCase):
+    def setUp(self):
+        self.tmp = Path(self.enterContext(tempfile.TemporaryDirectory()))
+        self.reg = registry()
+        self.path = str(self.tmp / "registry.json")
+        ll.save_registry(self.path, self.reg)
+        self.engine = MockEngine(self.reg)
+        self.holder = Holder(self.reg)
+        self.asked = []
+        self.answer = json.dumps(["Prompt one?", "Prompt two?", "Prompt three?"])
+        self.lib = self.make()
+
+    def make(self, arena=None, engine_args=None, answer=None, info=None):
+        eng = self.engine
+        if arena is not None:
+            eng.arena = arena
+        if info is not None:
+            eng.info = info
+        def ask(model, prompt, max_tokens=64):
+            self.asked.append((model, prompt, max_tokens))
+            return self.answer if answer is None else answer
+        lib = ll.LoraLibrary(self.path, eng, replan=self.holder.replan, plan=lambda: self.holder.plan,
+                             kv=lambda: self.holder.kv, ask=ask, engine_args=engine_args if engine_args is not None else ["--lora-r-cap", "1536"])
+        self.lib = lib
+        return lib
+
+
+class AliasList(Base):
+    def test_list_marks_served_and_protected(self):
+        d = self.lib.aliases()
+        rows = {r["name"]: r for r in d["aliases"]}
+        self.assertEqual(list(rows), list(self.reg["aliases"]))
+        self.assertEqual(d["r_cap"], 1536)
+        self.assertEqual(d["base"], "fam-base")
+        self.assertEqual(d["arena"], [])
+        self.assertTrue(rows["fam-base"]["protected"])
+        self.assertTrue(rows["fam-hidden"]["protected"])
+        self.assertEqual(rows["fam-hidden"]["protected"], "a hidden alias")
+        self.assertTrue(rows["fam-old"]["protected"])
+        self.assertIsNone(rows["fam-multi"]["protected"])
+        self.assertTrue(rows["fam-multi"]["served"])
+        self.assertEqual(rows["fam-multi"]["adapters"], ["multi"])
+        self.assertTrue(rows["fam-test"]["hidden"])
+        self.assertTrue(rows["fam-test"]["served"])
+        # a draft phase: the plan still has no owner-created alias
+        self.assertNotIn("new-alias", rows)
+
+    def test_r_cap_from_engine_info_and_engine_args(self):
+        self.assertEqual(self.lib.r_cap(), 1536)
+        self.lib._engine_args = ["--lora-r-cap=777"]
+        self.assertEqual(self.lib.r_cap(), 777)
+        self.engine.info = {"lora_r_cap": 640}
+        self.assertEqual(self.lib.r_cap(), 640)
+
+    def test_r_cap_from_engine_spawn_when_no_engine_args(self):
+        eng = self.engine
+        eng.spawn = ("basalt", ["--serve", "--lora-r-cap", "1536", "--lora-arena-mib", "320,160"], None, None, None)
+        lib = ll.LoraLibrary(self.path, eng)
+        self.assertEqual(lib.r_cap(), 1536)
+        eng.spawn = None
+        self.assertEqual(ll.LoraLibrary(self.path, eng).r_cap(), ll.DEFAULT_R_CAP)
+
+
+class Validation(Base):
+    def val(self, **over):
+        spec = {"name": "new-alias", "adapters": ["multi"], "display": "New", "purpose": "test", "about": "", "status": "live", "looped": False}
+        spec.update(over)
+        return self.lib.validate_alias(spec)
+
+    def test_ok(self):
+        v = self.val()
+        self.assertTrue(v["ok"], v)
+        self.assertEqual(v["errors"], [])
+        self.assertEqual(v["packed_rank"], {"q_proj": 64, "o_proj": 64})
+        self.assertEqual((v["status"], v["hidden"], v["looped"]), ("live", False, False))
+
+    def test_name_rules(self):
+        for bad in ("", "has space", "a/b", "colon:x", None, 3):
+            with self.subTest(name=bad):
+                self.assertFalse(self.val(name=bad)["ok"])
+        for reserved in ("qwen4", "qwen4-35b-base", "qwen4-35b-uncen", "qwen4-ucen", "fam-base", "canary-tmp"):
+            with self.subTest(name=reserved):
+                r = self.val(name=reserved)
+                self.assertFalse(r["ok"])
+                self.assertTrue(any("reserved" in e or "already exists" in e for e in r["errors"]), r["errors"])
+        self.assertFalse(self.val(name="fam-multi")["ok"])                    # unique
+
+    def test_adapters_must_exist_and_be_served(self):
+        for ads, why in ((["nope"], "does not exist"), (["plan"], "not served"), (["gone"], "not served"), (["multi", "multi"], "listed twice")):
+            with self.subTest(ads=ads):
+                r = self.val(adapters=ads)
+                self.assertFalse(r["ok"])
+                self.assertTrue(any(why in e for e in r["errors"]), r["errors"])
+        self.assertFalse(self.val(adapters="multi")["ok"])
+
+    def test_one_lm_head_and_one_routed_expert(self):
+        r = self.val(adapters=["lm-a", "lm-b"])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("lm_head" in e for e in r["errors"]), r["errors"])
+        self.assertTrue(self.val(adapters=["lm-a", "multi"])["ok"])
+        r = self.val(adapters=["film-a", "film-b"])
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("routed-expert" in e for e in r["errors"]), r["errors"])
+        self.assertTrue(self.val(adapters=["film-a", "multi"])["ok"])
+
+    def test_packed_rank_per_module(self):
+        r = self.val(adapters=["heavy-a", "heavy-b"])                        # 800 + 900 on q_proj, cap 1536
+        self.assertTrue(any("packed rank for q_proj is 1700" in e and "1536" in e for e in r["errors"]), r["errors"])
+        r2 = self.val(adapters=["heavy-a"])                                  # 800 only, both modules? targets q_proj
+        self.assertTrue(r2["ok"], r2)
+        # adapters on different modules do not add up
+        self.reg["adapters"]["only-o"] = dict(self.reg["adapters"]["multi"], targets="o_proj×10", rank=900)
+        ll.save_registry(self.path, self.reg)
+        self.assertTrue(self.val(adapters=["heavy-a", "only-o"])["ok"])
+
+    def test_arena_fit_when_known_and_warning_when_not(self):
+        self.engine.arena = [{"dev": 0, "total_mib": 1, "free_mib": 1}]
+        r = self.val(adapters=["multi", "pi-agent"])                          # 1 MB + 1 MB = 2 MB over 1 MiB
+        self.assertFalse(r["ok"])
+        self.assertTrue(any("need" in e and "CUDA0" in e and "arena holds 1 MiB" in e for e in r["errors"]), r["errors"])
+        self.engine.arena = [{"dev": 0, "total_mib": 10, "free_mib": 5}]
+        self.assertTrue(self.val(adapters=["multi", "pi-agent"])["ok"])
+        self.engine.arena = None
+        r = self.val(adapters=["multi", "pi-agent"])                          # no arena reported: warning only
+        self.assertTrue(r["ok"])
+        self.assertTrue(any("no LoRA arena" in w for w in r["warnings"]), r["warnings"])
+
+    def test_looped_opt_in(self):
+        self.assertFalse(self.val(adapters=["multi"], looped=True, status="testing")["ok"])
+        self.engine.info = {"loop": 1}
+        self.assertFalse(self.val(adapters=["multi"], looped=True)["ok"])
+        self.engine.info = {"loop": 3}
+        self.assertTrue(self.val(adapters=["multi"], looped=True)["ok"])
+        self.assertFalse(self.val(adapters=["multi"], looped="yes")["ok"])
+
+    def test_unknown_fields_and_status_values(self):
+        self.assertFalse(self.val(evil=1)["ok"])
+        self.assertFalse(self.val(status="planned")["ok"])
+        self.assertFalse(self.val(status="removed")["ok"])
+        self.assertFalse(self.val(display=3)["ok"])
+
+
+class Changes(Base):
+    def test_create_writes_registry_and_live_table(self):
+        row = self.lib.create_alias({"name": "qwen4-35b-mymix", "adapters": ["ucen", "multi", "pi-agent"],
+                                     "display": "My Mix", "purpose": "testing stack", "about": "my about", "status": "live", "looped": True})
+        self.assertEqual(row["name"], "qwen4-35b-mymix")
+        self.assertEqual(row["adapters"], ["ucen", "multi", "pi-agent"])
+        self.assertFalse(row["hidden"])
+        self.assertTrue(row["looped"])
+        self.assertTrue(row["served"])
+        reg = self.lib.registry()
+        al = reg["aliases"]["qwen4-35b-mymix"]
+        self.assertEqual((al["status"], al["hidden"], al["routing_mode"], al["auto_eligible"], al["prefill"], al["looped"]),
+                         ("live", False, "explicit", "no", "ucen", True))
+        self.assertEqual((al["display"], al["purpose"], al["about"]), ("My Mix", "testing stack", "my about"))
+        self.assertEqual(self.holder.plan.aliases["qwen4-35b-mymix"].adapters, ("ucen", "multi", "pi-agent"))
+        self.assertEqual(self.holder.plan.aliases["qwen4-35b-mymix"].looped, True)
+        v = lora.variants(self.holder.plan, {"loop": 3, "lora": "multi:r,pi-agent:r", "ucen": 1}, self.holder.kv, True, 3)
+        self.assertIn("qwen4-35b-mymix", v)
+        self.assertIn("qwen4-35b-mymix:looped", v)
+        self.assertEqual(v["qwen4-35b-mymix"].lora, (1 << 0) | (1 << 1))
+        backups = sorted(self.tmp.glob("registry.json.2*"))
+        self.assertEqual(len(backups), 1)
+        self.assertNotIn("qwen4-35b-mymix", backups[0].read_text())             # the backup is the pre-change file
+        self.lib.update_alias("qwen4-35b-mymix", {"display": "Renamed"})
+        backups = sorted(self.tmp.glob("registry.json.2*"))
+        self.assertTrue(len(backups) >= 2 and any("qwen4-35b-mymix" in b.read_text() for b in backups))
+
+    def test_create_testing_is_hidden_and_editable(self):
+        row = self.lib.create_alias({"name": "qwen4-35b-trial", "adapters": ["multi"], "status": "testing"})
+        self.assertTrue(row["hidden"])
+        self.assertEqual(row["status"], "testing")
+        self.assertTrue(row["served"])
+        self.assertIsNone(row["protected"])
+        al = self.lib.registry()["aliases"]["qwen4-35b-trial"]
+        self.assertTrue(al["hidden"])
+        self.assertTrue(self.holder.plan.aliases["qwen4-35b-trial"].hidden)
+        # editing the testing alias to live hides nothing and keeps it served
+        row = self.lib.update_alias("qwen4-35b-trial", {"adapters": ["multi", "ucen"], "status": "live", "looped": True})
+        self.assertFalse(row["hidden"])
+        self.assertTrue(row["looped"])
+        al = self.lib.registry()["aliases"]["qwen4-35b-trial"]
+        self.assertEqual((al["status"], al["hidden"], al["prefill"], al["looped"]), ("live", False, "ucen", True))
+        self.assertFalse(self.holder.plan.aliases["qwen4-35b-trial"].hidden)
+
+    def test_update_preserves_unknown_metadata_and_rejects_protected(self):
+        reg = self.lib.registry()
+        reg["aliases"]["fam-multi"]["defaults"] = {"temperature": 0.2}
+        reg["aliases"]["fam-multi"]["guard"] = "keep me"
+        ll.save_registry(self.path, reg)
+        row = self.lib.update_alias("fam-multi", {"adapters": ["pi-agent"], "display": "New D", "about": "New A"})
+        self.assertEqual(row["adapters"], ["pi-agent"])
+        al = self.lib.registry()["aliases"]["fam-multi"]
+        self.assertEqual((al["routing_mode"], al["auto_eligible"], al["defaults"], al["guard"], al["display"], al["about"]),
+                         ("specialist", "no", {"temperature": 0.2}, "keep me", "New D", "New A"))
+        self.assertEqual(self.holder.plan.aliases["fam-multi"].adapters, ("pi-agent",))
+        for name in ("fam-base", "fam-hidden", "fam-old"):
+            with self.subTest(name=name), self.assertRaises(ll.Refused):
+                self.lib.update_alias(name, {"adapters": ["multi"]})
+            with self.subTest(name=name), self.assertRaises(ll.Refused):
+                self.lib.delete_alias(name)
+        self.assertEqual(self.lib.registry()["aliases"]["fam-hidden"]["adapters"], ["multi"])
+
+    def test_update_validation_and_rename_refused(self):
+        with self.assertRaises(ll.Refused):
+            self.lib.update_alias("fam-multi", {"name": "fam-renamed", "adapters": ["multi"]})
+        with self.assertRaises(ll.Refused):
+            self.lib.update_alias("fam-multi", {"adapters": ["lm-a", "lm-b"]})
+        self.assertNotIn("fam-renamed", self.lib.registry()["aliases"])
+        self.assertEqual(self.lib.registry()["aliases"]["fam-multi"]["adapters"], ["multi"])
+        with self.assertRaises(ll.Refused):
+            self.lib.update_alias("no-such", {"adapters": ["multi"]})
+
+    def test_delete_writes_registry_and_live_table(self):
+        res = self.lib.delete_alias("fam-multi")
+        self.assertEqual(res, {"name": "fam-multi", "deleted": True})
+        self.assertNotIn("fam-multi", self.lib.registry()["aliases"])
+        self.assertNotIn("fam-multi", self.holder.plan.aliases)
+        self.assertEqual(self.lib.aliases()["base"], "fam-base")
+        with self.assertRaises(ll.Refused):
+            self.lib.delete_alias("fam-multi")
+
+    def test_one_operation_at_a_time(self):
+        gate = threading.Event()
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
+        for fn in (lambda: self.lib.create_alias({"name": "qwen4-35b-x", "adapters": ["multi"]}),
+                   lambda: self.lib.update_alias("fam-multi", {"adapters": ["multi"]}),
+                   lambda: self.lib.delete_alias("fam-multi")):
+            with self.assertRaises(ll.Busy):
+                fn()
+        gate.set()
+        self.lib.wait()
+        self.lib.create_alias({"name": "qwen4-35b-x", "adapters": ["multi"]})
+        self.assertIn("qwen4-35b-x", self.lib.registry()["aliases"])
+
+    def test_failed_live_install_rolls_registry_back(self):
+        before = self.lib.registry()
+        calls = []
+        def boom(plan, kv):
+            calls.append(sorted(plan.aliases))
+            if len(calls) == 1:
+                raise RuntimeError("replan failed")
+        self.lib._replan = boom
+        with self.assertRaisesRegex(RuntimeError, "replan failed"):
+            self.lib.create_alias({"name": "qwen4-35b-bad", "adapters": ["multi"]})
+        self.assertNotIn("qwen4-35b-bad", self.lib.registry()["aliases"])
+        self.assertEqual(self.lib.registry(), before)
+        self.assertEqual(len(calls), 2)                                        # rollback plan re-installed
+        self.assertNotIn("qwen4-35b-bad", calls[1])
+
+
+class Prompts(Base):
+    def test_prompts_ask_base_with_adapter_and_alias_text(self):
+        self.reg["adapters"]["multi"]["about"] = "multilingual fix about"
+        self.reg["aliases"]["fam-multi"]["about"] = "writer alias about"
+        self.reg["aliases"]["fam-multi"]["trigger"] = "prose tests"
+        ll.save_registry(self.path, self.reg)
+        r = self.lib.test_prompts({"name": "fam-multi"}, 2)
+        self.assertEqual(r["base"], "fam-base")
+        self.assertEqual(r["prompts"], ["Prompt one?", "Prompt two?"])
+        model, prompt, max_tokens = self.asked[0]
+        self.assertEqual(model, "fam-base")
+        self.assertIn("fam-multi", prompt)
+        self.assertIn("writer alias about", prompt)
+        self.assertIn("prose tests", prompt)
+        self.assertIn("multilingual fix about", prompt)
+        self.assertGreaterEqual(max_tokens, 256)
+
+    def test_prompts_draft_adapters_and_line_fallback(self):
+        self.answer = "```\n1. First prompt?\n2. Second prompt?\n- Third prompt?\n```"
+        r = self.lib.test_prompts({"name": "draft", "adapters": ["multi", "ucen"], "about": "draft about"}, 3)
+        self.assertEqual(r["prompts"], ["First prompt?", "Second prompt?", "Third prompt?"])
+        self.assertIn("draft about", self.asked[0][1])
+
+    def test_prompts_validation(self):
+        for bad in ({"name": "nope"}, {"name": "x", "adapters": ["plan"]}, {"name": "x", "adapters": "multi"}):
+            with self.subTest(bad=bad), self.assertRaises(ll.Refused):
+                self.lib.test_prompts(bad, 5)
+        for n in (0, 21, True, "5"):
+            with self.subTest(n=n), self.assertRaises(ll.Refused):
+                self.lib.test_prompts({"name": "fam-multi"}, n)
+        self.answer = "[]"
+        with self.assertRaisesRegex(RuntimeError, "no test prompts"):
+            self.lib.test_prompts({"name": "fam-multi"}, 5)
+
+
+class Api(Base):
+    def test_routes(self):
+        svc = type("S", (), {"lora_library": self.lib})()
+        code, body = lora_api.get(svc, "/v1/lora/aliases", {})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["base"], "fam-base")
+        self.assertEqual(lora_api.get(svc, "/v1/lora/aliases/x", {})[0], 404)
+        self.assertEqual(lora_api.get(type("S", (), {})(), "/v1/lora/aliases", {})[0], 404)
+        code, body = lora_api.post(svc, "/v1/lora/aliases", {"name": "qwen4-35b-api", "adapters": ["multi"], "status": "testing"})
+        self.assertEqual(code, 200)
+        self.assertIn("qwen4-35b-api", self.lib.registry()["aliases"])
+        self.assertEqual(lora_api.post(svc, "/v1/lora/aliases/validate", {"name": "qwen4-35b-api", "adapters": ["multi"], "creating": True})[1]["ok"], False)
+        self.assertEqual(lora_api.post(svc, "/v1/lora/aliases/validate", {"name": "qwen4-35b-new", "adapters": ["lm-a", "lm-b"], "creating": True})[1]["ok"], False)
+        code, body = lora_api.post(svc, "/v1/lora/aliases/qwen4-35b-api", {"adapters": ["multi", "pi-agent"], "status": "live"})
+        self.assertEqual(code, 200)
+        self.assertEqual(body["alias"]["adapters"], ["multi", "pi-agent"])
+        self.assertEqual(lora_api.post(svc, "/v1/lora/aliases/nope", {"adapters": ["multi"]})[0], 404)
+        self.assertEqual(lora_api.post(svc, "/v1/lora/aliases/fam-base/delete", {})[0], 400)
+        self.assertEqual(lora_api.post(svc, "/v1/lora/aliases/qwen4-35b-api/delete", {})[0], 200)
+        self.assertNotIn("qwen4-35b-api", self.lib.registry()["aliases"])
+        code, body = lora_api.post(svc, "/v1/lora/aliases/test-prompts", {"name": "fam-multi", "n": 3})
+        self.assertEqual((code, body["prompts"]), (200, ["Prompt one?", "Prompt two?", "Prompt three?"]))
+        self.assertEqual(lora_api.post(svc, "/v1/lora/aliases/test-prompts", {"name": "fam-multi", "n": 0})[0], 400)
+
+    def test_busy_is_409(self):
+        svc = type("S", (), {"lora_library": self.lib})()
+        gate = threading.Event()
+        self.lib.start("update", "multi", lambda step: gate.wait(5))
+        code, body = lora_api.post(svc, "/v1/lora/aliases", {"name": "qwen4-35b-busy", "adapters": ["multi"]})
+        self.assertEqual(code, 409)
+        self.assertIn("another operation", body["error"]["message"])
+        gate.set()
+        self.lib.wait()
+
+    def test_owns_aliases(self):
+        self.assertTrue(lora_api.owns("/v1/lora/aliases") and lora_api.owns("/v1/lora/aliases/x/delete") and lora_api.owns("/v1/lora/aliases/test-prompts"))
+
+
+class PoolParsing(unittest.TestCase):
+    def test_parse_pool_arena(self):
+        line = json.dumps({"lazy": True, "adapters": [], "arena": [
+            {"dev": 0, "total_mib": 320, "free_mib": 100.5, "owners": []},
+            {"dev": 1, "total_mib": 160, "free_mib": 50},
+            {"dev": "x", "total_mib": 5}, {"dev": 0, "total_mib": True}]})
+        st, arena = ll.parse_pool([line])
+        self.assertEqual(st, {})
+        self.assertEqual(arena, [{"dev": 0, "total_mib": 320, "free_mib": 100.5}, {"dev": 1, "total_mib": 160, "free_mib": 50}])
+        self.assertEqual(ll.parse_status([line]), {})
+        self.assertEqual(ll.device_bytes("0:0/18874368,1:0/12582912"), {0: 18874368, 1: 12582912})
+
+
+if __name__ == "__main__":
+    unittest.main()
