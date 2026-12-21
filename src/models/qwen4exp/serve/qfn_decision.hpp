@@ -22,6 +22,7 @@ struct DecisionRoot {
     RootLayout layout;
     bool ucen = false;                                 ///< read with the ucen projection and
     uint32_t lora = 0;                                 ///< this LoRA mask (the slot's settings at capture): a pass takes one setting
+    basalt::model::LoraWeights lora_w;                 ///< ... and its per-adapter weights
     bool pinned = false;                               ///< `blob` is page-locked: the passes read its GDN rows from the device
     mutable uint64_t stamp = 0;                        ///< when it was captured or last found for a prompt (the engine's decision clock): the oldest goes first
     DecisionRoot() = default;

@@ -141,6 +141,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             h_tok_[t] = tokens[t];
             if (ucen_rows_h_) ucen_rows_h_[t] = sf.ucen;
             if (lora_rows_h_) lora_rows_h_[t] = sf.lora | piece_bits;
+            if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) fs[sg];
             if (wide_rows_h_) wide_rows_h_[t] = sf.wide;
             qsa_step_fill(h_step_ + t * kStepCount, pos, s);
             const int32_t rope_pos = basalt::kernels::rope_word((int32_t) pos + ((size_t) fs[sg] < slot_rope_off_.size() ? slot_rope_off_[(size_t) fs[sg]] : 0), sf.rope_prof);
@@ -170,6 +171,7 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
         h_tok_[t] = 0;
         if (ucen_rows_h_) ucen_rows_h_[t] = 0;
         if (lora_rows_h_) lora_rows_h_[t] = 0;
+        if (lora_slots_h_) lora_slots_h_[t] = 0;
         if (wide_rows_h_) wide_rows_h_[t] = 0;
         int32_t* st = h_step_ + t * kStepCount;
         st[kStepPos] = 0;

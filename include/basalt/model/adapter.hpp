@@ -337,6 +337,7 @@ public:
         int64_t mark = 0;
         bool ucen = false;   ///< read with the ucen projection ...
         uint32_t lora = 0;   ///< ... and this LoRA mask (the decision arms are adapters): a pass takes prompts of one setting only
+        const float* lora_w = nullptr;   ///< ... and their per-adapter weights (kLoraAdapters floats; null: 1.0)
     };
     struct DecisionPick {
         int32_t pick = 0;
@@ -360,8 +361,9 @@ public:
     }
     virtual int decision_batch() const { return 0; }
     virtual int64_t decision_rows() const { return 0; }
-    virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
-        (void) ids; (void) n; (void) mark; (void) ucen; (void) lora;
+    virtual bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                               const float* lora_w = nullptr) const {
+        (void) ids; (void) n; (void) mark; (void) ucen; (void) lora; (void) lora_w;
         return false;
     }
     virtual Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
@@ -546,8 +548,9 @@ public:
     virtual uint32_t lora_kv_mask() const { return 0; }
     /// The LoRA adapters (one bit per --lora) a request may name; 0 without any.
     virtual uint32_t lora_runnable() const { return 0; }
-    /// The adapters this session's rows apply from now on (a subset of lora_runnable()).
-    virtual void set_lora(uint32_t) {}
+    /// The adapters this session's rows apply from now on (a subset of lora_runnable()), with their per-request factors
+    /// (32 floats in adapter-bit order, kernels/lora_weights.hpp; null: every weight 1.0).
+    virtual void set_lora(uint32_t, const float* = nullptr) {}
     // ---- the LoRA pool (`--lora-lazy`; qwen4exp serve/lora_pool.hpp): adapters loaded on demand, unloaded when idle, added and retired live.
     /// The adapters this slot's rows apply now (what set_lora gave): the program layer ORs those of the running slots into `busy`.
     virtual uint32_t lora_mask() const { return 0; }

@@ -103,6 +103,7 @@ struct ConversationView {
     const std::vector<ConversationImageKey>& images;
     const std::vector<ConversationCheckpoint>& checkpoints;
     uint32_t cvec;
+    uint32_t wtag = 0;   // adapter-weight identity tag (0: all weights 1.0)
 };
 bool conversation_snapshot_bytes(const ConversationView& view, const SessionState& session,
                                  const ModelGeometry& g, const QsaState& draft, size_t& bytes, std::string& error);

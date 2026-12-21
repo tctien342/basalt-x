@@ -83,7 +83,9 @@ bool Prefill::Run::Chunk::Experts::Group::xl_gu(size_t j0, int ngx, int64_t r0, 
         xl_sl.slice[q] = x.slices + (size_t) q * sb;
     }
     xl_sl.rel[ngx] = (int) nr;
-    if (!xlpf::gu(xl_sl, x.xq, m.src_dev + r0, m.GU + r0 * 2 * FF, nr, x.t.s_gu[x.tab], (int) N, (int) FF, x.t.rank, m.cs)) {
+    const int wbit = __builtin_ctz(x.t.mask[x.tab]);
+    const float w_gu = owner.lora_w_.w[(size_t) wbit] == 0.0f ? 0.0f : owner.lora_w_.w[(size_t) wbit];
+    if (!xlpf::gu(xl_sl, x.xq, m.src_dev + r0, m.GU + r0 * 2 * FF, nr, x.t.s_gu[x.tab] * w_gu, (int) N, (int) FF, x.t.rank, m.cs)) {
         err = "prefill: cannot launch the expert adapter's gate/up";
         return false;
     }
@@ -93,7 +95,9 @@ bool Prefill::Run::Chunk::Experts::Group::xl_gu(size_t j0, int ngx, int64_t r0, 
 // after the group's down product: Dm rows += the down delta on the f32 SwiGLU rows (the same slices)
 bool Prefill::Run::Chunk::Experts::Group::xl_dn(int64_t r0, int64_t nr) {
     XlPf& x = m.xl;
-    if (!xlpf::dn(xl_sl, m.H + r0 * FF, m.Dm + r0 * N, nr, x.t.s_dn[x.tab], (int) N, (int) FF, x.t.rank, m.cs)) {
+    const int wbit = __builtin_ctz(x.t.mask[x.tab]);
+    const float w_dn = owner.lora_w_.w[(size_t) wbit] == 0.0f ? 0.0f : owner.lora_w_.w[(size_t) wbit];
+    if (!xlpf::dn(xl_sl, m.H + r0 * FF, m.Dm + r0 * N, nr, x.t.s_dn[x.tab] * w_dn, (int) N, (int) FF, x.t.rank, m.cs)) {
         err = "prefill: cannot launch the expert adapter's down";
         return false;
     }

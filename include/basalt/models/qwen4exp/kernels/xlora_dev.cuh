@@ -115,7 +115,7 @@ __device__ inline void xl_dy_entry(const uint8_t* slice, const float* h, float* 
 constexpr int kXlMaxRows = 4;
 
 template<class Rows>
-__device__ inline void xl_gu_rows(const uint8_t* slice, int m, const Rows& R, float s_gu, int H, int I, int r) {
+__device__ inline void xl_gu_rows(const uint8_t* slice, int m, const Rows& R, const float* row_scale, float s_gu, int H, int I, int r) {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nw = (int) blockDim.x >> 5;
     const int nb = H / 32;
     const int8_t* aq = reinterpret_cast<const int8_t*>(slice);
@@ -179,7 +179,8 @@ __device__ inline void xl_gu_rows(const uint8_t* slice, int m, const Rows& R, fl
 #pragma unroll
         for (int t = 0; t < kXlMaxRows; ++t) {
             if (t < m) {
-                const float v = __fmul_rn(__fmul_rn(s_gu, sb), sum[t]);
+                const float st = row_scale != nullptr ? __fmul_rn(s_gu, row_scale[t]) : s_gu;
+                const float v = __fmul_rn(__fmul_rn(st, sb), sum[t]);
                 if (o < I) R.gate(t)[o] = __fadd_rn(R.gate(t)[o], v);
                 else R.up(t)[o - I] = __fadd_rn(R.up(t)[o - I], v);
             }
@@ -189,7 +190,7 @@ __device__ inline void xl_gu_rows(const uint8_t* slice, int m, const Rows& R, fl
 }
 
 template<class Rows>
-__device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, float s_dn, int H, int I, int r) {
+__device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, const float* row_scale, float s_dn, int H, int I, int r) {
     const int tid = threadIdx.x, lane = tid & 31, warp = tid >> 5, nw = (int) blockDim.x >> 5;
     const int nb = I / 32;
     const uint8_t* d = slice + xl_gu_bytes(r, H, I);
@@ -246,8 +247,12 @@ __device__ inline void xl_dy_rows(const uint8_t* slice, int m, const Rows& R, fl
         }
         const float sb = bs[o];
 #pragma unroll
-        for (int t = 0; t < kXlMaxRows; ++t)
-            if (t < m) R.dy(t)[o] = __fmul_rn(__fmul_rn(s_dn, sb), sum[t]);
+        for (int t = 0; t < kXlMaxRows; ++t) {
+            if (t < m) {
+                const float st = row_scale != nullptr ? __fmul_rn(s_dn, row_scale[t]) : s_dn;
+                R.dy(t)[o] = __fmul_rn(__fmul_rn(st, sb), sum[t]);
+            }
+        }
     }
     __syncthreads();
 }

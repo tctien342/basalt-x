@@ -15,6 +15,7 @@
 #pragma once
 
 #include "basalt/core/hit_hook.hpp"
+#include "basalt/model/lora_weights.hpp"
 #include "basalt/models/qwen4exp/decode/layer.hpp"
 #include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
 #include "basalt/kernels/cpu/pool.hpp"
@@ -43,6 +44,8 @@ struct SessionState {
     bool ucen = false;
     /// The slot's LoRA adapters (one bit per --lora, kernels/lora.hpp); its verify rows carry it.
     uint32_t lora = 0;
+    /// Per-adapter factors of this slot's request (the weight table's row); default 1.0.
+    basalt::model::LoraWeights lora_w;
     /// Max thinking: this slot's verify rows route the wide expert count in the last layers (Verifier::set_wide).
     bool wide = false;
     /// Rope context profile of this slot's conversation (kernels/rope_scaling.hpp): 0 native, 1 the run's scaling.  Its rows'

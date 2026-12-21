@@ -1,6 +1,7 @@
 // src/program/serve/prompt_handles.cpp - prompts held by handle, and what the idle slots hold of them (the slots).
 #include "prefix_anchor.hpp"
 #include "state.hpp"
+#include "basalt/model/lora_weights.hpp"
 
 namespace basalt::program::serve {
 
@@ -11,7 +12,7 @@ const std::vector<int32_t>* Runtime::idle_ids(int b) const {
     return bs[(size_t) b].cached && !bs[(size_t) b].ids.empty() ? &bs[(size_t) b].ids : nullptr;
 }
 
-std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, int64_t profile) const {
+std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& prompt, bool media, int64_t profile, uint32_t wtag) const {
     std::vector<SlotMeet> out(bs.size());
     const auto bytes = [this](int32_t id) { return token_bytes(id); };
     for (size_t b = 0; b < bs.size(); ++b) {
@@ -19,6 +20,8 @@ std::vector<Runtime::SlotMeet> Runtime::slot_meets(const std::vector<int32_t>& p
         if (h == nullptr) continue;
         out[b].held = (int64_t) h->size();
         const uint32_t slot_profile = b == 0 && slot0_solo() && live_ok && !live.empty() ? cvec_cached : bs[b].cvec;
+        const uint32_t slot_wtag = b == 0 && slot0_solo() && live_ok && !live.empty() ? wtag_cached : bs[b].wtag;
+        if (slot_wtag != wtag) continue;
         if (profile >= 0 && slot_profile != (uint32_t) profile) continue;
         const int64_t n = (int64_t) prompt.size();
         const int64_t shared = shared_start(prompt.data(), n, h->data(), (int64_t) h->size());
@@ -107,19 +110,32 @@ void Runtime::prompt_command(const std::string& cmd) {
     // the profile the request would read with (session_engine's cvec_wanted): ` ucen=1` and ` lora=<hex>` keys
     bool ucen = false, loop = false, rope = false;
     uint32_t lora = 0;
+    basalt::model::LoraWeights lweights;
     for (const char* k = end; (k = std::strchr(k, ' ')) != nullptr;) {
         ++k;
         if (std::strncmp(k, "ucen=1", 6) == 0) ucen = true;
         else if (std::strncmp(k, "lora=", 5) == 0) lora = (uint32_t) std::strtoul(k + 5, nullptr, 16);
+        else if (std::strncmp(k, "lweights=", 9) == 0) {
+            const char* v = k + 9;
+            const char* e = v;
+            while (*e != '\0' && *e != ' ') ++e;
+            std::string werr;
+            if (!basalt::model::lora_weights_parse(std::string(v, e), lweights, werr)) {
+                std::printf("ERR lweights: %s\n", werr.c_str());
+                std::fflush(stdout);
+                return;
+            }
+        }
         else if (std::strncmp(k, "loop=1", 6) == 0) loop = true;
         else if (std::strncmp(k, "rope_profile=1", 14) == 0) rope = true;
     }
+    const uint32_t want_wtag = basalt::model::lora_weight_tag(lora, lweights);
     const uint32_t kv = (lora & slot_session(0).lora_kv_mask()) << 1;
     const uint32_t lp = (loop && slot_session(0).has_loop() ? kLoopProfileBit : 0u) |
                         (rope && slot_session(0).has_rope_profiles() ? kRopeProfileBit : 0u);   // (a looped / profiled request on a plain engine errors at its GEN)
     const int64_t profile = slot_session(0).has_ucen() ? (int64_t) ((ucen ? 1u : 0u) | kv | lp)
                             : (kv | lp) != 0           ? (int64_t) (1u | kv | lp) : -1;
-    for (const SlotMeet& m : slot_meets(p.ids, p.media, profile))
+    for (const SlotMeet& m : slot_meets(p.ids, p.media, profile, want_wtag))
         reply += " " + std::to_string((long long) m.match) + ":" + std::to_string((long long) m.held) +
                  (m.turn ? ":turn" : "");
     std::printf("%s\n", reply.c_str());

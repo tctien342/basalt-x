@@ -3,6 +3,7 @@
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/qwen4exp/arena.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
+#include "basalt/model/lora_weights.hpp"
 #include "lora_arena_internal.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
 #include "xlora_cache.hpp"
@@ -12,6 +13,7 @@
 #include <cuda_runtime.h>
 
 #include <algorithm>
+#include <array>
 #include <cstdint>
 #include <cstring>
 #include <map>
@@ -43,6 +45,11 @@ struct ModParams {
     int R = 0;            // the packed width: every adapter's rank
     int N = 0, V = 0;     // in, out
     int ldy = 0;          // y's row stride (0: V); set per call
+    // q4n-lorawt: per-slot adapter weights.  `weight` is the card's fixed [kLoraWeightSlots][kAdapters] table; a row
+    // with `row_slot` reads weight[row_slot[row]][bit].  Without row slots (a uniform prefill chunk) `uw` is used.
+    const float* weight = nullptr;
+    const uint32_t* row_slot = nullptr;
+    float uw[kAdapters] = {};
 };
 
 // modules that read one input, in one launch pair (lora_apply_pair): their u columns side by side, their outputs
@@ -66,6 +73,14 @@ int g_max_r = 0;
 int g_ab_v = 0;                                      // the widest in_proj_a/b module's out (the delta rows' width)
 std::mutex g_mu;                                     // replicate runs from each stage's thread
 std::map<int, ModParams> g_dev[kDevices];            // process lifetime; never changed after a capture reads it (the pool rebuilds it on an ADD, and the caller drops the graphs)
+
+// ---- per-slot adapter weights: [kLoraWeightSlots][kAdapters], default 1.0, one fixed device allocation per card
+std::array<float, kLoraWeightSlots * kAdapters> g_whost = [] {
+    std::array<float, kLoraWeightSlots * kAdapters> a{};
+    a.fill(1.0f);
+    return a;
+}();
+float* g_wtab[kDevices] = {};
 
 // ---- the pool (--lora-lazy): each adapter's tables in one reserved range per device, backed while the adapter is loaded
 struct Piece { uint64_t off = 0, len = 0; unsigned long long handle = 0; bool pooled = false; };   // pooled: one granule of the device's arena
@@ -129,6 +144,13 @@ int cur_device() {
 
 __device__ __forceinline__ float bf16f(uint16_t x) { return __uint_as_float((uint32_t) x << 16); }
 
+// The effective factor multiplier of adapter `bit` on row `row` (1.0 for every default request): the slot's table row
+// when the call carries per-row slot ids, else the uniform weights passed with the mask.
+__device__ __forceinline__ float lora_wbit(const ModParams& p, int row, int bit) {
+    if (p.row_slot != nullptr && p.weight != nullptr) return p.weight[(size_t) p.row_slot[row] * kAdapters + bit];
+    return p.uw[bit];
+}
+
 // one block per row: u[t, off_i + j] = scale_i * A_i[j] . x_t for each adapter i of the row's mask
 template <int IN>
 __global__ void lora_down(ModParams p, const void* x, const float* x2, const uint32_t* row_masks, uint32_t uniform,
@@ -160,7 +182,7 @@ __global__ void lora_down(ModParams p, const void* x, const float* x2, const uin
             float s = 0.0f;
             for (int k = lane; k < p.N; k += 32) s += bf16f(a[k]) * xs[k];
             for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
-            if (lane == 0) u[(size_t) t * p.R + p.off[i] + j] = p.scale[i] * s;
+            if (lane == 0) u[(size_t) t * p.R + p.off[i] + j] = (p.scale[i] * lora_wbit(p, t, i)) * s;
         }
     }
 }
@@ -280,7 +302,7 @@ __global__ void __launch_bounds__(DW * 32) lora_down_win(const __grid_constant__
         if (!((act >> r) & 1u)) continue;
         float s = acc[r];
         for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
-        if (lane == 0) u[(size_t) (t0 + r) * R + c] = P.scale[i] * s;
+        if (lane == 0) u[(size_t) (t0 + r) * R + c] = (P.scale[i] * lora_wbit(P, t0 + r, i)) * s;
     }
 }
 
@@ -387,6 +409,7 @@ bool xl_add(LoraModuleHost& m, std::string& err) {
 bool add_module(LoraModuleHost m, std::string& err) {
     const int k = key_of(m.kind, m.layer);
     ModParams& p = g_layout[k];
+    for (int i = 0; i < kAdapters; ++i) p.uw[i] = 1.0f;
     const bool xk = is_xkind(m.kind);
     const bool shape = m.bit >= 0 && m.bit < kAdapters && !((p.mask >> m.bit) & 1u) && m.rank >= 1 && m.in >= 1 && m.out >= 1 && m.in <= 16384 &&
                        (p.mask == 0 || (p.N == m.in && p.V == m.out)) &&
@@ -534,6 +557,30 @@ struct DevGuard {   // the current device, put back
         if (prev >= 0) (void) cudaSetDevice(prev);
     }
 };
+
+// allocate and fill card d's weight table from the host shadow (g_mu held)
+bool weight_ensure_locked(int d, std::string& err) {
+    if (d < 0 || d >= kDevices) { err = "lora: no such CUDA device for the adapter weights"; return false; }
+    if (g_wtab[d] != nullptr) return true;
+    const DevGuard on(d);
+    void* p = nullptr;
+    const size_t bytes = sizeof(float) * (size_t) kLoraWeightSlots * (size_t) kAdapters;
+    if (cudaMalloc(&p, bytes) != cudaSuccess) {
+        (void) cudaGetLastError();
+        err = "lora: no device memory for the adapter weight table on CUDA" + std::to_string(d);
+        return false;
+    }
+    if (cudaMemcpy(p, g_whost.data(), bytes, cudaMemcpyHostToDevice) != cudaSuccess ||
+        cudaDeviceSynchronize() != cudaSuccess) {
+        err = std::string("lora: uploading the adapter weight table on CUDA") + std::to_string(d) + ": " +
+              cudaGetErrorString(cudaGetLastError());
+        (void) cudaFree(p);
+        return false;
+    }
+    g_wtab[d] = static_cast<float*>(p);
+    return true;
+}
+
 
 uint64_t round_up(uint64_t x, uint64_t a) { return (x + a - 1) / a * a; }
 uint64_t mod_bytes(const LoraModuleHost& m) { return ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256; }
@@ -909,6 +956,7 @@ void relayout() {
     int max_r = 0;
     for (const auto& kv : g_host) {
         ModParams p{};
+        for (int i = 0; i < kAdapters; ++i) p.uw[i] = 1.0f;
         for (const LoraModuleHost& m : kv.second) {
             p.N = m.in;
             p.V = m.out;
@@ -990,6 +1038,7 @@ bool lora_head_replicate(int64_t n_embd, int64_t n_vocab, std::string& err) {
     const int d = cur_device();
     if (d < 0) { err = "lora: unsupported CUDA device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
+    if (!weight_ensure_locked(d, err)) return false;
     if (g_lazy) return replicate_lazy(d, 0, 0, true, err, nullptr);
     return upload(d, {key_of(kHeadKind, -1)}, err, nullptr);
 }
@@ -1012,8 +1061,42 @@ int64_t lora_head_scratch_floats(int T) { return (int64_t) T * (widest_r() + 1) 
 float* lora_ab_delta(float* scratch, int T) { return scratch + (size_t) T * (widest_r() + 1); }
 
 void lora_head_apply(float* logits, const float* h, int T, const uint32_t* row_masks, float* scratch,
-                     cudaStream_t stream) {
-    lora_apply(kHeadKind, -1, h, nullptr, kLoraInF32, logits, T, row_masks, 0, scratch, stream);
+                     cudaStream_t stream, const uint32_t* row_slots) {
+    lora_apply(kHeadKind, -1, h, nullptr, kLoraInF32, logits, T, row_masks, 0, scratch, stream, false, 0, row_slots, nullptr);
+}
+
+bool lora_weight_init(int dev, std::string& err) {
+    std::lock_guard<std::mutex> lk(g_mu);
+    return weight_ensure_locked(dev, err);
+}
+
+bool lora_weight_set(int slot, const float* weights) {
+    if (slot < 0 || slot >= kLoraWeightSlots) return false;
+    std::lock_guard<std::mutex> lk(g_mu);
+    float* row = g_whost.data() + (size_t) slot * kAdapters;
+    for (int b = 0; b < kAdapters; ++b) row[b] = weights != nullptr ? weights[b] : 1.0f;
+    for (int d = 0; d < kDevices; ++d) {
+        if (g_wtab[d] == nullptr) continue;
+        const DevGuard on(d);
+        if (cudaMemcpy(g_wtab[d] + (size_t) slot * kAdapters, row, sizeof(float) * kAdapters, cudaMemcpyHostToDevice) != cudaSuccess) {
+            (void) cudaGetLastError();
+            return false;
+        }
+    }
+    return true;
+}
+
+const float* lora_weight_host() { return g_whost.data(); }
+
+const float* lora_weight_table(int dev) {
+    if (dev < 0 || dev >= kDevices) return nullptr;
+    std::lock_guard<std::mutex> lk(g_mu);
+    if (g_wtab[dev] == nullptr) {
+        std::string err;
+        if (!weight_ensure_locked(dev, err)) return nullptr;
+    }
+    const DevGuard on(dev);
+    return g_wtab[dev];
 }
 
 bool lora_layer_set(std::vector<LoraModuleHost> modules, std::string& err) {
@@ -1051,6 +1134,7 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
     const int d = cur_device();
     if (d < 0) { err = "lora: unsupported CUDA device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
+    if (!weight_ensure_locked(d, err)) return false;
     if (g_lazy) return replicate_lazy(d, lb, le, false, err, bytes);
     return upload(d, keys, err, bytes);
 }
@@ -1061,27 +1145,40 @@ int64_t lora_scratch_floats(int T) {
 }
 
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
-                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only, int ldy) {
+                const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only, int ldy,
+                const uint32_t* row_slots, const float* uniform_w) {
     if (T < 1) return;
     const ModParams* m = module_of(kind, layer, row_masks, uniform);
     if (m == nullptr) return;
     if (ldy != 0 && ldy < m->V) throw std::runtime_error("lora: y's row stride is below the module's width");
     ModParams q = *m;
     q.ldy = ldy;
+    q.weight = lora_weight_table(cur_device());
+    q.row_slot = row_slots;
+    if (uniform_w != nullptr)
+        for (int i = 0; i < kAdapters; ++i) q.uw[i] = uniform_w[i];
     const ModParams* qp = &q;
     launch_group(&qp, &y, 1, x, x2, input, T, row_masks, uniform, scratch, stream, false, rows_only);
 }
 
 void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only) {
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only,
+                     const float* uniform_w) {
     if (T < 1) return;
     const ModParams* m = module_of(kind, layer, row_masks, uniform);
+    if (m == nullptr) return;
+    ModParams q = *m;
+    q.weight = lora_weight_table(cur_device());
+    if (uniform_w != nullptr)
+        for (int i = 0; i < kAdapters; ++i) q.uw[i] = uniform_w[i];
+    const ModParams* qp = &q;
     float* yf = reinterpret_cast<float*>(y);
-    if (m != nullptr) launch_group(&m, &yf, 1, x, x2, input, T, row_masks, uniform, scratch, stream, true, rows_only);
+    launch_group(&qp, &yf, 1, x, x2, input, T, row_masks, uniform, scratch, stream, true, rows_only);
 }
 
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy) {
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy,
+                     const uint32_t* row_slots, const float* uniform_w) {
     if (T < 1) return;
     const ModParams* ms[2];
     ModParams own[2];   // (the call's row stride, set on a copy: the tables are shared)
@@ -1089,10 +1186,15 @@ void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, 
     int nm = 0;
     if ((ms[nm] = module_of(kind0, layer, row_masks, uniform)) != nullptr) ys[nm++] = y0;
     if ((ms[nm] = module_of(kind1, layer, row_masks, uniform)) != nullptr) ys[nm++] = y1;
+    const float* wt = lora_weight_table(cur_device());
     for (int i = 0; i < nm; ++i) {
         if (ldy != 0 && ldy < ms[i]->V) throw std::runtime_error("lora: y's row stride is below the module's width");
         own[i] = *ms[i];
         own[i].ldy = ldy;
+        own[i].weight = wt;
+        own[i].row_slot = row_slots;
+        if (uniform_w != nullptr)
+            for (int b = 0; b < kAdapters; ++b) own[i].uw[b] = uniform_w[b];
         ms[i] = &own[i];
     }
     if (nm > 0) launch_group(ms, ys, nm, x, nullptr, kLoraInF32, T, row_masks, uniform, scratch, stream);
@@ -1284,6 +1386,7 @@ bool lora_xl_args(int dev, XlTables& out) {
     if (dev < 0 || dev >= kDevices) return false;
     std::lock_guard<std::mutex> lk(g_mu);
     std::string err;
+    if (!weight_ensure_locked(dev, err)) throw std::runtime_error(err);
     if (!xl_register(dev, err)) throw std::runtime_error(err);
     if (!g_xreg[dev]) return false;
     for (int bit = 0; bit < kAdapters && out.n_tab < kXloraMaxTables; ++bit) {

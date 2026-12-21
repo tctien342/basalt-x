@@ -110,10 +110,11 @@ public:
     // session_write.cpp
     std::vector<CardFacts> card_facts() override;
     bool capture(basalt::core::SavedConversation& image, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                 const std::vector<ConvCheckpoint>& cks, uint32_t cvec, std::string& e,
+                 const std::vector<ConvCheckpoint>& cks, uint32_t cvec, uint32_t wtag, std::string& e,
                  basalt::core::ConversationSegmentPool* pool = nullptr, bool reuse_restored = false);
     bool write_from_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                            const std::vector<ConvCheckpoint>& cks, uint32_t cvec, std::string& e, bool* failed = nullptr);
+                            const std::vector<ConvCheckpoint>& cks, uint32_t cvec, uint32_t wtag, std::string& e,
+                            bool* failed = nullptr);
     bool writes_beside(const basalt::core::ConversationSource& src) const;
     /// Writing between the slots' windows (write_beside): the most the write goes on before they run.
     static constexpr std::chrono::milliseconds kBesideWriteGap{100};
@@ -123,8 +124,8 @@ public:
     /// state and the cells, the checkpoints' states counted out (the store keeps only some of them).
     size_t least_written(int64_t positions) { return session().running_bytes() + session().cells_bytes(positions); }
     bool write_streamed(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs,
-                        const std::vector<ConvCheckpoint>& cks, uint32_t cvec, uint64_t floor, const char* what, std::string& e,
-                        bool say = true, bool* failed = nullptr);
+                        const std::vector<ConvCheckpoint>& cks, uint32_t cvec, uint32_t wtag, uint64_t floor, const char* what,
+                        std::string& e, bool say = true, bool* failed = nullptr);
     bool park_current(size_t held, int64_t kept) override;
     bool park_untiered();
     bool copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) override;
@@ -328,6 +329,7 @@ private:
     Flow prepare_image() override;
     // The conversation profile: bit 0 the optional ucen projection (always set without one), bits 1.. the request's
     // adapters that change the K/V (their cells are another model's: reused only by the same set).
+    uint32_t wtag_wanted() const override { return basalt::model::lora_weight_tag(req_lora, req_lora_w); }
     uint32_t cvec_wanted() const override {
         return (!rt_.session().has_ucen() || req_ucen ? 1u : 0u) | (req_lora & rt_.session().lora_kv_mask()) << 1 |
                (req_loop && rt_.session().has_loop() ? kLoopProfileBit : 0u) |
@@ -340,7 +342,7 @@ private:
     void set_cvec() override {
         rt_.session().set_control_vector(req_cvec != 0);   // cvec=0|1: the loaded control vector (the profile mask above is the conversation's)
         rt_.session().set_ucen(req_ucen);
-        rt_.session().set_lora(req_lora);
+        rt_.session().set_lora(req_lora, req_lora_w.w.data());
         rt_.session().set_loop(req_loop && rt_.session().has_loop());   // (the seat was bound by profile_bind: this only confirms)
         rt_.session().set_rope_profile(req_rope != 0 ? 1 : 0);
     }

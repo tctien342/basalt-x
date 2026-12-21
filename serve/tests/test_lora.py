@@ -80,6 +80,26 @@ class Config(unittest.TestCase):
             with self.subTest(why=why), self.assertRaisesRegex(lora.AdapterError, why):
                 lora.parse_plan(adapters, aliases)
 
+    def test_alias_weights(self):
+        plan = lora.parse_plan({"m": {"kind": "lora", "path": "m"}, "w": {"kind": "lora", "path": "w"}},
+                               {"a": {"adapters": ["m", "w"], "weights": {"m": 1.5, "w": 0.0}},
+                                "b": ["m"], "plain": {"adapters": ["m"], "weights": {"m": 1.0}}})
+        self.assertEqual(plan.aliases["a"].weights, (("m", 1.5), ("w", 0.0)))
+        self.assertEqual(plan.aliases["b"].weights, ())
+        self.assertEqual(plan.aliases["plain"].weights, ())
+        info = {"lora": "m:r,w:r"}
+        vs = lora.variants(plan, info, {"m": True, "w": True}, False)
+        self.assertEqual(vs["a"].lweights, ((0, 1.5), (1, 0.0)))
+        self.assertEqual(lora.lweights_word(vs["a"].lweights), " lweights=0:1.5,1:0.0")
+        self.assertEqual(vs["b"].lweights, ())
+        self.assertEqual(lora.lweights_word(vs["b"].lweights), "")
+        for bad in ({"m": 4.1}, {"m": -0.1}, {"m": float("nan")}, {"m": True}, {"x": 1.0}):
+            with self.subTest(weights=bad), self.assertRaises(lora.AdapterError):
+                lora.parse_plan({"m": {"kind": "lora", "path": "m"}},
+                                {"a": {"adapters": ["m"], "weights": bad}})
+        with self.assertRaisesRegex(lora.AdapterError, "ucen adapter has no weight"):
+            lora.parse_plan({"u": {"kind": "ucen"}}, {"a": {"adapters": ["u"], "weights": {"u": 1.5}}})
+
     def test_config_file_entry(self):
         from serve.config import load_config_file, build_parser
         with tempfile.TemporaryDirectory() as tmp:

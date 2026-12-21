@@ -121,8 +121,12 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
                                    f"{reg['adapters'].get(ident, {}).get('status', 'unknown')})")
         listed = [names[i] for i in al.get("adapters", [])]
         hidden, defaults = bool(al.get("hidden")) or status == "testing", al.get("defaults") or {}
+        w = al.get("weights")
+        if isinstance(w, dict):
+            w = {names.get(i, i): v for i, v in w.items()}
         aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": al.get("looped") is True}),   # (a listed alias: `:looped` only on opt-in)
-                         **({"defaults": defaults} if defaults else {})}
+                         **({"defaults": defaults} if defaults else {}),
+                         **({"weights": w} if w is not None else {})}
     return adapters, aliases
 
 

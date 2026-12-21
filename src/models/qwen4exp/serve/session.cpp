@@ -598,9 +598,21 @@ uint32_t Session::lora_runnable() const {
     return basalt::kernels::lora_runnable_mask() & ~hidden;
 }
 
-void Session::set_lora(uint32_t mask) {
-    for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).lora = mask;
-    if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].lora = mask;
+void Session::set_lora(uint32_t mask, const float* weights) {
+    basalt::model::LoraWeights lw;
+    if (weights != nullptr)
+        for (int i = 0; i < basalt::model::kLoraAdapters; ++i) lw.w[(size_t) i] = weights[i];
+    for (size_t k = 0; k <= e_.stages.size(); ++k) {
+        basalt::core::SessionState& st = e_.stage_state(k, b_);
+        st.lora = mask;
+        st.lora_w = lw;
+    }
+    if ((size_t) b_ < e_.rviews.size()) {
+        e_.rviews[(size_t) b_].lora = mask;
+        e_.rviews[(size_t) b_].lora_w = lw;
+    }
+    if (!basalt::kernels::lora_weight_set(b_, lw.w.data()))
+        basalt::log::warn("basalt serve", "LoRA weights of slot %d could not be set (slot outside the table or a copy failed)", b_);
     e_.loop_flags(b_);
 }
 
@@ -924,14 +936,15 @@ Result Session::embed(const std::vector<std::vector<int32_t>>& texts, int layer,
     return {};
 }
 int64_t Session::decision_rows() const { return e_.decision_rows(); }
-bool Session::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
-    return e_.decision_ready(ids, n, mark, ucen, lora);
+bool Session::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                             const float* lora_w) const {
+    return e_.decision_ready(ids, n, mark, ucen, lora, lora_w);
 }
 
 Result Session::decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop, std::vector<DecisionPick>& out) {
     std::vector<DecisionRead> reads;
     for (const DecisionPrompt& p : prompts) {
-        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora);
+        const DecisionRoot* root = e_.decision_root_for(p.ids, p.n, p.mark, p.ucen, p.lora, p.lora_w);
         if (root == nullptr) return {Status::Error, "decide: no root for a prompt"};
         reads.push_back({root, p.ids, p.n});
     }

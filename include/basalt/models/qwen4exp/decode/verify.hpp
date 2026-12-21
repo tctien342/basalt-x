@@ -489,6 +489,11 @@ public:
         solo_rope_off_ = offset;
         if (next_) next_->set_solo_rope_offset(offset);
     }
+    /// The engine slot a solo window belongs to (its weight-table row): per case, not per row.
+    void set_solo_slot(int slot) {
+        solo_slot_ = slot;
+        if (next_) next_->set_solo_slot(slot);
+    }
     void set_slot_sampling(int slot, const basalt::kernels::SamplerParams& sp) {
         if (slot >= 0 && slot < (int) slot_sp_.size()) slot_sp_[(size_t) slot] = sp;
         // a phased request runs one slot (the loop adapter does too): the last request's split is the active one
@@ -614,8 +619,8 @@ private:
     void xl_heat_tick(bool xl_win);
     /// The routed-expert LoRA of this window on device `dev`, from the pool's tables (lora_xl_args) with the card's scratch `zh` and the dy
     /// rows `dy`: false without exactly one registered expert adapter.  `cpu` (optional): the CPU tier's view of the same.
-    bool xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,
-                  basalt::kernels::cpu::ExpertXl* cpu = nullptr) const;
+    bool xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, const uint32_t* row_slot,
+                  basalt::kernels::DmXl& out, basalt::kernels::cpu::ExpertXl* cpu = nullptr) const;
     // the head split by vocabulary with the peer card, when the peer streams its rows faster than CUDA0 does
     void hs_init();
     void hs_free();
@@ -984,6 +989,9 @@ private:
     // windows keep their graphs, untouched.
     uint32_t* lora_rows_h_ = nullptr;   // per row: its slot's LoRA mask (stages with head or layer modules), mapped
     uint32_t* lora_rows_d_ = nullptr;
+    uint32_t* lora_slots_h_ = nullptr;  // per row: its engine slot (the weight table's row), mapped
+    uint32_t* lora_slots_d_ = nullptr;
+    int solo_slot_ = 0;                 // the slot of the solo windows (set_solo_slot)
     float* lora_scratch_ = nullptr;      // the head's and the mixers' hooks
     float* lora_sh_scratch_ = nullptr;   // the shared expert's hooks (its side stream)
     bool lora_head_on_ = false;          // the head's stage, with head adapters

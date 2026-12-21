@@ -95,12 +95,13 @@ public:
 
     /// The longest stored prefix of `prompt` (live tokens or a checkpoint, with the same pictures and control-vector
     /// state), at most prompt.size() - 1 tokens; tokens == 0 when there is none.
-    Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images, uint32_t cvec) const;
+    Match best(const int32_t* prompt, size_t n, const std::vector<ConversationImageKey>& images, uint32_t cvec,
+               uint32_t wtag = 0) const;
 
     /// Each stored conversation of this identity with no pictures and the control-vector state `cvec`: its live tokens,
     /// under the store's lock (copy what must outlive the call).  A prompt that spells a reply in other pieces than the
     /// model wrote it is respelled against these before `best` matches it by ids (Request::respell_prompt).
-    void each_live_ids(uint32_t cvec, const std::function<void(const std::vector<int32_t>&)>& f) const;
+    void each_live_ids(uint32_t cvec, const std::function<void(const std::vector<int32_t>&)>& f, uint32_t wtag = 0) const;
 
     /// Bytes `load` allocates for `m` (the RAM admission's figure); with `kv` false, those of a load that leaves the
     /// K/V in its files.
@@ -157,7 +158,8 @@ public:
     Cleared clear();
 
     /// Whether an image with these live tokens is stored or queued.
-    bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, uint32_t cvec) const;
+    bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, uint32_t cvec,
+               uint32_t wtag = 0) const;
 
     /// Waits until every queued image is written and its RAM given back; `waiting` is called about once a second
     /// meanwhile.

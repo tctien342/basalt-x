@@ -43,14 +43,16 @@ bool Engine::running_blob(const basalt::core::RunningState& rs, basalt::core::Ch
 bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, std::string& e) {
     if (o.decision_batch <= 0 || n < 2 || bslot_ss.empty()) return true;
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
+        if (r->ucen == slot_state(b).ucen && r->lora == slot_state(b).lora && r->lora_w.w == slot_state(b).lora_w.w &&
+            (int64_t) r->ids.size() == n && std::equal(r->ids.begin(), r->ids.end(), ids)) return true;
     basalt::core::SessionState& u = slot_state(b);
     if ( u.wide || u.rope_prof != 0 || slot_looped(b) || vis_rope_offset(b) != 0) return true;
-    if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
+    if (!dec_seen_.again(root_key(ids, n, u.ucen, u.lora, basalt::model::lora_weight_tag(u.lora, u.lora_w)))) return true;   // the first time a prefix shows: nothing kept yet (see RootSeen)
     auto root = std::make_unique<DecisionRoot>();
     root->ids.assign(ids, ids + n);
     root->ucen = u.ucen;
     root->lora = u.lora;
+    root->lora_w = u.lora_w;
     // the running state: as a checkpoint saves it
     basalt::core::RunningState rs;
     if (!slot_running_state(b, n, true, rs, e)) return false;
@@ -90,9 +92,13 @@ bool Engine::decision_capture_root(int b, const int32_t* ids, int64_t n, std::st
 }
 
 // The stored root of a prompt whose first `mark` tokens are its shared prefix, read with the same ucen and LoRA settings, or null.
-const DecisionRoot* Engine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
+const DecisionRoot* Engine::decision_root_for(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                                              const float* lora_w) const {
+    basalt::model::LoraWeights want;
+    if (lora_w != nullptr)
+        for (int i = 0; i < basalt::model::kLoraAdapters; ++i) want.w[(size_t) i] = lora_w[i];
     for (const std::unique_ptr<DecisionRoot>& r : dec_roots_)
-        if (r->ucen == ucen && r->lora == lora && root_fits(r->ids, ids, n, mark)) {
+        if (r->ucen == ucen && r->lora == lora && r->lora_w.w == want.w && root_fits(r->ids, ids, n, mark)) {
             r->stamp = ++dec_clock_;
             return r.get();
         }
@@ -290,11 +296,13 @@ bool Engine::decision_restore(const DecisionRoot& r, size_t k, int i, int copy_f
 
 // the stage's solo session carrying pocket `p`: what the prompt path binds for a sequence (as make_view does for a slot's), with no
 // GDN rows of its own (the pass's scratch takes their place) and no pages of the shared host pool
-void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora) {
+void Engine::decision_view(basalt::core::SessionState& v, const basalt::core::SessionState& p, size_t k, const int32_t* prev, bool ucen, uint32_t lora,
+                           const basalt::model::LoraWeights& lora_w) {
     v = k == 0 ? ss : stages[k - 1]->ss;
     v.ucen = ucen;
     v.rope_prof = 0;   // (the slotless pass reads with native RoPE: a profile-1 request never takes it)
     v.lora = lora;
+    v.lora_w = lora_w;
     v.wide = false;
     v.gdn_state = nullptr;
     v.gdn_alloc = 0;
@@ -335,9 +343,13 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
     // a read with no root (EMB) starts from an empty sequence: base weights, the engine's zero state (decision_zero), PLE window -1 -1
     const bool pass_ucen = reads[0].root != nullptr && reads[0].root->ucen;
     const uint32_t pass_lora = reads[0].root != nullptr ? reads[0].root->lora : 0;
+    const basalt::model::LoraWeights pass_lora_w = reads[0].root != nullptr ? reads[0].root->lora_w : basalt::model::LoraWeights{};
     for (const DecisionRead& d : reads) {
         if ((d.root == nullptr) != (reads[0].root == nullptr)) { e = "decision pass: rooted and root-less reads do not mix"; return false; }
-        if (d.root != nullptr && (d.root->ucen != pass_ucen || d.root->lora != pass_lora)) { e = "decision pass: the prompts differ in their ucen or LoRA setting"; return false; }
+        if (d.root != nullptr && (d.root->ucen != pass_ucen || d.root->lora != pass_lora || d.root->lora_w.w != pass_lora_w.w)) {
+            e = "decision pass: the prompts differ in their ucen or LoRA setting";
+            return false;
+        }
         const int64_t root_len = d.root == nullptr ? 0 : (int64_t) d.root->ids.size();
         if (!pocket_fits(root_len, d.n, dec_->cap) || (d.root != nullptr && !root_fits(d.root->ids, d.ids, d.n, root_len))) {
             e = "decision pass: a prompt does not fit its pocket or its root";
@@ -361,13 +373,13 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
             rt.sp.set_segments({}, {});
             rt.sp.set_session(rt.ss);
             rt.sp.set_ucen(rt.ss.ucen);
-            rt.sp.set_lora(rt.ss.lora);
+            rt.sp.set_lora(rt.ss.lora, rt.ss.lora_w.w.data());
             for (auto& st : rt.stages) {
                 st->sp.set_decision_moe(false);
                 st->sp.set_segments({}, {});
                 st->sp.set_session(st->ss);
                 st->sp.set_ucen(st->ss.ucen);
-                st->sp.set_lora(st->ss.lora);
+                st->sp.set_lora(st->ss.lora, st->ss.lora_w.w.data());
             }
             rt.sp.should_stop = nullptr;
             if (cut > 0) rt.sp.set_stage(0, -1, nullptr);   // (a cut pass ran the chain's first layers only: the whole chain again)
@@ -397,7 +409,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         std::vector<basalt::core::SessionState*> views;
         std::vector<basalt::prefill::Prefill::SegGdn> gdn;
         for (size_t i = 0; i < n; ++i) {
-            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora);
+            decision_view(sk.view[i], sk.pocket[i], k, rows[i].prev, pass_ucen, pass_lora, pass_lora_w);
             views.push_back(&sk.view[i]);
             gdn.push_back({reads[i].root != nullptr ? reinterpret_cast<const float*>(reads[i].root->blob.data() + reads[i].root->layout.gdn_at(k)) : emb_gdn0_,
                            sk.gdn_work + i * floats});
@@ -405,7 +417,7 @@ bool Engine::pocket_read(const std::vector<DecisionRead>& reads, const std::func
         basalt::prefill::Prefill& pf = k == 0 ? sp : stages[k - 1]->sp;
         pf.set_session(sk.view[0]);
         pf.set_ucen(pass_ucen);
-        pf.set_lora(pass_lora);
+        pf.set_lora(pass_lora, pass_lora_w.w.data());
         pf.set_decision_moe(det_moe);
         std::string why;
         if (!pf.segments_ok(why)) { e = "decision pass: " + why; return false; }
@@ -477,10 +489,10 @@ bool Engine::decision_head(const float* R, int64_t T, const std::vector<basalt::
     return true;
 }
 
-bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const {
+bool Engine::decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora, const float* lora_w) const {
     if (dec_ == nullptr) return false;
     if (lora_pool_on_ && (lora & ~lora_pool_.loaded()) != 0) return false;   // (the pass has no admission: the request's own read loads the adapter)
-    const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora);
+    const DecisionRoot* r = decision_root_for(ids, n, mark, ucen, lora, lora_w);
     return r != nullptr && pocket_fits((int64_t) r->ids.size(), n, dec_->cap);
 }
 

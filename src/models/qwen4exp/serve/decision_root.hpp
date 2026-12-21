@@ -68,12 +68,13 @@ inline bool root_fits(const std::vector<int32_t>& root, const int32_t* ids, int6
 }
 
 /// The key a root is told by: its tokens and the read settings (FNV-1a, 64 bits).
-inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora) {
+inline uint64_t root_key(const int32_t* ids, int64_t n, bool ucen, uint32_t lora, uint32_t wtag = 0) {
     uint64_t h = 1469598103934665603ull;
     const auto mix = [&h](uint64_t v) { for (int i = 0; i < 8; ++i) { h ^= (v >> (8 * i)) & 0xff; h *= 1099511628211ull; } };
     mix((uint64_t) n);
     mix(ucen ? 1 : 0);
     mix(lora);
+    mix(wtag);
     for (int64_t i = 0; i < n; ++i) mix((uint64_t) (uint32_t) ids[i]);
     return h;
 }

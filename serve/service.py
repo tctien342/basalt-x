@@ -844,8 +844,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
             # same arm and system text, which `_affinity` sends to the same slot)
             mark = self._decision_mark(ids, prompt.rest, messages, kwargs) if prompt.mark \
                 else self._decision_system_mark(ids, prompt.system, messages, kwargs)
+            affinity = (adapter.get("lora", 0), prompt.system)
+            if adapter.get("lweights"):
+                affinity += (adapter["lweights"],)
             sampling = {"temperature": 0.0, "_lpids": list(prompt.ids), "_wread": 0, "_turn": 0, "_keep": 0,
-                        "_affinity": (adapter.get("lora", 0), prompt.system), **({"_mark": mark} if mark else {})}
+                        "_affinity": affinity, **({"_mark": mark} if mark else {})}
             st = {}
             prepared = time.monotonic()
             with contextlib.ExitStack() as turn:

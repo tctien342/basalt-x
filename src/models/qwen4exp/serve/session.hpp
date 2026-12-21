@@ -90,7 +90,8 @@ public:
     bool embed_info(EmbedInfo& info) const override;
     basalt::model::Result embed(const std::vector<std::vector<int32_t>>& texts, int layer, bool mean, const std::function<bool()>& stop,
                  std::vector<float>& out) override;
-    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora) const override;
+    bool decision_ready(const int32_t* ids, int64_t n, int64_t mark, bool ucen, uint32_t lora,
+                        const float* lora_w = nullptr) const override;
     basalt::model::Result decide(const std::vector<DecisionPrompt>& prompts, const std::function<bool()>& stop,
                                  std::vector<DecisionPick>& out) override;
     bool split_pipeline_overlap_check() const override;
@@ -208,7 +209,7 @@ private:
     int rope_profile() const override { return e_.stage_state(0, b_).rope_prof; }
     uint32_t lora_kv_mask() const override;
     uint32_t lora_runnable() const override;
-    void set_lora(uint32_t mask) override;
+    void set_lora(uint32_t mask, const float* weights = nullptr) override;
     // the adapter pool (lora_pool.cpp)
     uint32_t lora_mask() const override;
     bool lora_pool() const override;

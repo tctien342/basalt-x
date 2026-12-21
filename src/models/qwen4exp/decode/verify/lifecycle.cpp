@@ -200,7 +200,7 @@ Verifier::~Verifier() {
     }
     if (arena_) cudaFree(arena_);
     void* hosts[] = {h_tok_, h_step_, h_pos_, h_commit_, h_ple_, h_out_, h_x_, h_ids_, h_seq_, h_flag_, h_ymiss_, h_pend_,
-                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, lora_rows_h_};
+                     h_flagA_, h_plan_, h_flagB_, h_q_, h_qp_, h_top_, h_head_from_, h_plan_err_, h_pprev_, wide_rows_h_, lora_rows_h_, lora_slots_h_};
     for (void* h : hosts)
         if (h) cudaFreeHost(h);
 }
@@ -535,7 +535,8 @@ bool Verifier::init(const WeightTable& wt, const ModelGeometry& g, SessionState&
                           (long long) le_, bytes / 1048576.0);
     }
     if (lora_head_on_ || lora_layers_ != 0) {
-        if (!mapped(T * 4, (void**) &lora_rows_h_, (void**) &lora_rows_d_)) {
+        if (!mapped(T * 4, (void**) &lora_rows_h_, (void**) &lora_rows_d_) ||
+            !mapped(T * 4, (void**) &lora_slots_h_, (void**) &lora_slots_d_)) {
             err = "verify: mapped staging allocation failed";
             return false;
         }

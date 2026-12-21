@@ -97,7 +97,7 @@ bool Verifier::WindowRecorder::post(int64_t l) {
                   (v_.dm_ == nullptr || v_.dm_->xl_dy0 == nullptr ? " (no tail or no adapter buffers)" : "");
             return false;
         }
-        if (!v_.xl_build(v_.device_, v_.dm_->xl_zh0, v_.dm_->xl_dy0, v_.lora_rows_d_, xl_dm)) {
+        if (!v_.xl_build(v_.device_, v_.dm_->xl_zh0, v_.dm_->xl_dy0, v_.lora_rows_d_, v_.lora_slots_d_, xl_dm)) {
             err = "verify: expert adapter window: no expert adapter tables on this card";
             return false;
         }

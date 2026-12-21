@@ -413,18 +413,26 @@ __device__ __forceinline__ void dm_xl_heat(const DmXl* xl, int layer, int eid, u
 // SwiGLU kernels form it (the same expression, so the same bits), the slice's down delta of h into dy row `ent`, and the slice's heat.
 // `slot` keys the scratch rows of z and xh; `gate` / `up` are the entry's rows (n_ff floats, written by the tier's gate/up items:
 // the caller has fenced them).  Inline: its callers (dm_xl_group on the peer, dm_xl_glue_kernel) are the out-of-line frames.
-__device__ __forceinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, const block_q8_1* xrow, float* gate, float* up,
+__device__ __forceinline__ float dm_xl_weight(const DmXl* xl, int tok) {
+    if (xl->weight == nullptr || xl->row_slot == nullptr) return 1.0f;
+    const int bit = __ffs(xl->mask) - 1;
+    return xl->weight[(size_t) xl->row_slot[tok] * basalt::model::kLoraAdapters + bit];
+}
+
+__device__ __forceinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, int tok, const block_q8_1* xrow, float* gate, float* up,
                                          int slot, int ent, int H, int I) {
     const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
     float* z = xl->z + (size_t) slot * xl->rank;
-    xl_gu_entry(slice, xrow, gate, up, xl->s_gu, H, I, xl->rank, z);
+    const float w = dm_xl_weight(xl, tok);
+    const float s_gu = __fmul_rn(xl->s_gu, w), s_dn = __fmul_rn(xl->s_dn, w);
+    xl_gu_entry(slice, xrow, gate, up, s_gu, H, I, xl->rank, z);
     float* h = xl->xh + (size_t) slot * I;
     for (int i = threadIdx.x; i < I; i += (int) blockDim.x) {
         const float g = gate[i];
         h[i] = __fmul_rn(g / (1.0f + __expf(-g)), up[i]);
     }
     __syncthreads();
-    xl_dy_entry(slice, h, xl->dy + (size_t) ent * H, xl->s_dn, H, I, xl->rank, z);
+    xl_dy_entry(slice, h, xl->dy + (size_t) ent * H, s_dn, H, I, xl->rank, z);
     if (threadIdx.x == 0) dm_xl_heat(xl, layer, eid, 1u);
 }
 
@@ -432,6 +440,7 @@ __device__ __forceinline__ void dm_xl_entry(const DmXl* xl, int layer, int eid, 
 // bit and the expert has a slice).  A pure function of mapped / table memory that does not change inside a window.
 __device__ __forceinline__ const uint8_t* dm_xl_slice(const DmXl* xl, int layer, int tok, int eid) {
     if ((__ldcv(xl->row_mask + tok) & xl->mask) == 0u) return nullptr;
+    if (dm_xl_weight(xl, tok) == 0.0f) return nullptr;   // weight 0: the adapter is off for this row
     return (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
 }
 
@@ -467,17 +476,20 @@ __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int 
     const int lane = threadIdx.x & 31;
     for (int base = e0; base < e1; base += 32) {
         const int e = base + lane;
-        const bool fl = e < e1 && (__ldcv(xl->row_mask + tok[e]) & xl->mask) != 0u;
+        const bool fl = e < e1 && (__ldcv(xl->row_mask + tok[e]) & xl->mask) != 0u && dm_xl_weight(xl, tok[e]) != 0.0f;
         unsigned int fm = __ballot_sync(0xffffffffu, fl);
         while (fm != 0u) {
             DmXlRows R{xl, tok, dst, xq, gate, up, H, I, {}};
+            float rw[kXlMaxRows] = {};
             int m = 0;
             while (fm != 0u && m < kXlMaxRows) {
-                R.e[m++] = base + (__ffs((int) fm) - 1);
+                R.e[m] = base + (__ffs((int) fm) - 1);
+                rw[m] = dm_xl_weight(xl, tok[R.e[m]]);
+                ++m;
                 fm &= fm - 1u;
             }
             if (PHASE != 2) {
-                xl_gu_rows(slice, m, R, xl->s_gu, H, I, xl->rank);
+                xl_gu_rows(slice, m, R, rw, xl->s_gu, H, I, xl->rank);
                 for (int i = threadIdx.x; i < m * I; i += (int) blockDim.x) {
                     const int t = i / I, j = i - t * I;
                     const float g = R.gate(t)[j];
@@ -485,7 +497,7 @@ __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int 
                 }
                 __syncthreads();
             }
-            if (PHASE != 1) xl_dy_rows(slice, m, R, xl->s_dn, H, I, xl->rank);
+            if (PHASE != 1) xl_dy_rows(slice, m, R, rw, xl->s_dn, H, I, xl->rank);
             if (PHASE != 2 && threadIdx.x == 0) dm_xl_heat(xl, layer, eid, (unsigned int) m);
         }
     }

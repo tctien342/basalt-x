@@ -371,16 +371,21 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             jb.act[jb.nt] = &d.act_multi[(size_t) t];
             jb.nact[jb.nt] = native ? d.nact_multi.data() + (size_t) t * act_stride : nullptr;
             jb.out[jb.nt] = row;
-            if (xl.xtab != nullptr && (((const volatile uint32_t*) xl.row_mask)[t] & xl.mask) != 0u &&
+            const int bit = xl.xtab != nullptr ? __builtin_ctz(xl.mask) : 0;
+            const float xw = xl.xtab != nullptr && xl.weight != nullptr && xl.row_slot != nullptr
+                                 ? xl.weight[(size_t) xl.row_slot[t] * basalt::model::kLoraAdapters + bit] : 1.0f;
+            if (xl.xtab != nullptr && xw != 0.0f && (((const volatile uint32_t*) xl.row_mask)[t] & xl.mask) != 0u &&
                 xl.xtab[(size_t) d.layers * xl.n_expert + e] != 0ull) {   // an expert adapter's entry: its slice's deltas, its dy row
                 jb.xl_slice[jb.nt] = (const uint8_t*) xl.xtab[(size_t) d.layers * xl.n_expert + e];
                 jb.xl_x[jb.nt] = x_f + (size_t) t * H;
                 jb.xl_dy[jb.nt] = xl.dy + (size_t) i * H;
+                jb.xl_w[jb.nt] = xw;
                 __atomic_fetch_add(xl.xhit + (size_t) d.layers * xl.n_expert + e, 1u, __ATOMIC_RELAXED);
             } else {
                 jb.xl_slice[jb.nt] = nullptr;
                 jb.xl_x[jb.nt] = nullptr;
                 jb.xl_dy[jb.nt] = nullptr;
+                jb.xl_w[jb.nt] = 1.0f;
             }
             ++jb.nt;
             ++d.multi_entries;

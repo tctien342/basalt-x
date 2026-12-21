@@ -31,7 +31,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
     if (xl_win) {
         basalt::kernels::DmXl cu;
         basalt::kernels::cpu::ExpertXl cx;
-        if (!xl_build(device_, nullptr, nullptr, lora_rows_h_, cu, &cx)) {
+        if (!xl_build(device_, nullptr, nullptr, lora_rows_h_, lora_slots_h_, cu, &cx)) {
             err = "verify: expert adapter window without a registered expert adapter";
             return false;
         }
@@ -65,7 +65,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.steps = (int) steps; pa.scratch = dm_->pscr; pa.arrive = dm_->parr; pa.diag_m = dm_->h_w + 32;
         pa.rq = dm_->rq; pa.rs = dm_->rs;
         basalt::kernels::DmXl pxl;
-        if (xl_win && !xl_build(dm_->pdev, dm_->xl_zhp, dm_->h_xl_dy, lora_rows_h_, pxl)) {
+        if (xl_win && !xl_build(dm_->pdev, dm_->xl_zhp, dm_->h_xl_dy, lora_rows_h_, lora_slots_h_, pxl)) {
             err = "verify: expert adapter window: the peer card has no tables";
             return false;
         }
@@ -99,7 +99,7 @@ bool Verifier::dm_begin(std::string& err, DecodeGaps* gm, int64_t steps) {
         pa.steps = (int) steps; pa.scratch = x.pscr; pa.arrive = x.parr; pa.diag_m = x.h_w + 32;
         pa.rq = x.rq; pa.rs = x.rs;
         basalt::kernels::DmXl pxl;
-        if (xl_win && !xl_build(x.dev, x.xl_zh, dm_->h_xl_dy, lora_rows_h_, pxl)) {
+        if (xl_win && !xl_build(x.dev, x.xl_zh, dm_->h_xl_dy, lora_rows_h_, lora_slots_h_, pxl)) {
             release_gpu_waits(5000);
             (void) peer_released();
             err = "verify: expert adapter window: a further peer card has no tables";

@@ -67,7 +67,7 @@ __global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, flo
         if (slot >= plan->start[plan->counts[0]]) return;
         const int ent = plan->dst[slot], tok = plan->tok[slot], eid = ids[ent];
         if (dm_xl_slice(&xl, xl.layer, tok, eid) == nullptr) return;
-        dm_xl_entry(&xl, xl.layer, eid, xq + (size_t) tok * (n_embd / 32), gate + (size_t) slot * n_ff, up + (size_t) slot * n_ff, slot,
+        dm_xl_entry(&xl, xl.layer, eid, tok, xq + (size_t) tok * (n_embd / 32), gate + (size_t) slot * n_ff, up + (size_t) slot * n_ff, slot,
                     ent, n_embd, n_ff);
     }
 }

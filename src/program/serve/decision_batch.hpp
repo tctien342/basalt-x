@@ -9,6 +9,7 @@
 #pragma once
 
 #include "basalt/model/segments.hpp"
+#include "basalt/model/lora_weights.hpp"
 
 #include <cstdint>
 #include <cstdlib>
@@ -31,6 +32,7 @@ struct DecisionLine {
     bool plain = false;     ///< no control vector (`cvec=1`): the settings a stored root is read with are the ucen flag and the LoRA mask
     bool ucen = false;      ///< `ucen=1`
     uint32_t lora = 0;      ///< the `lora=` mask (hex)
+    basalt::model::LoraWeights lora_w;   ///< the `lweights=` factors
 };
 
 /// Whether `line` is a decision: `BGEN <slot> 1` with a tokenized prompt, `lpids=`, `wread=0`, `turn=0` and `keep=0`, greedy, and no
@@ -47,7 +49,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     if (e == p || max_new != 1) return false;
     out = DecisionLine{};
     bool lpids = false, wread0 = false, turn0 = false, keep0 = false;
-    std::string ucen = "0", lora = "0", cvec = "1";
+    std::string ucen = "0", lora = "0", cvec = "1", lweights;
     uint64_t seq = 0, handle = 0;
     for (p = e; *p != '\0';) {
         while (*p == ' ') ++p;
@@ -71,6 +73,12 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
         else if (key == "keep") keep0 = val == "0";
         else if (key == "ucen") ucen = val;
         else if (key == "lora") lora = val;
+        else if (key == "lweights") {
+            const std::string stored = val;
+            std::string werr;
+            if (!basalt::model::lora_weights_parse(stored, out.lora_w, werr)) return false;
+            lweights = stored;
+        }
         else if (key == "cvec") cvec = val;
         else if (key == "rope_profile") { if (val != "0") return false; }   // the slotless pass reads with native RoPE only
         else if (key == "mark") out.mark = std::strtoll(val.c_str(), nullptr, 10);
@@ -88,7 +96,7 @@ inline bool decision_shape(const std::string& line, DecisionLine& out) {
     out.slot = (int) slot;
     out.seq = seq;
     out.handle = handle;
-    out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec;
+    out.profile = "ucen=" + ucen + " lora=" + lora + " cvec=" + cvec + (lweights.empty() ? "" : " lweights=" + lweights);
     out.ucen = ucen == "1";
     out.lora = (uint32_t) std::strtoul(lora.c_str(), nullptr, 16);
     out.plain = cvec == "1";

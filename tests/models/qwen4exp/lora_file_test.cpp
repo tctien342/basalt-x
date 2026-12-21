@@ -1,6 +1,7 @@
 // tests/models/qwen4exp/lora_file_test.cpp - the engine's LoRA file (lora_file.hpp): what it loads, what it lists without
 // loading, and what it refuses (host only).
 #include "basalt/models/qwen4exp/lora_file.hpp"
+#include "basalt/model/lora_weights.hpp"
 
 #include <algorithm>
 #include <cmath>
@@ -224,6 +225,33 @@ int main() {
         { File f; f.header(2, 2); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); xrefused(f, "refused: an expert module twice", E, I); }
         { File f; f.header(2, 2); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); expert_module(f, lora::kExpDown, 0, 32, I, H, 1.0f, E); xrefused(f, "refused: gate_up and down of a layer in two ranks", E, I); }
         { File f; f.header(1, 2); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); xrefused(f, "refused: no model experts (dense)", 0, 0); }
+    }
+    {
+        using basalt::model::LoraWeights;
+        using basalt::model::lora_weights_parse;
+        using basalt::model::lora_weight_tag;
+        std::string err;
+        LoraWeights w;
+        check(lora_weights_parse("", w, err) && w[0] == 1.0f && w[31] == 1.0f, "lweights: empty = every weight 1.0");
+        check(lora_weights_parse("0:1.5,3:0.0", w, err) && w[0] == 1.5f && w[3] == 0.0f && w[2] == 1.0f, "lweights: bit:weight items parse, absent bits 1.0");
+        check(lora_weights_parse("7:4", w, err) && w[7] == 4.0f, "lweights: the upper bound 4 is accepted");
+        check(!lora_weights_parse("0:4.1", w, err) && !err.empty(), "lweights: over 4 is refused");
+        check(!lora_weights_parse("0:-0.1", w, err), "lweights: negative is refused");
+        check(!lora_weights_parse("0:nan", w, err), "lweights: nan is refused");
+        check(!lora_weights_parse("0:inf", w, err), "lweights: inf is refused");
+        check(!lora_weights_parse("32:1", w, err), "lweights: bit 32 is refused");
+        check(!lora_weights_parse("1:1.2,1:1.3", w, err), "lweights: a bit twice is refused");
+        check(!lora_weights_parse("1", w, err) && !lora_weights_parse("1:1:2", w, err) && !lora_weights_parse("x:1", w, err) &&
+                  !lora_weights_parse("1:1,", w, err), "lweights: malformed items are refused");
+        LoraWeights one;
+        check(lora_weight_tag(3u, one) == 0, "lweight tag: all 1.0 is the default identity 0");
+        LoraWeights a = one, b = one;
+        a.w[0] = 1.5f; b.w[0] = 0.7f;
+        check(lora_weight_tag(1u, a) != 0 && lora_weight_tag(1u, a) != lora_weight_tag(1u, b), "lweight tag: different weights differ");
+        check(lora_weight_tag(2u, a) == 0, "lweight tag: a weight outside the mask does not change the identity");
+        LoraWeights z = one; z.w[1] = 0.0f;
+        check(lora_weight_tag(2u, z) == lora_weight_tag(2u, z) && lora_weight_tag(2u, z) != 0, "lweight tag: weight 0 has its own identity");
+        check(lora_weight_tag(1u, a) == lora_weight_tag(1u, a), "lweight tag: stable");
     }
     std::printf("%s\n", failures == 0 ? "all passed" : "FAILED");
     return failures == 0 ? 0 : 1;
