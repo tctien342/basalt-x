@@ -9,6 +9,7 @@ from pathlib import Path
 
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve import mini_batch
+from serve.notes import HEADER as NOTES_HEADER
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
@@ -234,7 +235,9 @@ class ServicePrompt:
         merged system turn, so a changed block re-reads only from there). A conversation keeps the block it started with
         (its row in the note store, found by the fingerprint of its messages); a new one gets the current block. The
         row of this request's messages is written for the next request, whose fingerprints extend these. The context
-        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`)."""
+        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`). The note inbox
+        notes written in this request's session (`request_ctx.session`) that are still processing follow the block,
+        marked [processing]; another conversation sees none of them."""
         keys = conversation_keys(messages)
         if keys:
             messages = self._context_echo(messages, keys, prepared)
@@ -243,9 +246,12 @@ class ServicePrompt:
             rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
             if keys:
                 self.notes.conv_put(keys[-1], rev)
+            pending = self.notes.pending_block(getattr(self.request_ctx, "session", None))
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             return messages
+        if pending:
+            block = (block or NOTES_HEADER) + "\n" + pending
         if not block:
             return messages
         prepared["notes_block"] = block

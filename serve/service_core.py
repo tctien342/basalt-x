@@ -454,6 +454,7 @@ class ServiceCore:
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get engine_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
+        self.curator = None                              # the note inbox curator (serve/curator.py), started with the store
         self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no take_notes / get_note
         self.notes_embed_layer, self.notes_embed_pool = 0, "last"     # its vectors: the engine's embed layer (0 = final) and pooling
         self.anthropic_think_unasked = True               # "anthropic_thinking": "on_request" -> False

@@ -1,7 +1,8 @@
-"""The notes page's HTTP API (serve/web/notes.html): read and manage the agent notes (serve/notes.py) and run the dream
-(serve/dream.py). `get` and `post` take the shown Service and return (status, JSON); the handler authorizes, checks the
-origin and reads the body. 404: no store (no dream, for the dream routes); 400: bad input; 409: the store refused the op;
-503: the store's file failed. Writes go through `Notes.apply(source="ui", batch="ui-...")`, so each can be undone.
+"""The notes page's HTTP API (serve/web/notes.js): read and manage the agent notes (serve/notes.py) and their inbox, and
+run the dream (serve/dream.py). `get` and `post` take the shown Service and return (status, JSON); the handler
+authorizes, checks the origin and reads the body. 404: no store (no dream, for the dream routes); 400: bad input; 409:
+the store refused the op; 503: the store's file failed. Writes go through `Notes.apply(source="ui", batch="ui-...")`
+and `/notes/inbox/restore` through `Notes.inbox_restore(batch="ui-...")`, so each can be undone.
 """
 from __future__ import annotations
 
@@ -10,9 +11,10 @@ import sqlite3
 
 from serve import notes as store_mod
 
-GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/dream/log", "/notes/batch"})
+GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/batch",
+                 "/notes/inbox", "/notes/dream/log"})
 POST = frozenset({"/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
-                  "/notes/dream/run", "/notes/dream/cancel"})
+                  "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"})
 PLACEMENT = "system message after the client's leading system messages; new conversations only"
 WHY = "deleted in the notes page"
 _BATCH = re.compile(r"^[A-Za-z0-9_-]{1,64}$")
@@ -52,6 +54,13 @@ def _id(req: dict) -> str:
     return ident
 
 
+def _inbox_id(req: dict) -> str:
+    ident = req.get("id")
+    if store_mod.inbox_id(ident) is None:
+        raise ValueError('id is an inbox id like "inbox#3"')
+    return ident
+
+
 def _written(batch: str, results: list, many: bool = False) -> tuple[int, dict]:
     """One write's answer: its batch id and its result (`results` when `many`); 409 when the store refused an op."""
     return (409 if any("error" in r for r in results) else 200), {"batch": batch, **({"results": results} if many else {"result": results[0]})}
@@ -83,6 +92,9 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
                          "target": store_mod.GLOBAL_TARGET, "placement": PLACEMENT}
         if path == "/notes/batch":
             return 200, store.batch_revs(_batch((query.get("id") or [None])[0]))
+        if path == "/notes/inbox":
+            return 200, store.inbox_listing(_number(query, "limit", 50, 1, store_mod.MAX_LIST),
+                                            _number(query, "offset", 0, 0, 10 ** 9))
         dream = getattr(svc, "dream", None)            # /notes/dream/log
         return 200, {"runs": dream.history(_number(query, "limit", 20, 1, 100)) if dream else []}
     except ValueError as exc:
@@ -123,6 +135,11 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             batch = _batch(req.get("batch"))
             return 200, {"reverted": store.undo(batch, "ui" if batch.startswith("ui-") else "dream")}
         batch = store_mod.ui_batch()
+        if path == "/notes/inbox/restore":
+            return _written(batch, [store.inbox_restore(_inbox_id(req), batch)])
+        if path == "/notes/inbox/dismiss":
+            out = store.inbox_dismiss(_inbox_id(req), req.get("why"))
+            return (409 if "error" in out else 200), {"result": out}
         if path == "/notes/restore":
             return _written(batch, [store.restore(_id(req), "ui", batch)])
         if path == "/notes/revert":

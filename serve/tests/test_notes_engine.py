@@ -81,13 +81,18 @@ def content(events):
     return "".join(e.text for e in events if e.kind == "content")
 
 
+def seed(s, *items):
+    """Notes into the store through its own add path (a UI batch), not the inbox."""
+    out = s.apply([{"op": "add", **it} for it in items], source="ui", batch=notes.ui_batch())
+    assert all(r["status"] == "saved" for r in out), out
+    return [r["id"] for r in out]
+
+
 def put_notes(s):
     """A project's notes about apples and bridges, and a global one."""
-    ids = s.take([{"category": "quizlm", "title": "apple pie recipe", "text": "The apple pie recipe uses six apples and no sugar"},
-                  {"category": "quizlm", "title": "bridge toll rule", "text": "The bridge toll is paid in the evening"},
-                  {"category": "global", "title": "apple rule", "text": "Always answer apple questions in Vietnamese", "kind": "pref"}])
-    assert all(r["status"] == "saved" for r in ids["results"]), ids
-    return [r["id"] for r in ids["results"]]
+    return seed(s, {"category": "quizlm", "title": "apple pie recipe", "text": "The apple pie recipe uses six apples and no sugar"},
+                {"category": "quizlm", "title": "bridge toll rule", "text": "The bridge toll is paid in the evening"},
+                {"category": "global", "title": "apple rule", "text": "Always answer apple questions in Vietnamese", "kind": "pref"})
 
 
 
@@ -101,7 +106,7 @@ class BlockMark(unittest.TestCase):
         svc, engine, s = setup()
         reply(svc, [user("hello")])
         self.assertEqual(self.marks(engine), [None])
-        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        seed(s, {"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"})
         text, *_ = reply(svc, [user("a new conversation")])
         mark = self.marks(engine)[-1]
         self.assertIsInstance(mark, int)
@@ -110,7 +115,7 @@ class BlockMark(unittest.TestCase):
 
     def test_the_offset_is_the_same_across_the_turns_of_a_conversation(self):
         svc, engine, s = setup()
-        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        seed(s, {"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"})
         msgs, seen = [], []
         for n in range(3):
             msgs.append(user(f"question {n}"))
@@ -122,10 +127,10 @@ class BlockMark(unittest.TestCase):
 
     def test_a_new_conversation_after_a_global_change_reuses_up_to_the_mark(self):
         svc, engine, s = setup()
-        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        seed(s, {"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"})
         reply(svc, [user("first conversation")])
         mark = self.marks(engine)[0]
-        s.take([{"category": "global", "title": "style", "text": "Keep apple answers short", "kind": "pref"}])
+        seed(s, {"category": "global", "title": "style", "text": "Keep apple answers short", "kind": "pref"})
         text, *_ = reply(svc, [user("another conversation")])
         self.assertEqual(self.marks(engine)[-1], mark)
         self.assertIn("Keep apple answers short", text)
@@ -133,7 +138,7 @@ class BlockMark(unittest.TestCase):
 
     def test_a_text_prompt_gets_a_cut_and_a_byte_offset(self):
         svc, engine, s = setup()
-        s.take([{"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"}])
+        seed(s, {"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"})
         block = s.global_text()
         messages = svc._with_notes([user("hé")], {})
         text, plain, cuts = svc.render_text(messages, None, dict(HIGH))

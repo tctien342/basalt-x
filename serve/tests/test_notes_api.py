@@ -534,13 +534,13 @@ class Http(unittest.TestCase):
     def test_every_route_is_404_without_a_store_and_the_dream_routes_without_a_dream(self):
         self.start(with_store=False)
         for path in ("/notes/overview", "/notes/stamp", "/notes/list", "/notes/note?id=1", "/notes/global", "/notes/dream/log",
-                     "/notes/batch?id=x"):
+                     "/notes/batch?id=x", "/notes/inbox"):
             with self.subTest(path=path):
                 status, body = self.get(path)
                 self.assertEqual(status, 404)
                 self.assertIn("message", body["error"])
         for path in ("/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
-                     "/notes/dream/run", "/notes/dream/cancel"):
+                     "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"):
             with self.subTest(path=path):
                 self.assertEqual(self.post(path)[0], 404)
         self.httpd.shutdown()
@@ -657,7 +657,8 @@ class Http(unittest.TestCase):
         for path in ("/notes/list?limit=0", "/notes/list?limit=101", "/notes/list?limit=x", "/notes/list?limit=-1", "/notes/list?offset=-1",
                      "/notes/list?q=x&limit=21", "/notes/list?deleted=2", "/notes/list?category=Bad%20Cat!", "/notes/list?q=x&category=nosuch",
                      "/notes/list?q=" + "x" * 301, "/notes/note", "/notes/note?id=zzz", "/notes/note?id=ops%2399", "/notes/batch",
-                     "/notes/batch?id=a%20b", "/notes/batch?id=" + "x" * 65, "/notes/dream/log?limit=0", "/notes/dream/log?limit=101"):
+                     "/notes/batch?id=a%20b", "/notes/batch?id=" + "x" * 65, "/notes/inbox?limit=0", "/notes/inbox?limit=101",
+                     "/notes/inbox?offset=-1", "/notes/dream/log?limit=0", "/notes/dream/log?limit=101"):
             with self.subTest(path=path):
                 status, body = self.get(path)
                 self.assertEqual(status, 400, body)
@@ -689,7 +690,13 @@ class Http(unittest.TestCase):
                            ("/notes/revert", {}),
                            ("/notes/undo", {}),
                            ("/notes/undo", {"batch": "bad batch!"}),
-                           ("/notes/undo", {"batch": 5})):
+                           ("/notes/undo", {"batch": 5}),
+                           ("/notes/inbox/restore", {}),
+                           ("/notes/inbox/restore", {"id": "ops#1"}),
+                           ("/notes/inbox/restore", {"id": 1.5}),
+                           ("/notes/inbox/dismiss", {}),
+                           ("/notes/inbox/dismiss", {"id": "x"}),
+                           ("/notes/inbox/dismiss", {"id": "inbox#1", "why": 5})):
             with self.subTest(path=path, body=str(body)[:60]):
                 status, out = self.post(path, body)
                 self.assertEqual(status, 400, out)
@@ -701,7 +708,7 @@ class Http(unittest.TestCase):
     def test_post_needs_json_and_our_own_origin_and_a_get_on_a_post_route_is_405(self):
         s = self.start(with_dream=True)
         paths = ("/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
-                 "/notes/dream/run", "/notes/dream/cancel")
+                 "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel")
         for path in paths:
             with self.subTest(path=path):
                 self.assertEqual(self.call("POST", path, raw="{}", headers={"Content-Type": "text/plain"})[0], 415)
@@ -720,18 +727,48 @@ class Http(unittest.TestCase):
         put_all(s, ["a note"], "ops")
         auth = {"Authorization": "Bearer s3cret"}
         for path in ("/notes/overview", "/notes/stamp", "/notes/list", "/notes/note?id=1", "/notes/global", "/notes/dream/log",
-                     "/notes/batch?id=x"):
+                     "/notes/batch?id=x", "/notes/inbox"):
             with self.subTest(path=path):
                 self.assertEqual(self.get(path)[0], 401)
                 self.assertEqual(self.get(path, headers={"Authorization": "Bearer wrong"})[0], 401)
                 self.assertEqual(self.get(path, headers=auth)[0], 200)
         for path in ("/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
-                     "/notes/dream/run", "/notes/dream/cancel"):
+                     "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"):
             with self.subTest(path=path):
                 self.assertEqual(self.post(path, {"category": "ops", "text": "x"})[0], 401)
         self.assertEqual(s.count(), 1)
         self.assertEqual(self.post("/notes/create", {"category": "ops", "text": "with key"}, headers=auth)[0], 200)
         self.assertEqual(self.get("/health")[0], 200)
+
+    def test_the_inbox_routes_and_the_owner_restore_and_dismiss(self):
+        s = self.start()
+        s.bound("qwen4-base", "conv-1").take([{"category": "ops", "text": "raw one"}, {"category": "ops", "text": "raw two"}])
+        s.curate([{"id": "inbox#1", "action": "accept", "category": "ops", "title": "one", "text": "raw one", "kind": "fact"},
+                  {"id": "inbox#2", "action": "reject", "why": "filler"}], notes.curator_batch())
+        status, lst = self.get("/notes/inbox")
+        self.assertEqual((status, lst["total"]), (200, 2))
+        newest, older = lst["items"]
+        self.assertEqual({k: older[k] for k in ("id", "category", "title", "text", "kind", "alias", "conv", "status", "note", "reason")},
+                         {"id": "inbox#1", "category": "ops", "title": "raw one", "text": "raw one", "kind": "fact",
+                          "alias": "qwen4-base", "conv": "conv-1", "status": "accepted", "note": "ops#1", "reason": None})
+        self.assertEqual(older["revised"], {"category": "ops", "title": "one", "text": "raw one", "kind": "fact"})
+        self.assertEqual((newest["id"], newest["status"], newest["reason"]), ("inbox#2", "rejected", "filler"))
+        self.assertEqual(sorted(newest), sorted(["id", "category", "title", "text", "kind", "replaces", "alias", "conv", "created",
+                                                 "status", "note", "reason", "revised", "batch", "tries", "tried", "at"]))
+        self.assertEqual(self.get("/notes/overview")[1]["stats"]["inbox"], {"processing": 0, "rejected": 1})
+        self.assertEqual(self.get("/notes/inbox?limit=1&offset=1")[1]["items"][0]["id"], "inbox#1")
+        # restore the rejected one as it was written: a ui batch (undoable), the inbox says accepted
+        status, out = self.post("/notes/inbox/restore", {"id": "inbox#2"})
+        self.assertEqual((status, out["result"]), (200, {"id": "inbox#2", "status": "accepted", "note": "ops#2"}))
+        self.assertRegex(out["batch"], r"^ui-\d{8}T\d{6}Z-[0-9a-f]{4}$")
+        self.assertEqual(s.note("ops#2")["text"], "raw two")
+        self.assertEqual(self.post("/notes/undo", {"batch": out["batch"]}), (200, {"reverted": 1}))
+        self.assertEqual(self.post("/notes/inbox/restore", {"id": "inbox#2"})[0], 409)     # settled
+        status, out = self.post("/notes/inbox/dismiss", {"id": "inbox#1"})
+        self.assertEqual((status, out), (200, {"result": {"id": "inbox#1", "status": "dismissed"}}))
+        self.assertEqual(self.post("/notes/inbox/dismiss", {"id": "inbox#1"})[0], 409)
+        self.assertEqual(self.get("/notes/inbox")[1]["items"][0]["status"], "accepted")
+        self.assertEqual(self.get("/notes/inbox")[1]["total"], 1)
 
     def test_notes_global_is_the_block_a_new_conversation_gets_and_an_edit_reaches_only_new_ones(self):
         s = self.start()
