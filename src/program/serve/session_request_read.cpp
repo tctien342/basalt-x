@@ -153,6 +153,7 @@ Flow SessionRequest::read_to(int64_t to) {
         sl.partial_prompt = ids32;
         sl.partial_imgs = runtime_.req_imgs;
         sl.cvec = runtime_.cvec_cached;
+        sl.wtag = runtime_.wtag_cached;
         sl.imgs = runtime_.imgs_below(runtime_.req_imgs, at);
         sl.checks = runtime_.checks;
         runtime_.live = sl.ids;
@@ -466,6 +467,7 @@ bool SessionRequest::yield_admission() {
     sb.ids.assign(ids32.begin(), ids32.begin() + at);
     sb.imgs = runtime_.imgs_below(runtime_.req_imgs, at);
     sb.cvec = runtime_.cvec_cached;
+    sb.wtag = runtime_.wtag_cached;
     sb.cached = true;
     sb.partial = true;
     sb.partial_from0 = read_from == 0 || resumed_from0;

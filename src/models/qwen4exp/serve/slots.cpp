@@ -69,6 +69,7 @@ void Engine::loop_flags(int b) {
             basalt::core::SessionState& l = stage_state(k, ls.v[i]);
             l.ucen = r.ucen;
             l.lora = r.lora;
+            l.lora_w = r.lora_w;
             l.wide = r.wide;
             l.rope_prof = r.rope_prof;
         }
@@ -123,6 +124,7 @@ void Engine::make_view(basalt::core::SessionState& v, int b, size_t stage) {
     v = stage == 0 ? ss : stages[stage - 1]->ss;
     v.ucen = t.ucen;
     v.lora = t.lora;
+    v.lora_w = t.lora_w;
     v.wide = t.wide;
     v.rope_prof = t.rope_prof;
     if (stage == 0) v.host_lease = t.host_lease;   // the slot's own pages (`ss`'s are the solo session's)
@@ -1279,7 +1281,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     sp.set_ucen(slot.ucen);
-    sp.set_lora(slot.lora);
+    sp.set_lora(slot.lora, slot.lora_w.w.data());
     sp.set_decision_moe(r.whole);   // a decision's read: MoE bits that do not follow the run's size (cleared with the stage bindings below)
     // A layer split's later stages read into the slot's own state on their cards too, not their solo session. The
     // binding ends with this part (on every exit, cancellation included): the stages' Prefill holds its solo session
@@ -1295,7 +1297,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
                 st.sp.set_decision_moe(false);
                 st.sp.set_session(st.ss);
                 st.sp.set_ucen(st.ss.ucen);
-                st.sp.set_lora(st.ss.lora);
+                st.sp.set_lora(st.ss.lora, st.ss.lora_w.w.data());
             }
         }
     } restore{stages, *this};
@@ -1304,7 +1306,7 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         ++restore.bound;
         stages[k]->sp.set_session(sviews[k][(size_t) b]);
         stages[k]->sp.set_ucen(sviews[k][(size_t) b].ucen);
-        stages[k]->sp.set_lora(sviews[k][(size_t) b].lora);
+        stages[k]->sp.set_lora(sviews[k][(size_t) b].lora, sviews[k][(size_t) b].lora_w.w.data());
         stages[k]->sp.set_decision_moe(r.whole);
     }
     // further sequences in this pass (a decision batch): one token array, and the prompt paths' tables; cleared on every exit

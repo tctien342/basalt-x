@@ -202,6 +202,7 @@ Result Engine::solo_window(const Session& slot, const basalt::model::DecodeReque
                 solo_early_err_ = df_on ? "dflash2: the early commit failed" : "dmtp: the early commit failed";
         });
     }
+    ver.set_solo_slot(owner);
     const bool ran = ver.run(r.n_tokens, r.tokens, r.pos, win_pool_fn, win_pool_user, solo_out, e);
     ver.set_taps_hook(nullptr);
     pw_run_done();

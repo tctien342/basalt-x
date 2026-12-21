@@ -731,9 +731,10 @@ void ExpertPool::native_quantize(int e) {
         for (int t = 0; t < mjobs_[e].nt; ++t) {
             const uint8_t* slice = mjobs_[e].xl_slice[t];
             if (slice == nullptr) continue;
-            xl.gu_fn(slice, mjobs_[e].xl_x[t], sb.ff[t], sb.exl3_u[t], xl.s_gu, xl.H, (int) jf.n_ff, xl.rank);
+            const float w = mjobs_[e].xl_w[t] == 0.0f ? 0.0f : mjobs_[e].xl_w[t];
+            xl.gu_fn(slice, mjobs_[e].xl_x[t], sb.ff[t], sb.exl3_u[t], xl.s_gu * w, xl.H, (int) jf.n_ff, xl.rank);
             for (int i = 0; i < (int) jf.n_ff; ++i) sb.ff[t][i] = swiglu(glu, sb.ff[t][i], sb.exl3_u[t][i]);
-            xl.dn_fn(slice, sb.ff[t], mjobs_[e].xl_dy[t], xl.s_dn, xl.H, (int) jf.n_ff, xl.rank);
+            xl.dn_fn(slice, sb.ff[t], mjobs_[e].xl_dy[t], xl.s_dn * w, xl.H, (int) jf.n_ff, xl.rank);
         }
     }
     for (int t = 0; t < mjobs_[e].nt; ++t)

@@ -71,10 +71,11 @@ size_t stored_end(const std::vector<int32_t>& ids, const Checks& checks) {
 // The entry of a conversation of `bytes`, not indexed yet: what its indexing allocates, allocated.
 std::unique_ptr<ConversationStore::Entry> ConversationStore::entry_of(const ConversationSource& c, uint64_t bytes) const {
     auto e = std::make_unique<Entry>();
-    e->key = key_of(*c.ids, *c.imgs, c.cvec);
+    e->key = key_of(*c.ids, *c.imgs, c.cvec, c.wtag);
     e->name = conversation_name(identity_, e->key);
     e->bytes = bytes;
     e->cvec = c.cvec;
+    e->wtag = c.wtag;
     e->ids = *c.ids;
     e->imgs = *c.imgs;
     for (const ConversationCheckpoint* k : c.checkpoints) {
@@ -98,7 +99,7 @@ std::vector<const ConversationStore::Entry*> ConversationStore::superseded_locke
         int64_t deepest = 0;
         for (int64_t k : old.checks) deepest = std::max(deepest, k);
         const bool same = old.mine && old.key == e.key;
-        const bool superseded = old.mine && old.cvec == e.cvec && deepest > 0 && held(old.ids, deepest) &&
+        const bool superseded = old.mine && old.cvec == e.cvec && old.wtag == e.wtag && deepest > 0 && held(old.ids, deepest) &&
                                 imgs_below(old.imgs, deepest) == imgs_below(e.imgs, deepest);
         if (same || superseded) out.push_back(&old);
     }
@@ -221,7 +222,7 @@ bool ConversationStore::write(const ConversationSource& src, std::string& error,
         img.live = {};
     }
     Job job;
-    job.key = key_of(*img.ids, *img.imgs, img.cvec);
+    job.key = key_of(*img.ids, *img.imgs, img.cvec, img.wtag);
     job.name = conversation_name(identity_, job.key);
     job.bytes = img.bytes();
     if (job.bytes > budget_) {   // the eviction after it would remove it again
@@ -511,6 +512,7 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
         h.identity = identity_;
         h.key = key;
         h.cvec = img.cvec;
+        h.wtag = img.wtag;
         std::copy(img.geometry.begin(), img.geometry.end(), h.geometry);
         h.layer_lo = img.layer_lo;
         h.layer_hi = img.layer_hi;
@@ -540,7 +542,7 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
     };
     // the K/V blocks below the tail
     job.blocks.clear();
-    const uint64_t prefix_seed = cvec_seed(img.cvec);
+    const uint64_t prefix_seed = cvec_seed(img.cvec, img.wtag);
     Xxh64Stream prefix_stream(prefix_seed);
     for (int64_t b = 0; b < nb; ++b) {
         Srcs srcs;
@@ -581,7 +583,7 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
             ck_hashed = c->ids.size();
             h.prefix_key = key_from_ids_hash(ck_stream.digest(), ck_hashed, imgs);
         } else {
-            h.prefix_key = key_of(ids.data(), c->ids.size(), imgs, img.cvec);
+            h.prefix_key = key_of(ids.data(), c->ids.size(), imgs, img.cvec, img.wtag);
         }
         h.n_ids = 0;
         h.position = (int64_t) c->ids.size();
@@ -635,6 +637,7 @@ bool ConversationStore::write_job(Job& job, const ConversationSource& img, uint6
     h.layer_lo = img.layer_lo;
     h.layer_hi = img.layer_hi;
     h.cvec = img.cvec;
+    h.wtag = img.wtag;
     h.n_ids = n_ids;
     h.n_imgs = (int64_t) imgs.size();
     h.n_checks = (int64_t) img.checkpoints.size();

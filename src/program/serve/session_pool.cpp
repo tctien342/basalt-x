@@ -146,6 +146,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     std::vector<ImgKey>& imgs = b >= 0 ? bs[(size_t) b].imgs : live_imgs;
     std::vector<ConvCheckpoint>& cks = b >= 0 ? bs[(size_t) b].checks : checks;
     const uint32_t cvec = b >= 0 ? bs[(size_t) b].cvec : cvec_cached;
+    const uint32_t wtag = b >= 0 ? bs[(size_t) b].wtag : wtag_cached;
     const std::string who = b >= 0 ? "slot " + std::to_string(b) : std::string("the solo session");
     const int active = active_;
     set_active(b >= 0 ? b : 0);
@@ -165,9 +166,9 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     if (to_ram) {
         basalt::core::SavedConversation image;
         std::string e;
-        if (capture(image, ids, imgs, {}, cvec, e)) {
+        if (capture(image, ids, imgs, {}, cvec, wtag, e)) {
             image.checkpoints = std::move(cks);
-            if (b == 0 && slot0_solo() && solo_cvec() == cvec) {
+            if (b == 0 && slot0_solo() && solo_cvec() == cvec && solo_wtag() == wtag) {
                 merge_prefix_checkpoints(
                     solo_checks(), image.checkpoints, ids, imgs,
                     [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); },
@@ -178,7 +179,7 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
             bytes = image.bytes();
             conversations->put_slot(std::move(image), bs.size());
             for (auto& sc : conversations->take_spilled())
-                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+                if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.wtag)) disk.put(std::move(sc), disk_queue_cap());
         } else {
             basalt::log::warn("basalt serve", "KV pool: %s's idle conversation could not be captured (%s)", who.c_str(), e.c_str());
             to_ram = false;
@@ -189,15 +190,15 @@ bool SessionRuntime::pool_park(int b, bool yield, bool* failed) {
     // floor, not the RAM tier's.
     const uint64_t guard = std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve());
     bool to_disk = false, written = false, beside_failed = false;
-    const bool stored = !to_ram && keep && disk.enabled() && disk_has(ids, imgs, cks, cvec);
+    const bool stored = !to_ram && keep && disk.enabled() && disk_has(ids, imgs, cks, cvec, wtag);
     if (!to_ram && !stored && keep && disk.enabled() && tokens >= disk_min_floor()) {
         if (session().streams_cells()) {
             std::string se;
-            written = write_streamed(ids, imgs, cks, cvec, guard, "disk write", se, true, in_window_ ? nullptr : &beside_failed);
+            written = write_streamed(ids, imgs, cks, cvec, wtag, guard, "disk write", se, true, in_window_ ? nullptr : &beside_failed);
         } else if (disk.fits(est, disk_queue_cap()) && disk.takes(est, disk_queue_cap()) && capture_admit(est, guard)) {
             basalt::core::SavedConversation image;
             std::string e;
-            if (capture(image, ids, imgs, {}, cvec, e)) {
+            if (capture(image, ids, imgs, {}, cvec, wtag, e)) {
                 image.checkpoints = cks;
                 bytes = image.bytes();
                 to_disk = disk.put(std::move(image), disk_queue_cap());

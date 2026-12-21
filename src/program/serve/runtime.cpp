@@ -253,7 +253,7 @@ void Runtime::start_guard() {
         const size_t freed = conversations->clear();
         size_t to_disk = 0;
         for (auto& sc : conversations->take_spilled())
-            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
+            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.wtag) &&
                 disk.put(std::move(sc), disk_queue_cap()))
                 ++to_disk;
         if (freed > 0)
@@ -313,7 +313,7 @@ void Runtime::shed_if_low() {
         const size_t freed = conversations->clear();
         size_t to_disk = 0;
         for (auto& sc : conversations->take_spilled())
-            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec) &&
+            if (disk.enabled() && !disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.wtag) &&
                 disk.put(std::move(sc), disk_queue_cap()))
                 ++to_disk;
         if (freed > 0)
@@ -339,12 +339,12 @@ bool Runtime::admit_streamed(uint64_t need, uint64_t floor, basalt::core::Admiss
     // what holds RAM beside the parked conversations: the K/V kept for the next park, the images on their way to disk
     (void) conversations->take_reuse();
     for (auto& sc : conversations->take_spilled())
-        if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec)) disk.put(std::move(sc), disk_queue_cap());
+        if (!disk_has(sc.live.ids, sc.live.imgs, sc.checkpoints, sc.cvec, sc.wtag)) disk.put(std::move(sc), disk_queue_cap());
     disk.flush(beat);
     const auto moved = basalt::core::conversation_cache_to_store(
         *conversations, disk, std::max<int64_t>(disk_min_floor(), o.conversation_cache_min_tokens),
         [&](const basalt::core::SavedConversation& c) {
-            return disk_has(c.live.ids, c.live.imgs, c.checkpoints, c.cvec);
+            return disk_has(c.live.ids, c.live.imgs, c.checkpoints, c.cvec, c.wtag);
         },
         [&] {   // with what was just given up back at the OS
             (void) basalt::core::CheckpointBytes::allocator_type::release_pooled();
@@ -656,12 +656,13 @@ int Runtime::run_requests() {
 // or a stored prefix of it reaches within
 // kDiskStaleTokens of the chain's deepest checkpoint (the point its next turn goes on from; a restore
 // from that copy reads the rest again).  Each turn of a growing conversation is not written again in full.
-bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint32_t cvec) {
+bool Runtime::disk_has(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks,
+                       uint32_t cvec, uint32_t wtag) {
     if ((int64_t) ids.size() < std::max<int64_t>(disk_min_floor(), o.conversation_cache_min_tokens)) return true;
     int64_t deepest = 0;
     for (const ConvCheckpoint& c : cks) deepest = std::max<int64_t>(deepest, (int64_t) c.ids.size());
     if (deepest <= 0) deepest = (int64_t) ids.size();
-    const auto m = disk.best(ids.data(), ids.size(), imgs, cvec);
+    const auto m = disk.best(ids.data(), ids.size(), imgs, cvec, wtag);
     return m.tokens > 0 && m.tokens + kDiskStaleTokens >= deepest;
 }
 

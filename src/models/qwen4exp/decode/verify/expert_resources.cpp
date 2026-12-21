@@ -473,7 +473,7 @@ void Verifier::xl_heat_tick(bool xl_win) {
         if (hs.pending && cudaEventQuery(hs.ev) == cudaSuccess) {
             hs.pending = false;
             basalt::kernels::DmXl t;
-            if (xl_win && xl_build(hs.dev, nullptr, nullptr, nullptr, t) && t.xhit != nullptr)
+            if (xl_win && xl_build(hs.dev, nullptr, nullptr, nullptr, nullptr, t) && t.xhit != nullptr)
                 for (size_t k = 0; k < hs.n; ++k)
                     if (hs.h[k] != 0) __atomic_fetch_add(t.xhit + k, hs.h[k], __ATOMIC_RELAXED);
         }
@@ -497,8 +497,8 @@ void Verifier::xl_heat_tick(bool xl_win) {
     }
 }
 
-bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, basalt::kernels::DmXl& out,
-                        basalt::kernels::cpu::ExpertXl* cpu) const {
+bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask, const uint32_t* row_slot,
+                        basalt::kernels::DmXl& out, basalt::kernels::cpu::ExpertXl* cpu) const {
     using namespace basalt::kernels;
     XlTables t;
     try {
@@ -506,6 +506,7 @@ bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask,
     } catch (const std::exception&) { return false; }
     out = DmXl{};
     out.xtab = t.xtab[0]; out.row_mask = row_mask; out.mask = t.mask[0]; out.s_gu = t.s_gu[0]; out.s_dn = t.s_dn[0];
+    out.row_slot = row_slot; out.weight = basalt::kernels::lora_weight_table(dev);
     out.n_expert = t.n_expert; out.rank = t.rank;
     out.dy = dy; out.z = zh; out.xh = zh != nullptr ? zh + (size_t) kDmCap * kDmXlMaxRank : nullptr;
     out.xhit = t.xhit + (size_t) __builtin_ctz(t.mask[0]) * (size_t) t.n_layers * (size_t) t.n_expert;
@@ -520,6 +521,7 @@ bool Verifier::xl_build(int dev, float* zh, float* dy, const uint32_t* row_mask,
         *cpu = {};
         cpu->gu_fn = &xl_gu_entry_cpu; cpu->dn_fn = &xl_dy_entry_cpu;
         cpu->xtab = t.xtab_host[0]; cpu->row_mask = row_mask; cpu->mask = t.mask[0]; cpu->s_gu = t.s_gu[0]; cpu->s_dn = t.s_dn[0];
+        cpu->row_slot = row_slot; cpu->weight = basalt::kernels::lora_weight_host();
         cpu->n_expert = t.n_expert; cpu->rank = t.rank; cpu->H = t.H; cpu->xhit = out.xhit;
     }
     return true;

@@ -34,6 +34,7 @@ bool Request::leave_in_slot() {
         runtime_.live_imgs = std::move(solo_book.live_imgs);
         runtime_.live_ok = solo_book.live_ok;
         runtime_.cvec_cached = solo_book.cvec;
+        runtime_.wtag_cached = solo_book.wtag;
         runtime_.checks = std::move(solo_book.checks);
         if (solo_moved) {   // its cells went to this request (hold_slot)
             runtime_.live.clear();
@@ -207,6 +208,7 @@ Flow Request::complete() {
             in_batch = true;
             sl.ids = runtime_.live;
             sl.cvec = runtime_.cvec_cached;
+            sl.wtag = runtime_.wtag_cached;
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
             sl.lp_ids = req_lpids;
@@ -266,6 +268,7 @@ Flow Request::complete() {
             sb.sfx = std::move(sfx);
             sb.ids = runtime_.live;
             sb.cvec = runtime_.cvec_cached;
+            sb.wtag = runtime_.wtag_cached;
             sb.imgs = runtime_.live_imgs;
             sb.cached = runtime_.live_ok && runtime_.o.prompt_cache > 0;
             sb.idle_busy = runtime_.busy_now();

@@ -14,6 +14,7 @@
 
 #include "basalt/models/qwen4exp/arena.hpp"
 #include "basalt/models/qwen4exp/kernels/xlora.hpp"
+#include "basalt/model/lora_weights.hpp"
 
 #include <cuda_runtime_api.h>
 
@@ -65,8 +66,24 @@ int64_t lora_head_scratch_floats(int T);
 /// adds them before the nonlinearity; a row without the adapter's bit stays zero.
 float* lora_ab_delta(float* scratch, int T);
 /// logits (T x n_vocab) += the head adapters of each row's mask (row_masks: T u32, GPU-visible), on `stream`.
+/// `row_slots` (T u32, GPU-visible): each row's engine slot, indexing the per-slot weight table (null: weights 1.0).
 void lora_head_apply(float* logits, const float* h, int T, const uint32_t* row_masks, float* scratch,
-                     cudaStream_t stream);
+                     cudaStream_t stream, const uint32_t* row_slots = nullptr);
+
+// ---- per-slot adapter weights (q4n-lorawt) ----
+/// One float per adapter per engine slot, `[kLoraWeightSlots][32]` in a fixed device allocation on each card (allocated
+/// on first use before any graph captures it; never moved); default 1.0 for every bit.  A row's effective adapter factor
+/// is `scale[bit] * weight[slot][bit]`; weight 0 turns the adapter off (its contribution is 0).  The engine sets the
+/// slot's row from the request (`lweights=`) at admission/restore; captured graphs keep pointing at the same table.
+inline constexpr int kLoraWeightSlots = 64;
+/// Make sure `dev`'s table exists (idempotent; called before captures and by the table accessors).  False with `err`.
+bool lora_weight_init(int dev, std::string& err);
+/// Set slot's 32 weights (null: all 1.0) in the host shadow and every device table (between windows, on the engine thread).
+bool lora_weight_set(int slot, const float* weights);
+/// The device pointer of `dev`'s table (allocates/initializes from the host shadow on first use; null for a bad device).
+const float* lora_weight_table(int dev);
+/// The process's host copy of the table (`[slot][bit]`), for the CPU expert tier.
+const float* lora_weight_host();
 
 // ---- layer modules ----
 /// The layer modules of every runnable adapter (host copies, once at startup).
@@ -136,15 +153,18 @@ inline bool lora_window_path(int T, bool rows_only) { return !rows_only && T <= 
 /// prompt path adds in_proj_a/b onto its [T][2 x value heads] alpha|beta rows).
 void lora_apply(int kind, int64_t layer, const void* x, const float* x2, int input, float* y, int T,
                 const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false,
-                int ldy = 0);
+                int ldy = 0, const uint32_t* row_slots = nullptr, const float* uniform_w = nullptr);
 /// lora_apply onto BF16 rows y (the prompt path's projection outputs): each element is read, added to and rounded back to BF16.
+/// `uniform_w` (32 floats, prefill chunks): the weights when `row_masks == nullptr`; null: all 1.0.
 void lora_apply_bf16(int kind, int64_t layer, const void* x, const float* x2, int input, uint16_t* y, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false);
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, bool rows_only = false,
+                     const float* uniform_w = nullptr);
 /// lora_apply of two modules that read the same FP32 rows x (k + v, GDN qkv + z, GDN a + b, shared gate + up) in one launch pair
 /// (scratch: lora_head_scratch_floats).  A window of at most 64 rows takes one warp per A row over tiles of rows;
 /// a longer chunk, each module's row kernels.
 void lora_apply_pair(int kind0, float* y0, int kind1, float* y1, int64_t layer, const float* x, int T,
-                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy = 0);
+                     const uint32_t* row_masks, uint32_t uniform, float* scratch, cudaStream_t stream, int ldy = 0,
+                     const uint32_t* row_slots = nullptr, const float* uniform_w = nullptr);
 
 // ---- the adapter pool (`--lora-lazy`) ----
 // Without the pool every adapter's tables are uploaded once per device at the start and stay.  With it each adapter owns, per device

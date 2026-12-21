@@ -872,6 +872,7 @@ void PromptRead::make_loop_view(basalt::core::SessionState& v, size_t stage, int
     v = stage == 0 ? rt_.ss : rt_.stages[stage - 1]->ss;
     v.ucen = real.ucen;
     v.lora = real.lora;
+    v.lora_w = real.lora_w;
     // Looped FN: the pass's rows carry the loop adapter of the pass (hidden: never in a request's mask, and so never in the conversation's key)
     if (rt_.o.loop_version == 2)
         if (const int bit = lora_bit_of(loop_lora_name(pass)); bit >= 0) v.lora |= 1u << bit;
@@ -1040,7 +1041,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
             for (Stg& s : stg) {
                 s.sp->set_session(*s.slot_view);
                 s.sp->set_ucen(s.slot_view->ucen);
-                s.sp->set_lora(s.slot_view->lora);
+                s.sp->set_lora(s.slot_view->lora, s.slot_view->lora_w.w.data());
             }
         }
     } rebind{stg};
@@ -1091,7 +1092,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         // the rows' adapters: the slot's own (a pass's view adds its pass's hidden one; the coda's belongs to the tail piece's rows)
         const uint32_t want_lora = pc.pass >= 1 ? v.lora : s.slot_view->lora | (pc.tail && fn ? 1u << coda_bit : 0u);
         if (bound_lora[pc.k] != want_lora) {
-            s.sp->set_lora(want_lora);
+            s.sp->set_lora(want_lora, s.slot_view->lora_w.w.data());
             bound_lora[pc.k] = want_lora;
         }
         // (a run advances its session's PLE token window: the slot's own window is advanced by its first piece only)

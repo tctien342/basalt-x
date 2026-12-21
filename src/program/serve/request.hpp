@@ -2,6 +2,7 @@
 #pragma once
 
 #include "state.hpp"
+#include "basalt/model/lora_weights.hpp"
 
 namespace basalt::program::serve {
 
@@ -56,6 +57,8 @@ protected:
     int req_cvec{};
     bool req_ucen = false;
     uint32_t req_lora = 0;   ///< lora=<hex>: the request's LoRA adapters, one bit per --lora
+    basalt::model::LoraWeights req_lora_w;   ///< lweights=<bit>:<w>,...: per-request adapter factors (default 1.0)
+    std::string req_lweights_text;           ///< the raw key (parsed after the whole line)
     int req_rope = 0;        ///< rope_profile=0|1: the RoPE context profile (rope_scaling.hpp; 1 = the run's scaling); its own conversation profile
     bool req_loop = false;   ///< loop=1: Looped-Qwen4, the rows run the core layers again (--loop-depth); its own conversation profile
     float req_relax{};
@@ -88,6 +91,7 @@ protected:
     std::vector<int32_t> ids32{};
     Clock::time_point r0{};
     uint32_t want_cvec{};
+    uint32_t want_wtag{};   ///< identity tag of the request's adapter weights (0: all 1.0)
     int slot_b{};
     bool in_slot{};
     bool slot_swapped{};
@@ -228,6 +232,8 @@ protected:
     /// `cvec=0|1`: whether this request runs the control vector the engine loaded (on when the key is absent); the profile mask
     /// of a request's conversation (bit 0 the ucen projection, the K/V-changing adapters, loop, rope profile).
     virtual uint32_t cvec_wanted() const { return 1; }
+    /// The conversation/prefix identity tag of the request's adapter weights (kernels/lora_weights.hpp): 0 for all 1.0.
+    virtual uint32_t wtag_wanted() const { return 0; }
     /// The context this request may reach: `context` (the slot's or the run's) capped by its RoPE profile's cells.
     virtual int64_t limit_context(int64_t context) const { return context; }
     /// Switch the loaded vector to `want_cvec` before the prompt is read.

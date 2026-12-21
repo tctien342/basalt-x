@@ -20,6 +20,7 @@
 // has descheduled between two claims holds up nobody.
 #pragma once
 
+#include "basalt/model/lora_weights.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/platform/cpu.hpp"
@@ -55,6 +56,7 @@ struct ExpertJobMulti {
     const uint8_t* xl_slice[MAXT] = {};
     const float* xl_x[MAXT] = {};
     float* xl_dy[MAXT] = {};
+    float xl_w[MAXT] = {};               ///< the token's adapter weight (1.0 by default): scale = s_gu * xl_w[t]
 };
 
 /// The routed-expert LoRA of the verify window being served (dec_moe.hpp DmXl; the CPU tier's view): set by the verifier at the start
@@ -72,6 +74,8 @@ struct ExpertXl {
     int n_expert = 0, rank = 0, H = 0;
     float* dy = nullptr;                 ///< mapped [cap][H]
     uint32_t* xhit = nullptr;            ///< mapped, + layer * n_expert + e
+    const uint32_t* row_slot = nullptr;  ///< mapped: each token row's engine slot (the weight table's row)
+    const float* weight = nullptr;       ///< host shadow of the weight table [slot][kLoraAdapters] (lora_weight_host)
 };
 void set_expert_xl(const ExpertXl& x);
 const ExpertXl& expert_xl();

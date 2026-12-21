@@ -79,6 +79,7 @@ class Alias:
     hidden: bool = False
     defaults: tuple[tuple[str, object], ...] = ()   # sampling / reasoning_effort a request of this alias leaves out
     looped: bool | None = None  # `:looped` opt-in (the registry's `looped`, always explicit there); None: not said, every listed alias has one
+    weights: tuple[tuple[str, float], ...] = ()   # per-adapter factors != 1.0, sorted by adapter name (the alias plan's "weights")
 
 
 @dataclass
@@ -140,14 +141,15 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
-        hidden, defaults, looped = False, (), None
+        hidden, defaults, looped, weight_spec = False, (), None, None
         if isinstance(spec, dict):
-            if set(spec) - {"adapters", "hidden", "defaults", "looped"} or not isinstance(spec.get("hidden", False), bool) \
+            if set(spec) - {"adapters", "hidden", "defaults", "looped", "weights"} or not isinstance(spec.get("hidden", False), bool) \
                     or not isinstance(spec.get("looped", False), bool):
                 raise AdapterError(f'aliases.{name}: a list of adapters, or {{"adapters": [...], "hidden": true, '
-                                   f'"looped": true, "defaults": {{...}}}}')
+                                   f'"looped": true, "defaults": {{...}}, "weights": {{adapter: factor}}}}')
             looped = spec.get("looped")
             defaults = alias_defaults(name, spec.get("defaults", {}))
+            weight_spec = spec.get("weights")
             hidden, spec = spec.get("hidden", False), spec.get("adapters", [])
         if not isinstance(spec, list) or not all(isinstance(x, str) for x in spec):
             raise AdapterError(f"aliases.{name}: a list of adapter names")
@@ -156,7 +158,22 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
                 raise AdapterError(f"aliases.{name}: no adapter {x!r}")
         if len(set(spec)) != len(spec):
             raise AdapterError(f"aliases.{name}: an adapter named twice")
-        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped)
+        weights = {}
+        if weight_spec is not None:
+            if not isinstance(weight_spec, dict):
+                raise AdapterError(f"aliases.{name}.weights: an object {{adapter: factor}}")
+            for k, v in weight_spec.items():
+                if k not in spec:
+                    raise AdapterError(f"aliases.{name}.weights: no adapter {k!r}")
+                if plan.adapters[k].kind != "lora":
+                    raise AdapterError(f"aliases.{name}.weights.{k}: a ucen adapter has no weight")
+                if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v):
+                    raise AdapterError(f"aliases.{name}.weights.{k}: a number")
+                if not 0.0 <= float(v) <= 4.0:
+                    raise AdapterError(f"aliases.{name}.weights.{k}: outside [0, 4]")
+                if float(v) != 1.0:
+                    weights[k] = float(v)   # absent / 1.0 = default: identity unchanged
+        plan.aliases[name] = Alias(name, tuple(spec), hidden, defaults, looped, tuple(sorted(weights.items())))
     return plan
 
 
@@ -175,6 +192,7 @@ class Variant:
     loop: int = 0               # the loop depth a `:looped` alias runs (the engine's INFO loop=); 0: a plain alias
     rope: int = 0               # 1: a `-512k` alias runs RoPE profile 1 (the engine's INFO rope_context_profiles=1); 0: profile 0
     defaults: tuple[tuple[str, object], ...] = ()   # the alias's sampling / reasoning_effort defaults (its config)
+    lweights: tuple[tuple[int, float], ...] = ()    # (bit, factor) for non-default adapter weights: the `lweights=` wire key
 
 
 def lora_items(info: dict) -> list[tuple[str, str]]:
@@ -192,6 +210,11 @@ def lora_info(info: dict) -> dict[str, bool]:
 def lora_bits(info: dict) -> dict[str, int]:
     """The mask bit of each adapter the engine lists: its position in INFO `lora=` (an empty name, a freed bit, keeps its place)."""
     return {name: bit for bit, (name, _) in enumerate(lora_items(info)) if name}
+
+
+def lweights_word(lweights) -> str:
+    """The engine request's `lweights=<bit>:<factor>,...` key (empty when every weight is 1.0): bit in the `lora=` mask."""
+    return (" lweights=" + ",".join(f"{int(b)}:{float(w)!r}" for b, w in lweights)) if lweights else ""
 
 
 LOOPED = ":looped"
@@ -229,6 +252,8 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     out = {}
     for al in plan.aliases.values():
         ucen, mask, kv, why = False, 0, [], None
+        wmap = dict(al.weights)
+        lweights = []
         for name in al.adapters:
             ad = plan.adapters[name]
             if ad.kind == "ucen":
@@ -237,7 +262,10 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                 if not ucen_given and why is None:
                     why = f"adapter {name!r} (ucen) is not loaded"
                 continue
-            mask |= 1 << bits.get(name, order.index(name))     # the engine's bit (INFO lora= order), else the plan's
+            bit = bits.get(name, order.index(name))
+            mask |= 1 << bit     # the engine's bit (INFO lora= order), else the plan's
+            if name in wmap:
+                lweights.append((bit, wmap[name]))
             layers = kv_affecting.get(name, True)
             if layers:
                 kv.append(name)
@@ -245,18 +273,21 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
             if not runs and why is None:
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
                        f"adapter {name!r} is not run by this engine")
-        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults)
+        lweights = tuple(sorted(lweights))
+        out[al.name] = Variant(al.name, al.adapters, al.hidden, ucen, mask, tuple(sorted(kv)), why, defaults=al.defaults,
+                               lweights=lweights)
         if not al.hidden:
             depth = loop_info(info) if info else loop_depth
             looped = why or (None if depth else "the engine was started without the loop (loop depth 1)")
             if al.looped is not False:
                 out[al.name + LOOPED] = Variant(al.name + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                looped, depth, defaults=al.defaults)
+                                                looped, depth, defaults=al.defaults, lweights=lweights)
             if rope_info(info) if info else rope_given:
-                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1, al.defaults)
+                out[al.name + LONG] = Variant(al.name + LONG, al.adapters, False, ucen, mask, tuple(sorted(kv)), why, 0, 1,
+                                               al.defaults, lweights=lweights)
                 if al.looped is None:
                     out[al.name + LONG + LOOPED] = Variant(al.name + LONG + LOOPED, al.adapters, False, ucen, mask, tuple(sorted(kv)),
-                                                           looped, depth, 1, al.defaults)   # the run's YaRN scaling and the loop: both bits
+                                                           looped, depth, 1, al.defaults, lweights=lweights)   # the run's YaRN scaling and the loop: both bits
     return out
 
 

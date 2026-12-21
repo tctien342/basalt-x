@@ -289,6 +289,10 @@ __global__ void __launch_bounds__(128) dm_xl_add_kernel(const __grid_constant__ 
     const int64_t tk = blockIdx.y;
     const int64_t col = 4 * (int64_t(blockIdx.x) * blockDim.x + threadIdx.x);
     if (col >= n_embd || (__ldcv(xl.row_mask + tk) & xl.mask) == 0u) return;
+    if (xl.weight != nullptr && xl.row_slot != nullptr) {
+        const int bit = __ffs(xl.mask) - 1;
+        if (xl.weight[(size_t) xl.row_slot[tk] * basalt::model::kLoraAdapters + bit] == 0.0f) return;   // adapter off for this row
+    }
     float4 sum = make_float4(0.f, 0.f, 0.f, 0.f);
     bool any = false;
     for (int j = 0; j < k; ++j) {

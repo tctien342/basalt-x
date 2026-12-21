@@ -13,7 +13,7 @@ using namespace detail;
 bool Prefill::Run::Chunk::lora(int kind, const void* x, const float* x2, int input, float* y, int ldy) {
     if (owner.lora_ == 0 || m.lora_scr == nullptr) return true;
     try {
-        basalt::kernels::lora_apply(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_, ldy);
+        basalt::kernels::lora_apply(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_, ldy, nullptr, owner.lora_w_.w.data());
     } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
     return true;
 }
@@ -22,7 +22,7 @@ bool Prefill::Run::Chunk::lora(int kind, const void* x, const float* x2, int inp
 bool Prefill::Run::Chunk::lora16(int kind, const void* x, const float* x2, int input, uint16_t* y) {
     if (owner.lora_ == 0 || m.lora_scr == nullptr) return true;
     try {
-        basalt::kernels::lora_apply_bf16(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_);
+        basalt::kernels::lora_apply_bf16(kind, cur_layer, x, x2, input, y, (int) T, nullptr, owner.lora_, m.lora_scr, m.cs, owner.decision_moe_, owner.lora_w_.w.data());
     } catch (const std::exception& e) { err = "prefill: " + std::string(e.what()); return false; }
     return true;
 }

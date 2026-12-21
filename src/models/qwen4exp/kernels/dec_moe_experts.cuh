@@ -129,7 +129,7 @@ __device__ __noinline__ void dm_xl_group(DmShared& sm, int g, const block_q8_1* 
         for (int e = sm.start[g]; e < sm.start[g + 1]; ++e) {
             const int ent = sm.dst[e], tok = sm.tok[e], eid = sm.ids[ent];
             if (dm_xl_slice(xl, layer, tok, eid) == nullptr) continue;
-            dm_xl_entry(xl, layer, eid, xq + (size_t) tok * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, e, ent, H, I);
+            dm_xl_entry(xl, layer, eid, tok, xq + (size_t) tok * (H / 32), gate + (size_t) e * I, up + (size_t) e * I, e, ent, H, I);
         }
     } else if (sm.start[g + 1] > sm.start[g]) {   // the group's entries share the slice: loaded once for all of them
         dm_xl_group_rows(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I);

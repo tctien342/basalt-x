@@ -668,6 +668,51 @@ int main(int argc, char** argv) {
     std::printf("%s   rows without a head adapter bit-identical\n", failures == 0 ? "ok" : "FAIL");
     const bool close = worst < 1e-4;
     std::printf("%s   adapter rows vs FP64: worst relative error %.3g (tolerance 1e-4)\n", close ? "ok" : "FAIL", worst);
+    // Per-slot adapter weights (q4n-lorawt): slot 0 = bit 0 x1.5, bit 3 off (0.0), bit 6 x1; slot 1 = bit 0 x0.7,
+    // bit 3 x2.0, bit 6 x1.  Rows alternate slots; changing the table rows needs no new launch/capture.
+    basalt::model::LoraWeights w0, w1;
+    w0.w[0] = 1.5f; w0.w[3] = 0.0f;
+    w1.w[0] = 0.7f; w1.w[3] = 2.0f;
+    const bool wset = lora_weight_set(0, w0.w.data()) && lora_weight_set(1, w1.w.data());
+    std::vector<uint32_t> slots(T);
+    for (int t = 0; t < T; ++t) slots[(size_t) t] = (uint32_t) (t & 1);
+    uint32_t* dslots = nullptr;
+    cudaMalloc(&dslots, slots.size() * 4);
+    cudaMemcpy(dslots, slots.data(), slots.size() * 4, cudaMemcpyHostToDevice);
+    cudaMemcpy(dl, logits.data(), logits.size() * 4, cudaMemcpyHostToDevice);
+    lora_head_apply(dl, dh, T, dm, ds, nullptr, dslots);
+    std::vector<float> wout(logits.size());
+    const bool wcopy = cudaMemcpy(wout.data(), dl, wout.size() * 4, cudaMemcpyDeviceToHost) == cudaSuccess;
+    double wworst = 0.0;
+    for (int t = 0; t < T && wset && wcopy; ++t) {
+        const basalt::model::LoraWeights& lw = slots[(size_t) t] == 0 ? w0 : w1;
+        std::vector<double> ref(logits.begin() + (size_t) t * V, logits.begin() + (size_t) (t + 1) * V);
+        for (int i = 0; i < 3; ++i) {
+            if (!((masks[t] >> host[i].bit) & 1u)) continue;
+            const double w = (double) lw.w[(size_t) host[i].bit];
+            if (w == 0.0) continue;   // weight 0: adapter off
+            std::vector<double> u((size_t) host[i].rank);
+            for (int j = 0; j < host[i].rank; ++j) {
+                double s = 0;
+                for (int k = 0; k < N; ++k) s += (double) from_bf16(host[i].a[(size_t) j * N + k]) * h[(size_t) t * N + k];
+                u[(size_t) j] = s * host[i].scale * w;
+            }
+            for (int v = 0; v < V; ++v) {
+                double s = 0;
+                for (int j = 0; j < host[i].rank; ++j) s += (double) from_bf16(host[i].b[(size_t) v * host[i].rank + j]) * u[(size_t) j];
+                ref[(size_t) v] += s;
+            }
+        }
+        for (int v = 0; v < V; ++v) {
+            const float got = wout[(size_t) t * V + v];
+            const double e = std::fabs(got - ref[(size_t) v]) / (1.0 + std::fabs(ref[(size_t) v]));
+            wworst = std::max(wworst, e);
+        }
+    }
+    const bool wok = wset && wcopy && wworst < 1e-4;
+    std::printf("%s   per-slot weights (1.5/0.0, mixed slots) vs FP64: worst relative error %.3g (tolerance 1e-4)\n",
+                wok ? "ok" : "FAIL", wworst);
+    cudaFree(dslots);
     const int lf = layer_modules();
-    return failures == 0 && close && lf == 0 ? 0 : 1;
+    return failures == 0 && close && wok && lf == 0 ? 0 : 1;
 }

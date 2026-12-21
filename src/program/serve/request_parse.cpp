@@ -54,6 +54,8 @@ Flow Request::parse() {
     req_gprompt = -1;       // gprompt=N: the first N ids are the prompt, the rest tokens the request has already generated
     req_ucen = false;
     req_lora = 0;
+    req_lora_w = basalt::model::LoraWeights{};
+    req_lweights_text.clear();
     req_loop = false;
     req_rope = 0;
     req_cvec = 1;   // cvec=0|1: a loaded control vector for this request (on when absent)
@@ -109,6 +111,7 @@ Flow Request::parse() {
             else if (key == "gprompt") req_gprompt = std::atoll(tok.c_str() + eq + 1);
             else if (key == "ucen") req_ucen = tok.substr(eq + 1) == "1";
             else if (key == "lora") req_lora = (uint32_t) std::strtoul(tok.c_str() + eq + 1, nullptr, 16);
+            else if (key == "lweights") req_lweights_text = tok.substr(eq + 1);
             else if (key == "loop") req_loop = tok.substr(eq + 1) == "1";
             else if (key == "rope_profile") {
                 const std::string value = tok.substr(eq + 1);
@@ -172,6 +175,13 @@ Flow Request::parse() {
         }
     }
 
+    if (!req_lweights_text.empty()) {
+        std::string werr;
+        if (!basalt::model::lora_weights_parse(req_lweights_text, req_lora_w, werr)) {
+            std::printf("ERR lweights: %s\n", werr.c_str());
+            return Flow::next;
+        }
+    }
     // a sampling value out of range is refused, never changed (the server refuses it first: config.checked_sampling)
     const char* bad = nullptr;
     if (!std::isfinite(req_temperature) || req_temperature < 0.0f) bad = "temperature: a number >= 0";

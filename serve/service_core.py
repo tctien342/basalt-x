@@ -340,6 +340,7 @@ class ServiceCore:
         if v is None:
             return {}
         return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
+                **({"lweights": v.lweights} if v.lweights else {}),
                 **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
 
     def alias_defaults(self) -> dict:

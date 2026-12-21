@@ -11,6 +11,7 @@
 // tier gives the same bits as before; only the PCIe share is gone (those entries go to the CPU pool).
 #pragma once
 
+#include "basalt/model/lora_weights.hpp"
 #include "basalt/kernels/gdn_window.hpp"
 #include "basalt/kernels/iq_kernels.hpp"
 
@@ -38,6 +39,8 @@ struct DmXl {
     const uint32_t* row_mask = nullptr;
     uint32_t mask = 0;
     float s_gu = 0.0f, s_dn = 0.0f;
+    const uint32_t* row_slot = nullptr;   ///< per row: its engine slot, indexing `weight` (null: weights 1.0)
+    const float* weight = nullptr;        ///< this card's fixed [slots][kLoraAdapters] weight table (lora_weight_table(dev))
     int n_expert = 0, rank = 0;
     int layer = 0;                  ///< the layer a launch serves (the peer window reads each ring's own)
     float* dy = nullptr;

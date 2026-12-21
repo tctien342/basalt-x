@@ -17,6 +17,7 @@
 #include "basalt/models/qwen4exp/decode/session.hpp"
 #include "basalt/core/weights.hpp"
 
+#include "basalt/model/lora_weights.hpp"
 #include <cstdint>
 #include <functional>
 #include <future>
@@ -138,8 +139,14 @@ public:
     /// next runs; the buffers and the layer range stay.
     void set_session(core::SessionState& ss);
     void set_ucen(bool enabled) { ucen_ = enabled; }
-    /// The slot's LoRA adapters (kernels/lora.hpp): each chunk's projections take their layer modules.
-    void set_lora(uint32_t mask) { lora_ = mask; }
+    /// The slot's LoRA adapters (kernels/lora.hpp): each chunk's projections take their layer modules.  `weights` (32
+    /// floats, kernels/lora_weights.hpp per bit) are the slot's per-adapter factors; null: all 1.0.
+    void set_lora(uint32_t mask, const float* weights = nullptr) {
+        lora_ = mask;
+        lora_w_ = basalt::model::LoraWeights{};
+        if (weights != nullptr)
+            for (int i = 0; i < basalt::model::kLoraAdapters; ++i) lora_w_.w[(size_t) i] = weights[i];
+    }
     /// The next runs are a decision's (`wread=0`: the serial read, the slotless pass): the MoE products take no stream-k split
     /// (`mmq::Product::tiling`), the CPU and peer shares are off and the LoRA hooks take the row kernels at any T
     /// (`lora_window_path`), so a row computes the same bits whatever else is in the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
@@ -325,6 +332,7 @@ private:
     int64_t stage_lb_ = 0, stage_le_ = -1;
     bool ucen_ = false;
     uint32_t lora_ = 0;
+    basalt::model::LoraWeights lora_w_;
     bool decision_moe_ = false;
     int64_t head_chunk_ = 0;
     int64_t stage_want_ = 0;    // the cells the next layout stages (<= 0: all), and what the carve gave: stage_cells_

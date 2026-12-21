@@ -77,6 +77,7 @@ void Verifier::stage_inputs(int T, const int32_t* tokens, int64_t pos0) {
         h_tok_[t] = tokens[t];
         if (ucen_rows_h_) ucen_rows_h_[t] = ss_->ucen;
         if (lora_rows_h_) lora_rows_h_[t] = ss_->lora;
+        if (lora_slots_h_) lora_slots_h_[t] = (uint32_t) solo_slot_;
         if (wide_rows_h_) wide_rows_h_[t] = ss_->wide;
         qsa_step_fill(h_step_ + t * kStepCount, pos0 + t, s);
         const int32_t rope_pos = basalt::kernels::rope_word((int32_t) (pos0 + t) + solo_rope_off_, ss_->rope_prof);
