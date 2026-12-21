@@ -32,6 +32,51 @@ uint64_t Verifier::batch_graph_charge() const {
     return (uint64_t) count * kBatchGraphBytes;
 }
 
+// The window's graph key inputs (lora_win_, wide_win_) and the room its graph and commit need.  stage_batch calls it (twice:
+// the room can send experts out of the cache, which turns the window from the zero-doorbell graph to the doorbell one, the graph
+// is chosen again after it, the doorbell graph's room made in turn, and the choice made last, #1566); run_loop_segs takes every
+// looped piece's room through it before any piece runs, so a refusal leaves every slot's state as the window found it.
+bool Verifier::batch_room(const int* slots, const int* flag_slots, int S, int R, const LoopPiece* pc, std::string& err) {
+    const int* const fs = flag_slots != nullptr ? flag_slots : slots;   // (a looped piece's rows carry the real slots' flags)
+    // a looped piece's rows also carry its hidden adapter: pass p's loop LoRA on the pieces of pass p, the coda's on the tail's
+    const uint32_t piece_bits = pc == nullptr ? 0u : pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
+    uint32_t win_lora = 0;
+    for (int s = 0; s < S; ++s) win_lora |= (slots_[(size_t) fs[s]]->lora | piece_bits) & lora_layers_;
+    lora_win_ = lora_classes(win_lora);
+    {   // max thinking: a window with a thinking row is a wide window (a looped piece never is); the other rows keep the model's picks
+        bool any_wide = false, all_wide = true;
+        for (int s = 0; s < S; ++s) {
+            const bool w = slots_[(size_t) fs[s]]->wide != 0;
+            any_wide = any_wide || w;
+            all_wide = all_wide && w;
+        }
+        pick_wide_window(R, any_wide && pc == nullptr, !all_wide, true);
+    }
+    if (!refresh_ar(err)) return false;
+    if (!graph_room) return true;
+    const int rb = pc != nullptr ? R : batch_graph_rows(R);   // (a looped piece's graphs stay exact: no padded rows)
+    if (pc == nullptr) {
+        if (exec_bm_[bkey(rb)] != nullptr && commit_bm_[rb] != nullptr && commit_gm_[rb] != nullptr) return true;
+        if (graph_room(kBatchGraphBytes, err)) return true;
+    } else {
+        if (exec_lp_[lkey_of(bkey(R), pc->idx)] != nullptr &&
+            (commit_lp_[lkey_of((uint64_t) R, pc->idx)] != nullptr || (loop_p1_ && pc->pass >= 1)))
+            return true;
+        const uint64_t room = std::max<uint64_t>(
+            6ull << 20, kBatchGraphBytes * (uint64_t) (pc->b - pc->a) / (uint64_t) std::max<int64_t>(le_ - lb_, 1));
+        if (loop_graph_room) {   // (commit_p1: the arena's, once per graph; short, the least lately used row count gives its graphs up below)
+            const uint64_t k = lkey_of(bkey(R), pc->idx);
+            if (lp_charge_.count(k) != 0) return true;
+            const uint64_t kept = std::min(lp_kept_, room);   // (the charge the last sleep kept first)
+            if (kept == room || loop_graph_room(room - kept, err)) { lp_kept_ -= kept; lp_charge_[k] = room; return true; }
+        } else if (graph_room(room, err)) {
+            return true;
+        }
+    }
+    err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
+    return evict_batch_graph(rb);
+}
+
 bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0,
                            std::string& err, const int* flag_slots, const LoopPiece* pc) {
     using namespace basalt::kernels;
@@ -60,52 +105,13 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             err = "verify: slot " + std::to_string(slots[s]) + " runs past its context";
             return false;
         }
-    uint32_t win_lora = 0;   // the rows' adapters that change this stage's layers: the graphs of their classes
     const int* const fs = flag_slots != nullptr ? flag_slots : slots;   // (a looped piece's rows carry the real slots' flags)
-    // a looped piece's rows also carry its hidden adapter: pass p's loop LoRA on the pieces of pass p, the coda's on the tail's
-    const uint32_t piece_bits = pc == nullptr ? 0u : pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
-    for (int s = 0; s < S; ++s) win_lora |= (slots_[(size_t) fs[s]]->lora | piece_bits) & lora_layers_;
-    lora_win_ = lora_classes(win_lora);
-    {   // max thinking: a window with a thinking row is a wide window (a looped piece never is); the other rows keep the model's picks
-        bool any_wide = false, all_wide = true;
-        for (int s = 0; s < S; ++s) {
-            const bool w = slots_[(size_t) fs[s]]->wide != 0;
-            any_wide = any_wide || w;
-            all_wide = all_wide && w;
-        }
-        pick_wide_window(R, any_wide && pc == nullptr, !all_wide, true);
-    }
-    // a row count's graphs are captured by its first window, with room made for them first (they are never warmed). The
-    // room can send experts out of the cache, which turns the window from the zero-doorbell graph to the doorbell one: the
-    // graph is chosen again after it, the doorbell graph's room made in turn, and the choice made last (#1566). A looped
-    // piece makes room for its share of a stage's window, and its commit.
-    const auto room_for = [&] {
-        if (!refresh_ar(err)) return false;
-        if (!graph_room) return true;
-        const int rb = pc != nullptr ? R : batch_graph_rows(R);   // (a looped piece's graphs stay exact: no padded rows)
-        if (pc == nullptr) {
-            if (exec_bm_[bkey(rb)] != nullptr && commit_bm_[rb] != nullptr && commit_gm_[rb] != nullptr) return true;
-            if (graph_room(kBatchGraphBytes, err)) return true;
-        } else {
-            if (exec_lp_[lkey_of(bkey(R), pc->idx)] != nullptr &&
-                (commit_lp_[lkey_of((uint64_t) R, pc->idx)] != nullptr || (loop_p1_ && pc->pass >= 1)))
-                return true;
-            const uint64_t room = std::max<uint64_t>(
-                6ull << 20, kBatchGraphBytes * (uint64_t) (pc->b - pc->a) / (uint64_t) std::max<int64_t>(le_ - lb_, 1));
-            if (loop_graph_room) {   // (commit_p1: the arena's, once per graph; short, the least lately used row count gives its graphs up below)
-                const uint64_t k = lkey_of(bkey(R), pc->idx);
-                if (lp_charge_.count(k) != 0) return true;
-                const uint64_t kept = std::min(lp_kept_, room);   // (the charge the last sleep kept first)
-                if (kept == room || loop_graph_room(room - kept, err)) { lp_kept_ -= kept; lp_charge_[k] = room; return true; }
-            } else if (graph_room(room, err)) {
-                return true;
-            }
-        }
-        err.clear();   // the cache cannot give more: a row count that has not run lately gives up its graphs instead
-        return evict_batch_graph(rb);
-    };
-    if (!room_for() || !room_for()) return false;
+    // a row count's graphs are captured by its first window, with room made for them first (they are never warmed). A looped
+    // piece makes room for its share of a stage's window, and its commit (batch_room).
+    if (!batch_room(slots, flag_slots, S, R, pc, err) || !batch_room(slots, flag_slots, S, R, pc, err)) return false;
     if (!refresh_ar(err)) return false;
+    // (a looped piece's rows carry its hidden adapter: pass p's loop LoRA on the pieces of pass p, the coda's on the tail's)
+    const uint32_t piece_bits = pc == nullptr ? 0u : pc->tail ? loop_coda_bit_ : pc->pass >= 1 && pc->pass < 8 ? loop_pass_bits_[pc->pass - 1] : 0u;
     const int Rb = pc != nullptr ? R : batch_graph_rows(R);   // (a looped piece's graphs stay exact: no padded rows)
     if (!capture_batch(Rb, err, pc) || !capture_commit_batch(Rb, err, pc)) return false;
     bm_used_[Rb] = ++bm_tick_;

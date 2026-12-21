@@ -419,7 +419,14 @@ Flow Request::restore() {
         return Flow::error;
     }
     pt.at("park", r0);
-    if (!profile_bind()) {   // (a refusal: the loop's seat or its device memory; this request ends, the engine serves on)
+    if (!profile_bind()) {   // (a refusal: the loop's seat, its K/V or its device memory; this request ends, the engine serves on)
+        if (incoming) {   // a conversation taken from the RAM cache goes back to it: the request never restored it
+            if (incoming->from_slot) runtime_.conversations->put_slot(std::move(*incoming), runtime_.bs.size());
+            else (void) runtime_.conversations->put(std::move(*incoming));
+            incoming.reset();
+            resume = 0;
+            from_live = false;
+        }
         std::printf("ERR %s\n", runtime_.err.c_str());
         return Flow::next;
     }

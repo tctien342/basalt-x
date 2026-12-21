@@ -732,6 +732,10 @@ private:
     bool capture_commit_piece(int R, std::string& err, const LoopPiece* pc);   ///< a looped piece: GDN and side commit in one graph
     bool capture_commit_side_batch(int R, std::string& err);
     bool capture_commit_gdn_batch(int R, std::string& err);
+    /// The window's graph key inputs (lora_win_, wide_win_) and the room its graph and commit need, taken before the rows are
+    /// staged: a looped plan takes every piece's room before any piece runs (run_loop_segs), so a refusal leaves every slot's
+    /// state as the window found it.  stage_batch calls it (twice, as the room can change the graph's variant).
+    bool batch_room(const int* slots, const int* flag_slots, int S, int R, const LoopPiece* pc, std::string& err);
     /// `flag_slots` (looped pieces): the REAL slot of each segment, whose ucen / LoRA mask / max thinking / rope offset / sampling the
     /// rows carry while `slots` names the sessions (loop sessions) whose state the rows use; null: the same.
     bool stage_batch(const int* slots, const int* lens, int S, const int32_t* tokens, const int64_t* pos0, std::string& err,

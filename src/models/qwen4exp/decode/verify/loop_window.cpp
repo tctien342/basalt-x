@@ -468,6 +468,13 @@ bool Verifier::run_loop_segs(const int* slots, const int* lens, int S, const int
     loop_runs_.clear();
     for (Verifier* v : st)
         if (v->ov_.on) v->ov_window_begin();
+    // Every piece's graph room is taken before any piece runs: a refusal (the LoRA arena short) then leaves every slot's state
+    // as the window found it (the pieces append their rows' K/V cells and indexer tails in place; plain rows share the window).
+    for (const LoopPiece& pc : loop_plan_) {
+        const int* ids = pc.pass == 0 || loop_p1_ ? slots : loop_slots + (size_t) (pc.pass - 1) * (size_t) S_loop;
+        const int Sp = pc.pass == 0 ? S : S_loop, Rp = pc.pass == 0 ? R : R_l;
+        if (!pc.v->batch_room(ids, slots, Sp, Rp, &pc, err)) return false;
+    }
     for (const LoopPiece& pc : loop_plan_) {
         // pass 0 and the tail: every segment on its real slot; a pass >= 1: the looped prefix on its loop sessions (flags of the real slots),
         // or with commit_p1 on the real slots too (the pass reads their committed state, leaves it as pass 0 left it: record_qsa/record_gdn)
