@@ -459,10 +459,12 @@ struct DmXlRows {
 // flagged entries (row mask hit; the expert has a slice) in chunks of kXlMaxRows through xl_gu_rows -> h -> xl_dy_rows, each row with the
 // single-entry function's bits.  Entries e0..e1 of the list `tok` / `dst`; the caller has fenced the gate/up rows.
 // PHASE 1 (the peer: the gate/up half; the down delta is dm_xl_dn_rows, run by the other blocks): the gate/up delta, h (into xl->xh) and the heat,
-// and `fl_out` (one word, e1 - e0 <= 32 entries) = the mask of the flagged entries, 0 when there are none or the expert has no slice.
+// and `fl_out` (one word, e1 - e0 <= 32 entries) = the mask of the flagged entries, 0 when there are none or the expert has no slice.  `zsm`: the
+// z rows in shared memory (kXlMaxRows * rank floats) instead of the DmXl's global scratch.
 template<int PHASE = 0>
 __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int eid, int e0, int e1, const int32_t* tok, const int32_t* dst,
-                                                 const block_q8_1* xq, float* gate, float* up, int H, int I, uint32_t* fl_out = nullptr) {
+                                                 const block_q8_1* xq, float* gate, float* up, int H, int I, uint32_t* fl_out = nullptr,
+                                                 float* zsm = nullptr) {
     const uint8_t* slice = (const uint8_t*) xl->xtab[(size_t) layer * xl->n_expert + eid];
     if (slice == nullptr) {
         if (PHASE == 1 && threadIdx.x == 0) *fl_out = 0u;
@@ -475,7 +477,7 @@ __device__ __forceinline__ void dm_xl_group_rows(const DmXl* xl, int layer, int 
         unsigned int fm = __ballot_sync(0xffffffffu, fl);
         if (PHASE == 1 && threadIdx.x == 0) *fl_out = fm;
         while (fm != 0u) {
-            DmXlRows R{xl, tok, dst, xq, gate, up, H, I, {}};
+            DmXlRows R{xl, tok, dst, xq, gate, up, H, I, {}, zsm};
             int m = 0;
             while (fm != 0u && m < kXlMaxRows) {
                 R.e[m++] = base + (__ffs((int) fm) - 1);

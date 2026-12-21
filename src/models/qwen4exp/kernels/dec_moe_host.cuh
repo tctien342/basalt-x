@@ -60,7 +60,8 @@ __global__ void __launch_bounds__(kDmThreads) dm_xl_glue_kernel(float* gate, flo
         if (g >= plan->counts[0]) return;
         const int e0 = plan->start[g], e1 = plan->start[g + 1];
         if (e1 <= e0) return;
-        dm_xl_group_rows(&xl, xl.layer, ids[plan->dst[e0]], e0, e1, plan->tok, plan->dst, xq, gate, up, n_embd, n_ff);
+        __shared__ float zs[kXlMaxRows * kDmXlMaxRank];
+        dm_xl_group_rows(&xl, xl.layer, ids[plan->dst[e0]], e0, e1, plan->tok, plan->dst, xq, gate, up, n_embd, n_ff, nullptr, zs);
     } else {
         const int slot = (int) blockIdx.x;
         if (slot >= plan->start[plan->counts[0]]) return;

@@ -135,7 +135,7 @@ __device__ __noinline__ void dm_xl_group(DmShared& sm, int g, const block_q8_1* 
         }
         __threadfence_system();   // dy rows are mapped host memory on the peer cards
     } else if (sm.start[g + 1] > sm.start[g]) {   // the group's entries share the slice: loaded once for all of them
-        dm_xl_group_rows<1>(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I, xl->fl + g);
+        dm_xl_group_rows<1>(xl, layer, sm.ids[sm.dst[sm.start[g]]], sm.start[g], sm.start[g + 1], sm.tok, sm.dst, xq, gate, up, H, I, xl->fl + g, sm.out);   // (sm.out: free during the gate/up phase)
         __threadfence();   // h and the mask: the dn items on the other blocks read them behind the group's count
     } else if (threadIdx.x == 0) {
         xl->fl[g] = 0u;
