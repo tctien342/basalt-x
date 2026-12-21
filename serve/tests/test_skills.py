@@ -950,11 +950,11 @@ class ClientSkillIntercept(unittest.TestCase):
         self.call_tool = {"name": "call_tool", "parameters": {"type": "object", "properties": {
             "calls": {"type": "array", "items": {"type": "object"}}}}}
 
-    def make(self, scripts, attached):
+    def make(self, scripts, attached, **kw):
         class Lora:
             def alias_meta(inner, name):
                 return {"instructions": "", "skills": attached}
-        svc, engine = self._service(scripts)
+        svc, engine = self._service(scripts, **kw)
         svc.skills, svc.lora_library = self.skills, Lora()
         svc.request_ctx.model = "alias-test"
         return svc, engine
@@ -971,6 +971,30 @@ class ClientSkillIntercept(unittest.TestCase):
     def call(name, params):
         body = "".join(f"<parameter={k}>\n{v}\n</parameter>\n" for k, v in params.items())
         return f"<tool_call>\n<function={name}>\n{body}</function>\n</tool_call>"
+
+    def test_grammar_and_schema_offer_alias_skill_tools_with_client_tools(self):
+        helper = self.call("internal_mini_batch", {"calls": json.dumps(
+            [{"id": "a", "tool": "internal_load_skill", "name": "alpha"}])})
+        svc, engine = self.make(["Checking.\n" + helper, "Loaded.\n</think>\n\nDone."],
+                                ["alpha"], grammar=True, grammar_engine=True)
+        kw = {"reasoning_effort": "high"}
+        mini = svc.mini_tools_on(None, [self.view], kw)
+        spec = svc.grammar_for([self.view], None, [self.view], None, mini)
+        helper_tool = spec["tools"][-1]["function"]
+        self.assertEqual(helper_tool["name"], mini_batch.TOOL_NAME)
+        enum = helper_tool["parameters"]["properties"]["calls"]["items"]["properties"]["tool"]["enum"]
+        self.assertIn("internal_load_skill", enum)
+        self.assertIn("internal_read_skill_file", enum)
+        ids, thinking, cap = svc.prepare([{"role": "user", "content": "Load the skill."}],
+                                         [self.view], dict(kw), 2048, mini=mini)
+        self.assertIn('"internal_load_skill"', svc.tok.decode(ids))
+        out = list(svc.run(ids, thinking, [self.view], cap, {}, threading.Event(), stream_tools=True))
+        events = [x for k, x in out if k == "event"]
+        reasoning = "".join(e.text or "" for e in events if e.kind == "reasoning")
+        self.assertIn("1/1 ok", reasoning)
+        self.assertEqual("".join(e.text or "" for e in events if e.kind == "content").strip(), "Done.")
+        self.assertEqual(len(engine.requests), 2)
+        self.assertIn("Alpha body.", svc.tok.decode(engine.requests[1][0]))
 
     def test_view_skill_targeting_an_attached_alias_skill_is_intercepted_and_continued(self):
         for before, sub in (("I need the alias skill.\n", ""), ("Plan.\n</think>\n\n", "")):

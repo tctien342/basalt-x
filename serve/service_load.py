@@ -314,7 +314,10 @@ class ServiceLoad:
             return None
         spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
         if mini and isinstance(spec, dict) and spec.get("tools"):
-            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None)[1]], tool_choice, raw_tools, response_format)
+            skills = self.alias_skills_requested()
+            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None,
+                                                                          skills=skills)[1]],
+                                tool_choice, raw_tools, response_format)
         return spec
 
     EMBED_ROWS = 256     # the most token rows one EMB call computes (the engine refuses a call over it; kEmbedMaxRows)

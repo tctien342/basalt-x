@@ -411,6 +411,12 @@ class ServicePrompt:
             lib = getattr(lora, "skills", None)
         return lib
 
+    def alias_skills_requested(self) -> bool:
+        """Whether this request's alias attached skills the skills library can serve (the same condition as
+        prepared["mini_skills"] in _with_alias, used where the helper tool is built before prepare)."""
+        attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
+        return bool(attached) and self._skills_library() is not None
+
     def _alias_meta(self) -> dict:
         """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills}."""
         lora = getattr(self, "lora_library", None)
