@@ -95,7 +95,8 @@ bool Verifier::stage_batch(const int* slots, const int* lens, int S, const int32
             if (loop_graph_room) {   // (commit_p1: the arena's, once per graph; short, the least lately used row count gives its graphs up below)
                 const uint64_t k = lkey_of(bkey(R), pc->idx);
                 if (lp_charge_.count(k) != 0) return true;
-                if (loop_graph_room(room, err)) { lp_charge_[k] = room; return true; }
+                const uint64_t kept = std::min(lp_kept_, room);   // (the charge the last sleep kept first)
+                if (kept == room || loop_graph_room(room - kept, err)) { lp_kept_ -= kept; lp_charge_[k] = room; return true; }
             } else if (graph_room(room, err)) {
                 return true;
             }

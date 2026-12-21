@@ -498,11 +498,14 @@ bool Engine::loop_wake(std::string& e) {
     // from the LoRA arena (its idle adapters go first; the reclaim below gives the loop back when another owner needs the room and no looped
     // window ran for 5 s), else (no arena on this card) plain device memory
     loop_mem_arena_ = basalt::kernels::lora_arena_state(dev).on;
-    const auto reclaim = [this](int, uint64_t) -> uint64_t {
-        if (!loop_awake_ || Clock::now() - loop_used_ < std::chrono::seconds(5)) return 0;
-        const uint64_t held = loop_file_.size() + ver.loop_mem_bytes();
-        loop_sleep("the arena wanted the room");
-        return held;
+    const auto reclaim = [this](int, uint64_t) -> uint64_t {   // (asleep: the graphs' kept charge only)
+        uint64_t held = 0;
+        if (loop_awake_) {
+            if (Clock::now() - loop_used_ < std::chrono::seconds(5)) return 0;
+            held = loop_file_.size() + ver.loop_mem_bytes();
+            loop_sleep("the arena wanted the room");
+        }
+        return held + ver.lp_drop_kept();
     };
     std::string ue;
     const auto take = [&](uint64_t bytes) -> void* {
@@ -548,6 +551,7 @@ void Engine::loop_tick() {
 
 void Engine::loop_free() {
     loop_sleep("stop");
+    (void) ver.lp_drop_kept();   // (the graphs' charge the sleep kept)
     for (size_t k = 0; k < loop_devs_.size(); ++k) {
         const basalt::core::OnDevice on(stage_device(k));
         (void) cudaDeviceSynchronize();
