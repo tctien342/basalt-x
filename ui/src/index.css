@@ -1,0 +1,235 @@
+/* ==========================================================================
+   Basalt-X console — the one token source (DESIGN.md §5/§6/§12).
+   Dark is the default theme; light swaps the same token names under
+   [data-theme="light"], set before first paint by the inline script in
+   index.html (storage key basalt.theme, DESIGN.md §11).
+   shadcn/ui semantic variables are mapped onto the DESIGN.md table so
+   primitives inherit the glass language instead of fighting it (§12).
+   ========================================================================== */
+
+@import "tailwindcss";
+@import "tw-animate-css";
+@import "shadcn/tailwind.css";
+
+/* The theme lives on <html data-theme>, never a .dark class (DESIGN.md §5),
+   so the dark variant keys off the attribute. theme-light is the §12 recipe. */
+@custom-variant dark (&:where([data-theme="dark"], [data-theme="dark"] *));
+@custom-variant theme-light (&:where([data-theme="light"], [data-theme="light"] *));
+
+/* ---- Self-hosted Geist (DESIGN.md §6). The variable-weight woff2 files are
+       copied from serve/web/fonts into public/fonts; the bridge handler serves
+       them at /fonts/ both in dev (public/) and shipped (serve/web/fonts/). ---- */
+@font-face {
+  font-family: "Geist";
+  src: url("/fonts/geist-latin-wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+@font-face {
+  font-family: "Geist Mono";
+  src: url("/fonts/geist-mono-latin-wght.woff2") format("woff2");
+  font-weight: 100 900;
+  font-style: normal;
+  font-display: swap;
+}
+
+/* ---- Palette: DESIGN.md §5. Dark values are the default (:root). ---- */
+:root {
+  --bg: #070b0d;
+  --surface: #0e1517;
+  --surface-2: #121b1e;
+  --surface-3: #182327;
+  --border-line: #243430;
+  --corner: #82988c;
+  --fg: #d6e2dc;
+  --fg-2: #9db3aa;
+  --fg-3: #6f857c;
+  --accent: #8fefbd; /* mint — primary accent, focus, selected */
+  --accent-2: #5fd4c4; /* teal — secondary energy / links */
+  --ok: #99e4b0;
+  --info: #8fbeca;
+  --warn: #d9b47a;
+  --err: #e99587;
+  /* Chart series 1–5 (DESIGN.md §5); CVD-separated, never worn by text. */
+  --series-1: #22b394;
+  --series-2: #4a8ae6;
+  --series-3: #c08f1f;
+  --series-4: #9b74d6;
+  --series-5: #de6152;
+  --glow-accent: color-mix(in oklab, var(--accent) 35%, transparent);
+
+  /* Glass recipe inputs (§4). The light theme softens these; the blur count
+     never changes between themes. */
+  --panel-bg: color-mix(in oklab, var(--surface) 62%, transparent);
+  --panel-line: color-mix(in oklab, var(--fg) 12%, transparent);
+  --panel-top: color-mix(in oklab, var(--fg) 7%, transparent);
+  --panel-shadow: 0 8px 28px rgb(0 0 0 / 0.35);
+
+  /* shadcn/ui semantic variables mapped onto the table above (§12).
+     These re-reference the palette, so [data-theme="light"] inherits the
+     swap; only the ink-on-color pairs below need per-theme values. */
+  --background: var(--bg);
+  --foreground: var(--fg);
+  --card: var(--surface);
+  --card-foreground: var(--fg);
+  --popover: var(--surface-2);
+  --popover-foreground: var(--fg);
+  --primary: var(--accent);
+  --primary-foreground: #08130e; /* dark ink on mint */
+  --secondary: var(--surface-2);
+  --secondary-foreground: var(--fg);
+  --muted: var(--surface-2);
+  --muted-foreground: var(--fg-2);
+  --accent-foreground: #08130e; /* text on an --accent (mint) fill */
+  --destructive: var(--err);
+  --destructive-foreground: #22100c;
+  --border: var(--border-line);
+  --input: color-mix(in oklab, var(--fg) 16%, transparent);
+  --ring: var(--accent);
+  --chart-1: var(--series-1);
+  --chart-2: var(--series-2);
+  --chart-3: var(--series-3);
+  --chart-4: var(--series-4);
+  --chart-5: var(--series-5);
+  --radius: 0.625rem;
+  --sidebar: var(--surface);
+  --sidebar-foreground: var(--fg);
+  --sidebar-primary: var(--accent);
+  --sidebar-primary-foreground: #08130e;
+  --sidebar-accent: var(--surface-3);
+  --sidebar-accent-foreground: var(--fg);
+  --sidebar-border: var(--border-line);
+  --sidebar-ring: var(--accent);
+}
+
+/* ---- Light theme: same recipe, surfaces mix from near-white, shadows soften
+       (§4). Palette values from the owner-signed preview
+       (docs/plans/javis-ui-preview.html). ---- */
+[data-theme="light"] {
+  --bg: #e9eeeb;
+  --surface: #fbfdfc;
+  --surface-2: #f1f5f3;
+  --surface-3: #e4eae7;
+  --border-line: #c2d1ca;
+  --corner: #52705f;
+  --fg: #18221e;
+  --fg-2: #3c4c45;
+  --fg-3: #55665d;
+  --accent: #0c7f68;
+  --accent-2: #14707e;
+  --ok: #1a6f3e;
+  --info: #33606f;
+  --warn: #7c5e18;
+  --err: #9c4636;
+  --glow-accent: color-mix(in oklab, var(--accent) 28%, transparent);
+
+  --panel-bg: color-mix(in oklab, var(--surface) 78%, transparent);
+  --panel-line: color-mix(in oklab, var(--fg) 20%, transparent);
+  --panel-top: color-mix(in oklab, #ffffff 70%, transparent);
+  --panel-shadow: 0 8px 24px rgb(30 50 42 / 0.16);
+
+  /* Ink flips only where it sits on an accent/destructive fill. */
+  --primary-foreground: #f2fbf7;
+  --accent-foreground: #f2fbf7;
+  --destructive-foreground: #fdf6f4;
+  --sidebar-primary-foreground: #f2fbf7;
+}
+
+/* ---- Tailwind 4 token surface (§12): every DESIGN.md color/font/radius
+       becomes a utility (bg-surface, text-fg-2, border-border-line, …). ---- */
+@theme inline {
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  --font-heading: var(--font-sans);
+
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-surface-2: var(--surface-2);
+  --color-surface-3: var(--surface-3);
+  --color-border-line: var(--border-line);
+  --color-corner: var(--corner);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-accent: var(--accent);
+  --color-accent-2: var(--accent-2);
+  --color-ok: var(--ok);
+  --color-info: var(--info);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --color-series-1: var(--series-1);
+  --color-series-2: var(--series-2);
+  --color-series-3: var(--series-3);
+  --color-series-4: var(--series-4);
+  --color-series-5: var(--series-5);
+
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --color-chart-1: var(--chart-1);
+  --color-chart-2: var(--chart-2);
+  --color-chart-3: var(--chart-3);
+  --color-chart-4: var(--chart-4);
+  --color-chart-5: var(--chart-5);
+  --color-sidebar: var(--sidebar);
+  --color-sidebar-foreground: var(--sidebar-foreground);
+  --color-sidebar-primary: var(--sidebar-primary);
+  --color-sidebar-primary-foreground: var(--sidebar-primary-foreground);
+  --color-sidebar-accent: var(--sidebar-accent);
+  --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
+  --color-sidebar-border: var(--sidebar-border);
+  --color-sidebar-ring: var(--sidebar-ring);
+
+  --radius-panel: 10px; /* panels 8–12px, never pills (§4) */
+  --radius-sm: calc(var(--radius) * 0.6);
+  --radius-md: calc(var(--radius) * 0.8);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) * 1.4);
+  --radius-2xl: calc(var(--radius) * 1.8);
+  --radius-3xl: calc(var(--radius) * 2.2);
+  --radius-4xl: calc(var(--radius) * 2.6);
+}
+
+/* ---- The glass recipe (§4/§12): the one frame for every section. The
+       top-edge highlight is what makes glass read as glass — keep it. ---- */
+@utility glass-panel {
+  background: var(--panel-bg);
+  backdrop-filter: blur(18px) saturate(1.25);
+  border: 1px solid var(--panel-line);
+  border-radius: var(--radius-panel);
+  box-shadow:
+    inset 0 1px 0 var(--panel-top),
+    var(--panel-shadow);
+}
+
+/* Numbers, ids, logs and measurements wear Geist Mono with tabular figures (§6). */
+@utility tnum {
+  font-variant-numeric: tabular-nums;
+}
+
+@layer base {
+  * {
+    @apply border-border outline-ring/50;
+  }
+  body {
+    @apply bg-background text-foreground;
+  }
+  html {
+    @apply font-sans;
+  }
+}
