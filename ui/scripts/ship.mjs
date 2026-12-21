@@ -8,7 +8,7 @@
 // release flow ships it unchanged — that is the whole deploy contract
 // (DESIGN.md §2, plan Global Constraints).
 //
-// Usage: npm run build && node scripts/ship.mjs
+// Usage: bun run build && bun scripts/ship.mjs
 import { cp, mkdir, readdir, stat } from "node:fs/promises";
 import path from "node:path";
 import { fileURLToPath } from "node:url";
