@@ -495,6 +495,7 @@ window.BASALT_LOCALES.en = {
   "lora.opAdd": "Adding {id}",
   "lora.opCheck": "Checking for updates",
   "lora.opUpdate": "Updating {id}",
+  "lora.looped": "looped",
   "lora.pinned": "pinned",
   "lora.retired": "retired",
   "lora.retiring": "retiring",
