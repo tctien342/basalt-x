@@ -98,6 +98,8 @@ cudaStream_t Session::batch_stream() const { return e_.ver.stream(); }
 
 // the last window's commit lands before this window's rows are staged
 bool Session::batch_reserve(const basalt::model::DecodeRequest& r, std::string& err) {
+    e_.loop_short = false;   // (this window's looped allocation: a refusal ends only its request, not the engine)
+    e_.loop_short_why.clear();
     if (r.pos == 0) clear_drawn();
     if (!e_.slot_wake(b_, err)) return false;   // (a lent slot is backed in kv_back, before its windows)
     if (!e_.commit_settle(err) || !e_.shared_write(b_, r.pos, r.pos + r.n_tokens, err)) return false;
@@ -191,6 +193,8 @@ const int32_t* Session::batch_draw(const basalt::model::BatchView& v, int i, std
 Result Session::decode_window(const basalt::model::DecodeRequest& r) {
     Session* self = this;
     std::string err;
+    e_.loop_short = false;   // (this window's looped allocation: a refusal ends only its request, not the engine)
+    e_.loop_short_why.clear();
     if (!e_.slot_wake(b_, err)) return {e_.kv_short ? Status::Refused : Status::Error, err};   // (a lent slot is backed in kv_back, before its windows)
     // a lone running slot takes the verifier's solo windows (captured graphs, no segment tables): faster than a batch window of one
     solo_win_ = e_.solo() || e_.solo_enter(b_, r.pos);
@@ -200,7 +204,7 @@ Result Session::decode_window(const basalt::model::DecodeRequest& r) {
     if (!e_.shared_write(b_, r.pos, r.pos + r.n_tokens, err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.commit_settle(err)) return {Status::Error, err};
     if (r.pos == 0 && !e_.zero_slot(b_, err)) return {Status::Error, err};
-    if (!e_.slot_windows(&self, &r, 1, err)) return {Status::Error, err};
+    if (!e_.slot_windows(&self, &r, 1, err)) return {e_.loop_short ? Status::Refused : Status::Error, err};
     if (r.row_tokens != nullptr) std::copy(e_.chain(0).out, e_.chain(0).out + r.n_tokens, r.row_tokens);
     if (r.next_token != nullptr) *r.next_token = e_.chain(0).out[r.n_tokens - 1];
     if (r.logits != nullptr && !e_.ver.copy_logits(r.n_tokens - 1, r.logits)) return {Status::Error, "qwen4exp: the logits read failed"};

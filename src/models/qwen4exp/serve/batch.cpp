@@ -266,6 +266,8 @@ bool Engine::slot_windows(Session* const* ss, const basalt::model::DecodeRequest
 
 bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequest* reqs, int n, int c, WinArgs& w, std::string& e) {
     constexpr int MR = basalt::kernels::kVerifyMaxT;
+    loop_short = false;   // (this window's looped graph room / loop wake: a refusal ends only its request, not the engine)
+    loop_short_why.clear();
     struct SlotDrawn { bool valid; int64_t pos; int32_t anchor; int n; int bank; } drawn[MR];
     for (int i = 0; i < n; ++i) {
         Session& s = *ss[i];
@@ -374,6 +376,10 @@ bool Engine::slot_windows_s0(Session* const* ss, const basalt::model::DecodeRequ
     if (!(S_l > 0 ? ch.v0->run_loop_segs(slots, lens, n, tok, pos, loop_slots, S_l, ord, win_pool_fn, user, ch.out, e)
                   : ch.v0->run_slot_segs_one(slots, lens, n, tok, pos, win_pool_fn, user, ch.out, e))) {
         if ((!w.piped || !ch.v0->zero_doorbell()) && drive.d.failed && drive.d.fail) e = drive.d.fail;
+        // the looped graph room was refused (room_for clears its err before the graph is given up): a refusal of the request;
+        // an error of the window itself stays an engine error (loop_short cleared, Session::decode_window reads it)
+        if (loop_short && e.empty()) e = loop_short_why;
+        else loop_short = false;
         return false;
     }
     return true;

@@ -52,8 +52,9 @@ class ModelUnavailable(RuntimeError):
 
 
 class AdapterNoRoom(EngineStarting):
-    """A request names a LoRA adapter that is not loaded and the engine cannot make room for it (`ERR lora: model_busy: ...`, the
-    adapter pool of src/models/qwen4exp/serve/README.md): a 503, try again when a running request has ended."""
+    """The LoRA arena has no room for what a request needs: a LoRA adapter it names (`ERR lora: model_busy: ...`) or the
+    loop's device memory (`ERR loop: model_busy: ...`; the adapter pool of src/models/qwen4exp/serve/README.md): a 503,
+    try again when a running request has ended or the arena's room is back."""
 
 
 class ModelBusy(RuntimeError):

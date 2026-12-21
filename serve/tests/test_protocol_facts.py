@@ -13,7 +13,7 @@ from pathlib import Path
 from unittest import mock
 
 from serve.engine import process
-from serve.engine.errors import EngineError, KvRoomRefused, split_err
+from serve.engine.errors import AdapterNoRoom, EngineError, KvRoomRefused, split_err
 from serve.engine.process import ProcessEngine, request_err
 from serve.prompt import PromptText
 from serve.util.text import ByteTokenizer
@@ -67,6 +67,14 @@ class CodedErr(unittest.TestCase):
     def test_a_refusal_without_the_code_is_the_engines_failure(self):
         """The pool's sentence alone (no code) is not a request error: only the coded line is the protocol."""
         self.assertIsInstance(request_err("the KV pool has no room and no running slot to preempt"), EngineError)
+
+    def test_a_request_out_of_arena_room_is_a_503(self):
+        """`ERR lora: model_busy: ...` (an adapter) and `ERR loop: model_busy: ...` (the loop's device memory): a 503."""
+        why = "the arena on CUDA0 has 30 MiB free, 50 MiB wanted; held by looped (alloc) 40 MiB,"
+        for text in (f"lora: model_busy: no room for adapter x ({why})", f"loop: model_busy: the snapshot scratch on CUDA0: {why}"):
+            e = request_err(text)
+            self.assertIsInstance(e, AdapterNoRoom, text)
+            self.assertEqual(str(e), text.split("model_busy:", 1)[1].strip(), text)
 
     def test_the_fields_not_the_words_decide(self):
         """The same sentence without the code is shown as the engine worded it."""

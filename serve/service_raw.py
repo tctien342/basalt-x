@@ -12,7 +12,7 @@ from typing import Iterator
 from serve.engine.errors import EngineDied, EngineError, EngineSilent, KvRoomRefused
 from serve.prompt import PromptText
 from serve.util.text import Detokenizer, StopMatcher, stop_strings
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
+from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, LOOP_MEM_ERR, QUEUE_BEAT_S, RATE_SAMPLES, done_line, pass_effective,
                                 prompt_tokens_seen, request_timings)
 
 
@@ -196,12 +196,15 @@ class ServiceRaw:
                                 st["window_tokens"] = (st.get("window_tokens") or 0) + n
                                 counted_last = run_last
                         if isinstance(run_last, dict) and run_last is not engine_last0 \
-                                and run_last.get("finish") in ("error", "room"):
+                                and run_last.get("finish") in ("error", "room", "busy"):
                             finish = "error"
                             if run_last.get("finish") == "room":
                                 kv_refused = "grow"
                                 print(f"[server] error: engine reported {KV_GROW_ERR}", flush=True)
                                 raise EngineError(KV_GROW_ERR)
+                            if run_last.get("finish") == "busy":
+                                print(f"[server] error: engine reported {LOOP_MEM_ERR}", flush=True)
+                                raise EngineError(LOOP_MEM_ERR)
                             raise EngineError("the engine ended the request itself (the grammar allowed no token?)")
                         if reused0 is None and isinstance(run_last, dict) and run_last is not engine_last0 \
                                 and run_last.get("reused") is not None:

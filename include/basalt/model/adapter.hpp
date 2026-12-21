@@ -580,15 +580,24 @@ public:
     /// Max thinking: the session can route its decode rows with a wider expert count while it thinks.
     /// Looped-Qwen4: the engine was started with a loop depth of 2 or more (its INFO `loop=N`), so a request may run looped.
     virtual bool has_loop() const { return false; }
+    /// Looped-Qwen4 lazy loop: takes the loop's device memory (weights, verifier buffers) if it is not awake.  False with `err`
+    /// when it cannot (a refusal: the request ends, the engine serves on).
+    virtual bool loop_wake(std::string&) { return true; }
     /// This slot's next rows run looped (the request's `loop=1`): it binds a loop seat, or gives its seat back with false.  A
-    /// request's profile (`cvec_wanted`) carries the flag, so a looped conversation is reused only by a looped request.
-    virtual void set_loop(bool) {}
+    /// request's profile (`cvec_wanted`) carries the flag, so a looped conversation is reused only by a looped request.  A
+    /// Refused error (the loop's device memory cannot be taken) ends just this request; the engine serves on.
+    virtual Result set_loop(bool) { return {}; }
     /// The slot each loop seat serves now (-1: free), empty without the loop.  `loop_release` (on a slot's session) takes the
     /// seat back from a slot that is not running: that slot's looped state is gone, its conversation must be dropped.
     virtual std::vector<int> loop_seats() const { return {}; }
     virtual void loop_release() {}
     /// Sessions of different classes never share a batch window (a looped slot's window runs its own passes).
     virtual int batch_class() const { return 0; }
+    /// The slot runs looped now (the request's `loop=1` bound its seat / marked it).
+    virtual bool looped() const { return false; }
+    /// The last refused read or window failed for want of the loop's device memory (a refusal: the request ends, the engine
+    /// serves on, and the next looped request retries).
+    virtual bool loop_refused() const { return false; }
     /// What a looped engine's conversations are tied to besides the profile bit (depth, the loop file's size and hash), empty without
     /// the loop: the disk store's identity text takes it, so another loop file or depth never reads these conversations.
     virtual std::string loop_identity() const { return {}; }

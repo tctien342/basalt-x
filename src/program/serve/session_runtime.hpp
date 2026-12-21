@@ -372,6 +372,11 @@ private:
             std::printf("ERR loop: this engine was started without --loop-depth >= 2\n");
             return Flow::next;
         }
+        // (lazy loop: the loop's device memory is taken before anything moves for the request; refused, only it ends)
+        if (std::string le; !runtime_.slot_session(b).loop_wake(le)) {
+            std::printf("ERR %s\n", le.c_str());
+            return Flow::next;
+        }
         if (loop_victim(b) != -2) return Flow::proceed;
         if (runtime_.admit_slot >= 0 && rt_.batch_running()) {   // a slot's end gives a seat back: the request waits for it
             basalt::log::info("basalt serve", "a looped request waits for slot %d: every loop seat is held by a running slot", b);
@@ -408,7 +413,10 @@ private:
                 basalt::log::info("basalt serve", "loop seat: slot %d takes the seat of idle slot %d, whose conversation leaves the card", b, v);
             }
         }
-        s.set_loop(on);
+        if (const basalt::model::Result r = s.set_loop(on); !r.ok()) {
+            runtime_.err = r.message;
+            return false;
+        }
         if (on) {
             // admit_room backed the slot's K/V before the seat was bound: back the loop sessions to the same extent now
             const int cap = ppl != nullptr ? max_verify_window() : max_window();

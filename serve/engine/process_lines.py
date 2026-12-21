@@ -182,10 +182,10 @@ def request_err(err: str, shown: str | None = None) -> Exception:
     """The exception for a request's ERR text, raised with `shown` when given: ValueError when the request caused it,
     else EngineError. A prompt the KV pool cannot back is a KvRoomRefused, worded as the API words a prompt over the
     context on every path (a slot's admission has no text prompt to explain it). `ERR lora: model_busy: ...` (no room for an adapter
-    the request needs) is an AdapterNoRoom, a 503."""
+    the request needs) and `ERR loop: model_busy: ...` (no room for a looped request's device memory) are an AdapterNoRoom, a 503."""
     code, _, message = split_err(err)
-    if err.startswith("lora: model_busy:"):             # the pool has no room for an adapter the request needs: a 503, not a failure
-        return AdapterNoRoom(err[len("lora: model_busy:"):].strip())
+    if err.startswith(("lora: model_busy:", "loop: model_busy:")):   # the arena has no room for what the request needs: a 503, not a failure
+        return AdapterNoRoom(err.split("model_busy:", 1)[1].strip())
     if code == "context_kv_room":
         return KvRoomRefused(shown if shown is not None else str(kv_room_error(message)))
     return (ValueError if message.startswith(REQUEST_ERRS) else EngineError)(message if shown is None else shown)

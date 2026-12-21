@@ -463,6 +463,11 @@ private:
     std::string kv_room_info;       // the elastic KV's ceiling as the start stated it (state_kv_ceiling), for the INFO facts
     /// the last kv_fit, graph_room or df_rings refused for want of room (it waits or is refused), not for an error
     bool kv_short{};
+    /// the last looped allocation (loop_wake's weights/buffers, the snapshot scratch) or looped graph room was refused: the
+    /// request ends with `loop_short_why` as its ERR, the engine serves on (cleared at the start of a read or a window)
+    bool loop_short{};
+    std::string loop_short_why;
+    void loop_refuse(const std::string& why) { loop_short = true; loop_short_why = why; }
     bool kv_keep_routed{};   // an admission while slots decode: a shrink keeps their routed experts
     // a solo request's fits before its prompt read leave their handoffs to the peer to that read: (peer slot, its
     // expert, the expert it takes), done by the split's loan of the slot or else before the first window

@@ -99,8 +99,11 @@ public:
             head[(size_t) i] = r.row_tokens ? r.n_tokens : (r.next_token || r.logits) ? 1 : 0;
         }
         const BatchView v{w, ss.data(), reqs, head.data(), n, st};
+        const auto stage_fail = [&](const std::string& m) -> Result {
+            return {batch_refused() ? Status::Refused : Status::Error, who + ": " + m};
+        };
         GraphLru<core::CapturedGraph>::Key key;
-        if (!batch_stage(v, key, err)) return {Status::Error, who + ": " + err};
+        if (!batch_stage(v, key, err)) return stage_fail(err);
         struct End {   // every exit after the stage ends the window (batch_end): an early one here, the last after its sync
             BatchSession& s;
             bool open = true;
@@ -123,19 +126,19 @@ public:
                     core::window_clock::Timer t(core::window_clock::Part::gpu_wait);   // the drain only
                     cudaStreamSynchronize(st);
                 }
-                return {Status::Error, who + ": " + err};
+                return stage_fail(err);
             }
         } else if (core::CapturedGraph* g = sh.graphs.find(key)) {
             if (!g->launch(st, err)) return {Status::Error, who + ": " + err};
         } else if (uint8_t* seen = sh.seen.find(key); seen == nullptr) {
             sh.seen.insert(std::move(key), uint8_t(BatchShared::kSeenOnce));
-            if (!batch_forward(v, err)) return {Status::Error, who + ": " + err};
+            if (!batch_forward(v, err)) return stage_fail(err);
         } else if (*seen == BatchShared::kGraphless || batch_capture_held().load(std::memory_order_relaxed)) {
-            if (!batch_forward(v, err)) return {Status::Error, who + ": " + err};
+            if (!batch_forward(v, err)) return stage_fail(err);
         } else {
             // a composition's first window runs as launched, then is captured for the next ones: the graph is built while
             // the card runs the window
-            if (!batch_forward(v, err)) return {Status::Error, who + ": " + err};
+            if (!batch_forward(v, err)) return stage_fail(err);
             core::CapturedGraph fresh;
             if (!fresh.begin(st, err)) return {Status::Error, who + ": " + err};
             const auto drop = [&] {   // the stream leaves the capture before the window's end syncs it
@@ -153,7 +156,7 @@ public:
             }
             if (!ok) {
                 drop();
-                return {Status::Error, who + ": " + err};
+                return stage_fail(err);
             }
             if (!fresh.end(st, err)) {
                 // the graph's own device memory is what the card is short of: this window ran direct above and the
@@ -316,6 +319,9 @@ protected:
     /// twice, as launched and then captured. False with `err`: the window failed (the driver drains the stream and reports
     /// it).
     virtual bool batch_forward(const BatchView& v, std::string& err) = 0;
+    /// After a failed batch_stage / batch_forward: the failure is a refusal (the window can run when its memory is there),
+    /// not a device error.
+    virtual bool batch_refused() const { return false; }
     /// True: batch_forward only launches and the driver captures a graph per composition. False: the host steers the
     /// forward (it reads results between launches), so the driver runs it directly every window and the model keeps its
     /// own graphs of the stretches between.

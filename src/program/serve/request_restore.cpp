@@ -419,9 +419,9 @@ Flow Request::restore() {
         return Flow::error;
     }
     pt.at("park", r0);
-    if (!profile_bind()) {
+    if (!profile_bind()) {   // (a refusal: the loop's seat or its device memory; this request ends, the engine serves on)
         std::printf("ERR %s\n", runtime_.err.c_str());
-        return Flow::error;
+        return Flow::next;
     }
     if (slot_source >= 0) {
         const auto t0 = Clock::now();

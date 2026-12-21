@@ -14,6 +14,7 @@
 #include "basalt/core/host_plan.hpp"
 #include "basalt/models/qwen4exp/kernels/loop.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
+#include "loop_refusal.hpp"
 #include "prompt_read.hpp"
 #include "slot_read.hpp"
 
@@ -88,10 +89,11 @@ void* loop_p1_scratch(int dev, size_t bytes, std::string& e) {
     std::string ae;
     g_p1_scratch.arena = basalt::kernels::lora_arena_state(dev).on;
     if (g_p1_scratch.arena) g_p1_scratch.ptr = basalt::kernels::lora_arena_alloc(dev, bytes, "looped-read", &ae);
-    else if (cudaMalloc(&g_p1_scratch.ptr, bytes) != cudaSuccess) g_p1_scratch.ptr = nullptr;
+    else if (cudaMalloc(&g_p1_scratch.ptr, bytes) != cudaSuccess) { g_p1_scratch.ptr = nullptr; ae = "no device memory"; }
     if (g_p1_scratch.ptr == nullptr) {
         (void) cudaGetLastError();
-        e = "looped read (loop_p1): the snapshot scratch (" + std::to_string(bytes >> 10) + " KiB of device memory)";
+        // (the arena's reason is kept: a refusal of this request only, the engine serves on)
+        e = loop_busy_refusal("the snapshot scratch (" + std::to_string(bytes >> 10) + " KiB of device memory) on CUDA" + std::to_string(dev), ae);
         return nullptr;
     }
     g_p1_scratch.dev = dev;
@@ -1002,7 +1004,10 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         // one device buffer: the snapshot, then the loop ops' scratch (the layouts carve none under loop_p1: a read that is not looped
         // never pays for it); kept for the next looped read
         const size_t snap_bytes = (gdn_bytes + (size_t) nq * tail_bytes + 255) / 256 * 256;
-        if ((snap = loop_p1_scratch(stg[0].dev, snap_bytes + basalt::kernels::loop_scratch_bytes((int) chunk), e)) == nullptr) return false;
+        if ((snap = loop_p1_scratch(stg[0].dev, snap_bytes + basalt::kernels::loop_scratch_bytes((int) chunk), e)) == nullptr) {
+            rt_.loop_refuse(e);   // (the snapshot scratch: this request is refused, the engine serves on)
+            return false;
+        }
         ops_scr = (uint8_t*) snap + snap_bytes;
     }
     // the slot's core state to the snapshot (save) or back (restore), on the prompt path's stream (the piece's run follows on it)

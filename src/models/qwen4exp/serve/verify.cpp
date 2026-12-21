@@ -4,6 +4,7 @@
 #include "basalt/core/diag.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "engine.hpp"
+#include "loop_refusal.hpp"
 #include "prompt_read.hpp"
 #include "basalt/models/qwen4exp/arena.hpp"
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
@@ -460,7 +461,9 @@ bool Engine::loop_setup(std::string& e) {
         const int dev0 = stage_device(0);
         ver.loop_graph_room = [this, dev0](uint64_t bytes, std::string& ge) {
             if (!basalt::kernels::lora_arena_state(dev0).on) return graph_room(bytes, ge);
-            return basalt::kernels::lora_arena_graph_room(dev0, bytes, "looped-graphs", &ge);
+            if (basalt::kernels::lora_arena_graph_room(dev0, bytes, "looped-graphs", &ge)) return true;
+            loop_refuse(loop_busy_refusal("the looped window's graphs on CUDA" + std::to_string(dev0), ge));   // (a refusal: the request ends, the engine serves on)
+            return false;
         };
         ver.loop_graph_release = [dev0](uint64_t bytes) {
             if (basalt::kernels::lora_arena_state(dev0).on) basalt::kernels::lora_arena_graph_release(dev0, bytes, "looped-graphs");
@@ -484,20 +487,24 @@ bool Engine::loop_wake(std::string& e) {
     basalt::core::gpu_mem_info(&f0, &tb);
     void* w = nullptr;
     void* vb = nullptr;
-    const auto undo = [&](const std::string& why) {
+    std::string fail_why;   // the final message (refused: loop_busy_refusal's "loop: model_busy: ...")
+    const auto undo = [&](bool refused) {
         ver.loop_unload();
         std::string e2;
         (void) basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], e2, nullptr, true);
         for (void* p : {vb, w})
             if (p != nullptr) loop_mem_arena_ ? basalt::kernels::lora_arena_free(dev, p) : (void) cudaFree(p);
         (void) cudaGetLastError();
-        e = "loop: loading for a looped request: " + why;
+        e = refused ? fail_why : "loop: loading for a looped request: " + fail_why;
+        if (refused) loop_refuse(e);
         basalt::log::error("basalt serve", "%s", e.c_str());
         return false;
     };
     // from the LoRA arena (its idle adapters go first; the reclaim below gives the loop back when another owner needs the room and no looped
     // window ran for 5 s), else (no arena on this card) plain device memory
     loop_mem_arena_ = basalt::kernels::lora_arena_state(dev).on;
+    loop_short = false;
+    loop_short_why.clear();
     const auto reclaim = [this](int, uint64_t) -> uint64_t {   // (asleep: the graphs' kept charge only)
         uint64_t held = 0;
         if (loop_awake_) {
@@ -514,10 +521,22 @@ bool Engine::loop_wake(std::string& e) {
         if (cudaMalloc(&p, bytes) != cudaSuccess) { (void) cudaGetLastError(); ue = "no device memory"; return nullptr; }
         return p;
     };
-    if ((w = take(loop_file_.size())) == nullptr) return undo("the weights: " + ue);
-    if (!basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], ue, w)) return undo(ue);
-    if ((vb = take(ver.loop_mem_bytes())) == nullptr) return undo("the verifier's buffers: " + ue);
-    if (!ver.loop_mem(vb, ue)) return undo(ue);
+    if ((w = take(loop_file_.size())) == nullptr) {
+        fail_why = loop_busy_refusal("the loop's weights on CUDA" + std::to_string(dev), ue);
+        return undo(true);
+    }
+    if (!basalt::kernels::loop_upload(loop_file_.data(), loop_file_.size(), loop_devs_[0], ue, w)) {
+        fail_why = ue;
+        return undo(false);
+    }
+    if ((vb = take(ver.loop_mem_bytes())) == nullptr) {
+        fail_why = loop_busy_refusal("the verifier's buffers on CUDA" + std::to_string(dev), ue);
+        return undo(true);
+    }
+    if (!ver.loop_mem(vb, ue)) {
+        fail_why = ue;
+        return undo(false);
+    }
     loop_mem_ = {w, vb};
     loop_awake_ = true;
     basalt::core::gpu_mem_info(&f1, &tb);

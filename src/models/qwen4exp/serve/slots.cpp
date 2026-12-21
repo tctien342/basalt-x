@@ -1157,6 +1157,8 @@ int Engine::mtp_store_for_slot(int b) const {
 // Positions [r.pos, r.pos + r.n_tokens) of the slot's prompt.  `r.tokens - r.pos` is the prompt from its first token (the
 // engine reads parts of one vector).  0: read; else an error in `e` (or a stop the caller found).
 int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::string& e, Session* self) {
+    loop_short = false;   // (this read's looped allocations: a refusal ends only the request, not the engine)
+    loop_short_why.clear();
     if (!slot_wake(b, e)) return 1;
     solo_leave(e);
     // claim the slot before anything the read can touch: the serving round reclaims the kept regions only while no read
@@ -1391,7 +1393,12 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     read_no_split_ = false;
     committed = ok;
     claim_guard.set_keep(ok);   // a completed read's claim stays for read_finish; a failed read rolls it back
-    return ok ? 0 : 1;
+    if (ok) return 0;
+    if (loop_short) {   // the loop's device memory was refused: the request ends with the reason, the engine serves on
+        if (e.empty()) e = loop_short_why;
+        return 2;
+    }
+    return 1;
 }
 
 // the rows a read of this prompt gathers, fetched now: a decision prompt arrives while the engine runs another request, and its

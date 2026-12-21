@@ -332,8 +332,9 @@ Flow SessionRequest::read_to(int64_t to) {
         }
         if (r.status == basalt::model::Status::Refused) {   // no room for this prompt: the engine serves on
             rt_.session().end_prompt();
-            // beside running slots the room comes back when one ends: the admission waits for it (BWAIT, as admit_room's)
-            if (runtime_.admit_slot >= 0 && rt_.batch_running()) {
+            // beside running slots the room comes back when one ends: the admission waits for it (BWAIT, as admit_room's).
+            // A looped request's refused device memory does not come back when a slot ends: it ends here (ERR, 503)
+            if (!rt_.session().loop_refused() && runtime_.admit_slot >= 0 && rt_.batch_running()) {
                 basalt::log::info("basalt serve", "a request of %lld tokens waits for room at %lld (%s)", (long long) n,
                                   (long long) at, r.message.c_str());
                 std::printf("BWAIT %d\n", runtime_.admit_slot);

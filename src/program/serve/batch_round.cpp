@@ -690,21 +690,49 @@ bool Runtime::batch_round() {
         for (const size_t i : group) group_rows += rows[i];
         const Clock::time_point tw0 = Clock::now();
         Clock::time_point tw1;   // set inside the Owner block below: the per-slot loop after it reads it
+        bool loop_refused = false;   // a looped slot's window refused for the loop's device memory: only its request ends
+        std::string loop_refusal;
         {
             const basalt::core::window_clock::Owner owner;   // this thread owns the group's window: its timers fill the parts
             {
                 if (group.size() == 1) {
                     const basalt::core::trace::Scope ws(basalt::core::trace::Site::batch_window, &win_ms);
-                    if (const basalt::model::Result r = ss[0]->decode_window(wins[group[0]].d); !r.ok()) return failed(r.message);
+                    const basalt::model::Result r = ss[0]->decode_window(wins[group[0]].d);
+                    if (!r.ok()) {
+                        if (r.status != basalt::model::Status::Refused || !ss[0]->loop_refused()) return failed(r.message);
+                        loop_refused = true;
+                        loop_refusal = r.message;
+                    }
                 } else {
                     std::vector<basalt::model::DecodeRequest> rq;
                     for (const size_t i : group) rq.push_back(wins[i].d);
                     const basalt::core::trace::Scope ws(basalt::core::trace::Site::batch_window, &win_ms);
-                    if (const basalt::model::Result r = ss[0]->decode_batch(ss.data(), rq.data(), (int) group.size()); !r.ok()) return failed(r.message);
+                    const basalt::model::Result r = ss[0]->decode_batch(ss.data(), rq.data(), (int) group.size());
+                    if (!r.ok()) {
+                        if (r.status != basalt::model::Status::Refused || !ss[0]->loop_refused()) return failed(r.message);
+                        loop_refused = true;
+                        loop_refusal = r.message;
+                    }
                 }
             }
             tw1 = Clock::now();
             if (have_parts) ss[0]->window_parts(wp1);   // while the window is still owned: the parts are this thread's own
+        }
+        if (loop_refused) {
+            // the loop's device memory was refused (its graph room, a wake): the group's looped slots end their requests
+            // (ERR to each client); the plain slots keep their state and run the next round.  The aborted window may have
+            // advanced a looped slot's state, so its conversation leaves the card.
+            stats_lookups_end();
+            for (const size_t i : group) {
+                const int b = act[i];
+                if (!slot_session(b).looped()) continue;
+                basalt::log::warn("basalt serve", "slot %d: its looped window was refused (%s); the request ends, the engine serves on", b,
+                                  loop_refusal.c_str());
+                end_slot(b, "busy");
+                drop_slot(b);
+                bs[(size_t) b].cached = false;
+            }
+            continue;
         }
         bool group_busy = false;
         for (const size_t i : group) group_busy = group_busy || !wins[i].reading;

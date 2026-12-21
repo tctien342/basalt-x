@@ -148,7 +148,15 @@ public:
 
     // Looped-Qwen4: the engine's seats (slots.cpp)
     bool has_loop() const override { return e_.loop_depth > 1; }
-    void set_loop(bool on) override { (void) e_.loop_bind(b_, on); }
+    bool loop_wake(std::string& err) override { return e_.loop_wake(err); }
+    basalt::model::Result set_loop(bool on) override {
+        if (e_.loop_bind(b_, on)) return {};
+        // (the loop's device memory could not be taken: a refusal of this request; the engine serves on)
+        return {basalt::model::Status::Refused,
+                e_.loop_short_why.empty() ? std::string("loop: model_busy: the loop's device memory could not be taken") : e_.loop_short_why};
+    }
+    bool looped() const override { return e_.slot_looped(b_); }
+    bool loop_refused() const override { return e_.loop_short; }
     // (loop_p1 has no seats: the slot reports itself as the holder of one, so the program layer never waits or refuses)
     std::vector<int> loop_seats() const override { return e_.loop_p1_ ? std::vector<int>{b_} : e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
@@ -178,6 +186,7 @@ protected:
     }
     bool batch_forward(const basalt::model::BatchView& v, std::string& err) override;
     bool batch_captured() const override { return false; }
+    bool batch_refused() const override { return e_.loop_short; }
     void batch_take(const basalt::model::BatchView& v, int i) override;
     const int32_t* batch_draw(const basalt::model::BatchView& v, int i, std::string& err) override;
     // the 2-card split-pipeline hooks: the batch check's staged passes, and serve's two-group pipeline (chain B on, pipe_batch_on)

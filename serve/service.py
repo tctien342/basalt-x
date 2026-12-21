@@ -22,7 +22,7 @@ from serve.util.text import IM_END, Detokenizer, StopMatcher, stop_strings
 from serve.engine.image_source import ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision
 from serve.api.logprobs import DONE_KEY, REQUEST_KEY as LOGPROBS_KEY, Channels as LogprobChannels, entry as logprob_entry
-from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, QUEUE_BEAT_S, QUOTE_CONTINUE_MAX, RATE_SAMPLES, RamShort,
+from serve.service_core import (KEEPALIVE_S, KV_GROW_ERR, LOOP_MEM_ERR, QUEUE_BEAT_S, QUOTE_CONTINUE_MAX, RATE_SAMPLES, RamShort,
                                 ServiceCore, WRAP_SOFT_MAX, done_line, pass_effective, prompt_tokens_seen, request_timings)
 from serve.service_core import _MaxThinkingIds, _MaxThinkingText  # noqa: F401
 from serve.service_core import (GEN_PROMPT, LOG_FIRST_LINES, LOG_MAX_LINES, Outcome, REASONING_CLOSE,  # noqa: F401
@@ -538,11 +538,12 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             rest_of_ctx=rest_of_ctx, drained=drained,
                         )
                         counted_last, timed_last = self._count_pass(st, run_last, counted_last, timed_last, n - n_pass0)
-                        if isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("finish") in ("error", "room"):
+                        if isinstance(run_last, dict) and run_last is not engine_last0 and run_last.get("finish") in ("error", "room", "busy"):
                             finish = "error"          # the engine ended the request itself
                             if run_last.get("finish") == "room":
                                 kv_refused = "grow"
                             err = (KV_GROW_ERR if run_last.get("finish") == "room" else
+                                   LOOP_MEM_ERR if run_last.get("finish") == "busy" else
                                    "the grammar allowed no token to continue the reply; the engine log has the state")
                             print(f"[server] error: engine reported {err}", flush=True)
                             raise EngineError(err)

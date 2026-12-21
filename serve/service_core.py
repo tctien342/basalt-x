@@ -41,6 +41,10 @@ KEEPALIVE_S = 10.0          # a stream quiet this long (a held-back tool argumen
 # the engine ended a running request with finish `room`: the KV pool could not back its next tokens
 KV_GROW_ERR = ("the KV pool had no room for this conversation to grow while every running request waited for room; "
                "the conversation is kept, so asking again continues it")
+# the engine ended a running looped request with finish `busy`: its loop's device memory (the looped window's graphs, its wake)
+# was refused (the LoRA arena had no room); the engine serves on, the slot's conversation is not kept
+LOOP_MEM_ERR = ("the loop's device memory had no room for this request (the LoRA arena is full); the engine serves on, "
+                "so asking again reads the prompt afresh")
 # live tok/s is a windowed rate: a mean since the first token spikes at the start of an answer
 RATE_WINDOW_S = 2.0
 RATE_SAMPLES = 1024         # (time, generated) samples kept per request: the window at up to ~500 tok/s, one per token
