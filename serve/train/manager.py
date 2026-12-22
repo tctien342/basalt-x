@@ -1,0 +1,619 @@
+"""The training page's operations (serve/api/train.py is their HTTP face): jobs and their verbs, the data import, the
+test set, the night queue, the evaluation a finished run gets, and its versions in the adapter library."""
+from __future__ import annotations
+
+import json
+import math
+import os
+import re
+import shutil
+import sys
+import threading
+import time
+import unicodedata
+from pathlib import Path
+
+from serve import ROOT, hf
+from serve.engine.lora_library import MAX_ABOUT
+from serve.engine.lora_writer import plain
+from serve.train import data as data_mod
+from serve.train import evaluate as ev
+from serve.train import store as st
+from serve.train.runner import ASAP_S, SESSION, STOP_S, Cancelled, Runner
+
+NAME_MAX, ABOUT_MAX = 80, 4000
+EVAL_PROMPTS = 30           # held-out rows used when the job has no test set of its own
+CALL_TRIES = 30             # a test set or synthetic rows dropped this often by requests gives up
+OP_WAIT_S = 900.0           # one adapter library operation
+ENDED = ("done", "stopped", "failed")
+
+
+class Conflict(Exception):
+    """The job is in no state for this (HTTP 409)."""
+
+
+def slug(name: str) -> str:
+    plain = unicodedata.normalize("NFKD", name.replace("đ", "d").replace("Đ", "D")).encode("ascii", "ignore").decode()
+    return re.sub(r"[^a-z0-9]+", "-", plain.lower()).strip("-")[:32] or "trained"
+
+
+class TrainCenter:
+    """`cfg`: --train ({"path", "python", "code", "module"}). `service`: the model the jobs train
+    against. `engines()`: every loaded Service. `host`/`port`/`key`: the bridge's own API, for the model calls."""
+
+    def __init__(self, cfg: dict, service, engines, *, host: str, port: int, key=lambda: None, clock=time.time, **runner):
+        self.cfg, self.svc, self.clock = cfg, service, clock
+        self.python = cfg.get("python") or sys.executable
+        self.store = st.Store(cfg["path"], clock)
+        self.secrets = hf.Secrets(os.path.join(cfg["path"], "secrets.json"))
+        hf.set_token_source(self.secrets.token)
+        self.runner = Runner(self.store, service, engines, command=self._command, describe=self._describe,
+                             evaluate=self._evaluate, clock=clock, **runner)
+        self.call = ev.Caller(self.runner, host, port, key)
+        self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
+
+    def start(self) -> None:
+        self.runner.start()
+
+    def close(self) -> None:
+        self.runner.close()
+
+    # -- the trainer --
+    def _command(self, folder: Path):
+        code = self.cfg.get("code") or str(ROOT)
+        env = {**os.environ, "PYTHONPATH": code, "PYTHONUNBUFFERED": "1"}
+        return [self.python, "-m", self.cfg.get("module") or "train.run", "--job", str(folder)], code, env
+
+    def _describe(self, job: dict) -> dict:
+        """What job.json says over the job's settings (train/README.md): `base` is the served pack's folder for the
+        trainer, `base_alias` the model name the adapter is for, and the engine's expert profile."""
+        args = list((getattr(self.svc.engine, "spawn", None) or (None, []))[1])
+        profile = args[args.index("--expert-profile") + 1] if "--expert-profile" in args[:-1] else None
+        return {"base": getattr(self.svc.engine, "model_path", None), "base_alias": job["config"].get("base") or self.svc.model,
+                "expert_profile": profile}
+
+    # -- reading --
+    def _job(self, ident: str) -> dict:
+        job = self.store.get(ident) if st.JOB_ID.fullmatch(ident) else None
+        if job is None:
+            raise KeyError(f"no training job {ident}")
+        return job
+
+    def _registry(self) -> dict:
+        lib = getattr(self.svc, "lora_library", None)
+        try:
+            return lib.registry() if lib is not None else {"adapters": {}, "aliases": {}}
+        except (OSError, ValueError):
+            return {"adapters": {}, "aliases": {}}
+
+    def adapter_of(self, ident: str, reg: dict | None = None) -> tuple[str | None, dict | None]:
+        """(id, entry) of the library's adapter made from job `ident` (the evaluation's passing one is not it)."""
+        for name, entry in (reg or self._registry())["adapters"].items():
+            source = entry.get("source") or {}
+            if source.get("type") == "trained" and source.get("job") == ident and name != self._eval_id(ident):
+                return name, entry
+        return None, None
+
+    def summary(self, job: dict, reg: dict | None = None) -> dict:
+        return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")},
+                "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0]}
+
+    def overview(self) -> dict:
+        jobs, reg = self.store.jobs(), self._registry()
+        next_job = self.runner.next_job()
+        if next_job and next_job["state"] in st.ACTIVE:
+            runner = {"state": "training", "job": next_job["id"], "why": next_job["why"] or None}
+        else:
+            waiting = next_job or next((j for j in jobs if j["state"] in ("queued", "paused") and j["hold"] != "user"), None)
+            why = None if waiting is None else waiting["why"] or (None if next_job else "waiting for the night window")
+            runner = {"state": "waiting" if waiting else "idle", "job": waiting and waiting["id"], "why": why}
+        return {"available": True, "reason": None, "runner": runner, "window": self.store.queue_settings(),
+                "jobs": [self.summary(j, reg) for j in reversed(jobs)], "queue": self.store.queue()}
+
+    def detail(self, ident: str) -> dict:
+        job, reg = self._job(ident), self._registry()
+        folder = self.store.folder(ident)
+        metrics = {"train": [], "eval": []}
+        for row in st.read_lines(folder / "metrics.jsonl"):
+            if "eval_loss" in row:
+                metrics["eval"].append([row.get("step"), row["eval_loss"]])
+            elif "loss" in row:
+                metrics["train"].append([row.get("step"), row["loss"], row.get("lr"), row.get("grad_norm")])
+        adapter = self.adapter_of(ident, reg)[1]
+        state_of = {adapter["source"].get("version"): adapter["status"]} \
+            if adapter and adapter["status"] in ("testing", "live") else {}
+        versions = [{**v, "adapter_state": state_of.get(v["v"]),
+                     "report": st.read_json(folder / "versions" / f"v{v['v']}" / "eval.json")} for v in job["versions"]]
+        return {**self.summary(job, reg), "config": job["config"], "data": job["data"], "prompts": job["testset"],
+                "metrics": metrics, "trainer": st.read_json(folder / "state.json"), "versions": versions,
+                "log_tail": self.runner.log_tail(ident)}
+
+    def report(self, ident: str, v: int) -> dict:
+        job = self._job(ident)
+        if not any(x["v"] == v for x in job["versions"]):
+            raise KeyError(f"no version v{v}")
+        return st.read_json(self.store.folder(ident) / "versions" / f"v{v}" / "eval.json") or \
+            {"notes": ["there is no test report for this version"]}
+
+    def defaults(self) -> dict:
+        speeds = [j["progress"].get("tok_s") for j in self.store.jobs() if j["progress"].get("tok_s")]
+        return {"config": {**st.DEFAULT_CONFIG, "base": self.svc.model},
+                "limits": {"rows": data_mod.ROWS_MAX, "upload_mib": data_mod.UPLOAD_MAX >> 20,
+                           "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX,
+                           **{k: [low, high] for k, (_, low, high) in st._RANGES.items()}},
+                "estimates": {"tok_s": speeds[-1] if speeds else None}}
+
+    # -- jobs --
+    def _named(self, spec: dict, job: dict | None = None) -> tuple[str, str]:
+        name = spec.get("name", job and job["name"])
+        about = spec.get("about", job["about"] if job else "")
+        errors = {}
+        if not isinstance(name, str) or not 1 <= len(name.strip()) <= NAME_MAX:
+            errors["name"] = f"1-{NAME_MAX} characters"
+        if not isinstance(about, str) or len(about) > ABOUT_MAX:
+            errors["about"] = f"at most {ABOUT_MAX} characters"
+        if errors:
+            raise st.Invalid(errors)
+        return name.strip(), about.strip()
+
+    def _source(self, spec) -> dict:
+        """A job's data source: {"source", and for "hf" the repo, config, split and revision}."""
+        if spec is None:
+            return {"source": "none"}
+        if not isinstance(spec, dict) or spec.get("source", "none") not in ("hf", "upload", "none"):
+            raise st.Invalid({"data": '{"source": "hf" | "upload" | "none"}'})
+        out = {"source": spec.get("source", "none")}
+        if out["source"] == "hf":
+            for key in ("repo", "config", "split", "revision"):
+                value = spec.get(key)
+                if value is not None and not isinstance(value, str):
+                    raise st.Invalid({key: "a string"})
+                out[key] = value or None
+            if not out["repo"] or not data_mod.REPO.fullmatch(out["repo"]):
+                raise st.Invalid({"repo": '"owner/name" of a Hugging Face dataset'})
+        return out
+
+    def create(self, spec: dict) -> dict:
+        name, about = self._named(spec)
+        job = self.store.create(name, about, self._source(spec.get("data")), st.check_config(spec.get("config")))
+        return self.summary(job)
+
+    def edit(self, ident: str, spec: dict) -> dict:
+        if set(spec) - {"name", "about", "config", "data"}:
+            raise st.Invalid({"body": "name, about, config and data can be edited"})
+        with self.runner.lock:
+            job = self._job(ident)
+            if job["state"] in st.ACTIVE or job["state"] == "paused" or job["busy"]:
+                raise Conflict("stop the job first" if not job["busy"] else "the job is being prepared")
+            fields = dict(zip(("name", "about"), self._named(spec, job)))
+            if "config" in spec:
+                fields["config"] = st.check_config(spec["config"], job["config"])
+                init = fields["config"]["init_from"]
+                if init and init not in {f"v{x['v']}" for x in job["versions"]}:
+                    raise st.Invalid({"init_from": f"there is no version {init}"})
+            if "data" in spec:
+                source = self._source(spec["data"])
+                same = all(job["data"].get(k) == v for k, v in source.items() if v is not None)
+                if not same:
+                    if job["state"] == "queued":
+                        raise Conflict("take the job out of the queue first")
+                    shutil.rmtree(self.store.folder(ident) / "data", ignore_errors=True)
+                    (self.store.folder(ident) / "data").mkdir(parents=True)
+                    fields.update(data=source, state="draft", why="")
+            job = self.store.update(ident, **fields)
+        return self.summary(job)
+
+    def act(self, ident: str, verb: str) -> dict:
+        if verb == "duplicate":
+            return self.summary(self._duplicate(self._job(ident)))
+        if verb == "delete":
+            return self._delete(ident)
+        with self.runner.lock:
+            job = self._job(ident)
+            getattr(self, f"_{verb}")(job)
+            job = self.store.get(ident)
+        return self.summary(job)
+
+    def _refuse(self, job: dict, verb: str):
+        raise Conflict(f"the job is {job['state']}: it cannot {verb}" + (" while it is being prepared" if job["busy"] else ""))
+
+    def _ready(self, job: dict) -> None:
+        if job["busy"] or job["state"] == "draft" or not job["data"].get("train"):
+            raise Conflict("the job has no prepared data yet")
+
+    def _enqueue(self, job: dict, mode: str, first: bool) -> None:
+        fresh = {"run": {"started": False}, "stage": "train", "progress": {}} if job["state"] in ENDED else {}
+        if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
+            self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
+            return
+        order = [i for i in self.store.queue() if i != job["id"]]
+        self.store.update(job["id"], state="queued", mode=mode, asap=mode == "now", hold=None, why="", **fresh)
+        self.store.set_order([job["id"], *order] if first else [*order, job["id"]])
+
+    def _start(self, job: dict) -> None:
+        self._ready(job)
+        if job["state"] not in ("ready", "queued", "paused", *ENDED):
+            self._refuse(job, "start")
+        self._enqueue(job, "now", True)
+
+    def _resume(self, job: dict) -> None:
+        if job["state"] != "paused":
+            self._refuse(job, "resume")
+        self._enqueue(job, "now", True)
+
+    def _queue(self, job: dict) -> None:
+        self._ready(job)
+        if job["state"] not in ("ready", "queued", "paused", *ENDED):
+            self._refuse(job, "queue")
+        self._enqueue(job, "night", False)
+
+    def _unqueue(self, job: dict) -> None:
+        if job["state"] != "queued":
+            self._refuse(job, "leave the queue")
+        started = job["run"]["started"]
+        self.store.update(job["id"], state="paused" if started else "ready", hold="user" if started else None, why="", asap=False)
+
+    def _pause(self, job: dict) -> None:
+        if job["state"] in ("running", "pausing") and not job.get("stopping"):
+            self.runner.interrupt(job, "user", "paused by you")
+        elif job["state"] in ("evaluating", "paused"):
+            self.store.update(job["id"], state="paused", hold="user", why="paused by you")
+            self.runner.cancel_evaluation(job["id"])
+        elif job["state"] == "queued":
+            self._unqueue(job)
+        else:
+            self._refuse(job, "pause")
+
+    def _stop(self, job: dict) -> None:
+        if job["state"] not in ("running", "pausing", "paused", "evaluating", "queued"):
+            self._refuse(job, "stop")
+        runner = self.runner
+        if runner.proc is not None and runner.proc_job == job["id"] and runner.proc.poll() is None:
+            runner._control(job["id"], "stop")
+            runner.deadline = time.monotonic() + STOP_S
+            self.store.update(job["id"], state="pausing", stopping=True, hold="user", why="stopping")
+            return
+        self.store.update(job["id"], state="stopped", hold=None, stage="train", why="stopped", asap=False)
+        runner.cancel_evaluation(job["id"])
+
+    def _duplicate(self, job: dict) -> dict:
+        if job["busy"]:
+            raise Conflict("the job is being prepared")
+        new = self.store.create(job["name"][:NAME_MAX - 7] + " (copy)", job["about"], job["data"],
+                                {**job["config"], "init_from": None})
+        shutil.copytree(self.store.folder(job["id"]) / "data", self.store.folder(new["id"]) / "data", dirs_exist_ok=True)
+        return self.store.update(new["id"], testset=job["testset"], state="ready" if job["data"].get("train") else "draft")
+
+    def _delete(self, ident: str) -> dict:
+        with self.runner.lock:
+            job = self._job(ident)
+            if job["state"] in st.ACTIVE or job["busy"]:
+                raise Conflict("stop the job first" if not job["busy"] else "the job is being prepared")
+            if self.runner.proc_job == ident:
+                self.runner._kill()
+            self.store.delete(ident)
+        self._remove_eval(ident)
+        return {"id": ident, "deleted": True}
+
+    def queue(self, spec: dict) -> dict:
+        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min}}."""
+        if not spec or set(spec) - {"order", "window"}:
+            raise st.Invalid({"body": "order and/or window"})
+        with self.runner.lock:
+            if "window" in spec:
+                self.store.set_meta("queue", st.check_queue(spec["window"], self.store.queue_settings()))
+            if "order" in spec:
+                order = spec["order"]
+                if not isinstance(order, list) or sorted(map(str, order)) != sorted(self.store.queue()):
+                    raise Conflict("the queue has changed: send every queued job once")
+                self.store.set_order(order)
+        return self.overview()
+
+    # -- data --
+    def inspect(self, spec: dict) -> dict:
+        return data_mod.inspect(spec, self.store.root / "staging", self.python)
+
+    def upload(self, ident: str, name: str, read, length: int) -> dict:
+        """`read(n)` gives the request body; `length` is its size."""
+        job = self._job(ident)
+        kind = data_mod.file_type(name)
+        if not 0 < length <= data_mod.UPLOAD_MAX:
+            raise data_mod.DataError(f"a file of at most {data_mod.UPLOAD_MAX >> 20} MiB")
+        if shutil.disk_usage(self.store.root).free < 3 * length + (2 << 30):
+            raise data_mod.DataError("not enough free disk for this file")
+        self._claim(ident, job, "uploading", allowed=("draft", "ready", *ENDED))
+        folder = self.store.folder(ident) / "data"
+        part = folder / f"upload.{kind}"
+        state, why = job["state"], job["why"]
+        try:
+            folder.mkdir(parents=True, exist_ok=True)
+            left = length
+            with open(part, "wb") as f:
+                while left:
+                    chunk = read(min(left, 1 << 20))
+                    if not chunk:
+                        raise data_mod.DataError("the upload stopped early")
+                    f.write(chunk)
+                    left -= len(chunk)
+            got = data_mod.store_raw(folder, data_mod.read_rows(part, kind, self.python))
+            if not got["raw_rows"]:
+                raise data_mod.DataError("the file holds no rows")
+            (folder / "train.jsonl").unlink(missing_ok=True)
+            self.store.update(ident, data={"source": "upload", "file": os.path.basename(name)[:120], **got}, state="draft",
+                              busy=None, why="")
+        except BaseException:
+            self.store.update(ident, state=state, why=why, busy=None)
+            raise
+        finally:
+            part.unlink(missing_ok=True)
+        return {"rows": got["raw_rows"], **{k: got[k] for k in ("columns", "preview", "mapping_guess")}}
+
+    def _claim(self, ident: str, job: dict, what: str, allowed: tuple) -> None:
+        with self.runner.lock:
+            job = self._job(ident)
+            if job["busy"] or job["state"] not in allowed:
+                raise Conflict("the job is being prepared" if job["busy"] else f"the job is {job['state']}")
+            self.store.update(ident, busy=what, state="preparing", why=what)
+
+    def _background(self, name: str, ident: str, work, back: str) -> None:
+        def run():
+            try:
+                fields = work()
+            except Exception as exc:
+                print(f"[server] train: {ident}: {name} failed: {type(exc).__name__}: {str(exc)[:200]}", flush=True)
+                fields = {"state": back, "why": f"{name} failed: {exc}"[:300]}
+            self.store.update(ident, busy=None, **fields)
+        threading.Thread(target=run, name=f"train-{name}", daemon=True).start()
+
+    def prepare(self, ident: str, spec: dict) -> dict:
+        """{"mapping"?, "limit"?, "eval_share"?, "synthetic"?}: import, check and split, in the background. `synthetic`:
+        the judge model writes that many training rows first (only when the owner asks)."""
+        job = self._job(ident)
+        if set(spec) - {"mapping", "limit", "eval_share", "synthetic"}:
+            raise st.Invalid({"body": "mapping, limit, eval_share, synthetic"})
+        source = job["data"]["source"]
+        limit = spec.get("limit") or data_mod.ROWS_MAX
+        share = spec.get("eval_share", 0.1)
+        synthetic = spec.get("synthetic") or 0
+        errors = {}
+        if type(limit) is not int or not 1 <= limit <= data_mod.ROWS_MAX:
+            errors["limit"] = f"1-{data_mod.ROWS_MAX}"
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 0.5:
+            errors["eval_share"] = "0 to 0.5"
+        if type(synthetic) is not int or not 0 <= synthetic <= ev.ROWS_MAX:
+            errors["synthetic"] = f"0-{ev.ROWS_MAX}"
+        elif source == "none" and not synthetic:
+            errors["synthetic"] = "how many rows to write (the job has no data source)"
+        if synthetic and not job["about"]:
+            errors["about"] = "say what the adapter should do: the rows are written from it"
+        if source != "none" and not isinstance(spec.get("mapping"), dict):
+            errors["mapping"] = "which column holds what"
+        if source == "upload" and not job["data"].get("raw_rows"):
+            errors["file"] = "upload a file first"
+        if errors:
+            raise st.Invalid(errors)
+        self._claim(ident, job, "preparing the data", allowed=("draft", "ready", *ENDED))
+
+        def work() -> dict:
+            with self.imports:
+                folder, data = self.store.folder(ident) / "data", dict(job["data"])
+                if source == "hf" and not (folder / "raw.jsonl").is_file():
+                    data.update(data_mod.fetch_dataset(data, folder, self.python))
+                    self.store.update(ident, data=data)
+                if not synthetic:
+                    (folder / "synthetic.jsonl").unlink(missing_ok=True)
+                else:
+                    samples = self._samples(folder / "raw.jsonl", spec.get("mapping"), data.get("columns") or [])
+                    st.write_lines(folder / "synthetic.jsonl", self._ask_patiently(lambda cancel: ev.make_list(
+                        self.call, self._judge(), cancel, "rows", job["name"], job["about"], samples, synthetic)))
+                mapping = None if source == "none" else data_mod.check_mapping(spec["mapping"], data.get("columns") or [])
+                got = data_mod.prepare(folder, _iter_lines(folder / "raw.jsonl"), mapping, limit=limit, eval_share=share,
+                                       max_len=job["config"]["max_len"], seed=job["config"]["seed"],
+                                       count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"))
+                data.update(got, mapping=mapping, limit=limit, eval_share=share, preview=got.pop("examples"))
+                data.pop("examples", None)
+                usable = got["train"] > 0
+                return {"data": data, "state": "ready" if usable else "draft", "why": "" if usable else "no usable rows"}
+        self._background("preparing the data", ident, work, "draft")
+        return self.summary(self.store.get(ident))
+
+    def _count(self, text: str) -> int:
+        return len(self.svc.tok.encode(text, parse_special=True))
+
+    def _samples(self, raw: Path, mapping, columns: list) -> list[dict]:
+        """A few of the data's rows as chats, for the judge model."""
+        out = []
+        for row in _iter_lines(raw):
+            try:
+                out.append({"messages": data_mod.to_messages(row, data_mod.check_mapping(mapping, columns))})
+            except data_mod.DataError:
+                pass
+            if len(out) >= 8:
+                break
+        return out
+
+    def _judge(self) -> str:
+        """The alias that writes the tests and judges: `<model>-uncen`, else the model itself."""
+        name = f"{self.svc.model}-uncen"
+        variant = self.svc.variants().get(name)
+        return name if variant is not None and variant.refused is None else self.svc.model
+
+    def _ask_patiently(self, make):
+        """`make(cancel)` once no request runs, again when one of the owner's drops it."""
+        for _ in range(CALL_TRIES):
+            while self.runner.in_flight() or self.clock() - self.runner.last_user < ASAP_S:
+                if self.runner.halt.wait(1.0):
+                    raise RuntimeError("the server is stopping")
+            try:
+                return make(threading.Event())
+            except Cancelled:
+                continue
+        raise RuntimeError("requests kept arriving: try again when the server is quieter")
+
+    def testset(self, ident: str, spec: dict) -> dict:
+        """{"count": n}: the judge model writes the test prompts. {"prompts": [...]}: the owner's list."""
+        job = self._job(ident)
+        if set(spec) == {"prompts"}:
+            rubrics = {p["prompt"]: p.get("rubric", "") for p in job["testset"]}
+            items = spec["prompts"]
+            if not isinstance(items, list) or len(items) > ev.PROMPTS_MAX:
+                raise st.Invalid({"prompts": f"a list of at most {ev.PROMPTS_MAX}"})
+            out = []
+            for p in items:
+                p = {"prompt": p} if isinstance(p, str) else p
+                if not isinstance(p, dict) or not isinstance(p.get("prompt"), str) or not 0 < len(p["prompt"].strip()) <= 8000:
+                    raise st.Invalid({"prompts": "each is a text of at most 8000 characters"})
+                rubric = p.get("rubric", rubrics.get(p["prompt"], ""))
+                out.append({"prompt": p["prompt"].strip(), "rubric": str(rubric)[:1000]})
+            if job["busy"] or job["state"] in st.ACTIVE:
+                raise Conflict("the job is busy")
+            return self.summary(self.store.update(ident, testset=out))
+        count = spec.get("count")
+        if set(spec) != {"count"} or type(count) is not int or not 1 <= count <= ev.PROMPTS_MAX:
+            raise st.Invalid({"count": f"1-{ev.PROMPTS_MAX}"})
+        if not job["about"]:
+            raise st.Invalid({"about": "say what the adapter should do: the prompts are written from it"})
+        self._claim(ident, job, "writing the test prompts", allowed=("draft", "ready", "queued", *ENDED))
+        back = job["state"]
+
+        def work() -> dict:
+            samples = st.read_lines(self.store.folder(ident) / "data" / "train.jsonl")[:8]
+            prompts = self._ask_patiently(lambda cancel: ev.make_list(
+                self.call, self._judge(), cancel, "prompts", job["name"], job["about"], samples, count))
+            return {"testset": prompts, "state": back, "why": ""}
+        self._background("writing the test prompts", ident, work, back)
+        return self.summary(self.store.get(ident))
+
+    # -- versions in the adapter library --
+    def _library(self):
+        lib = getattr(self.svc, "lora_library", None)
+        if lib is None:
+            raise Conflict("this model has no LoRA library (its entry needs \"lora_registry\")")
+        return lib
+
+    def _wake(self) -> None:
+        """The library talks to the engine: it must be awake (a running training pauses)."""
+        self.svc.load()
+
+    def _publish(self, job: dict, v: int, ident: str) -> dict:
+        lib = self._library()
+        base = job["config"].get("base") or self.svc.model
+        stack = (lib.registry()["aliases"].get(base) or {}).get("adapters", [])
+        self._wake()
+        return lib.add_trained(ident, self.store.folder(job["id"]) / "versions" / f"v{v}", job=job["id"], version=v,
+                               adapters=stack, about=plain(job["about"], MAX_ABOUT - 1))   # the library's limit; no model card to read
+
+    def publish(self, ident: str, v: int) -> dict:
+        """Version `v` as the job's adapter (testing, a hidden alias), or in the place of the version it holds."""
+        job = self._job(ident)
+        if v not in self.store.version_dirs(ident):
+            raise KeyError(f"no version v{v}")
+        reg = self._library().registry()
+        name = self.adapter_of(ident, reg)[0]
+        if name is None:
+            name = slug(job["name"])
+            if name in reg["adapters"]:
+                name = f"{name}-{ident[-4:]}"
+        return dict(self._publish(job, v, name))
+
+    def version(self, ident: str, v: int, verb: str) -> dict:
+        if verb in ("publish", "rollback"):
+            if verb == "rollback" and self.adapter_of(ident)[0] is None:
+                raise Conflict("the job has no adapter in the library yet")
+            op = self.publish(ident, v)
+            return {**self.summary(self._job(ident)), "operation": op}
+        with self.runner.lock:
+            job = self._job(ident)
+            entry = self.adapter_of(ident)[1]
+            if job["state"] in st.ACTIVE or job["state"] == "paused":
+                raise Conflict("stop the job first")
+            if entry and entry["source"].get("version") == v:
+                raise Conflict("this version is the one in the library")
+            folder = self.store.version_dirs(ident).get(v)
+            if folder is None:
+                raise KeyError(f"no version v{v}")
+            shutil.rmtree(folder)
+            job = self.store.update(ident, versions=[x for x in job["versions"] if x["v"] != v])
+        return self.summary(job)
+
+    # -- the evaluation of a finished run --
+    @staticmethod
+    def _eval_id(ident: str) -> str:
+        return f"eval-{ident}"
+
+    def _wait_op(self, lib, op: dict) -> None:
+        until = time.monotonic() + OP_WAIT_S
+        while op["state"] == "running" and time.monotonic() < until and not self.runner.halt.is_set():
+            time.sleep(0.2)
+        if op["state"] != "done":
+            raise RuntimeError(f"the adapter library: {op.get('error') or op['state']}")
+
+    def _remove_eval(self, ident: str) -> None:
+        """Take the evaluation's passing adapter out of the library again."""
+        lib, name = getattr(self.svc, "lora_library", None), self._eval_id(ident)
+        try:
+            reg = self._registry()
+            if lib is None or name not in reg["adapters"]:
+                return
+            self._wake()
+            self._wait_op(lib, lib.remove(name, [n for n, a in reg["aliases"].items() if name in a.get("adapters", [])] or None))
+        except Exception as exc:
+            print(f"[server] train: the evaluation adapter {name} stays in the library: {str(exc)[:200]}", flush=True)
+
+    def _evaluate(self, ident: str, cancel: threading.Event) -> None:
+        """Test the newest version: the report goes to `versions/vN/eval.json`. Raises Cancelled for a request of the
+        owner (the answers so far are kept)."""
+        job = self._job(ident)
+        found = self.store.version_dirs(ident)
+        if not found:
+            return
+        v, folder = max(found.items())
+        trained = st.read_json(folder / "report.json", {}) or {}
+        start = [r["eval_loss"] for r in st.read_lines(self.store.folder(ident) / "metrics.jsonl")
+                 if "eval_loss" in r and r.get("step") == 0]
+        report = {"v": v, "created": self.clock(), "judge": None, "regression": [], "samples": [], "notes": [],
+                  "eval_loss": {"base": trained.get("base_eval_loss", start[0] if start else None),
+                                "adapter": trained.get("eval_loss")},
+                  "recommendation": "No judgement: the version was not tested against the base."}
+        prompts = job["testset"]
+        if not prompts:
+            rows = st.read_lines(self.store.folder(ident) / "data" / "eval.jsonl")[:EVAL_PROMPTS]
+            prompts = [{"prompt": next(m["content"] for m in r["messages"] if m["role"] == "user"), "rubric": ""} for r in rows]
+            report["notes"].append("no test set: the held-out rows' first questions were asked")
+        if getattr(self.svc, "lora_library", None) is None:
+            report["notes"].append("this model has no LoRA library: the adapter was not loaded")
+        else:
+            report.update(self._compare(job, v, prompts, folder, cancel))
+        st.write_text(folder / "eval.json", _dumps(report))
+        (folder / "eval.partial.json").unlink(missing_ok=True)
+
+    def _compare(self, job: dict, v: int, prompts: list, folder: Path, cancel: threading.Event) -> dict:
+        lib, ident, name = self._library(), job["id"], self._eval_id(job["id"])
+        base = job["config"].get("base") or self.svc.model
+        self.svc.request_ctx.session = SESSION              # this thread's wake is not the owner's traffic
+        have = lib.registry()["adapters"].get(name)
+        if not (have and have["source"].get("version") == v):
+            self._wait_op(lib, self._publish(job, v, name))
+        alias = next(n for n, a in lib.registry()["aliases"].items() if name in a.get("adapters", []))
+        try:
+            got = ev.run(self.call, cancel, folder / "eval.partial.json", about=job["about"], prompts=prompts,
+                         base=base, adapter=alias, judge=self._judge())
+        except Cancelled:
+            raise
+        except Exception:
+            self._remove_eval(ident)
+            raise
+        self._remove_eval(ident)
+        return got
+
+
+def _dumps(obj) -> str:
+    return json.dumps(obj, ensure_ascii=False, indent=1, default=lambda x: None if isinstance(x, float) and math.isnan(x) else str(x))
+
+
+def _iter_lines(path):
+    if not os.path.isfile(path):
+        return
+    with open(path, encoding="utf-8") as f:
+        for line in f:
+            yield json.loads(line)

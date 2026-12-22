@@ -868,6 +868,8 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         One at a time. The engine's refusal (`ERR LORA: <why>`) is a ValueError; TimeoutError when it did not answer in time."""
         if not self.alive():
             raise EngineDied("the engine is not running")
+        if self.asleep:                                   # its process is suspended: the command would not be read
+            raise ValueError("the model is asleep: wake it first")
         with self.lora_lock:
             q = self.lora_q
             while True:                                   # an earlier call's late answer is not this one's

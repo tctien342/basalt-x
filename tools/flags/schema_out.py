@@ -23,6 +23,7 @@ OWN_FORMS = {
     "kv-pool": {"anyOf": [{"const": True}, {"type": ["string", "integer"]}]},
     "mini-tools-python": {"type": "object"},
     "mini-tools-notes": {"type": "object"},
+    "train": {"type": "object"},
     "adapters": {"type": "object"},
     "aliases": {"type": "object"},
     "decisions": {"type": "object"},

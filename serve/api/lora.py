@@ -38,7 +38,7 @@ from __future__ import annotations
 import json
 import re
 
-from serve.engine.errors import EngineDied, EngineStarting
+from serve.engine.errors import EngineDied, EngineStarting, GpuBusy
 from serve.engine.lora_library import Busy, Conflict, Refused
 
 PREFIX = "/v1/lora"
@@ -105,6 +105,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
     if lib is None:
         return _error(404, 'this model has no LoRA library (its entry needs "lora_registry")')
     try:
+        if path != PREFIX + "/check" and not path.endswith("/validate") and getattr(getattr(svc, "engine", None), "asleep", False) is True:
+            svc.load()                        # the change is a command to the engine (a training job pauses)
         if path == PREFIX + "/check":
             return 202, {"operation": _op(lib.start("check", "*", lambda step: (step("asking the HF API"), lib.check())))}
         if path == PREFIX + "/add":
@@ -155,7 +157,7 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         return code, body if exc.aliases is None else {**body, "aliases": exc.aliases}
     except Refused as exc:
         return _error(400, str(exc))
-    except (EngineDied, EngineStarting) as exc:    # (EngineStarting: no seat, serve.engine.errors.AdapterNoRoom)
+    except (EngineDied, EngineStarting, GpuBusy) as exc:    # (EngineStarting: no seat, serve.engine.errors.AdapterNoRoom)
         return _error(503, str(exc))
     except RuntimeError as exc:                    # the test-prompt helper's base call failed
         return _error(502, str(exc))

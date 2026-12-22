@@ -18,6 +18,7 @@ import math
 import os
 import secrets
 import signal
+import sqlite3
 import sys
 import threading
 import time
@@ -608,6 +609,26 @@ def notes_of(a, svc):
     return store
 
 
+def train_of(a, router):
+    """The training pages (--train, serve/train) over the first model, None without; every loaded engine gives up the
+    cards to a training job and takes them back for a request."""
+    if not a.train:
+        return None
+    from serve.train.manager import TrainCenter
+    host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
+    svc = router.services[0]
+    try:
+        svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key)
+    except (OSError, ValueError, sqlite3.Error) as exc:
+        print(tagged("warning", f"training is off: {exc}"), flush=True)
+        return None
+    for replica in router.engines:
+        replica.gpu_tenant = svc.train.runner
+    svc.train.start()
+    print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)
+    return svc.train
+
+
 def notes_engine_line(engine) -> tuple[str, str]:
     """(log tag, text) of the engine's embed command as the bridge sees it after a load: the engine's own `INFO embed=` fact
     (texts per call, tokens per text, dim, layers, pack tag), or a warning that the notes are found by words only."""
@@ -1084,6 +1105,7 @@ def main() -> int:
         except SystemExit:                              # fail() printed why
             return give_up(None)
         router.start_telemetry()
+        train_of(a, router)
         if router.cache is not None:
             router.start_guard()
         registry.finish()
@@ -1146,7 +1168,8 @@ def main() -> int:
         if not rc:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
-        closers = [router.stop, httpd.shutdown]
+        closers = [s.train.close for s in services if s.train]     # first: the cards are the engine's again
+        closers += [router.stop, httpd.shutdown]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]
         for close in filter(None, closers):

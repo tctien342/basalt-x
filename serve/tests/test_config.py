@@ -30,6 +30,7 @@ from serve.config import (  # noqa: E402
     load_config_file,
     mini_notes,
     mini_python,
+    train_settings,
     model_settings,
     running_count,
     parse_settings,
@@ -727,7 +728,7 @@ class EveryOption(unittest.TestCase):
             v = "localhost" if name == "host" else self.sample(act)
             if act.type is mini_python:                    # a JSON object on the command line, an object in the file
                 cli, cfgv = ["--" + name, '{"venv": "/v"}'], {"venv": "/v"}
-            elif act.type is mini_notes:                   # likewise: {} is the defaults
+            elif act.type is mini_notes or act.type is train_settings:     # likewise: {} is the defaults
                 cli, cfgv = ["--" + name, "{}"], {}
             elif isinstance(act, argparse._AppendAction):
                 cli, cfgv = ["--" + name, str(v)], [v]

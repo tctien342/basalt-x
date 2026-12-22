@@ -38,7 +38,6 @@ import shutil
 import struct
 import threading
 import time
-import urllib.request
 import zlib
 from datetime import datetime, timezone
 from pathlib import Path
@@ -46,6 +45,8 @@ from pathlib import Path
 from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
 from serve.engine.lora_edit import Edits
 from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats, file_modules
+from serve.engine.lora_trained import Trained
+from serve import hf
 from serve import skills as skills_mod
 
 DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
@@ -475,9 +476,8 @@ def utc() -> str:
 
 
 def hf_json(url: str, timeout: float = 15.0):
-    """One GET of the public HF API; no credential and nothing about this server is sent."""
-    req = urllib.request.Request(url, headers={"User-Agent": "basalt-lora-library"})
-    with urllib.request.urlopen(req, timeout=timeout) as r:
+    """One GET of the HF API; only the owner's `hf-token`, when set, goes along (serve/hf.py)."""
+    with hf.urlopen(url, headers={"User-Agent": "basalt-lora-library"}, timeout=timeout) as r:
         return json.loads(r.read())
 
 
@@ -488,7 +488,8 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
     def ask(model: str, prompt: str, max_tokens: int = CANARY_TOKENS) -> str:
         body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
                            "max_tokens": int(max_tokens), "reasoning_effort": "none"})
-        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})}
+        headers = {"Content-Type": "application/json", "x-session-id": "basalt-canary",      # not the owner's traffic
+                   **({"Authorization": f"Bearer {key()}"} if key() else {})}
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
         try:
             conn.request("POST", "/v1/chat/completions", body, headers)
@@ -502,7 +503,7 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
     return ask
 
 
-class LoraLibrary(Edits):
+class LoraLibrary(Edits, Trained):
     """`engine`: has `.info` and `.lora_command(text, timeout)`. `replan(plan, kv)` installs an alias table (service_core.replan_lora);
     `plan()`/`kv()` read the live ones. `ask(model, prompt, max_tokens=)` answers a greedy chat completion for the canary and
     test-prompt helper. `geometry()` is the model's Geometry and `cache` the converted-file cache (as server.lora_words).
@@ -569,7 +570,8 @@ class LoraLibrary(Edits):
                          "strength": None if e.get("kind") == "ucen" else default_strength(e), "seated": eng is not None,
                          "bits": bits, "bits_choice": choice, "q8_error": e.get("q8_error"), "bits_error": e.get("bits_error"),
                          "table_bytes_other": other,
-                         "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
+                         "source": {**({"job": src.get("job"), "version": src.get("version")} if src.get("type") == "trained" else {}),
+                                    "type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
                          "targets": e.get("targets") or "", "changes": changes_text(e), "engine_bytes": e.get("engine_bytes"),
                          "revision": src.get("revision") or "", "engine_name": name, "rank": e.get("rank"), "license": e.get("license") or "",
@@ -1435,7 +1437,9 @@ class LoraLibrary(Edits):
             raise
 
     def _add(self, ident: str, repo: str, sha: str | None, sub: str, file: str, alias: str, step,
-             strength: float = 1.0, about: str = "", bits: int = 16) -> None:
+             strength: float = 1.0, about: str = "", bits: int = 16, local: dict | None = None) -> None:
+        """`local`: audited files already in place instead of a download (lora_trained: peft, files, rev, what of the
+        entry differs, and the adapters its alias stacks under this one)."""
         if not sha:
             step("resolving the repo head")
             sha = self._http(f"https://huggingface.co/api/models/{repo}").get("sha")
@@ -1444,7 +1448,8 @@ class LoraLibrary(Edits):
         reg = self.registry()
         if ident in reg["adapters"] or alias in reg["aliases"]:
             raise RuntimeError(f"{ident} or {alias} was added meanwhile")
-        peft, files = self._stage(ident, repo, sha, sub, file, step, strength)
+        peft, files = self._stage(ident, repo, sha, sub, file, step, strength) if local is None else \
+            (local["peft"], local["files"])
         # a name the engine may still hold (a removed adapter of this id) is not reused: it can hold other weights
         name = self._new_name(ident, sha[:8] if ident in self.files or ident in self.status() else "", bits)
         switched = False
@@ -1466,15 +1471,15 @@ class LoraLibrary(Edits):
                      "path": str(peft), "strength": strength, "engine_bytes": efile.stat().st_size, "reason": "added from the LoRA page",
                      "about": about, "notes": "", "checked": utc()[:10], "update": {"latest": sha, "checked_at": utc(), "available": False},
                      **({"bits": 8, "q8_error": self._q8_error(name, peft)} if bits == 8 else {}),
-                     **({"engine_name": name} if name != ident else {})}
-            al = {"adapters": [ident], "hidden": True, "display": alias, "purpose": "testing", "status": "testing",
+                     **({"engine_name": name} if name != ident else {}), **(local["entry"] if local else {})}
+            al = {"adapters": [*(local["adapters"] if local else ()), ident], "hidden": True, "display": alias, "purpose": "testing", "status": "testing",
                   "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": {}, "looped": False, "prefill": "base"}
             with self.seats.hold(lambda: [name]):
                 trial = copy.deepcopy(reg)
                 trial["adapters"][ident], trial["aliases"][alias] = entry, al
                 self._install(trial, kv)
                 switched = True
-                self._canary(alias, self._base_alias(reg), False, step)
+                self._canary(alias, self._base_alias(reg), bool((entry.get("canary") or {}).get("allow_same")), step)
 
                 def put(r):
                     r["adapters"][ident], r["aliases"][alias] = entry, al

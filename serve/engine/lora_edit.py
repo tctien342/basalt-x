@@ -157,6 +157,11 @@ class Edits:
                     if bits == 8:
                         t.update(bits=8, q8_error=quality)
                     changes(t)
+                    if (t.get("source") or {}).get("type") == "trained":      # another version can change other modules
+                        try:
+                            t.update(ll.module_facts(str(efile)))
+                        except (OSError, struct.error, ll.AdapterError):
+                            pass
                 step("writing the registry and switching the alias table")
                 self._install(self._write(promote), kv)
         except BaseException:
