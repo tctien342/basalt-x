@@ -1,0 +1,185 @@
+"""The trainer's model against transformers' qwen4_exp on a small random model: loss, logits and every LoRA gradient, with the pack's
+names and conventions in between."""
+import numpy as np
+import pytest
+import torch
+
+from train.experts_torch import TorchExperts
+from train.lora import ATTENTION, Lora
+from train.model import Batch, FlashNext, gated_delta, ngram_rows
+from train.pack import Config
+
+hf = pytest.importorskip("transformers.models.qwen4_exp.modeling_qwen4_exp")
+from transformers.models.qwen4_exp.configuration_qwen4_exp import Qwen4ExpTextConfig  # noqa: E402
+
+LAYER = {"linear_attn.in_proj_qkv.weight": "attn_qkv.weight", "linear_attn.in_proj_z.weight": "attn_gate.weight",
+         "linear_attn.out_proj.weight": "ssm_out.weight", "linear_attn.in_proj_a.weight": "ssm_alpha.weight",
+         "linear_attn.in_proj_b.weight": "ssm_beta.weight", "linear_attn.A_log": "ssm_a", "linear_attn.dt_bias": "ssm_dt.bias",
+         "linear_attn.conv1d.weight": "ssm_conv1d.weight", "linear_attn.norm.weight": "ssm_norm.weight",
+         "self_attn.q_proj.weight": "attn_q.weight", "self_attn.k_proj.weight": "attn_k.weight", "self_attn.v_proj.weight": "attn_v.weight",
+         "self_attn.o_proj.weight": "attn_output.weight", "self_attn.q_norm.weight": "attn_q_norm.weight",
+         "self_attn.k_norm.weight": "attn_k_norm.weight", "self_attn.indexer.q_layernorm.weight": "indexer.q_norm.weight",
+         "self_attn.indexer.k_layernorm.weight": "indexer.k_norm.weight", "mlp.gate.weight": "ffn_gate_inp.weight",
+         "mlp.shared_expert.gate_proj.weight": "ffn_gate_shexp.weight", "mlp.shared_expert.up_proj.weight": "ffn_up_shexp.weight",
+         "mlp.shared_expert.down_proj.weight": "ffn_down_shexp.weight", "mlp.shared_expert_gate.weight": "ffn_gate_inp_shexp.weight",
+         "ple.key_proj.weight": "ple_key.weight", "ple.value_proj.weight": "ple_value.weight", "ple.conv1d.weight": "ple_conv1d.weight",
+         "ple.norm_key.weight": "ple_norm_key.weight", "ple.norm_query.weight": "ple_norm_query.weight",
+         "ple.norm_conv.weight": "ple_norm_conv.weight"}
+for hc_hf, hc_pack in (("attn_hyper_connection", "hc_attn"), ("mlp_hyper_connection", "hc_ffn"), ("hyper_connection_mixer", "output_hc")):
+    for a, b in (("hc_norm", "norm"), ("input_mix_weight_down", "down"), ("input_mix_weight_up", "up"), ("block_inject_weight", "inject")):
+        LAYER[f"{hc_hf}.{a}.weight"] = f"{hc_pack}_{b}.weight"
+
+
+def stored(name: str, t: torch.Tensor) -> torch.Tensor:
+    """A checkpoint tensor as the pack stores it (tools/convert/checkpoint_tensors.py), value heads left in the checkpoint's order."""
+    if name.endswith("A_log"):
+        return -t.exp()
+    if "norm" in name and "linear_attn" not in name:
+        return t + 1
+    if "conv1d" in name:
+        return t[:, 0]
+    return t[0] if name.endswith("shared_expert_gate.weight") else t
+
+
+class TinyPack:
+    """The Pack interface over a transformers model's weights."""
+
+    def __init__(self, m, c):
+        self.sd, self.t = {k: v.detach().clone() for k, v in m.state_dict().items()}, {}
+        self.cfg = Config(c.num_hidden_layers, c.hidden_size, c.vocab_size, c.num_attention_heads, c.num_key_value_heads, c.head_dim,
+                          int(c.head_dim * c.rope_parameters["partial_rotary_factor"]), c.rope_parameters["rope_theta"], c.rms_norm_eps, 4,
+                          c.linear_num_key_heads, c.linear_num_value_heads, c.linear_key_head_dim, c.num_experts, c.num_experts_per_tok,
+                          c.moe_intermediate_size, c.hc_count, c.indexer_n_heads, c.indexer_head_dim, c.indexer_budget,
+                          c.indexer_compress_ratio, c.ple_layer_ids[0] - 1, *(tuple(x.tolist()) for x in self._ple(m)),
+                          c.heads_per_ngram, c.eos_token_id, c.ngram_size)
+        for k, v in self.sd.items():
+            if k.startswith("model.layers."):
+                _, _, l, rest = k.split(".", 3)
+                if rest == "self_attn.indexer.index_qk_proj.weight":
+                    n = c.indexer_n_heads * c.indexer_head_dim
+                    self.t[f"blk.{l}.indexer.q_proj.weight"], self.t[f"blk.{l}.indexer.k_proj.weight"] = v[:n], v[n:]
+                elif rest in LAYER:
+                    self.t[f"blk.{l}.{LAYER[rest]}"] = stored(rest, v)
+            elif k[len("model."):] in LAYER:
+                self.t[LAYER[k[len("model."):]]] = stored(k, v)
+        self.t["output.weight"], self.t["token_embd.weight"] = self.sd["lm_head.weight"], self.sd["model.embed_tokens.weight"]
+        self.tensors = {k: {"type": "F32"} for k in self.t}
+
+    @staticmethod
+    def _ple(m):
+        e = next(l.ple.ple_embedding for l in m.model.layers if l.ple is not None)
+        return e.layer_multipliers, e.ngram_heads_vocab_sizes, e.ngram_heads_offsets
+
+    def dense(self, name, dtype=torch.float32, device="cpu"):
+        return self.t[name].to(device, torch.float32)
+
+    def ple_rows(self, rows):
+        return self.sd[f"model.layers.{self.cfg.ple_layer}.ple.ple_embedding.ngram_embedding.weight"][torch.from_numpy(rows)]
+
+
+class TinyExperts(TorchExperts):
+    def _weights(self, layer, es, device):
+        gu, down = (self.pack.sd[f"model.layers.{layer}.mlp.experts.{n}"][es] for n in ("gate_up_proj", "down_proj"))
+        return *gu.chunk(2, 1), down
+
+
+@pytest.fixture(scope="module")
+def models():
+    torch.manual_seed(3)
+    c = Qwen4ExpTextConfig(vocab_size=300, hidden_size=64, num_hidden_layers=8, num_attention_heads=4, num_key_value_heads=2, head_dim=32,
+                           linear_key_head_dim=8, linear_value_head_dim=8, linear_num_key_heads=4, linear_num_value_heads=12,
+                           moe_intermediate_size=24, shared_expert_intermediate_size=24, num_experts=16, num_experts_per_tok=3,
+                           hc_count=4, hc_lowrank=8, ple_layer_ids=[2], ple_embed_dim=64, heads_per_ngram=2, ngram_vocab_size_base=200,
+                           split_ngram_parts=1, indexer_n_heads=8, indexer_kv_heads=1, indexer_head_dim=16, indexer_budget=32,
+                           indexer_compress_ratio=4, eos_token_id=7, output_gate_type="sigmoid", max_position_embeddings=512,
+                           rope_parameters={"rope_type": "default", "rope_theta": 1e4, "partial_rotary_factor": 0.25,
+                                            "mrope_section": [2, 1, 1]})
+    c._attn_implementation = "eager"
+    m = hf.Qwen4ExpForCausalLM(c).float().eval()
+    for n, p in m.named_parameters():                                 # real spread in every weight. Eight indexer heads: with fewer, blocks
+                                                                      # tie at score 0 (relu) and each side breaks the tie its own way
+        with torch.no_grad():
+            if "A_log" not in n and "dt_bias" not in n:
+                p.add_(torch.randn_like(p) * (0.1 if p.dim() == 1 else 0.7 / max(p.shape[-1], 8) ** 0.5))
+    pack = TinyPack(m, c)
+    split = ["cpu"] * c.num_hidden_layers
+    lora = Lora(pack.cfg, split, 4, 8, seed=5)
+    return m, FlashNext(pack, TinyExperts(pack, group=5), split, torch.float32, lora), lora
+
+
+def batch(rows):
+    n = max(len(r) for r in rows)
+    ids = torch.zeros(len(rows), n, dtype=torch.long)
+    labels = torch.full_like(ids, -1)
+    for i, r in enumerate(rows):
+        ids[i, :len(r)] = r
+        labels[i, 2:len(r) - 1] = r[3:]                                # no loss on the first tokens
+    return Batch(ids, labels, [len(r) for r in rows])
+
+
+@pytest.mark.parametrize("trained", [False, True])
+def test_against_transformers(models, trained):
+    """The loss and every gradient of A and B; `trained`: with a B that is not zero, merged into the reference's weights."""
+    m, mine, lora = models
+    g = torch.Generator().manual_seed(1)
+    rows = [torch.randint(0, 300, (n,), generator=g) for n in (90, 61, 7)]          # past the selection budget, and far below it
+    rows[0][[5, 6, 40]] = 7                                                       # end ids cut the n-grams
+    b = batch(rows)
+    saved, params = lora.tensors(), dict(m.named_parameters())
+    weight = {key: params[f"model.layers.{key[0]}.{'self_attn' if key[1] in ATTENTION else 'linear_attn'}.{key[1]}.weight"] for key in lora.p}
+    plain = {key: w.detach().clone() for key, w in weight.items()}
+    with torch.no_grad():
+        for key, (a, bb) in lora.p.items():
+            bb.add_(torch.randn(bb.shape, generator=g) * (0.02 if trained else 0))
+            weight[key].add_(lora.scale * bb @ a)
+    try:
+        m.zero_grad()
+        total = torch.zeros(())
+        for i, r in enumerate(rows):
+            logits = m(input_ids=r[None]).logits[0]
+            want = b.labels[i, :len(r)]
+            total = total + torch.nn.functional.cross_entropy(logits[want >= 0], want[want >= 0], reduction="sum")
+        total.backward()
+        for t in lora.parameters():
+            t.grad = None
+        assert mine.step(b, 0.5) == pytest.approx(float(total.detach()), rel=1e-6)
+        assert len(lora.p) == 6 * 5 + 2 * 4
+        for key, (a, bb) in lora.p.items():
+            d_w = 0.5 * lora.scale * weight[key].grad
+            for got, want in ((a.grad, bb.detach().T @ d_w), (bb.grad, d_w @ a.detach().T)):
+                assert torch.linalg.norm(got - want) <= 2e-3 * torch.linalg.norm(want) + 1e-6, key
+    finally:
+        lora.load(saved)
+        with torch.no_grad():
+            for key, w in weight.items():
+                w.copy_(plain[key])
+
+
+def test_gated_delta_is_the_recurrence():
+    g = torch.Generator().manual_seed(4)
+    q, k, v = (torch.randn(2, 3, 37, 8, generator=g) for _ in range(3))
+    k = k / k.norm(dim=-1, keepdim=True)
+    beta, dec = torch.rand(2, 3, 37, generator=g), -torch.rand(2, 3, 37, generator=g)
+    s, want = torch.zeros(2, 3, 8, 8), []
+    for t in range(37):
+        s = s * dec[:, :, t].exp()[..., None, None]
+        kt = k[:, :, t, :, None]
+        s = s + beta[:, :, t, None, None] * kt @ (v[:, :, t, None] - kt.mT @ s)
+        want.append((q[:, :, t, None] @ s)[..., 0, :])
+    torch.testing.assert_close(gated_delta(q, k, v, dec, beta, 16), torch.stack(want, 2), atol=1e-4, rtol=1e-4)
+
+
+def test_dropout_repeats_in_the_second_pass(models):
+    _, mine, lora = models
+    b = batch([torch.arange(40) % 300])
+    lora.dropout, lora.drop_key = 0.3, 11
+    with torch.no_grad():
+        for t in lora.parameters():
+            t.add_(0.01)
+    keep = []
+    h = mine.forward(b, keep)
+    again = mine.forward(b)
+    assert torch.equal(h, again)
+    lora.drop_key = 12
+    assert not torch.equal(h, mine.forward(b))
+    lora.dropout, lora.drop_key = 0.0, None

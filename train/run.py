@@ -1,0 +1,427 @@
+"""`python -m train.run --job DIR`: one training job, from a fresh start or its last checkpoint, until it is done, paused or stopped.
+
+The job folder's files are a contract with the server (train/README.md). Everything a run needs to go on lies in its last checkpoint: the LoRA,
+the optimizer, the gradients gathered so far and the position in the data. The order of the data and the dropout masks follow from the seed
+and that position alone.
+"""
+from __future__ import annotations
+
+import argparse
+import hashlib
+import json
+import math
+import os
+import shutil
+import signal
+import sys
+import threading
+import time
+import traceback
+from pathlib import Path
+
+import torch
+from safetensors.torch import load_file, save_file
+
+from train.data import Chat, Rows, collate, load_rows, plan
+from train.lora import Lora
+from train.model import FlashNext, Interrupted
+from train.pack import Pack
+
+DEFAULTS = {"rank": 16, "alpha": 16, "dropout": 0.0, "targets": ["attention", "gdn"], "lr": 1e-4, "warmup": 10, "schedule": "cosine",
+            "batch_tokens": 4096, "grad_accum": 1, "max_len": 2048, "max_steps": 0, "epochs": 1, "weight_decay": 0.0, "clip": 1.0, "seed": 0,
+            "eval_every": 50, "save_every": 50, "early_stop": None, "init_from": None, "expert_profile": None, "vram_reserve_mib": 0}
+KEEP_CHECKPOINTS = 2
+MIN_LR = 0.1                                # the cosine ends at this share of the rate
+BLOWUP = 3.0                                # a step loss this many times the running one, three steps in a row, ends the run
+
+
+class Failed(Exception):
+    """The run cannot go on; the message is the job's reason."""
+
+
+def write_atomic(path: Path, text: str) -> None:
+    tmp = path.with_suffix(path.suffix + ".tmp")
+    with open(tmp, "w", encoding="utf-8") as f:
+        f.write(text)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(tmp, path)
+
+
+class Job:
+    """The folder: configuration in, state and metrics out, and the server's word in `control`."""
+
+    def __init__(self, folder: Path):
+        self.dir = folder
+        given = json.loads((folder / "job.json").read_text(encoding="utf-8"))
+        self.cfg = {**DEFAULTS, **{k: v for k, v in given.items() if v is not None}}
+        self.state = {"phase": "loading", "step": 0, "total_steps": 0, "epoch": 0, "loss": None, "eval_loss": None, "best": None,
+                      "tok_s": 0.0, "eta_s": None, "vram_mib": [], "ram_mib": 0, "reason": "", "updated": 0}
+        self.word = "run"
+        self.can_exit = True                # nothing to save yet: the watcher may end the process on its own
+        signal.signal(signal.SIGTERM, lambda *_: setattr(self, "word", "pause"))
+        threading.Thread(target=self._watch, daemon=True).start()
+
+    def _watch(self) -> None:
+        while True:
+            try:
+                word = (self.dir / "control").read_text(encoding="utf-8").strip()
+            except OSError:
+                word = ""
+            if word in ("pause", "stop"):
+                self.word = word
+            if self.word != "run" and self.can_exit:
+                self.put(phase="paused" if self.word == "pause" else "stopped", reason=f"{self.word} while loading")
+                os._exit(0)
+            time.sleep(0.25)
+
+    def check(self) -> None:
+        if self.word != "run":
+            raise Interrupted(self.word)
+
+    def put(self, **new) -> None:
+        self.state.update(new)
+        self.state["updated"] = round(time.time(), 1)
+        if torch.cuda.is_available() and torch.cuda.is_initialized():
+            free = [torch.cuda.mem_get_info(i) for i in range(torch.cuda.device_count())]
+            self.state["vram_mib"] = [(total - left) >> 20 for left, total in free]
+        with open("/proc/self/status") as f:
+            self.state["ram_mib"] = next(int(line.split()[1]) >> 10 for line in f if line.startswith("VmRSS"))
+        write_atomic(self.dir / "state.json", json.dumps(self.state))
+
+    def metric(self, **row) -> None:
+        with open(self.dir / "metrics.jsonl", "a", encoding="utf-8") as f:
+            f.write(json.dumps({"t": round(time.time(), 1), **row}) + "\n")
+
+
+class AdamW:
+    """Decoupled weight decay, no surprises in its state: the moments are plain tensors beside their parameters."""
+
+    def __init__(self, params: list[torch.Tensor], weight_decay: float):
+        self.params, self.decay, self.step_n = params, weight_decay, 0
+        self.m, self.v = ([torch.zeros_like(p) for p in params] for _ in range(2))
+
+    @torch.no_grad()
+    def step(self, grads: list[torch.Tensor], lr: float, b1=0.9, b2=0.999, eps=1e-8) -> None:
+        self.step_n += 1
+        c1, c2 = 1 - b1 ** self.step_n, 1 - b2 ** self.step_n
+        for p, g, m, v in zip(self.params, grads, self.m, self.v):
+            m.lerp_(g, 1 - b1)
+            v.mul_(b2).addcmul_(g, g, value=1 - b2)
+            p.mul_(1 - lr * self.decay).addcdiv_(m, (v / c2).sqrt_().add_(eps), value=-lr / c1)
+
+
+class Trainer:
+    def __init__(self, job: Job, model_factory=None):
+        """`model_factory(job, pack, lora, split)` -> a FlashNext; default: the cards (tests give a small one)."""
+        self.job, c = job, job.cfg
+        job.put(phase="loading", reason="reading the data")
+        self.pack = Pack(c["base"]) if model_factory is None else model_factory.pack
+        chat = Chat(self.pack) if model_factory is None else model_factory.chat
+        self.train: Rows = load_rows(job.dir / "data" / "train.jsonl", chat, c["max_len"])
+        self.eval: Rows = load_rows(job.dir / "data" / "eval.jsonl", chat, c["max_len"])
+        if not len(self.train):
+            raise Failed(f"no usable training row (skipped: {self.train.skipped})")
+        for name, rows in (("train", self.train), ("eval", self.eval)):
+            print(f"{name}: {len(rows)} rows, {rows.n_tokens} tokens, {rows.cut} cut at {c['max_len']}, skipped {rows.skipped}", flush=True)
+        self.per_epoch = len(plan(self.train, c["batch_tokens"], self._seed(0)))
+        wanted = math.ceil(self.per_epoch * c["epochs"] / c["grad_accum"])
+        self.total = max(1, min(wanted, c["max_steps"]) if c["max_steps"] else wanted)
+        self.fingerprint = hashlib.sha256(json.dumps(
+            [[len(r) for r in self.train.ids], int(sum(int(r.sum()) for r in self.train.ids)), c["batch_tokens"], c["seed"], c["rank"],
+             sorted(c["targets"])]).encode()).hexdigest()[:16]
+        self.step = self.micro = 0          # optimizer steps done; micro-batches of the running step already gathered
+        self.best, self.bad_evals, self.eval_due = None, 0, len(self.eval) > 0
+        self.base_eval, self.running, self.high = None, None, 0
+        self.step_loss, self.step_tokens = 0.0, 0
+        self._next = None                   # the micro-batch after the running one, its n-gram rows on their way
+        self.rate, self.trained_tokens, self.seconds = 0.0, 0, 0.0
+        job.put(reason="loading the model", total_steps=self.total)
+        make = model_factory or cards
+        self.split = make.split(self.pack) if model_factory else split_layers(self.pack)
+        self.lora = Lora(self.pack.cfg, self.split, c["rank"], c["alpha"], c["targets"], c["dropout"], c["seed"])
+        self.params = self.lora.parameters()
+        self.opt = AdamW(self.params, c["weight_decay"])
+        self.gathered = [torch.zeros_like(p) for p in self.params]
+        self._resume()
+        self.model: FlashNext = make(job, self.pack, self.lora, self.split)
+
+    def _seed(self, epoch: int) -> int:
+        return self.job.cfg["seed"] * 1_000_003 + epoch
+
+    # ---- checkpoints ----
+    def _checkpoints(self) -> list[Path]:
+        found = [p for p in (self.job.dir / "checkpoints").glob("step-*") if (p / "trainer.json").is_file()]
+        return sorted(found, key=lambda p: (int(p.name[5:]), (p / "trainer.json").stat().st_mtime))
+
+    def save(self) -> None:
+        """A checkpoint of this very point, complete or absent, and the older ones thinned."""
+        final = self.job.dir / "checkpoints" / f"step-{self.step}"
+        tmp = final.with_name(final.name + ".tmp")
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        save_file(self.lora.tensors(), str(tmp / "lora.safetensors"))
+        rest = {f"{name}.{i}": t.cpu() for name, ts in (("m", self.opt.m), ("v", self.opt.v)) for i, t in enumerate(ts)}
+        if self.micro:
+            rest.update({f"g.{i}": t.cpu() for i, t in enumerate(self.gathered)})
+        save_file(rest, str(tmp / "optimizer.safetensors"))
+        facts = ("step", "micro", "best", "bad_evals", "eval_due", "base_eval", "running", "high", "step_loss", "step_tokens",
+                 "trained_tokens", "seconds", "fingerprint", "rate")
+        write_atomic(tmp / "trainer.json", json.dumps({k: getattr(self, k) for k in facts}))
+        shutil.rmtree(final, ignore_errors=True)
+        os.replace(tmp, final)
+        for old in self._checkpoints()[:-KEEP_CHECKPOINTS]:
+            shutil.rmtree(old)
+
+    def _resume(self) -> None:
+        found = self._checkpoints()
+        if not found:
+            if self.job.cfg["init_from"]:
+                self.lora.load_peft(self.job.dir / "versions" / self.job.cfg["init_from"])
+                print(f"starts from {self.job.cfg['init_from']}", flush=True)
+            return
+        facts = json.loads((found[-1] / "trainer.json").read_text(encoding="utf-8"))
+        if facts.pop("fingerprint") != self.fingerprint:
+            raise Failed("the data or the batch, rank, targets or seed changed since the last checkpoint: start a new job")
+        for k, v in facts.items():
+            setattr(self, k, v)
+        self.lora.load(load_file(str(found[-1] / "lora.safetensors")))
+        rest = load_file(str(found[-1] / "optimizer.safetensors"))
+        self.opt.step_n = self.step
+        for name, ts in (("m", self.opt.m), ("v", self.opt.v), ("g", self.gathered)):
+            for i, t in enumerate(ts):
+                if f"{name}.{i}" in rest:
+                    t.copy_(rest[f"{name}.{i}"])
+        print(f"goes on from {found[-1].name}, micro-batch {self.micro}", flush=True)
+
+    # ---- the loop ----
+    def lr(self, step: int) -> float:
+        c = self.job.cfg
+        if step < c["warmup"]:
+            return c["lr"] * (step + 1) / c["warmup"]
+        if c["schedule"] != "cosine":
+            return c["lr"]
+        at = (step - c["warmup"]) / max(1, self.total - c["warmup"])
+        return c["lr"] * (MIN_LR + (1 - MIN_LR) * 0.5 * (1 + math.cos(math.pi * min(at, 1.0))))
+
+    def _micro(self, n: int) -> list[int]:
+        """The rows of micro-batch n, counted from the start of the run."""
+        epoch, at = divmod(n, self.per_epoch)
+        if getattr(self, "_plan_of", None) != epoch:
+            self._plan_of, self._plan = epoch, plan(self.train, self.job.cfg["batch_tokens"], self._seed(epoch))
+        return self._plan[at]
+
+    def _train_step(self) -> None:
+        c, accum = self.job.cfg, self.job.cfg["grad_accum"]
+        first = self.step * accum
+        batches = [self._micro(first + i) for i in range(accum)]
+        n_loss = sum(int(self.train.learn[r][1:].sum()) for b in batches for r in b)
+        if self.micro == 0:
+            for g in self.gathered:
+                g.zero_()
+            self.step_loss, self.step_tokens = 0.0, 0
+        while self.micro < accum:
+            t0 = time.time()
+            batch = self._next if self._next is not None else collate(self.train, batches[self.micro])
+            for p in self.params:
+                p.grad = None
+            self.lora.drop_key = c["seed"] * 1_000_003 + first + self.micro
+            self._next = None
+            if first + self.micro + 1 < self.total * accum:
+                ahead = collate(self.train, self._micro(first + self.micro + 1))
+            else:
+                ahead = None
+            loss = self.model.step(batch, 1.0 / max(n_loss, 1), self.job.check, ahead)      # an interruption leaves `gathered` as it was
+            self._next = ahead
+            with torch.no_grad():
+                for g, p in zip(self.gathered, self.params):
+                    if p.grad is not None:
+                        g.add_(p.grad)
+            self.step_loss += loss
+            self.step_tokens += batch.n_tokens
+            self.micro += 1
+            spent = time.time() - t0
+            self.trained_tokens, self.seconds = self.trained_tokens + batch.n_tokens, self.seconds + spent
+            now = batch.n_tokens / spent
+            self.rate = now if not self.rate else 0.8 * self.rate + 0.2 * now
+            self.job.put(tok_s=round(self.rate, 1), epoch=round((first + self.micro) / self.per_epoch, 3))
+        loss = self.step_loss / max(n_loss, 1)
+        norm = math.sqrt(sum(float(g.float().square().sum()) for g in self.gathered))
+        if not math.isfinite(loss) or not math.isfinite(norm):
+            raise Failed(f"step {self.step + 1}: loss {loss}, gradient norm {norm}")
+        if self.running is not None and loss > BLOWUP * self.running:
+            self.high += 1
+            if self.high >= 3:
+                raise Failed(f"step {self.step + 1}: the loss rose to {loss:.3f} from about {self.running:.3f}")
+        else:
+            self.high = 0
+            self.running = loss if self.running is None else 0.9 * self.running + 0.1 * loss
+        if c["clip"] and norm > c["clip"]:
+            for g in self.gathered:
+                g.mul_(c["clip"] / norm)
+        rate = self.lr(self.step)
+        self.opt.step(self.gathered, rate)
+        self.step, self.micro = self.step + 1, 0
+        self.job.metric(step=self.step, loss=round(loss, 5), lr=rate, grad_norm=round(norm, 5), tok_s=round(self.rate, 1))
+        left = (self.total - self.step) * self.step_tokens / max(self.rate, 1e-9)
+        self.job.put(step=self.step, loss=round(loss, 5), eta_s=round(left))
+        print(f"step {self.step}/{self.total} loss {loss:.4f} norm {norm:.3f} lr {rate:.2e} {self.rate:.0f} tok/s", flush=True)
+
+    def _evaluate(self) -> None:
+        self.job.put(phase="evaluating")
+        self.lora.drop_key = None
+        total = n = 0
+        for picked in plan(self.eval, self.job.cfg["batch_tokens"], None):
+            batch = collate(self.eval, picked)
+            total += self.model.losses(self.model.forward(batch, check=self.job.check), batch)[0]
+            n += batch.n_loss
+        loss = total / max(n, 1)
+        if not math.isfinite(loss):
+            raise Failed(f"evaluation at step {self.step}: loss {loss}")
+        self.eval_due = False
+        self.job.metric(step=self.step, eval_loss=round(loss, 5))
+        print(f"step {self.step} eval loss {loss:.4f}", flush=True)
+        if self.base_eval is None:
+            self.base_eval = loss
+        stop = self.job.cfg["early_stop"] or {}
+        if self.step and (self.best is None or loss < self.best["eval_loss"] - float(stop.get("min_delta", 0.0))):
+            self.best, self.bad_evals = {"step": self.step, "eval_loss": loss}, 0
+            self._keep_best()
+        elif self.step:
+            self.bad_evals += 1
+        self.job.put(phase="training", eval_loss=round(loss, 5), best=self.best)
+
+    def _keep_best(self) -> None:
+        self.lora.save_peft(self.job.dir / "checkpoints" / "best", str(self.job.cfg.get("name") or "base"))
+
+    def _enough(self) -> str | None:
+        stop = self.job.cfg["early_stop"] or {}
+        if self.step >= self.total:
+            return "all steps done"
+        if stop.get("patience") and self.bad_evals >= int(stop["patience"]):
+            return f"eval loss has not improved in {self.bad_evals} evaluations"
+        if stop.get("target") is not None and self.best and self.best["eval_loss"] <= float(stop["target"]):
+            return "the target eval loss is reached"
+        return None
+
+    def run(self) -> str:
+        """The phase the run ends in: done, paused or stopped."""
+        c = self.job.cfg
+        self.job.can_exit = False
+        self.job.put(phase="training", reason="", step=self.step, best=self.best)
+        try:
+            while True:
+                self.job.check()
+                if self.eval_due:
+                    self._evaluate()
+                why = self._enough()
+                if why:
+                    break
+                self._train_step()
+                self.eval_due = len(self.eval) > 0 and (self.step % c["eval_every"] == 0 or self.step >= self.total)
+                if self.step % c["save_every"] == 0:
+                    self.save()
+        except Interrupted:
+            why = f"{self.job.word} asked"
+        t0 = time.time()
+        end = {"pause": "paused", "stop": "stopped"}.get(self.job.word, "done")
+        self.save()
+        self.model.close()
+        if torch.cuda.is_initialized():
+            torch.cuda.empty_cache()
+        if end != "paused" and self.step:
+            self.export(why)
+        print(f"{end}: {why}; saved and freed in {time.time() - t0:.1f} s", flush=True)
+        self.job.put(phase=end, reason=why, eta_s=0 if end == "done" else self.state_eta(), vram_mib=[])
+        return end
+
+    def state_eta(self):
+        return self.job.state.get("eta_s")
+
+    def export(self, why: str) -> Path:
+        """The best version by eval loss (without an eval set: the last) as versions/vN."""
+        versions = self.job.dir / "versions"
+        n = 1 + max((int(p.name[1:]) for p in versions.glob("v*") if p.name[1:].isdigit()), default=0)
+        tmp, final = versions / f"v{n}.tmp", versions / f"v{n}"
+        shutil.rmtree(tmp, ignore_errors=True)
+        tmp.mkdir(parents=True)
+        best = self.job.dir / "checkpoints" / "best"
+        if self.best and best.is_dir():
+            for f in ("adapter_config.json", "adapter_model.safetensors"):
+                shutil.copyfile(best / f, tmp / f)
+        else:
+            self.lora.save_peft(tmp, str(self.job.cfg.get("name") or "base"))
+        report = {"version": n, "step": self.best["step"] if self.best else self.step, "steps_done": self.step,
+                  "eval_loss": self.best["eval_loss"] if self.best else None, "base_eval_loss": self.base_eval, "train_loss": self.job.state["loss"],
+                  "ended": why, "tokens": self.trained_tokens, "seconds": round(self.seconds), "created": round(time.time()),
+                  "rows": {"train": len(self.train), "eval": len(self.eval)}, "cut": self.train.cut, "skipped": self.train.skipped,
+                  "config": {k: v for k, v in self.job.cfg.items() if k in DEFAULTS}, "pack": Path(str(self.job.cfg.get("base", ""))).name}
+        write_atomic(tmp / "report.json", json.dumps(report, indent=1))
+        os.replace(tmp, final)
+        return final
+
+
+# ---- the machine ----
+
+def split_layers(pack: Pack) -> list[torch.device]:
+    """Each layer's card: one boundary, the dense bytes (the head with the last layer) about even."""
+    n = torch.cuda.device_count()
+    if n < 1:
+        raise Failed("no GPU")
+    c = pack.cfg
+    layer = 60 * c.n_embd * 1000                                          # about 154 MB of bf16 a layer
+    total = c.n_layers * layer + 2 * c.n_vocab * c.n_embd
+    return [torch.device("cuda", min(int(l * layer / (total / n)), n - 1)) for l in range(c.n_layers)]
+
+
+def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashNext:
+    """The model on the cards: dense weights by `split`, the most used experts in what the working room leaves."""
+    from train.experts import Experts, read_profile
+    c = job.cfg
+    t0 = time.time()
+    experts = Experts(c["base"], max_tokens=max(c["batch_tokens"], c["max_len"]))
+    model = FlashNext(pack, experts, split, torch.bfloat16, lora)
+    torch.cuda.empty_cache()
+    reserve = (c["vram_reserve_mib"] or working_room_mib(max(c["batch_tokens"], c["max_len"]))) << 20
+    devices = list(range(torch.cuda.device_count()))
+    budgets = [max(0, torch.cuda.mem_get_info(d)[0] - reserve) for d in devices]
+    if c["expert_profile"]:
+        order = read_profile(c["expert_profile"], pack.cfg.n_layers, pack.cfg.n_expert)
+    else:
+        order = [(l, e) for e in range(pack.cfg.n_expert) for l in range(pack.cfg.n_layers)]
+    home = experts.place(budgets, order)
+    experts.attach(devices, home)
+    print(f"loaded in {time.time() - t0:.1f} s: experts on the cards {[int((home == d).sum()) for d in devices]}, "
+          f"free {[torch.cuda.mem_get_info(d)[0] >> 20 for d in devices]} MiB", flush=True)
+    return model
+
+
+def working_room_mib(tokens: int) -> int:
+    """VRAM a card keeps for the activations of a micro-batch, the LoRA with its optimizer and the experts' calls."""
+    return 2400 + tokens * 600 // 1024
+
+
+def main() -> int:
+    ap = argparse.ArgumentParser(prog="train.run")
+    ap.add_argument("--job", required=True, type=Path)
+    folder = ap.parse_args().job.resolve()
+    log = os.open(folder / "log.txt", os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o644)
+    os.dup2(log, 1)
+    os.dup2(log, 2)
+    job = None
+    try:
+        job = Job(folder)
+        Trainer(job).run()
+        code = 0
+    except Exception as e:
+        traceback.print_exc()
+        if job is not None:
+            job.can_exit = False
+            job.put(phase="failed", reason=str(e) if isinstance(e, Failed) else f"{type(e).__name__}: {e}"[:500])
+        code = 1
+    sys.stdout.flush()
+    os._exit(code)                          # the cards are free the moment the process is gone: no teardown of theirs to wait for
+
+
+if __name__ == "__main__":
+    sys.exit(main())
