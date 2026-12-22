@@ -588,15 +588,21 @@ class Server(http.server.ThreadingHTTPServer):
 
 
 class HttpAsk(unittest.TestCase):
-    def test_the_request_is_thinking_off_greedy_and_schema_constrained(self):
+    def test_the_schema_has_one_shape_per_op_with_its_required_fields(self):
+        need = {b["properties"]["op"]["enum"][0]: set(b["required"]) - {"op"} for b in dream.SCHEMA["properties"]["ops"]["items"]["anyOf"]}
+        self.assertEqual(set(need), set(dream.OPS))
+        self.assertEqual(need["merge"], {"ids", "category", "title", "text", "kind"})
+        self.assertEqual((need["add"], need["edit"]), ({"category", "title", "text", "kind"}, {"id"}))
+
+    def test_the_request_thinks_at_the_dream_level_and_is_schema_constrained(self):
         srv = Server()
         self.addCleanup(srv.close)
         ask = dream.http_ask("127.0.0.1", srv.server_address[1], "base", lambda: "k3y")
         self.assertEqual(ask([{"role": "user", "content": "hi"}], dream.SCHEMA, threading.Event()),
                          {"content": '{"ops": []}', "usage": {"prompt_tokens": 7, "completion_tokens": 3}})
         path, auth, body = srv.seen[0]
-        self.assertEqual((path, auth, body["model"], body["temperature"], body["reasoning_effort"]),
-                         ("/v1/chat/completions", "Bearer k3y", "base", 0, "none"))
+        self.assertEqual((path, auth, body["model"], body["temperature"], body["reasoning_effort"], body["max_tokens"]),
+                         ("/v1/chat/completions", "Bearer k3y", "base", 0.6, "high", 32768))
         self.assertEqual(body["response_format"]["json_schema"]["schema"], dream.SCHEMA)
         dream.http_ask("127.0.0.1", srv.server_address[1], "base")([], dream.SCHEMA, threading.Event())
         self.assertIsNone(srv.seen[1][1])                            # no key: no header

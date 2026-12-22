@@ -564,7 +564,8 @@ def notes_of(a, svc):
     from serve import curator, dream
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     svc.curator = curator.Curator(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key,
-                                                        effort=curator.EFFORT, temperature=curator.TEMPERATURE))
+                                                        effort=curator.EFFORT, temperature=curator.TEMPERATURE,
+                                                        max_tokens=curator.MAX_TOKENS))
     store.on_inbox = svc.curator.wake                  # take_notes wakes the curator at once: its call joins the normal queue
     svc.curator.start()
     print(tagged("engine", f"mini tools: notes curator on (base alias {svc.model}, up to {curator.BATCH} notes a call, "

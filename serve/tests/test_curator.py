@@ -418,7 +418,8 @@ class BridgeCall(unittest.TestCase):
         try:
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
             c = curator.Curator(s, dream.http_ask("127.0.0.1", httpd.server_address[1], svc.model, lambda: None,
-                                                effort=curator.EFFORT, temperature=curator.TEMPERATURE))
+                                                effort=curator.EFFORT, temperature=curator.TEMPERATURE,
+                                                max_tokens=curator.MAX_TOKENS))
             s.bound(svc.model, "conv-1").take([{"category": "ops", "text": "The deploy key rotates every ninety days"}])
             out = c.drain()
             self.assertEqual((out[0]["calls"], out[0]["applied"], out[0]["left"]), (1, {"accepted": 1}, []))
