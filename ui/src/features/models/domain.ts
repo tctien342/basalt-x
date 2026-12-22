@@ -1,0 +1,251 @@
+/** Aliases, adapters and skills as the page reads and writes them. No React here. */
+import { ApiError } from "@/api/client"
+import { isNum } from "@/lib/format"
+
+export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
+export const isMissing = (e: unknown): boolean => e instanceof ApiError && e.status === 404
+
+/* ---- what the server sends (serve/engine/lora_library.py, serve/api/skills.py) ---- */
+
+export interface AliasRow {
+  name: string
+  adapters: string[]
+  weights: Record<string, number>
+  display: string
+  purpose: string
+  about: string
+  instructions: string
+  skills: (string | { id: string; force?: boolean })[]
+  status: string
+  looped: boolean
+  routing_mode: string
+  served: boolean
+  /** Why it cannot be changed, or null. */
+  protected: string | null
+}
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number }[] }
+
+export interface Adapter {
+  id: string
+  status: string
+  kind: string
+  about: string
+  source: { type?: string | null; repo?: string | null; subfolder?: string }
+  targets: string
+  engine_bytes: number | null
+  revision: string
+  rank: number | null
+  license?: string
+  engine: { state: string; vram_bytes: number | null; table_bytes: number | null; pinned: boolean; last_used: number | null }
+  aliases: string[]
+  update: { available: boolean; latest: string | null; error: string | null }
+}
+export interface Operation { id: number; kind: string; adapter: string; state: string; step: string; steps: string[]; error: string | null; finished: string | null }
+export interface AdaptersData { adapters: Adapter[]; operation: Operation | null; engine_up: boolean; checked_at: string | null }
+
+export interface Skill {
+  id: string
+  name?: string
+  description?: string
+  source?: { commit?: string; url?: string }
+  files?: unknown[]
+  pack?: string
+  bytes?: number
+  skill_md_bytes?: number
+  sub_skills?: unknown[]
+  update?: { available?: boolean; checked_at?: string | null; error?: string | null }
+  users?: string[]
+}
+export interface SkillsData { skills: Skill[] }
+
+/* ---- the alias list ---- */
+
+export interface Group { title: string; rows: AliasRow[] }
+
+const served = (a: AliasRow) => a.status === "live" || a.status === "testing"
+
+/** By what the operator can do with them; inside a group the registry's order stays. */
+export function groupAliases(rows: AliasRow[]): { groups: Group[]; off: AliasRow[] } {
+  const on = rows.filter(served), own = on.filter((a) => !a.protected)
+  const groups = [
+    { title: "Mixes", rows: own.filter((a) => a.routing_mode !== "harness" && a.routing_mode !== "specialist") },
+    { title: "Coding agents", rows: own.filter((a) => a.routing_mode === "harness") },
+    { title: "Specialists", rows: own.filter((a) => a.routing_mode === "specialist") },
+    { title: "Built in, cannot be changed", rows: on.filter((a) => a.protected) },
+  ].filter((g) => g.rows.length)
+  return { groups, off: rows.filter((a) => !served(a)) }
+}
+
+export function matches(a: AliasRow, query: string): boolean {
+  const q = query.trim().toLowerCase()
+  if (!q) return true
+  return [a.name, a.display, a.purpose, a.about, ...a.adapters].some((s) => s?.toLowerCase().includes(q))
+}
+
+/** "qwen4-35b-" of the base "qwen4-35b-base": repeated on nearly every id, so it is shown quietly. */
+export function splitName(name: string, base: string | null | undefined): [string, string] {
+  const stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
+  return stem && name.startsWith(stem) && name.length > stem.length ? [stem, name.slice(stem.length)] : ["", name]
+}
+
+/** The display name when it says more than the model's own name with a suffix. */
+export function ownDisplay(a: AliasRow, rows: AliasRow[], base: string | null | undefined): string {
+  const family = rows.find((r) => r.name === base)?.display
+  return !a.display || a.display === a.name || (family && a.display.startsWith(family)) ? "" : a.display
+}
+
+export function protectedSentence(reason: string): string {
+  return `This is ${reason.startsWith("the ") || reason.startsWith("a ") ? reason : `a ${reason}`}, so it cannot be changed or deleted.`
+}
+
+/* ---- the alias form ---- */
+
+export const MAX_INSTRUCTIONS = 8000
+export const MAX_WEIGHT = 4
+/** The server refuses more SKILL.md text than this in "always load". */
+export const MAX_FORCED_BYTES = 48 * 1024
+
+export const recommendedWeight = (id: string): number => (id === "stem" ? 0.5 : 1)
+export const clampWeight = (v: number): number => (Number.isFinite(v) ? Math.min(MAX_WEIGHT, Math.max(0, Math.round(v * 1000) / 1000)) : 1)
+export const weightText = (w: number): string => String(Number(w.toFixed(3)))
+
+export interface AttachedSkill { id: string; force: boolean }
+export interface Draft {
+  name: string; display: string; purpose: string; about: string; instructions: string
+  status: "live" | "testing"; looped: boolean
+  adapters: string[]; weights: Record<string, number>; skills: AttachedSkill[]
+}
+
+export function draftOf(a?: AliasRow): Draft {
+  return {
+    name: a?.name ?? "", display: a?.display ?? "", purpose: a?.purpose ?? "", about: a?.about ?? "", instructions: a?.instructions ?? "",
+    status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped,
+    adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) },
+    skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
+  }
+}
+
+/** A new alias starting from another one. */
+export function copyOf(a: AliasRow, taken: readonly string[]): Draft {
+  let name = `${a.name}-copy`
+  for (let i = 2; taken.includes(name); i++) name = `${a.name}-copy${i}`
+  return { ...draftOf(a), name, display: "", status: "live" }
+}
+
+/** What a save sends: trimmed text, strengths only where they differ from 1.0 ({} clears them). */
+export function draftBody(d: Draft) {
+  const weights: Record<string, number> = {}
+  for (const id of d.adapters) if (isNum(d.weights[id]) && d.weights[id] !== 1) weights[id] = d.weights[id]
+  return {
+    name: d.name.trim(), display: d.display.trim(), purpose: d.purpose.trim(), about: d.about.trim(), instructions: d.instructions.trim(),
+    status: d.status, looped: d.status === "live" && d.looped,
+    adapters: d.adapters, weights,
+    skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
+  }
+}
+export const sameDraft = (a: Draft, b: Draft): boolean => JSON.stringify(draftBody(a)) === JSON.stringify(draftBody(b))
+
+export type Section = "basics" | "adapters" | "instructions" | "skills" | "other"
+
+/** Where in the form a server message belongs. */
+export function sectionOf(message: string): Section {
+  if (/^(name|display|purpose|about|status|looped)\b/.test(message)) return "basics"
+  if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
+  if (message.startsWith("instructions")) return "instructions"
+  if (message.startsWith("skills")) return "skills"
+  return "other"
+}
+
+/** What this form can tell before the server does. */
+export function localChecks(d: Draft, isNew: boolean): { errors: string[]; warnings: string[] } {
+  return {
+    errors: isNew && d.name.trim() === "new" ? ["name: \"new\" is the address of this form; pick another"] : [],
+    warnings: d.name.trim() && !d.adapters.length ? ["adapter list is empty, so once saved this alias cannot be changed or deleted"] : [],
+  }
+}
+
+/* ---- adapters ---- */
+
+export const inUse = (a: Adapter): boolean => a.status === "live" || a.status === "testing"
+export const tableBytes = (a: Adapter): number | null => a.engine_bytes ?? a.engine.table_bytes
+export const shortRev = (rev: string | null | undefined): string => (rev ? rev.slice(0, 8) : "–")
+
+/** "k_proj×10, lm_head×1" as the parts of the model it changes. */
+export function targetsSummary(targets: string): string {
+  if (!targets) return ""
+  if (targets === "residual direction") return "residual direction"
+  const t = targets.toLowerCase()
+  const parts = [
+    [/(^|[ ,])experts\./, "routed experts"], [/shared_expert/, "shared experts"], [/(q|k|v|o)_proj|in_proj|out_proj|q\/k\/v\/o/, "attention"], [/lm_head/, "output head"],
+  ] as const
+  return parts.filter(([re]) => re.test(t)).map(([, word]) => word).join(", ") || targets
+}
+
+export interface AdapterState { word: string; tone: "neutral" | "ok" | "warn" | "err" }
+
+export function adapterState(a: Adapter): AdapterState {
+  if (!inUse(a)) return { word: a.status === "rejected" ? "Rejected" : a.status === "planned" ? "Planned" : "Removed", tone: a.status === "rejected" ? "err" : "neutral" }
+  if (a.kind !== "lora") return { word: "Built in", tone: "neutral" }
+  switch (a.engine.state) {
+    case "loaded": return { word: "On the card", tone: "ok" }
+    case "unloaded": return { word: "Ready to load", tone: "neutral" }
+    case "retired":
+    case "retiring": return { word: "Retired", tone: "warn" }
+    case "absent": return { word: "Not in the engine", tone: "warn" }
+    default: return { word: "Not served", tone: "neutral" }
+  }
+}
+
+export const isRunning = (op: Operation | null | undefined): boolean => op?.state === "running"
+export const canLoad = (a: Adapter): boolean => a.kind === "lora" && inUse(a) && a.engine.state === "unloaded"
+export const canUnload = (a: Adapter): boolean => a.kind === "lora" && inUse(a) && a.engine.state === "loaded" && !a.engine.pinned
+export const hasUpdate = (a: Adapter): boolean => a.kind === "lora" && inUse(a) && !!a.update.available
+
+export function operationTitle(op: Operation): string {
+  return op.kind === "check" ? "Checking for updates" : op.kind === "update" ? `Updating ${op.adapter}` : op.kind === "add" ? `Adding ${op.adapter}` : `${op.kind} ${op.adapter}`
+}
+
+/** The running operation, a failed one, or one that ended in the last quarter of an hour. */
+export function showOperation(op: Operation | null | undefined, now = Date.now()): boolean {
+  if (!op) return false
+  return op.state !== "done" || now - Date.parse(op.finished ?? "") < 15 * 60_000
+}
+
+export interface AddFields { repo: string; id: string; revision: string; subfolder: string; file: string; alias: string }
+export const NO_ADD: AddFields = { repo: "", id: "", revision: "", subfolder: "", file: "", alias: "" }
+
+export const addBody = (f: AddFields): Partial<AddFields> => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v))
+
+/** The server's own rules (lora_library.add), so a typo is said beside its field. */
+export function addErrors(f: AddFields, ids: readonly string[], aliases: readonly string[]): Partial<Record<keyof AddFields, string>> {
+  const e: Partial<Record<keyof AddFields, string>> = {}, b = addBody(f)
+  if (b.repo && !/^[\w.-]+\/[\w.-]+$/.test(b.repo)) e.repo = "Written as owner/name, as on Hugging Face."
+  if (b.id && !/^[\w-]+$/.test(b.id)) e.id = "Letters, digits, - and _ only."
+  else if (b.id && ids.includes(b.id)) e.id = "There is an adapter with this id already."
+  if (b.revision && !/^[0-9a-f]{40}$/.test(b.revision)) e.revision = "The full 40-character commit, or empty."
+  if (b.file && (b.file.includes("/") || !b.file.endsWith(".gguf"))) e.file = "A .gguf file name, without folders."
+  if (b.alias && aliases.includes(b.alias)) e.alias = "This alias name is taken."
+  return e
+}
+
+/* ---- skills ---- */
+
+export function packs(skills: Skill[]): { pack: string; rows: Skill[] }[] {
+  const by = new Map<string, Skill[]>()
+  for (const s of skills) by.set(s.pack ?? "", [...(by.get(s.pack ?? "") ?? []), s])
+  return [...by].map(([pack, rows]) => ({ pack, rows: rows.sort((a, b) => (a.name || a.id).localeCompare(b.name || b.id)) }))
+}
+
+export function skillState(s: Skill): { word: string; tone: "neutral" | "warn" | "err" } {
+  const u = s.update ?? {}
+  if (u.error) return { word: "Update check failed", tone: "err" }
+  if (u.available) return { word: "Update available", tone: "warn" }
+  return { word: u.checked_at ? "Up to date" : "Not checked yet", tone: "neutral" }
+}
+
+export interface SkillChoice { name: string; description?: string; path?: string }
+/** Skills of one repo can share a name; then the folder says which one is meant. */
+export function pickNames(choices: SkillChoice[], checked: readonly number[]): string[] {
+  const count = (name: string) => choices.filter((c) => c.name === name).length
+  return checked.map((i) => choices[i]).map((c) => (count(c.name) > 1 && c.path ? c.path : c.name))
+}

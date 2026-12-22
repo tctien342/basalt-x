@@ -1,0 +1,137 @@
+/** The writes of the Models page against a fake fetch: what is sent, and what asks first. */
+import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { createMemoryRouter, RouterProvider } from "react-router"
+import { afterEach, beforeEach, describe, expect, it } from "bun:test"
+
+import { TooltipProvider } from "@/components/ui/tooltip"
+import ModelsPage from "../index"
+import { streamReply } from "../stream"
+
+const row = (name: string, over: object = {}) => ({
+  name, adapters: ["stem"], weights: {}, display: "", purpose: "Old purpose", about: "", instructions: "", skills: [], status: "live", looped: false,
+  routing_mode: "explicit", served: true, protected: null, ...over,
+})
+const ALIASES = { base: "m-base", r_cap: 64, arena: [], aliases: [row("m-base", { adapters: [], protected: "a protected base alias" }), row("m-mix")] }
+const ADAPTERS = {
+  operation: null, engine_up: true, checked_at: null,
+  adapters: [{ id: "stem", status: "live", kind: "lora", about: "", source: { repo: "o/stem" }, targets: "q_proj×1", engine_bytes: 1024, revision: "a".repeat(40), rank: 8,
+    engine: { state: "unloaded", vram_bytes: 0, table_bytes: 1024, pinned: false, last_used: null }, aliases: ["m-mix"], update: { available: true, latest: "b".repeat(40), error: null } }],
+}
+
+let writes: { path: string; body: any }[] = []
+const realFetch = globalThis.fetch
+const json = (data: unknown) => new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } })
+
+beforeEach(() => {
+  writes = []
+  globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+    const body = init.body ? JSON.parse(String(init.body)) : undefined
+    if (path === "/v1/lora/aliases/validate") return json({ ok: true, errors: [], warnings: [] })
+    if (init.method === "POST") {
+      writes.push({ path, body })
+      if (path === "/v1/skills") return json(body.pick ? { added: body.pick.map((id: string) => ({ id })) } : { choices: [{ name: "one", path: "one" }, { name: "two", path: "two" }] })
+      return json({ alias: row(body?.name ?? "m-mix", body), operation: null })
+    }
+    return json(path === "/v1/lora/aliases" ? ALIASES : path === "/v1/lora" ? ADAPTERS : { skills: [] })
+  }) as typeof fetch
+})
+afterEach(() => { cleanup(); globalThis.fetch = realFetch })
+
+function open(path: string) {
+  const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
+  render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
+  return router
+}
+const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
+const click = async (el: Element) => { await act(async () => { fireEvent.click(el) }) }
+const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
+
+describe("alias page", () => {
+  it("saves the changed fields, with the recommended strength one click away", async () => {
+    open("/models/aliases/m-mix")
+    const purpose = await screen.findByLabelText("Purpose")
+    expect(button("Save alias").disabled).toBe(true)
+    type(purpose, "New purpose")
+    await click(await screen.findByRole("button", { name: "Use recommended 0.5" }))
+    await click(button("Save alias"))
+    await waitFor(() => expect(writes).toHaveLength(1))
+    expect(writes[0].path).toBe("/v1/lora/aliases/m-mix")
+    expect(writes[0].body).toMatchObject({ name: "m-mix", purpose: "New purpose", weights: { stem: 0.5 }, adapters: ["stem"] })
+  })
+  it("asks before leaving with changes, and stays on Cancel", async () => {
+    const router = open("/models/aliases/m-mix")
+    type(await screen.findByLabelText("Purpose"), "Half written")
+    await click(screen.getByRole("link", { name: /All aliases/ }))
+    const dialog = await screen.findByRole("dialog")
+    await click(within(dialog).getByRole("button", { name: "Cancel" }))
+    expect(router.state.location.pathname).toBe("/models/aliases/m-mix")
+    await click(screen.getByRole("link", { name: /All aliases/ }))
+    await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Discard changes" }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models"))
+    expect(writes).toHaveLength(0)
+  })
+  it("creates a copy and lands on it", async () => {
+    const router = open("/models/aliases/new?from=m-mix")
+    expect((await screen.findByLabelText("Model id") as HTMLInputElement).value).toBe("m-mix-copy")
+    await click(button("Create alias"))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models/aliases/m-mix-copy"))
+    expect(writes[0]).toMatchObject({ path: "/v1/lora/aliases", body: { name: "m-mix-copy", adapters: ["stem"] } })
+  })
+  it("deletes only after the dialog", async () => {
+    const router = open("/models/aliases/m-mix")
+    await click(await screen.findByRole("button", { name: "Delete alias" }))
+    expect(writes).toHaveLength(0)
+    await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Delete alias" }))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models"))
+    expect(writes.map((w) => w.path)).toEqual(["/v1/lora/aliases/m-mix/delete"])
+  })
+  it("adds a skill from the sheet without saving the alias, and attaches it", async () => {
+    open("/models/aliases/m-mix")
+    type(await screen.findByLabelText("Purpose"), "Half written")
+    await click(button("Add from skills.sh"))
+    type(await screen.findByLabelText("Source"), "o/repo")
+    await click(button("Add skill"))
+    await click(await screen.findByRole("button", { name: "Add 2 skills" }))
+    await screen.findByRole("switch", { name: "Always load two" })
+    expect(writes.map((w) => w.path)).toEqual(["/v1/skills", "/v1/skills"])
+  })
+  it("shows a protected alias with the reason and no form", async () => {
+    open("/models/aliases/m-base")
+    await screen.findByText(/This is a protected base alias, so it cannot be changed or deleted/)
+    expect(screen.queryByRole("button", { name: "Save alias" })).toBeNull()
+  })
+})
+
+describe("libraries", () => {
+  it("updates an adapter only after the dialog", async () => {
+    open("/models/adapters")
+    await click(await screen.findByRole("button", { name: "Update to bbbbbbbb" }))
+    expect(writes).toHaveLength(0)
+    await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Update adapter" }))
+    await waitFor(() => expect(writes.map((w) => w.path)).toEqual(["/v1/lora/stem/update"]))
+  })
+  it("asks which skills of a repository to add", async () => {
+    open("/models/skills")
+    await click((await screen.findAllByRole("button", { name: "Add from skills.sh" }))[0])
+    type(await screen.findByLabelText("Source"), "o/repo")
+    await click(button("Add skill"))
+    await click(await screen.findByRole("checkbox", { name: /^two/ }))
+    await click(button("Add 1 skill"))
+    await waitFor(() => expect(writes).toHaveLength(2))
+    expect(writes[1].body).toEqual({ source: "o/repo", pick: ["one"] })
+  })
+})
+
+describe("try it", () => {
+  it("joins the streamed pieces and reports a stream error", async () => {
+    const sse = (...chunks: object[]) => new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n")
+    const delta = (d: object) => ({ choices: [{ delta: d }] })
+    let sent: any
+    globalThis.fetch = (async (_: string, init: RequestInit) => { sent = JSON.parse(String(init.body)); return sse(delta({ reasoning_content: "hm" }), delta({ content: "Hi " }), delta({ content: "there" })) }) as typeof fetch
+    const reply = await streamReply("m-mix", [{ role: "user", content: "x" }], 0.7, new AbortController().signal, () => {})
+    expect(reply).toEqual({ text: "Hi there", thinking: "hm" })
+    expect(sent).toMatchObject({ model: "m-mix", stream: true, reasoning_effort: "none", max_tokens: 1024 })
+    globalThis.fetch = (async () => sse({ error: { message: "no slot" } })) as unknown as typeof fetch
+    expect(streamReply("m-mix", [], 0.7, new AbortController().signal, () => {})).rejects.toThrow("no slot")
+  })
+})

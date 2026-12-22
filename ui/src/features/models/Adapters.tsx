@@ -1,0 +1,191 @@
+import { useState, type FormEvent, type ReactNode } from "react"
+import { Link } from "react-router"
+import { IconCheck, IconDots, IconDownload, IconExternalLink, IconPlayerEject, IconStack2, IconX } from "@tabler/icons-react"
+import { cn } from "cn"
+
+import { api } from "@/api/client"
+import { Badge, Status } from "@/components/ui/badge"
+import { Button, IconButton } from "@/components/ui/button"
+import { Field, Input } from "@/components/ui/fields"
+import { Confirm, Menu, Sheet, type MenuItem } from "@/components/ui/overlay"
+import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
+import { Segmented } from "@/components/ui/segmented"
+import { toast } from "@/components/ui/toast"
+import { ago, bytes } from "@/lib/format"
+import {
+  addBody, addErrors, adapterState, canLoad, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, shortRev, showOperation, tableBytes, targetsSummary,
+  type Adapter, type AdaptersData, type AddFields, type AliasesData,
+} from "./domain"
+
+export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
+  data: AdaptersData; aliases: AliasesData | undefined; onChange(): void; adding: boolean; setAdding(v: boolean): void
+}) {
+  const [mode, setMode] = useState<"used" | "all">("used"), [update, setUpdate] = useState<Adapter | null>(null), [dismissed, setDismissed] = useState<number | null>(null)
+  const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = mode === "all" ? data.adapters : used
+  const updates = data.adapters.filter(hasUpdate).length, checked = data.checked_at ? Date.parse(data.checked_at) / 1000 : null
+
+  const act = async (a: Adapter, verb: "load" | "unload") => {
+    try {
+      await api.lora.adapter(a.id, verb)
+      toast(verb === "load" ? `Loaded ${a.id}` : `Unloaded ${a.id}`)
+      onChange()
+    } catch (e) {
+      toast(`Could not ${verb} ${a.id}: ${errorText(e)}`, { tone: "err" })
+    }
+  }
+  const check = async () => {
+    try { await api.lora.check(); setDismissed(null); onChange() } catch (e) { toast(`Could not check for updates: ${errorText(e)}`, { tone: "err" }) }
+  }
+
+  return (
+    <div className="flex flex-col gap-3">
+      {data.engine_up ? null : <ErrorNote>The engine is not up, so what is on the cards is unknown.</ErrorNote>}
+      {data.operation && data.operation.id !== dismissed && showOperation(data.operation) ? <OperationStrip op={data.operation} onClose={() => setDismissed(data.operation!.id)} /> : null}
+      <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
+        <Segmented<"used" | "all"> label="Which adapters" value={mode} onChange={setMode} options={[{ value: "used", label: "In use", count: used.length }, { value: "all", label: "All", count: data.adapters.length }]} />
+        <p className="text-sm text-fg-3">{[updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
+        <Button size="sm" className="ml-auto" disabled={busy} onClick={() => void check()}>Check for updates</Button>
+      </div>
+      {rows.length === 0 ? (
+        <Panel><Empty icon={<IconStack2 />} title={data.adapters.length ? "No adapter is in use" : "The library is empty"}>{data.adapters.length ? "All shows the planned and removed ones." : "Add an adapter from Hugging Face to build aliases with it."}</Empty></Panel>
+      ) : (
+        <Panel bodyClassName="p-0 pt-0">
+          <table className="w-full table-fixed text-left max-lg:block">
+            <thead className="text-sm text-fg-3 max-lg:hidden">
+              <tr className="border-b border-line">
+                <th className="py-2.5 pr-3 pl-4 font-normal">Adapter and what it is for</th>
+                <th className="w-44 py-2.5 pr-3 font-normal xl:w-60">Source</th>
+                <th className="w-32 py-2.5 pr-3 font-normal">State</th>
+                <th className="w-28 py-2.5 pr-3 text-right font-normal">VRAM</th>
+                <th className="w-24 py-2.5 pr-3 font-normal max-xl:hidden">Last used</th>
+                <th className="w-40 py-2.5 pr-3 font-normal xl:w-56">Used by</th>
+                <th className="w-12"><span className="sr-only">Actions</span></th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-line max-lg:block">
+              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} onUpdate={() => setUpdate(a)} onAct={act} />)}
+            </tbody>
+          </table>
+        </Panel>
+      )}
+      <AddSheet open={adding} onOpenChange={setAdding} data={data} aliases={aliases} onStarted={() => { setDismissed(null); onChange() }} />
+      {update ? <Confirm open onOpenChange={(o) => { if (!o) setUpdate(null) }} title={`Update ${update.id}?`} danger={false} action="Update adapter"
+        description={`From ${shortRev(update.revision)} to ${shortRev(update.update.latest)}. The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails, the old version stays.`}
+        onConfirm={async () => { await api.lora.adapter(update.id, "update"); setDismissed(null); onChange() }} /> : null}
+    </div>
+  )
+}
+
+function Row({ a, busy, base, onUpdate, onAct }: { a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onAct(a: Adapter, verb: "load" | "unload"): void }) {
+  const state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
+  const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
+  const items: (MenuItem | null)[] = [
+    ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),
+    ...(canUnload(a) ? [{ label: "Unload from the card", icon: <IconPlayerEject />, disabled: busy, onSelect: () => onAct(a, "unload") }] : []),
+    ...(url ? [{ label: "Open on Hugging Face", icon: <IconExternalLink />, onSelect: () => { window.open(url, "_blank", "noopener,noreferrer") } }] : []),
+  ]
+  const cell = (label: string, children: ReactNode, className?: string) => (
+    <td className={cn("py-2.5 pr-3 align-top text-sm max-lg:flex max-lg:gap-3 max-lg:p-0 max-lg:pt-1", className)}><span className="hidden w-20 shrink-0 text-fg-3 max-lg:block">{label}</span><span className="min-w-0 max-lg:flex-1 lg:block">{children}</span></td>
+  )
+  return (
+    <tr className="hover:bg-hover max-lg:relative max-lg:block max-lg:px-4 max-lg:py-3">
+      <td className="py-2.5 pr-3 pl-4 align-top max-lg:block max-lg:p-0 max-lg:pr-10">
+        <span className="font-medium [overflow-wrap:anywhere]">{a.id}</span>
+        {a.about ? <span className="mt-0.5 block text-sm text-pretty text-fg-2">{a.about}</span> : null}
+        {a.targets ? <span className="block text-sm text-fg-3" title={a.targets}>Changes {targetsSummary(a.targets)}{a.license ? `, licence ${a.license}` : ""}</span> : null}
+      </td>
+      {cell("Source", <>
+        {repo ? <a href={url} target="_blank" rel="noopener noreferrer" className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a> : "Local files"}
+        <span className="block text-fg-3">{a.revision ? <>commit <code className="font-mono">{shortRev(a.revision)}</code></> : null}{a.rank ? `${a.revision ? ", " : ""}rank ${a.rank}` : ""}</span>
+      </>)}
+      {cell("State", <>
+        <Status tone={state.tone}>{state.word}</Status>
+        {a.status === "testing" ? <Badge tone="warn" className="mt-0.5">Hidden, testing</Badge> : null}
+        {a.engine.pinned ? <span className="block text-fg-3">Pinned there</span> : null}
+        {a.update.error ? <span className="block text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}
+        {hasUpdate(a) ? <Button size="sm" className="mt-1.5" disabled={busy} onClick={onUpdate}>Update to {shortRev(a.update.latest)}</Button> : null}
+      </>)}
+      {cell("VRAM", <>
+        {loaded ? <span className="num">{bytes(a.engine.vram_bytes)}</span> : <span className="num text-fg-3" title="Needed once it is loaded">{tableBytes(a) ? `needs ${bytes(tableBytes(a))}` : "–"}</span>}
+        {/* Between 1024 and 1280 px there is no room for a column of its own. */}
+        {a.engine.last_used ? <span className="num hidden text-fg-3 lg:max-xl:block">used {ago(a.engine.last_used)}</span> : null}
+      </>, "lg:text-right")}
+      {cell("Last used", <span className="num text-fg-2">{a.engine.last_used ? ago(a.engine.last_used) : "–"}</span>, "lg:max-xl:hidden")}
+      {cell("Used by", a.aliases.length ? a.aliases.map((name, i) => (
+        <span key={name}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="rounded-sm text-fg-2 underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link></span>
+      )) : <span className="text-fg-3">No alias</span>)}
+      <td className="py-1.5 pr-2 text-right align-top max-lg:absolute max-lg:top-2 max-lg:right-2 max-lg:p-0">
+        {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm"><IconDots /></IconButton>} items={items} /> : null}
+      </td>
+    </tr>
+  )
+}
+
+function OperationStrip({ op, onClose }: { op: NonNullable<AdaptersData["operation"]>; onClose(): void }) {
+  const running = isRunning(op), failed = op.state === "failed"
+  return (
+    <section aria-live="polite" className={cn("rounded-lg border bg-surface px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
+      <div className="flex items-center gap-3">
+        <Status tone={running ? "read" : failed ? "err" : "ok"} live={running} className="font-medium">{operationTitle(op)}</Status>
+        <span className="text-sm text-fg-3">{running ? "Running" : failed ? "Failed" : "Done"}</span>
+        {running ? null : <IconButton label="Dismiss" size="sm" className="ml-auto" onClick={onClose}><IconX /></IconButton>}
+      </div>
+      <ol className="mt-1.5 flex flex-col gap-0.5 text-sm">
+        {op.steps.map((step, i) => {
+          const current = i === op.steps.length - 1 && op.state !== "done"
+          return (
+            <li key={i} className={cn("flex items-start gap-2 [overflow-wrap:anywhere]", current ? (failed ? "text-err" : "text-fg") : "text-fg-3")}>
+              <span aria-hidden="true" className="mt-0.5 w-4 shrink-0 text-center">{current ? (failed ? <IconX className="size-4" /> : "›") : <IconCheck className="size-4" />}</span>{step}
+            </li>
+          )
+        })}
+      </ol>
+      {failed ? <p role="alert" className="mt-2 text-sm text-err [overflow-wrap:anywhere]">{op.error}{op.kind === "update" ? " The old version stays." : ""}</p> : null}
+    </section>
+  )
+}
+
+const ADD_FIELDS: [keyof AddFields, string, string][] = [
+  ["repo", "Repository", "Hugging Face, owner/name."],
+  ["id", "Adapter id", "The short name aliases use."],
+  ["revision", "Commit (optional)", "Empty takes the newest one and pins it."],
+  ["subfolder", "Subfolder (optional)", "Where the adapter files are, if not at the top."],
+  ["file", "GGUF file (optional)", "Only for a GGUF adapter."],
+  ["alias", "Test alias (optional)", "The hidden alias it is tried on."],
+]
+
+function AddSheet({ open, onOpenChange, data, aliases, onStarted }: { open: boolean; onOpenChange(v: boolean): void; data: AdaptersData; aliases: AliasesData | undefined; onStarted(): void }) {
+  const [fields, setFields] = useState(NO_ADD), [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const errors = addErrors(fields, data.adapters.map((a) => a.id), aliases?.aliases.map((a) => a.name) ?? [])
+  const running = isRunning(data.operation)
+  const ready = !!fields.repo.trim() && !!fields.id.trim() && !Object.keys(errors).length && !running && !busy
+  const submit = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!ready) return
+    setBusy(true); setError("")
+    try {
+      await api.lora.add(addBody(fields))
+      setFields(NO_ADD)
+      onOpenChange(false)
+      onStarted()
+    } catch (x) {
+      setError(errorText(x))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Sheet open={open} onOpenChange={(o) => { setError(""); onOpenChange(o) }} title="Add adapter" description="It is downloaded, audited and tried on a hidden alias. What you typed stays here if you close this."
+      footer={<><Button onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" type="submit" form="add-adapter" disabled={!ready}>Add adapter</Button></>}>
+      <form id="add-adapter" onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
+        {ADD_FIELDS.map(([key, label, hint]) => (
+          <Field key={key} label={label} hint={hint} error={errors[key]}>
+            {(c) => <Input {...c} autoFocus={key === "repo"} autoComplete="off" spellCheck={false} className="font-mono text-sm" value={fields[key]} onChange={(e) => setFields({ ...fields, [key]: e.target.value })} />}
+          </Field>
+        ))}
+        {running ? <p className="text-sm text-warn">Another operation is running. Add when it ends.</p> : null}
+        {error ? <ErrorNote>{error}</ErrorNote> : null}
+      </form>
+    </Sheet>
+  )
+}

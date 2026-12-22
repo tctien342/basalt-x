@@ -1,0 +1,320 @@
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
+import { IconArrowDown, IconArrowLeft, IconArrowUp, IconCopyPlus, IconPlus, IconTrash, IconX } from "@tabler/icons-react"
+import { cn } from "cn"
+
+import { api } from "@/api/client"
+import { Page } from "@/app/page"
+import { Badge } from "@/components/ui/badge"
+import { Button, IconButton } from "@/components/ui/button"
+import { Field, Input, Select, Switch, Textarea } from "@/components/ui/fields"
+import { Confirm } from "@/components/ui/overlay"
+import { Empty, Panel } from "@/components/ui/panel"
+import { toast } from "@/components/ui/toast"
+import { bytes, int } from "@/lib/format"
+import { CopyButton } from "./bits"
+import {
+  clampWeight, copyOf, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MAX_WEIGHT, protectedSentence, recommendedWeight,
+  sameDraft, sectionOf, shortRev, tableBytes, targetsSummary, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
+} from "./domain"
+import { AddSkillSheet } from "./Skills"
+import { TryIt } from "./TryIt"
+
+export interface EditorProps {
+  /** "new" for the form of an alias that does not exist yet. */
+  name: string
+  data: AliasesData
+  /** Undefined until read: the engine can take seconds to answer while it is generating. */
+  adapters: Adapter[] | undefined
+  skills: Skill[] | undefined
+  onSaved(): void
+}
+
+const toList = <Link to="/models" className="inline-flex items-center gap-1 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline"><IconArrowLeft className="size-4" />All aliases</Link>
+/** Beside the title: copy the id, and the way back. */
+const heading = (name: string) => <span className="flex items-center gap-3"><CopyButton text={name} label="Copy model id" className="-ml-2.5" />{toList}</span>
+
+export function AliasEditor({ name, data, adapters, skills, onSaved }: EditorProps) {
+  const isNew = name === "new", [params] = useSearchParams(), location = useLocation()
+  const polled = data.aliases.find((a) => a.name === name)
+  // What a save answered, until the next poll has it too.
+  const [just, setJust] = useState<{ row: AliasRow; before: string } | null>(null), stamp = JSON.stringify(polled)
+  const row = (just && just.before === stamp ? just.row : polled) ?? (location.state as { row?: AliasRow } | null)?.row
+  if (isNew) {
+    const from = data.aliases.find((a) => a.name === params.get("from"))
+    return <Form key={`new ${from?.name}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : draftOf()} isNew data={data} adapters={adapters} skills={skills} onSaved={onSaved} />
+  }
+  if (!row) {
+    return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}>It may have been deleted or renamed.</Empty></Panel></Page>
+  }
+  if (row.protected) return <ReadOnly row={row} data={data} />
+  return <Form key={name} row={row} saved={draftOf(row)} data={data} adapters={adapters} skills={skills} onSaved={(saved) => { if (saved) setJust({ row: saved, before: stamp }); onSaved() }} />
+}
+
+const tryDisabled = (row: AliasRow) => (row.served ? undefined : `The engine does not serve this alias (${row.status}), so it cannot be tried.`)
+
+/** The two columns: settings, and the test beside them. */
+function Columns({ children, side }: { children: ReactNode; side: ReactNode }) {
+  return (
+    <div className="grid items-start gap-4 lg:grid-cols-[minmax(0,1fr)_22rem] xl:grid-cols-[minmax(0,1fr)_28rem]">
+      <div className="min-w-0">{children}</div>
+      <aside id="try" className="flex min-w-0 flex-col lg:sticky lg:top-4 lg:max-h-[calc(100dvh-2rem)]">{side}</aside>
+    </div>
+  )
+}
+const toTry = <Button size="sm" className="lg:hidden" onClick={() => document.getElementById("try")?.scrollIntoView({ behavior: "smooth" })}>Try it</Button>
+
+function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
+  const facts: [string, ReactNode][] = [
+    ["Display name", row.display], ["Purpose", row.purpose], ["About", row.about],
+    ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => <Badge key={id}>{id}{row.weights[id] !== undefined && row.weights[id] !== 1 ? ` ×${weightText(row.weights[id])}` : ""}</Badge>)}</span> : "None: the base model"],
+    ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
+    ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
+    ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
+  ]
+  return (
+    <Page title={row.name} note={heading(row.name)} actions={<>{toTry}<Link to={`/models/aliases/new?from=${encodeURIComponent(row.name)}`} className="inline-flex h-9 items-center gap-1.5 rounded-md border border-line-strong bg-surface px-3.5 font-medium hover:bg-hover"><IconCopyPlus className="size-4" />Duplicate</Link></>}>
+      <Columns side={<TryIt key={row.name} name={row.name} base={data.base} disabled={tryDisabled(row)} />}>
+        <Panel title="Settings" note="Read only">
+          <p className="mb-3 text-pretty text-fg-2">{protectedSentence(row.protected!)} Duplicate it to make your own version.</p>
+          <dl className="divide-y divide-line border-t border-line">
+            {facts.filter(([, v]) => v).map(([k, v]) => (
+              <div key={k} className="grid gap-x-4 gap-y-0.5 py-2.5 sm:grid-cols-[9rem_minmax(0,1fr)]"><dt className="text-fg-3">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>
+            ))}
+          </dl>
+        </Panel>
+      </Columns>
+    </Page>
+  )
+}
+
+interface Check { key: string; errors: string[]; warnings: string[]; packed?: [string, number]; cap?: number }
+
+/** The server's opinion of the draft, asked 300 ms after the last change. */
+function useValidation(draft: Draft, isNew: boolean): Check | null {
+  const key = JSON.stringify(draftBody(draft))
+  const [check, setCheck] = useState<Check | null>(null)
+  useEffect(() => {
+    let gone = false
+    const timer = setTimeout(async () => {
+      try {
+        const got = (await api.lora.validate({ ...JSON.parse(key), creating: isNew })) as { errors?: string[]; warnings?: string[]; packed_rank?: Record<string, number>; r_cap?: number }
+        const packed = Object.entries(got.packed_rank ?? {}).sort((a, b) => b[1] - a[1])[0]
+        if (!gone) setCheck({ key, errors: got.errors ?? [], warnings: got.warnings ?? [], packed, cap: got.r_cap })
+      } catch (e) {
+        if (!gone) setCheck({ key, errors: [], warnings: [`Could not check the alias: ${errorText(e)}. Saving checks it again.`] })
+      }
+    }, 300)
+    return () => { gone = true; clearTimeout(timer) }
+  }, [key, isNew])
+  return check
+}
+
+function Messages({ errors, warnings, section }: { errors: string[]; warnings: string[]; section: Section }) {
+  const list = [...errors.map((m) => [m, "text-err"]), ...warnings.map((m) => [m, "text-warn"])].filter(([m]) => sectionOf(m) === section)
+  if (!list.length) return null
+  return <ul role="status" className="mt-3 flex flex-col gap-1 text-sm">{list.map(([m, color]) => <li key={m} className={cn("[overflow-wrap:anywhere]", color)}>{m.charAt(0).toUpperCase() + m.slice(1)}</li>)}</ul>
+}
+
+function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
+  row?: AliasRow; saved: Draft; isNew?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; onSaved(row?: AliasRow): void
+}) {
+  const navigate = useNavigate()
+  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved)
+  const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
+  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false)
+  const check = useValidation(draft, isNew), local = localChecks(draft, isNew)
+  // A new form says nothing about its empty name until the person has been at it.
+  const unnamed = isNew && !draft.name.trim()
+  const errors = [...local.errors, ...(check?.errors ?? []).filter((m) => !(unnamed && m.startsWith("name")))], warnings = [...local.warnings, ...(check?.warnings ?? [])]
+
+  const leaving = useRef(false)
+  const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && !leaving.current && currentLocation.pathname + currentLocation.search !== nextLocation.pathname + nextLocation.search)
+  useEffect(() => {
+    if (!dirty) return
+    const warn = (e: BeforeUnloadEvent) => { e.preventDefault() }
+    window.addEventListener("beforeunload", warn)
+    return () => window.removeEventListener("beforeunload", warn)
+  }, [dirty])
+
+  const canSave = !busy && !unnamed && errors.length === 0 && (isNew || dirty)
+  const save = async (e: FormEvent) => {
+    e.preventDefault()
+    if (!canSave) return
+    setBusy(true); setFailed("")
+    try {
+      const body = draftBody(draft)
+      const got = isNew ? await api.lora.createAlias(body) : await api.lora.updateAlias(row!.name, body)
+      const next = got.alias as AliasRow | undefined
+      toast(isNew ? `Created ${body.name}` : `Saved ${body.name}`)
+      onSaved(next)
+      setEdited(null)
+      if (isNew) { leaving.current = true; void navigate(`/models/aliases/${encodeURIComponent(body.name)}`, { replace: true, state: { row: next } }) }
+    } catch (x) {
+      setFailed(errorText(x))
+    } finally {
+      setBusy(false)
+    }
+  }
+  const messages = { errors, warnings }
+  const arena = data.arena?.map((a) => `card ${a.dev} ${a.total_mib} MiB`).join(", ")
+
+  return (
+    <Page title={isNew ? "New alias" : row!.name} note={row ? heading(row.name) : toList} actions={<>
+      {toTry}
+      {row ? <>
+        <Button onClick={() => void navigate(`/models/aliases/new?from=${encodeURIComponent(row.name)}`)}><IconCopyPlus />Duplicate</Button>
+        <Button variant="danger" onClick={() => setRemove(true)}><IconTrash />Delete alias</Button>
+      </> : null}
+    </>}>
+      <Columns side={<TryIt key={row?.name ?? "new"} name={row?.name ?? ""} base={data.base}
+        disabled={!row ? "Create the alias first, then try it here." : tryDisabled(row)} note={dirty ? "This talks to the saved alias. Save to try your changes." : undefined} />}>
+        <form noValidate onSubmit={(e) => void save(e)} className="flex flex-col gap-4">
+          <Panel title="Basics">
+            <div className="grid gap-4 sm:grid-cols-2">
+              {isNew ? (
+                <Field label="Model id" hint="What a client asks for. Letters, digits, - _ and ." className="sm:col-span-2">
+                  {(c) => <Input {...c} autoFocus autoComplete="off" spellCheck={false} placeholder={`${data.base?.replace(/base$/, "") ?? ""}my-mix`} className="font-mono" value={draft.name} onChange={(e) => set({ name: e.target.value })} />}
+                </Field>
+              ) : null}
+              <Field label="Display name">{(c) => <Input {...c} value={draft.display} onChange={(e) => set({ display: e.target.value })} />}</Field>
+              <Field label="Listed" hint={draft.status === "testing" ? "Served, but left out of the model list." : "Clients see it in the model list."}>
+                {(c) => <Select {...c} className="w-full" value={draft.status} onChange={(e) => set({ status: e.target.value === "testing" ? "testing" : "live" })}><option value="live">Live</option><option value="testing">Testing, hidden</option></Select>}
+              </Field>
+              <Field label="Purpose" className="sm:col-span-2">
+                {(c) => <Textarea {...c} rows={1} className="field-sizing-content min-h-9 resize-none py-1.5" value={draft.purpose} onKeyDown={(e) => { if (e.key === "Enter") e.preventDefault() }} onChange={(e) => set({ purpose: e.target.value.replace(/\n/g, " ") })} />}
+              </Field>
+              <Field label="About" className="sm:col-span-2">{(c) => <Textarea {...c} rows={2} className="field-sizing-content min-h-16" value={draft.about} onChange={(e) => set({ about: e.target.value })} />}</Field>
+              <label className="flex items-center gap-3 sm:col-span-2">
+                <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
+                <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
+              </label>
+            </div>
+            <Messages {...messages} section="basics" />
+          </Panel>
+
+          <Panel title="Adapters" note="Applied in this order">
+            <Stack draft={draft} adapters={adapters} set={set} />
+            <Messages {...messages} section="adapters" />
+            {data.r_cap ? <p className="num mt-3 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
+          </Panel>
+
+          <Panel title="Instructions" note="Added to every request">
+            <Textarea aria-label="Instructions" rows={5} className="field-sizing-content max-h-96 min-h-32" maxLength={MAX_INSTRUCTIONS} placeholder="Written as the owner of the alias: how it should behave." value={draft.instructions} onChange={(e) => set({ instructions: e.target.value })} />
+            <p className={cn("num mt-1 text-right text-sm", draft.instructions.length >= MAX_INSTRUCTIONS ? "text-warn" : "text-fg-3")}>{int(draft.instructions.length)} / {int(MAX_INSTRUCTIONS)}</p>
+            <Messages {...messages} section="instructions" />
+          </Panel>
+
+          <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
+
+          {/* It follows the window only while there is something to save; then, on a phone, it keeps clear of the chat button. */}
+          <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-surface px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
+            <div className="min-w-0 flex-1 text-sm">
+              {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
+                : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>
+                : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{errors.some((m) => sectionOf(m) === "other") ? "" : ", marked above"}.</p>
+                : <p className="text-fg-3">{check?.key !== JSON.stringify(draftBody(draft)) ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
+              <Messages {...messages} section="other" />
+            </div>
+            {dirty && !isNew ? <Button variant="ghost" onClick={() => { setEdited(null); setFailed("") }}>Discard changes</Button> : null}
+            <Button type="submit" variant="primary" disabled={!canSave}>{busy ? "Saving…" : isNew ? "Create alias" : "Save alias"}</Button>
+          </div>
+        </form>
+      </Columns>
+      {row ? <Confirm open={remove} onOpenChange={setRemove} title={`Delete ${row.name}?`} description="Requests that name it stop working until the client picks another model." action="Delete alias"
+        onConfirm={async () => { await api.lora.deleteAlias(row.name); leaving.current = true; toast(`Deleted ${row.name}`); onSaved(); void navigate("/models", { replace: true }) }} /> : null}
+      <Confirm open={blocker.state === "blocked"} onOpenChange={(o) => { if (!o) blocker.reset?.() }} title="Leave without saving?" description="Your changes to this alias will be lost." action="Discard changes"
+        onConfirm={() => { leaving.current = true; blocker.proceed?.() }} />
+    </Page>
+  )
+}
+
+function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | undefined; set(patch: Partial<Draft>): void }) {
+  const ids = draft.adapters, rest = (adapters ?? []).filter((a) => inUse(a) && !ids.includes(a.id))
+  const move = (i: number, by: number) => { const next = [...ids]; [next[i], next[i + by]] = [next[i + by], next[i]]; set({ adapters: next }) }
+  const weigh = (id: string, w: number) => set({ weights: { ...draft.weights, [id]: w } })
+  return (
+    <>
+      {ids.length === 0 ? <p className="text-sm text-fg-3">No adapters: the alias answers like the base model, apart from instructions and skills.</p> : (
+        <ol className="divide-y divide-line border-b border-line">
+          {ids.map((id, i) => {
+            const a = adapters?.find((x) => x.id === id), w = draft.weights[id] ?? 1, best = recommendedWeight(id)
+            const facts = a ? [a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
+            return (
+              <li key={id} className="py-2.5 first:pt-0">
+                <div className="flex items-start gap-2">
+                  <span className="num w-5 shrink-0 text-fg-3">{i + 1}.</span>
+                  <span className="min-w-0 flex-1"><span className="font-medium [overflow-wrap:anywhere]">{id}</span><span className="num block text-sm text-fg-3" title={a?.targets}>{facts}</span></span>
+                  <IconButton label={`Move ${id} up`} size="sm" disabled={i === 0} onClick={() => move(i, -1)}><IconArrowUp /></IconButton>
+                  <IconButton label={`Move ${id} down`} size="sm" disabled={i === ids.length - 1} onClick={() => move(i, 1)}><IconArrowDown /></IconButton>
+                  <IconButton label={`Remove ${id}`} size="sm" onClick={() => set({ adapters: ids.filter((x) => x !== id) })}><IconX /></IconButton>
+                </div>
+                {a?.kind === "ucen" ? <p className="mt-1 pl-7 text-sm text-fg-3">No strength setting.</p> : <Strength id={id} value={w} best={best} onChange={(v) => weigh(id, v)} />}
+              </li>
+            )
+          })}
+        </ol>
+      )}
+      <Select aria-label="Add an adapter" className="mt-3 w-full sm:w-auto sm:max-w-full" disabled={!rest.length} value=""
+        onChange={(e) => { const id = e.target.value; if (id) set({ adapters: [...ids, id], weights: { ...draft.weights, [id]: recommendedWeight(id) } }) }}>
+        <option value="">{!adapters ? "Reading the adapter library…" : rest.length ? "Add an adapter…" : "No other adapter to add"}</option>
+        {rest.map((a) => <option key={a.id} value={a.id}>{[a.id, targetsSummary(a.targets)].filter(Boolean).join(": ")}</option>)}
+      </Select>
+    </>
+  )
+}
+
+function Strength({ id, value, best, onChange }: { id: string; value: number; best: number; onChange(v: number): void }) {
+  // The box keeps what is being typed ("0.", "") and settles on leaving it.
+  const [typing, setTyping] = useState<string | null>(null)
+  return (
+    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-7">
+      <span className="text-sm text-fg-2">Strength</span>
+      <input type="range" aria-label={`Strength of ${id}`} min="0" max="2" step="0.05" value={Math.min(2, value)} onChange={(e) => { setTyping(null); onChange(clampWeight(Number(e.target.value))) }} className="h-7 w-40 min-w-24 flex-1 accent-fg sm:max-w-64" />
+      <Input type="number" aria-label={`Strength of ${id}, number`} min="0" max={MAX_WEIGHT} step="0.05" value={typing ?? weightText(value)} className="num h-7.5 w-20 px-2"
+        onChange={(e) => { setTyping(e.target.value); const v = Number.parseFloat(e.target.value); if (Number.isFinite(v)) onChange(clampWeight(v)) }} onBlur={() => setTyping(null)} />
+      {best !== 1 ? (value === best ? <span className="text-sm text-fg-3">Recommended value</span> : <Button variant="ghost" size="sm" onClick={() => { setTyping(null); onChange(best) }}>Use recommended {weightText(best)}</Button>) : null}
+    </div>
+  )
+}
+
+function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors, warnings }: {
+  draft: Draft; saved: Draft; skills: Skill[] | undefined; set(patch: Partial<Draft>): void; setDraft(f: (d: Draft | null) => Draft): void; onLibrary(): void; errors: string[]; warnings: string[]
+}) {
+  const [adding, setAdding] = useState(false)
+  const attached = draft.skills, of = (id: string) => skills?.find((s) => s.id === id)
+  const rest = (skills ?? []).filter((s) => !attached.some((x) => x.id === s.id))
+  const forced = attached.filter((x) => x.force).reduce((n, x) => n + (of(x.id)?.skill_md_bytes ?? 0), 0)
+  return (
+    <Panel title="Skills" note="Read by the model when it needs them">
+      {attached.length === 0 ? <p className="text-sm text-fg-3">No skills attached.</p> : (
+        <ul className="divide-y divide-line border-b border-line">
+          {attached.map((x) => {
+            const s = of(x.id), label = s?.name || x.id
+            return (
+              <li key={x.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 first:pt-0 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
+                <span className="min-w-0"><span className="font-medium [overflow-wrap:anywhere]">{label}</span><span className="num block text-sm text-fg-3">{s ? `SKILL.md ${bytes(s.skill_md_bytes)}` : skills ? "Not in the library" : "Reading the library…"}</span></span>
+                <label className="flex items-center gap-2 text-sm max-sm:order-last max-sm:col-span-2"><Switch label={`Always load ${label}`} checked={x.force} onCheckedChange={(force) => set({ skills: attached.map((y) => (y.id === x.id ? { ...y, force } : y)) })} />Always load</label>
+                <IconButton label={`Detach ${label}`} size="sm" onClick={() => set({ skills: attached.filter((y) => y.id !== x.id) })}><IconX /></IconButton>
+              </li>
+            )
+          })}
+        </ul>
+      )}
+      {forced ? <p className={cn("num mt-2 text-sm", forced > MAX_FORCED_BYTES ? "text-err" : "text-fg-3")}>Always loaded: {bytes(forced)} of {bytes(MAX_FORCED_BYTES)} allowed.</p> : null}
+      <div className="mt-3 flex flex-wrap gap-2">
+        <Select aria-label="Attach a skill" className="min-w-0 max-sm:w-full sm:max-w-88" disabled={!rest.length} value="" onChange={(e) => { if (e.target.value) set({ skills: [...attached, { id: e.target.value, force: false }] }) }}>
+          <option value="">{!skills ? "Reading the skills library…" : rest.length ? "Attach a skill…" : "No other skill in the library"}</option>
+          {rest.map((s) => <option key={s.id} value={s.id}>{s.name || s.id}</option>)}
+        </Select>
+        <Button variant="ghost" onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>
+      </div>
+      <Messages errors={errors} warnings={warnings} section="skills" />
+      {/* Skills added from here are attached to this draft at once. */}
+      <AddSkillSheet open={adding} onOpenChange={setAdding} onAdded={(ids) => {
+        onLibrary()
+        setDraft((d) => { const now = d ?? saved; return { ...now, skills: [...now.skills, ...ids.filter((id) => !now.skills.some((s) => s.id === id)).map((id) => ({ id, force: false }))] } })
+      }} />
+    </Panel>
+  )
+}
