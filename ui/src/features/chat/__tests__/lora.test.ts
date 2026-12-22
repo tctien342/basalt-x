@@ -270,3 +270,18 @@ test("add at 8 bits: the card says it and the request carries it", async () => {
   expect(posts().map((r) => r.body)).toEqual([{ ...ADD, bits: 8 }])
   expect(got.result).toMatchObject({ ok: true, bits: 8, alias: "m-new" })
 })
+
+test("an adapter's status is said with what it means, and changing it asks the user first", async () => {
+  serve(engine({}, () => json({ id: "polish", status: "testing" }), { adapters: [ROW] }))
+  expect((await run("list_adapters", {})).result.adapters[0]).toMatchObject({ status: "live", status_means: expect.stringContaining("accepted"), about: "old words", aliases: ["m-polish", "m-mix"] })
+
+  const no = await run("set_lora", { id: "polish", status: "testing" }, () => false)
+  expect(no.cards.map((c) => c.what)).toEqual(["Mark adapter polish testing (now live)."])
+  expect(no.result).toMatchObject({ declined: true })
+  expect(posts()).toEqual([])
+
+  const yes = await run("set_lora", { id: "polish", status: "testing" })
+  expect(posts().map((r) => r.body)).toEqual([{ status: "testing" }])
+  expect(toolLine("set_lora", '{"id":"polish"}', yes.result).text).toBe("Marked adapter polish testing")
+  expect((await run("set_lora", { id: "polish", status: "planned" })).result.error).toBe("status: testing or live")
+})

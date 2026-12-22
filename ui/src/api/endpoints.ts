@@ -80,6 +80,11 @@ export const url = {
     /** POST to create (no name) or update: `/v1/lora/aliases[/<name>]`. */
     alias: (name?: string) => (name === undefined ? "/v1/lora/aliases" : `/v1/lora/aliases/${encodeURIComponent(name)}`),
     aliasDelete: (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}/delete`,
+    /** POST {id?}: the base model writes about texts from model cards. */
+    describe: () => "/v1/lora/describe",
+    /** GET the "Auto generate" job; POST {description} starts one. */
+    auto: () => "/v1/lora/auto",
+    autoDismiss: () => "/v1/lora/auto/dismiss",
   },
 
   skills: {

@@ -1,6 +1,6 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
 import { Link, useBlocker, useLocation, useNavigate, useSearchParams } from "react-router"
-import { IconArrowDown, IconArrowLeft, IconArrowUp, IconCopyPlus, IconPlus, IconTrash, IconX } from "@tabler/icons-react"
+import { IconArrowDown, IconArrowLeft, IconArrowUp, IconCopyPlus, IconPlus, IconSparkles, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
@@ -12,10 +12,11 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { bytes, familyStem, int } from "@/lib/format"
-import { CopyButton } from "./bits"
+import { AutoDialog } from "./AutoAlias"
+import { CopyButton, StillTesting } from "./bits"
 import {
   copyOf, defaultStrengths, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
-  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
 } from "./domain"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
@@ -29,13 +30,15 @@ export interface EditorProps {
   adapters: Adapter[] | undefined
   skills: Skill[] | undefined
   onSaved(): void
+  /** The server has "Auto generate". */
+  canGenerate?: boolean
 }
 
 const toList = <Link to="/models" className="inline-flex items-center gap-1 rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline"><IconArrowLeft className="size-4" />All aliases</Link>
 /** Beside the title: copy the id, and the way back. */
 const heading = (name: string) => <span className="flex items-center gap-3"><CopyButton text={name} label="Copy model id" className="-ml-2.5" />{toList}</span>
 
-export function AliasEditor({ name, data, adapters, skills, onSaved }: EditorProps) {
+export function AliasEditor({ name, data, adapters, skills, onSaved, canGenerate }: EditorProps) {
   const isNew = name === "new", [params] = useSearchParams(), location = useLocation()
   const polled = data.aliases.find((a) => a.name === name)
   // What a save answered, until the next poll has it too.
@@ -43,7 +46,7 @@ export function AliasEditor({ name, data, adapters, skills, onSaved }: EditorPro
   const row = (just && just.before === stamp ? just.row : polled) ?? (location.state as { row?: AliasRow } | null)?.row
   if (isNew) {
     const from = data.aliases.find((a) => a.name === params.get("from"))
-    return <Form key={`new ${from?.name}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : draftOf()} isNew data={data} adapters={adapters} skills={skills} onSaved={onSaved} />
+    return <Form key={`new ${from?.name}`} saved={from ? copyOf(from, data.aliases.map((a) => a.name)) : draftOf()} isNew canGenerate={canGenerate} data={data} adapters={adapters} skills={skills} onSaved={onSaved} />
   }
   if (!row) {
     return <Page title={name} note={toList}><Panel><Empty title="There is no alias with this name" action={<Link to="/models" className="underline underline-offset-3">Back to the list</Link>}>It may have been deleted or renamed.</Empty></Panel></Page>
@@ -117,14 +120,14 @@ function Messages({ errors, warnings, section }: { errors: string[]; warnings: s
   return <ul role="status" className="mt-3 flex flex-col gap-1 text-sm">{list.map(([m, color]) => <li key={m} className={cn("[overflow-wrap:anywhere]", color)}>{m.charAt(0).toUpperCase() + m.slice(1)}</li>)}</ul>
 }
 
-function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
-  row?: AliasRow; saved: Draft; isNew?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; onSaved(row?: AliasRow): void
+function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, skills, onSaved }: {
+  row?: AliasRow; saved: Draft; isNew?: boolean; canGenerate?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; onSaved(row?: AliasRow): void
 }) {
   const navigate = useNavigate()
   const defaults = defaultStrengths(adapters)
   const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved, defaults)
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
-  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false)
+  const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false), [generate, setGenerate] = useState(false)
   const check = useValidation(draftBody(draft, defaults), isNew), local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
   const unnamed = isNew && !draft.name.trim()
@@ -159,11 +162,22 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
     }
   }
   const messages = { errors, warnings }
+  const makeLive = async () => {
+    try {
+      const got = await api.lora.updateAlias(row!.name, { status: "live" })
+      toast(`${row!.name} is live`)
+      onSaved(got.alias as AliasRow | undefined)
+      setEdited(null)
+    } catch (x) {
+      setFailed(errorText(x))
+    }
+  }
   const arena = data.arena?.map((a) => `card ${a.dev} ${a.total_mib} MiB`).join(", ")
 
   return (
     <Page title={isNew ? "New alias" : row!.name} note={row ? heading(row.name) : toList} actions={<>
       {toTry}
+      {isNew && canGenerate ? <Button onClick={() => setGenerate(true)}><IconSparkles />Auto generate</Button> : null}
       {row ? <>
         <Button onClick={() => void navigate(`/models/aliases/new?from=${encodeURIComponent(row.name)}`)}><IconCopyPlus />Duplicate</Button>
         <Button variant="danger" onClick={() => setRemove(true)}><IconTrash />Delete alias</Button>
@@ -172,6 +186,12 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
       <Columns side={<TryIt key={row?.name ?? "new"} name={row?.name ?? ""} base={data.base}
         disabled={!row ? "Create the alias first, then try it here." : tryDisabled(row)} note={dirty ? "This talks to the saved alias. Save to try your changes." : undefined} />}>
         <form noValidate onSubmit={(e) => void save(e)} className="flex flex-col gap-4">
+          {row?.generated ? (
+            <Panel title="Auto generated" actions={row.status === "testing" ? <Button size="sm" disabled={dirty} title={dirty ? "Save or discard your changes first" : undefined} onClick={() => void makeLive()}>Make live</Button> : undefined}>
+              <p className="text-pretty text-fg-2 [overflow-wrap:anywhere]">{row.generated.why}</p>
+              <p className="mt-1 text-sm text-fg-3 [overflow-wrap:anywhere]">Asked for: {row.generated.request}</p>
+            </Panel>
+          ) : null}
           <Panel title="Basics">
             <div className="grid gap-4 sm:grid-cols-2">
               {isNew ? (
@@ -192,11 +212,15 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
               </label>
             </div>
+            {row?.defaults && Object.keys(row.defaults).length ? (
+              <p className="num mt-3 text-sm text-fg-3">Sampling defaults: {Object.entries(row.defaults).map(([k, v]) => `${k.replace(/_/g, " ")} ${v}`).join(", ")}. A request's own values win.</p>
+            ) : null}
             <Messages {...messages} section="basics" />
           </Panel>
 
           <Panel title="Adapters" note="Applied in this order">
             <Stack draft={draft} adapters={adapters} set={set} />
+            {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} onChange={() => onSaved()} className="mt-3" /> : null}
             <Messages {...messages} section="adapters" />
             {data.r_cap ? <p className="num mt-3 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
           </Panel>
@@ -223,6 +247,7 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
           </div>
         </form>
       </Columns>
+      {generate ? <AutoDialog onClose={() => setGenerate(false)} onStarted={() => { leaving.current = true; onSaved(); void navigate("/models") }} /> : null}
       {row ? <Confirm open={remove} onOpenChange={setRemove} title={`Delete ${row.name}?`} description="Requests that name it stop working until the client picks another model." action="Delete alias"
         onConfirm={async () => { await api.lora.deleteAlias(row.name); leaving.current = true; toast(`Deleted ${row.name}`); onSaved(); void navigate("/models", { replace: true }) }} /> : null}
       <Confirm open={blocker.state === "blocked"} onOpenChange={(o) => { if (!o) blocker.reset?.() }} title="Leave without saving?" description="Your changes to this alias will be lost." action="Discard changes"
@@ -241,7 +266,7 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
         <ol className="divide-y divide-line border-b border-line">
           {ids.map((id, i) => {
             const a = adapters?.find((x) => x.id === id), usual = a?.strength ?? 1, w = draft.weights[id] ?? usual
-            const facts = a ? [a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
+            const facts = a ? [a.status === "testing" && a.kind === "lora" ? "testing" : "", a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
             return (
               <li key={id} className="py-2.5 first:pt-0">
                 <div className="flex items-start gap-2">

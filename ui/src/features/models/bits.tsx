@@ -2,9 +2,11 @@ import { useLayoutEffect, useRef } from "react"
 import { IconCopy } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { IconButton } from "@/components/ui/button"
+import { api } from "@/api/client"
+import { Button, IconButton } from "@/components/ui/button"
 import { toast } from "@/components/ui/toast"
 import { createView } from "@/lib/md"
+import { errorText } from "./domain"
 
 /** Also over plain http, where the clipboard API does not exist. */
 async function copy(text: string): Promise<boolean> {
@@ -28,6 +30,31 @@ export function CopyButton({ text, label, className }: { text: string; label: st
       e.stopPropagation()
       void copy(text).then((ok) => (ok ? toast(`Copied ${text}`) : toast("This browser did not allow copying.", { tone: "err" })))
     }}><IconCopy /></IconButton>
+  )
+}
+
+/** The owner's judgement of adapters, saved at once, with Undo. */
+export async function setStatus(ids: string[], status: "testing" | "live", onChange: () => void): Promise<void> {
+  const put = async (to: "testing" | "live") => {
+    try { for (const id of ids) await api.lora.adapter(id, "set", { status: to }) } finally { onChange() }
+  }
+  try {
+    await put(status)
+    toast(`${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} now ${status === "live" ? "live" : "testing"}`,
+      { action: { label: "Undo", run: () => void put(status === "live" ? "testing" : "live").catch((e) => toast(`Undo failed: ${errorText(e)}`, { tone: "err" })) } })
+  } catch (e) {
+    toast(`Could not change the status: ${errorText(e)}`, { tone: "err" })
+  }
+}
+
+/** Offered where an alias is live and adapters of it are still marked testing. */
+export function StillTesting({ ids, onChange, className }: { ids: string[]; onChange(): void; className?: string }) {
+  if (!ids.length) return null
+  return (
+    <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm", className)}>
+      <p className="text-warn [overflow-wrap:anywhere]">{ids.join(", ")} {ids.length === 1 ? "is" : "are"} still marked testing, so the chat assistant calls {ids.length === 1 ? "it" : "them"} unproven.</p>
+      <Button size="sm" onClick={() => void setStatus(ids, "live", onChange)}>Mark {ids.length === 1 ? ids[0] : "them"} live</Button>
+    </div>
   )
 }
 

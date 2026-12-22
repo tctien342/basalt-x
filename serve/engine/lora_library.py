@@ -274,7 +274,7 @@ def module_facts(engine_file: str) -> dict:
 def changes_text(entry: dict) -> str:
     """`targets` in words: "attention, GDN; 48 layers; rank 16"."""
     if entry.get("kind") == "ucen":
-        return "one direction removed from the residual stream"
+        return "the residual stream (one direction removed)"
     mods = alias_modules(entry)
     words = ", ".join(word for word, names in PARTS if mods & set(names))
     if not words:
