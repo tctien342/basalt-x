@@ -1139,6 +1139,35 @@ bool lora_layer_replicate(int64_t lb, int64_t le, std::string& err, uint64_t* by
     return upload(d, keys, err, bytes);
 }
 
+// whether the pool backs `bit`'s module `key` on device d (the pieces are sorted by offset)
+static bool module_backed(int bit, int d, int key) {
+    const auto off = g_img[bit].off.find(key);
+    const auto di = g_img[bit].dev.find(d);
+    if (off == g_img[bit].off.end() || di == g_img[bit].dev.end()) return false;
+    uint64_t at = off->second;
+    const uint64_t end = at + mod_bytes(*host_module(bit, key));
+    for (const Piece& p : di->second.pieces)
+        if (p.off <= at && at < p.off + p.len) at = p.off + p.len;
+    return at >= end;
+}
+
+uint32_t lora_missing_on(int dev, uint32_t mask, int64_t lb, int64_t le) {
+    if (dev < 0 || dev >= kDevices) return mask & lora_layer_mask(lb, le);
+    std::lock_guard<std::mutex> lk(g_mu);
+    uint32_t missing = 0;
+    for (const auto& kv : g_layout) {
+        const int64_t layer = kv.first % 4096 - 1;
+        if (layer < 0 || layer < lb || layer >= le || is_xkind(kv.first / 4096)) continue;
+        const auto on = g_dev[dev].find(kv.first);
+        for (uint32_t mm = kv.second.mask & mask; mm != 0; mm &= mm - 1) {
+            const int bit = __builtin_ctz(mm);
+            if (on == g_dev[dev].end() || on->second.a[bit] == nullptr || (g_lazy && !module_backed(bit, dev, kv.first)))
+                missing |= 1u << bit;
+        }
+    }
+    return missing;
+}
+
 int64_t lora_scratch_floats(int T) {
     if (g_lazy) return g_boot_layers ? (int64_t) T * (std::max(g_max_r, g_rcap) + 1) : 0;
     return lora_kv_mask() == 0 ? 0 : (int64_t) T * (g_max_r + 1);

@@ -51,10 +51,11 @@ int split_plan(Context& context) {
             }
             const basalt::core::OnDevice on(st->dev);
             st->link_gbps = link_gbps(o.reproducible);
-            if (!basalt::kernels::cvec_replicate(err)) {   // this stage applies the vector on its card
-                basalt::log::warn("basalt generate", "prompt split: off (CUDA%d's control vector: %s)", st->dev, err.c_str());
+            // this stage applies the control vector and ucen on its card
+            if (!basalt::kernels::cvec_replicate(err) || !basalt::kernels::ucen_replicate(err)) {
+                basalt::log::warn("basalt generate", "prompt split: off (CUDA%d: %s)", st->dev, err.c_str());
                 err.clear();
-                off = "the control vector's tables on a tier card";
+                off = "the control vector's or ucen's tables on a tier card";
             }
             if (off == nullptr) pstages.push_back(std::move(st));
         }

@@ -2,6 +2,7 @@
 #include "basalt/core/gpu_mem_info.hpp"
 #include "basalt/model/beside.hpp"
 #include "basalt/core/device_copy.hpp"
+#include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "prompt_read.hpp"
 #include "slot_read.hpp"
@@ -39,6 +40,13 @@ PromptRead::SplitPlan PromptRead::split_plan(int64_t a0, int64_t b0, const char*
     for (int k = 1; k < stages; ++k) {
         PromptStage& st = *rt_.pstages[(size_t) (stages - 1 - k)];
         const int64_t l1 = k + 1 < stages ? cuts[(size_t) k] : rt_.g.n_layers;
+        // a stage computes its layers with the slot's adapters or not at all
+        if (const char* why = adapter_split_refusal(
+                view->lora & basalt::kernels::lora_xl_bits(),
+                basalt::kernels::lora_missing_on(st.dev, view->lora, cuts[(size_t) k - 1], l1))) {
+            decline(std::string(why) + ", CUDA" + std::to_string(st.dev));
+            return plan;
+        }
         const basalt::core::OnDevice on(st.dev);
         uint8_t *w_at = nullptr, *s_at = nullptr, *b_at = nullptr;
         if (!rt_.split_region(st, b0 + 64, pr.chunk, cuts[(size_t) k - 1], l1, w_at, s_at, b_at)) {
@@ -107,6 +115,7 @@ bool PromptRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
     auto give_back_all = [&]() {
         for (PromptStage* st : run) give_back_now(*st);
     };
+    StageSlotState<PromptStage> slot_state;   // the slot's adapters, ucen and rope profile on every stage, for this read
     for (PromptStage* stp : run) {
         PromptStage& st = *stp;
         const basalt::core::OnDevice on(st.dev);
@@ -140,6 +149,7 @@ bool PromptRead::read_split(int64_t a0, int64_t b0, const SplitPlan& plan, bool&
             return false;
         }
         basalt::core::prompt_session_clear(st.ss, rt_.g, (void*) st.stream);
+        slot_state.bind(st, *view, rt_.sp.decision_moe());
     }
     // a part after the start of the context: each stage's layers' state so far, every cell (after the clear),
     // all cards at once

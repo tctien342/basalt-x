@@ -1,5 +1,6 @@
 #include "models/qwen4exp/serve/slot_read.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
@@ -152,6 +153,74 @@ bool check_own_table_split_read() {
     }
     return true;
 }
+
+struct Weights {
+    std::array<float, 4> w{1, 1, 1, 1};
+};
+struct SlotSession {
+    bool ucen = false;
+    uint32_t lora = 0;
+    Weights lora_w;
+    uint8_t rope_prof = 0;
+};
+struct StagePath {
+    bool ucen = false, decision = false;
+    uint32_t lora = 0;
+    float w1 = 1.0f;
+    void set_ucen(bool on) { ucen = on; }
+    void set_lora(uint32_t mask, const float* w) {
+        lora = mask;
+        w1 = w != nullptr ? w[1] : 1.0f;
+    }
+    void set_decision_moe(bool on) { decision = on; }
+};
+struct SplitStage {
+    SlotSession ss;
+    StagePath sp;
+};
+
+bool stage_has(const SplitStage& st, bool ucen, uint32_t lora, float w1, int rope, bool decision) {
+    return st.ss.ucen == ucen && st.sp.ucen == ucen && st.ss.lora == lora && st.sp.lora == lora &&
+           st.ss.lora_w.w[1] == w1 && st.sp.w1 == w1 && st.ss.rope_prof == rope && st.sp.decision == decision;
+}
+
+// Every stage of a split read computes with the slot's adapters, weights, ucen and rope profile, and keeps none of
+// them for the next read, whether the read ends well or fails; a slot whose adapters a stage cannot run is refused.
+bool check_stage_slot_state() {
+    using namespace basalt::models::qwen4exp::serve;
+    SplitStage stages[2];
+    SlotSession slot;
+    slot.ucen = true;
+    slot.lora = 6;
+    slot.lora_w.w[1] = 0.25f;
+    slot.rope_prof = 1;
+    for (int success : {0, 1}) {
+        const auto read = [&] {
+            StageSlotState<SplitStage> bound;
+            for (SplitStage& st : stages) {
+                bound.bind(st, slot, true);
+                if (!stage_has(st, true, 6, 0.25f, 1, true)) return false;
+                if (success == 0) return false;   // the read fails with only some stages bound
+            }
+            return true;
+        };
+        if (read() != (success != 0)) return false;
+        for (const SplitStage& st : stages)
+            if (!stage_has(st, false, 0, 1.0f, 0, false)) {
+                std::fprintf(stderr, "success=%d: a stage keeps the slot's state\n", success);
+                return false;
+            }
+    }
+    const char* expert = adapter_split_refusal(2, 0);
+    const char* missing = adapter_split_refusal(0, 4);
+    if (adapter_split_refusal(0, 0) != nullptr || expert == nullptr || missing == nullptr ||
+        std::string(expert).find("routed-expert") == std::string::npos ||
+        std::string(missing).find("no tables") == std::string::npos) {
+        std::fprintf(stderr, "adapter refusal\n");
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 // Model the row address at capture time, not the contents of the position table.
@@ -162,6 +231,7 @@ int main() {
         return 1;
     }
     if (!check_own_table_split_read()) return 1;
+    if (!check_stage_slot_state()) return 1;
     constexpr int offset = 64, cell = 7;
     for (int window : {0, 1}) for (int own : {0, 1}) for (int success : {0, 1}) {
         int base = 0, selections = 0, windows = 0, prompts = 0, row = -1;

@@ -151,6 +151,7 @@ public:
     /// (`mmq::Product::tiling`), the CPU and peer shares are off and the LoRA hooks take the row kernels at any T
     /// (`lora_window_path`), so a row computes the same bits whatever else is in the run.  A run of 1024 rows or more (NVFP4 experts) is not covered; the pass keeps below it (`mmq::kMmqOnlyRows`).
     void set_decision_moe(bool on) { decision_moe_ = on; }
+    bool decision_moe() const { return decision_moe_; }
 
     /// The next `run()` (once; cleared by it, also when it fails) reads as this piece instead of the stage's whole layer
     /// range: layers [p.lb, p.le), with `p.in` as its input rows when set.  It never hands a chunk to the next stage, never
