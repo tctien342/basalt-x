@@ -12,10 +12,14 @@ export const STORAGE_KEYS = {
 export type ThemeChoice = "auto" | "light" | "dark"
 export type NotesSort = "updated" | "hits" | "created"
 
-/** basalt.chat.v1 — the persisted conversation (vanilla chat.js shape). */
+/** basalt.chat.v1 — the persisted conversation (≈200 msgs, the chat task caps it).
+    Messages are UIMessage-shaped ({id, role, parts}); the old vanilla wire shape
+    ({role, content, tool_calls}) migrates on load (features/chat/chatStore). */
 export interface ChatV1Message {
+  id?: string
   role: string
-  content: string
+  content?: string
+  parts?: unknown[]
   [extra: string]: unknown
 }
 export interface ChatV1 {
