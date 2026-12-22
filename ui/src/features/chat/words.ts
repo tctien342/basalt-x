@@ -75,8 +75,9 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       r.state === "running" ? `Adapter ${id} is still being added` : `Added adapter ${id}${r.alias ? `, to try as ${String(r.alias)}` : ""}`]
     case "set_lora": {
       const bits = isObj(r.new) && isObj(r.old) && r.new.bits !== r.old.bits ? r.new.bits : undefined
+      const status = isObj(r.new) && isObj(r.old) && r.new.status !== r.old.status ? r.new.status : undefined
       return ["Changing an adapter", `change adapter ${id}`, r.state === "running" ? `Adapter ${id} is still being converted`
-        : bits ? `Switched adapter ${id} to ${String(bits)}-bit` : `Changed adapter ${id}`]
+        : bits ? `Switched adapter ${id} to ${String(bits)}-bit` : status ? `Marked adapter ${id} ${String(status)}` : `Changed adapter ${id}`]
     }
     case "remove_lora": return ["Removing an adapter", `remove adapter ${id}`, r.state === "running" ? `Adapter ${id} is still being removed` : `Removed adapter ${id}`]
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]

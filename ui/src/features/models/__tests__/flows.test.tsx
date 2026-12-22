@@ -191,6 +191,39 @@ describe("libraries", () => {
   })
 })
 
+describe("status and auto generate", () => {
+  it("switches an adapter between live and testing", async () => {
+    open("/models/adapters")
+    const group = await screen.findByRole("group", { name: "Status of stem" })
+    expect(within(group).getByRole("button", { name: "Live" }).getAttribute("aria-pressed")).toBe("true")
+    await click(within(group).getByRole("button", { name: "Testing" }))
+    await waitFor(() => expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { status: "testing" } }]))
+  })
+  it("starts a job from the new-alias form, follows it and makes the alias live", async () => {
+    const usual = globalThis.fetch, made = row("m-sea", { status: "testing", adapters: ["stem"], generated: { at: "", why: "Because.", request: "the sea" } })
+    let job = null as Record<string, unknown> | null
+    globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+      if (path === "/v1/lora/aliases" && init.method !== "POST") return json({ ...ALIASES, aliases: [...ALIASES.aliases, ...(job ? [made] : [])] })
+      if (path !== "/v1/lora/auto") return usual(path, init)
+      if (init.method === "POST") {
+        writes.push({ path, body: JSON.parse(String(init.body)) })
+        job = { id: "j1", state: "done", step: "trying test prompt 3 of 3", steps: [], error: null, description: "the sea", alias: "m-sea", why: "Because.", warnings: [], tests: [{ prompt: "Tide?", reply: "Water." }] }
+      }
+      return json({ job })
+    }) as typeof fetch
+    const router = open("/models/aliases/new")
+    await click(await screen.findByRole("button", { name: "Auto generate" }))
+    type(await screen.findByLabelText("What the alias is for"), "the sea")
+    await click(button("Confirm"))
+    await waitFor(() => expect(router.state.location.pathname).toBe("/models"))
+    expect(writes[0]).toEqual({ path: "/v1/lora/auto", body: { description: "the sea" } })
+    const strip = await screen.findByRole("region", { name: "Auto generate" })
+    await within(strip).findByText("Because.")
+    await click(await within(strip).findByRole("button", { name: "Make live" }))
+    await waitFor(() => expect(writes[1]).toEqual({ path: "/v1/lora/aliases/m-sea", body: { status: "live" } }))
+  })
+})
+
 describe("try it", () => {
   it("joins the streamed pieces and reports a stream error", async () => {
     const sse = (...chunks: object[]) => new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n")

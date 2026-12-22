@@ -67,6 +67,7 @@ function Row({ a, data }: { a: AliasRow; data: AliasesData }) {
           <CopyButton text={a.name} label="Copy model id" className="-my-1 opacity-60 hover:opacity-100" />
         </span>
         {display ? <span className="block text-sm text-fg-3">{display}</span> : null}
+        {a.generated ? <Badge title={a.generated.why}>Auto generated</Badge> : null}
       </td>
       <td className="py-2 pr-3 text-sm text-fg-2 max-md:order-3 max-md:col-span-2 max-md:block max-md:p-0 max-md:pt-1"><span className="line-clamp-2" title={purpose}>{purpose || <span className="text-fg-3">–</span>}</span></td>
       <td className="py-2 pr-3 max-md:order-4 max-md:col-span-2 max-md:block max-md:p-0 max-md:pt-1.5"><MadeOf a={a} /></td>

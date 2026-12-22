@@ -134,6 +134,12 @@ export interface Api {
     deleteAlias(name: string): Promise<NotesBatchResult>
     /** POST /v1/lora/aliases/test-prompts. */
     testPrompts(body: Record<string, unknown> & { n?: number }): Promise<unknown>
+    /** POST /v1/lora/describe — 202 with the queued ids. */
+    describe(body: { id?: string }): Promise<unknown>
+    /** GET /v1/lora/auto — {job} or {job: null}. */
+    auto(): Promise<unknown>
+    startAuto(body: { description: string }): Promise<unknown>
+    dismissAuto(): Promise<unknown>
   }
 
   skills: {
@@ -361,6 +367,10 @@ export function createApi(options: ApiClientOptions = {}): Api {
       updateAlias: (name, body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(name), body),
       deleteAlias: (name) => post<NotesBatchResult>(url.lora.aliasDelete(name)),
       testPrompts: (body) => post(url.lora.aliasTestPrompts(), body),
+      describe: (body) => post(url.lora.describe(), body),
+      auto: () => get(url.lora.auto()),
+      startAuto: (body) => post(url.lora.auto(), body),
+      dismissAuto: () => post(url.lora.autoDismiss()),
     },
 
     skills: {

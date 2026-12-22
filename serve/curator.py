@@ -4,7 +4,8 @@ before they enter the store.
 internal_take_notes (`Notes.submit`) validates each note's bounds, slug and kind, merges an exact or near duplicate of a live
 note into it without a model call, and queues the rest as `processing`. This daemon worker thread takes what is
 pending (up to BATCH notes per call, oldest first; one whose call could not be read is offered again after RETRY_S
-seconds) and asks the BASE model (`svc.model`, never a LoRA alias; thinking EFFORT, temperature TEMPERATURE, the reply held to
+seconds) and asks the model (the alias of the notes setting "curator-model" while the server serves it, else the base
+alias `svc.model`: `model_of`; thinking EFFORT, temperature TEMPERATURE, the reply held to
 SCHEMA by the engine's grammar, through the bridge's own /v1/chat/completions `dream.http_ask`: the call joins the
 normal request queue like any other, no priority and no idle wait) to accept (normalised category/title/text/kind/tags,
 the category a project, `general` or `global`, never a retired one),
@@ -62,9 +63,18 @@ SCHEMA = {
 }
 
 
+def model_of(svc, wanted: str | None) -> str:
+    """The alias a curator call names: `wanted` when this server serves it now, else the model's base name."""
+    if wanted:
+        v = svc.variants().get(wanted)
+        if v is not None and v.refused is None:
+            return wanted
+    return svc.model
+
+
 class Curator:
     """`store`: the Notes store. `ask(messages, schema, cancel) -> str | {"content", "usage"}`: one
-    chat completion on the base alias through the bridge (dream.http_ask); `clock` is time.time (injectable).
+    chat completion on the curator's alias through the bridge (dream.http_ask); `clock` is time.time (injectable).
     `start()` runs the worker thread; `wake()` asks it to look now (internal_take_notes calls it through `store.on_inbox`);
     `drain()` works off everything eligible now and returns the summary of each call."""
 

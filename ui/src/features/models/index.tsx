@@ -11,7 +11,8 @@ import { usePoll, type UsePollResult } from "@/lib/usePoll"
 import { AdaptersView } from "./Adapters"
 import { AliasEditor } from "./AliasEditor"
 import { AliasList } from "./AliasList"
-import { errorText, isMissing, isRunning, type AdaptersData, type AliasesData, type SkillsData } from "./domain"
+import { AutoDialog, AutoStrip } from "./AutoAlias"
+import { errorText, isMissing, isRunning, type AdaptersData, type AliasesData, type AutoJob, type SkillsData } from "./domain"
 import { SkillsView } from "./Skills"
 
 type View = "aliases" | "adapters" | "skills"
@@ -19,19 +20,27 @@ type View = "aliases" | "adapters" | "skills"
 export default function ModelsPage() {
   const { section, name } = useParams(), navigate = useNavigate()
   const view: View = section === "adapters" || section === "skills" ? section : "aliases"
-  const running = useRef(false), [adding, setAdding] = useState(false)
+  const running = useRef(false), [adding, setAdding] = useState(false), [retry, setRetry] = useState<string | null>(null)
   const aliases = usePoll("models-aliases", async () => (await api.lora.aliases()) as unknown as AliasesData, { intervalMs: 10_000 })
   const adapters = usePoll("models-adapters", async () => {
     const got = (await api.lora.list()) as unknown as AdaptersData
-    running.current = isRunning(got.operation)
+    running.current = isRunning(got.operation) || !!got.describing?.length
     return got
   }, { intervalMs: () => (running.current ? 1000 : 5000) })
+  // The job runs on the server: an older one answers 404 and there is nothing to show.
+  const generating = useRef(false)
+  const auto = usePoll("models-auto", async () => {
+    const got = ((await api.lora.auto()) as { job: AutoJob | null }).job
+    if (generating.current && got?.state !== "running") aliases.refresh()
+    generating.current = got?.state === "running"
+    return got
+  }, { intervalMs: () => (generating.current ? 1500 : 10_000) })
   const skills = usePoll("models-skills", async () => (await api.skills.list()) as unknown as SkillsData, { intervalMs: 10_000 })
-  const refresh = () => { aliases.refresh(); adapters.refresh(); skills.refresh() }
+  const refresh = () => { aliases.refresh(); adapters.refresh(); skills.refresh(); auto.refresh() }
 
   if (section === "aliases" && name) {
     if (!aliases.data) return <Page title={name === "new" ? "New alias" : name}><Waiting feed={aliases} /></Page>
-    return <AliasEditor key={name} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} onSaved={refresh} />
+    return <AliasEditor key={name} name={name} data={aliases.data} adapters={adapters.data?.adapters} skills={skills.data?.skills} onSaved={refresh} canGenerate={auto.data !== undefined} />
   }
 
   const feed: UsePollResult<unknown> = view === "adapters" ? adapters : view === "skills" ? skills : aliases
@@ -39,7 +48,10 @@ export default function ModelsPage() {
     : view === "adapters" ? <Button variant="primary" disabled={!adapters.data} onClick={() => setAdding(true)}><IconPlus />Add adapter</Button>
     : <Button variant="primary" disabled={!skills.data} onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>
   let body: ReactNode = <Waiting feed={feed} />
-  if (view === "aliases" && aliases.data) body = <AliasList data={aliases.data} />
+  if (view === "aliases" && aliases.data) body = <div className="flex flex-col gap-3">
+    {auto.data ? <AutoStrip key={auto.data.id} job={auto.data} aliases={aliases.data} adapters={adapters.data?.adapters} onChange={refresh} onRetry={setRetry} /> : null}
+    <AliasList data={aliases.data} />
+  </div>
   if (view === "adapters" && adapters.data) body = <AdaptersView data={adapters.data} aliases={aliases.data} onChange={refresh} adding={adding} setAdding={setAdding} />
   if (view === "skills" && skills.data) body = <SkillsView skills={skills.data.skills} onChange={refresh} adding={adding} setAdding={setAdding} />
 
@@ -52,6 +64,7 @@ export default function ModelsPage() {
       ]} />
       {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
       {body}
+      {retry !== null ? <AutoDialog first={retry} onClose={() => setRetry(null)} onStarted={() => { setRetry(null); auto.refresh() }} /> : null}
     </Page>
   )
 }

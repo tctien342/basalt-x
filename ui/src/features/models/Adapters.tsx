@@ -1,21 +1,22 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from "react"
 import { Link } from "react-router"
-import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconPencil, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
-import { Field, Input } from "@/components/ui/fields"
+import { Field, Input, Textarea } from "@/components/ui/fields"
 import { Confirm, Menu, Modal, Sheet, type MenuItem } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes, familyStem } from "@/lib/format"
 import {
-  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
-  targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
+  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
+  targetsSummary, undescribed, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
+import { setStatus } from "./bits"
 import { Strength } from "./Strength"
 import { BITS_SENTENCE, BitsChoice, TableBits } from "./TableBits"
 
@@ -24,6 +25,8 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
 }) {
   const [mode, setMode] = useState<"used" | "all">("used"), [update, setUpdate] = useState<Adapter | null>(null), [dismissed, setDismissed] = useState<number | null>(null)
   const [weigh, setWeigh] = useState<Adapter | null>(null), [drop, setDrop] = useState<Adapter | null>(null)
+  const [word, setWord] = useState<string | null>(null), worded = data.adapters.find((a) => a.id === word)
+  const writing = data.describing ?? null, blank = writing ? undescribed(data.adapters) : []
   // by id: the dialog follows the readings while the engine converts
   const [sizing, setSizing] = useState<string | null>(null), sized = data.adapters.find((a) => a.id === sizing)
   const seats = seatsLine(data.seats)
@@ -39,6 +42,9 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       toast(`Could not ${verb} ${a.id}: ${errorText(e)}`, { tone: "err" })
     }
   }
+  const describe = async () => {
+    try { await api.lora.describe({}); onChange() } catch (e) { toast(`Could not write descriptions: ${errorText(e)}`, { tone: "err" }) }
+  }
   const check = async () => {
     try { await api.lora.check(); setDismissed(null); onChange() } catch (e) { toast(`Could not check for updates: ${errorText(e)}`, { tone: "err" }) }
   }
@@ -50,7 +56,12 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Segmented<"used" | "all"> label="Which adapters" value={mode} onChange={setMode} options={[{ value: "used", label: "In use", count: used.length }, { value: "all", label: "All", count: data.adapters.length }]} />
         <p className="text-sm text-fg-3">{[seats, updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
-        <Button size="sm" className="ml-auto" disabled={busy} onClick={() => void check()}>Check for updates</Button>
+        {blank.length || writing?.length ? (
+          <Button size="sm" className="ml-auto" disabled={!!writing?.length} onClick={() => void describe()}>
+            {writing?.length ? `Writing ${writing.length} ${writing.length === 1 ? "description" : "descriptions"}…` : `Describe ${blank.length} ${blank.length === 1 ? "adapter" : "adapters"}`}
+          </Button>
+        ) : null}
+        <Button size="sm" className={cn(!(blank.length || writing?.length) && "ml-auto")} disabled={busy} onClick={() => void check()}>Check for updates</Button>
       </div>
       {rows.length === 0 ? (
         <Panel><Empty icon={<IconStack2 />} title={data.adapters.length ? "No adapter is in use" : "The library is empty"}>{data.adapters.length ? "All shows the planned and removed ones." : "Add an adapter from Hugging Face to build aliases with it."}</Empty></Panel>
@@ -61,7 +72,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
               <tr className="border-b border-line">
                 <th className="py-2.5 pr-3 pl-4 font-normal">Adapter and what it is for</th>
                 <th className="w-44 py-2.5 pr-3 font-normal xl:w-60">Source</th>
-                <th className="w-32 py-2.5 pr-3 font-normal">State</th>
+                <th className="w-40 py-2.5 pr-3 font-normal">State</th>
                 <th className="w-40 py-2.5 pr-3 text-right font-normal" title="What its tables take on card 0, which holds all of them">Size on card 0</th>
                 <th className="w-24 py-2.5 pr-3 font-normal max-xl:hidden">Last used</th>
                 <th className="w-40 py-2.5 pr-3 font-normal xl:w-56">Used by</th>
@@ -69,7 +80,8 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
               </tr>
             </thead>
             <tbody className="divide-y divide-line max-lg:block">
-              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
+              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}
+                onWords={() => setWord(a.id)} onStatus={(status) => void setStatus([a.id], status, onChange)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
             </tbody>
           </table>
         </Panel>
@@ -79,6 +91,8 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
         description={`From ${shortRev(update.revision)} to ${shortRev(update.update.latest)}. The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails, the old version stays.`}
         onConfirm={async () => { await api.lora.adapter(update.id, "update"); setDismissed(null); onChange() }} /> : null}
       {weigh ? <StrengthModal a={weigh} onClose={() => setWeigh(null)} onSaved={onChange} /> : null}
+      {worded ? <AboutModal key={worded.id} a={worded} canWrite={!!writing && worded.source.type === "hf" && inUse(worded)} writing={!!writing?.includes(worded.id)}
+        failed={data.describe_errors?.[worded.id]} onClose={() => setWord(null)} onSaved={onChange} /> : null}
       {sized ? <TableBits key={sized.id} a={sized} operation={data.operation} onClose={() => setSizing(null)} onStarted={() => { setDismissed(null); onChange() }} /> : null}
       {drop ? <RemoveDialog a={drop} onClose={() => setDrop(null)} onStarted={() => { setDismissed(null); onChange() }} /> : null}
     </div>
@@ -115,6 +129,29 @@ function StrengthModal({ a, onClose, onSaved }: { a: Adapter; onClose(): void; o
   )
 }
 
+/** What the adapter is for, as the console and the chat assistant say it. */
+function AboutModal({ a, canWrite, writing, failed, onClose, onSaved }: { a: Adapter; canWrite: boolean; writing: boolean; failed?: string; onClose(): void; onSaved(): void }) {
+  // null: untouched, so a text the model writes shows up here
+  const [typed, setTyped] = useState<string | null>(null), [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const value = typed ?? a.about
+  const run = async (work: () => Promise<unknown>, after: () => void) => {
+    setBusy(true); setError("")
+    try { await work(); onSaved(); after() } catch (e) { setError(errorText(e)) } finally { setBusy(false) }
+  }
+  return (
+    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title={`Description of ${a.id}`} description="One or two plain sentences. The chat assistant reads it to decide when to use the adapter."
+      footer={<>
+        {canWrite ? <Button className="mr-auto" disabled={busy || writing} onClick={() => void run(() => api.lora.describe({ id: a.id }), () => setTyped(null))}>{writing ? "Writing…" : "Write from the model card"}</Button> : null}
+        <Button onClick={onClose} disabled={busy}>Cancel</Button>
+        <Button variant="primary" disabled={busy || value.trim() === a.about} onClick={() => void run(() => api.lora.adapter(a.id, "set", { about: value.trim() }), onClose)}>Save description</Button>
+      </>}>
+      <Textarea aria-label={`Description of ${a.id}`} autoFocus rows={4} maxLength={MAX_ABOUT} className="field-sizing-content min-h-24" value={value} onChange={(e) => setTyped(e.target.value)} />
+      {failed && !writing ? <p role="alert" className="mt-2 text-sm text-err">Could not write it: {failed}</p> : null}
+      {error ? <p role="alert" className="mt-2 text-sm text-err">{error}</p> : null}
+    </Modal>
+  )
+}
+
 /** Names the aliases that go with the adapter; when the server expects others, it shows those and asks again. */
 function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; onStarted(): void }) {
   const [aliases, setAliases] = useState(a.aliases)
@@ -137,14 +174,15 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
   )
 }
 
-function Row({ a, busy, base, hidden, onUpdate, onStrength, onBits, onRemove, onAct }: {
-  a: Adapter; busy: boolean; base: string | null | undefined; hidden: boolean; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
+function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpdate, onStrength, onBits, onRemove, onAct }: {
+  a: Adapter; busy: boolean; base: string | null | undefined; hidden: boolean; writing: boolean; failed: string | undefined; onWords(): void; onStatus(status: "testing" | "live"): void; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
   const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
   const items: (MenuItem | null)[] = [
     ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),
     ...(canUnload(a) ? [{ label: "Unload from the card", icon: <IconPlayerEject />, disabled: busy, onSelect: () => onAct(a, "unload") }] : []),
+    ...(a.kind === "lora" ? [{ label: "Edit description…", icon: <IconPencil />, onSelect: onWords }] : []),
     ...(a.kind === "lora" ? [{ label: "Default strength…", icon: <IconAdjustmentsHorizontal />, disabled: busy, onSelect: onStrength }] : []),
     ...(a.bits_choice ? [{ label: "16-bit or 8-bit…", icon: <IconBinary />, onSelect: onBits }] : []),
     ...(url ? [{ label: "Open on Hugging Face", icon: <IconExternalLink />, onSelect: () => { window.open(url, "_blank", "noopener,noreferrer") } }] : []),
@@ -159,7 +197,8 @@ function Row({ a, busy, base, hidden, onUpdate, onStrength, onBits, onRemove, on
         <span className="font-medium [overflow-wrap:anywhere]">{a.id}</span>
         {a.bits === 8 ? <Badge className="ml-2">8-bit</Badge> : null}
         {a.about ? <span className="mt-0.5 block text-sm text-pretty text-fg-2">{a.about}</span> : null}
-        {a.targets ? <span className="block text-sm text-fg-3" title={a.targets}>Changes {targetsSummary(a.targets)}{a.license ? `, licence ${a.license}` : ""}</span> : null}
+        {writing ? <span role="status" className="mt-0.5 block text-sm text-fg-3">Writing the description…</span> : failed && !a.about ? <span className="mt-0.5 block text-sm text-err [overflow-wrap:anywhere]">No description: {failed}</span> : null}
+        {a.targets ? <span className="block text-sm text-fg-3" title={a.targets}>Changes {a.changes || targetsSummary(a.targets)}{a.license ? `, licence ${a.license}` : ""}</span> : null}
         {typeof a.strength === "number" ? <span className="num block text-sm text-fg-3">Default strength {weightText(a.strength)}</span> : null}
       </td>
       {cell("Source", <>
@@ -168,7 +207,13 @@ function Row({ a, busy, base, hidden, onUpdate, onStrength, onBits, onRemove, on
       </>)}
       {cell("State", <>
         <Status tone={state.tone}>{state.word}</Status>
-        {hidden ? <Badge tone="warn" className="mt-0.5" title="Its aliases are left out of the model list">Hidden, testing</Badge> : null}
+        {a.kind === "lora" && inUse(a) ? (
+          <span className="mt-1 block">
+            <Segmented<"testing" | "live"> label={`Status of ${a.id}`} value={a.status === "live" ? "live" : "testing"} onChange={(v) => { if (v !== a.status) onStatus(v) }}
+              options={[{ value: "testing", label: "Testing" }, { value: "live", label: "Live" }]} />
+          </span>
+        ) : null}
+        {hidden ? <Badge tone="warn" className="mt-0.5" title="Its aliases are left out of the model list">Hidden from the list</Badge> : null}
         {a.engine.pinned ? <span className="block text-fg-3">Pinned there</span> : null}
         {a.engine.state === "no seat" && inUse(a) ? <span className="block text-fg-3">Takes one when used</span> : null}
         {a.update.error ? <span className="block text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}

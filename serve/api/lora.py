@@ -8,10 +8,18 @@ only) and reads the body.
     POST /v1/lora/<id>/update             update to the checked latest commit (background, 202)
     POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?, strength?, about?, bits?}: fetch, audit, add
                                           and canary (background, 202)
-    POST /v1/lora/<id>/set                {strength?, about?, bits?}: the default strength (0..4) and about text, now
-                                          (200 and {id, strength, about, aliases: [whose effective weight changed]}); `bits` 16 or 8
+    POST /v1/lora/<id>/set                {strength?, about?, status?, bits?}: the default strength (0..4), about text and
+                                          status ("testing" or "live"), now (200 and {id, strength, about, status, aliases:
+                                          [whose effective weight changed]}); `bits` 16 or 8
                                           other than the adapter's: converted from its files on disk (background, 202, kind "convert";
-                                          strength and about still apply now), 409 for ucen and routed-expert adapters
+                                          strength, about and status still apply now), 409 for ucen and routed-expert adapters
+    POST /v1/lora/describe                {id?}: the base model writes the about text of one adapter from its model card
+                                          (again), or of every served one that has none (background; 202 {describing: [ids]};
+                                          GET /v1/lora shows `describing` and `describe_errors`)
+    GET  /v1/lora/auto                    {job}: the running or last "Auto generate" (null: none)
+    POST /v1/lora/auto                    {description}: the base model makes a testing alias from it (background, 202 {job};
+                                          409 while one runs)
+    POST /v1/lora/auto/dismiss            forget the finished job (the alias stays)
     POST /v1/lora/<id>/remove             {aliases?: [names]}: retire, drop from the registry, move the files to .removed/ (background,
                                           202); 409 and `aliases` unless the body names exactly the aliases that use it
     POST /v1/lora/<id>/load | /unload     `LORA LOAD|UNLOAD` now (200 and the engine's reply)
@@ -35,6 +43,7 @@ from serve.engine.lora_library import Busy, Conflict, Refused
 
 PREFIX = "/v1/lora"
 OWN_WHAT = "the LoRA adapters and model aliases can be changed"
+NO_WRITER = "this server writes no descriptions or aliases"
 ADAPTER = re.compile(r"/v1/lora/([A-Za-z0-9_-]+)/(update|load|unload|set|remove)")
 ALIAS = re.compile(r"/v1/lora/aliases/([A-Za-z0-9._-]+)(?:/(delete))?")
 
@@ -57,11 +66,13 @@ def _op(op: dict | None) -> dict | None:
 
 def get(svc, path: str, query: dict) -> tuple[int, dict]:
     lib = _library(svc)
-    if path not in (PREFIX, PREFIX + "/aliases"):
+    if path not in (PREFIX, PREFIX + "/aliases", PREFIX + "/auto"):
         return _error(404, "not found")
     if lib is None:
         return _error(404, 'this model has no LoRA library (its entry needs "lora_registry")')
     try:
+        if path == PREFIX + "/auto":
+            return (200, {"job": lib.writer.job()}) if lib.writer else _error(404, NO_WRITER)
         if path == PREFIX + "/aliases":
             return 200, lib.aliases()
         return 200, _op_free(lib.describe())
@@ -71,6 +82,22 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
 
 def _op_free(d: dict) -> dict:
     return {**d, "operation": _op(d.get("operation"))}
+
+
+def _writer_post(writer, path: str, req: dict) -> tuple[int, dict]:
+    if writer is None:
+        return _error(404, NO_WRITER)
+    if path == PREFIX + "/describe":
+        ident = req.get("id")
+        if set(req) - {"id"} or not isinstance(ident, (str, type(None))):
+            raise Refused("send nothing, or the id of one adapter")
+        return 202, {"describing": writer.describe(ident)}
+    if path == PREFIX + "/auto":
+        if set(req) - {"description"}:
+            raise Refused("send only description")
+        return 202, {"job": writer.generate(req.get("description"))}
+    writer.dismiss()
+    return 200, {"job": None}
 
 
 def post(svc, path: str, req: dict) -> tuple[int, dict]:
@@ -84,6 +111,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             if set(req) - {"repo", "id", "revision", "subfolder", "file", "alias", "strength", "about", "bits"}:
                 raise Refused("send repo, id and optionally revision, subfolder, file, alias, strength, about, bits")
             return 202, {"operation": _op(lib.add(req))}
+        if path in (PREFIX + "/describe", PREFIX + "/auto", PREFIX + "/auto/dismiss"):
+            return _writer_post(lib.writer, path, req)
         if path == PREFIX + "/aliases":
             return 200, {"alias": lib.create_alias(req)}
         if path == PREFIX + "/aliases/validate":

@@ -170,9 +170,9 @@ def mini_python(text: str) -> dict:
 
 
 MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "near": float,
-                   "dream": dict}
+                   "dream": dict, "curator-model": str}
 MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 16, "pool": "mean", "fusion": "sum",
-                       "weight": 0.7, "max-notes": 5000, "near": 0.72, "dream": None}   # the retrieval eval's pick: sum fusion, vector share 0.7 (gates/notes_eval.py); the layer: the W0 probe on Qwen4 (labelled note pairs, mean pool) found layer 16 best, d' 3.23 (layer 20: 3.07, layer 32: 2.60); `near`: notes.NEAR_HINT, that probe's cut (another model or layer needs its own)
+                       "weight": 0.7, "max-notes": 5000, "near": 0.72, "dream": None, "curator-model": None}   # the retrieval eval's pick: sum fusion, vector share 0.7 (gates/notes_eval.py); the layer: the W0 probe on Qwen4 (labelled note pairs, mean pool) found layer 16 best, d' 3.23 (layer 20: 3.07, layer 32: 2.60); `near`: notes.NEAR_HINT, that probe's cut (another model or layer needs its own)
 
 
 DREAM_DEFAULTS = {"window": "01:00-06:00", "tz": "Asia/Ho_Chi_Minh", "idle-min": 20}
@@ -205,7 +205,8 @@ def dream_config(value: dict) -> dict:
 def mini_notes(text: str) -> dict:
     """--mini-tools-notes: the note store's settings as a JSON object, defaults filled in, keys with underscores. `layer`:
     the engine's embed layer (0 = the last), `pool`: last or mean, `fusion`: rrf or sum, `weight`: the vector share of sum,
-    `near`: the cosine from which two notes are near (the page hint and the dream's cross-category pairs)."""
+    `near`: the cosine from which two notes are near (the page hint and the dream's cross-category pairs), `curator-model`:
+    the alias the note curator asks (the base model when it is not set or the server does not serve it)."""
     try:
         value = json.loads(text)
     except ValueError as e:

@@ -22,6 +22,10 @@ export interface AliasRow {
   looped: boolean
   routing_mode: string
   served: boolean
+  /** Sampling a request of this alias uses when it names none. */
+  defaults?: Record<string, number | string>
+  /** Set on an alias "Auto generate" made. */
+  generated?: { at: string; why: string; request: string } | null
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
@@ -34,6 +38,8 @@ export interface Adapter {
   about: string
   source: { type?: string | null; repo?: string | null; subfolder?: string }
   targets: string
+  /** `targets` in words: "attention, GDN; 48 layers; rank 16". */
+  changes?: string
   engine_bytes: number | null
   revision: string
   rank: number | null
@@ -56,7 +62,20 @@ export interface Adapter {
   update: { available: boolean; latest: string | null; error: string | null }
 }
 export interface Operation { id: number; kind: string; adapter: string; state: string; step: string; steps: string[]; error: string | null; finished: string | null }
-export interface AdaptersData { adapters: Adapter[]; operation: Operation | null; engine_up: boolean; checked_at: string | null; seats?: { total: number | null; used: number | null } }
+export interface AdaptersData {
+  adapters: Adapter[]; operation: Operation | null; engine_up: boolean; checked_at: string | null; seats?: { total: number | null; used: number | null }
+  /** Ids whose about text is being written; null or absent: this server writes none. */
+  describing?: string[] | null
+  describe_errors?: Record<string, string>
+}
+
+/** The "Auto generate" job (serve/engine/lora_writer.py). */
+export interface AutoJob {
+  id: string; state: "running" | "done" | "failed"; step: string; steps: string[]; error: string | null; description: string
+  alias: string | null; why: string; warnings: string[]; tests: { prompt: string; reply: string }[]
+}
+export const MAX_DESCRIPTION = 2000
+export const MAX_ABOUT = 500
 
 export interface Skill {
   id: string
@@ -190,6 +209,11 @@ export function localChecks(d: Draft, isNew: boolean): { errors: string[]; warni
 /* ---- adapters ---- */
 
 export const inUse = (a: Adapter): boolean => a.status === "live" || a.status === "testing"
+/** Those of an alias's adapters that are still marked testing. */
+export const testingAmong = (ids: readonly string[], adapters: readonly Adapter[] | undefined): string[] =>
+  ids.filter((id) => adapters?.some((a) => a.id === id && a.kind === "lora" && a.status === "testing"))
+/** Served lora adapters that lack a description. */
+export const undescribed = (adapters: readonly Adapter[]): Adapter[] => adapters.filter((a) => a.kind === "lora" && inUse(a) && !a.about)
 /** An adapter is offered through its aliases: hidden while it has some and none of them is live. (The registry's own status stays
  *  "testing" from the day it was added.) */
 export const isHidden = (a: Adapter, aliases: readonly AliasRow[] | undefined): boolean => {

@@ -489,9 +489,9 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
              effort: str = EFFORT, temperature: float = TEMPERATURE):
     """The dream's `ask` (and the curator's, with its own `effort` and `temperature`): one chat completion with the answer constrained to `schema`, sent to
     this bridge's own port; it returns {"content", "usage"} (the reply's usage; a fake ask may return just the str). Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
-    cancelled generation; the call then raises."""
+    cancelled generation; the call then raises. `model`: an alias, or a function that names one at each call."""
     def ask(messages, schema, cancel):
-        body = json.dumps({"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+        body = json.dumps({"model": model() if callable(model) else model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
                            "reasoning_effort": effort,
                            "response_format": {"type": "json_schema", "json_schema": {"name": "dream_ops", "strict": True, "schema": schema}}})
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})}
