@@ -51,23 +51,6 @@ const NOW = 1.8e9
 const DAY = 86400
 const T = (s: string) => Date.parse(s)
 
-const note = (over: Partial<NoteSummary> = {}): NoteSummary => ({
-  id: "mistakes#7",
-  note: 7,
-  category: "mistakes",
-  title: EVIL,
-  kind: "mistake",
-  text: EVIL,
-  created: NOW - 100,
-  updated: NOW - 60,
-  hits: 3,
-  deleted: null,
-  replaced_by: null,
-  revs: 2,
-  near: null,
-  ...over,
-})
-
 const base: KeyContext = {
   tab: "notes",
   drawer: false,

@@ -17,9 +17,9 @@ import { useLocation, useNavigate } from "react-router"
 import { ApiError, type Api } from "@/api/client"
 import type {
   DreamRun,
-  DreamState,
   InboxItem,
   NoteDetail,
+  NotesBatch,
   NotesGlobal,
   NotesListResponse,
   NotesOverview,
@@ -42,6 +42,7 @@ import {
   railOrder,
   routeHash,
   splitResults,
+  type NoteFields,
   type NoteSort,
   type KeyContext,
 } from "./notesModel"
@@ -51,12 +52,8 @@ export interface NotesMsg {
   bad?: boolean
 }
 
-export interface EditorFields {
-  title: string
-  text: string
-  category: string
-  kind: string
-}
+/** The editor's read fields (shared with NoteEditor). */
+export type EditorFields = NoteFields
 
 export interface NotesToast {
   label?: string
@@ -194,7 +191,7 @@ export interface NotesTab {
   dreamRun(): void
   dreamCancel(): void
   undoRun(run: string): void
-  loadBatch(run: string): Promise<unknown>
+  loadBatch(run: string): Promise<NotesBatch>
 
   confirmAction: (() => void) | null
   confirmKeep(): void
@@ -216,6 +213,10 @@ export function useNotesTab(api: Api): NotesTab {
   const [qInput, setQInputState] = useState("")
   const [confirmAction, setConfirmAction] = useState<(() => void) | null>(null)
   const sRef = useRef(state)
+  /** The hash the last nav/newNote asked for, so applyRoute can tell a pending
+   *  hash change from a real one while the editor owns the detail pane
+   *  (vanilla sets the hash synchronously in nav(); React Router commits it later). */
+  const navTargetRef = useRef<string | null>(null)
   const narrowRef = useRef(narrow)
   const locRef = useRef(location)
   locRef.current = location
@@ -413,7 +414,11 @@ export function useNotesTab(api: Api): NotesTab {
       if (cat0 === "global") void loadGlobal()
     }
     const cur = sRef.current
+    const settled = navTargetRef.current == null || locRef.current.hash === navTargetRef.current
     if (changed || r.id !== cur.sel || (r.id == null && cur.editing == null && cur.note)) {
+      // While the editor is open and a nav hash has not committed yet, the hash is
+      // stale: keep the editor instead of yanking the selection back to it.
+      if (cur.editing != null && !settled) return
       patch({ sel: r.id, note: null, editing: null, dirty: false, staleNote: false })
       if (r.id != null) openItem(r.id)
     }
@@ -422,6 +427,7 @@ export function useNotesTab(api: Api): NotesTab {
 
   function doNav(cat0: string, id: number | string | null, replace: boolean) {
     const h = routeHash(cat0, id)
+    navTargetRef.current = h
     if (locRef.current.hash !== h) {
       navigate({ pathname: "/notes", hash: h }, { replace })
     } else {
@@ -586,8 +592,9 @@ export function useNotesTab(api: Api): NotesTab {
   }
 
   function doNewNote() {
+    const h = routeHash(sRef.current.cat, null)
+    navTargetRef.current = h
     patch({ editing: "new", dirty: false, sel: null, note: null, staleNote: false })
-    const h = routeHash(sRef.current.cat)
     if (locRef.current.hash !== h) navigate({ pathname: "/notes", hash: h }, { replace: true })
   }
 

@@ -21,6 +21,14 @@ export const KINDS = ["fact", "pref", "decision", "mistake"] as const
 export const SORTS = ["updated", "hits", "created"] as const
 export type NoteSort = (typeof SORTS)[number]
 
+/** The editor's read fields (vanilla renderEditor's read()). */
+export interface NoteFields {
+  title: string
+  text: string
+  category: string
+  kind: string
+}
+
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
 const p2 = (n: number) => String(n).padStart(2, "0")
 
@@ -207,7 +215,7 @@ export function relTime(sec: number | null | undefined, nowSec: number): string 
 }
 
 /** The id `delta` away from `cur` in `ids`, stopping at both ends. */
-export function moveSel(ids: (number | null)[], cur: number | null, delta: number): number | null {
+export function moveSel(ids: (number | null)[] | null, cur: number | null, delta: number): number | null {
   if (!ids || !ids.length) return null
   const i = ids.indexOf(cur)
   if (i < 0) return delta > 0 ? ids[0] : ids[ids.length - 1]
@@ -281,7 +289,7 @@ export function emptyText(cat: string, q: string): string {
 
 /* ---- dream schedule (vanilla zoned / zoneOffset / nextWindow / windowLabel) ---- */
 
-function zoned(ms: number, tz: string | undefined): Record<string, number> {
+function zoned(ms: number, tz: string | null | undefined): Record<string, number> {
   const f = new Intl.DateTimeFormat("en-US", {
     timeZone: tz || undefined,
     hourCycle: "h23",
@@ -298,13 +306,13 @@ function zoned(ms: number, tz: string | undefined): Record<string, number> {
   return o
 }
 
-function zoneOffset(ms: number, tz: string | undefined): number {
+function zoneOffset(ms: number, tz: string | null | undefined): number {
   const p = zoned(ms, tz)
   return Date.UTC(p.year, p.month - 1, p.day, p.hour, p.minute, p.second) - Math.floor(ms / 1000) * 1000
 }
 
 /** The next start of "HH:MM-HH:MM" (wall clock in `tz`) after nowMs, as epoch ms. */
-export function nextWindow(window: string | null | undefined, tz: string | undefined, nowMs: number): number | null {
+export function nextWindow(window: string | null | undefined, tz: string | null | undefined, nowMs: number): number | null {
   const m = /^\s*(\d{1,2}):(\d{2})\s*-/.exec(String(window ?? ""))
   if (!m || !num(nowMs) || +m[1] > 23 || +m[2] > 59) return null
   try {
@@ -321,7 +329,7 @@ export function nextWindow(window: string | null | undefined, tz: string | undef
 }
 
 /** "01:00 GMT+7": the next window start as wall clock in the DREAM's zone. */
-export function windowLabel(window: string | null | undefined, tz: string | undefined, nowMs: number): string | null {
+export function windowLabel(window: string | null | undefined, tz: string | null | undefined, nowMs: number): string | null {
   const nx = nextWindow(window, tz, nowMs)
   if (nx === null) return null
   try {

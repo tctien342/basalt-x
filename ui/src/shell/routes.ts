@@ -12,13 +12,11 @@ export interface TabMeta {
   readonly labelKey: StringKey
   /** The canonical path nav links point at. */
   readonly path: string
-  /** The count badge's emphasis: the monitor's in-flight count warns (DESIGN.md §3). */
-  readonly badgeTone?: "default" | "warn"
 }
 
 export const TAB_META: Record<TabId, TabMeta> = {
   overview: { id: "overview", labelKey: "shell.tab.overview", path: "/" },
-  monitor: { id: "monitor", labelKey: "shell.tab.monitor", path: "/api-monitor", badgeTone: "warn" },
+  monitor: { id: "monitor", labelKey: "shell.tab.monitor", path: "/api-monitor" },
   notes: { id: "notes", labelKey: "shell.tab.notes", path: "/notes" },
   lora: { id: "lora", labelKey: "shell.tab.lora", path: "/lora" },
   aliases: { id: "aliases", labelKey: "shell.tab.aliases", path: "/aliases" },
