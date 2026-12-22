@@ -228,7 +228,8 @@ void Engine::res_upload() {
 // holds or takes in this round; with one tier r0 is its whole view
 bool Engine::adapt_peers(const std::vector<int32_t>& r0, std::string& perr) {
     const int swaps_each = o.peer_adapt_swaps >= 0 ? o.peer_adapt_swaps : o.adapt_swaps;
-    if (xpeers.empty()) return peer.adapt(drive.d.usage.data(), r0.data(), swaps_each, perr);
+    const std::span<const float> usage = demand();
+    if (xpeers.empty()) return peer.adapt(usage.data(), r0.data(), swaps_each, perr);
     const size_t nt = 1 + xpeers.size();
     auto tier = [&](size_t i) -> basalt::core::PeerExperts& { return i == 0 ? peer : *xpeers[i - 1]; };
     for (size_t t = 0; t < nt; ++t) {
@@ -242,7 +243,7 @@ bool Engine::adapt_peers(const std::vector<int32_t>& r0, std::string& perr) {
             for (size_t i : tier(u).incoming())
                 if (i < seen.size()) seen[i] = 0;
         }
-        if (!tier(t).adapt(drive.d.usage.data(), seen.data(), swaps_each, perr)) return false;
+        if (!tier(t).adapt(usage.data(), seen.data(), swaps_each, perr)) return false;
     }
     return true;
 }
@@ -300,7 +301,7 @@ static bool adapt_copy_only() {
 
 SwapRankInput Engine::rank_input() {
     const std::span<const int32_t> peers = peer.valid() ? std::span<const int32_t>(peer.residency()) : std::span<const int32_t>{};
-    return {g.n_layers, g.n_expert, drive.d.usage, host_res, prof_rank, peers, loan_return_.state.protected_experts,
+    return {g.n_layers, g.n_expert, demand(), host_res, prof_rank, peers, loan_return_.state.protected_experts,
             adapt_copy_only()};
 }
 
@@ -743,7 +744,31 @@ bool Engine::xq_drain() {
     return true;
 }
 
+// --light-expert-cpu's start line: where the experts of the light and of the other layers are
+void Engine::report_light_experts() const {
+    if (!(o.light_expert_cpu > 0.0)) return;
+    // which layers are light does not depend on F: 1 (no change to any choice) still counts them
+    const std::vector<float> light = light_layer_weights(basalt::kernels::cpu::expert_layout(), 0.5);
+    int64_t eligible = 0, n[2][3] = {};   // [light, other][CUDA0, a peer alone, CPU]
+    for (int64_t l = 0; l < g.n_layers; ++l) {
+        const int k = !light.empty() && light[(size_t) l] != 1.0f ? 0 : 1;
+        eligible += k == 0;
+        for (int64_t e = 0; e < g.n_expert; ++e) {
+            const size_t i = (size_t) (l * g.n_expert + e);
+            bool on_peer = peer.valid() && peer.has(l, e);
+            for (const auto& x : xpeers) on_peer |= x->valid() && x->has(l, e);
+            ++n[k][i < host_res.size() && host_res[i] >= 0 ? 0 : on_peer ? 1 : 2];
+        }
+    }
+    basalt::log::info("basalt serve", "light-expert CPU prior %.2f: %lld of %lld layers eligible; experts of light / other "
+                      "layers: CUDA0 %lld / %lld, peer only %lld / %lld, CPU %lld / %lld", o.light_expert_cpu,
+                      (long long) eligible, (long long) g.n_layers, (long long) n[0][0], (long long) n[1][0],
+                      (long long) n[0][1], (long long) n[1][1], (long long) n[0][2], (long long) n[1][2]);
+}
+
 int Engine::init_tiers() {
+    layer_demand_ = light_layer_weights(basalt::kernels::cpu::expert_layout(), o.light_expert_cpu);
+    report_light_experts();
     all_experts_resident = !host_res.empty() &&
         std::all_of(host_res.begin(), host_res.end(), [](int32_t r) { return r >= 0; });
     if (usage_counts_wanted(o.adapt_every, o.adapt_swaps, all_experts_resident, multi_gpu, kv_floor))

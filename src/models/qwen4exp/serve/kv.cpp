@@ -441,7 +441,8 @@ bool Engine::peer_take(const std::vector<int32_t>& off, std::string& e) {
         return false;
     }
     const auto t0 = Clock::now();
-    auto used = [&](int32_t i) { return drive.d.usage.empty() ? 0.0f : drive.d.usage[(size_t) i]; };
+    const std::span<const float> usage = demand();
+    auto used = [&](int32_t i) { return usage.empty() ? 0.0f : usage[(size_t) i]; };
     auto rank = [&](int32_t i) { return prof_rank.empty() ? 0 : prof_rank[(size_t) i]; };
     auto better = [&](int32_t a, int32_t b) {
         const float ua = used(a), ub = used(b);

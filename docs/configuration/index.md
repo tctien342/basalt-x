@@ -159,6 +159,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | `expert-profile` | entry or engine | file | `data/profiles/<arch>-<layers>x<experts>.prof` | Which experts start in VRAM. |
 | `expert-profile-save` | entry or engine | file | off | Qwen4-35B-A3B and Flash-Next. Save the adaptive tier's learned placement on exit and between requests. The next start reads it. |
 | `expert-profile-save-every` | entry or engine | minutes | 10 (`0` = on exit only) | Minimum minutes between saves. A periodic save waits for the last active request to finish. Zero saves on exit only. |
+| `light-expert-cpu` | entry or engine | factor | `0` (off) | Qwen4-35B-A3B and Flash-Next, native packs with IQ2_S, IQ3_XXS, IQ3_S or IQ4_XS gate/up. Factor in (0, 1] on the GPU-cache demand of the layers whose experts the CPU computes cheaply per VRAM byte; a soft prior, so their hottest experts stay on the GPU. [adaptive](adaptive.md) |
 | `resident-cpu-experts` | entry or engine | switch | off (implied by `resident-experts`) | Flash-Next only. With `mmap-experts`: keep RAM-resident experts in ordinary RAM. |
 | `vram-elastic` | entry or engine | switch | off | Flash-Next only. Hold the expert cache in segments so `POST /v1/vram` can lend VRAM between requests ([queued while a request runs](../running.md#lending-vram-post-v1vram)). |
 | `vram-segment-mib` | entry or engine | MiB, at least 64 | 512 | Flash-Next only. Segment size for `vram-elastic`. |

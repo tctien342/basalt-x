@@ -87,6 +87,17 @@ bool cpu_neon_ok();
 inline bool cpu_kernels_ok() { return cpu_avx2_ok() || cpu_neon_ok(); }
 /// Whether a layer of this ggml type runs on the engine's own Q2_0 kernels (AVX2 / AVX-512 / NEON).
 inline bool q2_native_kernels(int type) { return type == 42 && cpu_kernels_ok(); }
+/// The CPU pool's time for one expert of Flash-Next's shape (2560 x 640) by its gate/up type, relative to IQ2_S: one token,
+/// 8 threads, AVX2 (`pool_native_test --bench`). The down type (Q2_0 or IQ4_NL) moved it by under 3%. 0: not measured.
+inline float cpu_expert_cost(int gu_type) {
+    switch (gu_type) {
+        case 22: return 1.00f;   // IQ2_S
+        case 18: return 0.98f;   // IQ3_XXS
+        case 21: return 1.52f;   // IQ3_S
+        case 23: return 0.68f;   // IQ4_XS
+        default: return 0.0f;
+    }
+}
 /// The CPU's brand string (CPUID 0x80000002..4), for messages; "unknown" when it has none.
 std::string cpu_name();
 /// Q2_0 GGUF rows / activation quantizer on the kernels this CPU has.

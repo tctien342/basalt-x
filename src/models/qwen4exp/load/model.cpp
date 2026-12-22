@@ -4,6 +4,7 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "models/qwen4exp/meta.hpp"
 #include "context.hpp"
+#include "../serve/tier_rank.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -128,6 +129,9 @@ int model(Context& context) {
                                                            g.n_expert, profile, pslots, err)) {
             return fatal_start_error(err);
         }
+        // --light-expert-cpu: the light layers' pairs rank lower, for every card's share below
+        basalt::models::qwen4exp::serve::weigh_ranking(
+            profile, basalt::models::qwen4exp::serve::light_layer_weights(basalt::kernels::cpu::expert_layout(), o.light_expert_cpu));
         // An explicit number truncates the ranked list ("what would 2,000 slots give" without rebuilding the file).
         // `--expert-cache 0` means auto: the profile ranks every pair.
         if (o.expert_cache == 0) o.expert_cache = -1;

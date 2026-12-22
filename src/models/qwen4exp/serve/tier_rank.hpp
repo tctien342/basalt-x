@@ -1,5 +1,7 @@
 #pragma once
 
+#include "basalt/kernels/cpu/expert_layout.hpp"
+
 #include <algorithm>
 #include <cstddef>
 #include <cstdint>
@@ -27,6 +29,65 @@ struct SwapRankInput {
     bool on_peer(size_t i) const { return !peer.empty() && peer[i] >= 0; }
     bool reserved(size_t i) const { return !protected_experts.empty() && protected_experts[i]; }
 };
+
+// --light-expert-cpu F: each layer's factor on its experts' demand in the GPU tiers' choices, F for a light layer and 1
+// for the others.  A VRAM slot is worth demand x the CPU time it saves per byte: a layer is light when cost[l] / bytes[l]
+// (the CPU's time for one of its experts per byte of its slot; cost 0: unmeasured, never light) is below the mean over
+// the measured layers.  Empty (F 0, or no light layer): nothing is weighted.
+inline std::vector<float> light_layer_weights(std::span<const float> cost, std::span<const uint64_t> bytes, double f) {
+    if (!(f > 0.0) || cost.size() != bytes.size()) return {};
+    std::vector<double> per_byte(cost.size(), 0.0);
+    double sum = 0.0;
+    size_t measured = 0;
+    for (size_t l = 0; l < cost.size(); ++l) {
+        if (!(cost[l] > 0.0f) || bytes[l] == 0) continue;
+        per_byte[l] = (double) cost[l] / (double) bytes[l];
+        sum += per_byte[l];
+        ++measured;
+    }
+    std::vector<float> w(cost.size(), 1.0f);
+    bool any = false;
+    for (size_t l = 0; l < cost.size(); ++l)
+        if (per_byte[l] > 0.0 && per_byte[l] < sum / (double) measured * (1.0 - 1e-6)) {   // (one format: none is light)
+            w[l] = (float) f;
+            any = true;
+        }
+    if (!any) w.clear();
+    return w;
+}
+
+// The same from a model's expert layout: native layers only, and none with per-expert types.
+inline std::vector<float> light_layer_weights(const basalt::kernels::cpu::ExpertLayout& lay, double f) {
+    if (!(f > 0.0) || !lay.native) return {};
+    std::vector<float> cost((size_t) lay.n_layers, 0.0f);
+    std::vector<uint64_t> bytes((size_t) lay.n_layers, 0);
+    for (int64_t l = 0; l < lay.n_layers; ++l) {
+        if (lay.has_per_expert(l)) continue;
+        cost[(size_t) l] = basalt::kernels::cpu::cpu_expert_cost(lay.fmt[(size_t) l].gu_type);
+        bytes[(size_t) l] = lay.blob_bytes(l);
+    }
+    return light_layer_weights(cost, bytes, f);
+}
+
+// The start's ranking (hottest first) under the layer weights.  A profile holds no counts, so demand is taken to fall as
+// 1 / rank: the pair at position r sorts as (r + 1) / w.  Stable; empty weights leave it as it is.
+inline void weigh_ranking(std::vector<std::pair<int32_t, int32_t>>& ranked, std::span<const float> w) {
+    if (w.empty()) return;
+    std::vector<std::pair<double, std::pair<int32_t, int32_t>>> keyed;
+    keyed.reserve(ranked.size());
+    for (size_t r = 0; r < ranked.size(); ++r) keyed.push_back({(double) (r + 1) / w[(size_t) ranked[r].first], ranked[r]});
+    std::stable_sort(keyed.begin(), keyed.end(), [](const auto& a, const auto& b) { return a.first < b.first; });
+    for (size_t r = 0; r < ranked.size(); ++r) ranked[r] = keyed[r].second;
+}
+
+// The routing counts [layer * experts + e] under the layer weights: `usage` itself without weights, else `out`.
+inline std::span<const float> weigh_usage(std::span<const float> usage, std::span<const float> w, int64_t experts,
+                                          std::vector<float>& out) {
+    if (w.empty()) return usage;
+    out.resize(usage.size());
+    for (size_t i = 0; i < usage.size(); ++i) out[i] = usage[i] * w[i / (size_t) experts];
+    return out;
+}
 
 // A copy of the tables a ranking read: the ranking holds for as long as they still match it bit for bit.
 class SwapRankSnapshot {

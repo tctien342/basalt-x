@@ -1,5 +1,6 @@
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
+#include "../serve/tier_rank.hpp"
 
 namespace basalt::models::qwen4exp::generate {
 
@@ -140,6 +141,9 @@ int decode(Context& context) {
             decltype(cleanup_adapt)& fn;
             ~AdaptScopeExit() { fn(); }
         } adapt_guard{cleanup_adapt};
+        const std::vector<float> layer_demand =   // --light-expert-cpu (empty: off)
+            serve::light_layer_weights(basalt::kernels::cpu::expert_layout(), o.light_expert_cpu);
+        std::vector<float> demand_buf;
         // The VRAM tier follows the conversation.  Candidates are missing experts routed at least twice (decayed); each
         // is paired with its layer's least-routed resident expert and swapped when it was routed clearly more often.
         // Copies run between rounds, when the GPU is idle.
@@ -152,10 +156,11 @@ int decode(Context& context) {
             struct Swap { float gain; int32_t layer, in, out; };
             std::vector<Swap> swaps;
             std::vector<std::pair<float, int32_t>> cand, vict;
+            const std::span<const float> demand = serve::weigh_usage(drive.d.usage, layer_demand, g.n_expert, demand_buf);
             for (int64_t l = 0; l < g.n_layers; ++l) {
                 cand.clear();
                 vict.clear();
-                const float* u = drive.d.usage.data() + l * g.n_expert;
+                const float* u = demand.data() + l * g.n_expert;
                 const int32_t* r = host_res.data() + l * g.n_expert;
                 for (int32_t e = 0; e < (int32_t) g.n_expert; ++e) {
                     if (r[e] < 0) { if (u[e] >= 2.0f) cand.emplace_back(u[e], e); }
