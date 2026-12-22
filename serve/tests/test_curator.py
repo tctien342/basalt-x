@@ -181,6 +181,42 @@ class Retry(unittest.TestCase):
         self.assertEqual(c.drain()[0]["applied"], {"rejected": 1})
         self.assertEqual(rows(s, "SELECT status, reason, tries FROM inbox"), [("rejected", "filler", 2)])
 
+    def test_a_note_never_decided_is_rejected_for_the_owner_on_the_last_attempt_and_restorable(self):
+        s = store()
+        now = [1000.0]
+        s.submit([{"category": "ops", "text": "The deploy key rotates every ninety days"}])
+        bad = answer({"id": "inbox#1", "action": "merge", "into": "ops#1", "why": "no text"})
+        c = curator.Curator(s, Ask(*[bad] * 2 * curator.MAX_TRIES), clock=lambda: now[0])
+        for _ in range(curator.MAX_TRIES - 1):
+            self.assertEqual(c.drain()[0]["left"], [1])
+            now[0] += curator.RETRY_S
+        out = c.drain()
+        self.assertEqual((out[0]["applied"], out[0]["left"]), ({"rejected": 1}, []))
+        now[0] += curator.RETRY_S
+        self.assertEqual(c.drain(), [])
+        self.assertEqual(s.inbox_restore("inbox#1", "ui-1")["status"], "accepted")
+
+    def test_failed_calls_alone_never_reject_a_note(self):
+        s = store()
+        now = [1000.0]
+        s.submit([{"category": "ops", "text": "one"}])
+        c = curator.Curator(s, Ask(*[RuntimeError("bridge down")] * (curator.MAX_TRIES + 2)), clock=lambda: now[0])
+        for _ in range(curator.MAX_TRIES + 2):
+            c.drain()
+            now[0] += curator.RETRY_S
+        self.assertEqual(rows(s, "SELECT status FROM inbox"), [("processing",)])
+
+    def test_the_schema_makes_each_action_carry_its_fields(self):
+        need = {b["properties"]["action"]["enum"][0]: set(b["required"]) for b in curator.SCHEMA["properties"]["notes"]["items"]["anyOf"]}
+        self.assertEqual(need, {"accept": {"id", "action", "category", "title", "text", "kind"},
+                                "merge": {"id", "action", "into", "text"}, "reject": {"id", "action", "why"}})
+
+    def test_a_global_neighbour_is_shown_only_to_a_note_written_for_global(self):
+        s = store()
+        s.inbox_neighbours = lambda ids, k: {i: [{"id": "global#1"}, {"id": "ops#2"}] for i in ids}
+        near = curator.Curator(s, Ask()).neighbours([{"id": 1, "category": "ops"}, {"id": 2, "category": "global"}])
+        self.assertEqual([[n["id"] for n in near[i]] for i in (1, 2)], [["ops#2"], ["global#1", "ops#2"]])
+
     def test_a_partly_valid_reply_applies_the_valid_verdicts_and_retries_only_the_rest(self):
         s = store()
         s.submit([{"category": "ops", "text": "first note"}, {"category": "ops", "text": "second note"}])

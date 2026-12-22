@@ -908,13 +908,13 @@ class Notes:
 
     def inbox_pending(self, limit: int, retry_s: float, now: float | None = None) -> list[dict]:
         """Up to `limit` processing inbox notes a curator call may take now (never tried, or last tried at least
-        `retry_s` seconds ago), oldest first: {id, category, title, text, kind, replaces, created}."""
+        `retry_s` seconds ago), oldest first: {id, category, title, text, kind, replaces, created, tries}."""
         now = time.time() if now is None else now
         with closing(self._db()) as db:
-            rows = db.execute("SELECT id, category, title, text, kind, replaces, created FROM inbox "
+            rows = db.execute("SELECT id, category, title, text, kind, replaces, created, tries FROM inbox "
                               "WHERE status = ? AND (tried IS NULL OR tried <= ?) ORDER BY id LIMIT ?",
                               (PENDING, now - retry_s, limit)).fetchall()
-        return [dict(zip(("id", "category", "title", "text", "kind", "replaces", "created"), r)) for r in rows]
+        return [dict(zip(("id", "category", "title", "text", "kind", "replaces", "created", "tries"), r)) for r in rows]
 
     def inbox_attempt(self, ids: list[int], now: float | None = None) -> None:
         """Record one curator attempt on each processing inbox note (tries + 1, tried = now): one whose call could not
