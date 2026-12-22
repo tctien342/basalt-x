@@ -388,9 +388,7 @@ def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashN
     if c["expert_profile"]:
         order = read_profile(c["expert_profile"], pack.cfg.n_layers, pack.cfg.n_expert)
     else:
-        import numpy as np
-        order = np.stack(np.meshgrid(np.arange(pack.cfg.n_expert), np.arange(pack.cfg.n_layers)), -1).reshape(-1, 2)[:, ::-1]
-        order = order[np.argsort(order[:, 1], kind="stable")]
+        order = [(l, e) for e in range(pack.cfg.n_expert) for l in range(pack.cfg.n_layers)]
     home = experts.place(budgets, order)
     experts.attach(devices, home)
     print(f"loaded in {time.time() - t0:.1f} s: experts on the cards {[int((home == d).sum()) for d in devices]}, "
