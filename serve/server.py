@@ -424,7 +424,7 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
     kv, files = {}, {}
     if not a.lora_registry and len(plan.loras) > lora.MAX_ADAPTERS:
         raise ModelError(f"adapters: at most {lora.MAX_ADAPTERS} lora adapters")
-    if plan.loras:
+    if plan.loras or (a.lora_registry and not a.mock_engine):
         if a.mock_engine:
             raise ModelError("lora adapters need the engine, not --mock-engine")
         try:
@@ -434,9 +434,15 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
                 path, kv[ad.name] = lora.converted(ad, geo, cache)
                 files[ad.name] = str(path)
                 cfg["args"] += ["--lora", f"{ad.name}={path}"]
+            if a.lora_registry:     # the console adds adapters later: the start has to set both LoRA kinds up
+                from serve.engine import lora_seats
+                zero = lora_seats.start_zero(files.values(), geo, cache)
+                if zero is not None:
+                    files[lora_seats.START_ZERO], kv[lora_seats.START_ZERO] = str(zero), True
+                    cfg["args"] += ["--lora", f"{lora_seats.START_ZERO}={zero}"]
         except lora.AdapterError as e:
             raise ModelError(str(e)) from None
-    if a.lora_registry and plan.loras:     # a registry entry: adapters load lazily, the pinned ones at start, idle ones unload
+    if a.lora_registry and not a.mock_engine:     # a registry entry: adapters load lazily, the pinned ones at start, idle ones unload
         from serve.engine import lora_library
         try:
             registry = lora_library.load_registry(a.lora_registry)

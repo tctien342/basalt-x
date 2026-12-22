@@ -12,9 +12,13 @@ from __future__ import annotations
 import collections
 import contextlib
 import itertools
+import os
 import struct
 import threading
 import time
+from pathlib import Path
+
+import numpy as np
 
 from serve.engine import lora, lora_experts
 from serve.engine.errors import AdapterNoRoom, EngineError
@@ -47,6 +51,28 @@ def file_modules(path: str) -> list[tuple[int, int, int]]:
             else:
                 f.seek(lora.q8_bytes(rank, n_in, n_out) if version == lora.FORMAT_VERSION_Q8 else 2 * rank * (n_in + n_out), 1)
             out.append((kind, layer, rank))
+    return out
+
+
+START_ZERO = "start.zero"       # (no console adapter id holds a "."; an update's name ends in a hex revision)
+
+
+def start_zero(files, g: lora.Geometry, cache: Path) -> Path | None:
+    """The engine sets up LoRA only for what its start had: no pool without a `--lora`, and a later `LORA ADD` of a head module or of
+    a layer module is refused when the start had none of that kind (no row masks on a stage without layer modules). None when `files`
+    (the engine files of the start) hold both kinds; else an all-zero rank-1 file of the head and of every layer's shared down
+    projection, which no alias names, so it is never loaded."""
+    kinds = {k for path in files for k, _, _ in file_modules(path)}
+    if HEAD_KIND in kinds and kinds - {HEAD_KIND} - EXPERT_KINDS:
+        return None
+    zero = lambda kind, layer, n_in, n_out: lora.Module(kind, layer, 0.0, np.zeros((1, n_in), np.float32), np.zeros((n_out, 1), np.float32))
+    modules = [zero("lm_head", -1, g.n_embd, g.n_vocab)]
+    modules += [zero("shared_expert.down_proj", layer, g.n_ff_exp, g.n_embd) for layer in range(g.n_layers)]
+    out = cache / f"start-zero-{g.n_layers}x{g.n_embd}x{g.n_ff_exp}x{g.n_vocab}.bsltlora"
+    cache.mkdir(parents=True, exist_ok=True)
+    tmp = out.with_suffix(f".{os.getpid()}.tmp")
+    tmp.write_bytes(lora.lora_bytes(modules))
+    os.replace(tmp, out)
     return out
 
 

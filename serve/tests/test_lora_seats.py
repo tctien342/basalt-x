@@ -360,6 +360,27 @@ class StartSet(unittest.TestCase):
                                    "--lora", f"a3={files['a3']}", "--lora-pin", "a3"])
 
 
+class StartZero(unittest.TestCase):
+    def test_a_start_without_a_head_or_a_layer_module_gets_the_zero_file(self):
+        g = lora.Geometry(n_embd=32, n_vocab=40, n_layers=4, attn_every=4, v_heads=4, k_heads=2, head=8, n_expert=8, n_ff_exp=16)
+        head = (lora_seats.HEAD_KIND, -1, 1)
+        every = [(lora.KIND["shared_expert.down_proj"], layer, 1) for layer in range(g.n_layers)]
+        with tempfile.TemporaryDirectory() as tmp:
+            zero = lora_seats.start_zero([], g, Path(tmp))              # a registry with only the built-in direction
+            self.assertEqual(lora_seats.file_modules(zero), [head, *every])
+            self.assertIsNone(lora_seats.start_zero([zero], g, Path(tmp)))       # both kinds there: nothing added
+            data = zero.read_bytes()
+            self.assertEqual(data[16 + 24:16 + 24 + 2 * (32 + 40)], bytes(2 * (32 + 40)))     # all zero
+            for only in (head, every[0]):                                # one kind alone still gets it
+                one = Path(tmp, "one.bsltlora")
+                kind, layer, rank = only
+                shape = (32, 40) if kind == lora_seats.HEAD_KIND else (16, 32)
+                one.write_bytes(lora.lora_bytes([lora.Module("lm_head" if kind == lora_seats.HEAD_KIND else "shared_expert.down_proj",
+                                                             layer, 1.0, np.ones((1, shape[0]), np.float32),
+                                                             np.ones((shape[1], 1), np.float32))]))
+                self.assertEqual(lora_seats.start_zero([one], g, Path(tmp)), zero)
+
+
 class Strength(Base):
     def test_precedence(self):
         reg = registry(3, a01={"strength": 0.5})
