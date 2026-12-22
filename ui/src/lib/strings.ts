@@ -42,7 +42,7 @@ const STRINGS = {
   "notfound.home": "Back to Overview",
   "confirm.ok": "Confirm",
   "confirm.cancel": "Cancel",
-  "info.details": "Details", // API Monitor (Task 4) — key names follow serve/web/i18n-en.js where the // vanilla app had one; the rest use the same dotted convention.,
+  "info.details": "Details",
   "ov.kpi.engine": "Engine",
   "ov.kpi.state": "State",
   "ov.kpi.decode": "Decode",
@@ -70,7 +70,7 @@ const STRINGS = {
   "ov.engine.title": "Engine",
   "ov.engine.sub": "Speed · last 60 s",
   "ov.engine.residency": "Expert residency",
-  "ov.engine.residencySub": "{n} × {k} · wave = active slot variant",
+  "ov.engine.residencySub": "wave = active slot variant · {n} experts sampled",
   "ov.engine.sampled": "{n} of {total} experts sampled",
   "ov.engine.noSample": "No residency sample",
   "ov.engine.gaps": "gaps = stage boundaries",
@@ -119,7 +119,7 @@ const STRINGS = {
   "ov.scheduler.parked": "parked",
   "ov.scheduler.parkedConv": "{n} conv · {gib} GiB",
   "ov.scheduler.prefixCache": "prefix cache",
-  "ov.scheduler.prefixHit": "hit {p}% · {gib} GiB resident",
+  "ov.scheduler.prefixHit": "hit {p}%",
   "ov.scheduler.slotsAdmission": "Slots and admission",
   "ov.scheduler.slotConfig": "Slot configuration",
   "ov.scheduler.activeSlots": "Active slots",
@@ -142,12 +142,14 @@ const STRINGS = {
   "ov.scheduler.visionPolicy": "Vision policy",
   "ov.scheduler.loraAliases": "LoRA aliases",
   "ov.scheduler.pcie": "PCIe · device observations",
+  "ov.scheduler.gpuLink": "GPU {i} current link",
   "ov.scheduler.queueTable": "Queue",
   "ov.scheduler.api": "API",
   "ov.scheduler.model": "Model",
   "ov.scheduler.prompt": "Prompt",
   "ov.scheduler.waited": "Waiting",
   "ov.slots.title": "Slots",
+  "ov.slots.identityHeader": "Slot / Model / Thinking / Vision",
   "ov.slots.slot": "Slot",
   "ov.slots.rate": "Rate",
   "ov.slots.trend": "Last 60 s",
@@ -238,6 +240,8 @@ const STRINGS = {
   "ov.notes.globalValue": "{tokens} of {cap} tokens",
   "ov.stale": "stale",
   "ov.offline": "Offline · stale",
+  "ov.waiting": "Waiting for telemetry.",
+  "ov.overviewTitle": "Overview",
   "ui.cancel": "Cancel",
   "notes.search": "Search all notes",
   "notes.sort": "Sort",
@@ -306,7 +310,6 @@ const STRINGS = {
   "notes.deletedLine": "Deleted {when}",
   "notes.replacedBy": "replaced by",
   "notes.similarTo": "Similar to {id} “{title}” ({score})",
-  "notes.open": "open",
   "notes.staleHint": "Never used in {days}+ days.",
   "notes.history": "History ({n})",
   "notes.noRevisions": "No revisions.",
@@ -346,7 +349,7 @@ const STRINGS = {
   "monitor.index.noRequestMatches": "No request matches.",
   "monitor.index.noRequestsYet": "No requests yet. Calls to the API show up here as they happen.",
   "monitor.reader": "Request",
-  "monitor.back": "← Requests",
+  "monitor.back": "\u2190 Requests",
   "monitor.tabs": "Request content",
   "monitor.read": "Read",
   "monitor.tools": "Tools",
@@ -729,6 +732,7 @@ const STRINGS = {
   "chat.aliasCreated": "Alias created: {name}",
   "chat.aliasUpdated": "Alias updated: {name}",
   "chat.aliasDeleted": "Alias deleted: {name}",
+
   "topbar.requests": "Requests",
 } as const satisfies Record<string, string>
 
@@ -738,7 +742,7 @@ export type StringKey = keyof typeof STRINGS
 export function t(key: StringKey, vars?: Record<string, string | number>): string {
   let s: string = STRINGS[key]
   if (vars) {
-    for (const [name, value] of Object.entries(vars)) s = s.replaceAll(`{${name}}`, String(value))
+    for (const [name, value] of Object.entries(vars)) s = s.replaceAll("{" + name + "}", String(value))
   }
   return s
 }

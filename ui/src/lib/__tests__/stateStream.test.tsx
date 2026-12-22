@@ -91,14 +91,14 @@ describe("createFrameParser", () => {
     const parse = createFrameParser((f) => got.push(f))
     parse('event: state\ndata: {"a":1}\n\nevent: stat')
     parse('e\ndata: {"b":2}\n\n')
-    expect(got).toEqual([{ a: 1 }, { b: 2 }])
+    expect(got).toEqual([{ a: 1 }, { b: 2 }] as Metrics[])
   })
 
   it("ignores comment-only and empty blocks, joins multi-line data", () => {
     const got: Metrics[] = []
     const parse = createFrameParser((f) => got.push(f))
     parse(": keep-alive\n\nevent: state\ndata: {\"a\":\ndata: 1}\n\n")
-    expect(got).toEqual([{ a: 1 }])
+    expect(got).toEqual([{ a: 1 }] as Metrics[])
   })
 })
 

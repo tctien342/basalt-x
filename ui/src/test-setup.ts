@@ -12,6 +12,6 @@ GlobalRegistrator.register({ url: "http://localhost:3000/" })
 // Browser runs are untouched — this is the test environment only.
 import { ReadableStream, TransformStream, WritableStream } from "stream/web"
 
-globalThis.ReadableStream = ReadableStream
-globalThis.TransformStream = TransformStream
-globalThis.WritableStream = WritableStream
+globalThis.ReadableStream = ReadableStream as unknown as typeof ReadableStream
+globalThis.TransformStream = TransformStream as unknown as typeof TransformStream
+globalThis.WritableStream = WritableStream as unknown as typeof WritableStream
