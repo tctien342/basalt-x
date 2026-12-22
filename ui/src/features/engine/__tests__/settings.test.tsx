@@ -11,7 +11,7 @@ const base = { help: "What it does.", source: "engine" as const, hot: true, chan
 const list: EngineSetting[] = [
   { ...base, key: "spec", group: "draft", label: "Drafted tokens", type: "int", value: 3, default: 3, min: 0, max: 8, step: 1 },
   { ...base, key: "suffix-draft", group: "draft", label: "Suffix drafting", type: "bool", value: true, default: false, changed: true },
-  { ...base, key: "cpu-decoded-mib", group: "cpu", label: "Decoded expert copy", type: "int", value: 4096, default: 4096, min: 0, max: 32768, unit: "MiB", note: "3,100 of 4,096 MiB, 81% hits" },
+  { ...base, key: "conversation-cache-mib", group: "cache", label: "Conversations in memory", type: "int", value: 4096, default: 4096, min: 0, max: 32768, unit: "MiB", note: "3,100 MiB in use" },
   { ...base, key: "ctx", group: "cache", label: "Context", type: "int", value: 524288, default: 524288, hot: false },
 ]
 
@@ -44,7 +44,7 @@ test("values are checked and compared with what runs", () => {
 
 test("edits are collected, shown old to new, and sent together; reset sends null", async () => {
   await show()
-  expect(screen.getByText("3,100 of 4,096 MiB, 81% hits")).toBeTruthy()
+  expect(screen.getByText("3,100 MiB in use")).toBeTruthy()
   expect(screen.getByText("Needs a restart")).toBeTruthy()
   expect(pending()).toBeNull()
   type("Drafted tokens", "2")

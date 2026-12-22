@@ -753,7 +753,7 @@ export interface ExpertsResponse {
   layers: number
   experts: number
   seq: number
-  /** 0 card 0, 1 card 1, 2 CPU, 3 CPU with a decoded copy, 4 not in RAM. */
+  /** 0 card 0, 1 card 1, 2 CPU, 4 not in RAM. */
   home: string
   /** 0 unused in the window, 1..255 log scale of recent routed uses. */
   heat: string
