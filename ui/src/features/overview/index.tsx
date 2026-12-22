@@ -1,4 +1,4 @@
-import { memo } from "react"
+import { useRef } from "react"
 import { Link } from "react-router"
 import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -12,10 +12,13 @@ import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
-import { heat, last60, placement, readings, requestRead } from "./readings"
+import { useMediaQuery } from "@/lib/useMediaQuery"
+import { Core } from "./core"
+import { last60, placement, readings, requestRead } from "./readings"
 
 export default function OverviewPage() {
-  const { frame, status, live } = useEngine()
+  const { frame, status, live } = useEngine(), wide = useMediaQuery("(min-width: 64rem)")
+  const root = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null)
   if (!frame) {
     return (
       <Page title="Overview">
@@ -25,34 +28,58 @@ export default function OverviewPage() {
       </Page>
     )
   }
-  return (
-    <Page title="Overview">
-      {live ? null : <div className="mb-4"><ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote></div>}
-      <div className={cn("grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]", !live && "opacity-60")}>
-        <div className="flex min-w-0 flex-col gap-4">
+  const lost = live ? null : <ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote>
+  const core = <Core frame={frame} live={live} root={root} stage={stage} />
+  // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
+  if (!wide) {
+    return (
+      <Page title="Overview">
+        <div ref={root} className="grid gap-4">
+          {lost}
           <Readings frame={frame} />
-          <RecentErrors />
-          <Speed frame={frame} />
+          <div ref={stage} className="relative -mx-4 h-72 md:-mx-6"><div className="absolute inset-0">{core}</div></div>
+          <Experts frame={frame} />
           <Slots frame={frame} />
+          <RecentErrors />
+          <Gpus frame={frame} />
+          <Speed frame={frame} />
           <Recent requests={frame.requests} base={frame.engine.model} />
+          <Memory frame={frame} />
         </div>
-        <div className="grid min-w-0 content-start gap-4 md:max-xl:grid-cols-2">
+      </Page>
+    )
+  }
+  return (
+    <div ref={root} className="relative h-full min-h-160 overflow-hidden">
+      {core}
+      <h1 className="sr-only">Overview</h1>
+      <div className="pointer-events-none relative grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_13rem] gap-4 p-4 *:pointer-events-auto xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
+        <div className="pointer-events-none! col-span-2 grid gap-3">{lost}<Readings frame={frame} open /></div>
+        <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-14">
+          <RecentErrors className="hud shrink-0" />
           <Gpus frame={frame} />
           <Experts frame={frame} />
           <Memory frame={frame} />
         </div>
+        <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow /></div>
+        <div ref={stage} className="pointer-events-none!" />
+        <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
+          <Speed frame={frame} narrow />
+          <Recent requests={frame.requests} base={frame.engine.model} narrow />
+        </div>
       </div>
-    </Page>
+    </div>
   )
 }
 
-function Readings({ frame }: { frame: Frame }) {
+/** `open` readings stand on the picture without a frame. */
+function Readings({ frame, open }: { frame: Frame; open?: boolean }) {
   return (
-    <section aria-label="Now" className="grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line lg:grid-cols-4">
+    <section aria-label="Now" className={open ? "grid grid-cols-4 gap-4 px-1" : "grid grid-cols-2 gap-px overflow-hidden rounded-lg border border-line bg-line sm:grid-cols-4"}>
       {readings(frame).map((r) => (
-        <div key={r.label} className="min-w-0 bg-surface px-4 py-3.5">
+        <div key={r.label} className={cn("min-w-0", open ? "border-l border-line-strong pl-3" : "bg-surface px-4 py-3.5")}>
           <p className="text-sm text-fg-2">{r.label}</p>
-          <p className={cn("num mt-1 text-3xl font-semibold tracking-tight", r.dim && "text-fg-2")}>{r.value}{r.unit ? <span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">{r.unit}</span> : null}</p>
+          <p className={cn("num font-semibold tracking-tight", open ? "text-3xl xl:text-4xl" : "mt-1 text-3xl", r.dim ? "text-fg-2" : r.tone)}>{r.value}{r.unit ? <span className="ml-1.5 text-base font-normal tracking-normal text-fg-3">{r.unit}</span> : null}</p>
           <p className="mt-0.5 text-sm text-pretty text-fg-3">{r.note}</p>
         </div>
       ))}
@@ -60,40 +87,33 @@ function Readings({ frame }: { frame: Frame }) {
   )
 }
 
-function Speed({ frame }: { frame: Frame }) {
-  const h = frame.history
+function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
+  const h = frame.history, height = narrow ? 104 : 132
   return (
-    <Panel title="Speed" note="Tokens per second, last minute">
-      <div className="grid gap-x-8 gap-y-5 lg:grid-cols-2">
-        <div><p className="mb-2 text-sm text-fg-2"><i aria-hidden="true" className="mr-2 inline-block size-2 rounded-xs bg-ember" />Generating, all slots</p>
-          <TimeChart label="Generating speed over the last minute" format={(v) => `${int(v)} tok/s`} series={[{ label: "Generating", color: "var(--ember)", values: last60(h?.tok_s) }]} /></div>
-        <div><p className="mb-2 text-sm text-fg-2"><i aria-hidden="true" className="mr-2 inline-block size-2 rounded-xs bg-read" />Reading prompts</p>
-          <TimeChart label="Prompt reading speed over the last minute" format={(v) => `${int(v)} tok/s`} series={[{ label: "Reading", color: "var(--read)", values: last60(h?.prefill_tok_s_mean) }]} /></div>
+    <Panel title="Speed" note={narrow ? "tok/s, last minute" : "Tokens per second, last minute"} className="hud min-h-0" bodyClassName="overflow-hidden">
+      <div className={cn("grid gap-x-5 gap-y-5", narrow ? "grid-cols-2" : "sm:grid-cols-2")}>
+        <div className="min-w-0"><p className="mb-2 text-sm text-fg-2"><i aria-hidden="true" className="mr-2 inline-block size-2 rounded-xs bg-ember" />Generating</p>
+          <TimeChart height={height} label="Generating speed of all slots over the last minute" format={(v) => `${int(v)} tok/s`} series={[{ label: "Generating", color: "var(--ember)", values: last60(h?.tok_s) }]} /></div>
+        <div className="min-w-0"><p className="mb-2 text-sm text-fg-2"><i aria-hidden="true" className="mr-2 inline-block size-2 rounded-xs bg-read" />Reading</p>
+          <TimeChart height={height} label="Prompt reading speed over the last minute" format={(v) => `${int(v)} tok/s`} series={[{ label: "Reading", color: "var(--read)", values: last60(h?.prefill_tok_s_mean) }]} /></div>
       </div>
     </Panel>
   )
 }
 
-function Slots({ frame }: { frame: Frame }) {
+function Slots({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
   const slots = frame.slots ?? []
   return (
-    <Panel title="Slots" note={`${slots.length} conversations can run at once`} bodyClassName="px-0 pb-1">
+    <Panel title="Slots" note={narrow ? undefined : `${slots.length} conversations can run at once`} className="hud min-h-0" bodyClassName="overflow-y-auto px-0 pb-1">
       <ul className="divide-y divide-line">
         {slots.map((s, i) => {
           const st = slotState(s), used = s.ctx_used ?? 0, limit = s.n_ctx ?? 0, reading = s.state === "prefill"
           return (
-            <li key={s.id ?? i} className="grid min-h-15 grid-cols-[1fr_auto] items-center gap-x-5 gap-y-1.5 px-4 py-2 sm:grid-cols-[6.75rem_minmax(0,1fr)_minmax(8rem,14rem)_5.5rem]">
-              <Status tone={st.tone} live={st.busy} className="font-medium">{st.word}</Status>
-              <span className="min-w-0 max-sm:order-3 max-sm:col-span-2">
-                {s.is_processing ? (
-                  <><span className="block truncate">{slotAlias(s, frame)}</span><span className="num block truncate text-sm text-fg-3">{[isNum(s.generated) && s.generated > 0 ? `${int(s.generated)} tokens written` : "", s.reasoning_effort ? `${s.reasoning_effort} effort` : ""].filter(Boolean).join(", ")}</span></>
-                ) : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}
-              </span>
-              <span className="max-sm:order-4 max-sm:col-span-2">
-                <Meter total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing ? "bg-ember" : "bg-fg-3" }]} />
-                <span className="num mt-1.5 block text-sm text-fg-3">{used ? <><span className="text-fg-2">{tokens(used)}</span> of {tokens(limit)} context</> : "Empty"}</span>
-              </span>
-              <span className={cn("num text-right", reading ? "text-read" : "text-fg")}>{slotRate(s)}</span>
+            <li key={s.id ?? i} data-slot-start className="px-4 py-2.5">
+              <p className="flex items-center justify-between gap-3"><Status tone={st.tone} live={st.busy} className="font-medium">{st.word}</Status><span className={cn("num", reading ? "text-read" : "text-ember")}>{slotRate(s)}</span></p>
+              <p className="truncate text-sm text-fg-2">{s.is_processing ? <>{slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}</p>
+              <Meter className="mt-2 mb-1 h-1" total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: reading ? "bg-read" : s.is_processing ? "bg-ember" : "bg-fg-3" }]} />
+              <p className="num text-xs text-fg-3">{used ? `${tokens(used)} of ${tokens(limit)} context` : "Empty"}</p>
             </li>
           )
         })}
@@ -106,24 +126,24 @@ const FINISH: Record<string, { word: string; tone: "neutral" | "warn" | "err" }>
   length: { word: "Hit limit", tone: "warn" }, cancelled: { word: "Cancelled", tone: "neutral" }, cancel: { word: "Cancelled", tone: "neutral" }, error: { word: "Failed", tone: "err" },
 }
 
-function Recent({ requests, base }: { requests: MetricsRequest[]; base?: string | null }) {
-  const th = "py-2 pr-4 font-normal whitespace-nowrap", td = "num py-2 pr-4 whitespace-nowrap"
+function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?: string | null; narrow?: boolean }) {
+  const pad = narrow ? "py-1.5 pr-3 last:pr-4" : "py-2 pr-4", th = `${pad} font-normal whitespace-nowrap`, td = `num ${pad} whitespace-nowrap`
   return (
-    <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} bodyClassName="overflow-x-auto px-0 pb-1">
+    <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} className="hud min-h-0" bodyClassName="overflow-auto px-0 pt-0 pb-1">
       {requests.length === 0 ? <Empty title="No requests yet">They appear here when a client calls the engine.</Empty> : (
         <table className="w-full text-left text-sm">
-          <thead className="text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right")}>From cache</th><th className={cn(th, "text-right")}>First token</th><th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>Speed</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
+          <thead className="sticky top-0 bg-surface text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right")}>From cache</th>{narrow ? null : <th className={cn(th, "text-right")}>First token</th>}<th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>{narrow ? "tok/s" : "Speed"}</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
           <tbody className="divide-y divide-line">
-            {requests.slice(0, 8).map((r, i) => {
+            {requests.slice(0, narrow ? 20 : 8).map((r, i) => {
               const f = r.finish ? FINISH[r.finish] : undefined, read = requestRead(r)
               return (
                 <tr key={r.id ?? i}>
-                  <td className="max-w-64 py-2 pr-4 pl-4"><span className="flex items-center gap-2"><span className="truncate text-base">{aliasName(r.model, base)}</span>{f ? <Badge tone={f.tone}>{f.word}</Badge> : null}</span></td>
+                  <td className="max-w-48 py-1.5 pr-3 pl-4"><span className="flex items-center gap-2"><span className="truncate text-base">{aliasName(r.model, base)}</span>{f ? <Badge tone={f.tone}>{f.word}</Badge> : null}</span></td>
                   <td className={cn(td, "text-right")} title={read === null ? undefined : `${int(read)} tokens read`}>{tokens(r.prompt_tokens)}</td>
                   <td className={cn(td, "text-right text-fg-2")}>{percent(r.reused, r.prompt_tokens)}</td>
-                  <td className={cn(td, "text-right text-fg-2")}>{duration(r.ttft_s)}</td>
+                  {narrow ? null : <td className={cn(td, "text-right text-fg-2")}>{duration(r.ttft_s)}</td>}
                   <td className={cn(td, "text-right")}>{int(r.output_tokens)}</td>
-                  <td className={cn(td, "text-right")}>{isNum(r.decode_tok_s) ? `${fixed(r.decode_tok_s, 0)} tok/s` : NONE}</td>
+                  <td className={cn(td, "text-right")}>{isNum(r.decode_tok_s) ? `${fixed(r.decode_tok_s, 0)}${narrow ? "" : " tok/s"}` : NONE}</td>
                   <td className={cn(td, "text-right text-fg-3")}>{ago(r.time)}</td>
                 </tr>
               )
@@ -140,8 +160,8 @@ const GPU_COLOR = ["var(--gpu0)", "var(--gpu1)"], GPU_BG = ["bg-gpu0", "bg-gpu1"
 function Gpus({ frame }: { frame: Frame }) {
   const gpus = frame.hardware?.gpus ?? [], names = frame.hardware_static?.gpus ?? []
   return (
-    <Panel title="Graphics cards" note={shortName(names[0]?.name)}>
-      <TimeChart height={72} top={100} area={false} label="Load of each card over the last minute" format={(v) => `${int(v)}%`}
+    <Panel title="Graphics cards" note={shortName(names[0]?.name)} className="hud shrink-0">
+      <TimeChart height={56} top={100} area={false} label="Load of each card over the last minute" format={(v) => `${int(v)}%`}
         series={gpus.map((g, i) => ({ label: `Card ${g.index ?? i}`, color: GPU_COLOR[i % 2], values: last60(frame.history?.gpus?.[i]?.util) }))} />
       <div className="mt-4 grid gap-4">{gpus.map((g, i) => <Gpu key={g.index ?? i} g={g} i={i} />)}</div>
     </Panel>
@@ -169,29 +189,17 @@ function Experts({ frame }: { frame: Frame }) {
   if (!p || !map?.tier) return null
   const off = p.ram + p.disk, share = (n: number) => percent(n, p.total)
   return (
-    <Panel title="Experts" note={off ? `${share(off)} outside the cards` : "All on the cards"}>
+    <Panel title="Experts" note={off ? `${share(off)} outside the cards` : "All on the cards"} className="hud shrink-0">
       <Meter className="h-2" total={p.total} label={`Card 0 ${share(p.local)}, card 1 ${share(p.peer)}, RAM ${share(p.ram)}, disk ${share(p.disk)}`} parts={[
         { label: "Card 0", value: p.local, className: "bg-gpu0" }, { label: "Card 1", value: p.peer, className: "bg-gpu1" },
         { label: "RAM", value: p.ram, className: "bg-ram" }, { label: "Disk", value: p.disk, className: "bg-err" }]} />
       <div className="mt-2.5"><Legend items={[
         { label: "Card 0", value: share(p.local), className: "bg-gpu0" }, { label: "Card 1", value: share(p.peer), className: "bg-gpu1" }, { label: "RAM", value: share(p.ram), className: "bg-ram" },
         ...(p.disk ? [{ label: "Disk", value: share(p.disk), className: "bg-err" }] : [])]} /></div>
-      <ExpertMap tier={map.tier} recent={map.recent} />
-      <p className="mt-2 text-sm text-pretty text-fg-3">{int(p.total)} of {int(map.total)} experts, first layer at the left. Brighter was used more in the last seconds.</p>
+      <p className="mt-2 text-sm text-pretty text-fg-3">The picture shows {int(p.total)} of {int(map.total)}, first layer at the left. Brighter means used more in the last seconds.</p>
     </Panel>
   )
 }
-
-const TIER = ["var(--gpu0)", "var(--gpu1)", "var(--ram)", "var(--err)"], ROWS = 12
-
-const ExpertMap = memo(function ExpertMap({ tier, recent }: { tier: number[]; recent?: number[] }) {
-  const cols = Math.ceil(tier.length / ROWS), h = heat(recent, tier.length)
-  return (
-    <svg aria-hidden="true" viewBox={`0 0 ${cols * 8} ${ROWS * 8}`} className="mt-4 w-full">
-      {tier.map((t, i) => <rect key={i} x={Math.floor(i / ROWS) * 8 + 0.75} y={(i % ROWS) * 8 + 0.75} width="6.5" height="6.5" rx="1.5" fill={TIER[t] ?? "var(--raised)"} opacity={0.16 + 0.84 * h[i]} style={{ transition: "opacity 600ms" }} />)}
-    </svg>
-  )
-})
 
 function Memory({ frame }: { frame: Frame }) {
   const c = frame.conversation ?? {}, pool = frame.kv_pool, hw = frame.hardware, e = frame.engine
@@ -203,8 +211,8 @@ function Memory({ frame }: { frame: Frame }) {
     { label: "System RAM", used: hw?.ram_used, total: hw?.ram_total, text: `${gib(hw?.ram_used, 0)} of ${gib(hw?.ram_total, 0)} GiB`, note: `processor at ${int(hw?.cpu)}%`, cls: "bg-fg-3" },
   ]
   return (
-    <Panel title="Memory">
-      <ul className="grid gap-4">
+    <Panel title="Memory" className="hud shrink-0">
+      <ul className="grid gap-3">
         {rows.map((r) => (
           <li key={r.label}>
             <p className="flex flex-wrap items-baseline justify-between gap-x-3"><span className="font-medium">{r.label}</span><span className="num text-sm text-fg-2">{r.text}</span></p>

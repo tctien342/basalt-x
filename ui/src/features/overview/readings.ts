@@ -1,9 +1,10 @@
 /** What the Overview shows, worked out from one engine frame. No React here. */
 import type { MetricsRequest } from "@/api/types"
 import type { Frame } from "@/app/engine"
+import type { Stream } from "./scene"
 import { duration, fixed, int, isNum, percent, tokens } from "@/lib/format"
 
-export interface Reading { label: string; value: string; unit?: string; note: string; dim?: boolean }
+export interface Reading { label: string; value: string; unit?: string; note: string; dim?: boolean; tone?: string }
 
 const fresh = (r: MetricsRequest): number | null => (isNum(r.prompt_tokens) && isNum(r.reused) ? Math.max(0, r.prompt_tokens - r.reused) : null)
 /** A read this short says nothing about the reading speed. */
@@ -16,11 +17,11 @@ export function readings(f: Frame): Reading[] {
   const t = f.totals
   return [
     {
-      label: "Generating", unit: "tok/s", value: fixed(generating ? l.tok_s : lastDecode?.decode_tok_s), dim: !generating,
+      label: "Generating", tone: "text-ember", unit: "tok/s", value: fixed(generating ? l.tok_s : lastDecode?.decode_tok_s), dim: !generating,
       note: generating ? `Now, over ${active} ${active === 1 ? "slot" : "slots"}` : lastDecode ? "Last request" : "No request yet",
     },
     {
-      label: "Reading prompts", unit: "tok/s", dim: !reading,
+      label: "Reading prompts", tone: "text-read", unit: "tok/s", dim: !reading,
       value: int(reading ? l.prefill_tok_s_mean : lastRead ? fresh(lastRead)! / ((lastRead.prompt_ms as number) / 1000) : null),
       note: reading ? "Now, average of this read" : lastRead ? `Last read: ${tokens(fresh(lastRead))} new tokens in ${duration((lastRead.prompt_ms as number) / 1000)}` : "No read yet",
     },
@@ -55,3 +56,12 @@ export function last60(values: readonly (number | null)[] | undefined): (number 
 }
 
 export const requestRead = fresh
+
+/** What each slot sends through the picture. The rates are full at what one slot reaches on a good day. */
+export function streams(f: Frame): Stream[] {
+  return (f.slots ?? []).map((s) => {
+    if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (f.live.prefill_tok_s_mean ?? 0) / 2500) }
+    if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
+    return { mode: "off", rate: 0 }
+  })
+}

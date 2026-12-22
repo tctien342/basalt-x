@@ -27,6 +27,13 @@ the kit. Look at both before writing a page.
 - Text never gets cut where the reader needs it: wrap, or truncate only names that are readable in full elsewhere.
 - Nothing scrolls sideways at 390 px except a table inside its own scroller.
 
+## The Overview is the cockpit
+- The one page with a show: from 1024 px everything stands on one screen around a 3D picture (`features/overview/scene.ts`), and only
+  panels scroll. Its panels carry the `.hud` frame. Other pages stay plain, because people read and edit there.
+- The picture is data, never decoration alone: plates are the sampled experts in the colour of their card, streaks are the slots that read
+  (blue) and generate (orange), density and speed follow the measured rates. An idle engine is still. Every fact in it is also written beside it.
+- WebGL without a library. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
+
 ## Words
 - Name things as the operator does: "Prompt from cache", not "prefix hit rate". Units always shown. Missing is "–" (`lib/format`).
 - Buttons say what happens ("Delete alias"). The same action keeps its name through the dialog and the message after it.

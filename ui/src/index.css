@@ -85,6 +85,7 @@
   --text-lg: 1rem;        --text-lg--line-height: 1.5rem;
   --text-xl: 1.25rem;     --text-xl--line-height: 1.625rem;
   --text-3xl: 1.75rem;    --text-3xl--line-height: 2.125rem;
+  --text-4xl: 2.375rem;   --text-4xl--line-height: 2.75rem;
   --radius-*: initial;
   --radius-sm: 5px;
   --radius-md: 7px;
@@ -111,4 +112,14 @@
 
 @media (prefers-reduced-motion: reduce) {
   *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
+
+/* The Overview's panels: a glass plate over the picture with bright corners. */
+.hud {
+  --tick: linear-gradient(var(--fg-3), var(--fg-3));
+  border-radius: 2px; border-color: color-mix(in oklab, var(--line-strong) 45%, transparent);
+  background: var(--tick) 0 0 / 12px 1px, var(--tick) 0 0 / 1px 12px, var(--tick) 100% 0 / 12px 1px, var(--tick) 100% 0 / 1px 12px,
+    var(--tick) 0 100% / 12px 1px, var(--tick) 0 100% / 1px 12px, var(--tick) 100% 100% / 12px 1px, var(--tick) 100% 100% / 1px 12px,
+    color-mix(in oklab, var(--surface) 78%, transparent);
+  background-repeat: no-repeat; background-origin: border-box;
 }

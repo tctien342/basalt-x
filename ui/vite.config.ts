@@ -14,6 +14,8 @@ const POST_OK = ["/v1/chat/completions", "/v1/lora/aliases/validate", "/v1/lora/
 const proxy: ProxyOptions = {
   target: engine,
   changeOrigin: true,
+  // the server takes library calls only from its own page; what may pass is decided right below
+  configure: (p) => { p.on("proxyReq", (req) => req.removeHeader("origin")) },
   bypass(req, res) {
     const url = (req.url ?? "").split("?")[0]
     if (process.env.UI_WRITE === "1" || READS.has(req.method ?? "GET") || POST_OK.includes(url)) return undefined
@@ -34,7 +36,7 @@ export default defineConfig(({ command }) => ({
   server: {
     host: "0.0.0.0",
     proxy: Object.fromEntries(
-      ["/metrics", "/slots", "/health", "/props", "/v1", "/api", "/notes/", "/sleep", "/wake"].map((p) => [p, proxy]),
+      ["/metrics", "/slots", "/health", "/props", "/v1", "/api", "/notes/", "/sleep", "/wake", "/status", "/load", "/unload"].map((p) => [p, proxy]),
     ),
   },
 }))
