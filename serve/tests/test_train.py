@@ -155,6 +155,19 @@ class Run(Base):
         self.center.version(ident, 1, "delete")
         self.assertEqual([v["v"] for v in self.get(ident)["versions"]], [2])
 
+    def test_new_data_on_a_finished_job_starts_from_nothing(self):
+        ident = self.job()
+        self.center.act(ident, "start")
+        folder = self.center.store.folder(ident)
+        self.wait_state(ident, "done")
+        (folder / "checkpoints").mkdir(exist_ok=True)
+        (folder / "checkpoints" / "step").write_text("4")            # what a real run leaves
+        self.center.prepare(ident, {"mapping": {"user": "prompt", "assistant": "completion"}, "limit": 8})
+        self.wait_state(ident, "ready")
+        self.center.act(ident, "start")
+        until(lambda: self.get(ident)["state"] == "done" and len(self.get(ident)["versions"]) == 2, "v2")
+        self.assertEqual(len([r for r in store.read_lines(folder / "metrics.jsonl") if "loss" in r]), 4)
+
     def test_verbs_refuse_what_the_state_does_not_allow(self):
         ident = self.center.create({"name": "x", "data": {"source": "none"}})["id"]
         for verb in ("start", "queue", "resume", "stop", "pause", "unqueue"):
