@@ -1,0 +1,180 @@
+/** Step 2: rows from Hugging Face, from a file, or written by the model; then what the server made of them. */
+import { useState, type FormEvent } from "react"
+import { IconChevronRight, IconUpload } from "@tabler/icons-react"
+import { cn } from "cn"
+
+import { api } from "@/api/client"
+import { Status } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Field, Input, Select } from "@/components/ui/fields"
+import { ErrorNote, Panel } from "@/components/ui/panel"
+import { Segmented } from "@/components/ui/segmented"
+import { errorText } from "@/features/models/domain"
+import { bytes, int } from "@/lib/format"
+import { DataSummary, Rows } from "./bits"
+import { ACCEPTED, asTurns, fieldErrors, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
+
+const SOURCES = [{ value: "hf", label: "Hugging Face" }, { value: "upload", label: "Upload a file" }, { value: "none", label: "Written by the model" }] as const
+
+export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
+  const data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
+  const [picked, setPicked] = useState<Source | null>(null)
+  const source: Source = picked ?? (prepared && data?.source ? data.source : "hf")
+  const [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
+  const [repo, setRepo] = useState(data?.repo ?? ""), [config, setConfig] = useState(data?.config ?? ""), [split, setSplit] = useState(data?.split ?? "")
+  const [found, setFound] = useState<Inspection | null>(null), [mapping, setMapping] = useState<Mapping>({})
+  const [limit, setLimit] = useState(data?.limit ? String(data.limit) : ""), [share, setShare] = useState(String(Math.round((data?.eval_share ?? 0.1) * 100)))
+  const [write, setWrite] = useState("200"), [file, setFile] = useState<File | null>(null)
+
+  const run = async (what: string, go: () => Promise<void>) => {
+    setBusy(what); setError(""); setRefused({})
+    try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(errorText(e)) } finally { setBusy("") }
+  }
+  const show = (got: Inspection) => {
+    setFound(got)
+    setMapping(guessMapping(got.columns ?? [], got.mapping_guess))
+  }
+  const inspect = (over: { config?: string; split?: string } = {}) => run("inspect", async () => {
+    const c = over.config ?? config, s = over.split ?? split, same = found && data?.repo === repo.trim()
+    const got = (await api.train.inspect({ repo: repo.trim(), config: c || undefined, split: s || undefined, revision: same ? found.revision : undefined })) as Inspection
+    if (!c && got.configs?.length) setConfig(got.configs[0])
+    if (!s && got.splits?.length) setSplit(got.splits.includes("train") ? "train" : got.splits[0])
+    show(got)
+  })
+  const upload = (f: File) => run("upload", async () => {
+    if (!ACCEPTED.some((end) => f.name.toLowerCase().endsWith(end))) throw new Error(`Only ${ACCEPTED.join(", ")} files`)
+    setFile(f); setFound(null)
+    await api.train.act(job.id, "edit", { data: { source: "upload" } })
+    show((await api.train.upload(job.id, f)) as Inspection)
+    refresh()
+  })
+  const share_ = Number(share) / 100, rows = limit.trim() ? Number(limit) : null
+  const sizesWrong = !(share_ > 0 && share_ <= 0.5) || (rows !== null && !(Number.isInteger(rows) && rows > 0))
+  const prepare = (e: FormEvent) => {
+    e.preventDefault()
+    void run("prepare", async () => {
+      if (source === "hf") await api.train.act(job.id, "edit", { data: { source, repo: repo.trim(), config: config || undefined, split: split || undefined, revision: found?.revision } })
+      if (source === "none") {
+        await api.train.act(job.id, "edit", { data: { source } })
+        await api.train.act(job.id, "data", { synthetic: Number(write), eval_share: share_ })
+      } else await api.train.act(job.id, "data", { mapping, eval_share: share_, ...(rows ? { limit: rows } : {}) })
+      refresh()
+    })
+  }
+  const columns = found?.columns ?? []
+  const column = (label: string, key: keyof Mapping, optional = false) => (
+    <Field label={label}>
+      {(c) => (
+        <Select {...c} value={mapping[key] ?? ""} onChange={(e) => setMapping({ ...mapping, [key]: e.target.value || undefined })}>
+          {optional || !mapping[key] ? <option value="">{optional ? "None" : "Pick a column"}</option> : null}
+          {columns.map((name) => <option key={name} value={name}>{name}</option>)}
+        </Select>
+      )}
+    </Field>
+  )
+  const sizes = (
+    <div className="flex flex-wrap gap-4">
+      {source === "none" ? (
+        <Field label="Rows to write" hint="The model makes them up from your goal. They are marked as synthetic." error={refused.synthetic}>
+          {(c) => <Input {...c} inputMode="numeric" className="num w-32" value={write} onChange={(e) => setWrite(e.target.value)} />}
+        </Field>
+      ) : (
+        <Field label="Row limit (optional)" hint="Empty takes all, up to the server's limit." error={refused.limit}>
+          {(c) => <Input {...c} inputMode="numeric" className="num w-32" value={limit} onChange={(e) => setLimit(e.target.value)} />}
+        </Field>
+      )}
+      <Field label="Held back to check, %" hint="Rows it never learns from. They tell when it stops getting better." error={refused.eval_share}>
+        {(c) => <Input {...c} inputMode="decimal" className="num w-32" value={share} onChange={(e) => setShare(e.target.value)} />}
+      </Field>
+    </div>
+  )
+
+  return (
+    <>
+      <Panel title="Data" note="The examples it learns from">
+        <div className="flex flex-col gap-4">
+          <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setFound(null); setError("") }} />
+
+          {source === "hf" ? (
+            <form onSubmit={(e) => { e.preventDefault(); if (repo.trim()) void inspect({ config: "", split: "" }) }} className="flex flex-wrap items-end gap-2">
+              <Field label="Dataset" hint="Hugging Face, owner/name. Only its data files are read, at one fixed revision." error={refused.repo} className="min-w-64 flex-1">
+                {(c) => <Input {...c} autoComplete="off" spellCheck={false} className="font-mono text-sm" value={repo} onChange={(e) => { setRepo(e.target.value); setFound(null); setConfig(""); setSplit("") }} />}
+              </Field>
+              <Button type="submit" className="mb-6.5" disabled={!repo.trim() || !!busy}>{busy === "inspect" ? "Looking…" : "Inspect"}</Button>
+            </form>
+          ) : null}
+
+          {source === "upload" ? (
+            <label onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && !busy) void upload(f) }}
+              className={cn("flex cursor-pointer flex-col items-center gap-1 rounded-md border border-dashed border-line-strong px-4 py-8 text-center hover:bg-hover has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ember", busy && "opacity-60")}>
+              <IconUpload aria-hidden="true" className="size-6 text-fg-3" />
+              <span className="font-medium">Drop a file here, or choose one</span>
+              <span className="text-sm text-fg-3">{ACCEPTED.join(", ")}. One example a row: chat messages, or a prompt and an answer.</span>
+              <input type="file" className="sr-only" accept={ACCEPTED.join(",")} disabled={!!busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = "" }} />
+            </label>
+          ) : null}
+          {source === "upload" && (file || data?.file) ? (
+            <p role="status" className="text-sm text-fg-2 [overflow-wrap:anywhere]">{busy === "upload" ? "Uploading " : "File: "}{file?.name ?? data?.file}{file ? <span className="num text-fg-3"> ({bytes(file.size)})</span> : null}</p>
+          ) : null}
+
+          {found && source !== "none" ? (
+            <form onSubmit={prepare} className="flex flex-col gap-4 border-t border-line pt-4">
+              <p className="num text-sm text-fg-2">
+                {[found.rows != null ? `${int(found.rows)} rows` : "", found.revision ? `revision ${found.revision.slice(0, 8)}` : "", source === "hf" ? `licence ${found.licence || "not stated"}` : ""].filter(Boolean).join(", ")}
+              </p>
+              {(found.configs?.length ?? 0) > 1 || (found.splits?.length ?? 0) > 1 ? (
+                <div className="flex flex-wrap gap-4">
+                  <Field label="Configuration">{(c) => <Select {...c} value={config} onChange={(e) => { setConfig(e.target.value); setSplit(""); void inspect({ config: e.target.value, split: "" }) }}>{found.configs?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
+                  <Field label="Split">{(c) => <Select {...c} value={split} onChange={(e) => { setSplit(e.target.value); void inspect({ split: e.target.value }) }}>{found.splits?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
+                </div>
+              ) : null}
+              {columns.length ? (
+                <>
+                  <fieldset className="min-w-0">
+                    <legend className="mb-1.5 text-sm font-medium text-fg-2">How a row becomes a chat</legend>
+                    <Segmented<"messages" | "pair"> label="Row layout" className="mb-3" value={mapping.messages !== undefined ? "messages" : "pair"}
+                      onChange={(v) => setMapping(v === "messages" ? { messages: columns.find((c) => c.toLowerCase().includes("messages")) ?? columns[0] } : { ...guessMapping(columns.filter((c) => !/messages|conversations?/i.test(c))), messages: undefined })}
+                      options={[{ value: "messages", label: "One column of messages" }, { value: "pair", label: "Prompt and answer columns" }]} />
+                    <div className="flex flex-wrap gap-4">
+                      {mapping.messages !== undefined ? column("Messages column", "messages") : <>{column("Prompt column", "user")}{column("Answer column", "assistant")}{column("System column (optional)", "system", true)}</>}
+                    </div>
+                  </fieldset>
+                  <div>
+                    <p className="mb-1.5 text-sm font-medium text-fg-2">Preview</p>
+                    <Rows label="The first rows as chats" rows={(found.preview ?? []).slice(0, 20).map((r) => asTurns(r, mapping))} />
+                  </div>
+                </>
+              ) : null}
+              {sizes}
+              <div className="flex justify-end"><Button type="submit" variant={prepared ? "secondary" : "primary"} disabled={!!busy || preparing || sizesWrong || (!!columns.length && !mappingReady(mapping))}>Prepare data</Button></div>
+            </form>
+          ) : null}
+
+          {source === "none" ? (
+            <form onSubmit={prepare} className="flex flex-col gap-4">
+              <p className="text-sm text-pretty text-fg-3">For when you have no examples. The model writes them while the engine is idle; real examples of your own are better.</p>
+              {sizes}
+              <div className="flex justify-end"><Button type="submit" variant={prepared ? "secondary" : "primary"} disabled={!!busy || preparing || !(Number(write) >= 1) || !(share_ > 0 && share_ <= 0.5)}>Write the data</Button></div>
+            </form>
+          ) : null}
+          {error ? <ErrorNote>{error}</ErrorNote> : null}
+        </div>
+      </Panel>
+
+      {preparing || prepared || job.why ? (
+        <Panel title="Prepared data" actions={preparing ? <Status tone="read" live className="text-sm">Preparing</Status> : null}>
+          <div aria-live="polite" className="flex flex-col gap-3">
+            {job.why ? <p className={cn("text-sm [overflow-wrap:anywhere]", preparing ? "text-fg-2" : "text-err")}>{job.why}</p> : null}
+            {prepared && data ? (
+              <>
+                <DataSummary data={data} />
+                {data.preview?.length ? <Rows label="Prepared rows" rows={data.preview.slice(0, 20)} /> : null}
+              </>
+            ) : preparing ? <p className="text-sm text-fg-3">Reading and checking the rows. This page follows along; you can leave it.</p> : null}
+          </div>
+        </Panel>
+      ) : null}
+      <div className="flex justify-end pr-14 md:pr-0"><Button variant={prepared ? "primary" : "secondary"} disabled={!prepared || preparing} onClick={next}>Next: test set<IconChevronRight /></Button></div>
+    </>
+  )
+}

@@ -202,7 +202,9 @@ function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpda
         {typeof a.strength === "number" ? <span className="num block text-sm text-fg-3">Default strength {weightText(a.strength)}</span> : null}
       </td>
       {cell("Source", <>
-        {repo ? <a href={url} target="_blank" rel="noopener noreferrer" className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a> : "Local files"}
+        {repo ? <a href={url} target="_blank" rel="noopener noreferrer" className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a>
+          : a.source.type === "trained" && a.source.job ? <Link to={`/models/training/${encodeURIComponent(a.source.job)}`} className="rounded-sm underline-offset-3 hover:underline">Trained here, version {a.source.version}</Link>
+            : "Local files"}
         <span className="block text-fg-3">{a.revision ? <>commit <code className="font-mono">{shortRev(a.revision)}</code></> : null}{a.rank ? `${a.revision ? ", " : ""}rank ${a.rank}` : ""}</span>
       </>)}
       {cell("State", <>

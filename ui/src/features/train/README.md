@@ -1,0 +1,12 @@
+# Training view
+
+LoRA training on the machine itself, as a fourth view of the Models page: `/models/training` (jobs and the night queue),
+`/models/training/new` and `/models/training/:id` (the setup until the first run, `?step=goal|data|test|settings|review`; then
+the run, its loss, versions and reports). The server side is `serve/train`; a server without `/v1/train` gets an empty state.
+
+- `domain.ts`: the server's shapes and everything without React (states and their actions, time estimate, chart rows).
+- `List.tsx` jobs and queue, `Setup.tsx` + `DataStep.tsx` + `TestStep.tsx` the five steps, `Job.tsx` the run,
+  `Versions.tsx` test reports, publish, continue and roll back. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.
+- Writes: only `/v1/train/...`. Publishing a version goes through the adapter library on the server, hidden while testing.
+- Related: the Hugging Face token is on the Engine page (`features/engine/token.tsx`); the chat can list, read and, after
+  approval, start, pause, resume and queue jobs (`features/chat/tools.ts`).

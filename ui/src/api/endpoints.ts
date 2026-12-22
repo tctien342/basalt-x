@@ -109,6 +109,22 @@ export const url = {
     answerNow: () => "/v1/answer_now",
     settings: () => "/v1/engine/settings",
     experts: () => "/v1/engine/experts",
+    secrets: () => "/v1/engine/secrets",
+    secretsCheck: () => "/v1/engine/secrets/check",
+  },
+
+  /** LoRA training on this machine (serve/train). */
+  train: {
+    overview: () => "/v1/train",
+    defaults: () => "/v1/train/defaults",
+    queue: () => "/v1/train/queue",
+    inspect: () => "/v1/train/data/inspect",
+    jobs: () => "/v1/train/jobs",
+    job: (id: string) => `/v1/train/jobs/${encodeURIComponent(id)}`,
+    act: (id: string, verb: string) => `/v1/train/jobs/${encodeURIComponent(id)}/${verb}`,
+    upload: (id: string, name: string) => withQuery(`/v1/train/jobs/${encodeURIComponent(id)}/upload`, { name }),
+    report: (id: string, v: number) => withQuery(`/v1/train/jobs/${encodeURIComponent(id)}/report`, { v }),
+    version: (id: string, v: number, verb: string) => `/v1/train/jobs/${encodeURIComponent(id)}/versions/${v}/${verb}`,
   },
 
   chat: {

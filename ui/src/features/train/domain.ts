@@ -1,0 +1,212 @@
+/** Training jobs as the pages read and write them (the server's /v1/train). No React here. */
+import { duration, isNum, NONE } from "@/lib/format"
+
+export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
+export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; eta_s?: number | null }
+export interface Summary {
+  id: string; name: string; about: string; state: JobState; progress?: Progress | null
+  versions: number; adapter: string | null; created?: number | string | null; updated?: number | string | null; why?: string | null
+}
+export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null }
+export interface NightWindow { start: string; end: string; tz: string; enabled: boolean; idle_min: number }
+export interface Overview { available: boolean; reason?: string | null; runner: Runner; window: NightWindow; jobs: Summary[]; queue: string[] }
+
+export interface TrainConfig {
+  base?: string; rank: number; alpha: number; dropout: number; targets: string[]; lr: number; warmup: number; schedule: string
+  batch_tokens: number; grad_accum: number; max_len: number; max_steps: number; epochs: number; weight_decay: number; clip: number; seed: number
+  eval_every: number; save_every: number; early_stop: { metric: string; patience: number; min_delta: number }; init_from: string | null
+}
+export interface Defaults { config: TrainConfig; limits?: Record<string, unknown>; estimates?: { tok_s?: number | null } }
+
+/** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
+export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
+export type Source = "hf" | "upload" | "none"
+export interface Inspection {
+  revision?: string | null; configs?: string[]; splits?: string[]; columns?: string[]; rows?: number | null
+  preview?: Record<string, unknown>[]; mapping_guess?: Mapping | null; licence?: string | null
+}
+export interface Issue { level?: string; message: string; count?: number }
+export interface DataInfo {
+  source?: Source; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
+  columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
+  rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
+  histogram?: [number, number][] | null; issues?: (Issue | string)[] | null; preview?: Record<string, unknown>[] | null
+}
+export interface Judge { win: number; tie: number; loss: number; ci?: [number, number] | null }
+export interface Sample { prompt: string; base: string; adapter: string; verdict?: string | null }
+export interface Report {
+  eval_loss?: number | { base?: number; adapter?: number } | null
+  judge?: Judge | null
+  regression?: { name: string; base: unknown; adapter: unknown }[]
+  samples?: Sample[]
+  recommendation?: string | null
+  notes?: string | string[] | null
+}
+export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null }
+export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
+/** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
+export interface JobDetail extends Omit<Summary, "versions"> {
+  config: TrainConfig
+  data?: DataInfo | null
+  prompts?: (string | { prompt: string })[] | null
+  metrics?: { train?: number[][]; eval?: number[][] } | null
+  trainer?: State | null
+  versions: Version[]
+  log_tail?: string | string[] | null
+}
+
+/** The answer's `state` is the job's state word, or the trainer's state file under the same name; both are read. */
+export function jobDetail(raw: unknown): JobDetail {
+  const r = (raw ?? {}) as Record<string, unknown>
+  const file = r.state && typeof r.state === "object" ? (r.state as State) : null
+  const state = (file ? r.job_state ?? (file.phase === "training" || file.phase === "loading" ? "running" : file.phase) : r.state) as JobState
+  return { ...(r as unknown as JobDetail), state, trainer: file ?? (r.trainer as State | null) ?? null, versions: Array.isArray(r.versions) ? (r.versions as Version[]) : [] }
+}
+
+/* ---- states ---- */
+
+export type Tone = "neutral" | "ember" | "read" | "ok" | "warn" | "err"
+const STATES: Record<JobState, [word: string, tone: Tone, live?: boolean]> = {
+  draft: ["Draft", "neutral"],
+  preparing: ["Preparing data", "read", true],
+  ready: ["Ready to start", "neutral"],
+  queued: ["Queued", "neutral"],
+  running: ["Training", "ok", true],
+  pausing: ["Pausing", "warn", true],
+  paused: ["Paused", "warn"],
+  evaluating: ["Testing the result", "ok", true],
+  done: ["Done", "ok"],
+  stopped: ["Stopped", "neutral"],
+  failed: ["Failed", "err"],
+}
+export function stateWord(state: string): { word: string; tone: Tone; live: boolean } {
+  const [word, tone, live] = STATES[state as JobState] ?? [state, "neutral"]
+  return { word, tone, live: !!live }
+}
+
+/** The job holds the runner, or is about to: its numbers move. */
+export const isActive = (state: string): boolean => state === "preparing" || state === "running" || state === "pausing" || state === "evaluating"
+/** Not started yet: its page is the setup. */
+export const isSetup = (job: { state: string; versions: number | unknown[] }): boolean =>
+  (job.state === "draft" || job.state === "preparing" || job.state === "ready") && !(Array.isArray(job.versions) ? job.versions.length : job.versions)
+
+export type Verb = "start" | "pause" | "resume" | "stop" | "queue" | "unqueue" | "duplicate" | "delete"
+export const VERB_WORDS: Record<Verb, string> = {
+  start: "Start now", pause: "Pause", resume: "Resume", stop: "Stop", queue: "Queue for tonight", unqueue: "Remove from queue", duplicate: "Duplicate", delete: "Delete job",
+}
+/** What can be done with a job in its state, the main action first. */
+export function verbsOf(state: string): Verb[] {
+  switch (state) {
+    case "draft": case "preparing": return ["delete"]
+    case "ready": return ["start", "queue", "duplicate", "delete"]
+    case "queued": return ["start", "unqueue", "duplicate"]
+    case "running": case "evaluating": return ["pause", "stop"]
+    case "pausing": return ["stop"]
+    case "paused": return ["resume", "stop"]
+    case "done": return ["duplicate", "delete"]
+    case "stopped": case "failed": return ["start", "queue", "duplicate", "delete"]
+    default: return []
+  }
+}
+
+/* ---- numbers ---- */
+
+export const when = (v: number | string | null | undefined): number | null => {
+  if (isNum(v)) return v
+  const t = typeof v === "string" ? Date.parse(v) : NaN
+  return Number.isFinite(t) ? t / 1000 : null
+}
+/** A loss: three decimals are what tells two steps apart. */
+export const loss = (v: unknown): string => (isNum(v) ? v.toFixed(3) : NONE)
+export const timeLeft = (seconds: unknown): string => (isNum(seconds) && seconds >= 0 ? duration(seconds < 60 ? seconds : Math.round(seconds / 60) * 60) : NONE)
+
+/** Optimiser steps: the passes over the training tokens, cut at the step limit. */
+export function stepsOf(cfg: TrainConfig, trainTokens: number | null | undefined): number | null {
+  const per = cfg.batch_tokens * cfg.grad_accum
+  const passes = isNum(trainTokens) && trainTokens > 0 && per > 0 && cfg.epochs > 0 ? Math.max(1, Math.ceil((trainTokens * cfg.epochs) / per)) : null
+  if (passes === null) return cfg.max_steps > 0 ? cfg.max_steps : null
+  return cfg.max_steps > 0 ? Math.min(cfg.max_steps, passes) : passes
+}
+/** Seconds of training on this machine, without the checks on the way and the test at the end. */
+export function estimateSeconds(cfg: TrainConfig, trainTokens: number | null | undefined, tokS: number | null | undefined): number | null {
+  const steps = stepsOf(cfg, trainTokens)
+  return steps !== null && isNum(tokS) && tokS > 0 ? (steps * cfg.batch_tokens * cfg.grad_accum) / tokS : null
+}
+
+export interface Curve { steps: number[]; train: (number | null)[]; eval: (number | null)[] }
+/** Both curves on one row of steps, at most `points` of the training ones (the newest is always kept). */
+export function curve(metrics: JobDetail["metrics"], points = 400): Curve {
+  const train = metrics?.train ?? [], evals = metrics?.eval ?? []
+  const every = Math.max(1, Math.ceil(train.length / points))
+  const at = new Map<number, [number | null, number | null]>()
+  train.forEach((row, i) => { if ((train.length - 1 - i) % every === 0) at.set(row[0], [row[1] ?? null, null]) })
+  for (const [step, value] of evals) at.set(step, [at.get(step)?.[0] ?? null, value ?? null])
+  const steps = [...at.keys()].sort((a, b) => a - b)
+  return { steps, train: steps.map((s) => at.get(s)![0]), eval: steps.map((s) => at.get(s)![1]) }
+}
+
+export const issueText = (i: Issue | string): string => (typeof i === "string" ? i : `${i.message}${i.count && i.count > 1 ? ` (${i.count} rows)` : ""}`)
+export const promptText = (p: string | { prompt: string }): string => (typeof p === "string" ? p : p.prompt)
+
+/** A preview row as short labelled lines: its chat turns, or its columns. */
+export function rowLines(row: Record<string, unknown>): [label: string, text: string][] {
+  const turns = Array.isArray(row.messages) ? (row.messages as { role?: unknown; content?: unknown }[]) : null
+  const text = (v: unknown) => (typeof v === "string" ? v : JSON.stringify(v) ?? "")
+  return turns ? turns.map((m) => [String(m?.role ?? "?"), text(m?.content)]) : Object.entries(row).map(([k, v]) => [k, text(v)])
+}
+
+/** The first guess of the columns, when the server gives none. */
+export function guessMapping(columns: string[], guess?: Mapping | null): Mapping {
+  if (guess && (guess.messages || guess.user)) return guess
+  const find = (...names: string[]) => names.map((n) => columns.find((c) => c.toLowerCase() === n)).find(Boolean)
+  const messages = find("messages", "conversations", "conversation")
+  if (messages) return { messages }
+  return { user: find("prompt", "instruction", "question", "input", "user") ?? columns[0], assistant: find("response", "output", "answer", "completion", "assistant") ?? columns[1], system: find("system") }
+}
+export const mappingReady = (m: Mapping): boolean => !!(m.messages || (m.user && m.assistant && m.user !== m.assistant))
+
+/** "a1 b2" from the server's field errors, else its message. */
+export function fieldErrors(e: unknown): Record<string, string> {
+  const errors = (e as { data?: { errors?: unknown } } | null)?.data?.errors
+  return errors && typeof errors === "object" ? (errors as Record<string, string>) : {}
+}
+
+/* ---- settings ---- */
+
+export type NumberKey = "epochs" | "rank" | "alpha" | "lr" | "max_len" | "max_steps" | "eval_every" | "patience"
+export const FIELDS: { key: NumberKey; label: string; hint: string; whole: boolean; min: number }[] = [
+  { key: "rank", label: "Rank", hint: "Size of the change. 16 suits most adapters; higher learns more and takes more memory.", whole: true, min: 1 },
+  { key: "alpha", label: "Alpha", hint: "Scale of the change while it trains, usually the rank or twice it.", whole: false, min: 1 },
+  { key: "lr", label: "Learning rate", hint: "How big each step is. About 0.0001.", whole: false, min: 0 },
+  { key: "max_len", label: "Longest example, in tokens", hint: "Longer rows are cut off or left out.", whole: true, min: 64 },
+  { key: "max_steps", label: "Step limit", hint: "It never runs longer than this.", whole: true, min: 1 },
+  { key: "eval_every", label: "Check every, in steps", hint: "How often it is measured on the examples it does not learn from.", whole: true, min: 1 },
+  { key: "patience", label: "Stop early after", hint: "Checks in a row without improvement before it stops by itself.", whole: true, min: 1 },
+]
+export type Typed = Partial<Record<NumberKey, string>>
+export const numberOf = (cfg: TrainConfig, key: NumberKey): number => (key === "patience" ? cfg.early_stop?.patience : cfg[key])
+
+/** The typed text over the saved settings; a field that is not a fitting number is named instead. */
+export function typedConfig(cfg: TrainConfig, typed: Typed, targets: string[]): { config: TrainConfig; errors: Record<string, string> } {
+  const config: TrainConfig = { ...cfg, targets, early_stop: { ...cfg.early_stop } }, errors: Record<string, string> = {}
+  const rules = [{ key: "epochs" as const, whole: false, min: 0.1 }, ...FIELDS]
+  for (const { key, whole, min } of rules) {
+    const text = typed[key]
+    if (text === undefined) continue
+    const v = Number(text)
+    if (!text.trim() || !Number.isFinite(v) || v < min || (whole && !Number.isInteger(v)) || (key === "lr" && v <= 0)) {
+      errors[key] = `Enter ${whole ? "a whole number" : "a number"} ${key === "lr" ? "above 0" : `of at least ${min}`}`
+    } else if (key === "patience") config.early_stop.patience = v
+    else config[key] = v
+  }
+  if (!targets.length) errors.targets = "Pick at least one kind of layer"
+  return { config, errors }
+}
+
+/** A source row as the chat it will be trained as, for the preview before preparing. */
+export function asTurns(row: Record<string, unknown>, m: Mapping): Record<string, unknown> {
+  if (m.messages) return Array.isArray(row[m.messages]) ? { messages: row[m.messages] } : { [m.messages]: row[m.messages] }
+  const turn = (role: string, column: string | undefined) => (column ? [{ role, content: row[column] ?? "" }] : [])
+  return { messages: [...turn("system", m.system), ...turn("user", m.user), ...turn("assistant", m.assistant)] }
+}
+export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]

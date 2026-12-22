@@ -1,0 +1,179 @@
+/** The jobs and the night queue: the Training view of the Models page. */
+import { useState, type ReactNode } from "react"
+import { Link, useNavigate } from "react-router"
+import { IconArrowDown, IconArrowUp, IconPlus, IconSchool, IconX } from "@tabler/icons-react"
+import { cn } from "cn"
+
+import { api } from "@/api/client"
+import { Status } from "@/components/ui/badge"
+import { Button, IconButton } from "@/components/ui/button"
+import { Field, Input, Switch } from "@/components/ui/fields"
+import { Meter } from "@/components/ui/meter"
+import { Modal } from "@/components/ui/overlay"
+import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { toast } from "@/components/ui/toast"
+import { errorText, isMissing } from "@/features/models/domain"
+import { ago, int } from "@/lib/format"
+import type { UsePollResult } from "@/lib/usePoll"
+import { JobState, useAct, useOverview } from "./bits"
+import { fieldErrors, isActive, loss, timeLeft, when, type NightWindow, type Overview, type Summary } from "./domain"
+
+export function NewTraining() {
+  const { data } = useOverview(), navigate = useNavigate()
+  return <Button variant="primary" disabled={!data?.available} onClick={() => void navigate("/models/training/new")}><IconPlus />New training</Button>
+}
+
+/** Before a first reading, on an older server, or with training switched off. */
+export function Unready({ feed }: { feed: UsePollResult<Overview> }) {
+  if (isMissing(feed.error)) return <Panel><Empty icon={<IconSchool />} title="This server cannot train adapters yet">A newer engine server shows its training jobs here. Adapters from Hugging Face can be added under Adapters.</Empty></Panel>
+  if (feed.data && !feed.data.available) return <Panel><Empty icon={<IconSchool />} title="Training is not set up">{feed.data.reason ?? "The server configuration names no training folder."}</Empty></Panel>
+  if (feed.error) return <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the training jobs: {errorText(feed.error)}</ErrorNote>
+  return <div className="grid gap-4" aria-busy="true"><Skeleton className="h-9 max-w-96" /><Skeleton className="h-72" /></div>
+}
+
+export function TrainingList() {
+  const feed = useOverview(), { data } = feed
+  if (!data?.available) return <Unready feed={feed} />
+  return (
+    <div className="flex flex-col gap-3">
+      {feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote> : null}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]">
+        <Jobs jobs={data.jobs} />
+        <Queue data={data} refresh={feed.refresh} />
+      </div>
+    </div>
+  )
+}
+
+function Jobs({ jobs }: { jobs: Summary[] }) {
+  const navigate = useNavigate()
+  if (!jobs.length) {
+    return (
+      <Panel className="self-start">
+        <Empty icon={<IconSchool />} title="No training yet" action={<Button onClick={() => void navigate("/models/training/new")}>New training</Button>}>
+          A training job teaches the model something from examples and makes an adapter an alias can use.
+        </Empty>
+      </Panel>
+    )
+  }
+  return (
+    <Panel className="self-start" bodyClassName="p-0 pt-0">
+      <ul aria-label="Training jobs" className="divide-y divide-line">{jobs.map((j) => <Job key={j.id} job={j} />)}</ul>
+    </Panel>
+  )
+}
+
+function Job({ job }: { job: Summary }) {
+  const navigate = useNavigate(), to = `/models/training/${encodeURIComponent(job.id)}`
+  const p = job.progress, running = isActive(job.state) || job.state === "paused", updated = when(job.updated)
+  return (
+    <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
+      className="grid cursor-pointer gap-x-6 gap-y-2 px-4 py-3 hover:bg-hover md:grid-cols-[minmax(0,1fr)_minmax(14rem,20rem)]">
+      <div className="min-w-0">
+        <p className="flex flex-wrap items-baseline gap-x-3">
+          <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]">{job.name}</Link>
+          <JobState state={job.state} className="text-sm" />
+        </p>
+        {job.about ? <p className="line-clamp-2 text-sm text-fg-2" title={job.about}>{job.about}</p> : null}
+        <p className="num text-sm text-fg-3">
+          {[job.versions ? `${job.versions} ${job.versions === 1 ? "version" : "versions"}` : "no version yet", updated ? `changed ${ago(updated)}` : ""].filter(Boolean).join(", ")}
+          {job.adapter ? <>, adapter <Link to="/models/adapters" className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{job.adapter}</Link></> : null}
+        </p>
+      </div>
+      <div className="min-w-0 self-center text-sm">
+        {running && p?.total ? (
+          <>
+            <Meter total={p.total} label={`Step ${int(p.step ?? 0)} of ${int(p.total)}`} parts={[{ label: "Done", value: p.step ?? 0, className: job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
+            <p className="num mt-1 flex flex-wrap gap-x-3 text-fg-2">
+              <span>Step {int(p.step ?? 0)} of {int(p.total)}</span>
+              {p.eval_loss != null ? <span>Eval loss {loss(p.eval_loss)}</span> : null}
+              {p.eta_s != null && job.state === "running" ? <span className="text-fg-3">{timeLeft(p.eta_s)} left</span> : null}
+            </p>
+          </>
+        ) : p?.eval_loss != null ? <p className="num text-fg-2">Eval loss {loss(p.eval_loss)}</p> : null}
+        {job.why ? <p className={cn("[overflow-wrap:anywhere]", job.state === "failed" ? "text-err" : "text-fg-3")}>{job.why}</p> : null}
+      </div>
+    </li>
+  )
+}
+
+function Queue({ data, refresh }: { data: Overview; refresh(): void }) {
+  const [editing, setEditing] = useState(false), { act, busy } = useAct(refresh), [sending, setSending] = useState(false)
+  const { window: night, queue, runner } = data
+  const jobs = queue.map((id) => data.jobs.find((j) => j.id === id)).filter((j): j is Summary => !!j)
+  const send = async (body: Record<string, unknown>) => {
+    setSending(true)
+    try { await api.train.queue(body); refresh() } catch (e) { toast(`Could not change the queue: ${errorText(e)}`, { tone: "err" }) } finally { setSending(false) }
+  }
+  const move = (i: number, by: number) => {
+    const order = [...queue]
+    const [id] = order.splice(i, 1)
+    order.splice(i + by, 0, id)
+    void send({ order })
+  }
+  let waits: ReactNode = runner.why
+  if (runner.state === "training") waits = `Training ${data.jobs.find((j) => j.id === runner.job)?.name ?? runner.job ?? ""} now.`
+  return (
+    <Panel title="Night queue" className="self-start" actions={
+      <>
+        <span aria-hidden="true" className="text-sm text-fg-2">{night.enabled ? "On" : "Off"}</span>
+        <Switch label="Night queue" checked={night.enabled} disabled={sending} onCheckedChange={(enabled) => void send({ window: { enabled } })} />
+      </>
+    }>
+      <div className="flex flex-wrap items-center gap-x-3">
+        <p className="num min-w-0 flex-1 text-sm text-fg-2">
+          {night.start} to {night.end} ({night.tz}), once the engine has been idle for {night.idle_min} min
+        </p>
+        <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>Change hours</Button>
+      </div>
+      <p role="status" className="mt-1 text-sm">
+        <Status tone={runner.state === "training" ? "ok" : runner.state === "waiting" ? "warn" : "neutral"} live={runner.state === "training"} className="whitespace-normal">
+          {waits || (night.enabled ? "Nothing is waiting." : "The queue is off: queued jobs do not start by themselves.")}
+        </Status>
+      </p>
+      {jobs.length ? (
+        <ol aria-label="Queued jobs, in the order they start" className="mt-3 divide-y divide-line border-t border-line">
+          {jobs.map((j, i) => (
+            <li key={j.id} className="flex items-center gap-2 py-1.5">
+              <span aria-hidden="true" className="num w-4 text-sm text-fg-3">{i + 1}</span>
+              <Link to={`/models/training/${encodeURIComponent(j.id)}`} className="min-w-0 flex-1 truncate rounded-sm" title={j.name}>{j.name}</Link>
+              <IconButton label={`Start ${j.name} earlier`} size="sm" disabled={sending || i === 0} onClick={() => move(queue.indexOf(j.id), -1)}><IconArrowUp /></IconButton>
+              <IconButton label={`Start ${j.name} later`} size="sm" disabled={sending || i === jobs.length - 1} onClick={() => move(queue.indexOf(j.id), 1)}><IconArrowDown /></IconButton>
+              <IconButton label={`Remove ${j.name} from the queue`} size="sm" disabled={busy} onClick={() => void act(j, "unqueue")}><IconX /></IconButton>
+            </li>
+          ))}
+        </ol>
+      ) : <p className="mt-3 border-t border-line pt-3 text-sm text-fg-3">No job is queued. A job's page has “Queue for tonight”.</p>}
+      {editing ? <Hours night={night} onClose={() => setEditing(false)} onSaved={refresh} /> : null}
+    </Panel>
+  )
+}
+
+function Hours({ night, onClose, onSaved }: { night: NightWindow; onClose(): void; onSaved(): void }) {
+  const [start, setStart] = useState(night.start), [end, setEnd] = useState(night.end), [idle, setIdle] = useState(String(night.idle_min))
+  const [busy, setBusy] = useState(false), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
+  const minutes = Number(idle), ok = !!start && !!end && start !== end && Number.isInteger(minutes) && minutes >= 1
+  const save = async () => {
+    setBusy(true); setError(""); setRefused({})
+    try {
+      await api.train.queue({ window: { start, end, idle_min: minutes } })
+      toast("Saved the night hours")
+      onSaved(); onClose()
+    } catch (e) {
+      setRefused(fieldErrors(e)); setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="Night hours" description={`Times are in ${night.tz}. A job still running at the end of the window pauses and goes on the next night.`}
+      footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" disabled={busy || !ok} onClick={() => void save()}>Save hours</Button></>}>
+      <div className="grid grid-cols-2 gap-3">
+        <Field label="From" error={refused.start}>{(c) => <Input {...c} type="time" className="num" value={start} onChange={(e) => setStart(e.target.value)} />}</Field>
+        <Field label="To" error={refused.end}>{(c) => <Input {...c} type="time" className="num" value={end} onChange={(e) => setEnd(e.target.value)} />}</Field>
+        <Field label="Idle minutes before it starts" error={refused.idle_min} className="col-span-2">{(c) => <Input {...c} inputMode="numeric" className="num w-24" value={idle} onChange={(e) => setIdle(e.target.value)} />}</Field>
+      </div>
+      {error ? <p role="alert" className="mt-2 text-sm text-err">{error}</p> : null}
+    </Modal>
+  )
+}

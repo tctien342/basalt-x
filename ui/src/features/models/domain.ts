@@ -36,7 +36,7 @@ export interface Adapter {
   status: string
   kind: string
   about: string
-  source: { type?: string | null; repo?: string | null; subfolder?: string }
+  source: { type?: string | null; repo?: string | null; subfolder?: string; job?: string; version?: number }
   targets: string
   /** `targets` in words: "attention, GDN; 48 layers; rank 16". */
   changes?: string
