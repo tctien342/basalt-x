@@ -202,6 +202,25 @@ def dream_config(value: dict) -> dict:
     return {"window": window, "tz": zone, "idle_min": idle}
 
 
+TRAIN_KEYS = {"path": "/root/Strata/basalt-state/train", "python": "/root/Strata/train-venv/bin/python", "code": "",
+              "module": "train.run"}
+
+
+def train_settings(text: str) -> dict:
+    """--train: the LoRA training jobs' settings (serve/train) as a JSON object of strings, defaults filled in. `code`:
+    the folder that holds the trainer package `train/` ("" = this server's own tree)."""
+    try:
+        value = json.loads(text)
+    except ValueError as e:
+        raise argparse.ArgumentTypeError(f"not JSON: {e}") from None
+    if not isinstance(value, dict) or set(value) - set(TRAIN_KEYS) or not all(isinstance(v, str) for v in value.values()):
+        raise argparse.ArgumentTypeError(f"an object of strings with the keys {', '.join(TRAIN_KEYS)}")
+    out = {**TRAIN_KEYS, **value}
+    if not out["path"] or not out["python"] or not out["module"]:
+        raise argparse.ArgumentTypeError('"path", "python" and "module" are not empty')
+    return out
+
+
 def mini_notes(text: str) -> dict:
     """--mini-tools-notes: the note store's settings as a JSON object, defaults filled in, keys with underscores. `layer`:
     the engine's embed layer (0 = the last), `pool`: last or mean, `fusion`: rrf or sum, `weight`: the vector share of sum,
@@ -253,7 +272,7 @@ def option_words(where: str, key, value, act, here: Path) -> list[str]:
         if not all(isinstance(x, (int, float)) and not isinstance(x, bool) for x in value):
             raise ValueError(f"{where}.{key}: a number, a list of numbers or a string")
         return [flag, ",".join(str(x) for x in value)]
-    if name in ("mini-tools-python", "mini-tools-notes"):     # an object, read by mini_python / mini_notes
+    if name in ("mini-tools-python", "mini-tools-notes", "train"):     # an object, read by mini_python / mini_notes / train_settings
         if not isinstance(value, dict):
             raise ValueError(f'{where}.{key}: an object like {{"venv": "/opt/basalt-sandbox/venv"}}' if name.endswith("python")
                              else f'{where}.{key}: an object ({{}} = defaults)')
@@ -926,7 +945,8 @@ def video_tokens(text: str) -> int:
 # the converters a server option's `type` names in the flag table
 CONVERTERS = {"int": int, "float": float, "lower": str.lower, "running-count": running_count, "kv-pool": kv_pool_setting,
               "vision": vision_setting, "image-url-host": image_url_host, "budget": budget_count, "answer-room": answer_room,
-              "cost": cost_rate, "video-tokens": video_tokens, "mini-python": mini_python, "mini-notes": mini_notes}
+              "cost": cost_rate, "video-tokens": video_tokens, "mini-python": mini_python, "mini-notes": mini_notes,
+              "train": train_settings}
 ACTIONS = {"switch": "store_true", "append": "append", "on-off": argparse.BooleanOptionalAction}
 
 

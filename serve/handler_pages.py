@@ -90,11 +90,12 @@ def page_routes(router, shared):
                 self._json(400, {"error": {"message": "incomplete control request body"}})
             return complete
 
-        def _own_page(self, what) -> bool:
-            """Require a JSON body and no foreign Origin, so another site's page cannot control the model."""
-            if not self._is_json_content_type():
+        def _own_page(self, what, content: str = "application/json") -> bool:
+            """Require a `content` body and no foreign Origin, so another site's page cannot control the model."""
+            if not (self._is_json_content_type() if content == "application/json" else
+                    (self.headers.get("Content-Type") or "").split(";")[0].strip().lower() == content):
                 self._drain_body()
-                self._json(415, {"error": {"message": "send application/json"}})
+                self._json(415, {"error": {"message": f"send {content}"}})
                 return False
             # Origin must be this server's address (http/https) or a trusted origin; proxy-added headers prove nothing
             origin = (self.headers.get("Origin") or "").strip().rstrip("/")

@@ -19,6 +19,7 @@ from serve.api.responses import error_body as responses_error_body
 from serve import ROOT, notes_api
 from serve.api import lora as lora_api
 from serve.api import skills as skills_api
+from serve.api import train as train_api
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerStarting)
@@ -111,7 +112,8 @@ WEB_PATHS = frozenset({
     "/load", "/unload", "/sleep", "/wake", "/models/load", "/models/unload",
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts",
 })
-WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, skills_api.PREFIX)    # the libraries are the console's: they answer on the web listener
+WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
+                train_api.PREFIX, train_api.SECRETS)                        # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -232,8 +234,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type():
-                self._json(415, {"error": {"message": "send application/json"}})
+            if not self._is_json_content_type() and not train_api.is_upload(request_path(self.path)):
+                self._json(415, {"error": {"message": "send application/json"}})     # (an upload has its own type check)
                 return True
             return False
 
@@ -464,6 +466,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*skills_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
+            if train_api.owns(path):                        # training jobs and the hub token: a key is needed
+                if self._authorized():
+                    self._json(*train_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
+                return
             if path in notes_api.GET:                       # notes are private: a key is needed
                 if self._authorized():
                     self._json(*notes_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
@@ -607,8 +613,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if (path.startswith(("/v1/", "/v1beta/")) or path in MODEL_PATHS) and self._foreign_page():
                 self._drain_body()
                 return
+            if train_api.is_upload(path):
+                return self._upload(path)
             # own page and JSON only before reading any body: a form POST from any site must not control the server
-            own_what = (lora_api.OWN_WHAT if lora_api.owns(path) else
+            own_what = (train_api.OWN_WHAT if train_api.owns(path) else
+                        lora_api.OWN_WHAT if lora_api.owns(path) else
                         skills_api.OWN_WHAT if skills_api.owns(path) else OWN_PAGE_ROUTES.get(path))
             if own_what is not None and not self._own_page(own_what):
                 return
@@ -645,7 +654,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     self._end_request()
                 return
             try:
-                body_limit = CONTROL_BODY_MAX if own_what is not None else None
+                body_limit = None if own_what is None else train_api.BODY_MAX if train_api.owns(path) else CONTROL_BODY_MAX
                 req = json.loads(self._body(body_limit) or b"{}")
                 if not isinstance(req, dict):
                     raise ValueError("send a JSON object")
@@ -654,6 +663,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if path == "/v1/engine/settings":
                     shown = router.shown()
                     return self._json(*shown.engine_settings.post(router.replicas_for(shown), req.get("set")))
+                if train_api.owns(path):
+                    return self._json(*train_api.post(router.shown(), path, req))
                 if lora_api.owns(path):
                     return self._json(*lora_api.post(router.shown(), path, req))
                 if skills_api.owns(path):
@@ -893,6 +904,25 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 pass
             finally:
                 self._end_request()
+
+        def _upload(self, path):
+            """POST /v1/train/jobs/ID/upload: a data file as the raw body, streamed to disk. From the server's own page
+            only: application/octet-stream is not a type another site's page may send without a preflight."""
+            if not self._own_page(train_api.OWN_WHAT, "application/octet-stream"):
+                return
+            try:
+                length = int(self.headers.get("Content-Length", ""))
+            except ValueError:
+                length = 0
+            if self._chunked() or length <= 0:
+                self.close_connection = True
+                return self._json(411, {"error": {"message": "send the file with its Content-Length"}})
+            self.close_connection = True                 # a refused upload is not read to its end
+            try:
+                status, body = train_api.upload(router.shown(), path, parse_qs(urlsplit(self.path).query), self._read, length)
+            except BadBody as e:
+                status, body = e.status, {"error": {"message": str(e)}}
+            self._json(status, body)
 
         def _decisions(self, path, req, served):
             """POST /v1/systemone and /v1beta/decisions (serve/api/systemone.py): each question is one engine request that

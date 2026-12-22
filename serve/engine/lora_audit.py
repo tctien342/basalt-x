@@ -20,13 +20,13 @@ import re
 import struct
 import subprocess
 import urllib.parse
-import urllib.request
 from pathlib import Path
 
 import numpy as np
 
 from serve.engine import lora as L
 from serve.engine import lora_experts as X
+from serve import hf
 
 AUDIT_VERSION = 1
 HF = "https://huggingface.co"
@@ -525,8 +525,7 @@ def api_tree(repo: str, sha: str, timeout: float = 60) -> dict[str, dict]:
     url = f"{HF}/api/models/{urllib.parse.quote(repo)}/tree/{sha}?recursive=true"
     out = {}
     while url:
-        req = urllib.request.Request(url, headers={"User-Agent": "strata-lora-audit"})
-        with urllib.request.urlopen(req, timeout=timeout) as r:
+        with hf.urlopen(url, headers={"User-Agent": "strata-lora-audit"}, timeout=timeout) as r:
             for f in json.load(r):
                 if f.get("type") == "file":
                     out[f["path"]] = {"size": f.get("size"), "oid": f.get("oid"), "lfs": (f.get("lfs") or {}).get("oid")}
@@ -537,11 +536,15 @@ def api_tree(repo: str, sha: str, timeout: float = 60) -> dict[str, dict]:
 
 
 def curl_get(url: str, out: Path, byte_range: tuple[int, int] | None = None, timeout: int = 900) -> None:
-    """curl one file (arguments as a list: no shell; https only)."""
+    """curl one file (arguments as a list: no shell; https only). The owner's `hf-token`, for the hub only, goes over
+    stdin, not the command line; curl sends it to no other host a redirect names."""
     cmd = ["curl", "-fsSL", "--proto", "=https", "--proto-redir", "=https", "--max-time", str(timeout), "-o", str(out)]
     if byte_range:
         cmd += ["-r", f"{byte_range[0]}-{byte_range[1]}"]
-    subprocess.run(cmd + [url], check=True, capture_output=True)
+    token = hf.token_for(url)
+    head = f"Authorization: Bearer {token}\n" if token else None
+    subprocess.run(cmd + (["-H", "@-"] if token else []) + [url], check=True, capture_output=True,
+                   input=head.encode() if head else None)
 
 
 def sha256_file(path: Path) -> str:

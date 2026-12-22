@@ -83,9 +83,16 @@ class ServiceLoad:
         finally:
             self.loading = False
 
+    def _free_cards(self) -> None:
+        """Before the engine takes the GPU: a training job that holds it pauses and gives it back (serve/train)."""
+        if self.gpu_tenant is not None:
+            asleep = getattr(self.engine, "asleep", False) is True
+            self.gpu_tenant.vacate(getattr(self.engine, "parked", None) if asleep else None)
+
     def _ensure_loaded(self):
         if self.stopping.is_set():
             raise EngineDied("the server is stopping")
+        self._free_cards()
         woke = getattr(self.engine, "asleep", False) is not True or self._wake()
         if self.loaded():
             if self._vision_down():
@@ -327,6 +334,8 @@ class ServiceLoad:
         """(vectors, model id) of note texts from the engine's base weights (serve/notes.py): a prefill-only read, `layer`
         and `pool` from --mini-tools-notes, in calls of at most the engine's texts (--embed-batch) and EMBED_ROWS rows."""
         from serve import notes
+        if getattr(self.engine, "asleep", False) is True:  # a suspended engine would never answer the command
+            self.load()
         info = getattr(self.engine, "embed_info", lambda: None)()
         if not info:
             raise RuntimeError("the engine has no embed command (start it with --embed-batch)")
@@ -377,6 +386,8 @@ class ServiceLoad:
         self.last_request_at = time.time()
         if self.dream is not None:
             self.dream.arrived()
+        if self.gpu_tenant is not None:
+            self.gpu_tenant.arrived(getattr(self.request_ctx, "session", None))
         if not self.external_sleep and self.loaded() and not self._vision_down() and getattr(self.engine, "asleep", False) is not True:
             return
         with self.fifo:
@@ -392,6 +403,7 @@ class ServiceLoad:
         its GPU state back for its exit, without refilling its caches."""
         with self.fifo:
             if hasattr(self.engine, "unload"):
+                self._free_cards()                      # a sleeping engine takes its GPU state back to exit
                 self.engine.unload()
             if self.vision is not None and hasattr(self.vision, "unload"):
                 self.vision.unload()
@@ -494,6 +506,7 @@ class ServiceLoad:
                 return "not loaded"
             if getattr(self.engine, "asleep", False) is True:
                 if external:
+                    self._free_cards()                  # the external owner gets the whole GPU
                     self.external_sleep = True
                     if self.vision is not None and hasattr(self.vision, "unload"):
                         self.vision.unload()
@@ -604,6 +617,7 @@ class ServiceLoad:
             if self.external_sleep and getattr(self.engine, "asleep", False) is True:
                 self.engine.discard()                    # its VRAM may now belong to another process
             else:
+                self._free_cards()
                 self.engine.unload()
             if self.vision is not None and hasattr(self.vision, "unload"):
                 self.vision.unload()
