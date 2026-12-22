@@ -1,0 +1,100 @@
+// src/models/qwen4exp/serve/settings.cpp - the settings of Flash-Next's engine that `SET` changes between two windows.
+// Only what is read at each use: nothing a captured graph, an allocation or the load's plan holds.  A new one is one row.
+#include "session.hpp"
+
+#include <algorithm>
+
+namespace basalt::models::qwen4exp::serve {
+
+void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
+    Engine& e = e_;
+    // the adaptive expert tier, when the start turned it on (its usage counts and RAM places are sized then)
+    if (!e.drive.d.usage.empty() && e.o.adapt_every > 0 && e.o.adapt_swaps > 0) {
+        if (!light_layer_weights(basalt::kernels::cpu::expert_layout(), 0.5).empty())
+            out.push_back({.key = "light-expert-cpu", .group = "cpu", .label = "Cheap experts on the CPU",
+                           .help = "How strongly layers whose experts are cheap for the CPU leave the GPUs' places to the others. "
+                                   "More moves CPU work to the cheap layers; it takes effect over the next expert swaps.",
+                           .min = 0, .max = 1, .step = 0.05, .real = true,
+                           .get = [&e] { return e.o.light_expert_cpu; },
+                           .set = [&e](double v) {
+                               e.o.light_expert_cpu = v;
+                               e.layer_demand_ = light_layer_weights(basalt::kernels::cpu::expert_layout(), v);
+                               e.ahead_ready_ = false;
+                               return std::string();
+                           }});
+        out.push_back({.key = "adapt-every", .group = "cpu", .label = "Windows between expert swaps",
+                       .help = "Every this many decode windows the most routed experts move to the GPUs. "
+                               "Fewer follows the conversation sooner and copies more over PCIe.",
+                       .unit = "windows", .min = 1, .max = 64,
+                       .get = [&e] { return (double) e.o.adapt_every; },
+                       .set = [&e](double v) { e.o.adapt_every = (int) v; e.ahead_ready_ = false; return std::string(); }});
+        out.push_back({.key = "adapt-decay", .group = "cpu", .label = "Routing memory",
+                       .help = "Share of the usage counts kept after each swap round. "
+                               "More gives a steadier expert set, less follows a topic change sooner.",
+                       .min = 0.1, .max = 0.99, .step = 0.01, .real = true,
+                       .get = [&e] { return (double) (e.adapt_fast ? e.fast_decay : e.o.adapt_decay); },
+                       .set = [&e](double v) {
+                           e.o.adapt_decay = e.fast_decay = (float) v;
+                           e.o.adapt_decay_set = true;
+                           return std::string();
+                       }});
+        // the free RAM places for a round's evictions were made for kSatBoost x the start's count
+        const int most = e.o.adapt_swaps * kSatBoost;
+        out.push_back({.key = "adapt-swaps", .group = "cpu", .label = "Experts swapped a round",
+                       .help = "The most experts one round moves to the first card. "
+                               "More follows the routing faster and takes more PCIe and RAM bandwidth.",
+                       .unit = "experts", .min = 1, .max = (double) most,
+                       .get = [&e] { return (double) e.o.adapt_swaps; },
+                       .set = [&e](double v) { e.o.adapt_swaps = (int) v; e.ahead_ready_ = false; return std::string(); }});
+        if (e.peer.valid())
+            out.push_back({.key = "peer-adapt-swaps", .group = "cpu", .label = "Experts swapped a round, second card",
+                           .help = "The same for the second card. -1 follows the first card's count, 0 keeps its experts.",
+                           .unit = "experts", .min = -1, .max = (double) most,
+                           .get = [&e] { return (double) e.o.peer_adapt_swaps; },
+                           .set = [&e](double v) { e.o.peer_adapt_swaps = (int) v; return std::string(); }});
+    }
+    // the MTP's window: its draft graphs and the verifier were captured for the start's length, so shorter only
+    if (e.mtp_on && !e.df_on && !e.dm_on && e.S_mtp > 2)
+        out.push_back({.key = "mtp-max-t", .group = "draft", .label = "Draft window",
+                       .help = "The most tokens one decode window of the drafter takes (its drafts + 1). "
+                               "Longer is faster when the drafts are right and wastes work when they are not.",
+                       .unit = "tokens", .min = 2, .max = (double) e.S_mtp,
+                       .get = [&e] { return (double) e.S_mtp; },
+                       .set = [&e](double v) {
+                           e.S_mtp = (int) v;
+                           e.mtp.set_draft_limit((int) v - 1);
+                           return std::string();
+                       }});
+    if (e.o.target_k_thinking_num > 0)
+        out.push_back({.key = "target-k-thinking-num", .group = "thinking", .label = "Max thinking experts",
+                       .help = "Routed experts per thinking token in the last layers. The start's count gives the best thinking; "
+                               "0 uses the model's own count, which is faster.",
+                       .unit = "experts",
+                       .get = [&e] { return e.think_wide_off ? 0.0 : (double) e.o.target_k_thinking_num; },
+                       .set = [&e](double v) { e.think_wide_off = v == 0; return std::string(); },
+                       .choices = {0, (double) e.o.target_k_thinking_num}});
+    // (a split read and --diag-fixed-experts give the CPU no prompt experts)
+    if (!e.multi_gpu && !e.o.no_pool && !e.o.diag_fixed_experts)
+        out.push_back({.key = "prefill-cpu-share", .group = "prompt", .label = "CPU share of prompt experts",
+                       .help = "Share of the streamed experts the CPU computes while a prompt is read. "
+                               "The best value depends on the CPU and the PCIe link; 0 leaves them all to the GPU.",
+                       .min = 0, .max = 1, .step = 0.05, .real = true,
+                       .get = [&e] { return e.o.prefill_cpu_share; },
+                       .set = [&e](double v) { e.o.prefill_cpu_share = v; return std::string(); }});
+    if (e.o.batch > 1)
+        out.push_back({.key = "prompt-decode-share", .group = "prompt", .label = "Replies' share during a prompt read",
+                       .help = "While a long prompt is read, running replies get at most this share of its time. "
+                               "More keeps them flowing and makes the read slower.",
+                       .unit = "%", .min = 0, .max = 100,
+                       .get = [this] { return (double) prefill_decode_share_pct(); },
+                       .set = [&e](double v) { e.pd_share = (int) v; return std::string(); }});
+    if (e.lora_pool_on_)
+        out.push_back({.key = "lora-idle-s", .group = "lora", .label = "Unload an idle LoRA after",
+                       .help = "An adapter no request used for this long leaves VRAM and loads again at its next request. "
+                               "0 keeps every adapter.",
+                       .unit = "s", .min = 0, .max = 86400, .step = 60,
+                       .get = [&e] { return (double) e.o.lora_idle_s; },
+                       .set = [&e](double v) { e.o.lora_idle_s = (int) v; return std::string(); }});
+}
+
+}  // namespace basalt::models::qwen4exp::serve

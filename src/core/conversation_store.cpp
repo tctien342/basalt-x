@@ -348,6 +348,14 @@ void ConversationStore::gc_locked(int64_t min_age) {
     }
 }
 
+void ConversationStore::set_budget(uint64_t budget) {
+    std::lock_guard<std::mutex> lk(mu_);
+    budget_ = budget;
+    if (!open_) return;
+    evict_locked();
+    unlink_unread_locked();
+}
+
 void ConversationStore::evict_locked() {
     auto total = [&]() { return counted_bytes_locked(); };
     uint64_t have = total();

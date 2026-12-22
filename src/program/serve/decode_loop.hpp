@@ -56,6 +56,7 @@ Flow Request::decode_loop(B& b) {
     bool wide_set = false;
     if (b.has_think_wide()) b.set_think_wide(false);   // whatever an earlier reply left
     while (!cancelled && produced_n < max_new && !batch_first) {   // (a batch slot's first token comes from the batch window)
+        runtime_.apply_queued_sets();   // (a solo run takes no commands through dispatch)
         Host::mark(-1);
         rec = WindowRecord{};   // this window's record, filled at its end
         int T = 1;

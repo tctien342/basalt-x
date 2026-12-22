@@ -59,6 +59,14 @@ When a decision request's read stops at its `mark` (`read_to`, after the turn's 
 
 Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written when it leaves RAM (evicted, or shed for room), when RAM refuses to park it (it leaves its slot or session), at a `SLEEP` and at exit (`Runtime::spill_to_disk`, the two callers that take conversations still held). The awake idle loop (`commands.cpp`) writes nothing for a conversation held in a slot or in RAM. A read-back conversation keeps its files. Tested in `tests/program/between_requests_test.cpp`.
 
+## Settings that change while the engine runs
+
+`SET` answers one line of JSON, `{"settings": [{key, group, label, help, unit, type, value, default, min/max/step or choices[, note]}]}`; `SET <key> <value>` answers `OK <key> <value>` or `ERR SET: <why>`, and a refused value changes nothing. INFO `settings=1` says the engine takes these lines.
+
+`settings.hpp` (pure) is the table's two answers; `include/basalt/model/live_setting.hpp` is one row; `settings.cpp` adds the program's own rows (suffix draft length, the conversation cache's RAM, slot, disk and queue budgets, the conversation expiry) to the model's (`ModelSession::live_settings`). The table is built at the first `SET`, so `default` is the value the engine started with. A new setting is one more row, and belongs here only when its value is read again at each use: not one a graph, an arena or a plan was built from.
+
+A `SET` line is taken between two batch windows (`commands.cpp`), and also between a solo run's windows and a prompt read's chunks (`Runtime::apply_queued_sets`), so it never waits for a request to end. Shrinking the conversation cache releases its memory at once (`SessionRuntime::set_conversation_cache`).
+
 ## Prefix fork (slots that share the host K/V pool)
 
 `restore()` (`request_restore.cpp`) picks a donor with `fork_start` (`prompt_parts.hpp`): the longest start of the prompt that another slot holds, as a checkpoint with running state (a decoding slot's too) or as an idle slot's whole conversation, under the same `cvec` and `wtag`, not partial or swapped; slot 0's solo-book checkpoints count too. A donor checkpoint must still be a prefix of the donor's conversation with the same pictures below it (`fork_holds`); the request's pictures match by place and content (`starts_with`). `copy_from_slot` (`session_write.cpp`) forks the K/V first (`ModelSession::fork_prefix_from`, which backs the recipient), then restores the running state, which names the pictures below its position. A refused fork falls back to the RAM tier's match, then to reading the prompt.

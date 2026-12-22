@@ -7,6 +7,7 @@ import threading
 import time
 
 from serve.engine.lora import Mask
+from serve.engine_settings import EngineSettings
 from serve.engine.mock import Engine
 from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK, PromptText
@@ -482,6 +483,7 @@ class ServiceCore:
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get internal_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
+        self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
         self.curator = None                              # the note inbox curator (serve/curator.py), started with the store
         self.notes = None                                # --mini-tools-notes: the shared note store (serve/notes.py), None = no internal_take_notes / internal_get_note
         self.notes_embed_layer, self.notes_embed_pool = 0, "last"     # its vectors: the engine's embed layer (0 = final) and pooling

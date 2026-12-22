@@ -1,6 +1,7 @@
 """The Engine protocol and MockEngine, a scripted engine that needs no GPU."""
 from __future__ import annotations
 
+import json
 import threading
 import time
 from typing import Iterator, Protocol
@@ -48,6 +49,27 @@ class MockEngine:
         self.turn: list = []      # per request, its `_turn` / `_keep` (None when absent)
         self.keep: list = []
         self.wread: list = []     # per request, its `_wread` (None when absent)
+        self.settings = [       # two rows of the engine's `SET` table, as it lists them (INFO settings=1 turns them on)
+            {"key": "light-expert-cpu", "group": "cpu", "label": "Light experts on CPU", "help": "A mock row.",
+             "unit": "", "type": "float", "value": 0.75, "default": 0.75, "min": 0, "max": 1, "step": 0.05},
+            {"key": "adapt-every", "group": "cpu", "label": "Adapt every", "help": "A mock row.", "unit": "windows",
+             "type": "int", "value": 16, "default": 16, "min": 1, "max": 64, "step": 1}]
+        self.set_lines: list[str] = []
+
+    def set_command(self, command: str, timeout: float = 120.0) -> str:
+        """The engine's `SET` / `SET key value` over `self.settings`, with its refusals as ProcessEngine raises them."""
+        self.set_lines.append(command)
+        if command == "SET":
+            return json.dumps({"settings": self.settings})
+        _, key, text = command.split(" ", 2)
+        row = next((r for r in self.settings if r["key"] == key), None)
+        if row is None:
+            raise ValueError(f"{key}: no such setting while the engine runs")
+        value = float(text)
+        if not row["min"] <= value <= row["max"]:
+            raise ValueError(f"{key}: expects {row['min']}..{row['max']}")
+        row["value"] = value if row["type"] == "float" else int(value)
+        return f"OK {key} {text}"
 
     def queue_depth(self) -> int:
         with self.cv:

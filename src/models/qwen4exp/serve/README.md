@@ -52,6 +52,10 @@ Prompt loans over the shared host KV pool (q4n-speed 12-19; flags default off un
 
 `--exp beside_cap=N` (q4n-tune, default off = `Engine::kLendCapDecoding` 1216): a prompt read beside decoding slots (`ovl_beside>=2`) lends at most N cache slots (`PromptRead::lend`), so its chunk can grow past ~7K tokens; the decoding slots keep fewer experts in VRAM while it runs. Still capped by the RAM-backed slots.
 
+## Settings that change while the engine runs
+
+`settings.cpp` (`Session::live_settings`) gives this model's rows of the `SET` table (`src/program/serve/README.md`): the light experts' CPU weight, the adaptive rounds' interval, decay and swaps, the MTP draft cap (downward only: the chain graphs are those of the start), the wide thinking (on or off; its width and last layers are built into the graphs), the CPU share of a prompt read, the decode share beside it, and the idle time after which a LoRA is unloaded. A row is there only when the start made its feature (no adaptive rows without an expert profile).
+
 ## The LoRA adapter pool (`--lora-lazy`; q4n-lora)
 
 `lora_pool.hpp` (host only, tested by `qwen4exp_lora_pool_test`) holds the decisions and `lora_pool.cpp` the engine's side. Without `--lora-lazy` nothing here exists: every `--lora` loads at the start and stays (`lora=` in INFO as before). With it:

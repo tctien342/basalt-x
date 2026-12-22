@@ -38,6 +38,19 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
               off.slot_bytes() == 0 && off.evictions() == evictions + 1, "release the previous park before a new capture");
         check(!off.drop_untiered_park() && off.evictions() == evictions + 1, "no previous park to drop twice");
     }
+    {   // the limits changed while serving (SET conversation-cache-mib / -slots): what no longer fits leaves now
+        const size_t one = image({1, 2, 3}).bytes();
+        ConversationCache cache(one * 4, 4);
+        check(cache.put(image({1, 2, 3})) && cache.put(image({4, 5, 6})) && cache.put(image({7, 8, 9})), "three park");
+        cache.set_limits(one * 2, 4, 1);
+        check(cache.size() == 2 && cache.bytes() <= one * 2 && cache.best(a, {}, true).tokens == 0,
+              "a smaller budget evicts the oldest at once");
+        cache.set_limits(one * 2, 1, 1);
+        check(cache.size() == 1 && cache.best(std::vector<int32_t>{7, 8, 9, 1}, {}, true).tokens == 3,
+              "a smaller count keeps the newest");
+        cache.set_limits(one * 4, 4, 1);
+        check(cache.put(image({1, 2, 3})) && cache.size() == 2, "and a larger one takes parks again");
+    }
     {   // beside a budget: the idle slots' conversations neither count against it nor leave for it
         const size_t one = image({1, 2, 3}).bytes();
         ConversationCache cache(one, 1);

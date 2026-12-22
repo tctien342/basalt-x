@@ -5,6 +5,7 @@
 // never includes a model's headers, and models never include each other (tools/check_model_layering.sh).
 #pragma once
 
+#include "basalt/model/live_setting.hpp"
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
 #include "basalt/core/decode_host_timing.hpp"
@@ -609,6 +610,8 @@ public:
     /// the loop: the disk store's identity text takes it, so another loop file or depth never reads these conversations.
     virtual std::string loop_identity() const { return {}; }
     virtual bool has_think_wide() const { return false; }
+    /// The model's settings that `SET` changes between two windows (basalt/model/live_setting.hpp): appended to `out`.
+    virtual void live_settings(std::vector<LiveSetting>& out) { (void) out; }
     /// Max thinking on a model that serves experts from host RAM: the most rows a window of thinking rows holds (they share
     /// windows only with each other, see batch_class), 0 when the model widens per row or has no such limit.
     virtual int wide_rows_cap() const { return 0; }

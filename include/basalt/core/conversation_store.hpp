@@ -99,6 +99,8 @@ public:
     bool open(const std::string& dir, uint64_t identity, uint64_t budget, std::string& error);
     bool enabled() const { return open_; }
     uint64_t budget() const { return budget_; }
+    /// The budget while serving: what is over it leaves now, least recently used first.
+    void set_budget(uint64_t budget);
 
     /// The longest stored prefix of `prompt` (live tokens or a checkpoint, with the same pictures and control-vector
     /// state), at most prompt.size() - 1 tokens; tokens == 0 when there is none.
@@ -224,7 +226,8 @@ private:
     /// The writes each gate refused before a byte was copied, counted every time: the `*_said_` flags above say once,
     /// which is enough for a log line and not enough for a figure.
     mutable std::atomic<uint64_t> refused_budget_{0}, refused_volume_{0}, refused_queue_{0};
-    uint64_t identity_ = 0, budget_ = 0;
+    uint64_t identity_ = 0;
+    std::atomic<uint64_t> budget_{0};   // set_budget changes it beside the writer thread
     bool open_ = false;
     mutable std::mutex mu_;
     std::shared_mutex publish_mu_;            ///< shared by a load opening its files, held by a write() to publish

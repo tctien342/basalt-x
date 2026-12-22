@@ -36,6 +36,17 @@ void cleared_store(const std::string& dir, uint64_t id) {
     std::vector<int32_t> ids, more;
     const SavedConversation a = shaped(kShapes[0], ids);
     const SavedConversation other = shaped(kShapes[1], more);
+    {   // set_budget (SET conversation-cache-disk-mib): what is over the new budget leaves at once
+        const std::string small = dir + "-budget";
+        Store st;
+        CHECK(st.open(small, id, 1ull << 30, err));
+        CHECK(st.write(source(a), err) && st.stats().files == 1);
+        st.set_budget(1);
+        CHECK(st.stats().files == 0 && st.budget() == 1);
+        st.set_budget(1ull << 30);
+        CHECK(st.write(source(a), err) && st.stats().files == 1);
+        remove_dir(small);
+    }
     {
         Store st;
         CHECK(st.open(dir, id + 1, 1ull << 30, err));

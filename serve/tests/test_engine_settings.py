@@ -1,0 +1,190 @@
+"""GET|POST /v1/engine/settings (serve/engine_settings.py) over the mock engine, and ProcessEngine.set_command: the SET
+answers ride their own queue, so the lines of a request in flight are never disturbed by them."""
+import datetime as dt
+import json
+import queue
+import tempfile
+import threading
+import unittest
+import urllib.error
+import urllib.request
+from pathlib import Path
+from types import SimpleNamespace
+
+from serve.engine.errors import EngineDied
+from serve.engine.mock import MockEngine
+from serve.engine.process import ProcessEngine
+from serve.engine_settings import EngineSettings, settings_path_of
+from serve.frontend import ChatTemplate
+from serve.handler import serve
+from serve.service import Service
+from serve.util.text import ByteTokenizer
+
+ROOT = Path(__file__).resolve().parents[2]
+WORDS = ["--model", "/m/fn.basalt", "--spec", "8", "--api-key", "s3cret", "--exp", "window_rows=8", "--exp", "dual_peer=1",
+         "--expert-profile", "/a/b.prof", "--vision", "auto", "--adapt-every", "16", "--serve", "--prefault"]
+
+
+def dream():
+    return SimpleNamespace(tz="Asia/Ho_Chi_Minh", begin=dt.time(1), until=dt.time(6), window="01:00-06:00", idle_min=20)
+
+
+class Route(unittest.TestCase):
+    def setUp(self):
+        self.dir = tempfile.TemporaryDirectory()
+        self.addCleanup(self.dir.cleanup)
+        self.path = str(Path(self.dir.name) / "serve.settings.json")
+        tok = ByteTokenizer()
+        self.engine = MockEngine(tok, "ok")
+        self.engine.spawn, self.engine.info = ("basalt", WORDS), {"settings": 1}
+        self.svc = Service(self.engine, tok, ChatTemplate.from_file(ROOT / "serve/chat_template.jinja"))
+        self.svc.engine_settings = EngineSettings(self.path)
+        self.svc.dream = dream()
+        self.httpd = serve(self.svc, port=0)
+        self.url = f"http://127.0.0.1:{self.httpd.server_address[1]}/v1/engine/settings"
+        self.addCleanup(self.httpd.shutdown)
+        self.addCleanup(self.httpd.server_close)
+
+    def call(self, body=None, headers=None):
+        req = urllib.request.Request(self.url, data=None if body is None else json.dumps(body).encode(),
+                                     headers={"Content-Type": "application/json"} if headers is None else headers)
+        try:
+            with urllib.request.urlopen(req, timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def rows(self):
+        status, body = self.call()
+        self.assertEqual(status, 200)
+        self.assertEqual(body["overrides_path"], self.path)
+        return {r["key"]: r for r in body["settings"]}
+
+    def stored(self):
+        return json.loads(Path(self.path).read_text())
+
+    def test_the_listing(self):
+        rows = self.rows()
+        self.assertEqual((rows["adapt-every"]["source"], rows["adapt-every"]["hot"], rows["adapt-every"]["changed"]),
+                         ("engine", True, False))
+        self.assertEqual((rows["notes-dream-start"]["value"], rows["notes-dream-end"]["value"],
+                          rows["notes-dream-idle-min"]["source"]), (1, 6, "bridge"))
+        self.assertEqual((rows["spec"]["value"], rows["spec"]["hot"], rows["spec"]["group"]), (8, False, "draft"))
+        self.assertEqual(rows["exp"]["value"], "window_rows=8,dual_peer=1")
+        self.assertIs(rows["prefault"]["value"], True)
+        # no path, no secret, and a start word with a hot row is that row only
+        for key in ("model", "expert-profile", "api-key", "serve"):
+            self.assertNotIn(key, rows)
+        self.assertTrue(rows["adapt-every"]["hot"])
+        self.assertNotIn("s3cret", json.dumps(rows))
+
+    def test_apply_keep_and_reset(self):
+        status, body = self.call({"set": {"adapt-every": 8, "light-expert-cpu": 0.5, "notes-dream-end": 7.5}})
+        self.assertEqual(status, 200)
+        self.assertEqual(body["applied"][0], {"key": "adapt-every", "from": 16, "to": 8})
+        self.assertIn("SET adapt-every 8", self.engine.set_lines)
+        self.assertIn("SET light-expert-cpu 0.5", self.engine.set_lines)
+        self.assertEqual(self.svc.dream.window, "01:00-07:30")
+        self.assertEqual(self.stored(), {"adapt-every": 8, "light-expert-cpu": 0.5, "notes-dream-end": 7.5})
+        self.assertTrue({r["key"]: r for r in body["settings"]}["adapt-every"]["changed"])
+        status, body = self.call({"set": {"adapt-every": None, "notes-dream-end": None}})
+        self.assertEqual(status, 200)
+        self.assertEqual(self.engine.settings[1]["value"], 16)
+        self.assertEqual(self.svc.dream.until, dt.time(6))
+        self.assertEqual(self.stored(), {"light-expert-cpu": 0.5})
+
+    def test_all_are_checked_before_any_is_applied(self):
+        status, body = self.call({"set": {"adapt-every": 8, "light-expert-cpu": 2, "spec": 4, "nope": 1}})
+        self.assertEqual(status, 400)
+        self.assertEqual(body["errors"], {"light-expert-cpu": "expects 0..1", "spec": "needs a restart",
+                                          "nope": "no such setting"})
+        self.assertEqual([x for x in self.engine.set_lines if x != "SET"], [])
+        for bad in (True, "8", 1.5):
+            self.assertEqual(self.call({"set": {"adapt-every": bad}})[0], 400)
+        status, body = self.call({"set": {"notes-dream-start": 6}})
+        self.assertEqual((status, list(body["errors"])), (400, ["notes-dream-start"]))
+        self.assertFalse(Path(self.path).exists())
+
+    def test_an_engine_refusal_takes_the_applied_ones_back(self):
+        real = self.engine.set_command
+
+        def refusing(command, timeout=0):
+            if command.startswith("SET light-expert-cpu 0.5"):
+                raise ValueError("light-expert-cpu: not now")
+            return real(command)
+        self.engine.set_command = refusing
+        status, body = self.call({"set": {"adapt-every": 8, "light-expert-cpu": 0.5}})
+        self.assertEqual((status, body["errors"]), (400, {"light-expert-cpu": "light-expert-cpu: not now"}))
+        self.assertEqual(self.engine.settings[1]["value"], 16)
+        self.assertFalse(Path(self.path).exists())
+
+    def test_stored_values_return_after_a_start_and_a_refused_one_is_noted(self):
+        Path(self.path).write_text('{"adapt-every": 8, "gone": 3, "bad": "x\\nSTOP", "notes-dream-idle-min": 45}')
+        settings = EngineSettings(self.path)
+        self.assertNotIn("bad", settings.stored)
+        settings.attach(self.svc)
+        self.assertEqual(self.svc.dream.idle_min, 45)
+        self.svc.engine_settings = settings
+        settings.apply_stored(self.engine)
+        self.assertEqual(self.engine.settings[1]["value"], 8)
+        self.assertIn("gone", settings.refused)
+        rows = self.rows()
+        self.assertEqual((rows["notes-dream-idle-min"]["default"], rows["notes-dream-idle-min"]["changed"]), (20, True))
+
+    def test_an_older_engine_is_never_sent_a_set_line(self):
+        self.engine.info = {}
+        settings = EngineSettings()
+        settings.stored = {"adapt-every": 8}
+        settings.apply_stored(self.engine)
+        self.assertNotIn("adapt-every", [r for r in self.rows()])
+        self.assertEqual(self.engine.set_lines, [])
+        self.assertIn("adapt-every", settings.refused)
+
+    def test_the_route_is_the_own_pages(self):
+        status, _ = self.call({"set": {"adapt-every": 8}}, headers={"Content-Type": "text/plain"})
+        self.assertIn(status, (400, 403, 415))
+        self.assertEqual(self.engine.set_lines, [])
+
+
+class Command(unittest.TestCase):
+    """ProcessEngine.set_command over its queue."""
+
+    def engine(self, *answers):
+        engine = ProcessEngine.__new__(ProcessEngine)
+        engine.set_lock, engine.sleep_lock, engine.asleep = threading.Lock(), threading.RLock(), False
+        engine.set_q = queue.Queue()
+        engine.set_q.put("OK stale 1\n")
+        engine.sent = []
+        engine.alive = lambda: True
+
+        def send(line):
+            engine.sent.append(line)
+            for answer in answers:
+                engine.set_q.put(answer)
+        engine._send = send
+        return engine
+
+    def test_the_answer_and_the_refusals(self):
+        engine = self.engine("OK adapt-every 8\n")
+        self.assertEqual(engine.set_command("SET adapt-every 8"), "OK adapt-every 8")
+        self.assertEqual(engine.sent, ["SET adapt-every 8"])
+        with self.assertRaisesRegex(ValueError, "expects 1..64"):
+            self.engine("ERR SET: adapt-every: expects 1..64\n").set_command("SET adapt-every 0")
+        with self.assertRaises(EngineDied):
+            self.engine(None).set_command("SET")
+        with self.assertRaises(TimeoutError):
+            self.engine().set_command("SET", timeout=0.05)
+        engine = self.engine("OK x 1\n")
+        engine.asleep = True
+        with self.assertRaisesRegex(ValueError, "asleep"):
+            engine.set_command("SET x 1")
+        self.assertEqual(engine.sent, [])
+
+    def test_the_overrides_file_is_beside_the_config(self):
+        self.assertEqual(settings_path_of("/r/serve.json"), "/r/serve.settings.json")
+        self.assertEqual(settings_path_of("/r/serve.json", "Qwen 3.8"), "/r/serve.settings.qwen3.8.json")
+        self.assertIsNone(settings_path_of(None))
+
+
+if __name__ == "__main__":
+    unittest.main()

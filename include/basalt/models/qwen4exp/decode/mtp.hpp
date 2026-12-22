@@ -118,6 +118,9 @@ public:
     void set_cum_th(float th) { cum_th_ = th; }
     /// At most this many drafts in the next draft() chain (0: as many as the rule keeps), on the device as on the host.
     void set_draft_cap(int n) { draft_cap_ = n; }
+    /// At most this many drafts in every chain from now on (0: none): the captured graphs stay, the device skips the
+    /// steps past it (`SET mtp-max-t`).
+    void set_draft_limit(int n) { draft_limit_ = n; }
     /// The threshold the host waits by: draft() returns after the drafts this rule keeps while the device (a lower
     /// `set_cum_th`) goes on with the chain; `draft_more` collects those.  Negative: the same as set_cum_th's.
     void set_host_th(float th) { host_th_ = th; }
@@ -380,6 +383,7 @@ private:
     int device_ = -1;   ///< the device `load` ran on: the public calls switch to it (layer split)
     int max_drafts_ = 1 << 30;
     int draft_cap_ = 0;   ///< set_draft_cap
+    int draft_limit_ = 0;   ///< set_draft_limit
     int64_t n_vocab_ = 0;
     uint64_t vram_ = 0;
     cudaStream_t cs_ = nullptr;

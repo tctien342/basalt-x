@@ -40,6 +40,7 @@ from serve.config import (build_parser, check_engine_flags,  # noqa: E402
 from serve.engine import process as engine_process  # noqa: E402
 from serve.engine import lifeline  # noqa: E402
 from serve.engine import suspend  # noqa: E402
+from serve.engine_settings import EngineSettings, settings_path_of  # noqa: E402
 from serve.engine.errors import EngineStartError  # noqa: E402
 from serve.engine.image_source import image_sources_of  # noqa: E402
 from serve.engine.flags import flag_int, flag_value  # noqa: E402
@@ -683,6 +684,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
     else:
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
             "Thinking about it.</think>\n\nHello from the mock engine."], batch=a.max_running or 0), None, dict(a.sampling_launch)
+        engine.info = {"settings": 1}                   # the console's Engine page over the mock's two rows
         has_grammar = True
     # the model's exported template, else the bundled one
     template = files["chat_template.jinja"].decode("utf-8") if "chat_template.jinja" in files else \
@@ -1043,7 +1045,10 @@ def main() -> int:
                         print(tagged("totals", f"reset {s.model}, previous saved to {prev}"), flush=True)
                 s.totals_path = tp
                 s.load_totals(pricing_cli)
+            s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if multi else None))
+            s.engine_settings.attach(s)
             for replica in replicas:
+                replica.engine_settings = s.engine_settings
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
                 replica.on_loaded = announcer(replica, m)

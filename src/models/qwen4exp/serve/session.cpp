@@ -625,7 +625,7 @@ void Session::set_lora(uint32_t mask, const float* weights) {
     e_.loop_flags(b_);
 }
 
-bool Session::has_think_wide() const { return e_.o.target_k_thinking_num > 0; }
+bool Session::has_think_wide() const { return e_.o.target_k_thinking_num > 0 && !e_.think_wide_off; }
 
 int Session::wide_rows_cap() const { return e_.ver.wide_rows_cap(); }
 

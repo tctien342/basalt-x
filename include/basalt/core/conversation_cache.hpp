@@ -828,6 +828,16 @@ public:
         return freed;
     }
 
+    /// The budget and the count while serving: what no longer fits is evicted now (to the spill when it is on).  Idle
+    /// slots' parks stay up to `keep` of them, as put_slot keeps them.
+    void set_limits(size_t budget, size_t slots, size_t keep) {
+        budget_ = budget;
+        slots_ = slots;
+        if (budgeted_bytes() > budget_) reuse_ = {};
+        while ((entries_.size() - slot_count_ > slots_ || bytes_ - slot_bytes_ > budget_) && evict_oldest(false)) {}
+        while (slot_count_ > keep && (slot_count_ > slots_ || slot_bytes_ > budget_) && evict_oldest(true)) {}
+    }
+
     // Drop the parked (and the spilled, not yet taken) conversations whose profile has a bit of `profile_mask` (a retired LoRA adapter's
     // K/V is not the next adapter's); the rest stay parked.  Returns how many, and their bytes in `freed`.
     size_t drop_profile(uint32_t profile_mask, size_t& freed) {

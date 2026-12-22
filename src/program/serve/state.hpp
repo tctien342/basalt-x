@@ -192,6 +192,12 @@ public:
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
     /// Answers one `CACHE conversations=N ram_mib=M disk_conversations=K disk_mib=L` line and the `CONV` figures.
     void clear_conversation_cache();
+    /// `SET` / `SET key value` (settings.cpp): between two windows.  A request that holds the serving thread applies the
+    /// queued ones between its own (`apply_queued_sets`).
+    void set_command(const std::string& line);
+    void apply_queued_sets();
+    virtual void live_settings(std::vector<basalt::model::LiveSetting>& out) { (void) out; }
+    std::vector<basalt::model::LiveSetting> settings_;
     /// The LoRA pool (lora_command.cpp): `LORA ...` lines, the adapters the running slots use, the pool's tick between windows, and the end
     /// of a retire (the conversations computed with the adapter leave every cache).
     void lora_command(const std::string& line);

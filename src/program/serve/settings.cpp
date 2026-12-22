@@ -1,0 +1,112 @@
+// src/program/serve/settings.cpp - `SET`: the settings that change while the engine runs.  The model names its own
+// (ModelSession::live_settings); the program layer's are here.  The lines and their answers: settings.hpp.
+#include "session_runtime.hpp"
+#include "settings.hpp"
+#include "basalt/log.hpp"
+#include "basalt/platform/memory.hpp"
+
+#include <climits>
+#include <cstdio>
+
+namespace basalt::program::serve {
+
+// between two windows (and while idle), on the engine thread
+void Runtime::set_command(const std::string& line) {
+    if (settings_.empty()) {   // built once, at the first SET: each value is still the start's, so it is the default
+        live_settings(settings_);
+        for (basalt::model::LiveSetting& s : settings_) s.def = s.get();
+    }
+    const std::string out = line == "SET" ? settings_json(settings_) : settings_apply(settings_, line.substr(4));
+    if (line != "SET") basalt::log::info("basalt serve", "%s -> %s", line.c_str(), out.c_str());
+    std::printf("%s\n", out.c_str());
+    std::fflush(stdout);
+}
+
+// a request that holds the serving thread (a solo run, a long prompt read) takes the SET lines between its own windows
+void Runtime::apply_queued_sets() {
+    std::vector<std::string> lines;
+    {
+        std::lock_guard<std::mutex> lk(in_mu);
+        for (auto it = in_lines.begin(); it != in_lines.end();) {
+            if (!is_set_line(*it)) { ++it; continue; }
+            lines.push_back(std::move(*it));
+            it = in_lines.erase(it);
+        }
+    }
+    for (const std::string& line : lines) set_command(line);
+}
+
+void SessionRuntime::set_sfx_min(int tokens) {
+    sfx_min_ = tokens > 0 ? tokens : INT_MAX;   // off: no match is that long, so nothing is proposed
+    if (sfx) sfx->set_min_match(sfx_min_);
+    for (BSlot& sl : bs)
+        if (sl.sfx) sl.sfx->set_min_match(sfx_min_);
+}
+
+void SessionRuntime::set_conversation_cache(int64_t mib, int slots) {
+    finish_park_prefault(false);   // no job fills a block of the pool while it is emptied
+    o.conversation_cache_mib = mib;
+    o.conversation_cache_slots = slots;
+    conversations->set_limits((size_t) mib << 20, (size_t) slots, bs.size());
+    conversations->segment_pool().clear();
+    for (auto& s : conversations->take_spilled())
+        if (disk.enabled() && !disk_has(s.live.ids, s.live.imgs, s.checkpoints, s.cvec, s.wtag))
+            disk.put(std::move(s), disk_queue_cap());
+    basalt::platform::release_free_heap();
+    report_conversations();
+}
+
+void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out) {
+    slot_session(0).live_settings(out);
+    if (lookup_on())
+        out.push_back({.key = "suffix-draft", .group = "draft", .label = "Copy drafting: shortest match",
+                       .help = "Drafts the text that followed an earlier copy of the last tokens; this many must match. "
+                               "Lower drafts more often with more misses, 0 turns it off.",
+                       .unit = "tokens", .min = 0, .max = 32,
+                       .get = [this] { return sfx_min_ == INT_MAX ? 0.0 : (double) sfx_min_; },
+                       .set = [this](double v) { set_sfx_min((int) v); return std::string(); }});
+    if (conversations && conversations->enabled()) {
+        const double ram_mib = (double) (basalt::platform::total_physical_memory() >> 20);
+        out.push_back({.key = "conversation-cache-mib", .group = "cache", .label = "Conversation cache in RAM",
+                       .help = "Host RAM for conversations that left a slot, so their next turn is not read again. "
+                               "Less frees RAM at once; the RAM guard still stops it from filling the machine.",
+                       .unit = "MiB", .min = 512, .max = ram_mib > 512 ? ram_mib : (double) o.conversation_cache_mib, .step = 512,
+                       .get = [this] { return (double) o.conversation_cache_mib; },
+                       .set = [this](double v) { set_conversation_cache((int64_t) v, o.conversation_cache_slots); return std::string(); },
+                       .note = [this] { return std::to_string(conversations->bytes() >> 20) + " MiB in use"; }});
+        out.push_back({.key = "conversation-cache-slots", .group = "cache", .label = "Conversations kept in RAM",
+                       .help = "The most conversations the RAM cache holds; the least recently used leave first.",
+                       .min = 1, .max = 64,
+                       .get = [this] { return (double) o.conversation_cache_slots; },
+                       .set = [this](double v) { set_conversation_cache(o.conversation_cache_mib, (int) v); return std::string(); },
+                       .note = [this] { return std::to_string(conversations->size()) + " held"; }});
+    }
+    if (disk.enabled()) {
+        out.push_back({.key = "conversation-cache-disk-mib", .group = "cache", .label = "Conversation cache on disk",
+                       .help = "Disk space for stored conversations; they outlive a restart. "
+                               "Less deletes the least recently used files at once.",
+                       .unit = "MiB", .min = 512, .max = 1 << 22, .step = 512,
+                       .get = [this] { return (double) o.conversation_cache_disk_mib; },
+                       .set = [this](double v) {
+                           o.conversation_cache_disk_mib = (int64_t) v;
+                           disk.set_budget((uint64_t) v << 20);
+                           report_conversations();
+                           return std::string();
+                       },
+                       .note = [this] { return std::to_string(disk.stats().bytes >> 20) + " MiB in use"; }});
+        out.push_back({.key = "conversation-cache-disk-queue-mib", .group = "cache", .label = "RAM for disk writes",
+                       .help = "Host RAM that conversations on their way to the disk may hold at one time. "
+                               "Less skips writes when several conversations leave together.",
+                       .unit = "MiB", .min = 256, .max = 65536, .step = 256,
+                       .get = [this] { return (double) o.conversation_cache_disk_queue_mib; },
+                       .set = [this](double v) { o.conversation_cache_disk_queue_mib = (int64_t) v; return std::string(); }});
+    }
+    out.push_back({.key = "conversation-idle-seconds", .group = "cache", .label = "Idle conversation expiry",
+                   .help = "A conversation idle this long leaves its slot's KV memory and is restored from a cache at its "
+                           "next turn. 0: never.",
+                   .unit = "s", .min = 0, .max = 604800, .step = 60,
+                   .get = [this] { return (double) o.conversation_idle_seconds; },
+                   .set = [this](double v) { o.conversation_idle_seconds = (int) v; return std::string(); }});
+}
+
+}  // namespace basalt::program::serve

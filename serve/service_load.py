@@ -144,6 +144,7 @@ class ServiceLoad:
             raise
         if again:
             print("[server] engine running again", flush=True)
+        self.engine_settings.apply_stored(self.engine)
         if self.vram_reserve is not None and hasattr(self.engine, "vram"):   # reapply the last reserve
             try:
                 self.engine.vram(self.vram_reserve)

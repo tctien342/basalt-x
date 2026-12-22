@@ -42,6 +42,8 @@ public:
     explicit SuffixDrafter(int min_match = 3, int max_match = 32, size_t capacity_tokens = 1u << 19);
 
     void reset();
+    /// The shortest match a proposal needs, from the next proposal on.
+    void set_min_match(int tokens) { min_match_ = tokens; cursor_next_ = 0; }
     /// Synchronize the history to `tokens[0..n)`: extends incrementally if the current history is a prefix, else resets.
     void sync(const int32_t* tokens, size_t n);
     /// Sync then append the first pick. Returns true when a prepared index replaces a rebuild.

@@ -68,6 +68,10 @@ public:
     bool prompt_window_ready();
     bool read_window_ready();
     bool next_batch_window() override;
+    // settings.cpp
+    void live_settings(std::vector<basalt::model::LiveSetting>& out) override;
+    void set_sfx_min(int tokens);
+    void set_conversation_cache(int64_t mib, int slots);
     bool swap_out(int b);
     bool swap_in(int b);
     basalt::model::Result preempt_for(int b, int64_t positions, basalt::model::Result refused);
@@ -173,6 +177,7 @@ public:
     /// Prompt lookup (--suffix-draft) for a model whose sessions take copied drafts: the solo request's history.
     bool lookup_on() const { return o.suffix_draft > 0 && sessions_[0]->copy_drafts(); }
     std::optional<basalt::spec::SuffixDrafter> sfx;
+    int sfx_min_ = 1;   ///< the drafters' shortest match: --suffix-draft, or what SET made it
     FILE* draft_log();
 private:
     bool model_reply(long long reserve, int64_t slots, std::string* reply);

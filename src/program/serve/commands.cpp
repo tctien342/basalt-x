@@ -1,5 +1,6 @@
 // src/program/serve/commands.cpp - scheduling and protocol command dispatch.
 #include "park_due.hpp"
+#include "settings.hpp"
 #include "state.hpp"
 #include "sleep_order.hpp"
 #include "trace_reply.hpp"
@@ -294,6 +295,10 @@ Flow Runtime::dispatch() {
     }
     if (line == "CACHE CLEAR") {   // between requests and windows: nothing in flight holds a parked conversation
         clear_conversation_cache();
+        return Flow::next;
+    }
+    if (is_set_line(line)) {   // a setting read or changed while the engine runs (between requests and windows)
+        set_command(line);
         return Flow::next;
     }
     if (line == "TRACE") {   // a flight-recorder dump on request, at any time (the reader thread set the state)

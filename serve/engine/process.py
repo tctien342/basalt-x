@@ -451,6 +451,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
+        self.set_q: queue.Queue = queue.Queue()         # the SET lines' answers, never a reply line
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = flag_int(args, "--max-running") or 0
         self.batch = int(self.info.get("batch_slots") or 0)
@@ -494,6 +495,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             self.trace_lock = threading.Lock()          # one TRACE command at a time, across a restart
             self.cache_lock = threading.Lock()          # one CACHE CLEAR at a time, across a restart
             self.lora_lock = threading.Lock()           # one LORA command at a time, across a restart
+            self.set_lock = threading.Lock()            # one SET line at a time, across a restart
         self.gen = self.__dict__.get("gen", 0) + 1      # which engine process this is
         self._yielded = None                            # (slot, tokens read) of a read that gave way
         self._ctl_erred = False                         # the control lines ended on an ERR
@@ -574,6 +576,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
+                if line.startswith(('{"settings"', "OK ", "ERR SET:")):   # the answer to a SET line; never a reply line
+                    if self.proc is proc:
+                        set_q.put(line)
+                    continue
                 if line.startswith(FATAL_PREFIXES):         # before batch routing
                     if self.proc is proc:
                         self.silent_note = "unrecoverable verification failure: " + line[4:].strip()
@@ -614,6 +620,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             trace_q.put(None)
             cache_q.put(None)
             lora_q.put(None)
+            set_q.put(None)
             for q in slot_q:
                 q.put(None)
 
@@ -879,6 +886,34 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             if text.startswith("ERR LORA:"):
                 raise ValueError(text[len("ERR LORA:"):].strip() or "the engine refused the LORA command")
             return [text[5:].strip()]
+
+    def set_command(self, command: str, timeout: float = 120.0) -> str:
+        """A `SET` line (the settings that change while the engine runs; src/program/serve/README.md): it goes over stdin like
+        CACHE CLEAR, the engine takes it between two windows, and the pump takes the one-line answer (`{"settings": [...]}`
+        or `OK key value`). One at a time. A refusal (`ERR SET: <why>`) or a sleeping engine is a ValueError; TimeoutError
+        when it did not answer in time. Only for an engine whose INFO says `settings=1`."""
+        if not self.alive():
+            raise EngineDied("the engine is not running")
+        with self.set_lock, self.sleep_lock:
+            if self.asleep:
+                raise ValueError("the model is asleep: wake it first")
+            q = self.set_q
+            while True:                                   # an earlier call's late answer is not this one's
+                try:
+                    q.get_nowait()
+                except queue.Empty:
+                    break
+            self._send(command)
+            try:
+                line = q.get(timeout=timeout)
+            except queue.Empty:
+                raise TimeoutError(f"the engine did not answer {command}") from None
+            if line is None:
+                raise EngineDied("the engine ended")
+            text = line.strip()
+            if text.startswith("ERR SET:"):
+                raise ValueError(text[len("ERR SET:"):].strip() or "the engine refused the setting")
+            return text
 
     @staticmethod
     def sampling_keys(sampling: dict) -> str:

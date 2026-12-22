@@ -1,0 +1,302 @@
+"""The settings that change while the server runs: `GET|POST /v1/engine/settings` (the console's Engine page and the chat
+agent).
+
+Engine settings are the engine's own table (its `SET` lines, src/program/serve/settings.hpp), the bridge's own are the
+nightly dream's schedule, and the engine's start words are listed beside them for information (`hot: false`). Accepted
+changes are kept in `<config>.settings.json` (beside the totals file) and applied again after every start of the engine
+or the server; the config file is never written."""
+from __future__ import annotations
+
+import datetime as dt
+import json
+import math
+import os
+import re
+import tempfile
+import threading
+from pathlib import Path
+
+from serve.config import secret_name
+from serve.engine.errors import EngineDied
+from serve.totals import totals_path_for_model
+
+GROUPS = ("cpu", "draft", "thinking", "prompt", "cache", "lora", "notes")
+# the group of a start word shown for information; one not named here is "cpu" (CPU and experts)
+START_GROUPS = {
+    "spec": "draft", "drafter": "draft", "mtp-window": "draft", "target-k-last-layer-num": "thinking",
+    "embed-batch": "prompt", "embed-cap": "prompt", "exp": "prompt", "max-context": "cache", "max-running": "cache",
+    "kv": "cache", "kv-pool-cells": "cache", "kv-resident": "cache", "prompt-cache": "cache", "lora-r-cap": "lora",
+    "lora-arena-mib": "lora",
+}
+BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min")
+KEY = re.compile(r"[a-z0-9-]+")
+
+
+def settings_path_of(config: str | None, model: str | None = None) -> str | None:
+    """`<config>.settings.json`, per model when the server has several (like the totals file); no config: nowhere."""
+    if not config:
+        return None
+    path = str(Path(config).with_suffix("")) + ".settings.json"
+    return totals_path_for_model(path, model) if model else path
+
+
+def _number(v) -> bool:
+    return isinstance(v, (int, float)) and not isinstance(v, bool) and math.isfinite(v)
+
+
+def _text(v) -> str:
+    return str(int(v)) if v == int(v) else f"{v:.6g}"
+
+
+def _row(key: str, group: str, label: str, help: str, value, default, **more) -> dict:
+    return {"key": key, "group": group, "label": label, "help": help, "type": "int", "value": value, "default": default,
+            "min": None, "max": None, "step": None, "unit": "", "choices": None, "source": "engine", "hot": True,
+            "note": "", **more}
+
+
+def _engine_rows(engine) -> list[dict]:
+    return [_row(**r) for r in json.loads(engine.set_command("SET"))["settings"]]
+
+
+def _usable(svc) -> bool:
+    """A running engine that takes `SET` lines (INFO settings=1: an older one would read them as a broken request)."""
+    engine = svc.engine
+    return bool(svc.loaded() and getattr(engine, "asleep", False) is not True
+                and (getattr(engine, "info", None) or {}).get("settings"))
+
+
+def _start_rows(words: list[str], skip: set) -> list[dict]:
+    """The engine's start words, for information: no paths, no secrets, none that has a hot row."""
+    values: dict[str, str | bool] = {}
+    i = 0
+    while i < len(words):
+        word, i = str(words[i]), i + 1
+        if not word.startswith("--"):
+            continue
+        key, value = word[2:], True
+        if i < len(words) and not str(words[i]).startswith("--"):
+            value, i = str(words[i]), i + 1
+        if key == "exp" and key in values:
+            value = f"{values[key]},{value}"
+        values[key] = value
+    rows = []
+    for key, value in values.items():
+        if key in skip or key == "serve" or secret_name(key) or "/" in str(value) or "\\" in str(value):
+            continue
+        kind, choices = "bool", None
+        if value is not True:
+            for kind, cast in (("int", int), ("float", float)):
+                try:
+                    value = cast(value)
+                    break
+                except ValueError:
+                    pass
+            else:
+                kind, choices = "choice", [value]
+        rows.append(_row(key, START_GROUPS.get(key, "cpu"), key, "Set when the engine starts; a change needs a restart.",
+                         value, value, type=kind, choices=choices, hot=False))
+    return rows
+
+
+def _clock(hours: float) -> dt.time:
+    minutes = round(hours * 60)
+    return dt.time(minutes // 60 % 24, minutes % 60)
+
+
+def _set_dream(dream, key: str, value) -> None:
+    if key == "notes-dream-idle-min":
+        dream.idle_min = value
+        return
+    setattr(dream, "begin" if key == "notes-dream-start" else "until", _clock(value))
+    dream.window = f"{dream.begin:%H:%M}-{dream.until:%H:%M}"
+
+
+class EngineSettings:
+    """One model's live settings: what is listed, what a POST changes, and the stored changes."""
+
+    def __init__(self, path: str | None = None):
+        self.path, self.lock = path, threading.Lock()
+        self.stored = self._load()
+        self.refused: dict[str, str] = {}      # key -> why its stored value was not applied
+        self.defaults: dict[str, float] = {}   # the bridge's own settings as the server started with them
+
+    def _load(self) -> dict:
+        """The overrides file: numbers only (they go into engine lines). A missing or broken one is empty."""
+        if not self.path:
+            return {}
+        try:
+            data = json.loads(Path(self.path).read_text(encoding="utf-8"))
+            return {k: v for k, v in data.items() if KEY.fullmatch(k) and _number(v)}
+        except FileNotFoundError:
+            return {}
+        except (OSError, ValueError, AttributeError) as e:
+            print(f"[server] warning: settings: {self.path} is not readable ({e}); no stored setting is applied", flush=True)
+            return {}
+
+    def _save(self) -> None:
+        if not self.path:
+            return
+        try:
+            fd, tmp = tempfile.mkstemp(dir=os.path.dirname(os.path.abspath(self.path)), suffix=".tmp")
+            with os.fdopen(fd, "w", encoding="utf-8") as f:
+                json.dump(self.stored, f, indent=2)
+            os.replace(tmp, self.path)
+        except OSError as e:
+            print(f"[server] warning: settings: could not write {self.path}: {e}; the change holds until a restart",
+                  flush=True)
+
+    def _refuse(self, key: str, why) -> None:
+        self.refused[key] = f"the stored value {_text(self.stored[key])} was not applied: {why}"
+        print(f"[server] warning: settings: {key}: {self.refused[key]}", flush=True)
+
+    def _bridge_rows(self, svc) -> list[dict]:
+        dream = getattr(svc, "dream", None)
+        if dream is None:
+            return []
+        rows = []
+        for key, label, help, value, more in (
+                ("notes-dream-start", "Dream window start",
+                 f"When the nightly note tidy-up may start ({dream.tz}). A wider window gives it more chances to run.",
+                 dream.begin.hour + dream.begin.minute / 60, {"min": 0, "max": 23.75, "step": 0.25, "unit": "h"}),
+                ("notes-dream-end", "Dream window end",
+                 f"No tidy-up starts after this time ({dream.tz}). It may cross midnight.",
+                 dream.until.hour + dream.until.minute / 60, {"min": 0, "max": 23.75, "step": 0.25, "unit": "h"}),
+                ("notes-dream-idle-min", "Dream idle wait",
+                 "Minutes without a request before the tidy-up starts. Less starts it sooner, between your requests.",
+                 dream.idle_min, {"min": 0, "max": 1440, "step": 1, "unit": "min"})):
+            rows.append(_row(key, "notes", label, help, value, self.defaults.setdefault(key, value), type="float",
+                             source="bridge", **more))
+        return rows
+
+    def attach(self, svc) -> None:
+        """At the server's start: the stored settings of the bridge's own (the engine's follow each engine start)."""
+        with self.lock:
+            rows = {r["key"] for r in self._bridge_rows(svc)}     # remembers the config's values first
+            for key in BRIDGE_KEYS:
+                if key not in self.stored:
+                    continue
+                if key in rows:
+                    _set_dream(svc.dream, key, self.stored[key])
+                else:
+                    self._refuse(key, "the notes dream is off")
+
+    def apply_stored(self, engine) -> None:
+        """After a start of the engine: its stored settings again. A value it refuses is logged, skipped and reported in
+        the row's note; nothing here stops the start."""
+        with self.lock:
+            stored = [k for k in self.stored if k not in BRIDGE_KEYS]
+            for key in stored:
+                self.refused.pop(key, None)
+            if not stored:
+                return
+            try:
+                if not (getattr(engine, "info", None) or {}).get("settings"):
+                    for key in stored:
+                        self._refuse(key, "this engine cannot change settings while it runs")
+                    return
+                for key in stored:
+                    try:
+                        engine.set_command(f"SET {key} {_text(self.stored[key])}")
+                    except ValueError as e:
+                        self._refuse(key, e)
+            except (EngineDied, TimeoutError) as e:
+                print(f"[server] warning: settings: the stored ones were not applied: {e}", flush=True)
+
+    def _rows(self, svcs) -> list[dict]:
+        live = [s for s in svcs if _usable(s)]
+        rows = _engine_rows(live[0].engine) if live else []
+        rows += self._bridge_rows(svcs[0])
+        if live:
+            words = getattr(live[0].engine, "spawn", None)
+            rows += _start_rows(words[1] if words else [], {r["key"] for r in rows})
+        for r in rows:
+            r["changed"] = r["value"] != r["default"]
+            r["note"] = "; ".join(x for x in (r["note"], self.refused.get(r["key"])) if x)
+        return sorted(rows, key=lambda r: GROUPS.index(r["group"]) if r["group"] in GROUPS else len(GROUPS))
+
+    def get(self, svcs) -> tuple[int, dict]:
+        try:
+            with self.lock:
+                return 200, {"settings": self._rows(svcs), "overrides_path": self.path}
+        except (EngineDied, TimeoutError, ValueError) as e:
+            return 503, {"error": {"type": "server_error", "message": str(e)}}
+
+    @staticmethod
+    def _check(row: dict, value):
+        """The value to apply, or ValueError with why the row refuses it."""
+        if not row["hot"]:
+            raise ValueError("needs a restart")
+        if value is None:
+            return row["default"]
+        if not _number(value):
+            raise ValueError("expects a number")
+        if row["type"] == "int" and value != int(value):
+            raise ValueError("expects a whole number")
+        if row["choices"] is not None:
+            if value not in row["choices"]:
+                raise ValueError("expects one of " + ", ".join(_text(c) for c in row["choices"]))
+        elif not row["min"] <= value <= row["max"]:
+            raise ValueError(f"expects {_text(row['min'])}..{_text(row['max'])}")
+        return value if row["type"] == "float" else int(value)
+
+    def _set(self, svcs, row: dict, value) -> None:
+        if row["source"] == "bridge":
+            _set_dream(svcs[0].dream, row["key"], value)
+            return
+        live = [s for s in svcs if _usable(s)]
+        if not live:
+            raise EngineDied("the engine is not running")
+        for svc in live:
+            svc.engine.set_command(f"SET {row['key']} {_text(value)}")
+
+    def post(self, svcs, changes) -> tuple[int, dict]:
+        """`{"set": {key: value}}`: all checked first, then applied; a refusal by the engine takes the applied ones back."""
+        if not isinstance(changes, dict) or not changes:
+            raise ValueError('send {"set": {key: value, ...}}')
+        with self.lock:
+            try:
+                rows = {r["key"]: r for r in self._rows(svcs)}
+            except (EngineDied, TimeoutError) as e:
+                return 503, {"error": {"type": "server_error", "message": str(e)}}
+            plan, errors = [], {}
+            for key, value in changes.items():
+                try:
+                    if key not in rows:
+                        raise ValueError("no such setting" if any(map(_usable, svcs)) else
+                                         "no such setting while the model is not loaded or is asleep")
+                    plan.append((rows[key], self._check(rows[key], value)))
+                except ValueError as e:
+                    errors[key] = str(e)
+            window = {r["key"]: v for r, v in plan}
+            if not errors and ("notes-dream-start" in window or "notes-dream-end" in window):
+                start, end = (window.get(k, rows[k]["value"]) for k in BRIDGE_KEYS[:2])
+                if _clock(start) == _clock(end):
+                    errors = {k: "the window's start and end must differ" for k in BRIDGE_KEYS[:2] if k in window}
+            if errors:
+                return 400, {"errors": errors}
+            for i, (row, value) in enumerate(plan):
+                try:
+                    self._set(svcs, row, value)
+                except (ValueError, EngineDied, TimeoutError) as e:
+                    # a refused value changed nothing; a late one may still land, so it is taken back too
+                    for before, _ in plan[:i if isinstance(e, ValueError) else i + 1]:
+                        try:
+                            self._set(svcs, before, before["value"])
+                        except (ValueError, EngineDied, TimeoutError) as back:
+                            print(f"[server] warning: settings: {before['key']} not restored: {back}", flush=True)
+                    return 400, {"errors": {row["key"]: str(e)}}
+            applied = []
+            for row, value in plan:
+                key = row["key"]
+                if value == row["default"]:
+                    self.stored.pop(key, None)
+                else:
+                    self.stored[key] = value
+                self.refused.pop(key, None)
+                applied.append({"key": key, "from": row["value"], "to": value})
+                print(f"[server] settings: {key} {_text(row['value'])} -> {_text(value)}", flush=True)
+            self._save()
+            try:
+                return 200, {"applied": applied, "settings": self._rows(svcs)}
+            except (EngineDied, TimeoutError, ValueError) as e:
+                return 200, {"applied": applied, "settings": [], "error": str(e)}
