@@ -534,7 +534,8 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
 
     def _pump(self):
         proc, lines, log = self.proc, self.lines, self.log   # a restart replaces all three
-        slot_q, prompt_q, trace_q, cache_q, lora_q = self.slot_q, self.prompt_q, self.trace_q, self.cache_q, self.lora_q
+        slot_q, prompt_q, trace_q = self.slot_q, self.prompt_q, self.trace_q
+        cache_q, lora_q, set_q = self.cache_q, self.lora_q, self.set_q
         line = None
         try:
             for line in proc.stdout:

@@ -101,6 +101,13 @@ class FatalRecovery(unittest.TestCase):
         e=self.engine('fatal')
         self.feed(e,['ERR verify batch: timed out at layer 3\n','BDONE 0 1 0 1 error\n'],2)
         self.assertTrue(all(q.get_nowait() is None and q.empty() for q in e.slot_q))   # only the EOF reached a slot, not the BDONE
+    def test_console_answers_reach_their_own_queue(self):
+        """SET, EXPERTS, LORA and CACHE answers go to their waiters; the reader lives on to the lines after them."""
+        e=self.engine('fatal')
+        said=['{"settings":[]}\n','{"layers":0}\n','OK adapt-every 4\n','ERR SET: no\n']
+        self.feed(e,said+['LORA OK x\n','CACHE 0\n','ERR verify batch: timed out at layer 3\n'],2)
+        self.assertEqual([e.set_q.get_nowait().strip() for _ in said],[x.strip() for x in said])
+        self.assertTrue(e.lora_q.get_nowait().startswith('LORA') and e.cache_q.get_nowait().startswith('CACHE'))
     def test_an_earlier_window_never_finished_is_fatal(self):
         e=self.engine('fatal')
         self.feed(e,['ERR verify: an earlier window never finished on the GPU (#267); restart the engine\n','DONE 0 1 0 1 error\n'],0)
