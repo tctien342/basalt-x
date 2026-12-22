@@ -10,3 +10,5 @@ the run, its loss, versions and reports). The server side is `serve/train`; a se
 - Writes: only `/v1/train/...`. Publishing a version goes through the adapter library on the server, hidden while testing.
 - Related: the Hugging Face token is on the Engine page (`features/engine/token.tsx`); the chat can list, read and, after
   approval, start, pause, resume and queue jobs (`features/chat/tools.ts`).
+
+A job queued by *Start now* or *Resume* (`mode: now`) reads "Starting soon". *Roll back* is offered for versions older than the one the library holds, *Update* for newer ones.

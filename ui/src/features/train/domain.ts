@@ -5,7 +5,7 @@ export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | 
 export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; eta_s?: number | null }
 export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
-  versions: number; adapter: string | null; created?: number | string | null; updated?: number | string | null; why?: string | null
+  versions: number; adapter: string | null; mode?: "now" | "night" | null; created?: number | string | null; updated?: number | string | null; why?: string | null
 }
 export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null }
 export interface NightWindow { start: string; end: string; tz: string; enabled: boolean; idle_min: number }
@@ -79,7 +79,10 @@ const STATES: Record<JobState, [word: string, tone: Tone, live?: boolean]> = {
   stopped: ["Stopped", "neutral"],
   failed: ["Failed", "err"],
 }
-export function stateWord(state: string): { word: string; tone: Tone; live: boolean } {
+/** "Start now" and "Resume" queue the job too: it starts once the engine is quiet, not at night. */
+const startingSoon = (state: string, mode?: string | null): boolean => state === "queued" && mode === "now"
+export function stateWord(state: string, mode?: string | null): { word: string; tone: Tone; live: boolean } {
+  if (startingSoon(state, mode)) return { word: "Starting soon", tone: "read", live: true }
   const [word, tone, live] = STATES[state as JobState] ?? [state, "neutral"]
   return { word, tone, live: !!live }
 }
@@ -95,7 +98,8 @@ export const VERB_WORDS: Record<Verb, string> = {
   start: "Start now", pause: "Pause", resume: "Resume", stop: "Stop", queue: "Queue for tonight", unqueue: "Remove from queue", duplicate: "Duplicate", delete: "Delete job",
 }
 /** What can be done with a job in its state, the main action first. */
-export function verbsOf(state: string): Verb[] {
+export function verbsOf(state: string, mode?: string | null): Verb[] {
+  if (startingSoon(state, mode)) return ["unqueue", "duplicate"]
   switch (state) {
     case "draft": case "preparing": return ["delete"]
     case "ready": return ["start", "queue", "duplicate", "delete"]

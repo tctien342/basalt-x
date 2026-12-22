@@ -183,7 +183,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
     ["Settings", cfg?.rank ? `${cfg.epochs} passes, rank ${cfg.rank}, learning rate ${cfg.lr}` : "The defaults", "settings"],
   ]
   return (
-    <Panel title="Review" actions={<JobState state={job.state} className="text-sm" />}>
+    <Panel title="Review" actions={<JobState state={job.state} mode={job.mode} className="text-sm" />}>
       <dl className="divide-y divide-line">
         {facts.map(([label, value, step]) => (
           <div key={label} className="flex flex-wrap items-baseline gap-x-4 py-2">

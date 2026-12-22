@@ -15,6 +15,8 @@ describe("training jobs", () => {
     expect(isSetup({ state: "stopped", versions: 0 })).toBe(false)
     expect(verbsOf("running")).toEqual(["pause", "stop"])
     expect(verbsOf("paused")[0]).toBe("resume")
+    expect(verbsOf("queued", "night")[0]).toBe("start")
+    expect(verbsOf("queued", "now")).toEqual(["unqueue", "duplicate"])      // already started: no second Start now
   })
   it("estimates from the passes over the data, cut at the step limit", () => {
     expect(stepsOf(CONFIG, 409_600)).toBe(300)

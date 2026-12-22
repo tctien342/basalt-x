@@ -51,7 +51,7 @@ function JobPage({ id }: { id: string }) {
   }
   if (isSetup(job)) return <SetupPage job={job} refresh={feed.refresh} />
   return (
-    <Page title={job.name} note={<JobState state={job.state} />} actions={<Actions job={job} refresh={feed.refresh} />}>
+    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
       {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
@@ -71,7 +71,7 @@ function JobPage({ id }: { id: string }) {
 function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [dropping, setDropping] = useState(false)
   return (
-    <Page title={job.name} note={<JobState state={job.state} />} actions={<Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button>}>
+    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button>}>
       <Back />
       <Setup job={job} refresh={refresh} />
       {dropping ? <DeleteJob job={job} onClose={() => setDropping(false)} act={act} /> : null}
@@ -91,7 +91,7 @@ function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null)
   return (
     <>
-      {verbsOf(job.state).map((verb, i) => {
+      {verbsOf(job.state, job.mode).map((verb, i) => {
         const Icon = ICONS[verb]
         return (
           <Button key={verb} variant={i === 0 && verb !== "duplicate" ? "primary" : verb === "delete" ? "ghost" : "secondary"} disabled={busy}
@@ -112,7 +112,9 @@ function Run({ job }: { job: JobDetail }) {
   const s = job.trainer ?? {}, p = { ...job.progress, ...Object.fromEntries(Object.entries(s).filter(([, v]) => v != null)) } as NonNullable<JobDetail["trainer"]>
   const overview = useOverview()
   const lines = curve(job.metrics), total = p.total ?? p.total_steps
-  const why = job.why || p.reason || (overview.data?.runner.job === job.id ? overview.data.runner.why : null)
+  // The trainer's reason is of its last run: it says nothing about a job that is to go on.
+  const ended = job.state === "done" || job.state === "stopped" || job.state === "failed"
+  const why = job.why || (ended ? p.reason : null) || (overview.data?.runner.job === job.id ? overview.data.runner.why : null)
   const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
   const readings: [string, string, string?][] = [
     ["Loss", loss(p.loss ?? [...lines.train].reverse().find((v) => v != null))],

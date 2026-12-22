@@ -20,8 +20,8 @@ export function useOverview() {
   }, { intervalMs: () => (training ? 1000 : 3000) })
 }
 
-export function JobState({ state, className }: { state: string; className?: string }) {
-  const { word, tone, live } = stateWord(state)
+export function JobState({ state, mode, className }: { state: string; mode?: string | null; className?: string }) {
+  const { word, tone, live } = stateWord(state, mode)
   return <Status tone={tone} live={live} className={className}>{word}</Status>
 }
 

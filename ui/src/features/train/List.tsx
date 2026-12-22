@@ -72,7 +72,7 @@ function Job({ job }: { job: Summary }) {
       <div className="min-w-0">
         <p className="flex flex-wrap items-baseline gap-x-3">
           <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]">{job.name}</Link>
-          <JobState state={job.state} className="text-sm" />
+          <JobState state={job.state} mode={job.mode} className="text-sm" />
         </p>
         {job.about ? <p className="line-clamp-2 text-sm text-fg-2" title={job.about}>{job.about}</p> : null}
         <p className="num text-sm text-fg-3">

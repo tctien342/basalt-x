@@ -30,6 +30,7 @@ export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) 
 
 function One({ job, version, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
   const v = version.v, state = version.adapter_state, made = when(version.created)
+  const older = v < (job.versions.find((x) => x.adapter_state)?.v ?? 0)      // than the one the library holds
   const feed = usePoll(`train-report-${job.id}-${v}`, async () => (await api.train.report(job.id, v)) as Report, { intervalMs: () => 15_000 })
   const report = feed.data ?? version.report
   const [busy, setBusy] = useState(false), [asking, setAsking] = useState<"rollback" | "delete" | null>(null), [going, setGoing] = useState(false)
@@ -40,7 +41,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
   }
   const publish = async () => {
     setBusy(true)
-    try { await act("publish", `Adding version ${v} to the adapter library, hidden while testing`) } catch (e) { toast(`Could not publish version ${v}: ${errorText(e)}`, { tone: "err" }) } finally { setBusy(false) }
+    try { await act("publish", job.adapter ? `Updating ${job.adapter} to version ${v}; it stays testing or live as it is` : `Adding version ${v} to the adapter library, hidden while testing`) } catch (e) { toast(`Could not publish version ${v}: ${errorText(e)}`, { tone: "err" }) } finally { setBusy(false) }
   }
   const locked = busy || isActive(job.state)
   return (
@@ -51,9 +52,9 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
           {state ? <Badge tone={state === "testing" ? "warn" : "ok"} className="ml-2">In the library: {state}</Badge> : null}
         </p>
         {!state && !job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Publish as testing adapter</Button> : null}
-        {!state && job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Update the adapter to this</Button> : null}
+        {!state && job.adapter && !older ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Update the adapter to this</Button> : null}
         <Button size="sm" disabled={locked} onClick={() => setGoing(true)}>Continue training from here</Button>
-        {!state && job.adapter ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
+        {!state && older ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
         {state ? null : <Button size="sm" variant="ghost" disabled={locked} onClick={() => setAsking("delete")}>Delete version</Button>}
       </div>
       {report ? <ReportView report={report} />
