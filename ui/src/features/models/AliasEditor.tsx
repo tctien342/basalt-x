@@ -11,7 +11,7 @@ import { Field, Input, Select, Switch, Textarea } from "@/components/ui/fields"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, Panel } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
-import { bytes, int } from "@/lib/format"
+import { bytes, familyStem, int } from "@/lib/format"
 import { CopyButton } from "./bits"
 import {
   copyOf, defaultStrengths, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
@@ -176,7 +176,7 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
             <div className="grid gap-4 sm:grid-cols-2">
               {isNew ? (
                 <Field label="Model id" hint="What a client asks for. Letters, digits, - _ and ." className="sm:col-span-2">
-                  {(c) => <Input {...c} autoFocus autoComplete="off" spellCheck={false} placeholder={`${data.base?.replace(/base$/, "") ?? ""}my-mix`} className="font-mono" value={draft.name} onChange={(e) => set({ name: e.target.value })} />}
+                  {(c) => <Input {...c} autoFocus autoComplete="off" spellCheck={false} placeholder={`${familyStem(data.base)}my-mix`} className="font-mono" value={draft.name} onChange={(e) => set({ name: e.target.value })} />}
                 </Field>
               ) : null}
               <Field label="Display name">{(c) => <Input {...c} value={draft.display} onChange={(e) => set({ display: e.target.value })} />}</Field>
