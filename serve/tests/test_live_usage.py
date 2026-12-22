@@ -4,6 +4,7 @@ from __future__ import annotations
 import contextlib
 import io
 import json
+import re
 import sys
 import threading
 import time
@@ -352,37 +353,29 @@ class WebApp(unittest.TestCase):
             return e.code, e.headers.get("Content-Type", ""), e.read()
 
     def test_page_and_files(self):
+        """The page is the build of ui/ in serve/web: every file it names, and every file of the build, is served."""
         code, ctype, body = self.get("/")
         self.assertEqual(code, 200)
         self.assertIn("text/html", ctype)
-        self.assertIn(b'"web/basalt-x.js"', body)   # relative (works behind a path-prefixed proxy)
-        self.assertIn(b'"web/basalt-x.css"', body)
-        for icon in (b'"web/favicon.svg"', b'"web/favicon-32.png"', b'"web/apple-touch-icon.png"'):
-            self.assertIn(icon, body)
-        for path, want in (("/web/basalt-x.js", "javascript"), ("/web/basalt-x.css", "text/css"),
-                           ("/web/app.js", "javascript"), ("/web/app.css", "text/css"), ("/web/mark.svg", "image/svg+xml"),
-                           ("/web/logs.js", "javascript"), ("/web/monitor.js", "javascript"), ("/api-monitor", "text/html"),
-                           ("/web/favicon.svg", "image/svg+xml"), ("/web/favicon-32.png", "image/png"),
-                           ("/web/apple-touch-icon.png", "image/png"), ("/web/salty-card-wave.webp", "image/webp"),
-                           ("/fonts/geist-latin-wght.woff2", "font/woff2"),
-                           ("/fonts/geist-mono-latin-wght.woff2", "font/woff2")):
+        named = re.findall(rb'(?:src|href)="(/(?:web|fonts)/[^"]+)"', body)
+        self.assertGreater(len(named), 3)
+        web = Path(__file__).resolve().parents[1] / "web"
+        built = [f"/web/{f.name}" for f in web.iterdir() if f.suffix in (".js", ".css", ".svg")]
+        types = {"js": "javascript", "css": "text/css", "svg": "image/svg+xml", "woff2": "font/woff2"}
+        for path in sorted({n.decode() for n in named} | set(built) | {"/fonts/geist-latin-wght.woff2", "/fonts/geist-mono-latin-wght.woff2"}):
             with self.subTest(path=path):
                 code, ctype, _ = self.get(path)
                 self.assertEqual(code, 200)
-                self.assertIn(want, ctype)
+                self.assertIn(types[path.rsplit(".", 1)[1]], ctype)
 
-    def test_old_page_urls_serve_the_shell(self):
-        _, _, index = self.get("/")
-        self.assertIn(b'"web/shell.js"', index)
+    def test_old_page_urls_serve_the_same_page(self):
+        index = self.get("/")[2]
         for path in ("/api-monitor", "/monitor.html", "/notes"):
             with self.subTest(path=path):
                 code, ctype, body = self.get(path)
                 self.assertEqual(code, 200)
                 self.assertIn("text/html", ctype)
-                self.assertEqual(body, index)                          # one page; shell.js picks the tab from the path
-        for path in ("/web/shell.js", "/web/ui.css", "/web/monitor.css", "/web/md.js"):
-            with self.subTest(path=path):
-                self.assertEqual(self.get(path)[0], 200)
+                self.assertEqual(body, index)                          # one page; it picks the view from the path
 
     def test_only_the_app_files_are_served(self):
         for path in ("/web/..%2Fserver.py", "/web/index.html", "/web/test.py", "/web/missing.png", "/fonts/..%2F..%2Fsetup.py",

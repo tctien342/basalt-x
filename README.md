@@ -5,7 +5,23 @@ on an NVIDIA Blackwell GPU (sm_120) on Linux and Windows x64, and on the integra
 (Arm64, sm_121), with what does not fit in VRAM
 (the experts of a mixture-of-experts model) in system RAM, and optionally on more GPUs. The server speaks the OpenAI and Anthropic APIs. Website: [basaltllm.com](https://basaltllm.com).
 
-<p align="center"><img src="docs/img/frontend.webp" alt="The Basalt web UI while a reply streams" width="720"></p>
+<p align="center"><img src="docs/img/basalt-x-console.webp" alt="The Basalt-X web console: the experts as a glass matrix with a wave for each generating slot, slots, speed, cards and memory" width="960"></p>
+
+## Basalt-X
+
+This is **Basalt-X**, a fork of [Basalt](https://github.com/jesdga95/basalt) tuned for one machine: two RTX 5060 Ti (16 GB each, no
+direct link between them) and system RAM, serving Qwen4-35B-A3B to several agents at once. What it adds:
+
+- **Four conversations at a time**, up to 512K tokens each, over one shared KV pool. A conversation can fork from another one's
+  slot, pictures included, and long prompts are read on both cards.
+- **A conversation cache in RAM and on disk**, so an agent that comes back does not read its prompt again.
+- **Aliases over one base model:** LoRA adapters loaded when first used, mixed with a weight each, with instructions and skills of
+  their own.
+- **Notes for agents:** kept by project, checked by a curator before they are stored and tidied once a night.
+- **[The web console](docs/console.md)** in the picture: live state, request reader, notes, aliases, chat and engine settings. Its
+  source is in [`ui/`](ui/README.md).
+
+The rest of this page is upstream's.
 
 **Help wanted:** spare Blackwell compute for testing? See [Contributing](CONTRIBUTING.md#other-ways-to-help).
 

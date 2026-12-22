@@ -107,21 +107,8 @@ class Http(unittest.TestCase):
         self.engine.info = {"gpu_weight_bytes": 19756849562, "host_weight_bytes": 0, "host_embedding_bytes": 2576980378, "host_vision_bytes": 900000000, "spill_experts": 0, "spill_total": 0, "spill_bytes": 0}
         e = self.call("/metrics")[1]["engine"]
         self.assertEqual((e["host_weight_bytes"], e["host_embedding_bytes"], e["expert_total"], e["spill"]), (0, 2576980378, 0, None))
-        js = "\n".join((TEMPLATE.parent / "web" / f).read_text(encoding="utf-8") for f in ("console-kit.js", "console-panes.js", "app.js"))
-        en = (TEMPLATE.parent / "web/i18n-en.js").read_text(encoding="utf-8")   # English wording lives in the dictionary
-        self.assertIn("num(eng.host_weight_bytes)", js)          # the page tells a dense model by the field only it reports
-        self.assertIn("function drawWeights", js)
         self.assertEqual(self.call("/metrics")[1]["engine"]["host_vision_bytes"], 900000000)
         self.assertEqual(self.call("/metrics")[1]["engine"]["gpu_weight_bytes"], 19756849562)
-        self.assertIn("eng.gpu_weight_bytes", js)                # the VRAM segment of the Weights bar
-        self.assertIn('"On the GPU"', en)
-        self.assertNotIn("Vision encoder in RAM", js)
-
-    def test_the_experts_card_reads_the_engine_when_there_is_no_ledger(self):
-        js = "\n".join((TEMPLATE.parent / "web" / f).read_text(encoding="utf-8") for f in ("console-kit.js", "console-panes.js", "app.js"))
-        en = (TEMPLATE.parent / "web/i18n-en.js").read_text(encoding="utf-8")   # English wording lives in the dictionary
-        self.assertIn("eng.expert_slots >= eng.expert_total", js)
-        self.assertIn("All in VRAM", en)
 
     def test_prefill_tok_s_mean_drops_to_zero_when_live_req_starts_decoding(self):
         self.engine.prefill_tok_s_mean = 8544.7
@@ -216,7 +203,7 @@ class Http(unittest.TestCase):
             self.assertEqual(self.call(path)[0], 404, path)
 
     def test_each_url_serves_its_page(self):
-        # one page, the shell (index.html): "/" and the old page URLs serve the same file, shell.js picks the tab
+        # one page, the shell (index.html): "/" and the old page URLs serve the same file, which picks the view
         pages = {}
         for path in ("/", "/?x=1", "/#tab=logs", "/api-monitor", "/api-monitor/", "/api-monitor?id=1", "/monitor.html", "/notes"):
             with urllib.request.urlopen(self.base + path, timeout=10) as r:
@@ -224,13 +211,12 @@ class Http(unittest.TestCase):
                 self.assertTrue(r.headers["Content-Type"].startswith("text/html"), path)
                 pages[path] = r.read()
         self.assertEqual(len(set(pages.values())), 1)
-        for part in (b"web/basalt-x.js", b"web/basalt-x.css", b"web/monitor.js", b"web/notes.js", b"web/shell.js"):
-            self.assertIn(part, pages["/"])
+        self.assertIn(b'<div id="root">', pages["/"])
 
     def test_api_monitor_shell_and_empty_trace(self):
         with urllib.request.urlopen(self.base + "/api-monitor", timeout=10) as r:
             self.assertEqual(r.status, 200)
-            self.assertIn(b"monitor.js", r.read())          # the page is inert without the API, hence no auth
+            self.assertIn(b'<div id="root">', r.read())          # the page is inert without the API, hence no auth
         status, body = self.call("/api/monitor")
         self.assertEqual(status, 200)
         self.assertIsInstance(body["requests"], list)       # always on: no switch and no off state

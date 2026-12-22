@@ -137,6 +137,9 @@ read the vision projector inside it.
 
 ## The stats page
 
+This fork has its own page: see [the web console](console.md). The endpoints and fields below are unchanged; the layout, tabs
+and keys described here are those of upstream's page.
+
 The server's address serves a page. Its figures arrive as one combined snapshot over `/api/state/stream`, once per
 second and on observed request, queue or model state changes (checked every 100 ms); a shared publisher serves all
 clients without per-client snapshot queues, and reconnecting clients receive its latest snapshot. This is a combined

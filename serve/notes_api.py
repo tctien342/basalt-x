@@ -1,4 +1,4 @@
-"""The notes page's HTTP API (serve/web/notes.js): read and manage the agent notes (serve/notes.py) and their inbox, and
+"""The notes page's HTTP API (ui/src/features/notes): read and manage the agent notes (serve/notes.py) and their inbox, and
 run the dream (serve/dream.py). `get` and `post` take the shown Service and return (status, JSON); the handler
 authorizes, checks the origin and reads the body. 404: no store (no dream, for the dream routes); 400: bad input; 409:
 the store refused the op; 503: the store's file failed. Writes go through `Notes.apply(source="ui", batch="ui-...")`

@@ -17,7 +17,7 @@ import sys
 ROOT = pathlib.Path(__file__).resolve().parents[1]
 LIMIT = 1000
 
-SOURCE = frozenset({".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".inc", ".in", ".py", ".js", ".cjs", ".css", ".html",
+SOURCE = frozenset({".c", ".h", ".cpp", ".hpp", ".cu", ".cuh", ".inc", ".in", ".py", ".ts", ".tsx", ".js", ".cjs", ".css", ".html",
                     ".sh", ".cmake", ".yml", ".toml", ".jinja", ".manifest"})
 SOURCE_NAMES = frozenset({"CMakeLists.txt", "Dockerfile"})
 DATA = frozenset({".json", ".md", ".txt", ".ids", ".prof", ".tsv", ".allow", ".lock",  # documents, fixtures, lists
@@ -32,7 +32,7 @@ VENDORED = (
     "src/vision/stb_image.h",
     "serve/models/deepseek41_encoding.py",
     "serve/models/qwen4_encoding.py",
-    "serve/web/marked.js",
+    "serve/web/",   # the build of ui/
     "tools/ggufq.py",
 )
 # Basalt's own files inside the vendored directories: the limit applies to them.

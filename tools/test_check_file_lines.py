@@ -41,7 +41,7 @@ class Limit(unittest.TestCase):
 
     def test_tests_and_build_files_are_source(self):
         files = [self.write(p, cfl.LIMIT + 1) for p in ("tests/t_test.cpp", "serve/tests/test_x.py", "CMakeLists.txt",
-                                                        "cmake/models.cmake", "serve/web/app.js", "k/a.cu", "k/a.inc",
+                                                        "cmake/models.cmake", "ui/src/app.ts", "k/a.cu", "k/a.inc",
                                                         ".github/workflows/ci.yml")]
         self.assertEqual(len(self.found(*files)), len(files))
 

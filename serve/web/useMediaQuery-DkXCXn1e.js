@@ -1,0 +1,1 @@
+import{i as e,o as t}from"./jsx-runtime-Dv3bu-rf.js";var n=t(e(),1);function r(e){let[t,r]=n.useState(()=>typeof matchMedia==`function`&&matchMedia(e).matches);return n.useEffect(()=>{if(typeof matchMedia!=`function`)return;let t=matchMedia(e),n=e=>r(e.matches);return r(t.matches),t.addEventListener(`change`,n),()=>t.removeEventListener(`change`,n)},[e]),t}export{r as t};

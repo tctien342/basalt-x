@@ -1,12 +1,38 @@
 # ui: the Basalt-X web console
 
-React 19, Vite, Tailwind 4, Radix primitives. Read [DESIGN.md](DESIGN.md) before changing anything visible.
+React 19, Vite, Tailwind 4, Radix primitives; the 3D picture is plain WebGL2. What the pages show: [docs/console.md](../docs/console.md).
+Read [DESIGN.md](DESIGN.md) before changing anything visible.
 
-- `bun install`, then `node node_modules/.bin/vite --port 5180`: a preview fed by the live engine at `UI_ENGINE` (default
-  `http://127.0.0.1:8080`). Reads and chat pass; other writes are refused unless `UI_WRITE=1`.
-- `node_modules/.bin/tsc -b`, `bun test`, `node node_modules/.bin/vite build`.
-- The build goes to `dist/`: flat files with hashed names, served by the bridge under `/web/`, fonts from `/fonts/`. Pages are
-  hash routes (`/#/notes/quizlm/12`), so the bridge needs no new route; old page URLs and hashes are mapped in `src/app/routes.tsx`.
+## Work on it
 
-Folders: `src/app` (shell, engine stream, routes), `src/components/ui` (the kit), `src/features` (one folder a page), `src/api`
-(typed client), `src/lib` (helpers).
+- `bun install`, then `node node_modules/.bin/vite --port 5180`: a preview with hot reload, fed by the live engine at `UI_ENGINE`
+  (default `http://127.0.0.1:8080`). Reads and chat pass; other writes are refused unless `UI_WRITE=1`.
+- Checks: `node_modules/.bin/tsc -b`, and `bash scripts/test-ram.sh 512 45 FILE...` for the tests of what you changed (each file in
+  its own process with a memory limit; a plain `bun test` of everything once used up the machine's RAM).
+- When the engine is idle there is little to see: send it a few requests to look at the matrix, the waves and the charts.
+
+## Ship it
+
+The bridge has no Node, so the build is committed in `serve/web`. After a change:
+
+```sh
+node node_modules/.bin/vite build
+cp ../serve/web/README.md /tmp/web-README.md && rm -r ../serve/web && cp -r dist ../serve/web && mv /tmp/web-README.md ../serve/web/README.md
+```
+
+`serve/tests/test_live_usage.py` checks that every file the page names is served. On a running server: back up its `serve/web`, copy
+the new files, replace `index.html` last, then remove the old ones. No restart; open pages need a reload.
+
+What the bridge asks of the build (`vite.config.ts` sees to it): flat files under `/web/`, fonts only from `/fonts/NAME.woff2`.
+Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route; old page URLs and hashes are mapped in
+`src/app/routes.tsx`.
+
+## Where things are
+
+- `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
+  `read-meter.ts` works out each slot's reading speed.
+- `src/scene`: the 3D picture behind every page. `scene.ts` draws (blocks, waves, wind), `feed.ts` turns an engine frame into what it
+  shows, `backdrop.tsx` places it. The canvas must stay opaque: on a see-through one some browsers drop light that covers nothing.
+- `src/features`: one folder a page. `src/components/ui`: the kit. `src/api`: the typed client. `src/lib`: helpers.
+
+To add a page: a folder in `src/features`, a route in `src/app/routes.tsx`, an entry in the menu of `src/app/shell.tsx`.

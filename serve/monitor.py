@@ -2,7 +2,7 @@
 
 Always on, within RECORDS per model. Self-contained on purpose: the hooks in `serve/handler.py` and `serve/service.py`
 are one call each, so a server update touches at most those few lines. The page lives at /api-monitor, data at
-/api/monitor, assets at serve/web/monitor.{html,js}; the page uses the app's stylesheet.
+/api/monitor, the page is part of the web console (ui/).
 """
 from __future__ import annotations
 
