@@ -57,6 +57,11 @@ class AdapterNoRoom(EngineStarting):
     try again when a running request has ended or the arena's room is back."""
 
 
+class LoraNoRoom(AdapterNoRoom):
+    """The engine refused a run for a LoRA adapter's room (`ERR lora: model_busy: ...`): a request with no output yet
+    waits for the room (serve.room_wait) and is answered this 503 only when the wait gives up."""
+
+
 class ModelBusy(RuntimeError):
     """A model control was refused because requests are active or queued."""
 

@@ -67,7 +67,7 @@ class ServiceStatus:
             running = len(self.live_reqs) if total else int(bool(self.status.get("busy")))
             queued = int(self.status.get("queued") or 0)
         depth = getattr(self.engine, "queue_depth", None)
-        waiting = depth() if total and depth else 0
+        waiting = (depth() if total and depth else 0) + (self.lora_room.depth() if total else 0)
         return {"total": max(1, total), "active": max(0, min(max(1, total), running - waiting)),
                 "queue_depth": queued + waiting}
 

@@ -118,9 +118,11 @@ class ServiceRaw:
                             max_new = ids.max_new
                         cap = max_new - n
                         pass_last0 = getattr(self.engine, "last", None)
-                        gen = self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
-                                                   session=session, **adapter, **more) if emb \
-                            else self.engine.generate(prompt, cap, sampling, cancel, session=session, **adapter, **more)
+                        gen = self.lora_room.generate(
+                            lambda: self.engine.generate(prompt, cap, sampling, cancel, embeddings=emb,
+                                                         session=session, **adapter, **more) if emb
+                            else self.engine.generate(prompt, cap, sampling, cancel, session=session, **adapter, **more),
+                            cancel, stamps if takes_stamps else None)
                         seg = []
                         drained = False
                         try:

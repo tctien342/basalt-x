@@ -6,7 +6,7 @@ import threading
 import time
 
 from serve.engine.console import LINES as CONSOLE_LINES
-from serve.engine.errors import AdapterNoRoom, EngineError, KvRoomRefused, split_err
+from serve.engine.errors import AdapterNoRoom, EngineError, KvRoomRefused, LoraNoRoom, split_err
 from serve.prompt import PromptText, kv_room_error
 from serve.util.console import tagged
 from serve.util.loglevel import STAMP_FORMAT
@@ -185,7 +185,7 @@ def request_err(err: str, shown: str | None = None) -> Exception:
     the request needs) and `ERR loop: model_busy: ...` (no room for a looped request's device memory) are an AdapterNoRoom, a 503."""
     code, _, message = split_err(err)
     if err.startswith(("lora: model_busy:", "loop: model_busy:")):   # the arena has no room for what the request needs: a 503, not a failure
-        return AdapterNoRoom(err.split("model_busy:", 1)[1].strip())
+        return (LoraNoRoom if err.startswith("lora:") else AdapterNoRoom)(err.split("model_busy:", 1)[1].strip())
     if code == "context_kv_room":
         return KvRoomRefused(shown if shown is not None else str(kv_room_error(message)))
     return (ValueError if message.startswith(REQUEST_ERRS) else EngineError)(message if shown is None else shown)
