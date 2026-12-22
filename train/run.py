@@ -397,8 +397,9 @@ def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashN
 
 
 def working_room_mib(tokens: int) -> int:
-    """VRAM a card keeps for the activations of a micro-batch, the LoRA with its optimizer and the experts' calls."""
-    return 2400 + tokens * 600 // 1024
+    """VRAM a card keeps for the activations of a micro-batch, the LoRA with its optimizer and the experts' calls: measured 2,490 MiB at
+    1,024 tokens, 3,500 at 2,048 and 6,330 at 4,096, and some to spare."""
+    return 2000 + tokens * 5 // 4
 
 
 def main() -> int:
