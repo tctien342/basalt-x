@@ -10,6 +10,8 @@ the kit. Look at both before writing a page.
   links, headings or borders.
 - `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
+- The expert matrix (Engine page) has its own `--matrix-*` tokens and takes `gpu0` and `ram`: five places that must stay apart
+  at 2 px, also to colour-blind eyes. Its legend says each place in words.
 - Only these tokens exist; no raw hex, no `dark:` variants. Both themes come from `index.css`. Check both.
 
 ## Type

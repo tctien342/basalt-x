@@ -29,6 +29,7 @@ import type {
   NoteDetail,
   DreamLogResponse,
   EngineSettingsResponse,
+  ExpertsResponse,
   NotesBatch,
   NotesBatchResult,
   NotesGlobal,
@@ -161,6 +162,8 @@ export interface Api {
     settings(): Promise<EngineSettingsResponse>
     /** POST /v1/engine/settings {set}: all checked first; `null` is the default. 400 answers {errors: {key: reason}}. */
     setSettings(set: Record<string, SettingValue | null>): Promise<EngineSettingsResponse>
+    /** GET /v1/engine/experts; 404 from an older server or a model without experts. */
+    experts(): Promise<ExpertsResponse>
   }
 
   chat: {
@@ -383,6 +386,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       monitorClear: () => post(url.control.monitorClear()),
       settings: () => get<EngineSettingsResponse>(url.control.settings()),
       setSettings: (set) => post<EngineSettingsResponse>(url.control.settings(), { set }),
+      experts: () => get<ExpertsResponse>(url.control.experts()),
     },
 
     chat: {
