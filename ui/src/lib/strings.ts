@@ -118,7 +118,6 @@ const STRINGS = {
   "ov.engine.noRequests": "No requests yet.",
 
   "ov.gpus.title": "GPUs",
-  "ov.gpus.last60": "last 60 s",
   "ov.gpus.last60": "Last 60 s",
   "ov.gpus.none": "No GPU readings.",
   "ov.gpus.all": "All {n} GPUs",
