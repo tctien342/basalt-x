@@ -122,6 +122,27 @@ export function Meter({
   )
 }
 
+/* ---------- InfoBox: the vanilla box() — a titled dl of label/value rows ---------- */
+
+/** Vanilla `box`: rows whose value is null are skipped; an all-empty box renders nothing. */
+export function InfoBox({ title, items }: { title: string; items: [string, string | null | undefined][] }) {
+  const rows = items.filter(([, value]) => value != null && value !== "")
+  if (!rows.length) return null
+  return (
+    <section className="min-w-0 rounded-md border border-border-line bg-surface px-3 py-2.5">
+      <h3 className="mb-1.5 text-[11px] font-semibold text-fg">{title}</h3>
+      <dl className="font-mono text-[10px] leading-[1.35]">
+        {rows.map(([label, value]) => (
+          <div key={label} className="flex items-baseline justify-between gap-2.5 border-t border-border-line/60 py-1.25 first:border-t-0">
+            <dt className="min-w-0 text-fg-3">{label}</dt>
+            <dd className="text-right text-fg tnum">{value}</dd>
+          </div>
+        ))}
+      </dl>
+    </section>
+  )
+}
+
 /* ---------- Sparkline: the vanilla SVG trend (lines()/poly()/spark()) ---------- */
 
 const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)

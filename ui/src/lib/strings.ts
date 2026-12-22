@@ -203,6 +203,8 @@ const STRINGS = {
   "ov.slots.visionNote.gpu": "encoded on the GPU encoder",
   "ov.slots.visionNote.cache": "encoding reused from cache",
   "ov.slots.idle": "idle",
+  "ov.slots.usageUnavailable": "Usage unavailable",
+  "ov.slots.active": "{n} active",
 
   "ov.memory.title": "Memory detail",
   "ov.memory.logical": "Logical slot context · not physical KV occupancy",
