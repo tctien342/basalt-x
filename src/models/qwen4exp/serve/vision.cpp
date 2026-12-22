@@ -15,6 +15,7 @@
 #include "basalt/models/qwen4exp/vision_geometry.hpp"
 #include "image_refusal.hpp"
 #include "session.hpp"
+#include "slot_read.hpp"
 #include "vision_card.hpp"
 
 #include <cstring>
@@ -122,41 +123,26 @@ bool Engine::vis_ensure(int b, int64_t need_end, bool sync_upload, std::string& 
     text_to(target);
 
     if (sv.needs_sync) {
-        {
-            const basalt::core::OnDevice on0(0);
-            if (cudaDeviceSynchronize() != cudaSuccess) {
-                e = std::string("image positions: ") + cudaGetErrorString(cudaGetLastError());
-                return false;
-            }
-        }
-        for (auto& st : stages) {
-            const basalt::core::OnDevice on(st->dev);
-            if (cudaDeviceSynchronize() != cudaSuccess) {
-                e = std::string("image positions: ") + cudaGetErrorString(cudaGetLastError());
-                return false;
-            }
+        const bool synced = for_each_mrope_table(d_mrope, main_stream, stages, pstages, [](int dev, int32_t*, cudaStream_t) {
+            const basalt::core::OnDevice on(dev);
+            return cudaDeviceSynchronize() == cudaSuccess;
+        });
+        if (!synced) {
+            e = std::string("image positions: ") + cudaGetErrorString(cudaGetLastError());
+            return false;
         }
         sv.needs_sync = false;
     }
 
     const size_t off = ((size_t) sv.range * (size_t) cells + (size_t) from) * 3;
     const size_t bytes = (size_t) (target - from) * 3 * sizeof(int32_t);
-    bool ok = true;
-    {
-        const basalt::core::OnDevice on0(0);
-        ok = (sync_upload
-                  ? basalt::core::device_copy(d_mrope + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice)
-                  : cudaMemcpyAsync(d_mrope + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice, main_stream)) ==
-             cudaSuccess;
-    }
-    for (auto& st : stages) {
-        const basalt::core::OnDevice on(st->dev);
-        ok = ok &&
-             (sync_upload
-                  ? basalt::core::device_copy(st->mrope + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice)
-                  : cudaMemcpyAsync(st->mrope + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice, st->stream)) ==
-                 cudaSuccess;
-    }
+    const bool ok = for_each_mrope_table(d_mrope, main_stream, stages, pstages, [&](int dev, int32_t* table, cudaStream_t stream) {
+        const basalt::core::OnDevice on(dev);
+        return (sync_upload
+                    ? basalt::core::device_copy(table + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice)
+                    : cudaMemcpyAsync(table + off, mrope_host.data() + off, bytes, cudaMemcpyHostToDevice, stream)) ==
+               cudaSuccess;
+    });
     if (!ok) { e = "the image position upload failed"; return false; }
     sv.dirty_from = target;
     sv.uploaded_to = target;
@@ -168,14 +154,11 @@ bool Engine::vis_ensure(int b, int64_t need_end, bool sync_upload, std::string& 
 // pictures hold at least as many cells as the shift takes away, so no cell reads before the table's start.
 void Engine::vis_table_shift(int32_t off) {
     const int64_t shift = (int64_t) off * 3;
-    {
-        const basalt::core::OnDevice on0(0);
-        basalt::kernels::mrope_table_set(d_mrope + shift);
-    }
-    for (auto& st : stages) {
-        const basalt::core::OnDevice on(st->dev);
-        basalt::kernels::mrope_table_set(st->mrope + shift);
-    }
+    for_each_mrope_table(d_mrope, main_stream, stages, pstages, [shift](int dev, int32_t* table, cudaStream_t) {
+        const basalt::core::OnDevice on(dev);
+        basalt::kernels::mrope_table_set(table + shift);
+        return true;
+    });
 }
 
 void Engine::vis_select(int b) {

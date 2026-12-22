@@ -1,9 +1,12 @@
 #include "models/qwen4exp/serve/slot_read.hpp"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <initializer_list>
+#include <memory>
 #include <string>
+#include <vector>
 
 namespace {
 using basalt::models::qwen4exp::serve::prompt_draft_kv_write;
@@ -93,6 +96,131 @@ bool check_prompt_writes() {
     }
     return true;
 }
+
+struct Card {
+    int dev;
+    int32_t* mrope;
+    int stream;
+};
+
+// A text read of a slot with its own table: it may be read across the cards, and every card's table (the main card's,
+// a layer-split stage's and a prompt stage's) reads the slot's rows during the read and the base rows after it,
+// whether the part ends well, fails or gives way and is resumed by the next part.
+bool check_own_table_split_read() {
+    using namespace basalt::models::qwen4exp::serve;
+    static int32_t tables[3][32];
+    std::vector<std::unique_ptr<Card>> stages, prompt_stages;
+    stages.push_back(std::make_unique<Card>(Card{1, tables[1], 11}));
+    prompt_stages.push_back(std::make_unique<Card>(Card{2, tables[2], 12}));
+    prompt_stages.push_back(std::make_unique<Card>(Card{3, nullptr, 13}));   // a stage that did not set up
+    for (int shift : {-6, 9}) for (int success : {0, 1}) {
+        const int32_t* current[4] = {tables[0], tables[1], tables[2], nullptr};
+        const auto set_table = [&](bool select) {
+            for_each_mrope_table(tables[0], 10, stages, prompt_stages, [&](int dev, int32_t* table, int stream) {
+                current[dev] = stream == 10 + dev ? table + (select ? shift : 0) : nullptr;
+                return true;
+            });
+        };
+        for (int part = 0; part < 2; ++part) {
+            bool moved = false;
+            const bool ok = slot_read_with_mrope(false, true, set_table, [] { return false; }, [&] {
+                moved = current[0] == tables[0] + shift && current[1] == tables[1] + shift &&
+                        current[2] == tables[2] + shift && current[3] == nullptr &&
+                        picture_split_refusal(nullptr) == nullptr;
+                return success != 0;
+            });
+            if (!moved || ok != (success != 0) || current[0] != tables[0] || current[1] != tables[1] ||
+                current[2] != tables[2] || current[3] != nullptr) {
+                std::fprintf(stderr, "shift=%d success=%d part=%d moved=%d\n", shift, success, part, moved);
+                return false;
+            }
+        }
+    }
+    const float* rows[1] = {nullptr};
+    if (const char* why = picture_split_refusal(rows);
+        why == nullptr || std::string(why) != "the read has picture rows") {
+        std::fprintf(stderr, "a read with picture rows is not refused\n");
+        return false;
+    }
+    // no table on the main card (no --vision), and a failure on one card stops the walk
+    int seen = 0;
+    const std::vector<std::unique_ptr<Card>> none;
+    if (!for_each_mrope_table(nullptr, 10, none, none, [&](int, int32_t*, int) { ++seen; return false; }) || seen != 0 ||
+        for_each_mrope_table(tables[0], 10, stages, prompt_stages, [&](int, int32_t*, int) { return ++seen < 2; }) ||
+        seen != 2) {
+        std::fprintf(stderr, "walk: seen=%d\n", seen);
+        return false;
+    }
+    return true;
+}
+
+struct Weights {
+    std::array<float, 4> w{1, 1, 1, 1};
+};
+struct SlotSession {
+    bool ucen = false;
+    uint32_t lora = 0;
+    Weights lora_w;
+    uint8_t rope_prof = 0;
+};
+struct StagePath {
+    bool ucen = false, decision = false;
+    uint32_t lora = 0;
+    float w1 = 1.0f;
+    void set_ucen(bool on) { ucen = on; }
+    void set_lora(uint32_t mask, const float* w) {
+        lora = mask;
+        w1 = w != nullptr ? w[1] : 1.0f;
+    }
+    void set_decision_moe(bool on) { decision = on; }
+};
+struct SplitStage {
+    SlotSession ss;
+    StagePath sp;
+};
+
+bool stage_has(const SplitStage& st, bool ucen, uint32_t lora, float w1, int rope, bool decision) {
+    return st.ss.ucen == ucen && st.sp.ucen == ucen && st.ss.lora == lora && st.sp.lora == lora &&
+           st.ss.lora_w.w[1] == w1 && st.sp.w1 == w1 && st.ss.rope_prof == rope && st.sp.decision == decision;
+}
+
+// Every stage of a split read computes with the slot's adapters, weights, ucen and rope profile, and keeps none of
+// them for the next read, whether the read ends well or fails; a slot whose adapters a stage cannot run is refused.
+bool check_stage_slot_state() {
+    using namespace basalt::models::qwen4exp::serve;
+    SplitStage stages[2];
+    SlotSession slot;
+    slot.ucen = true;
+    slot.lora = 6;
+    slot.lora_w.w[1] = 0.25f;
+    slot.rope_prof = 1;
+    for (int success : {0, 1}) {
+        const auto read = [&] {
+            StageSlotState<SplitStage> bound;
+            for (SplitStage& st : stages) {
+                bound.bind(st, slot, true);
+                if (!stage_has(st, true, 6, 0.25f, 1, true)) return false;
+                if (success == 0) return false;   // the read fails with only some stages bound
+            }
+            return true;
+        };
+        if (read() != (success != 0)) return false;
+        for (const SplitStage& st : stages)
+            if (!stage_has(st, false, 0, 1.0f, 0, false)) {
+                std::fprintf(stderr, "success=%d: a stage keeps the slot's state\n", success);
+                return false;
+            }
+    }
+    const char* expert = adapter_split_refusal(2, 0);
+    const char* missing = adapter_split_refusal(0, 4);
+    if (adapter_split_refusal(0, 0) != nullptr || expert == nullptr || missing == nullptr ||
+        std::string(expert).find("routed-expert") == std::string::npos ||
+        std::string(missing).find("no tables") == std::string::npos) {
+        std::fprintf(stderr, "adapter refusal\n");
+        return false;
+    }
+    return true;
+}
 }  // namespace
 
 // Model the row address at capture time, not the contents of the position table.
@@ -102,6 +230,8 @@ int main() {
         std::fprintf(stderr, "prompt draft K/V dispatch or store round trip failed\n");
         return 1;
     }
+    if (!check_own_table_split_read()) return 1;
+    if (!check_stage_slot_state()) return 1;
     constexpr int offset = 64, cell = 7;
     for (int window : {0, 1}) for (int own : {0, 1}) for (int success : {0, 1}) {
         int base = 0, selections = 0, windows = 0, prompts = 0, row = -1;

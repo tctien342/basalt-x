@@ -2,11 +2,78 @@
 
 #include <cstdint>
 #include <string>
+#include <vector>
 
 namespace basalt::models::qwen4exp::serve {
 
 constexpr int prompt_store(bool batch_spec, int slot, int main_store) {
     return batch_spec ? slot : main_store;
+}
+
+// Why a part is read on the main card whatever its length: nullptr when it may be read across the cards. Picture
+// rows go through the main card's prompt path alone. A slot's own position table is no reason: every card's table
+// moves with it (for_each_mrope_table).
+inline const char* picture_split_refusal(const float* const* embd_rows) {
+    return embd_rows != nullptr ? "the read has picture rows" : nullptr;
+}
+
+// Why a slot's adapters keep a read off a prompt stage: nullptr when they don't. `expert`: its adapters with
+// routed-expert modules (the prompt path runs them only on a read that hands no chunk on, Prefill::Run::xl_begin);
+// `missing`: its adapters with modules in the stage's layers whose tables are not on the stage's card.
+inline const char* adapter_split_refusal(uint32_t expert, uint32_t missing) {
+    if (expert != 0) return "the slot's routed-expert adapter runs on CUDA0 alone";
+    if (missing != 0) return "an adapter of the slot has no tables on the stage's card";
+    return nullptr;
+}
+
+// What a split read's stages take from the slot it reads, beside the state copied to them: the rope profile (their
+// session's), ucen, the adapters and their weights, and the main path's decision mode (their prompt paths'). Bound
+// per stage, all taken back when the object goes, however the read ends: a stage keeps its session between reads.
+template <class Stage>
+class StageSlotState {
+public:
+    StageSlotState() = default;
+    StageSlotState(const StageSlotState&) = delete;
+    StageSlotState& operator=(const StageSlotState&) = delete;
+    ~StageSlotState() {
+        for (Stage* st : bound_) {
+            st->ss.ucen = false;
+            st->ss.lora = 0;
+            st->ss.lora_w = {};
+            st->ss.rope_prof = 0;
+            st->sp.set_ucen(false);
+            st->sp.set_lora(0, nullptr);
+            st->sp.set_decision_moe(false);
+        }
+    }
+    template <class SlotState>
+    void bind(Stage& st, const SlotState& slot, bool decision_moe) {
+        bound_.push_back(&st);
+        st.ss.ucen = slot.ucen;
+        st.ss.lora = slot.lora;
+        st.ss.lora_w = slot.lora_w;
+        st.ss.rope_prof = slot.rope_prof;
+        st.sp.set_ucen(st.ss.ucen);
+        st.sp.set_lora(st.ss.lora, st.ss.lora_w.w.data());
+        st.sp.set_decision_moe(decision_moe);
+    }
+
+private:
+    std::vector<Stage*> bound_;
+};
+
+// Every card's image-position table: the main card's (device 0), each layer-split stage's and each prompt-split
+// stage's, with the stream its uploads go on. A card without one (no --vision, or a prompt stage that did not set up)
+// is passed over. `f(dev, table, stream)` returns false to stop.
+template <class Stream, class Stages, class PromptStages, class F>
+bool for_each_mrope_table(int32_t* main_table, Stream main_stream, const Stages& stages,
+                          const PromptStages& prompt_stages, F f) {
+    if (main_table != nullptr && !f(0, main_table, main_stream)) return false;
+    for (const auto& st : stages)
+        if (st->mrope != nullptr && !f(st->dev, st->mrope, st->stream)) return false;
+    for (const auto& st : prompt_stages)
+        if (st->mrope != nullptr && !f(st->dev, st->mrope, st->stream)) return false;
+    return true;
 }
 
 // Verify windows stage offset + cell and capture the base table. Only prompt reads

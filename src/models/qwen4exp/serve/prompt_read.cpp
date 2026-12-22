@@ -776,7 +776,7 @@ bool PromptRead::read(int64_t a0, int64_t b0, const std::function<void(int64_t)>
     // a looped slot's part is read chunk by chunk through the looped sequence (read_looped), never across the tier cards
     const int64_t lchunk = loop_slot_ >= 0 ? loop_chunk(b0 - a0) : 0;
     const SplitPlan split = lchunk > 0 ? SplitPlan{} :
-        split_plan(a0, b0, rt_.read_no_split_ ? "the read has pictures or the slot's own position table" : nullptr);
+        split_plan(a0, b0, picture_split_refusal(rt_.sp.embd_rows));
     // Looped Qwen4 lends its fixed chunk; Looped FN lends what the part needs, as a plain read does (a layout that covers the part is kept: a fixed
     // chunk would lend and refill the cache's slots again whenever the part's size changes), and read_looped takes the layout's chunk if smaller
     const bool fixed_loan = lchunk > 0 && rt_.o.loop_version != 2;

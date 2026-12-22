@@ -131,6 +131,10 @@ uint64_t lora_xl_pool_bytes(int dev);                                 ///< the p
 std::string lora_xl_round_stats();
 /// JSON array, one object per (adapter bit, device): slots, used, hits, misses, promotions, evictions.
 std::string lora_xl_status();
+/// The bits of `mask` with a module in layers [lb, le) (the routed experts' apart) whose tables are not ready on `dev`: the
+/// card never registered that layer (no lora_layer_replicate of it there), or the pool has them unmapped.  lora_apply must
+/// not run there for those bits.
+uint32_t lora_missing_on(int dev, uint32_t mask, int64_t lb, int64_t le);
 /// Scratch floats lora_apply needs for T rows (every module's; 0 without layer modules).
 int64_t lora_scratch_floats(int T);
 

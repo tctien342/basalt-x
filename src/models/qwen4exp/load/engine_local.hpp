@@ -200,6 +200,7 @@ struct PromptStage {
     basalt::core::SessionState ss;        ///< carved per prompt in the lent slots
     basalt::prefill::Prefill sp;
     cudaStream_t stream = nullptr;
+    int32_t* mrope = nullptr;                        ///< --vision: the image-position table on its device
     basalt::core::StagedCopy state_in, state_back;   ///< its layers' state from the main session and back to it
     std::vector<int32_t> res;             ///< its layers' experts in the tier's slots (n_layers x n_expert, -1 elsewhere)
     std::vector<std::pair<int32_t, int32_t>> lent;
