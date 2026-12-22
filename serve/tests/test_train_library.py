@@ -5,6 +5,9 @@ import threading
 import unittest
 from pathlib import Path
 
+import numpy as np
+
+from serve.engine import lora
 from serve.tests import test_lora_library as T
 from serve.tests import test_train as J
 
@@ -40,6 +43,19 @@ class Library(unittest.TestCase):
         self.assertEqual(self.lib.registry()["adapters"]["mine"]["source"]["version"], 1)
         with self.assertRaises(Exception):
             self.lib.add_trained("mine", two, job="t-2", version=2)             # another job's adapter
+
+    def test_another_version_refreshes_what_the_library_says_it_changes(self):
+        def convert(ad, geometry, cache):
+            rank = 4 * int(str(ad.path).rsplit("-v", 1)[1])         # version N has rank 4N
+            out = self.tmp / f"{ad.name}.bsltlora"
+            out.write_bytes(lora.lora_bytes([lora.Module("q_proj", 0, 1.0, np.zeros((rank, 8), np.float32),
+                                                         np.zeros((8, rank), np.float32))]))
+            return out, True
+        self.lib._convert = convert
+        for n, rank in ((1, 4), (2, 8), (1, 4)):
+            self.wait(self.lib.add_trained("mine", version(self.tmp / f"v{n}-{rank}-{len(self.audited)}", str(n)),
+                                           job="t-1", version=n))
+            self.assertEqual(self.lib.registry()["adapters"]["mine"]["rank"], rank)
 
     def test_a_refused_audit_registers_nothing(self):
         self.verdict = {"ok": False, "errors": ["wrong shapes"]}
@@ -81,10 +97,12 @@ class Evaluation(J.Base):
         self.assertEqual(report["eval_loss"], {"base": 2.0, "adapter": 1.0})
         self.assertNotIn(f"eval-{ident}", lib.registry()["adapters"])
         # published, it is the job's adapter, testing, and the page sees which version it holds
+        self.center.edit(ident, {"about": "films. " * 200})      # longer than the library keeps: cut, not refused
         out = self.center.version(ident, 1, "publish")
         lib.wait()
         self.assertEqual(out["operation"]["kind"], "add")
         self.assertEqual(lib.operation["state"], "done", lib.operation.get("error"))
+        self.assertLessEqual(len(lib.registry()["adapters"]["film-maker"]["about"]), 500)
         detail = self.center.detail(ident)
         self.assertEqual(detail["adapter"], "film-maker")
         self.assertEqual(detail["versions"][0]["adapter_state"], "testing")

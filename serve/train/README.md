@@ -36,7 +36,9 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 
 `draft` → `preparing` → `ready` → (`queued` →) `running` → `evaluating` → `done`; `pausing`/`paused`, `stopped`,
 `failed`. Each finished or stopped run adds `versions/vN`. Publishing adds (or updates) one adapter per job, status
-`testing` behind a hidden alias; an older version publishes the same way (roll back).
+`testing` behind a hidden alias; an older version publishes the same way (roll back). An update keeps the adapter's
+testing or live status and reads its targets, rank and layers again; its description is the job's, cut to the
+library's 500 characters.
 
 ## HTTP
 

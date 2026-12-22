@@ -105,7 +105,8 @@ class TrainCenter:
             runner = {"state": "training", "job": next_job["id"], "why": next_job["why"] or None}
         else:
             waiting = next_job or next((j for j in jobs if j["state"] in ("queued", "paused") and j["hold"] != "user"), None)
-            why = None if waiting is None else waiting["why"] or (None if next_job else "waiting for the night window")
+            night = self.store.queue_settings()["enabled"]        # off: the page says so itself
+            why = None if waiting is None else waiting["why"] or (None if next_job or not night else "waiting for the night window")
             runner = {"state": "waiting" if waiting else "idle", "job": waiting and waiting["id"], "why": why}
         return {"available": True, "reason": None, "runner": runner, "window": self.store.queue_settings(),
                 "jobs": [self.summary(j, reg) for j in reversed(jobs)], "queue": self.store.queue()}
