@@ -6,10 +6,12 @@ only) and reads the body.
                                           unloaded, retired, absent), VRAM, last used, aliases, update, and the running operation
     POST /v1/lora/check                   ask the HF API for each adapter's repo head (background; 202 and the operation)
     POST /v1/lora/<id>/update             update to the checked latest commit (background, 202)
-    POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?, strength?, about?}: fetch, audit, add and canary
-                                          (background, 202)
-    POST /v1/lora/<id>/set                {strength?, about?}: the default strength (0..4) and about text, now
-                                          (200 and {id, strength, about, aliases: [whose effective weight changed]})
+    POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?, strength?, about?, bits?}: fetch, audit, add
+                                          and canary (background, 202)
+    POST /v1/lora/<id>/set                {strength?, about?, bits?}: the default strength (0..4) and about text, now
+                                          (200 and {id, strength, about, aliases: [whose effective weight changed]}); `bits` 16 or 8
+                                          other than the adapter's: converted from its files on disk (background, 202, kind "convert";
+                                          strength and about still apply now), 409 for ucen and routed-expert adapters
     POST /v1/lora/<id>/remove             {aliases?: [names]}: retire, drop from the registry, move the files to .removed/ (background,
                                           202); 409 and `aliases` unless the body names exactly the aliases that use it
     POST /v1/lora/<id>/load | /unload     `LORA LOAD|UNLOAD` now (200 and the engine's reply)
@@ -79,8 +81,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if path == PREFIX + "/check":
             return 202, {"operation": _op(lib.start("check", "*", lambda step: (step("asking the HF API"), lib.check())))}
         if path == PREFIX + "/add":
-            if set(req) - {"repo", "id", "revision", "subfolder", "file", "alias", "strength", "about"}:
-                raise Refused("send repo, id and optionally revision, subfolder, file, alias, strength, about")
+            if set(req) - {"repo", "id", "revision", "subfolder", "file", "alias", "strength", "about", "bits"}:
+                raise Refused("send repo, id and optionally revision, subfolder, file, alias, strength, about, bits")
             return 202, {"operation": _op(lib.add(req))}
         if path == PREFIX + "/aliases":
             return 200, {"alias": lib.create_alias(req)}
@@ -109,7 +111,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if action == "update":
             return 202, {"operation": _op(lib.update(ident))}
         if action == "set":
-            return 200, lib.set(ident, req)
+            done = lib.set(ident, req)
+            return (202, {"operation": _op(done["operation"])}) if "operation" in done else (200, done)
         if action == "remove":
             if set(req) - {"aliases"}:
                 raise Refused("send only aliases")

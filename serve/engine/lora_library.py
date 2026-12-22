@@ -10,15 +10,16 @@ hidden). `LoraLibrary` joins it with the engine's `LORA` status and runs the ope
            switch the alias table to the new bit, write the registry, `LORA RETIRE` the old one; any failure retires the new one,
            keeps the old and records the error
   add      the same flow for a new registry entry (status testing, a hidden alias until the owner promotes it in the registry)
-  set      an adapter's default strength and about text, at once
+  set      an adapter's default strength and about text, at once; its `bits` (16 or 8) as a `convert` operation from the files on disk
   remove   drop an adapter (and the aliases the caller names with it): retire, registry, then its files to `.removed/`
   load / unload   `LORA LOAD|UNLOAD <engine name>`
 
 A registry adapter's `strength` (0..4, default 1.0) is its DEFAULT weight: the engine file is converted at 1.0, and an alias
-that names no weight for it gets this one (`lweights=`). Any number of adapters is served: the engine holds those that
+that names no weight for it gets this one (`lweights=`). Its `bits` (16, the default, or 8) is how its
+tables are stored on the cards. Any number of adapters is served: the engine holds those that
 requests need in its adapter bits (serve.engine.lora_seats).
 
-One operation (update, add, check, remove) runs at a time, on its own thread; `describe()` shows its progress. The registry is written
+One operation (update, add, check, remove, convert) runs at a time, on its own thread; `describe()` shows its progress. The registry is written
 with a backup (`registry.json.<UTC>`) and an atomic rename. Engine commands go through `engine.lora_command(text, timeout)` (the
 pump's one `LORA` reply line, serve/engine/process.py); the fetch, audit, GGUF conversion, HTTP and canary calls are parameters so the
 flows run on a mock. Wire format (src/models/qwen4exp/serve/README.md, "The LoRA adapter pool"): `LORA` answers one line
@@ -41,7 +42,7 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan
+from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan, quant_error
 from serve.engine.lora_edit import Edits
 from serve.engine.lora_seats import DEFAULT_R_CAP, Seats
 from serve import skills as skills_mod
@@ -117,6 +118,17 @@ def default_strength(entry: dict) -> float:
     return entry.get("strength", 1.0)
 
 
+def bits_of(entry: dict) -> int:
+    """16 or 8: how the adapter's tables are stored on the cards."""
+    return entry.get("bits", 16)
+
+
+def _bits(v) -> int:
+    if type(v) is not int or v not in (8, 16):
+        raise Refused("bits: 16 or 8")
+    return v
+
+
 def _number(v, what: str) -> float:
     if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0.0 <= v <= MAX_STRENGTH:
         raise Refused(f"{what}: a number from 0 to {MAX_STRENGTH:g}")
@@ -150,7 +162,7 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
         else:
             if not e.get("path"):
                 raise AdapterError(f"registry adapter {ident}: no path")
-            adapters[name] = {"kind": "lora", "path": e["path"], "strength": 1.0}
+            adapters[name] = {"kind": "lora", "path": e["path"], "strength": 1.0, **({"bits": 8} if bits_of(e) == 8 else {})}
             if default_strength(e) != 1.0:
                 strengths[ident] = default_strength(e)
     aliases = {}
@@ -458,13 +470,15 @@ class LoraLibrary(Edits):
     `engine_args`: the engine's command line (for `--lora-r-cap` / `--lora-arena-mib`), else the engine object's `spawn` args."""
 
     def __init__(self, path: str, engine=None, *, replan=None, plan=None, kv=None, ask=None, geometry=None, cache=None,
-                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S,
-                 engine_args=None, skills=None, files=None):
+                 fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, quality=quant_error, clock=time.time, every_s=CHECK_EVERY_S,
+                 check_wait_s=CHECK_WAIT_S, engine_args=None, skills=None, files=None):
         self.path, self.engine, self.every_s, self.check_wait_s = path, engine, every_s, check_wait_s
         self.skills = skills
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
         self._ask, self._geometry, self.cache = ask, geometry, cache
         self._fetch, self._audit, self._gguf, self._pack, self._http, self._convert, self._clock = fetch, audit, gguf, pack, http, convert, clock
+        self._quality = quality
+        self._experts: dict[str, bool] = {}       # engine file -> it has routed-expert modules
         self._engine_args = list(engine_args) if engine_args is not None else None
         self.models_dir = Path(path).parent
         self._op, self._rw, self.operation = threading.Lock(), threading.RLock(), None
@@ -501,8 +515,16 @@ class LoraLibrary(Edits):
             unseated = "no seat" if st and e.get("kind") == "lora" else "absent"
             state = (unseated if eng is None else eng["state"]) if e.get("status") in SERVED else "not served"
             idle = None if eng is None else eng.get("idle_s")
+            bits = None if e.get("kind") == "ucen" else bits_of(e)
+            choice = e.get("kind") == "lora" and e.get("status") in SERVED and not self.has_experts(ident, e)
+            have = (eng and eng["bytes"]) or e.get("engine_bytes")
+            # the other choice's tables: what the converter counted once it has, else an estimate (8-bit is about half)
+            known = (e.get("q8_error") or {}).get("bytes8" if bits == 16 else "bytes16")
+            other = None if not choice else known or (None if not have else have // 2 if bits == 16 else have * 2)
             rows.append({"id": ident, "status": e.get("status"), "kind": e.get("kind"), "load": e.get("load"), "about": e.get("about") or "",
                          "strength": None if e.get("kind") == "ucen" else default_strength(e), "seated": eng is not None,
+                         "bits": bits, "bits_choice": choice, "q8_error": e.get("q8_error"), "bits_error": e.get("bits_error"),
+                         "table_bytes_other": other,
                          "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
                          "targets": e.get("targets") or "", "engine_bytes": e.get("engine_bytes"),
@@ -1021,10 +1043,11 @@ class LoraLibrary(Edits):
         return {"alias": name, "base": base, "prompts": prompts}
 
     # -- one operation at a time --
-    def start(self, kind: str, ident: str, fn) -> dict:
+    def start(self, kind: str, ident: str, fn, first=None) -> dict:
         """Run `fn(step)` on a thread as the one operation. Busy when another runs, except that an update or add arriving during a
         revision check (the periodic one or POST /v1/lora/check; it only reads) waits up to `check_wait_s` for the check to end, and a
-        check arriving during a check is that check (its operation is returned)."""
+        check arriving during a check is that check (its operation is returned). `first()`, when given, runs here once the operation
+        is ours; if it raises, there is no operation."""
         if not self._op.acquire(blocking=False):
             running = self.operation or {}
             what = f"another operation is running ({running.get('kind')} {running.get('adapter')})"
@@ -1034,6 +1057,12 @@ class LoraLibrary(Edits):
                 return running
             if not self._op.acquire(timeout=self.check_wait_s):
                 raise Busy(f"{what}: still running after {self.check_wait_s:g} s")
+        if first is not None:
+            try:
+                first()
+            except BaseException:
+                self._op.release()
+                raise
         self._seq += 1
         op = self.operation = {"id": self._seq, "kind": kind, "adapter": ident, "state": "running", "step": "starting", "steps": [],
                                "error": None, "started": utc(), "finished": None}
@@ -1152,6 +1181,7 @@ class LoraLibrary(Edits):
                 raise Refused(f"{k}: a string")
         strength = 1.0 if spec.get("strength") is None else _number(spec["strength"], "strength")
         about = "" if spec.get("about") is None else _about(spec["about"])
+        bits = 16 if spec.get("bits") is None else _bits(spec["bits"])
         sub, file = (spec.get("subfolder") or "").strip("/"), spec.get("file") or ""
         if ".." in sub.split("/") or "/" in file or (file and not file.endswith(".gguf")):
             raise Refused("subfolder or file: a repo path without '..'; file is a .gguf name")
@@ -1163,7 +1193,7 @@ class LoraLibrary(Edits):
         alias = spec.get("alias") or self._alias_for(reg, ident)
         if not NAME.fullmatch(alias) or alias in reg["aliases"]:
             raise Refused(f"alias {alias!r}: a free alias name")
-        return self.start("add", ident, lambda step: self._add(ident, repo, spec.get("revision"), sub, file, alias, step, strength, about))
+        return self.start("add", ident, lambda step: self._add(ident, repo, spec.get("revision"), sub, file, alias, step, strength, about, bits))
 
     @staticmethod
     def _alias_for(reg: dict, ident: str) -> str:
@@ -1296,12 +1326,14 @@ class LoraLibrary(Edits):
         if name not in self.files:
             if entry is None or not entry.get("path"):
                 raise ValueError(f"no file for adapter {name}")
-            self._converted(name, entry["path"])
+            self._converted(name, entry["path"], bits_of(entry))
         self._add_engine(name, self.files[name], name in self._pin_next or bool(entry and entry.get("load") == "pinned"))
 
-    def _converted(self, name: str, peft) -> Path:
-        """The engine's file of a registry adapter (at strength 1.0), remembered under its engine name."""
-        efile, self._file_kv[name] = self._convert(Adapter(name, "lora", str(peft), 1.0), self._geometry(), Path(self.cache))
+    def _converted(self, name: str, peft, bits: int = 16) -> Path:
+        """The engine's file of a registry adapter (at strength 1.0, at `bits`), remembered under its engine name."""
+        efile, self._file_kv[name] = self._convert(Adapter(name, "lora", str(peft), 1.0, bits), self._geometry(), Path(self.cache))
+        if bits == 8 and self._file_experts(str(efile)):
+            raise RuntimeError("a routed-expert adapter is 8-bit inside already: use it without bits")
         self.files[name] = str(efile)
         return efile
 
@@ -1327,49 +1359,25 @@ class LoraLibrary(Edits):
             return reg
 
     def _update(self, ident: str, sha: str, step) -> None:
-        reg = self.registry()
-        e = reg["adapters"][ident]
-        src, old = e["source"], engine_name(e, ident)
-        new = f"{ident}.{sha[:8]}"
+        e = self.registry()["adapters"][ident]
+        src, old, bits = e["source"], engine_name(e, ident), bits_of(e)
+        new = self._new_name(ident, sha[:8], bits)
         peft, files = self._stage(ident, src["repo"], sha, src.get("subfolder") or "", src.get("file") or "", step,
                                  float(e.get("strength", 1.0)), bool(e.get("rslora")))
-        switched = False
-        try:
-            step("converting for the engine")
-            efile = self._converted(new, peft)
-            kv = {new: self._file_kv[new]}
-            step(f"adding {new} to the engine")
-            if e.get("load") == "pinned":
-                self._pin_next.add(new)
-            with self.seats.hold(lambda: [new]):
-                canary = f"canary-{ident}-{sha[:8]}"
-                trial = copy.deepcopy(reg)
-                trial["adapters"][ident].update(engine_name=new, path=str(peft))
-                trial["aliases"][canary] = {"adapters": [ident], "hidden": True, "status": "live"}
-                self._install(trial, kv)
-                switched = True
-                self._canary(canary, self._base_alias(reg), bool((e.get("canary") or {}).get("allow_same")), step)
 
-                def promote(r):
-                    t = r["adapters"][ident]
-                    t.update(engine_name=new, path=str(peft), engine_bytes=efile.stat().st_size, checked=utc()[:10],
-                             previous={"revision": src.get("revision"), "path": e.get("path"), "engine_name": old},
-                             update={"latest": sha, "available": False, "checked_at": utc(), "error": None})
-                    t["source"] = {**t["source"], "revision": sha, "files": files}
-                step("writing the registry and switching the alias table")
-                self._install(self._write(promote), kv)
+        def changes(t):
+            t.update(previous={"revision": src.get("revision"), "path": e.get("path"), "engine_name": old},
+                     update={"latest": sha, "available": False, "checked_at": utc(), "error": None})
+            t["source"] = {**t["source"], "revision": sha, "files": files}
+        try:
+            self._switch(ident, new, peft, bits, step, changes)
         except BaseException as ex:
-            if switched:
-                self._install(reg, {})
-            self.seats.retire(new)
             self._discard(peft)
             self._record_error(ident, str(ex))
             raise
-        step(f"retiring {old}")
-        self.seats.retire(old)
 
     def _add(self, ident: str, repo: str, sha: str | None, sub: str, file: str, alias: str, step,
-             strength: float = 1.0, about: str = "") -> None:
+             strength: float = 1.0, about: str = "", bits: int = 16) -> None:
         if not sha:
             step("resolving the repo head")
             sha = self._http(f"https://huggingface.co/api/models/{repo}").get("sha")
@@ -1380,11 +1388,11 @@ class LoraLibrary(Edits):
             raise RuntimeError(f"{ident} or {alias} was added meanwhile")
         peft, files = self._stage(ident, repo, sha, sub, file, step, strength)
         # a name the engine may still hold (a removed adapter of this id) is not reused: it can hold other weights
-        name = f"{ident}.{sha[:8]}" if ident in self.files or ident in self.status() else ident
+        name = self._new_name(ident, sha[:8] if ident in self.files or ident in self.status() else "", bits)
         switched = False
         try:
             step("converting for the engine")
-            efile = self._converted(name, peft)
+            efile = self._converted(name, peft, bits)
             kv = {name: self._file_kv[name]}
             step(f"adding {name} to the engine")
             entry = {"status": "testing", "kind": "lora", "load": "lazy",
@@ -1392,6 +1400,7 @@ class LoraLibrary(Edits):
                                 **({"file": file} if file else {}), "files": files},
                      "path": str(peft), "strength": strength, "engine_bytes": efile.stat().st_size, "reason": "added from the LoRA page",
                      "about": about, "notes": "", "checked": utc()[:10], "update": {"latest": sha, "checked_at": utc(), "available": False},
+                     **({"bits": 8, "q8_error": self._q8_error(name, peft)} if bits == 8 else {}),
                      **({"engine_name": name} if name != ident else {})}
             al = {"adapters": [ident], "hidden": True, "display": alias, "purpose": "testing", "status": "testing",
                   "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": {}, "looped": False, "prefill": "base"}
