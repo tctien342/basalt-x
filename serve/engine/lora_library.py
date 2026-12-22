@@ -44,7 +44,7 @@ from pathlib import Path
 
 from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan, quant_error
 from serve.engine.lora_edit import Edits
-from serve.engine.lora_seats import DEFAULT_R_CAP, Seats
+from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats
 from serve import skills as skills_mod
 
 DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
@@ -548,7 +548,7 @@ class LoraLibrary(Edits):
                          "update": {"available": bool(upd.get("available")), "latest": upd.get("latest"),
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
         seats = {"total": self.seats.capacity() if st else None,
-                 "used": sum(not v["hidden"] for v in st.values()) if st else None}
+                 "used": sum(not v["hidden"] and n != START_ZERO for n, v in st.items()) if st else None}
         return {"registry": self.path, "base_repo": (reg.get("base") or {}).get("repo") or "", "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "seats": seats,
                 "adapters": rows}
 

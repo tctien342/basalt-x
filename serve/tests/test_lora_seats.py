@@ -179,6 +179,10 @@ class Base(unittest.TestCase):
 
 
 class Seating(Base):
+    def test_the_zero_start_file_is_not_counted(self):
+        self.make(registry(1), start=["a00", lora_seats.START_ZERO])
+        self.assertEqual(self.lib.describe()["seats"], {"total": 29, "used": 1})
+
     def test_seat_on_demand_and_lru(self):
         svc = self.make(registry(40))
         self.assertEqual(len(svc.variants()), 41)                       # all served, seated or not

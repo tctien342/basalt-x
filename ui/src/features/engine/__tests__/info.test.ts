@@ -39,6 +39,10 @@ test("loading shows its percentage", () => {
   const v = modelView(loaded({ status: { value: "loading" } }), frame({ live: { state: "loading", load: { percent: 40 }, slots: {} } }), null)
   expect([v.word, v.percent, v.actions[0].off]).toEqual(["Loading", 40, true])
 })
+test("the bridge's zero start file is not counted as an adapter", () => {
+  const count = (lora: string) => setupGroups(frame({ engine: { model: "m", lora } }), null).flatMap((g) => g.facts).find((f) => f.label === "Adapters")?.value
+  expect([count("start.zero:r"), count("start.zero:r,mlfix:r")]).toEqual([undefined, "1"])
+})
 test("setup leaves out what the engine does not say", () => {
   const groups = setupGroups(frame({ engine: { model: "m", quant: "Q5_K", spec: 0 } }), null)
   const facts = Object.fromEntries(groups.flatMap((g) => g.facts).map((f) => [f.label, f.value]))

@@ -114,7 +114,8 @@ export function setupGroups(f: Frame, wide: Wide | null): Group[] {
   const group = (title: string, facts: (Fact | null)[]): Group => ({ title, facts: facts.filter((x): x is Fact => x !== null) })
   const slots = e.batch_slots ?? f.live.slots?.total, context = f.slots?.[0]?.n_ctx ?? e.max_context
   const inputs = (models(f).find((m) => m.id === e.model)?.architecture?.input_modalities ?? []).join(", ")
-  const adapters = e.lora ? e.lora.split(",").length : 0
+  // "start.zero" is the bridge's all-zero start file (serve/engine/lora_seats.py), nobody's adapter
+  const adapters = e.lora ? e.lora.split(",").filter((a) => !a.startsWith("start.zero:")).length : 0
   const draft = (v: unknown, on: (n: number) => string) => (v === undefined || v === null ? null : Number(v) > 0 ? on(Number(v)) : "Off")
   const cardSlots = gpus.filter((g) => isNum(g.expert_slots)).map((g, i) => `${int(g.expert_slots)} on card ${g.index ?? i}`).join(", ")
   const link = gpus.find((g) => isNum(g.pcie_gen))
