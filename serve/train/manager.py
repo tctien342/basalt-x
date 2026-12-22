@@ -210,6 +210,8 @@ class TrainCenter:
             job = self._job(ident)
             getattr(self, f"_{verb}")(job)
             job = self.store.get(ident)
+        if verb == "stop" and job["state"] == "stopped":       # a stopped evaluation leaves no passing adapter behind
+            threading.Thread(target=self._remove_eval, args=(ident,), name="train-unload", daemon=True).start()
         return self.summary(job)
 
     def _refuse(self, job: dict, verb: str):
@@ -411,7 +413,8 @@ class TrainCenter:
                 data.update(got, mapping=mapping, limit=limit, eval_share=share, preview=got.pop("examples"))
                 data.pop("examples", None)
                 usable = got["train"] > 0
-                return {"data": data, "state": "ready" if usable else "draft", "why": "" if usable else "no usable rows"}
+                return {"data": data, "state": "ready" if usable else "draft", "why": "" if usable else "no usable rows",
+                        "run": {"started": False}, "stage": "train", "progress": {}}      # new data: no old checkpoint fits
         self._background("preparing the data", ident, work, "draft")
         return self.summary(self.store.get(ident))
 
@@ -553,6 +556,7 @@ class TrainCenter:
             reg = self._registry()
             if lib is None or name not in reg["adapters"]:
                 return
+            self.svc.request_ctx.session = SESSION
             self._wake()
             self._wait_op(lib, lib.remove(name, [n for n, a in reg["aliases"].items() if name in a.get("adapters", [])] or None))
         except Exception as exc:
