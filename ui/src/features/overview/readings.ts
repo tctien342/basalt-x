@@ -48,4 +48,9 @@ export function last60(values: readonly (number | null)[] | undefined): (number 
   return [...Array<null>(60 - v.length).fill(null), ...v]
 }
 
+/** Reading of all slots: their sum, and the engine's own mean for the time before this page was open. */
+export function readAll(mean: readonly (number | null)[] | undefined, slots: readonly (number | null)[][]): (number | null)[] {
+  return last60(mean).map((v, i) => (slots[0]?.[i] == null ? v : slots.reduce((sum, s) => sum + (s[i] ?? 0), 0)))
+}
+
 export const requestRead = fresh

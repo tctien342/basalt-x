@@ -12,7 +12,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { last60, placement, readings, requestRead } from "./readings"
+import { last60, placement, readAll, readings, requestRead } from "./readings"
 
 export default function OverviewPage() {
   const { frame, status, live } = useEngine(), wide = useMediaQuery("(min-width: 64rem)")
@@ -98,7 +98,7 @@ function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
       actions={<Legend items={[{ label: "All", className: "bg-fg-3" }, ...(frame.slots ?? []).map((_, i) => ({ label: String(i + 1), className: SLOT_BG[i % 4] }))]} />}>
       <div className={cn("grid gap-5", narrow ? "grid-cols-2" : "sm:grid-cols-2")}>
         {chart("Generating", "Generating speed of each slot over the last minute", lines(h?.tok_s, h?.slot_tok_s ?? []))}
-        {chart("Reading prompts", "Prompt reading speed of each slot over the last minute", lines(h?.prefill_tok_s_mean, reads))}
+        {chart("Reading prompts", "Prompt reading speed of each slot over the last minute", lines(readAll(h?.prefill_tok_s_mean, reads), reads))}
       </div>
     </Panel>
   )
