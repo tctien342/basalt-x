@@ -289,6 +289,46 @@ SlotStart<Checkpoint> chain_or_slot(SlotStart<Checkpoint> best, int slot, const 
     return best;
 }
 
+/// Whether a prefix fork's donor still holds checkpoint `c`: its conversation `ids` begins with the checkpoint's tokens
+/// with the same pictures below them (a picture's pads are the same tokens whatever it shows).
+template <class Checkpoint, class Ids, class Imgs, class ImgsBelow>
+bool fork_holds(const Ids& ids, const Imgs& imgs, const Checkpoint& c, ImgsBelow imgs_below) {
+    return c.ids.size() <= ids.size() && std::equal(c.ids.begin(), c.ids.end(), ids.begin()) &&
+           imgs_below(imgs, (int64_t) c.ids.size()) == c.imgs;
+}
+
+/// `best`, or a longer checkpoint past `floor` of donor slot `slot` (conversation `ids` / `imgs`, chain `checks`) that a
+/// prefix fork can take: with its running state, still held by the donor and beginning the prompt (`starts(ids, imgs)`).
+template <class Checkpoint, class Ids, class Imgs, class Starts, class ImgsBelow>
+SlotStart<Checkpoint> fork_chain(SlotStart<Checkpoint> best, int slot, const Ids& ids, const Imgs& imgs,
+                                 const std::vector<Checkpoint>& checks, int64_t floor, Starts starts, ImgsBelow imgs_below) {
+    for (const Checkpoint& c : checks)
+        if ((int64_t) c.ids.size() > std::max(floor, best.tokens) && !c.state_a.empty() && starts(c.ids, c.imgs) &&
+            fork_holds(ids, imgs, c, imgs_below))
+            best = {slot, (int64_t) c.ids.size(), &c, &checks};
+    return best;
+}
+
+/// The donor of a prefix fork for slot `own` (slots that share the host K/V pool): the longest start of the prompt past
+/// `floor` that another slot holds, a checkpoint of one that decodes or keeps its conversation, or an idle one's whole
+/// conversation.  Only a slot read with the same `cvec` (control vector / ucen, K/V adapters, loop, rope profile) and
+/// adapter weights `wtag`, not partial or swapped, and `forks(slot)`.
+template <class Slot, class Forks, class Starts, class ImgsBelow>
+auto fork_start(const std::vector<Slot>& slots, int own, uint32_t cvec, uint32_t wtag, int64_t floor, Forks forks,
+                Starts starts, ImgsBelow imgs_below) {
+    using Checkpoint = typename std::decay_t<decltype(std::declval<const Slot&>().checks)>::value_type;
+    SlotStart<Checkpoint> best;
+    for (int b = 0; b < (int) slots.size(); ++b) {
+        const Slot& sl = slots[(size_t) b];
+        if (b == own || (!sl.active && !sl.cached) || sl.cvec != cvec || sl.wtag != wtag || sl.partial || sl.swapped || !forks(b))
+            continue;
+        if (!sl.active && (int64_t) sl.ids.size() > std::max(floor, best.tokens) && starts(sl.ids, sl.imgs))
+            best = {b, (int64_t) sl.ids.size(), nullptr, &sl.checks};
+        best = fork_chain(best, b, sl.ids, sl.imgs, sl.checks, floor, starts, imgs_below);
+    }
+    return best;
+}
+
 /// Moves an idle slot's checkpoints back into the solo chain without duplicating checkpoints already held there, and
 /// keeps the chain shortest first, as conv_cache.hpp has it: the evictors pin a chain's first checkpoint as its root.
 /// Appended, the slot's root would sit behind the turn ends its admission left in the chain, unpinned and with the

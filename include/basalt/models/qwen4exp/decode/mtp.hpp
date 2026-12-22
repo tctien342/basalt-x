@@ -262,7 +262,21 @@ public:
     /// The main sequence's cells [0, cells) came in from a conversation image whose pages hold its own cells from
     /// `held` on (ConversationKv::held_from).
     void restored_main(int64_t cells, int64_t held);
-    /// Copy private draft hints only if the donor ring still spans the committed read window.
+    /// The pages of sequence `to` a fork at `cells` fills: the draft window's [b0, b1), those from `first` on copied
+    /// from the donor, [b0, first) zeroed.  The donor ends at `hi`, holds its own cells from `low` on and keeps `rings`
+    /// pages; nothing is copied when it ends before `cells` or its pages are not mapped.
+    struct ForkSpan { int64_t b0 = 0, first = 0, b1 = 0; };
+    static ForkSpan fork_span(int64_t cells, int64_t hi, int64_t low, int64_t ps, int64_t window, int64_t rings, bool mapped) {
+        ForkSpan s;
+        s.b0 = (window > 0 ? std::max<int64_t>(0, cells - window) : 0) / ps;
+        s.b1 = (cells + ps - 1) / ps;
+        s.first = s.b1;
+        if (cells <= hi && mapped)
+            s.first = std::min(s.b1, std::max({s.b0, (hi + ps - 1) / ps - rings, low / ps}));
+        return s;
+    }
+    /// The draft hints of a forked prefix: what the donor still holds of the window at `cells`, zeros below that (as a
+    /// restored conversation's draft cells).  Refused only when `to`'s store cannot take the window.
     bool fork_store(int from, int to, int64_t cells, int64_t committed, std::string& err);
     /// Cells [0, cells) of sequence `id` as a conversation image of the working state's layout (the pages its store
     /// keeps; the others are the working state's bytes), leaving the working state on the sequence it holds.

@@ -321,6 +321,10 @@ bool Engine::shared_write_one(int b, int64_t first, int64_t end, std::string& e)
 // the donor's loop sessions fork into the recipient's (a looped conversation is reused only by a looped request, so both hold seats)
 Result Engine::fork_shared_prefix(int b, int donor, int64_t cells, int64_t committed, bool ucen) {
     if (slot_looped(b) != slot_looped(donor)) return {Status::Refused, "shared host KV: donor and recipient differ in the loop"};
+    // the donor may decode: its open windows land, and the solo windows' state goes back to its slot
+    std::string le;
+    solo_leave(le);
+    if (!pipe_land(le)) return {Status::Error, le};
     Result r = fork_shared_core(b, donor, cells, committed, ucen, true);
     const LoopSet to = loop_of(b), from = loop_of(donor);
     for (int i = 0; r.ok() && i < to.n; ++i) r = fork_shared_core(to.v[i], from.v[i], cells, committed, ucen, false);
@@ -373,8 +377,14 @@ Result Engine::fork_shared_core(int b, int donor, int64_t cells, int64_t committ
     for (const auto id : prefix) if (!pool.pin_page(id)) std::abort();
     const auto result = remap_shared_slot(b, 0, prefix);
     if (!result.ok()) return result;
-    basalt::log::info("basalt serve", "SHARE slot=%d donor=%d pages=%zu logical=%zu physical=%zu", b, donor, pages,
-                     pool.capacity() - pool.available(), pool.capacity() - pool.physical_available());
+    if (real) {
+        int pictures = 0;
+        if (!mrope_host.empty())
+            for (const VisImg& im : vis_slot[(size_t) donor].imgs) pictures += im.start < cells;
+        basalt::log::info("basalt serve", "SHARE slot=%d donor=%d pages=%zu shared=%zu copied=%lld pictures=%d logical=%zu physical=%zu",
+                          b, donor, pages, pages * ps, (long long) (cells % ps), pictures, pool.capacity() - pool.available(),
+                          pool.capacity() - pool.physical_available());
+    }
     return {};
 }
 

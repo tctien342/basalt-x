@@ -700,7 +700,7 @@ Result Session::running_restored(int64_t pos, const uint8_t* head) {
 }
 
 bool Session::supports_prefix_fork() const {
-    return !e_.stages.empty() && e_.slot_state(b_).host_lease && !e_.df_on;
+    return e_.slot_state(b_).host_lease && !e_.df_on && (!e_.mtp_on || e_.batch_spec);
 }
 
 Result Session::fork_prefix_from(basalt::model::ModelSession& donor, int64_t cells, int64_t committed, bool ucen) {
