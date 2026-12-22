@@ -36,7 +36,7 @@ export const url = {
     withQuery("/api/logs/stream", query),
 
   notes: {
-    list: (query: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string } = {}) =>
+    list: (query: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string; kind?: string; tag?: string } = {}) =>
       withQuery("/notes/list", {
         limit: query.limit,
         offset: query.offset,
@@ -44,6 +44,8 @@ export const url = {
         q: query.q,
         deleted: query.deleted === undefined ? undefined : query.deleted ? "1" : undefined,
         sort: query.sort,
+        kind: query.kind,
+        tag: query.tag,
       }),
     note: (id: string) => withQuery("/notes/note", { id }),
     overview: () => "/notes/overview",
@@ -58,6 +60,7 @@ export const url = {
     restore: () => "/notes/restore",
     revert: () => "/notes/revert",
     undo: () => "/notes/undo",
+    project: () => "/notes/project",
     inboxRestore: () => "/notes/inbox/restore",
     inboxDismiss: () => "/notes/inbox/dismiss",
     dreamLog: (query: { limit?: number } = {}) => withQuery("/notes/dream/log", { limit: query.limit }),

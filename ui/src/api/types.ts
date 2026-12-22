@@ -429,6 +429,8 @@ export interface NoteSummary {
   replaced_by?: string | null
   revs?: number
   near?: NoteNear | null
+  /** 0-3 topic slugs. */
+  tags?: string[]
   /** Search rows only (/notes/list?q=): the hybrid score. */
   score?: number
 }
@@ -449,6 +451,10 @@ export interface NoteDetail extends NoteSummary {
 export interface NoteCategoryStat {
   slug?: string
   about?: string
+  /** Other slugs that mean this project. */
+  aliases?: string[]
+  /** global and general: not projects. */
+  reserved?: boolean
   live?: number
   deleted?: number
 }
@@ -478,6 +484,10 @@ export interface DreamState {
 
 export interface NotesOverview {
   stamp?: number
+  /** Most used first, live notes. */
+  tags?: { tag: string; notes: number }[]
+  /** Live notes per kind. */
+  kinds?: Record<string, number>
   stats?: NotesStats
   dream?: DreamState | null
   global?: { rev?: number; tokens?: number; cap?: number; target?: number } | null
@@ -508,6 +518,7 @@ export interface InboxItem {
   note?: string | null
   reason?: string | null
   revised?: Record<string, unknown> | null
+  tags?: string[]
   batch?: string | null
   tries?: number
   tried?: number | null

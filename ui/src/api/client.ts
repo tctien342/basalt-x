@@ -85,7 +85,7 @@ export interface Api {
   logsStream(query?: { after?: number; instance?: string | number }, signal?: AbortSignal): Promise<ChatStream>
 
   notes: {
-    list(query?: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string }): Promise<NotesListResponse>
+    list(query?: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string; kind?: string; tag?: string }): Promise<NotesListResponse>
     get(id: string): Promise<NoteDetail>
     overview(): Promise<NotesOverview>
     stamp(): Promise<NotesStamp>
@@ -98,6 +98,8 @@ export interface Api {
     restore(body: Record<string, unknown>): Promise<NotesBatchResult>
     revert(body: Record<string, unknown>): Promise<NotesBatchResult>
     undo(body: { batch?: string }): Promise<NotesBatchResult>
+    /** POST /notes/project {category, about?, aliases?}. */
+    project(body: Record<string, unknown>): Promise<NotesBatchResult>
     inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
     inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
     dream: {
@@ -329,6 +331,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       restore: (body) => post<NotesBatchResult>(url.notes.restore(), body),
       revert: (body) => post<NotesBatchResult>(url.notes.revert(), body),
       undo: (body) => post<NotesBatchResult>(url.notes.undo(), body),
+      project: (body) => post<NotesBatchResult>(url.notes.project(), body),
       inboxRestore: (body) => post<NotesBatchResult>(url.notes.inboxRestore(), body),
       inboxDismiss: (body) => post<NotesBatchResult>(url.notes.inboxDismiss(), body),
       dream: {
