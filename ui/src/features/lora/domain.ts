@@ -108,7 +108,7 @@ export function agoText(idle: number | null | undefined): string {
 }
 
 /** "repo/subfolder" of an adapter's source; "local" without a repo. */
-export function whereText(a: LoraAdapter): string {
+export function whereText(a: Pick<LoraAdapter, "source">): string {
   if (!a.source || !a.source.repo) return t("lora.local")
   return a.source.subfolder ? `${a.source.repo} · ${a.source.subfolder}` : a.source.repo
 }

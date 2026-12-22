@@ -112,8 +112,9 @@ export interface Api {
     list(): Promise<LoraListResponse>
     /** POST /v1/lora/check — 202 with the check operation. */
     check(): Promise<LoraOperationResponse>
-    /** POST /v1/lora/add — 202 with the add operation. */
-    add(body: { repo: string; id: string; revision?: string; subfolder?: string; file?: string; alias?: string }): Promise<LoraOperationResponse>
+    /** POST /v1/lora/add — 202 with the add operation (repo+id required by the
+     *  form; the handler reads the optional fields itself). */
+    add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>>): Promise<LoraOperationResponse>
     /** POST /v1/lora/<id>/(update|load|unload). */
     adapter(id: string, verb: "update" | "load" | "unload", body?: Record<string, unknown>): Promise<LoraOperationResponse>
     /** GET /v1/lora/aliases. */
