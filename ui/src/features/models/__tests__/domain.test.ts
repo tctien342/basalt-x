@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import {
-  addBody, addErrors, adapterState, bitsSizes, operationTitle, canRemove, canUnload, copyOf, defaultStrengths, draftBody, draftOf, groupAliases, NO_ADD, pickNames, sameDraft, seatsLine, sectionOf, shownWeight, showOperation,
+  addBody, addErrors, adapterState, bitsSizes, operationTitle, canRemove, canUnload, copyOf, defaultStrengths, draftBody, draftOf, groupAliases, isHidden, NO_ADD, pickNames, sameDraft, seatsLine, sectionOf, shownWeight, showOperation,
   type Adapter, type AliasRow,
 } from "../domain"
 
@@ -95,5 +95,15 @@ describe("lists", () => {
   })
   it("picks a skill by folder when two share a name", () => {
     expect(pickNames([{ name: "a", path: "x/a" }, { name: "a", path: "y/a" }, { name: "b", path: "b" }], [1, 2])).toEqual(["y/a", "b"])
+  })
+})
+
+describe("isHidden", () => {
+  it("follows the aliases, not the adapter's own status", () => {
+    const a = adapter("loaded", { status: "testing", aliases: ["m", "m2"] }), rows = (...status: string[]) => status.map((x, i) => alias({ name: ["m", "m2"][i], status: x }))
+    expect(isHidden(a, rows("testing", "testing"))).toBe(true)
+    expect(isHidden(a, rows("testing", "live"))).toBe(false)
+    expect(isHidden(a, [])).toBe(false)
+    expect(isHidden(a, undefined)).toBe(false)
   })
 })

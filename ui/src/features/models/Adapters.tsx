@@ -13,7 +13,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes, familyStem } from "@/lib/format"
 import {
-  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
+  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
 import { Strength } from "./Strength"
@@ -69,7 +69,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
               </tr>
             </thead>
             <tbody className="divide-y divide-line max-lg:block">
-              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
+              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
             </tbody>
           </table>
         </Panel>
@@ -137,8 +137,8 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
   )
 }
 
-function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
-  a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
+function Row({ a, busy, base, hidden, onUpdate, onStrength, onBits, onRemove, onAct }: {
+  a: Adapter; busy: boolean; base: string | null | undefined; hidden: boolean; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
   const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
@@ -168,7 +168,7 @@ function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
       </>)}
       {cell("State", <>
         <Status tone={state.tone}>{state.word}</Status>
-        {a.status === "testing" ? <Badge tone="warn" className="mt-0.5">Hidden, testing</Badge> : null}
+        {hidden ? <Badge tone="warn" className="mt-0.5" title="Its aliases are left out of the model list">Hidden, testing</Badge> : null}
         {a.engine.pinned ? <span className="block text-fg-3">Pinned there</span> : null}
         {a.engine.state === "no seat" && inUse(a) ? <span className="block text-fg-3">Takes one when used</span> : null}
         {a.update.error ? <span className="block text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}

@@ -190,6 +190,12 @@ export function localChecks(d: Draft, isNew: boolean): { errors: string[]; warni
 /* ---- adapters ---- */
 
 export const inUse = (a: Adapter): boolean => a.status === "live" || a.status === "testing"
+/** An adapter is offered through its aliases: hidden while it has some and none of them is live. (The registry's own status stays
+ *  "testing" from the day it was added.) */
+export const isHidden = (a: Adapter, aliases: readonly AliasRow[] | undefined): boolean => {
+  const mine = aliases?.filter((x) => a.aliases.includes(x.name)) ?? []
+  return mine.length > 0 && !mine.some((x) => x.status === "live")
+}
 export const tableBytes = (a: Adapter): number | null => a.engine_bytes ?? a.engine.table_bytes
 export type Bits = "16" | "8"
 export const bitsOf = (a: Adapter): Bits => (a.bits === 8 ? "8" : "16")
