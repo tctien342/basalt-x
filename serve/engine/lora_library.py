@@ -35,6 +35,7 @@ import math
 import os
 import re
 import shutil
+import struct
 import threading
 import time
 import urllib.request
@@ -42,9 +43,9 @@ import zlib
 from datetime import datetime, timezone
 from pathlib import Path
 
-from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan, quant_error
+from serve.engine.lora import NAME, PEFT_KIND, AdapterError, Adapter, alias_defaults, converted, loop_info, parse_plan, quant_error
 from serve.engine.lora_edit import Edits
-from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats
+from serve.engine.lora_seats import DEFAULT_R_CAP, START_ZERO, Seats, file_modules
 from serve import skills as skills_mod
 
 DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
@@ -250,6 +251,38 @@ def alias_modules(entry: dict) -> set[str]:
     return out
 
 
+# the parts of the model the module names belong to, as people read them (the order they are listed in)
+PARTS = (("attention", ("q_proj", "k_proj", "v_proj", "o_proj")), ("GDN", ("in_proj_qkv", "in_proj_z", "in_proj_a", "in_proj_b", "out_proj")),
+         ("shared expert", ("shared_expert.gate_proj", "shared_expert.up_proj", "shared_expert.down_proj")),
+         ("routed experts", ("experts.gate_up_proj", "experts.down_proj")), ("output head", ("lm_head",)))
+
+
+def module_facts(engine_file: str) -> dict:
+    """What an adapter changes, from its engine file's module headers: the registry's `targets` ("q_proj×48, ..."), `rank` (the
+    largest of a module) and `layers` (how many decoder layers it touches)."""
+    names = {kind: name for name, kind in PEFT_KIND.items()}
+    count, layers, rank = {}, set(), 0
+    for kind, layer, r in file_modules(engine_file):
+        name = names.get(kind, f"kind{kind}")
+        count[name] = count.get(name, 0) + 1
+        rank = max(rank, r)
+        if layer >= 0:
+            layers.add(layer)
+    return {"targets": ", ".join(f"{n}×{c}" for n, c in sorted(count.items())), "rank": rank, "layers": len(layers)}
+
+
+def changes_text(entry: dict) -> str:
+    """`targets` in words: "attention, GDN; 48 layers; rank 16"."""
+    if entry.get("kind") == "ucen":
+        return "one direction removed from the residual stream"
+    mods = alias_modules(entry)
+    words = ", ".join(word for word, names in PARTS if mods & set(names))
+    if not words:
+        return ""
+    layers, rank = entry.get("layers"), entry.get("rank")
+    return "; ".join([words, *([f"{layers} layer{'s' if layers > 1 else ''}"] if layers else []), *([f"rank {rank}"] if rank else [])])
+
+
 def base_alias_name(reg: dict) -> str | None:
     """The model's base alias: the first live, listed alias with no adapters (else the first alias)."""
     return next((n for n, a in reg.get("aliases", {}).items()
@@ -278,7 +311,7 @@ def alias_protection(reg: dict, name: str) -> str | None:
         return f"a {al.get('status') or 'not served'} alias"
     if al.get("hidden") and al.get("status") != "testing":     # a hidden live alias (internal/canary); testing aliases stay editable
         return "a hidden alias"
-    if al.get("routing_mode") in ("internal", "auto", "fallback") or not al.get("adapters"):
+    if al.get("routing_mode") in ("internal", "auto", "fallback") or not (al.get("adapters") or al.get("generated")):
         return "a base/internal alias"
     return None
 
@@ -495,6 +528,7 @@ class LoraLibrary(Edits):
         self.files, self._file_kv = dict(files or {}), {}
         self._pin_next: set[str] = set()      # engine names to pin that the registry does not hold yet (an update's)
         self.seats = Seats(self)
+        self.writer = None     # serve.engine.lora_writer.Writer: the base model's descriptions and generated aliases
 
     # -- reading --
     def registry(self) -> dict:
@@ -537,7 +571,7 @@ class LoraLibrary(Edits):
                          "table_bytes_other": other,
                          "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
-                         "targets": e.get("targets") or "", "engine_bytes": e.get("engine_bytes"),
+                         "targets": e.get("targets") or "", "changes": changes_text(e), "engine_bytes": e.get("engine_bytes"),
                          "revision": src.get("revision") or "", "engine_name": name, "rank": e.get("rank"), "license": e.get("license") or "",
                          "engine": {"state": state, "bit": None if eng is None else eng["bit"],
                                     "vram_bytes": None if eng is None else eng["bytes"] if eng["mapped"] is None else eng["mapped"],
@@ -551,7 +585,9 @@ class LoraLibrary(Edits):
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
         seats = {"total": self.seats.capacity() if st else None,
                  "used": sum(not v["hidden"] and n != START_ZERO for n, v in st.items()) if st else None}
+        writer = self.writer
         return {"registry": self.path, "base_repo": (reg.get("base") or {}).get("repo") or "", "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "seats": seats,
+                "describing": writer.describing() if writer else None, "describe_errors": writer.errors() if writer else {},
                 "adapters": rows}
 
     # -- aliases (the console's Aliases page) --
@@ -601,7 +637,7 @@ class LoraLibrary(Edits):
                 "skills": list(al.get("skills") or []), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
-                "defaults": al.get("defaults") or {}, "served": served, "protected": alias_protection(reg, name)}
+                "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served, "protected": alias_protection(reg, name)}
 
     def aliases(self) -> dict:
         """The registry's aliases with their stacks, metadata and whether the running alias table serves them."""
@@ -637,7 +673,7 @@ class LoraLibrary(Edits):
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
         allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights",
-                   "instructions", "skills"}
+                   "instructions", "skills", "defaults"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -872,12 +908,18 @@ class LoraLibrary(Edits):
         if forced_bytes > skills_mod.MAX_FORCED_BYTES:
             errors.append(f"skills: forced skill text is {forced_bytes} bytes, over the "
                           f"{skills_mod.MAX_FORCED_BYTES}-byte cap")
+        defaults = spec.get("defaults", (current or {}).get("defaults")) or {}
+        try:
+            alias_defaults("alias", defaults)
+        except AdapterError as e:
+            errors.append(str(e).removeprefix("aliases.alias."))
+            defaults = {}
         entry = None
         if creating:
             entry = {"adapters": list(unique), "hidden": hidden, "display": vals["display"], "purpose": vals["purpose"],
                      "status": status, "adapter_check": "OK", "routing_mode": "explicit", "auto_eligible": "no",
                      "about": vals["about"] or vals["purpose"], "trigger": vals["trigger"], "guard": "",
-                     "defaults": {}, "looped": bool(looped), "prefill": "ucen" if "ucen" in unique else "base"}
+                     "defaults": defaults, "looped": bool(looped), "prefill": "ucen" if "ucen" in unique else "base"}
             if instructions:
                 entry["instructions"] = instructions
             if clean_sk:
@@ -892,6 +934,7 @@ class LoraLibrary(Edits):
                 entry[k] = vals[k]
             entry["status"] = status
             entry["looped"] = bool(looped)
+            entry["defaults"] = defaults
             entry["prefill"] = "ucen" if "ucen" in unique else "base"
             if instructions:
                 entry["instructions"] = instructions
@@ -922,7 +965,7 @@ class LoraLibrary(Edits):
         chk = self._alias_check(reg, spec, nm, creating=creating, current=None if creating else current)
         return {k: v for k, v in chk.items() if k != "entry"}
 
-    def _alias_write(self, kind: str, name: str, spec, creating: bool) -> dict:
+    def _alias_write(self, kind: str, name: str, spec, creating: bool, extra: dict | None = None) -> dict:
         if not self._op.acquire(blocking=False):
             running = self.operation or {}
             raise Busy(f"another operation is running ({running.get('kind')} {running.get('adapter')})")
@@ -938,7 +981,7 @@ class LoraLibrary(Edits):
                 if not chk["ok"]:
                     raise Refused("; ".join(chk["errors"]))
                 newreg = copy.deepcopy(reg)
-                newreg["aliases"][name] = chk["entry"]
+                newreg["aliases"][name] = {**chk["entry"], **(extra or {})}
                 try:
                     adapters, aliases = expand_registry(newreg)
                     parse_plan(adapters, aliases)
@@ -958,9 +1001,10 @@ class LoraLibrary(Edits):
         finally:
             self._op.release()
 
-    def create_alias(self, spec: dict) -> dict:
+    def create_alias(self, spec: dict, extra: dict | None = None) -> dict:
+        """`extra`: registry fields the form does not send (a generated alias's "generated")."""
         name = spec.get("name") if isinstance(spec, dict) else None
-        return self._alias_write("alias-add", name, spec, True)
+        return self._alias_write("alias-add", name, spec, True, extra)
 
     def update_alias(self, name: str, spec: dict) -> dict:
         return self._alias_write("alias-update", name, spec, False)
@@ -1409,7 +1453,14 @@ class LoraLibrary(Edits):
             efile = self._converted(name, peft, bits)
             kv = {name: self._file_kv[name]}
             step(f"adding {name} to the engine")
-            entry = {"status": "testing", "kind": "lora", "load": "lazy",
+            try:
+                facts = module_facts(str(efile))
+            except (OSError, struct.error, AdapterError):
+                facts = {}
+            if not about and self.writer:
+                step("describing it from its model card")
+                about = self.writer.about_of(repo, sha, sub)
+            entry = {**facts, "status": "testing", "kind": "lora", "load": "lazy",
                      "source": {"type": "hf", "repo": repo, "revision": sha, "subfolder": sub, "format": "gguf" if file else "peft",
                                 **({"file": file} if file else {}), "files": files},
                      "path": str(peft), "strength": strength, "engine_bytes": efile.stat().st_size, "reason": "added from the LoRA page",

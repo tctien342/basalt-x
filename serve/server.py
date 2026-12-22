@@ -557,8 +557,22 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         cache=Path(cfg["log"]).parent / "lora",
         pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
         engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
+    lib.writer = lora_writer_of(a, svc, lib, host, skills)
     lib.start_checks()
+    lib.writer.start_backfill()
     return lib
+
+
+def lora_writer_of(a, svc, lib, host: str, skills):
+    """What the base model writes for the library (serve.engine.lora_writer): through this server's own port, behind the
+    requests."""
+    from serve import dream
+    from serve.engine import lora_writer
+    ask = lambda effort, temperature, max_tokens: dream.http_ask(host, a.port, svc.model, lambda: a.api_key, effort=effort,
+                                                                 temperature=temperature, max_tokens=max_tokens)
+    busy = dream.busy_of(svc)
+    return lora_writer.Writer(lib, ask("none", 0.3, 400), ask("low", 0.6, 8192), skills=skills, free=lambda owner=False: busy(force=owner),
+                              ready=lambda: svc.loaded() and getattr(svc.engine, "asleep", False) is not True and not svc.external_sleep)
 
 
 def notes_of(a, svc):
@@ -578,12 +592,14 @@ def notes_of(a, svc):
     print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
     from serve import curator, dream
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
-    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key,
+    model = lambda: curator.model_of(svc, cfg.get("curator_model"))
+    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, model, lambda: a.api_key,
                                                         effort=curator.EFFORT, temperature=curator.TEMPERATURE,
                                                         max_tokens=curator.MAX_TOKENS))
     store.on_inbox = svc.curator.wake                  # take_notes wakes the curator at once: its call joins the normal queue
     svc.curator.start()
-    print(tagged("engine", f"mini tools: notes curator on (base alias {svc.model}, up to {curator.BATCH} notes a call, "
+    asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
+    print(tagged("engine", f"mini tools: notes curator on ({asks}, up to {curator.BATCH} notes a call, "
                            f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)
     if cfg["dream"]:
         svc.dream = dream.Dream(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key), busy=dream.busy_of(svc), **cfg["dream"])

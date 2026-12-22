@@ -15,14 +15,19 @@ from serve.engine.lora import AdapterError, parse_plan
 
 
 class Edits:
-    # -- default strength, about and bits --
+    # -- default strength, about, status and bits --
     def set(self, ident: str, spec: dict) -> dict:
-        """Change an adapter's default strength and/or about text now; running requests keep their weights. With other
-        `bits` than it has, those still apply now and the `convert` operation is started: {"operation"}."""
+        """Change an adapter's default strength, about text and/or status (testing or live: the owner's judgement, what the
+        console and the chat assistant say of it) now; running requests keep their weights. With other `bits` than it has,
+        those still apply now and the `convert` operation is started: {"operation"}."""
         from serve.engine import lora_library as ll
-        if not spec or set(spec) - {"strength", "about", "bits"}:
-            raise ll.Refused("send strength, about and/or bits")
+        if not spec or set(spec) - {"strength", "about", "bits", "status"}:
+            raise ll.Refused("send strength, about, status and/or bits")
         change = {}
+        if "status" in spec:
+            if spec["status"] not in ll.SERVED:
+                raise ll.Refused('status: "testing" or "live"')
+            change["status"] = spec["status"]
         if "strength" in spec:
             change["strength"] = ll._number(spec["strength"], "strength")
         if "about" in spec:
@@ -49,6 +54,8 @@ class Edits:
             raise ll.Refused(f"no adapter {ident!r}")
         if "strength" in change and e.get("kind") != "lora":
             raise ll.Refused(f"{ident}: a ucen adapter has no strength")
+        if "status" in change and (e.get("kind") != "lora" or e.get("status") not in ll.SERVED):
+            raise ll.Conflict(f"{ident}: only a served lora adapter is switched between testing and live")
         moved = change.get("strength", ll.default_strength(e)) != ll.default_strength(e)
         new = self._write(lambda r: r["adapters"][ident].update(change))
         if moved:
@@ -60,6 +67,7 @@ class Edits:
                 raise
         now = new["adapters"][ident]
         return {"id": ident, "strength": None if now.get("kind") == "ucen" else ll.default_strength(now), "about": now.get("about") or "",
+                "status": now.get("status"),
                 "aliases": [n for n, a in new["aliases"].items()
                             if moved and ident in a.get("adapters", []) and ident not in (a.get("weights") or {})]}
 
