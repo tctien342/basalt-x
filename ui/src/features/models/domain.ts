@@ -46,7 +46,7 @@ export interface Adapter {
   /** Whether that can be changed. */
   bits_choice?: boolean
   /** What the converter says 8-bit loses (relative), once it was converted. */
-  q8_error?: { median: number; max: number } | null
+  q8_error?: { median: number; max: number; bytes16?: number; bytes8?: number } | null
   /** Why the last change of bits failed. */
   bits_error?: string | null
   /** The other choice's table size; an estimate until it was converted once. */
@@ -193,10 +193,16 @@ export const inUse = (a: Adapter): boolean => a.status === "live" || a.status ==
 export const tableBytes = (a: Adapter): number | null => a.engine_bytes ?? a.engine.table_bytes
 export type Bits = "16" | "8"
 export const bitsOf = (a: Adapter): Bits => (a.bits === 8 ? "8" : "16")
-/** What the tables take on a card at each choice; the one it does not have is the server's figure. */
-export function bitsSizes(a: Adapter): Record<Bits, number | null> {
-  const now = a.engine.table_bytes || a.engine_bytes, other = a.table_bytes_other ?? null
-  return bitsOf(a) === "8" ? { 8: now, 16: other } : { 16: now, 8: other }
+/** What the tables take on card 0, which holds all of them, at each choice. Exact once the adapter was converted; before that the
+ *  size it does not have is estimated: a value goes from 2 bytes to 1, and each block of 32 inputs and each output row gets a scale.
+ *  (The engine's own table_bytes counts both cards, so it is not comparable.) Null when it cannot be changed or is unknown. */
+export function bitsSizes(a: Adapter): { 16: number; 8: number; exact: boolean } | null {
+  const q = a.q8_error, now = a.engine_bytes
+  if (!a.bits_choice) return null
+  if (q?.bytes16 && q.bytes8) return { 16: q.bytes16, 8: q.bytes8, exact: true }
+  if (!now || !a.rank) return null
+  const part = 0.52 + 1 / a.rank
+  return bitsOf(a) === "8" ? { 16: now / part, 8: now, exact: false } : { 16: now, 8: now * part, exact: false }
 }
 export const percentText = (v: number): string => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)} %`
 export const shortRev = (rev: string | null | undefined): string => (rev ? rev.slice(0, 8) : "–")

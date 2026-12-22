@@ -48,7 +48,7 @@ export function TableBits({ a, operation, onClose, onStarted }: { a: Adapter; op
         {OPTIONS.map(({ value, label }) => (
           <div key={value} className="contents">
             <dt className="text-fg-3">{label}</dt>
-            <dd>{size[value] ? `${value === has ? "" : "about "}${bytes(size[value])} of VRAM` : "–"}{value === has ? <span className="text-fg-3">, as it is now</span> : null}</dd>
+            <dd>{size ? `${value === has || size.exact ? "" : "about "}${bytes(size[value])} on card 0` : "–"}{value === has ? <span className="text-fg-3">, as it is now</span> : null}</dd>
           </div>
         ))}
       </dl>

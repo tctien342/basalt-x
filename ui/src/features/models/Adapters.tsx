@@ -13,7 +13,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes } from "@/lib/format"
 import {
-  addBody, addErrors, adapterState, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
+  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
 import { Strength } from "./Strength"
@@ -62,7 +62,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
                 <th className="py-2.5 pr-3 pl-4 font-normal">Adapter and what it is for</th>
                 <th className="w-44 py-2.5 pr-3 font-normal xl:w-60">Source</th>
                 <th className="w-32 py-2.5 pr-3 font-normal">State</th>
-                <th className="w-28 py-2.5 pr-3 text-right font-normal">VRAM</th>
+                <th className="w-40 py-2.5 pr-3 text-right font-normal" title="What its tables take on card 0, which holds all of them">Size on card 0</th>
                 <th className="w-24 py-2.5 pr-3 font-normal max-xl:hidden">Last used</th>
                 <th className="w-40 py-2.5 pr-3 font-normal xl:w-56">Used by</th>
                 <th className="w-12"><span className="sr-only">Actions</span></th>
@@ -140,7 +140,7 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
 function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
   a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
-  const state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
+  const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
   const items: (MenuItem | null)[] = [
     ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),
@@ -175,8 +175,8 @@ function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
         {a.bits_error ? <span className="block text-err [overflow-wrap:anywhere]">{a.bits_error}</span> : null}
         {hasUpdate(a) ? <Button size="sm" className="mt-1.5" disabled={busy} onClick={onUpdate}>Update to {shortRev(a.update.latest)}</Button> : null}
       </>)}
-      {cell("VRAM", <>
-        {loaded ? <span className="num">{bytes(a.engine.vram_bytes)}</span> : <span className="num text-fg-3" title="Needed once it is loaded">{tableBytes(a) ? `needs ${bytes(tableBytes(a))}` : "–"}</span>}
+      {cell("Size", <>
+        {size ? <SizeChoice a={a} size={size} onBits={onBits} /> : loaded ? <span className="num">{bytes(a.engine.vram_bytes)}</span> : <span className="num text-fg-3" title="Needed once it is loaded">{tableBytes(a) ? `needs ${bytes(tableBytes(a))}` : "–"}</span>}
         {/* Between 1024 and 1280 px there is no room for a column of its own. */}
         {a.engine.last_used ? <span className="num hidden text-fg-3 lg:max-xl:block">used {ago(a.engine.last_used)}</span> : null}
       </>, "lg:text-right")}
@@ -188,6 +188,18 @@ function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
         {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm"><IconDots /></IconButton>} items={items} /> : null}
       </td>
     </tr>
+  )
+}
+
+/** The size now and at the other choice, to see at a glance whether changing it is worth it. */
+function SizeChoice({ a, size, onBits }: { a: Adapter; size: NonNullable<ReturnType<typeof bitsSizes>>; onBits(): void }) {
+  const has = bitsOf(a), other = has === "8" ? "16" : "8", less = size[has] - size[other]
+  return (
+    <span className="num" title={a.engine.state === "loaded" && a.engine.vram_bytes ? `Loaded: ${bytes(a.engine.vram_bytes)} on both cards` : "Not loaded: takes nothing now"}>
+      <span className="block">{bytes(size[has])} <span className="text-fg-3">at {has}-bit</span></span>
+      <button type="button" onClick={onBits} aria-label={`16-bit or 8-bit for ${a.id}`} className="rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">{size.exact ? "" : "about "}{bytes(size[other])} at {other}-bit</button>
+      <span className={cn("block", less > 0 ? "text-ok" : "text-fg-3")}>{less > 0 ? "saves" : "adds"} {bytes(Math.abs(less))}</span>
+    </span>
   )
 }
 

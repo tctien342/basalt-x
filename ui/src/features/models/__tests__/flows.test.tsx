@@ -140,7 +140,7 @@ describe("libraries", () => {
     const dialog = await screen.findByRole("dialog")
     expect((within(dialog).getByRole("button", { name: "Switch to 8-bit" }) as HTMLButtonElement).disabled).toBe(true)
     await click(within(dialog).getByRole("button", { name: "8-bit" }))
-    expect(dialog.textContent).toContain("about 1 KiB of VRAM")
+    expect(dialog.textContent).toContain("about 1 KiB on card 0")
     await click(within(dialog).getByRole("button", { name: "Switch to 8-bit" }))
     await within(dialog).findByText("Running: converting for the engine")
     expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { bits: 8 } }])

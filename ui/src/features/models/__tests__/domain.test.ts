@@ -83,9 +83,14 @@ describe("lists", () => {
   it("sends 8-bit only when chosen, and says what each choice takes", () => {
     expect(addBody({ ...NO_ADD, repo: "o/n", id: "z", bits: "16" })).toEqual({ repo: "o/n", id: "z" })
     expect(addBody({ ...NO_ADD, repo: "o/n", id: "z", bits: "8" })).toEqual({ repo: "o/n", id: "z", bits: 8 })
-    const a = { bits: 16, engine_bytes: 1000, table_bytes_other: 500, engine: { table_bytes: null } } as never
-    expect(bitsSizes(a)).toEqual({ 16: 1000, 8: 500 })
-    expect(bitsSizes({ ...(a as object), bits: 8, engine: { table_bytes: 520 } } as never)).toEqual({ 8: 520, 16: 500 })
+    // pi-agent as the library lists it: the engine's figure is for both cards and must not be used
+    const a = { bits: 16, bits_choice: true, rank: 32, engine_bytes: 13763536, table_bytes_other: 12716605, engine: { table_bytes: 23068672 } }
+    const mib = (v: number | undefined) => Math.round((v ?? 0) / 2 ** 20)
+    const got = bitsSizes(a as never)
+    expect([mib(got?.[16]), mib(got?.[8]), got?.exact]).toEqual([13, 7, false])
+    expect(bitsSizes({ ...a, bits: 8, q8_error: { median: 0, max: 0, bytes16: 200, bytes8: 110 } } as never)).toEqual({ 16: 200, 8: 110, exact: true })
+    expect(bitsSizes({ ...a, rank: 1, engine_bytes: 500 } as never)![8]).toBeGreaterThan(500)
+    expect(bitsSizes({ ...a, bits_choice: false } as never)).toBeNull()
     expect(operationTitle({ kind: "convert", adapter: "stem" } as never)).toBe("Converting stem")
   })
   it("picks a skill by folder when two share a name", () => {
