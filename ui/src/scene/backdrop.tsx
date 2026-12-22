@@ -29,7 +29,7 @@ export function Backdrop() {
       // on the other pages it stays where the Overview has it
       const i = wide ? inset.current : { left: 0, top: 310, right: 0, bottom: m.height - 598 }
       const s = mark ?? { left: m.left + i.left, top: m.top + i.top, width: m.width - i.left - i.right, height: m.height - i.top - i.bottom }
-      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: !mark }
+      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: !mark, snap: !wide }
     }
     const s = createScene(canvas, layout, still)
     scene.current = s

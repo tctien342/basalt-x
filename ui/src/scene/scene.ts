@@ -1,17 +1,19 @@
 /**
  * The engine drawn in 3D from its live readings (WebGL 2, no library). The sampled experts are glass blocks standing apart in
  * a matrix, one square a layer, first layer at the left: the colour is the place an expert lives in; the more it was used lately,
- * the brighter and denser its block. Each slot that reads or generates adds its colour to a wind that sweeps through the matrix from
- * left to right: broad and fast while it reads, fine while it writes. With nothing to do a light breeze is left.
+ * the brighter and denser its block. The matrix is a pipe for the wind: strands in the colours of the slots at work are drawn in
+ * from the left, run between the blocks and leave at the right; many and broad while a slot reads, fine while it writes, a stray
+ * one now and then when nothing runs. A strand always finishes its flight, and all else moves to its new value over a second or
+ * so: nothing appears, stops or jumps.
  */
 export interface Stream { mode: "off" | "read" | "write"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData { tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; live: boolean }
-/** The free area of the canvas to centre the picture in, in pixels. `calm`: behind a page that is read, at half the frames. */
-export interface Layout { x: number; y: number; w: number; h: number; calm: boolean }
+/** The free area of the canvas to centre the picture in, in pixels. `calm`: behind a page that is read, at half the frames. `snap`: follow at once. */
+export interface Layout { x: number; y: number; w: number; h: number; calm: boolean; snap: boolean }
 export interface Scene { update(d: SceneData): void; theme(): void; destroy(): void }
 
 export const SLOTS = 8
-const RIBBONS = 150, BENDS = 18, LAYERS = 16, LENGTH = 10.5, SIDE = 4.4, THICK = 0.36
+const STRANDS = 110, BENDS = 24, LAYERS = 16, LENGTH = 10.5, SIDE = 4.4, THICK = 0.36
 type V3 = [number, number, number]
 
 const COMMON = `#version 300 es
@@ -21,22 +23,21 @@ vec3 view(vec3 p) { p -= uEye; return vec3(dot(p, uRight), dot(p, uUp), dot(p, u
 vec2 screen(vec3 v) { return uCentre + uFocal * vec2(v.x, -v.y) / max(v.z, .5); }
 vec4 clip(vec2 px, float z) { return vec4(px.x / uSize.x * 2. - 1., 1. - px.y / uSize.y * 2., 1.05 - 4.1 / z, 1.) * z; }   // near 2, far 80
 const vec4 OUT = vec4(2., 2., 2., 1.);
-const int N = ${SLOTS}; uniform vec4 uSlot[N]; uniform vec3 uHue[N];   // slot: phase, density, strength, 1 reads / 2 writes / 3 breeze
+const int N = ${SLOTS}; uniform vec2 uSlot[N]; uniform vec3 uHue[N];   // slot: phase and strength of its pulse through the blocks
 `
 const BLOCK_VS = `${COMMON}
-layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec2 tierHeat;
-uniform vec3 uHalf, uTier[4]; uniform float uLive;
+layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec4 look;   // colour, heat
+uniform vec3 uHalf; uniform float uLive;
 out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg;
 void main() {
   vec3 w = at + corner * uHalf, v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
   float x = at.x / ${LENGTH.toFixed(1)} + .5, sum = 0.; vec3 tint = vec3(0.);
   for (int i = 0; i < N; i++) {
-    if (uSlot[i].w < .5 || uSlot[i].w > 2.5) continue;
-    float d = x - fract(uSlot[i].x * (uSlot[i].w < 1.5 ? 1.6 : 2.4) + float(i) * .27) * 1.6 + .3, g = exp(-d * d * 120.) * uSlot[i].z * .5;
+    float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * 70.) * uSlot[i].y * .28;
     sum += g; tint += g * uHue[i];
   }
-  vec3 c = uTier[int(tierHeat.x)]; c = mix(vec3(dot(c, vec3(.33))), c, .2 + .8 * uLive);
-  vc = vec4(c, (.1 + .9 * pow(tierHeat.y, 1.2)) * (.2 + .8 * uLive)); vg = vec4(tint / max(sum, 1e-3), min(sum, .8));
+  vec3 c = look.rgb; c = mix(vec3(dot(c, vec3(.33))), c, .2 + .8 * uLive);
+  vc = vec4(c, (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive)); vg = vec4(tint / max(sum, 1e-3), min(sum, .8));
 }`
 const BLOCK_FS = `#version 300 es
 precision highp float; in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight; uniform vec3 uEye;
@@ -54,34 +55,34 @@ void main() {
 }`
 
 const WIND_VS = `${COMMON}
-layout(location=0) in vec2 q; layout(location=1) in vec4 seed;   // q: side, place along the ribbon; seed: slot, offset, angle, height
+layout(location=0) in vec2 q; layout(location=1) in vec4 seed; layout(location=2) in vec3 fly;
+// q: side, place along the strand; seed: slot, lane in the pipe, chance; fly: how far its head is, its length, its breadth
 uniform vec3 uGust[6]; uniform float uWidth, uTime;
 out vec2 vq; out vec4 vc;
-vec3 path(float u, float slot, float turn, float lift) {
-  float x = mix(-23., 23., u), near = exp(-x * x / 45.);
-  // drawn together where it goes through the matrix, loose before and after
-  float a = turn + slot * 1.3 + u * 2.6 + uTime * .04 + sin(u * 6. + uTime * .5 + turn) * .25;
-  float r = mix(${(SIDE * 0.9).toFixed(2)}, ${(SIDE * 0.15).toFixed(2)}, near) + lift * mix(4.6, 4.2, near) + sin(u * 14. - uTime * 1.1 + turn * 3.) * .22;
-  return vec3(x, sin(a) * r * .82 + sin(u * 5. + uTime * .3 + slot) * .5, cos(a) * r);
+float pipe(float x) { return smoothstep(-19., -6., x) * (1. - smoothstep(6., 21., x)); }
+vec3 path(float u) {
+  float x = mix(-25., 25., u), in_ = pipe(x), out_ = 1. - in_, g = seed.w * 6.283;
+  // far out it comes from all around and turns; the mouth of the pipe gathers it into its lane
+  float a = atan(seed.y, seed.z) + out_ * (x < 0. ? 1.5 : -.9) + sin(x * .22 + uTime * .25 + g) * .35 * out_, r = (x < 0. ? 5. : 3.6) + 5. * fract(seed.w * 7.7);
+  vec2 far = vec2(sin(a) * .8, cos(a)) * r + vec2(sin(x * .35 + uTime * .4 + g), cos(x * .3 - uTime * .3 + g)) * .8;
+  return vec3(x, mix(far, seed.yz + vec2(sin(x * 1.3 - uTime + g), cos(x * 1.1 + g)) * .035, in_));
 }
 void main() {
-  int i = int(seed.x); vec4 s = uSlot[i]; bool read = s.w < 1.5;
-  float h = fract(seed.y * 61.7 + seed.z), g = fract(seed.y * 37.3 + seed.w * 5.1), head = fract(seed.y + s.x) * 1.15;
-  float len = (read ? .2 : .14) * (.5 + g), u = clamp(head - len * (1. - q.y), 0., 1.);
-  vec3 v = view(path(u, seed.x, seed.z, seed.w)), v2 = view(path(u + .006, seed.x, seed.z, seed.w)); vec2 p = screen(v), d = screen(v2) - p;
+  int i = int(seed.x); float u = clamp(fly.x - fly.y * (1. - q.y), 0., 1.);
+  vec3 w = path(u), v = view(w), v2 = view(path(u + .004)); vec2 p = screen(v), d = screen(v2) - p;
   d /= max(length(d), .001);
-  float w = uWidth * (read ? 1.3 : .95) * (.4 + 1.3 * g * g) * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4);
-  gl_Position = s.w > .5 && h < s.y && v.z > 2. ? clip(p + vec2(-d.y, d.x) * q.x * w * 3., v.z) : OUT;
-  // most of the wind has the slot's colour; some of it picks up the others
-  vec3 c = mix(uHue[i], uGust[int(g * 5.99)], fract(h * 7.) > .5 ? .75 : .1);
-  vq = q; vc = vec4(c, smoothstep(0., .07, u) * (1. - smoothstep(.85, 1., u)) * s.z * (.5 + .5 * g));
+  float wide = uWidth * fly.z * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4);
+  gl_Position = fly.y > 0. && v.z > 2. ? clip(p + vec2(-d.y, d.x) * q.x * wide * 3., v.z) : OUT;
+  // most strands have the slot's colour; some pick up the others
+  vec3 c = mix(uHue[i], uGust[int(seed.w * 5.99)], fract(seed.w * 13.) > .6 ? .7 : .08);
+  vq = q; vc = vec4(c, smoothstep(0., .1, u) * (1. - smoothstep(.85, 1., u)) * (.45 + .55 * fract(seed.w * 3.3)) * mix(1., .7, pipe(w.x)));
 }`
 const WIND_FS = `#version 300 es
 precision highp float; in vec2 vq; in vec4 vc; out vec4 o; uniform float uLight;
 void main() {
-  float x = abs(vq.x), t = vq.y, taper = pow(t, 1.5) * (1. - smoothstep(.75, 1., t));
+  float x = abs(vq.x), t = vq.y, taper = smoothstep(0., .6, t) * (1. - smoothstep(.75, 1., t));
   float core = exp(-x * x * 40.), glow = exp(-x * x * 6.) * .4 * (1. - uLight * .5), a = (core + glow) * taper * vc.a;
-  o = vec4(mix(vc.rgb, vec3(1.), core * .4 * (1. - uLight)) * a, a * uLight);
+  o = vec4(mix(vc.rgb, vec3(1.), core * .25 * (1. - uLight)) * a, a * uLight);
 }`
 
 const LINE_VS = `${COMMON}
@@ -154,20 +155,26 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
 
   // glass has to be drawn from far to near; seen from the left and above that is the last expert first
   const box = buffer(cube()), blockAt = buffer(), blockState = buffer()
-  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 2, 1) })
+  const blockVao = vao(() => { attr(box, 0, 3, 0, 24); attr(box, 1, 3, 0, 24, 12); attr(blockAt, 2, 3, 1); attr(blockState, 3, 4, 1) })
 
   let rnd = 7
   const random = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647
-  const seeds = new Float32Array(SLOTS * RIBBONS * 4)
-  for (let i = 0; i < SLOTS * RIBBONS; i++) seeds.set([Math.floor(i / RIBBONS), ((i % RIBBONS) + random()) / RIBBONS, random() * 6.283, random()], i * 4)
+  const seeds = new Float32Array(SLOTS * STRANDS * 4), fly = new Float32Array(SLOTS * STRANDS * 3), pace = new Float32Array(SLOTS * STRANDS)
+  for (let i = 0; i < SLOTS * STRANDS; i++) {
+    // a lane between two rows of blocks, or between two columns
+    const gap = (Math.floor(random() * 7) / 6 - 0.5 + (random() - 0.5) * 0.03) * SIDE, free = (random() - 0.5) * SIDE
+    seeds.set([Math.floor(i / STRANDS), ...(i % 2 ? [gap, free] : [free, gap]), random()], i * 4)
+  }
+  const flyAt = buffer()
   const ribbon = new Float32Array(Array.from({ length: BENDS + 1 }, (_, i) => [-1, i / BENDS, 1, i / BENDS]).flat())
-  const windVao = vao(() => { attr(buffer(ribbon), 0, 2, 0); attr(buffer(seeds), 1, 4, 1) })
+  const windVao = vao(() => { attr(buffer(ribbon), 0, 2, 0); attr(buffer(seeds), 1, 4, 1); attr(flyAt, 2, 3, 1) })
   const lineData = lines(), lineVao = vao(() => attr(buffer(lineData), 0, 4, 0))
 
   let data: SceneData = { tier: [], heat: [], streams: [], live: false }, count = 0, state = new Float32Array(0), side = 1
   let colours: Record<string, V3> = {}, light = false, hues: number[] = []
-  const slot = new Float32Array(SLOTS * 4)
-  let live = 0, turn = 0, raf = 0, last = 0, time = 40, calm = false
+  const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS)
+  let place: Layout | null = null, calmSince = 0, spin = 0.12
+  let live = still ? 1 : 0, turn = 0, raf = 0, last = 0, time = 40
   let yaw = 0, pitch = 0, toYaw = 0, toPitch = 0
 
   const theme = () => {
@@ -179,20 +186,26 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       return [n, [r / 255, g / 255, b / 255] as V3]
     }))
     hues = Array.from({ length: SLOTS }, (_, i) => colours[`s${i % 4}`]).flat()
+    state.fill(-1)   // take the new colours at once
     light = css.colorScheme.includes("light")
     if (still) draw(performance.now())
   }
 
   function draw(now: number) {
-    const dt = Math.min(0.1, (now - last) / 1000 || 0); last = now
-    const place = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(place.calm ? 1 : 1.75, devicePixelRatio || 1)
+    const dt = Math.min(0.05, (now - last) / 1000 || 0), to = layout(), w = canvas.clientWidth, h = canvas.clientHeight, dpr = Math.min(1.5, devicePixelRatio || 1)
+    last = now
     if (!w || !h || !gl) return
-    calm = place.calm; time += dt
     if (canvas.width !== Math.round(w * dpr) || canvas.height !== Math.round(h * dpr)) { canvas.width = Math.round(w * dpr); canvas.height = Math.round(h * dpr) }
-    const ease = still ? 1 : 1 - Math.exp(-dt * 3.5)
-    live += ((data.live ? 1 : 0) - live) * ease
-    yaw += (toYaw - yaw) * ease; pitch += (toPitch - pitch) * ease
-    turn += dt * (0.12 + 0.5 * Math.max(0, ...data.streams.map((s) => (s.mode === "off" ? 0 : s.rate))))
+    const toward = (speed: number) => (still ? 1 : 1 - Math.exp(-dt * speed)), slow = toward(1.3), quick = toward(6)
+    const from: Layout = !place || to.snap || still ? to : place
+    place = { ...to, x: from.x + (to.x - from.x) * quick, y: from.y + (to.y - from.y) * quick, w: from.w + (to.w - from.w) * quick, h: from.h + (to.h - from.h) * quick }
+    if (!to.calm) calmSince = 0
+    else calmSince ||= now
+    time += dt
+    live += ((data.live ? 1 : 0) - live) * slow
+    yaw += (toYaw - yaw) * toward(3.5); pitch += (toPitch - pitch) * toward(3.5)
+    spin += (0.12 + 0.5 * Math.max(0, ...data.streams.map((s) => (s.mode === "off" ? 0 : s.rate))) - spin) * slow
+    turn += dt * spin
 
     // the camera sways around the slabs; their size follows the free area
     const y = -0.62 + yaw + (still ? 0 : Math.sin(now / 9000) * 0.1), p = 0.36 + pitch + (still ? 0 : Math.sin(now / 13000) * 0.03), D = 20
@@ -201,28 +214,51 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const up: V3 = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]]
     const focal = D * Math.min(place.w / 13.5, place.h / 9.2)
 
-    const resting = data.live && data.streams.every((s) => s.mode === "off")
     for (let i = 0; i < SLOTS; i++) {
-      const s = data.streams[i], on = s && s.mode !== "off", breeze = resting && !!s, k = i * 4
-      slot[k + 2] += ((on ? 1 : breeze ? 0.55 : 0) - slot[k + 2]) * ease
-      if (breeze) { slot[k + 3] = 3; slot[k + 1] = 0.3 } else if (on) { slot[k + 3] = s.mode === "read" ? 1 : 2; slot[k + 1] = 0.5 + 0.5 * s.rate } else if (slot[k + 2] < 0.02) slot[k + 3] = 0
-      slot[k] = (slot[k] + dt * (slot[k + 3] === 1 ? 0.12 + 0.12 * (s?.rate ?? 0) : 0.06 + 0.08 * (s?.rate ?? 0))) % 100
+      const s = data.streams[i], on = !!s && s.mode !== "off", read = s?.mode === "read"
+      pulse[i * 2] = (pulse[i * 2] + dt * 0.16) % 100
+      pulse[i * 2 + 1] += ((on ? 0.45 + 0.55 * s.rate : 0) - pulse[i * 2 + 1]) * slow
+      // how many strands should be under way, and so how often one sets off
+      const many = on ? STRANDS * (read ? 0.6 + 0.4 * s.rate : 0.35 + 0.4 * s.rate) : s && data.live ? 1.5 : 0, speed = read ? 0.27 : on ? 0.2 : 0.13
+      due[i] = Math.min(6, due[i] + dt * many * speed)
+      for (let n = 0; n < STRANDS; n++) {
+        const k = i * STRANDS + n, f = k * 3
+        if (still) { fly.set([seeds[k * 4 + 3] * 1.1, n < many ? 0.12 : 0, 1], f); continue }
+        if (!fly[f + 1]) continue
+        fly[f] += dt * pace[k]
+        if (fly[f] - fly[f + 1] > 1) fly[f + 1] = 0
+      }
+      for (; due[i] >= 1 && !still; due[i]--) {
+        // the next free strand, in turn, so that the same lanes do not repeat
+        let n = 0
+        while (n < STRANDS && fly[(i * STRANDS + ((pick[i] + n) % STRANDS)) * 3 + 1]) n++
+        if (n === STRANDS) break
+        const k = i * STRANDS + ((pick[i] + n) % STRANDS), g = random()
+        pick[i] = (pick[i] + n + 1) % STRANDS
+        fly.set([0, (read ? 0.17 : 0.12) * (0.6 + 0.8 * g), (read ? 1.25 : 0.85) * (0.45 + 1.1 * g * g)], k * 3)
+        pace[k] = speed * (0.8 + 0.4 * random())
+      }
     }
-    for (let i = 0; i < count; i++) { const k = (count - 1 - i) * 2; state[k] = data.tier[i] ?? 0; state[k + 1] += ((data.heat[i] ?? 0) - state[k + 1]) * ease }
+    const tiers = [colours.gpu0, colours.gpu1, colours.ram, colours.err]
+    for (let i = 0; i < count; i++) {
+      const k = (count - 1 - i) * 4, c = tiers[data.tier[i]] ?? colours["fg-3"], fresh = state[k] < 0
+      for (let n = 0; n < 3; n++) state[k + n] = fresh ? c[n] : state[k + n] + (c[n] - state[k + n]) * slow
+      state[k + 3] = Math.max(0, state[k + 3]) + ((data.heat[i] ?? 0) - Math.max(0, state[k + 3])) * slow
+    }
 
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1)
     gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
+    const cx = place.x + place.w / 2, cy = place.y + place.h / 2
     const use = (g: typeof block) => {
       gl.useProgram(g.p)
       gl.uniform3fv(g.u("uEye"), eye); gl.uniform3fv(g.u("uRight"), right); gl.uniform3fv(g.u("uUp"), up); gl.uniform3fv(g.u("uFwd"), fwd)
-      gl.uniform2f(g.u("uCentre"), place.x + place.w / 2, place.y + place.h / 2); gl.uniform2f(g.u("uSize"), w, h); gl.uniform1f(g.u("uFocal"), focal)
-      gl.uniform1f(g.u("uLight"), light ? 1 : 0); gl.uniform4fv(g.u("uSlot"), slot); gl.uniform3fv(g.u("uHue"), hues)
+      gl.uniform2f(g.u("uCentre"), cx, cy); gl.uniform2f(g.u("uSize"), w, h); gl.uniform1f(g.u("uFocal"), focal)
+      gl.uniform1f(g.u("uLight"), light ? 1 : 0); gl.uniform2fv(g.u("uSlot"), pulse); gl.uniform3fv(g.u("uHue"), hues)
     }
     if (count) {
       use(block)
       const half = (SIDE / side / 2) * 0.64
       gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live)
-      gl.uniform3fv(block.u("uTier"), [colours.gpu0, colours.gpu1, colours.ram, colours.err].flat())
       gl.bindBuffer(gl.ARRAY_BUFFER, blockState); gl.bufferData(gl.ARRAY_BUFFER, state, gl.DYNAMIC_DRAW)
       gl.bindVertexArray(blockVao); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count)
     }
@@ -234,7 +270,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     use(wind)
     gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time)
     gl.uniform3fv(wind.u("uGust"), ["s0", "s1", "s2", "s3", "gpu0", "gpu1"].flatMap((n) => colours[n]))
-    gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, SLOTS * RIBBONS)
+    gl.bindBuffer(gl.ARRAY_BUFFER, flyAt); gl.bufferData(gl.ARRAY_BUFFER, fly, gl.DYNAMIC_DRAW)
+    gl.bindVertexArray(windVao); gl.drawArraysInstanced(gl.TRIANGLE_STRIP, 0, (BENDS + 1) * 2, SLOTS * STRANDS)
   }
 
   // turn it by dragging the free area; it swings back when let go
@@ -246,7 +283,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   if (!still) for (const [name, fn] of [["pointerdown", down], ["pointermove", move], ["pointerup", release], ["pointercancel", release]] as const) window.addEventListener(name, fn, { signal: off.signal })
 
   theme()
-  const loop = (now: number) => { raf = requestAnimationFrame(loop); if (!calm || now - last > 30) draw(now) }
+  const loop = (now: number) => { raf = requestAnimationFrame(loop); if (!calmSince || now - calmSince < 800 || now - last > 30) draw(now) }
   if (!still) raf = requestAnimationFrame(loop)
 
   return {
@@ -255,7 +292,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       data = d
       if (d.tier.length !== count) {
         count = d.tier.length; const b = blocks(count); side = b.side
-        state = new Float32Array(count * 2)
+        state = new Float32Array(count * 4).fill(-1)
         gl.bindBuffer(gl.ARRAY_BUFFER, blockAt); gl.bufferData(gl.ARRAY_BUFFER, new Float32Array(b.at.reverse().flat()), gl.STATIC_DRAW)
       }
       if (still) draw(performance.now())
