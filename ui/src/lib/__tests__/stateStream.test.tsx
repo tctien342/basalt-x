@@ -387,8 +387,8 @@ describe("StateStreamProvider (whole-shell dedupe)", () => {
     // Only the state stream counts: the page's own polls ride the same stub.
     const active = () => calls.filter((c) => c.url === "/api/state/stream" && !c.signal?.aborted)
     expect(active()).toHaveLength(1) // the StrictMode remount left one live reader
-    // The engine word and the Requests badge derive from that same frame.
-    expect(screen.getByText("Idle")).toBeDefined()
+    // The Requests badge derives from that same frame (the engine word is
+    // pinned by the engineOf unit tests; the live page labels it itself).
     expect(screen.getAllByText("2").length).toBeGreaterThan(0)
 
     // Tab switches: the provider sits above the routes — navigation never
