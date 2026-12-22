@@ -8,6 +8,7 @@ import { ExpertMatrix } from "./matrix-panel"
 import { ModelPanel } from "./model-panel"
 import { Memory, Scheduler } from "./now"
 import { Settings } from "./settings"
+import { HubToken } from "./token"
 import { Setup } from "./setup"
 import { Totals } from "./totals"
 
@@ -24,6 +25,7 @@ export default function ControlView() {
       <div className="min-w-0 xl:col-span-2"><ExpertMatrix /></div>
       <div className="flex min-w-0 flex-col gap-4">
         <Settings live={live} />
+        <HubToken />
         <Setup frame={frame} />
         <Totals totals={frame.totals} live={live} />
         <Drafting frame={frame} />

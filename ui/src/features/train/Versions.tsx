@@ -1,0 +1,159 @@
+/** The versions a job made, and for one of them the test report and what to do with it. */
+import { useState } from "react"
+import { cn } from "cn"
+
+import { api } from "@/api/client"
+import { Badge } from "@/components/ui/badge"
+import { Button } from "@/components/ui/button"
+import { Legend, Meter } from "@/components/ui/meter"
+import { Confirm, Modal } from "@/components/ui/overlay"
+import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { Segmented } from "@/components/ui/segmented"
+import { toast } from "@/components/ui/toast"
+import { errorText } from "@/features/models/domain"
+import { ago, int, isNum, percent } from "@/lib/format"
+import { usePoll } from "@/lib/usePoll"
+import { isActive, loss, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
+
+export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) {
+  const [picked, setPicked] = useState<number | null>(null)
+  const newest = job.versions.at(-1), version = job.versions.find((v) => v.v === picked) ?? newest
+  return (
+    <Panel title="Versions" note="Each run ends in one" actions={job.versions.length > 1
+      ? <Segmented label="Version" value={String(version!.v)} onChange={(v) => setPicked(Number(v))} options={job.versions.map((v) => ({ value: String(v.v), label: `v${v.v}` }))} />
+      : null}>
+      {version ? <One key={version.v} job={job} version={version} refresh={refresh} />
+        : <Empty title="No version yet" className="py-6">{isActive(job.state) || job.state === "paused" ? "The first one is made and tested when this run ends." : "A run that finishes or is stopped after a check makes one."}</Empty>}
+    </Panel>
+  )
+}
+
+function One({ job, version, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
+  const v = version.v, state = version.adapter_state, made = when(version.created)
+  const feed = usePoll(`train-report-${job.id}-${v}`, async () => (await api.train.report(job.id, v)) as Report, { intervalMs: () => 15_000 })
+  const report = feed.data ?? version.report
+  const [busy, setBusy] = useState(false), [asking, setAsking] = useState<"rollback" | "delete" | null>(null), [going, setGoing] = useState(false)
+  const act = async (verb: "publish" | "rollback" | "delete", said: string) => {
+    await api.train.version(job.id, v, verb)
+    toast(said)
+    refresh()
+  }
+  const publish = async () => {
+    setBusy(true)
+    try { await act("publish", `Adding version ${v} to the adapter library, hidden while testing`) } catch (e) { toast(`Could not publish version ${v}: ${errorText(e)}`, { tone: "err" }) } finally { setBusy(false) }
+  }
+  const locked = busy || isActive(job.state)
+  return (
+    <div className="flex flex-col gap-4">
+      <div className="flex flex-wrap items-center gap-2">
+        <p className="num mr-auto text-sm text-fg-2">
+          Version {v}{version.step != null ? `, step ${int(version.step)}` : ""}{version.eval_loss != null ? `, eval loss ${loss(version.eval_loss)}` : ""}{made ? `, made ${ago(made)}` : ""}
+          {state ? <Badge tone={state === "testing" ? "warn" : "ok"} className="ml-2">In the library: {state}</Badge> : null}
+        </p>
+        {!state && !job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Publish as testing adapter</Button> : null}
+        {!state && job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Update the adapter to this</Button> : null}
+        <Button size="sm" disabled={locked} onClick={() => setGoing(true)}>Continue training from here</Button>
+        {!state && job.adapter ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
+        <Button size="sm" variant="ghost" disabled={locked || !!state} onClick={() => setAsking("delete")}>Delete version</Button>
+      </div>
+      {report ? <ReportView report={report} />
+        : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>No report: {errorText(feed.error)}</ErrorNote>
+          : <Skeleton className="h-32" />}
+      {asking === "rollback" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Roll back to version ${v}?`} action="Roll back" danger={false}
+        description={`The adapter ${job.adapter} goes back to this version's weights. The newer version is kept here.`} onConfirm={() => act("rollback", `Rolling the adapter back to version ${v}`)} /> : null}
+      {asking === "delete" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Delete version ${v}?`} action="Delete version"
+        description="Its weights and report are removed from this job." onConfirm={() => act("delete", `Deleted version ${v}`)} /> : null}
+      {going ? <Continue job={job} v={v} onClose={() => setGoing(false)} refresh={refresh} /> : null}
+    </div>
+  )
+}
+
+/** Another run that starts from a version's weights, with the job's settings. */
+function Continue({ job, v, onClose, refresh }: { job: JobDetail; v: number; onClose(): void; refresh(): void }) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const go = async (verb: "start" | "queue") => {
+    setBusy(true); setError("")
+    try {
+      await api.train.act(job.id, "edit", { config: { ...job.config, init_from: `v${v}` } })
+      await api.train.act(job.id, verb)
+      toast(verb === "start" ? `Training from version ${v} once the engine is idle` : `Queued a run from version ${v}`)
+      refresh(); onClose()
+    } catch (e) {
+      setError(errorText(e)); setBusy(false)
+    }
+  }
+  return (
+    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title={`Continue from version ${v}`} description="A new run starts from these weights, with the same data and settings, and ends in a new version."
+      footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button disabled={busy} onClick={() => void go("queue")}>Queue for tonight</Button><Button variant="primary" disabled={busy} onClick={() => void go("start")}>Start now</Button></>}>
+      {error ? <p role="alert" className="text-sm text-err">{error}</p> : null}
+    </Modal>
+  )
+}
+
+function ReportView({ report }: { report: Report }) {
+  const notes = Array.isArray(report.notes) ? report.notes : report.notes ? [report.notes] : []
+  const losses = report.eval_loss && typeof report.eval_loss === "object" ? report.eval_loss : null
+  const empty = !report.judge && !report.samples?.length && !report.regression?.length && !report.recommendation
+  if (empty) return <p className="text-sm text-fg-3">{notes.join(" ") || "The test of this version has not run yet."}</p>
+  return (
+    <>
+      {report.recommendation ? <p className="border-l border-ember pl-3 font-medium text-pretty [overflow-wrap:anywhere]">{report.recommendation}</p> : null}
+      {notes.length ? <ul className="text-sm text-fg-2">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul> : null}
+      {report.judge ? <JudgeView judge={report.judge} /> : null}
+      {losses ? <p className="num text-sm text-fg-2">Eval loss {loss(losses.base)} without the adapter, {loss(losses.adapter)} with it.</p> : null}
+      {report.regression?.length ? (
+        <div className="min-w-0 overflow-x-auto">
+          <table className="w-full text-left text-sm">
+            <caption className="pb-1 text-left font-medium">Regression checks <span className="font-normal text-fg-3">what it must not break</span></caption>
+            <thead className="text-fg-3"><tr className="border-b border-line"><th className="py-1.5 pr-3 font-normal">Check</th><th className="py-1.5 pr-3 font-normal">Without</th><th className="py-1.5 font-normal">With the adapter</th></tr></thead>
+            <tbody className="num divide-y divide-line">
+              {report.regression.map((r) => <tr key={r.name}><th scope="row" className="py-1.5 pr-3 font-normal">{r.name}</th><td className="py-1.5 pr-3">{score(r.base)}</td><td className={cn("py-1.5", worse(r.base, r.adapter) && "font-medium text-warn")}>{score(r.adapter)}{worse(r.base, r.adapter) ? " (worse)" : ""}</td></tr>)}
+            </tbody>
+          </table>
+        </div>
+      ) : null}
+      {report.samples?.length ? (
+        <details>
+          <summary className="min-h-9 content-center font-medium">Side by side, {report.samples.length} {report.samples.length === 1 ? "sample" : "samples"}</summary>
+          <ol className="divide-y divide-line">
+            {report.samples.map((s, i) => (
+              <li key={i} className="py-3">
+                <p className="mb-2 flex items-start gap-2"><span className="min-w-0 flex-1 font-medium whitespace-pre-wrap [overflow-wrap:anywhere]">{s.prompt}</span>{s.verdict ? <Badge>{VERDICTS[s.verdict] ?? s.verdict}</Badge> : null}</p>
+                <div className="grid gap-3 md:grid-cols-2">
+                  {([["Without the adapter", s.base], ["With the adapter", s.adapter]] as const).map(([label, text]) => (
+                    <div key={label} className="min-w-0">
+                      <p className="text-sm text-fg-3">{label}</p>
+                      <p tabIndex={0} aria-label={`${label}, sample ${i + 1}`} className="max-h-60 overflow-y-auto text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{text}</p>
+                    </div>
+                  ))}
+                </div>
+              </li>
+            ))}
+          </ol>
+        </details>
+      ) : null}
+    </>
+  )
+}
+
+const VERDICTS: Record<string, string> = { win: "Adapter better", tie: "About the same", loss: "Adapter worse" }
+const score = (v: unknown): string => (typeof v === "boolean" ? (v ? "Passes" : "Fails") : isNum(v) ? String(+v.toFixed(3)) : String(v ?? "–"))
+const worse = (base: unknown, adapter: unknown): boolean => (typeof base === "boolean" || isNum(base)) && typeof adapter === typeof base && Number(adapter) < Number(base)
+
+function JudgeView({ judge }: { judge: Judge }) {
+  const total = judge.win + judge.tie + judge.loss
+  const parts = [
+    { label: "Adapter better", value: judge.win, className: "bg-ok" },
+    { label: "About the same", value: judge.tie, className: "bg-fg-3" },
+    { label: "Adapter worse", value: judge.loss, className: "bg-err" },
+  ]
+  return (
+    <div className="flex flex-col gap-1.5">
+      <p className="font-medium">Blind judge <span className="num text-sm font-normal text-fg-3">{int(total)} prompts, each pair read in both orders</span></p>
+      <Meter total={total} label={parts.map((p) => `${p.label} ${p.value}`).join(", ")} parts={parts} />
+      <Legend items={parts.map((p) => ({ label: p.label, className: p.className, value: `${int(p.value)} (${percent(p.value, total)})` }))} />
+      {judge.ci ? <p className="num text-sm text-fg-3">95% interval of the adapter's score: {interval(judge.ci[0])} to {interval(judge.ci[1])}</p> : null}
+    </div>
+  )
+}
+const interval = (v: number) => (Math.abs(v) <= 1 ? `${Math.round(v * 100)}%` : String(v))

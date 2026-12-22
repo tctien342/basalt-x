@@ -1,7 +1,13 @@
 import { useId, useState } from "react"
 import { cn } from "cn"
 
-export interface Series { label: string; values: (number | null)[]; color: string; /** Drawn thinner, as the background to the others. */ faint?: boolean }
+export interface Series {
+  label: string; values: (number | null)[]; color: string
+  /** Drawn thinner, as the background to the others. */
+  faint?: boolean
+  /** Measured now and then: the line goes over the gaps and each reading has a dot. */
+  connect?: boolean
+}
 
 const W = 600
 const niceTop = (v: number) => {
@@ -12,10 +18,10 @@ const niceTop = (v: number) => {
 
 /**
  * Lines over the last seconds, newest at the right. One unit per chart: measures with different scales get a chart each.
- * `top` fixes the axis (100 for a percentage).
+ * `top` fixes the axis (100 for a percentage). With `xLabel` the points are not seconds: it names each of them.
  */
-export function TimeChart({ series, format, height = 132, top, area = true, label, stepSeconds = 1 }: {
-  series: Series[]; format(v: number): string; height?: number; top?: number; area?: boolean; label: string; stepSeconds?: number
+export function TimeChart({ series, format, height = 132, top, area = true, label, stepSeconds = 1, xLabel }: {
+  series: Series[]; format(v: number): string; height?: number; top?: number; area?: boolean; label: string; stepSeconds?: number; xLabel?(i: number): string
 }) {
   const id = useId(), [at, setAt] = useState<number | null>(null)
   const n = Math.max(2, ...series.map((s) => s.values.length))
@@ -23,10 +29,11 @@ export function TimeChart({ series, format, height = 132, top, area = true, labe
   const x = (i: number, len: number) => ((i + n - len) / (n - 1)) * W, y = (v: number) => height - (Math.min(v, max) / max) * (height - 2) - 1
   const path = (s: Series) => {
     let d = "", pen = false
-    s.values.forEach((v, i) => { if (v == null) { pen = false; return } d += `${pen ? "L" : "M"}${x(i, s.values.length).toFixed(1)} ${y(v).toFixed(1)}`; pen = true })
+    s.values.forEach((v, i) => { if (v == null) { pen = pen && !!s.connect; return } d += `${pen ? "L" : "M"}${x(i, s.values.length).toFixed(1)} ${y(v).toFixed(1)}`; pen = true })
     return d
   }
   const ago = at === null ? 0 : (n - 1 - at) * stepSeconds
+  const dots = (s: Series) => s.values.map((v, i) => (v == null ? "" : `M${x(i, s.values.length).toFixed(1)} ${y(v).toFixed(1)}h0`)).join("")
   return (
     <figure className="min-w-0">
       <div className="flex gap-2">
@@ -46,6 +53,7 @@ export function TimeChart({ series, format, height = 132, top, area = true, labe
                     </>
                   ) : null}
                   <path d={d} fill="none" stroke={s.color} strokeWidth={s.faint ? 1 : 1.75} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                  {s.connect ? <path d={dots(s)} fill="none" stroke={s.color} strokeWidth="6" strokeLinecap="round" vectorEffect="non-scaling-stroke" /> : null}
                 </g>
               )
             })}
@@ -53,13 +61,14 @@ export function TimeChart({ series, format, height = 132, top, area = true, labe
           </svg>
           {at !== null ? (
             <div className={cn("pointer-events-none absolute top-1 z-10 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs whitespace-nowrap shadow-float", at > n / 2 ? "-translate-x-full" : "")} style={{ left: `calc(${(at / (n - 1)) * 100}% + ${at > n / 2 ? -8 : 8}px)` }}>
-              <p className="text-fg-3">{ago === 0 ? "Now" : `${ago} s ago`}</p>
-              {series.map((s) => { const v = s.values[at - (n - s.values.length)]; return <p key={s.label} className="num flex items-center gap-1.5"><i className="size-2 rounded-xs" style={{ background: s.color }} />{series.length > 1 ? `${s.label} ` : ""}{v == null ? "No reading" : format(v)}</p> })}
+              <p className="text-fg-3">{xLabel ? xLabel(at) : ago === 0 ? "Now" : `${ago} s ago`}</p>
+              {series.map((s) => { const v = s.values[at - (n - s.values.length)]; return s.connect && v == null ? null : <p key={s.label} className="num flex items-center gap-1.5"><i className="size-2 rounded-xs" style={{ background: s.color }} />{series.length > 1 ? `${s.label} ` : ""}{v == null ? "No reading" : format(v)}</p> })}
             </div>
           ) : null}
         </div>
         <div aria-hidden="true" className="num flex w-9 flex-col justify-between text-xs leading-none text-fg-3"><span>{format(max).replace(/ .*/, "")}</span><span>{format(max / 2).replace(/ .*/, "")}</span><span>0</span></div>
       </div>
+      {xLabel ? <figcaption className="num mt-1 flex justify-between pr-11 text-xs text-fg-3"><span>{xLabel(0)}</span><span>{xLabel(n - 1)}</span></figcaption> : null}
     </figure>
   )
 }

@@ -25,9 +25,12 @@ One screen from 1024 px on; the panels scroll, the page does not.
 
 - **Requests:** running and recent requests with a reader (messages, tools, raw request, response, timings) and the server log.
 - **Notes:** the agents' notes by project, kind and tag, the inbox of the curator, history and undo, and the nightly dream.
-- **Models:** aliases (adapters and their weights, instructions, skills, a test prompt) and the adapter and skill libraries.
+- **Models:** aliases (adapters and their weights, instructions, skills, a test prompt), the adapter and skill libraries, and
+  *Training*: make an adapter from examples on this machine, now or in the night queue, follow its loss, and read the test of each
+  version before publishing it.
 - **Chat:** a chat with any alias that can also look into the engine and, after you approve it, change notes, aliases and settings.
-- **Engine:** load, unload, sleep and wake, settings, hardware, prices and totals, benchmark and the configuration file.
+- **Engine:** load, unload, sleep and wake, settings, the Hugging Face token, hardware, prices and totals, benchmark and the
+  configuration file.
 
 ## Limits
 

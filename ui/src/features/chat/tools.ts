@@ -59,6 +59,15 @@ export const SETTINGS: Record<string, Setting> = {
 /** Settings with a plain way back. */
 export const INVERSE: Record<string, string> = { sleep: "wake", wake: "sleep", load: "unload", unload: "load" }
 
+/** What the model may do with a training job, as the approval card says it. */
+const TRAIN_ACTIONS: Record<string, string> = {
+  start: "Start training now. The engine sleeps while it trains.",
+  pause: "Pause the training run.",
+  resume: "Go on with the paused training run.",
+  queue: "Queue the job for tonight.",
+  unqueue: "Take the job out of the night queue.",
+}
+
 /* ---- what the model sees ---- */
 
 const S = (description: string) => ({ type: "string", description })
@@ -136,6 +145,14 @@ export const TOOLS = [
     "Returns old and new values and the aliases whose weight changed.", { id: ADAPTER_ID, strength: STRENGTH, about: ABOUT, bits: BITS }, ["id"]),
   fn("remove_lora", "Ask the user to approve removing an adapter from the library; the aliases that use it are deleted with it. Its files are moved aside.",
     { id: ADAPTER_ID }, ["id"]),
+  fn("list_training_jobs", "List the LoRA training jobs of this machine: id, name, state, progress, versions, linked adapter and why one waits; " +
+    "also the runner and the night queue with its hours. Read-only."),
+  fn("read_training_job", "Read one training job: goal, settings, data counts and problems, newest losses, and its versions with their test results. " +
+    "Read-only.", { id: S("job id, as list_training_jobs names it") }, ["id"]),
+  fn("control_training", "Ask the user to approve starting, pausing, resuming or queueing a training job, or taking it out of the night queue. " +
+    "While it trains the engine sleeps; your next request wakes it and pauses the training.", {
+    id: S("job id"), action: { type: "string", enum: Object.keys(TRAIN_ACTIONS) },
+  }, ["id", "action"]),
   fn("list_skills", "List the skills library: id, name, description, pack, files, bytes, update available. Read-only."),
   fn("add_skill", "Add a skill (or a pack of skills) to the library from a skills.sh URL, a GitHub URL or an npx skills add command. " +
     'A repo with several skills answers choices: call again with pick (a list of names or "all").', {
@@ -517,6 +534,47 @@ const searchSkills: Run = async (a, { signal }) => {
   return r.ok ? obj(r.data) : bad(r)
 }
 
+/* training: the console's Training view over the same API; only the queue and the run are changed, each after approval */
+
+const jobSlim = (v: unknown) => keep(obj(v), ["id", "name", "state", "progress", "versions", "adapter", "why"])
+
+const listTrainingJobs: Run = async (_a, { signal }) => {
+  const r = await http(url.train.overview(), undefined, signal)
+  if (r.status === 404) return { error: "this server cannot train adapters" }
+  if (!r.ok) return bad(r)
+  const d = obj(r.data)
+  if (!d.available) return { available: false, reason: d.reason }
+  return fit({ available: true, runner: d.runner, night_window: d.window, queue: d.queue, jobs: cut(list(d.jobs).map(jobSlim)) })
+}
+
+const readTrainingJob: Run = async (a, { signal }) => {
+  if (typeof a.id !== "string" || !a.id) return { error: "id is required" }
+  const r = await http(url.train.job(a.id), undefined, signal)
+  if (!r.ok) return bad(r)
+  const d = obj(r.data), data = obj(d.data), metrics = obj(d.metrics)
+  return fit(obj(cut({
+    ...jobSlim(d), about: d.about, config: d.config,
+    data: keep(data, ["source", "repo", "rows", "train", "eval", "tokens", "issues"]),
+    newest_loss: list(metrics.train).at(-1), eval_losses: list(metrics.eval).slice(-5),
+    versions: list(d.versions).slice(-5).map((v) => {
+      const x = obj(v), report = obj(x.report)
+      return { ...keep(x, ["v", "step", "eval_loss", "adapter_state"]), ...keep(report, ["judge", "regression", "recommendation"]) }
+    }),
+  })))
+}
+
+const controlTraining: Run = async (a, { signal, approve }) => {
+  const { id, action } = a
+  if (typeof id !== "string" || !id) return { error: "id is required" }
+  if (typeof action !== "string" || !Object.hasOwn(TRAIN_ACTIONS, action)) return { error: "action must be one of " + Object.keys(TRAIN_ACTIONS).join(", ") }
+  const found = await http(url.train.job(id), undefined, signal)
+  if (!found.ok) return bad(found)
+  const name = String(obj(found.data).name ?? id), path = url.train.act(id, action)
+  if (!(await approve({ what: `Training job ${name}: ${TRAIN_ACTIONS[action]}`, path, body: {} }))) return DECLINED
+  const r = await http(path, {}, signal)
+  return r.ok ? { ok: true, name, action, job: jobSlim(r.data) } : bad(r)
+}
+
 const changeSetting: Run = async (a, { signal, approve }) => {
   const setting = Object.hasOwn(SETTINGS, String(a.setting)) ? SETTINGS[String(a.setting)] : undefined
   if (!setting) return { error: "setting must be one of " + Object.keys(SETTINGS).join(", ") }
@@ -578,6 +636,7 @@ const RUN: Record<string, Run> = {
   list_adapters: listAdapters, list_aliases: listAliases, validate_alias: validateAlias, create_alias: createAlias,
   update_alias: updateAlias, delete_alias: deleteAlias, test_alias: testAlias, suggest_test_prompts: suggestTestPrompts,
   list_skills: listSkills, add_skill: addSkill, search_skills: searchSkills,
+  list_training_jobs: listTrainingJobs, read_training_job: readTrainingJob, control_training: controlTraining,
   search_loras: searchLoras, inspect_lora: inspectLora, add_lora: addLora, set_lora: setLora, remove_lora: removeLora,
 }
 

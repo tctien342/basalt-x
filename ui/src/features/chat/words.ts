@@ -16,6 +16,14 @@ const SETTING_WORDS: Record<string, [asked: string, done: string]> = {
   dream_cancel: ["cancel the notes clean-up", "Cancelled the notes clean-up"],
 }
 
+const TRAIN_WORDS: Record<string, [waiting: string, asked: string, done: string]> = {
+  start: ["start training", "start the training job", "Started training job"],
+  pause: ["pause training", "pause the training job", "Paused training job"],
+  resume: ["resume training", "resume the training job", "Resumed training job"],
+  queue: ["queue a training job", "queue the training job", "Queued training job"],
+  unqueue: ["remove a job from the queue", "remove the job from the queue", "Removed from the queue: training job"],
+}
+
 export function parse(json: string): Obj {
   try {
     const v: unknown = JSON.parse(json)
@@ -79,6 +87,12 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
         : bits ? `Switched adapter ${id} to ${String(bits)}-bit` : `Changed adapter ${id}`]
     }
     case "remove_lora": return ["Removing an adapter", `remove adapter ${id}`, r.state === "running" ? `Adapter ${id} is still being removed` : `Removed adapter ${id}`]
+    case "list_training_jobs": return ["Looking up training jobs", "look up training jobs", `Looked up ${count(r.jobs, "training job")}`]
+    case "read_training_job": return ["Reading a training job", `read training job ${id}`, `Read training job ${String(r.name ?? id)}`]
+    case "control_training": {
+      const [running, asked, done] = TRAIN_WORDS[String(a.action)] ?? ["change a training job", "change a training job", "Changed training job"]
+      return [`Waiting to ${running}`, asked, `${done} ${String(r.name ?? id)}`]
+    }
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
     case "add_skill": return ["Adding a skill", "add the skill",
       Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]
@@ -97,7 +111,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

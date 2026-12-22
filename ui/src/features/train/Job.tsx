@@ -1,0 +1,192 @@
+/** One job: how the run goes, what it learned from, and its versions. A job not started yet shows the setup instead. */
+import { useRef, useState } from "react"
+import { Link } from "react-router"
+import { IconArrowLeft, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconSchool } from "@tabler/icons-react"
+
+import { api } from "@/api/client"
+import { Page } from "@/app/page"
+import { Button } from "@/components/ui/button"
+import { TimeChart } from "@/components/ui/chart"
+import { Legend, Meter } from "@/components/ui/meter"
+import { Confirm } from "@/components/ui/overlay"
+import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { errorText, isMissing } from "@/features/models/domain"
+import { gib, int, tokens } from "@/lib/format"
+import { usePoll } from "@/lib/usePoll"
+import { DataSummary, JobState, Rows, useAct, useOverview } from "./bits"
+import { curve, isActive, isSetup, jobDetail, loss, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { Unready } from "./List"
+import { Setup } from "./Setup"
+import { Versions } from "./Versions"
+
+const ICONS: Partial<Record<Verb, typeof IconPlayerPlay>> = { start: IconPlayerPlay, resume: IconPlayerPlay, pause: IconPlayerPause, stop: IconPlayerStop }
+
+export function TrainingRoute({ name }: { name: string }) {
+  const overview = useOverview()
+  if (!overview.data?.available) return <Page title="Training"><Back /><Unready feed={overview} /></Page>
+  if (name === "new") return <Page title="New training"><Back /><Setup job={null} refresh={overview.refresh} /></Page>
+  return <JobPage key={name} id={name} />
+}
+
+const Back = () => <Link to="/models/training" className="mb-3 inline-flex h-8 items-center gap-1.5 rounded-sm text-sm text-fg-2 hover:text-fg"><IconArrowLeft aria-hidden="true" className="size-4" />All training</Link>
+
+function JobPage({ id }: { id: string }) {
+  const active = useRef(false)
+  const feed = usePoll(`train-job-${id}`, async () => {
+    const got = jobDetail(await api.train.job(id))
+    active.current = isActive(got.state)
+    return got
+  }, { intervalMs: () => (active.current ? 1000 : 4000) })
+  const job = feed.data
+
+  if (!job) {
+    return (
+      <Page title="Training">
+        <Back />
+        {isMissing(feed.error) ? <Panel><Empty icon={<IconSchool />} title="There is no such job">It may have been deleted.</Empty></Panel>
+          : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the job: {errorText(feed.error)}</ErrorNote>
+            : <div className="grid gap-4" aria-busy="true"><Skeleton className="h-28" /><Skeleton className="h-72" /></div>}
+      </Page>
+    )
+  }
+  if (isSetup(job)) return <SetupPage job={job} refresh={feed.refresh} />
+  return (
+    <Page title={job.name} note={<JobState state={job.state} />} actions={<Actions job={job} refresh={feed.refresh} />}>
+      <Back />
+      {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
+      <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
+        <div className="flex min-w-0 flex-col gap-4">
+          <Run job={job} />
+          <Versions job={job} refresh={feed.refresh} />
+        </div>
+        <div className="flex min-w-0 flex-col gap-4">
+          <About job={job} />
+          <Log job={job} />
+        </div>
+      </div>
+    </Page>
+  )
+}
+
+function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
+  const { act, busy } = useAct(refresh), [dropping, setDropping] = useState(false)
+  return (
+    <Page title={job.name} note={<JobState state={job.state} />} actions={<Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button>}>
+      <Back />
+      <Setup job={job} refresh={refresh} />
+      {dropping ? <DeleteJob job={job} onClose={() => setDropping(false)} act={act} /> : null}
+    </Page>
+  )
+}
+
+function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act(job: JobDetail, verb: Verb): Promise<boolean> }) {
+  return (
+    <Confirm open onOpenChange={(o) => { if (!o) onClose() }} title={`Delete ${job.name}?`} action="Delete job"
+      description={`Its data, checkpoints and versions are removed.${job.adapter ? ` The adapter ${job.adapter} stays in the library.` : ""}`}
+      onConfirm={async () => { await act(job, "delete") }} />
+  )
+}
+
+function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
+  const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null)
+  return (
+    <>
+      {verbsOf(job.state).map((verb, i) => {
+        const Icon = ICONS[verb]
+        return (
+          <Button key={verb} variant={i === 0 && verb !== "duplicate" ? "primary" : verb === "delete" ? "ghost" : "secondary"} disabled={busy}
+            onClick={() => (verb === "stop" || verb === "delete" ? setAsking(verb) : void act(job, verb))}>
+            {Icon ? <Icon /> : null}{VERB_WORDS[verb]}
+          </Button>
+        )
+      })}
+      {asking === "stop" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Stop ${job.name}?`} action="Stop training"
+        description="It ends here. The best version so far is kept, and the job can be started again from its last checkpoint."
+        onConfirm={async () => { await act(job, "stop") }} /> : null}
+      {asking === "delete" ? <DeleteJob job={job} onClose={() => setAsking(null)} act={act} /> : null}
+    </>
+  )
+}
+
+function Run({ job }: { job: JobDetail }) {
+  const s = job.trainer ?? {}, p = { ...job.progress, ...Object.fromEntries(Object.entries(s).filter(([, v]) => v != null)) } as NonNullable<JobDetail["trainer"]>
+  const overview = useOverview()
+  const lines = curve(job.metrics)
+  const why = job.why || p.reason || (overview.data?.runner.job === job.id ? overview.data.runner.why : null)
+  const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
+  const readings: [string, string, string?][] = [
+    ["Loss", loss(p.loss ?? [...lines.train].reverse().find((v) => v != null))],
+    ["Eval loss", loss(p.eval_loss ?? [...lines.eval].reverse().find((v) => v != null)), p.best ? `best ${loss(p.best.eval_loss)} at step ${int(p.best.step)}` : undefined],
+    ["Speed", moving && p.tok_s ? `${tokens(p.tok_s)} tok/s` : "–"],
+    ["Time left", moving ? timeLeft(p.eta_s) : "–"],
+  ]
+  const memory = [p.vram_mib?.length ? `cards ${p.vram_mib.map((m) => `${gib(m * 1024 ** 2)} GiB`).join(" and ")}` : "", p.ram_mib ? `${gib(p.ram_mib * 1024 ** 2)} GiB of RAM` : ""].filter(Boolean).join(", ")
+  return (
+    <Panel title="Run" note={p.epoch ? `Pass ${Math.floor(p.epoch * 10) / 10} of the data` : undefined}>
+      {why ? <p role="status" className={job.state === "failed" ? "mb-3 rounded-md bg-err/10 px-3 py-2 text-sm text-err [overflow-wrap:anywhere]" : "mb-3 text-sm text-fg-2 [overflow-wrap:anywhere]"}>{why}</p> : null}
+      {p.total ? (
+        <div className="mb-3">
+          <Meter total={p.total} label={`Step ${int(step)} of ${int(p.total)}`} parts={[{ label: "Done", value: step, className: job.state === "failed" ? "bg-err" : job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
+          <p className="num mt-1 text-sm text-fg-2">Step {int(step)} of {int(p.total)}</p>
+        </div>
+      ) : null}
+      <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
+        {readings.map(([label, value, note]) => (
+          <div key={label}>
+            <dt className="text-sm text-fg-3">{label}</dt>
+            <dd className="num text-xl font-medium">{value}</dd>
+            {note ? <dd className="num text-sm text-fg-3">{note}</dd> : null}
+          </div>
+        ))}
+      </dl>
+      {memory && moving ? <p className="num mt-2 text-sm text-fg-3">Holds {memory}</p> : null}
+      {lines.steps.length > 1 ? (
+        <div className="mt-4">
+          <TimeChart label="Loss by training step, on the examples it learns from and on those held back" height={200} area={false} format={(v) => v.toFixed(v < 10 ? 2 : 0)}
+            xLabel={(i) => `step ${int(lines.steps[Math.min(i, lines.steps.length - 1)])}`}
+            series={[
+              { label: "Loss", values: lines.train, color: "var(--fg-3)", faint: true, connect: true },
+              ...(lines.eval.some((v) => v != null) ? [{ label: "Eval loss", values: lines.eval, color: "var(--fg)", connect: true }] : []),
+            ]} />
+          <div className="mt-1"><Legend items={[{ label: "Loss, on what it learns from", className: "bg-fg-3" }, { label: "Eval loss, on what is held back", className: "bg-fg" }]} /></div>
+        </div>
+      ) : <p className="mt-4 text-sm text-fg-3">The loss chart appears with the first steps.</p>}
+    </Panel>
+  )
+}
+
+function About({ job }: { job: JobDetail }) {
+  const cfg = job.config, data = job.data
+  const settings: [string, string | number | undefined][] = [
+    ["Rank", cfg?.rank], ["Alpha", cfg?.alpha], ["Learning rate", cfg?.lr], ["Passes over the data", cfg?.epochs], ["Step limit", cfg?.max_steps],
+    ["Longest example", cfg?.max_len ? `${int(cfg.max_len)} tokens` : undefined], ["Changes", cfg?.targets?.join(" and ")], ["Started from", cfg?.init_from ?? "the base model"],
+  ]
+  return (
+    <Panel title="Goal" actions={job.adapter ? <Link to="/models/adapters" className="rounded-sm text-sm text-fg-2 underline underline-offset-3 hover:text-fg">Adapter {job.adapter}</Link> : null}>
+      <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{job.about}</p>
+      {data?.rows ? (
+        <details className="mt-3 border-t border-line pt-1">
+          <summary className="min-h-9 content-center font-medium text-fg-2">Data, {int(data.rows)} rows{data.repo ? ` from ${data.repo}` : ""}</summary>
+          <DataSummary data={data} />
+          {data.preview?.length ? <div className="mt-3"><Rows label="Prepared rows" rows={data.preview.slice(0, 10)} /></div> : null}
+        </details>
+      ) : null}
+      <details className="border-t border-line pt-1">
+        <summary className="min-h-9 content-center font-medium text-fg-2">Settings</summary>
+        <dl className="num divide-y divide-line text-sm">
+          {settings.filter(([, v]) => v !== undefined && v !== "").map(([label, v]) => <div key={label} className="flex justify-between gap-4 py-1"><dt className="text-fg-3">{label}</dt><dd className="text-right">{v}</dd></div>)}
+        </dl>
+      </details>
+    </Panel>
+  )
+}
+
+function Log({ job }: { job: JobDetail }) {
+  const text = (Array.isArray(job.log_tail) ? job.log_tail.join("\n") : job.log_tail ?? "").trimEnd()
+  return (
+    <Panel title="Log" note="The newest lines">
+      {text ? <pre tabIndex={0} aria-label="Training log" className="flex max-h-72 flex-col-reverse overflow-auto font-mono text-xs leading-relaxed whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]"><code>{text}</code></pre>
+        : <p className="text-sm text-fg-3">Nothing written yet.</p>}
+    </Panel>
+  )
+}

@@ -164,6 +164,27 @@ export interface Api {
     setSettings(set: Record<string, SettingValue | null>): Promise<EngineSettingsResponse>
     /** GET /v1/engine/experts; 404 from an older server or a model without experts. */
     experts(): Promise<ExpertsResponse>
+    /** GET /v1/engine/secrets: only whether each secret is set, never its value; 404 from an older server. */
+    secrets(): Promise<unknown>
+    /** POST {name: value}; `null` removes it. */
+    setSecret(set: Record<string, string | null>): Promise<unknown>
+    checkSecrets(): Promise<unknown>
+  }
+
+  train: {
+    /** GET /v1/train; 404 from a server without training. */
+    overview(): Promise<unknown>
+    job(id: string): Promise<unknown>
+    defaults(): Promise<unknown>
+    create(body: Record<string, unknown>): Promise<unknown>
+    /** edit, start, pause, resume, stop, queue, unqueue, duplicate, delete, data, testset. */
+    act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
+    report(id: string, v: number): Promise<unknown>
+    version(id: string, v: number, verb: "publish" | "rollback" | "delete"): Promise<unknown>
+    queue(body: Record<string, unknown>): Promise<unknown>
+    inspect(body: Record<string, unknown>): Promise<unknown>
+    /** The file as the raw body. */
+    upload(id: string, file: File): Promise<unknown>
   }
 
   chat: {
@@ -267,18 +288,19 @@ export function createApi(options: ApiClientOptions = {}): Api {
 
   async function request<T>(
     path: string,
-    init: { method?: "GET" | "POST"; body?: unknown; signal?: AbortSignal; accept?: string } = {},
+    init: { method?: "GET" | "POST"; body?: unknown; file?: Blob; signal?: AbortSignal; accept?: string } = {},
   ): Promise<T> {
     const headers: Record<string, string> = {}
     const key = getKey()
     if (key) headers.Authorization = `Bearer ${key}`
     if (init.accept) headers.Accept = init.accept
     if (init.body !== undefined) headers["Content-Type"] = "application/json"
+    if (init.file) headers["Content-Type"] = "application/octet-stream"
     const response = await doFetch(base + path, {
       method: init.method ?? "GET",
       cache: "no-store",
       headers,
-      body: init.body === undefined ? undefined : JSON.stringify(init.body),
+      body: init.file ?? (init.body === undefined ? undefined : JSON.stringify(init.body)),
       signal: init.signal,
     })
     let data: unknown = null
@@ -387,6 +409,22 @@ export function createApi(options: ApiClientOptions = {}): Api {
       settings: () => get<EngineSettingsResponse>(url.control.settings()),
       setSettings: (set) => post<EngineSettingsResponse>(url.control.settings(), { set }),
       experts: () => get<ExpertsResponse>(url.control.experts()),
+      secrets: () => get(url.control.secrets()),
+      setSecret: (set) => post(url.control.secrets(), set),
+      checkSecrets: () => post(url.control.secretsCheck()),
+    },
+
+    train: {
+      overview: () => get(url.train.overview()),
+      job: (id) => get(url.train.job(id)),
+      defaults: () => get(url.train.defaults()),
+      create: (body) => post(url.train.jobs(), body),
+      act: (id, verb, body) => post(url.train.act(id, verb), body),
+      report: (id, v) => get(url.train.report(id, v)),
+      version: (id, v, verb) => post(url.train.version(id, v, verb)),
+      queue: (body) => post(url.train.queue(), body),
+      inspect: (body) => post(url.train.inspect(), body),
+      upload: (id, file) => request(url.train.upload(id, file.name), { method: "POST", file }),
     },
 
     chat: {
