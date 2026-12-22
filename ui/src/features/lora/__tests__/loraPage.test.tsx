@@ -149,16 +149,19 @@ describe("LoraPage — actions", () => {
   })
 
   it("Check for updates POSTs; disabled with an engine down and no rows", async () => {
-    const calls = installFetch(() => ({ body: listBody([], { engine_up: false }) }))
+    const first = installFetch(() => ({ body: listBody([], { engine_up: false }) }))
     render(<LoraPage />)
     await waitFor(() => expect(screen.getByRole("button", { name: "Check for updates" })).toBeTruthy())
     expect((screen.getByRole("button", { name: "Check for updates" }) as HTMLButtonElement).disabled).toBe(true)
-    cleanup()
+    await waitFor(() => expect(screen.getByText("The engine is not up: its state is unknown.")).toBeTruthy())
+    cleanup() // let the first render's fetch settle so the remount refetches
 
-    installFetch(() => ({ body: listBody([ad()]) }))
+    const calls2 = installFetch(() => ({ body: listBody([ad()]) }))
     render(<LoraPage />)
-    fireEvent.click(await screen.findByRole("button", { name: "Check for updates" }))
-    await waitFor(() => expect(postsTo(calls, "/v1/lora/check").length).toBe(1))
+    await waitFor(() => expect((screen.getByRole("button", { name: "Check for updates" }) as HTMLButtonElement).disabled).toBe(false))
+    fireEvent.click(screen.getByRole("button", { name: "Check for updates" }))
+    await waitFor(() => expect(postsTo(calls2, "/v1/lora/check").length).toBe(1))
+    void first
   })
 
   it("Add adapter posts the trimmed body and closes the sheet", async () => {
