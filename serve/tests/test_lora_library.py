@@ -74,12 +74,12 @@ class Expansion(unittest.TestCase):
         with self.assertRaisesRegex(lora.AdapterError, "fam-multi.*plan"):
             ll.expand_registry(reg)
 
-    def test_too_many_adapters(self):
+    def test_more_adapters_than_bits(self):
         reg = registry()
-        for i in range(30):
+        for i in range(40):
             reg["adapters"][f"x{i}"] = {**reg["adapters"]["multi"]}
-        with self.assertRaisesRegex(lora.AdapterError, "29"):
-            ll.expand_registry(reg)
+        plan = lora.parse_plan(*ll.expand_registry(reg))       # the engine seats them on demand (lora_seats)
+        self.assertEqual(len(plan.loras), 43)
 
     def test_launch_words(self):
         self.assertEqual(ll.launch_words(registry()), ["--lora-lazy", "--lora-pin", "pi-agent", "--lora-idle-s", "300"])

@@ -82,6 +82,11 @@ class Tensors:
         return L.read_bf16(a, shape) if dtype == "BF16" else a.astype(np.float32)
 
 
+def record_bytes(rank: int, n_in: int, n_out: int) -> int:
+    """One expert's record in the file: A int8 and its f16 block scales, B int8 and its f32 row scales."""
+    return rank * n_in + 2 * rank * (n_in // BLOCK) + n_out * rank + 4 * n_out
+
+
 def quantize(a: np.ndarray, b: np.ndarray, rank: int, n_expert: int) -> np.ndarray:
     """The records of one module: uint8 [E, record bytes]. `a`: [r*E, in] f32, `b`: [out, r*E] f32 (interleaved). AdapterError when a
     weight or a scale is not finite."""
@@ -117,7 +122,7 @@ class ExpertModule:
 
     @property
     def record_bytes(self) -> int:
-        return self.rank * self.n_in + 2 * self.rank * (self.n_in // BLOCK) + self.n_out * self.rank + 4 * self.n_out
+        return record_bytes(self.rank, self.n_in, self.n_out)
 
     @property
     def nbytes(self) -> int:

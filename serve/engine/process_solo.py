@@ -6,6 +6,7 @@ import time
 
 from serve.api.logprobs import parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied, EngineError
+from serve.engine.lora import check_mask
 from serve.prompt import PromptText
 from serve.engine.process_control import ProgressDeadline, _WAKE, _attach_wake
 from serve.engine.process_lines import mark_tokens, request_err
@@ -48,6 +49,7 @@ class EngineSolo:
             raise EngineDied("the engine is unavailable; this request was not sent")
         if ucen and (not self.ucen_artifact or self.info.get("ucen") != 1):
             raise EngineError("the engine has no loaded ucen artifact")
+        check_mask(self, lora)
         if lora and lora & ~self.lora_runnable():
             raise EngineError("the engine does not run every LoRA adapter this request names")
         if loop and not self.loop_depth:

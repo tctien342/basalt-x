@@ -40,7 +40,6 @@ class ServiceRaw:
         counted_last = engine_last0
         path = getattr(self.request_ctx, "path", None) or "/v1/completions"
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
-        adapter = self.request_adapter()
         stamps, takes_stamps = {}, "stamps" in inspect.signature(self.engine.generate).parameters   # as in run()
         kv_refused = None
         emb = getattr(self.embeddings, "path", None)
@@ -96,6 +95,7 @@ class ServiceRaw:
                         self.waiting.pop(id(wait_key), None)
                     with (self.fifo if par else contextlib.nullcontext()):
                         self.ensure_loaded()
+                    adapter = turn.enter_context(self.adapter_seats())    # seated until the request ends
                     with self.status_lock:
                         st.update(busy=True, phase="reading the prompt", prompt_tokens=len(ids), generated=0,
                                   started=time.time(), first_token=None, tool=None, tail="", max_tokens=max_new,

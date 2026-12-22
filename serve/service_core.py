@@ -2,9 +2,11 @@
 from __future__ import annotations
 
 import collections
+import contextlib
 import threading
 import time
 
+from serve.engine.lora import Mask
 from serve.engine.mock import Engine
 from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK, PromptText
@@ -332,14 +334,37 @@ class ServiceCore:
                 plan = parse_plan({"ucen": {"kind": "ucen"}}, {self.model: [], self.ucen_name: ["ucen"]})
         info = getattr(self.engine, "info", None) or {}
         return variants(plan, info, getattr(self, "lora_kv", {}), bool(getattr(self.engine, "ucen_artifact", None)),
-                        getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)))
+                        getattr(self, "loop_depth", 0), bool(getattr(self.engine, "rope_given", False)), self.lora_seats is not None)
+
+    @property
+    def lora_seats(self):
+        """The seats of a registry model's adapters (serve.engine.lora_seats); None: the engine has every adapter."""
+        lib = getattr(self, "lora_library", None)
+        return lib.seats if lib is not None and hasattr(lib.engine, "lora_command") else None
+
+    def adapter_seats(self):
+        """A block with this request's engine keywords (request_adapter), its adapters seated in the engine until the block
+        ends. The engine must be loaded."""
+        seats = self.lora_seats
+        if seats is None:
+            return contextlib.nullcontext(self.request_adapter())
+        return seats.hold(self.request_loras, self.request_adapter)
+
+    def request_loras(self) -> list[str]:
+        """The engine names of the lora adapters this request's alias needs."""
+        v, plan = self.variants().get(self.request_model), getattr(self, "lora_plan", None)
+        if v is None or plan is None:
+            return []
+        return [n for n in v.adapters if plan.adapters[n].kind == "lora"]
 
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True and rope=True as it names them."""
+        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True and rope=True as it names them.
+        With seats, only read inside adapter_seats (an adapter without one has no bit)."""
         v = self.variants().get(self.request_model)
         if v is None:
             return {}
-        return {**({"ucen": True} if v.ucen else {}), **({"lora": v.lora} if v.lora else {}),
+        return {**({"ucen": True} if v.ucen else {}),
+                **({"lora": Mask(v.lora, getattr(self.engine, "info", None) or {})} if v.lora else {}),
                 **({"lweights": v.lweights} if v.lweights else {}),
                 **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
 

@@ -351,6 +351,9 @@ def check_model(a, file_engine: list[str], cli_engine: list[str], used_argv: lis
     if getattr(a, "skills_root", None):
         cfg["skills_root"] = a.skills_root
     loop_words(a, cfg)
+    if "lora_live" in cfg:     # more adapters than the engine has bits: it starts with a set, the others are seated on request
+        from serve.engine import lora_seats
+        cfg["args"] = lora_seats.trim_start(cfg["args"], cfg["lora_files"], cfg.pop("lora_live"))
     return cfg
 
 
@@ -418,7 +421,9 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
             cfg["args"] += ["--ucen-artifact", ucen.path]
         elif not given:
             raise ModelError(f"adapters.{ucen.name}: no \"path\" and no --ucen-artifact")
-    kv = {}
+    kv, files = {}, {}
+    if not a.lora_registry and len(plan.loras) > lora.MAX_ADAPTERS:
+        raise ModelError(f"adapters: at most {lora.MAX_ADAPTERS} lora adapters")
     if plan.loras:
         if a.mock_engine:
             raise ModelError("lora adapters need the engine, not --mock-engine")
@@ -427,17 +432,20 @@ def lora_words(a, cfg: dict, words: list[str]) -> None:
             cache = Path(cfg["log"]).parent / "lora"
             for ad in plan.loras:
                 path, kv[ad.name] = lora.converted(ad, geo, cache)
+                files[ad.name] = str(path)
                 cfg["args"] += ["--lora", f"{ad.name}={path}"]
         except lora.AdapterError as e:
             raise ModelError(str(e)) from None
     if a.lora_registry and plan.loras:     # a registry entry: adapters load lazily, the pinned ones at start, idle ones unload
         from serve.engine import lora_library
         try:
-            cfg["args"] += lora_library.launch_words(lora_library.load_registry(a.lora_registry))
+            registry = lora_library.load_registry(a.lora_registry)
+            cfg["args"] += lora_library.launch_words(registry)
+            cfg["lora_live"] = lora_library.live_names(registry)
         except (OSError, ValueError, lora.AdapterError) as e:
             raise ModelError(f"lora_registry: {e}") from None
         cfg["lora_registry"] = a.lora_registry
-    cfg["lora_plan"], cfg["lora_kv"] = plan, kv
+    cfg["lora_plan"], cfg["lora_kv"], cfg["lora_files"] = plan, kv, files
 
 
 TOKENIZER_NEEDED = ("vocab.json", "merges.txt", "token_type.json")
@@ -541,7 +549,7 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         kv=lambda: svc.lora_kv, ask=lora_library.http_ask(host, a.port, lambda: a.api_key), geometry=lambda: model_geometry(a),
         cache=Path(cfg["log"]).parent / "lora",
         pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
-        engine_args=cfg.get("args"), skills=skills)
+        engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
     lib.start_checks()
     return lib
 

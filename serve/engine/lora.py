@@ -14,7 +14,8 @@ kinds 14/15 and a version 2 file: serve/engine/lora_experts.py). The file is cac
 `--ucen-artifact` (its `path`, else the one the command line gives).
 
 Each `lora` adapter owns one bit of a request's `lora=<hex>` mask, in the order declared. An alias is served only when
-the engine runs every adapter it names (INFO `ucen=1`, INFO `lora=NAME:r,...`); the others are named and refused.
+the engine runs every adapter it names (INFO `ucen=1`, INFO `lora=NAME:r,...`); the others are named and refused. A
+registry model's adapters take their bits on demand instead (serve.engine.lora_seats).
 """
 from __future__ import annotations
 
@@ -28,6 +29,8 @@ from dataclasses import dataclass, field
 from pathlib import Path
 
 import numpy as np
+
+from serve.engine.errors import AdapterNoRoom
 
 FORMAT_VERSION = 1
 FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
@@ -136,8 +139,6 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
         plan.adapters[name] = Adapter(name, kind, path, float(strength))
     if sum(a.kind == "ucen" for a in plan.adapters.values()) > 1:
         raise AdapterError("adapters: at most one ucen adapter")
-    if len(plan.loras) > MAX_ADAPTERS:
-        raise AdapterError(f"adapters: at most {MAX_ADAPTERS} lora adapters")
     for name, spec in aliases.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"aliases.{name}: a name of letters, digits, '-', '_' or '.'")
@@ -212,6 +213,28 @@ def lora_bits(info: dict) -> dict[str, int]:
     return {name: bit for bit, (name, _) in enumerate(lora_items(info)) if name}
 
 
+def mask_names(info: dict, mask: int) -> tuple[str, ...]:
+    """The adapter each set bit of `mask` names in the engine's INFO `lora=` now."""
+    items = lora_items(info)
+    return tuple(items[b][0] if b < len(items) else "" for b in range(mask.bit_length()) if mask >> b & 1)
+
+
+class Mask(int):
+    """A request's `lora=` mask that remembers which adapter each of its bits named when it was made (check_mask)."""
+
+    def __new__(cls, mask: int, info: dict):
+        self = super().__new__(cls, mask)
+        self.names = mask_names(info, mask)
+        return self
+
+
+def check_mask(engine, mask: int) -> None:
+    """AdapterNoRoom (a 503) when a bit of a Mask names another adapter now: an engine restart goes back to the adapters
+    of its start, so a request made before it must not reach the new engine with its old bits."""
+    if isinstance(mask, Mask) and mask_names(engine.info, mask) != mask.names:
+        raise AdapterNoRoom("the engine restarted and this request's LoRA adapters moved: send the request again")
+
+
 def lweights_word(lweights) -> str:
     """The engine request's `lweights=<bit>:<factor>,...` key (empty when every weight is 1.0): bit in the `lora=` mask."""
     return (" lweights=" + ",".join(f"{int(b)}:{float(w)!r}" for b, w in lweights)) if lweights else ""
@@ -233,7 +256,7 @@ def rope_info(info: dict) -> bool:
 
 
 def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: bool,
-             loop_depth: int = 0, rope_given: bool = False) -> dict[str, Variant]:
+             loop_depth: int = 0, rope_given: bool = False, on_demand: bool = False) -> dict[str, Variant]:
     """Each alias as this engine can serve it, and each listed (not hidden) alias again as `NAME:looped`: the same
     adapters with the loop (an alias with `looped` false, the registry's default, has none; `looped` unset, the config's own aliases,
     has one, as has `NAME-512k:looped`; a registry alias with `looped` true has `NAME:looped` only). `info`: the engine's INFO facts (empty before it loads); `kv_affecting`:
@@ -245,9 +268,12 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
     adapters on profile 1 (the plain alias is profile 0), and as `NAME-512k:looped` (profile 1 and the loop: the engine keys such a
     conversation by both bits). They exist when the engine reports INFO
     rope_context_profiles=1, and before it reports anything when it was started with them (`rope_given`); an engine
-    without them has no such name."""
+    without them has no such name. `on_demand` (serve.engine.lora_seats): adapters are seated when a request needs them,
+    so one without a bit is served (its bit is missing from the mask until it is seated); only one the engine lists and
+    does not run is refused."""
     order = [a.name for a in plan.loras]
     engine = lora_info(info) if "lora" in info else None
+    unrunnable = {name for name, state in lora_items(info) if state == "-"}
     bits = lora_bits(info)
     out = {}
     for al in plan.aliases.values():
@@ -262,14 +288,15 @@ def variants(plan: Plan, info: dict, kv_affecting: dict[str, bool], ucen_given: 
                 if not ucen_given and why is None:
                     why = f"adapter {name!r} (ucen) is not loaded"
                 continue
-            bit = bits.get(name, order.index(name))
-            mask |= 1 << bit     # the engine's bit (INFO lora= order), else the plan's
-            if name in wmap:
-                lweights.append((bit, wmap[name]))
+            bit = bits.get(name, None if on_demand else order.index(name))
+            if bit is not None:
+                mask |= 1 << bit     # the engine's bit (INFO lora= order), else the plan's
+                if name in wmap:
+                    lweights.append((bit, wmap[name]))
             layers = kv_affecting.get(name, True)
             if layers:
                 kv.append(name)
-            runs = engine.get(name, False) if engine is not None else True
+            runs = name not in unrunnable if on_demand else engine.get(name, False) if engine is not None else True
             if not runs and why is None:
                 why = (f"adapter {name!r} is not loaded" if engine is not None and name not in engine else
                        f"adapter {name!r} is not run by this engine")

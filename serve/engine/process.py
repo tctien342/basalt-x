@@ -850,8 +850,8 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
 
     def lora_runnable(self) -> int:
         """The `lora=` mask bits this engine applies: its --lora adapters in order, those INFO `lora=` marks `:r`."""
-        from serve.engine.lora import lora_info
-        return sum(1 << i for i, (name, on) in enumerate(lora_info(self.info).items()) if on and not name.startswith(HIDDEN_LORA))
+        from serve.engine.lora import lora_items      # by position: several freed bits share the name "_"
+        return sum(1 << i for i, (name, state) in enumerate(lora_items(self.info)) if state == "r" and not name.startswith(HIDDEN_LORA))
 
     def lora_command(self, command: str, timeout: float = 120.0) -> list[str]:
         """A LORA command (`LORA`, `LORA LOAD|UNLOAD|RETIRE <name>`, `LORA ADD <name> <file> [pin]`; src/models/qwen4exp/serve/README.md,

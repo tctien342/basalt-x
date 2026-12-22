@@ -10,9 +10,15 @@ hidden). `LoraLibrary` joins it with the engine's `LORA` status and runs the ope
            switch the alias table to the new bit, write the registry, `LORA RETIRE` the old one; any failure retires the new one,
            keeps the old and records the error
   add      the same flow for a new registry entry (status testing, a hidden alias until the owner promotes it in the registry)
+  set      an adapter's default strength and about text, at once
+  remove   drop an adapter (and the aliases the caller names with it): retire, registry, then its files to `.removed/`
   load / unload   `LORA LOAD|UNLOAD <engine name>`
 
-One operation (update, add, check) runs at a time, on its own thread; `describe()` shows its progress. The registry is written
+A registry adapter's `strength` (0..4, default 1.0) is its DEFAULT weight: the engine file is converted at 1.0, and an alias
+that names no weight for it gets this one (`lweights=`). Any number of adapters is served: the engine holds those that
+requests need in its adapter bits (serve.engine.lora_seats).
+
+One operation (update, add, check, remove) runs at a time, on its own thread; `describe()` shows its progress. The registry is written
 with a backup (`registry.json.<UTC>`) and an atomic rename. Engine commands go through `engine.lora_command(text, timeout)` (the
 pump's one `LORA` reply line, serve/engine/process.py); the fetch, audit, GGUF conversion, HTTP and canary calls are parameters so the
 flows run on a mock. Wire format (src/models/qwen4exp/serve/README.md, "The LoRA adapter pool"): `LORA` answers one line
@@ -36,14 +42,16 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from serve.engine.lora import NAME, AdapterError, Adapter, converted, loop_info, parse_plan
+from serve.engine.lora_edit import Edits
+from serve.engine.lora_seats import DEFAULT_R_CAP, Seats
 from serve import skills as skills_mod
 
 DEFAULT_REGISTRY = "/srv/qwen38-models/qwen4-loras/registry.json"
 SERVED = ("live", "testing")                 # adapter statuses the engine runs
-DEFAULT_R_CAP = 1024                         # the engine's --lora-r-cap default
 DEFAULT_ARENA_MIB = (256, 112)               # the engine's --lora-arena-mib default (CUDA0, CUDA1)
 PROTECTED_ALIASES = frozenset({"qwen4", "qwen4-35b-base", "qwen4-35b-uncen", "qwen4-ucen"})
-MAX_LORA = 29                                # the engine's adapter bits (bit 0 is ucen, 30 the RoPE profile)
+MAX_STRENGTH = 4.0                           # the engine's lweights bound
+MAX_ABOUT = 500                              # characters of an adapter's about text from the API
 CHECK_EVERY_S = 6 * 3600
 CHECK_WAIT_S = 120.0                         # an update or add that arrives during a revision check waits this long for it to end
 SHA40 = re.compile(r"[0-9a-f]{40}")
@@ -59,6 +67,14 @@ class Busy(RuntimeError):
 
 class Refused(ValueError):
     """The request cannot be done (unknown adapter, nothing to update, ...)."""
+
+
+class Conflict(Refused):
+    """The registry's state forbids it (a 409); `aliases`: the aliases that use the adapter."""
+
+    def __init__(self, message: str, aliases: list[str] | None = None):
+        super().__init__(message)
+        self.aliases = aliases
 
 
 # ---- the registry file ----
@@ -96,10 +112,35 @@ def engine_name(entry: dict, ident: str) -> str:
     return entry.get("engine_name") or ident
 
 
+def default_strength(entry: dict) -> float:
+    """The weight an alias uses for this adapter when it names none."""
+    return entry.get("strength", 1.0)
+
+
+def _number(v, what: str) -> float:
+    if isinstance(v, bool) or not isinstance(v, (int, float)) or not math.isfinite(v) or not 0.0 <= v <= MAX_STRENGTH:
+        raise Refused(f"{what}: a number from 0 to {MAX_STRENGTH:g}")
+    return float(v)
+
+
+def _about(v) -> str:
+    if not isinstance(v, str) or len(v) > MAX_ABOUT:
+        raise Refused(f"about: a string of at most {MAX_ABOUT} characters")
+    return v
+
+
+def live_names(reg: dict) -> list[str]:
+    """The engine names of the live aliases' lora adapters, in registry alias order."""
+    ads = reg["adapters"]
+    return list(dict.fromkeys(engine_name(ads[i], i) for al in reg["aliases"].values() if al.get("status") == "live"
+                              for i in al.get("adapters", []) if i in ads and ads[i].get("kind") == "lora"))
+
+
 def expand_registry(reg: dict) -> tuple[dict, dict]:
-    """The registry's served set as the (adapters, aliases) dicts `parse_plan` takes, in registry order. AdapterError for a
-    live alias that names an adapter that is not served, or more adapters than the engine has bits."""
-    names, adapters = {}, {}
+    """The registry's served set as the (adapters, aliases) dicts `parse_plan` takes, in registry order. An alias's weights
+    are its own, over the adapters' default strengths. AdapterError for a live alias that names an adapter that is not
+    served."""
+    names, adapters, strengths = {}, {}, {}
     for ident, e in reg["adapters"].items():
         if e.get("status") not in SERVED:
             continue
@@ -109,9 +150,9 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
         else:
             if not e.get("path"):
                 raise AdapterError(f"registry adapter {ident}: no path")
-            adapters[name] = {"kind": "lora", "path": e["path"], "strength": e.get("strength", 1.0)}
-    if sum(a["kind"] == "lora" for a in adapters.values()) > MAX_LORA:
-        raise AdapterError(f"registry: {MAX_LORA} lora adapters at most are served (the engine's adapter bits)")
+            adapters[name] = {"kind": "lora", "path": e["path"], "strength": 1.0}
+            if default_strength(e) != 1.0:
+                strengths[ident] = default_strength(e)
     aliases = {}
     for name, al in reg["aliases"].items():
         status = al.get("status")
@@ -124,8 +165,9 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
         listed = [names[i] for i in al.get("adapters", [])]
         hidden, defaults = bool(al.get("hidden")) or status == "testing", al.get("defaults") or {}
         w = al.get("weights")
-        if isinstance(w, dict):
-            w = {names.get(i, i): v for i, v in w.items()}
+        defaulted = {names[i]: strengths[i] for i in al.get("adapters", []) if i in strengths}
+        if isinstance(w, dict) or (w is None and defaulted):
+            w = {**defaulted, **{names.get(i, i): v for i, v in (w or {}).items()}}
         aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": al.get("looped") is True}),   # (a listed alias: `:looped` only on opt-in)
                          **({"defaults": defaults} if defaults else {}),
                          **({"weights": w} if w is not None else {})}
@@ -341,7 +383,7 @@ def info_lora(status: dict[str, dict]) -> str:
             items.append("_:x")
         else:
             name, v = by_bit[bit]
-            items.append(f"{name}:{'x' if v['state'] == 'retiring' else 'r' if v.get('runnable') else '-'}")
+            items.append(f"{name}:{'x' if v['state'] == 'retiring' else 'r' if v.get('runnable') and not v.get('hidden') else '-'}")
     return ",".join(items)
 
 
@@ -407,7 +449,7 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
     return ask
 
 
-class LoraLibrary:
+class LoraLibrary(Edits):
     """`engine`: has `.info` and `.lora_command(text, timeout)`. `replan(plan, kv)` installs an alias table (service_core.replan_lora);
     `plan()`/`kv()` read the live ones. `ask(model, prompt, max_tokens=)` answers a greedy chat completion for the canary and
     test-prompt helper. `geometry()` is the model's Geometry and `cache` the converted-file cache (as server.lora_words).
@@ -417,7 +459,7 @@ class LoraLibrary:
 
     def __init__(self, path: str, engine=None, *, replan=None, plan=None, kv=None, ask=None, geometry=None, cache=None,
                  fetch=None, audit=None, gguf=None, pack=None, http=hf_json, convert=converted, clock=time.time, every_s=CHECK_EVERY_S, check_wait_s=CHECK_WAIT_S,
-                 engine_args=None, skills=None):
+                 engine_args=None, skills=None, files=None):
         self.path, self.engine, self.every_s, self.check_wait_s = path, engine, every_s, check_wait_s
         self.skills = skills
         self._replan, self._plan, self._kv = replan, plan or (lambda: None), kv or (lambda: {})
@@ -427,6 +469,10 @@ class LoraLibrary:
         self.models_dir = Path(path).parent
         self._op, self._rw, self.operation = threading.Lock(), threading.RLock(), None
         self.checked_at, self._seq, self._stop = None, 0, threading.Event()
+        # engine name -> engine file (the start's, then every one converted since), and the K/V flags of those
+        self.files, self._file_kv = dict(files or {}), {}
+        self._pin_next: set[str] = set()      # engine names to pin that the registry does not hold yet (an update's)
+        self.seats = Seats(self)
 
     # -- reading --
     def registry(self) -> dict:
@@ -452,9 +498,11 @@ class LoraLibrary:
             name = engine_name(e, ident)
             eng = st.get(name)
             src, upd = e.get("source") or {}, e.get("update") or {}
-            state = ("absent" if eng is None else eng["state"]) if e.get("status") in SERVED else "not served"
+            unseated = "no seat" if st and e.get("kind") == "lora" else "absent"
+            state = (unseated if eng is None else eng["state"]) if e.get("status") in SERVED else "not served"
             idle = None if eng is None else eng.get("idle_s")
             rows.append({"id": ident, "status": e.get("status"), "kind": e.get("kind"), "load": e.get("load"), "about": e.get("about") or "",
+                         "strength": None if e.get("kind") == "ucen" else default_strength(e), "seated": eng is not None,
                          "source": {"type": src.get("type"), "repo": src.get("repo"), "subfolder": src.get("subfolder") or "",
                                     "format": src.get("format")},
                          "targets": e.get("targets") or "", "engine_bytes": e.get("engine_bytes"),
@@ -469,10 +517,13 @@ class LoraLibrary:
                          "looped": [an for an in aliases.get(ident, []) if reg["aliases"][an].get("looped") is True],   # (they serve NAME:looped too)
                          "update": {"available": bool(upd.get("available")), "latest": upd.get("latest"),
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
-        return {"registry": self.path, "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "adapters": rows}
+        seats = {"total": self.seats.capacity() if st else None,
+                 "used": sum(not v["hidden"] for v in st.values()) if st else None}
+        return {"registry": self.path, "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "seats": seats,
+                "adapters": rows}
 
     # -- aliases (the console's Aliases page) --
-    def _args(self) -> list:
+    def engine_args(self) -> list:
         if self._engine_args is not None:
             return list(self._engine_args)
         if self.engine is not None:
@@ -493,7 +544,7 @@ class LoraLibrary:
                 return value
             if isinstance(value, str) and value.isdigit() and int(value) > 0:
                 return int(value)
-        return _int_flag(self._args(), "--lora-r-cap", DEFAULT_R_CAP)
+        return _int_flag(self.engine_args(), "--lora-r-cap", DEFAULT_R_CAP)
 
     def _pool(self) -> tuple[dict[str, dict], list[dict]]:
         if self.engine is None or not hasattr(self.engine, "lora_command"):
@@ -509,7 +560,10 @@ class LoraLibrary:
         ads = list(al.get("adapters") or [])
         live = set(getattr(plan, "aliases", {}) or {}) if plan is not None else set()
         served = status in SERVED and (name in live if live else True)
-        return {"name": name, "adapters": ads, "weights": dict(al.get("weights") or {}), "display": al.get("display") or "",
+        weights = dict(al.get("weights") or {})
+        effective = {i: weights.get(i, default_strength(reg["adapters"][i])) for i in ads
+                     if reg["adapters"].get(i, {}).get("kind") == "lora"}
+        return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
                 "skills": list(al.get("skills") or []), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
@@ -616,7 +670,7 @@ class LoraLibrary:
                 errors.append(f"weights.{k}: outside [0, 4]")
                 continue
             w = float(v)
-            if w == 1.0:
+            if w == default_strength(e or {}):
                 continue
             if w > 1.5:
                 warnings.append(f"adapter {k!r}: weight {self._num_text(w)} is above 1.5 and may degrade output")
@@ -1020,10 +1074,15 @@ class LoraLibrary:
         return self.engine.lora_command(text, timeout)
 
     def load(self, ident: str) -> list[str]:
-        return self.cmd(f"LORA LOAD {self._name(ident)}")
+        name = self._name(ident)
+        with self.seats.hold(lambda: [name]):
+            return self.cmd(f"LORA LOAD {name}")
 
     def unload(self, ident: str) -> list[str]:
-        return self.cmd(f"LORA UNLOAD {self._name(ident)}")
+        name = self._name(ident)
+        if name not in self.seats.sync():
+            return [f"OK {name} holds no seat"]
+        return self.cmd(f"LORA UNLOAD {name}")
 
     def _name(self, ident: str) -> str:
         e = self.registry()["adapters"].get(ident)
@@ -1091,6 +1150,8 @@ class LoraLibrary:
         for k in ("revision", "subfolder", "file", "alias"):
             if spec.get(k) is not None and not isinstance(spec[k], str):
                 raise Refused(f"{k}: a string")
+        strength = 1.0 if spec.get("strength") is None else _number(spec["strength"], "strength")
+        about = "" if spec.get("about") is None else _about(spec["about"])
         sub, file = (spec.get("subfolder") or "").strip("/"), spec.get("file") or ""
         if ".." in sub.split("/") or "/" in file or (file and not file.endswith(".gguf")):
             raise Refused("subfolder or file: a repo path without '..'; file is a .gguf name")
@@ -1102,7 +1163,7 @@ class LoraLibrary:
         alias = spec.get("alias") or self._alias_for(reg, ident)
         if not NAME.fullmatch(alias) or alias in reg["aliases"]:
             raise Refused(f"alias {alias!r}: a free alias name")
-        return self.start("add", ident, lambda step: self._add(ident, repo, spec.get("revision"), sub, file, alias, step))
+        return self.start("add", ident, lambda step: self._add(ident, repo, spec.get("revision"), sub, file, alias, step, strength, about))
 
     @staticmethod
     def _alias_for(reg: dict, ident: str) -> str:
@@ -1221,19 +1282,28 @@ class LoraLibrary:
         plan = parse_plan(adapters, aliases)
         kv = {**self._kv(), **(new_kv or {})}
         if self._replan is not None:
-            self._replan(plan, kv)
+            with self.seats.cv:                   # a request reads one table for its adapters and its mask
+                self._replan(plan, kv)
 
-    def _wait_bit(self, name: str, step, timeout: float = 20.0) -> None:
-        """The engine's INFO `lora=` lists `name` (it prints it after ADD); else it is written from the LORA status."""
-        end = time.monotonic() + timeout
-        while time.monotonic() < end:
-            if name in str((getattr(self.engine, "info", None) or {}).get("lora") or "").replace(":", ",").split(","):
-                return
-            time.sleep(0.2)
-        st = self.status()
-        if name not in st:
-            raise RuntimeError(f"the engine does not list {name} after ADD")
-        self.engine.info["lora"] = info_lora(st)
+    # -- seating (serve.engine.lora_seats calls these) --
+    def kv_flags(self) -> dict:
+        """engine name -> whether the adapter changes the K/V."""
+        return {**self._kv(), **self._file_kv}
+
+    def add_engine(self, name: str) -> None:
+        """`LORA ADD` the adapter the engine knows as `name` (pinned when the registry says so)."""
+        entry = next((e for i, e in self.registry()["adapters"].items() if engine_name(e, i) == name), None)
+        if name not in self.files:
+            if entry is None or not entry.get("path"):
+                raise ValueError(f"no file for adapter {name}")
+            self._converted(name, entry["path"])
+        self._add_engine(name, self.files[name], name in self._pin_next or bool(entry and entry.get("load") == "pinned"))
+
+    def _converted(self, name: str, peft) -> Path:
+        """The engine's file of a registry adapter (at strength 1.0), remembered under its engine name."""
+        efile, self._file_kv[name] = self._convert(Adapter(name, "lora", str(peft), 1.0), self._geometry(), Path(self.cache))
+        self.files[name] = str(efile)
+        return efile
 
     def _add_engine(self, name: str, file: str, pinned: bool) -> int:
         reply = self.cmd(f"LORA ADD {name} {file}" + (" pin" if pinned else ""), 300.0)
@@ -1241,12 +1311,6 @@ class LoraLibrary:
         if not m:
             raise RuntimeError(f"LORA ADD answered {reply!r}, no bit")
         return int(m.group(1))
-
-    def _retire(self, name: str) -> None:
-        try:
-            self.cmd(f"LORA RETIRE {name}", 60.0)
-        except (OSError, ValueError, RuntimeError, TimeoutError):
-            pass
 
     def _discard(self, peft: Path) -> None:
         """Remove the dirs a failed operation made (the PEFT dir, and the GGUF dir beside a converted one)."""
@@ -1269,42 +1333,43 @@ class LoraLibrary:
         new = f"{ident}.{sha[:8]}"
         peft, files = self._stage(ident, src["repo"], sha, src.get("subfolder") or "", src.get("file") or "", step,
                                  float(e.get("strength", 1.0)), bool(e.get("rslora")))
-        added = switched = False
+        switched = False
         try:
             step("converting for the engine")
-            efile, kv = self._convert(Adapter(new, "lora", str(peft), float(e.get("strength", 1.0))), self._geometry(), Path(self.cache))
+            efile = self._converted(new, peft)
+            kv = {new: self._file_kv[new]}
             step(f"adding {new} to the engine")
-            self._add_engine(new, str(efile), e.get("load") == "pinned")
-            added = True
-            self._wait_bit(new, step)
-            canary = f"canary-{ident}-{sha[:8]}"
-            trial = copy.deepcopy(reg)
-            trial["adapters"][ident].update(engine_name=new, path=str(peft))
-            trial["aliases"][canary] = {"adapters": [ident], "hidden": True, "status": "live"}
-            self._install(trial, {new: kv})
-            switched = True
-            self._canary(canary, self._base_alias(reg), bool((e.get("canary") or {}).get("allow_same")), step)
+            if e.get("load") == "pinned":
+                self._pin_next.add(new)
+            with self.seats.hold(lambda: [new]):
+                canary = f"canary-{ident}-{sha[:8]}"
+                trial = copy.deepcopy(reg)
+                trial["adapters"][ident].update(engine_name=new, path=str(peft))
+                trial["aliases"][canary] = {"adapters": [ident], "hidden": True, "status": "live"}
+                self._install(trial, kv)
+                switched = True
+                self._canary(canary, self._base_alias(reg), bool((e.get("canary") or {}).get("allow_same")), step)
 
-            def promote(r):
-                t = r["adapters"][ident]
-                t.update(engine_name=new, path=str(peft), engine_bytes=efile.stat().st_size, checked=utc()[:10],
-                         previous={"revision": src.get("revision"), "path": e.get("path"), "engine_name": old},
-                         update={"latest": sha, "available": False, "checked_at": utc(), "error": None})
-                t["source"] = {**t["source"], "revision": sha, "files": files}
-            step("writing the registry and switching the alias table")
-            self._install(self._write(promote), {new: kv})
+                def promote(r):
+                    t = r["adapters"][ident]
+                    t.update(engine_name=new, path=str(peft), engine_bytes=efile.stat().st_size, checked=utc()[:10],
+                             previous={"revision": src.get("revision"), "path": e.get("path"), "engine_name": old},
+                             update={"latest": sha, "available": False, "checked_at": utc(), "error": None})
+                    t["source"] = {**t["source"], "revision": sha, "files": files}
+                step("writing the registry and switching the alias table")
+                self._install(self._write(promote), kv)
         except BaseException as ex:
             if switched:
                 self._install(reg, {})
-            if added:
-                self._retire(new)
+            self.seats.retire(new)
             self._discard(peft)
             self._record_error(ident, str(ex))
             raise
         step(f"retiring {old}")
-        self._retire(old)
+        self.seats.retire(old)
 
-    def _add(self, ident: str, repo: str, sha: str | None, sub: str, file: str, alias: str, step) -> None:
+    def _add(self, ident: str, repo: str, sha: str | None, sub: str, file: str, alias: str, step,
+             strength: float = 1.0, about: str = "") -> None:
         if not sha:
             step("resolving the repo head")
             sha = self._http(f"https://huggingface.co/api/models/{repo}").get("sha")
@@ -1313,37 +1378,38 @@ class LoraLibrary:
         reg = self.registry()
         if ident in reg["adapters"] or alias in reg["aliases"]:
             raise RuntimeError(f"{ident} or {alias} was added meanwhile")
-        peft, files = self._stage(ident, repo, sha, sub, file, step)
-        added = switched = False
+        peft, files = self._stage(ident, repo, sha, sub, file, step, strength)
+        # a name the engine may still hold (a removed adapter of this id) is not reused: it can hold other weights
+        name = f"{ident}.{sha[:8]}" if ident in self.files or ident in self.status() else ident
+        switched = False
         try:
             step("converting for the engine")
-            efile, kv = self._convert(Adapter(ident, "lora", str(peft), 1.0), self._geometry(), Path(self.cache))
-            step(f"adding {ident} to the engine")
-            self._add_engine(ident, str(efile), False)
-            added = True
-            self._wait_bit(ident, step)
+            efile = self._converted(name, peft)
+            kv = {name: self._file_kv[name]}
+            step(f"adding {name} to the engine")
             entry = {"status": "testing", "kind": "lora", "load": "lazy",
                      "source": {"type": "hf", "repo": repo, "revision": sha, "subfolder": sub, "format": "gguf" if file else "peft",
                                 **({"file": file} if file else {}), "files": files},
-                     "path": str(peft), "strength": 1.0, "engine_bytes": efile.stat().st_size, "reason": "added from the LoRA page",
-                     "about": "", "notes": "", "checked": utc()[:10], "update": {"latest": sha, "checked_at": utc(), "available": False}}
+                     "path": str(peft), "strength": strength, "engine_bytes": efile.stat().st_size, "reason": "added from the LoRA page",
+                     "about": about, "notes": "", "checked": utc()[:10], "update": {"latest": sha, "checked_at": utc(), "available": False},
+                     **({"engine_name": name} if name != ident else {})}
             al = {"adapters": [ident], "hidden": True, "display": alias, "purpose": "testing", "status": "testing",
                   "routing_mode": "manual", "auto_eligible": "no", "about": "", "trigger": "", "guard": "", "defaults": {}, "looped": False, "prefill": "base"}
-            trial = copy.deepcopy(reg)
-            trial["adapters"][ident], trial["aliases"][alias] = entry, al
-            self._install(trial, {ident: kv})
-            switched = True
-            self._canary(alias, self._base_alias(reg), False, step)
+            with self.seats.hold(lambda: [name]):
+                trial = copy.deepcopy(reg)
+                trial["adapters"][ident], trial["aliases"][alias] = entry, al
+                self._install(trial, kv)
+                switched = True
+                self._canary(alias, self._base_alias(reg), False, step)
 
-            def put(r):
-                r["adapters"][ident], r["aliases"][alias] = entry, al
-            step("writing the registry")
-            self._write(put)
+                def put(r):
+                    r["adapters"][ident], r["aliases"][alias] = entry, al
+                step("writing the registry")
+                self._write(put)
         except BaseException:
             if switched:
                 self._install(reg, {})
-            if added:
-                self._retire(ident)
+            self.seats.retire(name)
             self._discard(peft)
             raise
 
