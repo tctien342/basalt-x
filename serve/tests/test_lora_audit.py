@@ -124,6 +124,20 @@ class Verdict(Base):
         self.assertTrue(any("FP8" in w for w in v["warnings"]))
         self.assertTrue(any("no license" in w for w in v["warnings"]))
 
+    def test_another_models_adapter_is_named_first_when_refused(self):
+        fn = "Qwen/Qwen3.8-Flash-Next"
+        t = self.adapter_tensors()
+        key = next(k for k in t if k.endswith("lora_A.weight"))
+        t[key] = t[key][:, :-1]                                             # Qwen4's widths are not this model's
+        write_adapter(self.tmp / "other", t)
+        v = A.audit(self.tmp / "other", self.pack, expected_base=fn)
+        self.assertFalse(v["ok"])
+        self.assertEqual(v["errors"][0], f"this adapter is for Qwen/Qwen4-35B-A3B; the model here is {fn}")
+        for base in ("Qwen/Qwen4-35B-A3B-FP8", "/content/work/train"):       # the model's own copy, a training path: not named
+            write_adapter(self.tmp / "own", t, base_model_name_or_path=base)
+            errors = A.audit(self.tmp / "own", self.pack, expected_base="Qwen/Qwen4-35B-A3B")["errors"]
+            self.assertFalse(any("this adapter is for" in e for e in errors), errors)
+
     def test_outlier_module_is_flagged_above_three_times_the_median(self):
         t = self.adapter_tensors(layers=(0, 1, 2), kinds=["attn_gate"])
         # three in_proj_z modules; make layer 2's delta 12x larger than the others

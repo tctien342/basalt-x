@@ -286,8 +286,9 @@ class RawRoutes:
         if self.svc.notes is None:
             return self._json(404, {"error": {"message": "this model has no notes (--mini-tools-notes)"}})
         texts, layer, pool = req.get("texts"), req.get("layer", self.svc.notes_embed_layer), req.get("pool", self.svc.notes_embed_pool)
-        if not isinstance(texts, list) or not 1 <= len(texts) <= 16 or not all(isinstance(t, str) and 1 <= len(t) <= notes.MAX_NOTE for t in texts):
-            raise ValueError(f"texts: 1-16 strings of 1-{notes.MAX_NOTE} characters")
+        longest = notes.MAX_TITLE + 2 + notes.MAX_NOTE      # what a note's vector embeds: "title. text" (reembed sends that)
+        if not isinstance(texts, list) or not 1 <= len(texts) <= 16 or not all(isinstance(t, str) and 1 <= len(t) <= longest for t in texts):
+            raise ValueError(f"texts: 1-16 strings of 1-{longest} characters")
         if type(layer) is not int or layer < 0 or pool not in notes.TEMPLATE_TAG:
             raise ValueError("layer: a whole number >= 0 (0 = the last); pool: last or mean")
         self.svc.load()

@@ -169,9 +169,10 @@ def mini_python(text: str) -> dict:
     return {k.replace("-", "_"): v for k, v in {**MINI_PYTHON_DEFAULTS, **value}.items()}
 
 
-MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "dream": dict}
+MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "near": float,
+                   "dream": dict}
 MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 16, "pool": "mean", "fusion": "sum",
-                       "weight": 0.7, "max-notes": 5000, "dream": None}   # the retrieval eval's pick: sum fusion, vector share 0.7 (gates/notes_eval.py); the layer: the W0 probe on Qwen4 (labelled note pairs, mean pool) found layer 16 best, d' 3.23 (layer 20: 3.07, layer 32: 2.60)
+                       "weight": 0.7, "max-notes": 5000, "near": 0.72, "dream": None}   # the retrieval eval's pick: sum fusion, vector share 0.7 (gates/notes_eval.py); the layer: the W0 probe on Qwen4 (labelled note pairs, mean pool) found layer 16 best, d' 3.23 (layer 20: 3.07, layer 32: 2.60); `near`: notes.NEAR_HINT, that probe's cut (another model or layer needs its own)
 
 
 DREAM_DEFAULTS = {"window": "01:00-06:00", "tz": "Asia/Ho_Chi_Minh", "idle-min": 20}
@@ -203,7 +204,8 @@ def dream_config(value: dict) -> dict:
 
 def mini_notes(text: str) -> dict:
     """--mini-tools-notes: the note store's settings as a JSON object, defaults filled in, keys with underscores. `layer`:
-    the engine's embed layer (0 = the last), `pool`: last or mean, `fusion`: rrf or sum, `weight`: the vector share of sum."""
+    the engine's embed layer (0 = the last), `pool`: last or mean, `fusion`: rrf or sum, `weight`: the vector share of sum,
+    `near`: the cosine from which two notes are near (the page hint and the dream's cross-category pairs)."""
     try:
         value = json.loads(text)
     except ValueError as e:
@@ -220,8 +222,8 @@ def mini_notes(text: str) -> dict:
     if value.get("pool", "last") not in ("last", "mean") or value.get("fusion", "rrf") not in ("rrf", "sum"):
         raise argparse.ArgumentTypeError('"pool": last or mean; "fusion": rrf or sum')
     if value.get("layer", 0) < 0 or value.get("max-notes", 1) < 1 or not 0 <= value.get("weight", 0.5) <= 1 \
-            or not value.get("path", "x").strip():
-        raise argparse.ArgumentTypeError('"layer" >= 0, "max-notes" >= 1, "weight" 0-1, "path" not empty')
+            or not value.get("path", "x").strip() or not 0 < value.get("near", 0.5) <= 1:
+        raise argparse.ArgumentTypeError('"layer" >= 0, "max-notes" >= 1, "weight" 0-1, "near" above 0 to 1, "path" not empty')
     if value.get("dream") is not None:
         value["dream"] = dream_config(value["dream"])
     return {k.replace("-", "_"): v for k, v in {**MINI_NOTES_DEFAULTS, **value}.items()}

@@ -563,7 +563,7 @@ def notes_of(a, svc):
     cfg = a.mini_tools_notes
     svc.notes_embed_layer, svc.notes_embed_pool = cfg["layer"], cfg["pool"]
     store = Notes(cfg["path"], svc.notes_embed, cfg["fusion"], cfg["weight"], cfg["max_notes"],
-                  count_tokens=lambda text: len(svc.tok.encode(text, parse_special=False)))
+                  count_tokens=lambda text: len(svc.tok.encode(text, parse_special=False)), near=cfg["near"])
     problem = store.problem()
     if problem:
         print(tagged("warning", f"mini tools: notes are off: {problem}"), flush=True)

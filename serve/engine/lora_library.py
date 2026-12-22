@@ -157,8 +157,8 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
         if e.get("status") not in SERVED:
             continue
         name = names[ident] = engine_name(e, ident)
-        if e.get("kind") == "ucen":
-            adapters[name] = {"kind": "ucen"}
+        if e.get("kind") == "ucen":      # a direction built into the pack has no path; a separate artifact names its file
+            adapters[name] = {"kind": "ucen", **({"path": e["path"]} if e.get("path") else {})}
         else:
             if not e.get("path"):
                 raise AdapterError(f"registry adapter {ident}: no path")
@@ -255,12 +255,18 @@ def base_alias_name(reg: dict) -> str | None:
         or next(iter(reg.get("aliases", {})), None)
 
 
+def protected_name(reg: dict, name: str) -> bool:
+    """A reserved alias: Qwen4's own (PROTECTED_ALIASES), or `<base alias minus -base>-uncen` of the registry's model."""
+    base = base_alias_name(reg)
+    return name in PROTECTED_ALIASES or (base is not None and name == f"{base.removesuffix('-base')}-uncen")
+
+
 def alias_protection(reg: dict, name: str) -> str | None:
     """Why the Aliases page may not edit or delete `name` (None: it may): base/internal/canary/hidden aliases stay as they are."""
     al = reg.get("aliases", {}).get(name)
     if al is None:
         return None
-    if name in PROTECTED_ALIASES:
+    if protected_name(reg, name):
         return "a protected base alias"
     if name == base_alias_name(reg):
         return "the model's base alias"
@@ -543,7 +549,7 @@ class LoraLibrary(Edits):
                                     "checked_at": upd.get("checked_at"), "error": upd.get("error")}})
         seats = {"total": self.seats.capacity() if st else None,
                  "used": sum(not v["hidden"] for v in st.values()) if st else None}
-        return {"registry": self.path, "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "seats": seats,
+        return {"registry": self.path, "base_repo": (reg.get("base") or {}).get("repo") or "", "engine_up": bool(st), "checked_at": self.checked_at, "operation": self.operation, "seats": seats,
                 "adapters": rows}
 
     # -- aliases (the console's Aliases page) --
@@ -637,7 +643,7 @@ class LoraLibrary(Edits):
             errors.append('name: letters, digits, "-", "_" or "."')
         elif creating:
             base = base_alias_name(reg)
-            if name in PROTECTED_ALIASES or (base and name == base) or name.startswith("canary-"):
+            if protected_name(reg, name) or (base and name == base) or name.startswith("canary-"):
                 errors.append(f"name {name!r}: a reserved base/internal/canary alias")
             elif name in reg["aliases"]:
                 errors.append(f"name {name!r}: an alias with this name already exists")
@@ -1209,7 +1215,8 @@ class LoraLibrary(Edits):
         if fetch is None or audit is None:
             from serve.engine import lora_audit
             fetch = fetch or lora_audit.fetch
-            audit = audit or (lambda d, strength=1.0: lora_audit.audit(d, self._pack() if self._pack else None, strength=strength))
+            audit = audit or (lambda d, strength=1.0: lora_audit.audit(d, self._pack() if self._pack else None, strength=strength,
+                                                                        expected_base=(self.registry().get("base") or {}).get("repo")))
         if gguf is None:
             from serve.engine import lora_gguf
             gguf = lambda f, dest, geometry, rslora: lora_gguf.convert(f, dest, geometry, rslora=rslora)

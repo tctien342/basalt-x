@@ -260,9 +260,11 @@ def expected_dims(pack: Pack | None, layer: int, mod: str):
 
 
 def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: int = L.MAX_RANK, license: str | None = None,
-          base_model: str | None = None) -> dict:
+          base_model: str | None = None, expected_base: str | None = None) -> dict:
     """The verdict on the adapter directory `adir` (adapter_config.json + adapter_model.safetensors). `pack`: the model's `Pack` (shapes and norms;
-    without it only what the files themselves show is checked). `license`/`base_model`: what the repo's API gave, recorded in the verdict."""
+    without it only what the files themselves show is checked). `license`/`base_model`: what the repo's API gave, recorded in the verdict.
+    `expected_base`: the model's Hugging Face repo (the registry's `base`): an adapter trained on another base is warned about, and a
+    refused one says so first."""
     adir = Path(adir)
     errors, warnings = [], []
     v = {"audit_version": AUDIT_VERSION, "dir": str(adir), "errors": errors, "warnings": warnings, "license": license}
@@ -302,11 +304,12 @@ def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: in
     if isinstance(r, int) and not isinstance(r, bool) and r > rank_cap:
         errors.append(f"rank {r} is above the engine cap {rank_cap}")
     v["base_model"] = base
+    org, _, model = (expected_base or "").rpartition("/")
     v["fp8_trained"] = bool(base and "fp8" in str(base).lower())
     if v["fp8_trained"]:
         warnings.append(f"trained on an FP8 base ({base}): status testing until the canary is clean")
-    elif base and not re.fullmatch(r"(?:unsloth|Qwen)/Qwen4-35B-A3B", str(base)):
-        warnings.append(f"base model {base!r} is not the plain Qwen4-35B-A3B")
+    elif base and model and not re.fullmatch(rf"(?:unsloth|{re.escape(org)})/{re.escape(model)}", str(base)):
+        warnings.append(f"base model {base!r} is not the plain {model}")
     if not license:
         warnings.append("no license recorded")
     # -- the safetensors header
@@ -416,6 +419,9 @@ def audit(adir, pack: Pack | None = None, *, strength: float = 1.0, rank_cap: in
     v["norms"] = _norms(loaded, mods, pack, cfg, strength, errors, warnings) if scale is not None else None
     # -- what this engine runs (the converter's own acceptance)
     v["engine"] = _engine(adir, strength, geometry, errors, warnings)
+    # a repo id of another model (its own quantized or FP8 copies keep the name's start); a local training path says nothing
+    if errors and model and base and str(base).count("/") == 1 and not str(base).split("/")[1].lower().startswith(model.lower()):
+        errors.insert(0, f"this adapter is for {base}; the model here is {expected_base}")
     return _finish(v)
 
 

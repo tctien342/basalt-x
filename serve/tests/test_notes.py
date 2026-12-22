@@ -613,6 +613,9 @@ class Cross(unittest.TestCase):
         self.assertEqual([c for *_, c in pairs], sorted((c for *_, c in pairs), reverse=True))
         self.assertEqual(s.cross_pairs(limit=1), pairs[:1])
         self.assertEqual(s.cross_pairs(min_cos=0.999), [(1, 5, 1.0)])
+        s.near = 0.999                                          # the store's own cut (--mini-tools-notes "near")
+        self.assertEqual(s.cross_pairs(), [(1, 5, 1.0)])
+        s.near = notes.NEAR_HINT
         s.apply([{"op": "delete", "id": "c#5", "why": "x"}], batch="d")                # a deleted note is no pair
         self.assertEqual([(a, b) for a, b, _ in s.cross_pairs()], [(1, 3)])
 
@@ -699,10 +702,11 @@ class Config(unittest.TestCase):
     def test_defaults_and_errors(self):
         self.assertEqual(mini_notes("{}")["path"], "/root/Strata/basalt-state/notes/notes.sqlite")
         d = mini_notes("{}")
-        self.assertEqual((d["layer"], d["pool"], d["fusion"], d["weight"]), (16, "mean", "sum", 0.7))
+        self.assertEqual((d["layer"], d["pool"], d["fusion"], d["weight"], d["near"]), (16, "mean", "sum", 0.7, notes.NEAR_HINT))
+        self.assertEqual(mini_notes('{"near": 0.75}')["near"], 0.75)
         cfg = mini_notes('{"layer": 30, "pool": "last", "max_notes": 10}')
         self.assertEqual((cfg["layer"], cfg["pool"], cfg["max_notes"], cfg["fusion"]), (30, "last", 10, "sum"))
-        for bad in ('[]', '{"nope": 1}', '{"pool": "first"}', '{"layer": "x"}', '{"weight": 2}', '{"max-notes": 0}', 'x'):
+        for bad in ('[]', '{"nope": 1}', '{"pool": "first"}', '{"layer": "x"}', '{"weight": 2}', '{"max-notes": 0}', '{"near": 0}', '{"near": 2}', 'x'):
             with self.subTest(bad=bad), self.assertRaises(Exception):
                 mini_notes(bad)
         args = build_parser().parse_args(["--mini-tools-helper", "--mini-tools-notes", "{}"])
@@ -941,7 +945,10 @@ class Embedding(unittest.TestCase):
         svc.notes = store(svc.notes_embed)
         status, body = post({"texts": ["one", "two", "three"], "layer": 20, "pool": "mean", "model": "any-alias"})
         self.assertEqual((status, body["model"], body["dim"], len(body["vectors"])), (200, "abc123:mean:20:v1:raw1", DIM, 3))
-        for bad in ({"texts": []}, {"texts": [""]}, {"texts": ["x"] * 17}, {"texts": ["x"], "pool": "first"}, {"texts": ["x"], "layer": -1}):
+        # the longest text a re-embed sends is a full title and a full note ("title. text"); one character more is refused
+        longest = notes._etext("t" * notes.MAX_TITLE, "x" * notes.MAX_NOTE)
+        self.assertEqual(post({"texts": [longest]})[0], 200)
+        for bad in ({"texts": []}, {"texts": [""]}, {"texts": ["x"] * 17}, {"texts": [longest + "x"]}, {"texts": ["x"], "pool": "first"}, {"texts": ["x"], "layer": -1}):
             with self.subTest(bad=bad):
                 self.assertEqual(post(bad)[0], 400)
 

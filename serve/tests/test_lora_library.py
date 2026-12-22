@@ -68,6 +68,21 @@ class Expansion(unittest.TestCase):
         plan = lora.parse_plan(adapters, aliases)
         self.assertEqual(plan.aliases["fam-multi"].weights, (("multi.bbbbbbbb", 1.5),))
 
+    def test_ucen_artifact_path_reaches_the_plan(self):
+        reg = registry()                                    # Qwen4's direction is in the pack: no path
+        self.assertEqual(ll.expand_registry(reg)[0]["ucen"], {"kind": "ucen"})
+        reg["adapters"]["ucen"]["path"] = "/m/ucen.f32le"   # Flash-Next's is a separate file
+        self.assertEqual(lora.parse_plan(*ll.expand_registry(reg)).ucen.path, "/m/ucen.f32le")
+
+    def test_uncen_alias_of_the_base_is_protected(self):
+        reg = registry()                                    # base fam-base: fam-uncen is reserved
+        self.assertEqual(ll.alias_protection(reg, "fam-uncen"), "a protected base alias")
+        self.assertIsNone(ll.alias_protection(reg, "fam-multi"))
+        fn = {"aliases": {"qwen3.8-flash-next": {"status": "live", "adapters": []},
+                          "qwen3.8-flash-next-uncen": {"status": "live", "adapters": ["ucen"]}}}
+        self.assertEqual(ll.alias_protection(fn, "qwen3.8-flash-next"), "the model's base alias")
+        self.assertEqual(ll.alias_protection(fn, "qwen3.8-flash-next-uncen"), "a protected base alias")
+
     def test_live_alias_of_unserved_adapter_refused(self):
         reg = registry()
         reg["aliases"]["fam-multi"]["adapters"] = ["plan"]
@@ -730,6 +745,7 @@ class Flows(unittest.TestCase):
     def test_describe_and_load(self):
         d = self.lib.describe()
         rows = {r["id"]: r for r in d["adapters"]}
+        self.assertEqual(d["base_repo"], "b/b")                  # what the console searches adapters of
         self.assertTrue(d["engine_up"])
         self.assertEqual(rows["multi"]["engine"]["state"], "loaded")
         self.assertEqual(rows["multi"]["engine"]["vram_bytes"], 1048576)

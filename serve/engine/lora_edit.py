@@ -194,7 +194,7 @@ class Edits:
                            if users else f"{ident}: no alias uses it; send no \"aliases\"", users)
         for n in users:       # an alias that is not served is nobody's base: it goes unless its name is reserved
             why = ll.alias_protection(reg, n) if reg["aliases"][n].get("status") in ll.SERVED else \
-                "a protected base alias" if n in ll.PROTECTED_ALIASES else None
+                "a protected base alias" if ll.protected_name(reg, n) else None
             if why:
                 raise ll.Conflict(f"{ident}: alias {n!r} is {why} and cannot be deleted", users)
         return users

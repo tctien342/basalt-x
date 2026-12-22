@@ -63,7 +63,7 @@ INBOX_STATUS = (PENDING, ACCEPTED, MERGED, REJECTED, DISMISSED)
 CANDIDATES = 50             # keyword hits and vector neighbours kept per query before fusing
 REEMBED = 8                 # stale notes re-embedded per search
 SIMILAR = 0.95              # cosine from which a new note is "similar" to a live note of its category: not saved
-NEAR_HINT = 0.72            # cosine from which two live notes are "near" (page hint, cross-category pass); W0 probe on Qwen4 (36 labelled note pairs, mean pool, layer 16: duplicates >= 0.765, non-duplicates <= 0.867, best cut 0.724, balanced accuracy 0.979); re-measure after a model or layer change
+NEAR_HINT = 0.72            # cosine from which two live notes are "near" (page hint, cross-category pass); W0 probe on Qwen4 (36 labelled note pairs, mean pool, layer 16: duplicates >= 0.765, non-duplicates <= 0.867, best cut 0.724, balanced accuracy 0.979); re-measure after a model or layer change (`near` in --mini-tools-notes)
 NEAR_DOTS = 50_000          # dot products one uncached near-hint pass may spend; a category over what is left gets no hint
 CROSS_DOTS = 500_000        # dot products one cross-category pass may spend; an embed model over what is left is left out
 CROSS_PAIRS = 60            # pairs one cross-category pass returns (highest cosine first)
@@ -329,8 +329,9 @@ class Notes:
     its words until it is embedded. `count_tokens(text) -> int` sizes the global block (default: 3 characters a token)."""
 
     def __init__(self, path: str, embed, fusion: str = "rrf", weight: float = 0.5, max_notes: int = MAX_NOTES,
-                 count_tokens=None):
+                 count_tokens=None, near: float = NEAR_HINT):
         self.path, self.embed, self.fusion, self.weight, self.max_notes = path, embed, fusion, weight, max_notes
+        self.near = near                    # the cosine from which two live notes are near (the embed model's own cut)
         self.count_tokens = count_tokens or (lambda t: (len(t) + 2) // 3)
         self.lock = threading.Lock()        # one writer in this process (other processes wait on SQLite's own lock)
         self.on_inbox = None                # callable: woken after take_notes queued a note for the curator (the server's curator)
@@ -1640,10 +1641,11 @@ class Notes:
                 if not (skip and skip(a, b)):
                     yield a, b, math.sumprod(vecs[a], vecs[b])
 
-    def cross_pairs(self, min_cos: float = NEAR_HINT, limit: int = CROSS_PAIRS) -> list[tuple[int, int, float]]:
+    def cross_pairs(self, min_cos: float | None = None, limit: int = CROSS_PAIRS) -> list[tuple[int, int, float]]:
         """[(note id, note id, cosine)], highest first, at most `limit`: pairs of live notes in DIFFERENT categories, same
-        embed model, cosine >= `min_cos`, from the stored vectors. Spends at most CROSS_DOTS dot products, the smaller embed
+        embed model, cosine >= `min_cos` (default `near`), from the stored vectors. Spends at most CROSS_DOTS dot products, the smaller embed
         models first; a model that would not fit what is left is left out."""
+        min_cos = self.near if min_cos is None else min_cos
         out, budget = [], CROSS_DOTS
         with closing(self._db()) as db:
             models = db.execute("SELECT model FROM notes WHERE deleted IS NULL AND vec IS NOT NULL GROUP BY model "
@@ -1669,7 +1671,7 @@ class Notes:
 
     def _near(self) -> dict:
         """{note id: {"id", "title", "score"}}: per live note whose closest other live note of the same category and embed
-        model has cosine >= NEAR_HINT. Cached under (stamp, per category and model the count of vectors), so an unchanged
+        model has cosine >= `near`. Cached under (stamp, per category and model the count of vectors), so an unchanged
         store costs one small query; a category that would not fit the NEAR_DOTS budget is left out (no hint)."""
         with closing(self._db()) as db:
             key = (db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0],
@@ -1697,7 +1699,7 @@ class Notes:
                             if x not in best or cos > best[x][0]:
                                 best[x] = (cos, y)
                     for x, (cos, y) in best.items():
-                        if cos >= NEAR_HINT:
+                        if cos >= self.near:
                             out[group[x][0]] = {"id": display_id(cat, group[y][0]), "title": group[y][1], "score": round(cos, 3)}
                 self._near_cache = (key, out)
                 return out
