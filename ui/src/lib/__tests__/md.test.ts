@@ -6,7 +6,7 @@ import { expect, test } from "bun:test"
 import * as fs from "node:fs"
 import { join } from "node:path"
 
-import { createView, inline, parse, renderMarkdown, safeUrl } from "@/lib/md"
+import { createView, inline, parse, render, renderMarkdown, safeUrl } from "@/lib/md"
 
 const html = (text: unknown) => renderMarkdown(String(text ?? ""), document)
 const all = (root: Element) => [root, ...Array.from(root.querySelectorAll("*"))]
