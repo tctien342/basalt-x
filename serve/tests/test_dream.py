@@ -1,5 +1,5 @@
 """The nightly dream (serve/dream.py): window/tz/once-per-night, busy, ops applied under one batch, invalid or refused
-answers, cancel by an arriving request, the mistakes and global steps, the undo and reembed CLIs. A temp store with a fake embed and a
+answers, cancel by an arriving request, the tags and global steps, the undo and reembed CLIs. A temp store with a fake embed and a
 fake `ask`; no engine, no HTTP."""
 from __future__ import annotations
 
@@ -193,7 +193,7 @@ class Steps(unittest.TestCase):
         summary, out = quiet(d.run)
         self.assertEqual(summary["applied"], {"merge": 1, "describe": 1})
         self.assertEqual((summary["notes_before"], summary["notes_after"]), (3, 2))
-        self.assertEqual(summary["done"], ["taxonomy", "category proj"])
+        self.assertEqual(summary["done"], ["taxonomy", "category proj", "tags"])
         self.assertIn(f"[server] notes dream {summary['run']}:", out)
         with open(os.path.join(os.path.dirname(s.path), "dream.jsonl")) as f:
             line = json.loads(f.read().splitlines()[-1])
@@ -209,7 +209,7 @@ class Steps(unittest.TestCase):
         s = seeded(item("a", "alpha one"), item("a", "beta two"), item("b", "gamma three"), item("b", "delta four"))
 
         def reply(goal, messages):
-            if "fix the category structure" in goal:
+            if "fix the category structure" in goal or "tidy the tags" in goal:
                 return {"ops": []}
             if "`a`" in goal:
                 return "not json at all"
@@ -221,7 +221,7 @@ class Steps(unittest.TestCase):
 
         summary, _ = quiet(make(s, Fake(reply)).run)
         self.assertEqual(summary["skipped"], ["category a: answer is not the expected JSON"])
-        self.assertEqual(summary["done"], ["taxonomy", "category b"])
+        self.assertEqual(summary["done"], ["taxonomy", "category b", "tags"])
         self.assertEqual(summary["applied"], {"describe": 1})
         self.assertEqual(summary["refused"], {"delete": 2, "add": 1})
         self.assertEqual(len(s.dump()), 4)
@@ -235,23 +235,31 @@ class Steps(unittest.TestCase):
         quiet(d.run, force=True)
         self.assertEqual(len(ask.calls), 1)                          # described now: skipped
 
-    def test_mistakes_step_grows_the_mistakes_category(self):
-        s = seeded(item("proj", "forgot to run the build before testing", "stale build", "mistake"),
-                   item("web", "css grid broke the layout once", "css grid", "mistake"),
-                   item("proj", "ordinary fact", "fact"))
+    def test_tags_step_merges_synonyms_tags_bare_notes_and_undoes(self):
+        s = seeded({**item("proj", "run the tests before pushing", "tests"), "tags": ["tests"]},
+                   {**item("web", "the css grid layout needs a gap", "grid"), "tags": ["testing"]},
+                   item("general", "rebase before opening a pull request", "rebase"),
+                   item("global", "answer in Vietnamese", "language", "pref"))
+        seen = []
 
         def reply(goal, messages):
-            if "grow the category `mistakes`" not in goal:
+            if "tidy the tags" not in goal:
                 return {"ops": []}
-            return {"ops": [{"op": "add", "category": "mistakes", "title": "build before testing", "kind": "mistake",
-                             "text": "Testing a stale build misleads; rebuild first."},
-                            {"op": "add", "category": "proj", "title": "wrong place", "text": "refused", "kind": "mistake"}]}
+            seen.extend(json.loads(line) for line in messages[1]["content"].split("\n")[1:])
+            return {"ops": [{"op": "retag", "from": "tests", "to": "testing"},
+                            {"op": "edit", "id": "general#3", "tags": ["git"]},
+                            {"op": "edit", "id": "general#3", "text": "changed"},           # never a text here
+                            {"op": "edit", "id": "proj#1", "tags": ["x"]}]}                 # has tags: not offered
 
         summary, _ = quiet(make(s, Fake(reply)).run)
-        self.assertEqual(summary["applied"], {"add": 1})
-        self.assertEqual(summary["refused"], {"add": 1})
-        self.assertEqual([n["title"] for n in s.dump("mistakes")], ["build before testing"])
-        self.assertEqual(len(s.dump("proj")) + len(s.dump("web")), 3)    # the sources stay
+        self.assertEqual([r for r in seen if "tag" in r], [{"tag": "testing", "notes": 1}, {"tag": "tests", "notes": 1}])
+        self.assertEqual([r["id"] for r in seen if "id" in r], ["general#3"])              # not the tagged, not global
+        e = step_of(summary, "tags")
+        self.assertEqual((e["applied"], e["refused"]), ({"retag": 1, "edit": 1}, {"edit": 2}))
+        self.assertEqual({n["id"]: n["tags"] for n in s.dump() if n["tags"]},
+                         {"proj#1": ["testing"], "web#2": ["testing"], "general#3": ["git"]})
+        quiet(dream.main, ["dream", "undo", s.path, summary["run"]])
+        self.assertEqual({n["id"]: n["tags"] for n in s.dump() if n["tags"]}, {"proj#1": ["tests"], "web#2": ["testing"]})
 
     def test_global_step_brings_an_oversized_global_under_target(self):
         words = lambda i: " ".join(f"r{i}w{j}" for j in range(130))
@@ -300,25 +308,25 @@ def step_of(summary, name):
 
 
 class Selection(unittest.TestCase):
-    def test_a_store_of_only_mistakes_gets_a_category_step(self):
-        s = seeded(item("mistakes", "run the build before testing", "build first", "mistake"),
-                   item("mistakes", "always run the build before you test", "build first again", "mistake"))
-        described(s, "mistakes")
+    def test_a_store_of_only_general_notes_gets_a_category_step(self):
+        s = seeded(item("general", "run the build before testing", "build first", "mistake"),
+                   item("general", "always run the build before you test", "build first again", "mistake"))
+        described(s, "general")
 
         def reply(goal, messages):
-            if "tidy the category `mistakes`" not in goal:
+            if "tidy the category `general`" not in goal:
                 return {"ops": []}
-            return {"ops": [{"op": "merge", "ids": ids_of(messages), "category": "mistakes", "title": "build first",
+            return {"ops": [{"op": "merge", "ids": ids_of(messages), "category": "general", "title": "build first",
                              "text": "run the build before testing", "kind": "mistake"}]}
 
         ask = Fake(reply)
         summary, _ = quiet(make(s, ask).run)
         self.assertEqual(summary["applied"], {"merge": 1})
         self.assertEqual([(e["name"], e["status"]) for e in summary["steps"]],
-                         [("taxonomy", "done"), ("duplicates", "skipped"), ("category mistakes", "done"),
-                          ("mistakes", "skipped"), ("global", "skipped")])
+                         [("taxonomy", "done"), ("duplicates", "skipped"), ("category general", "done"),
+                          ("tags", "skipped"), ("global", "skipped")])
         self.assertEqual(len(ask.calls), 2)
-        self.assertEqual(len(s.dump("mistakes")), 1)
+        self.assertEqual(len(s.dump("general")), 1)
         self.assertNotIn("nothing", summary)
 
     def test_a_store_of_only_global_gets_a_tidy_step_that_cannot_describe(self):
@@ -350,7 +358,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(summary["nothing"], "1 category with 1 note")
         self.assertEqual([(e["name"], e["status"], e["why"]) for e in summary["steps"]],
                          [("taxonomy", "skipped", "nothing to organise"), ("duplicates", "skipped", "no cross-category pairs"),
-                          ("category a", "skipped", "1 note, described"), ("mistakes", "skipped", "no stray mistake notes"),
+                          ("category a", "skipped", "1 note, described"), ("tags", "skipped", "no untagged note and fewer than 2 tags"),
                           ("global", "skipped", "global under target")])
         self.assertEqual((summary["calls"], summary["tokens_in"], summary["tokens_out"], summary["done"]), (0, 0, 0, []))
         g = seeded(item("global", "one rule", "rule", "pref"))
@@ -392,7 +400,7 @@ class Selection(unittest.TestCase):
         described(s, "lone")
         summary, _ = quiet(make(s).run)
         self.assertEqual([e["name"] for e in summary["steps"]],
-                         ["taxonomy", "duplicates", "category big", "category small", "category lone", "mistakes", "global"])
+                         ["taxonomy", "duplicates", "category big", "category small", "category lone", "tags", "global"])
         self.assertEqual(step_of(summary, "category lone")["status"], "skipped")
 
     def test_the_taxonomy_step_sees_no_note_text_and_may_only_rename_move_describe(self):
@@ -430,13 +438,13 @@ class StepLog(unittest.TestCase):
         self.assertTrue(all(set(e) == keys and e["ms"] >= 0 for e in summary["steps"]))
         self.assertEqual([(e["name"], e["status"]) for e in summary["steps"]],
                          [("taxonomy", "done"), ("duplicates", "skipped"), ("category a", "done"), ("category b", "failed"),
-                          ("mistakes", "skipped"), ("global", "skipped")])
+                          ("tags", "done"), ("global", "skipped")])
         a, b, tax = step_of(summary, "category a"), step_of(summary, "category b"), step_of(summary, "taxonomy")
         self.assertEqual((a["calls"], a["tokens_in"], a["tokens_out"], a["applied"], a["why"]), (1, 100, 7, {"describe": 1}, None))
         self.assertEqual((b["tokens_in"], b["tokens_out"], b["why"]), (50, 2, "answer is not the expected JSON"))
         self.assertEqual((tax["tokens_in"], tax["tokens_out"]), (10, 0))             # a missing usage counts 0
-        self.assertEqual((summary["calls"], summary["tokens_in"], summary["tokens_out"]), (3, 160, 9))
-        self.assertEqual(summary["done"], ["taxonomy", "category a"])
+        self.assertEqual((summary["calls"], summary["tokens_in"], summary["tokens_out"]), (4, 170, 9))
+        self.assertEqual(summary["done"], ["taxonomy", "category a", "tags"])
         self.assertEqual(summary["applied"], {"describe": 1})                         # the old keys stay
         self.assertEqual(summary["skipped"], ["category b: answer is not the expected JSON"])
         with open(os.path.join(os.path.dirname(s.path), "dream.jsonl")) as f:
@@ -517,7 +525,7 @@ class Cancel(unittest.TestCase):
         ask = Fake(lambda goal, messages: RuntimeError("HTTP 500") if "`a`" in goal else {"ops": []})
         summary, _ = quiet(make(s, ask).run)
         self.assertEqual(summary["skipped"], ["category a: ask failed: HTTP 500"])
-        self.assertEqual(summary["done"], ["taxonomy", "category b"])
+        self.assertEqual(summary["done"], ["taxonomy", "category b", "tags"])
         a = next(e for e in summary["steps"] if e["name"] == "category a")
         self.assertEqual((a["status"], a["why"], a["calls"]), ("failed", "ask failed: HTTP 500", 1))
         self.assertFalse(summary["cancelled"])
@@ -532,8 +540,11 @@ class Allowed(unittest.TestCase):
         self.assertFalse(ok({"op": "merge", "ids": ["a#4", "a#5"]}, "global", {"4"}))
         self.assertFalse(ok({"op": "add", "category": "a"}, "category", set()))
         self.assertFalse(ok({"op": "delete", "id": "a#4"}, "global", {"4"}))
-        self.assertFalse(ok({"op": "merge", "ids": ["a#4", "a#5"], "category": "a"}, "mistakes", {"4", "5"}))
-        self.assertTrue(ok({"op": "merge", "ids": ["a#4", "a#5"], "category": "mistakes"}, "mistakes", {"4", "5"}))
+        self.assertTrue(ok({"op": "retag", "from": "tests", "to": "testing"}, "tags", set()))
+        self.assertTrue(ok({"op": "edit", "id": "a#4", "tags": ["git"]}, "tags", {"4"}))
+        self.assertFalse(ok({"op": "edit", "id": "a#4", "tags": ["git"], "text": "x"}, "tags", {"4"}))
+        self.assertFalse(ok({"op": "edit", "id": "a#5", "tags": ["git"]}, "tags", {"4"}))
+        self.assertFalse(ok({"op": "retag", "from": "tests", "to": "testing"}, "category", set()))
         self.assertFalse(ok({"op": "edit", "id": 4}, "category", {"4"}))
 
 
@@ -592,7 +603,7 @@ class HttpAsk(unittest.TestCase):
         need = {b["properties"]["op"]["enum"][0]: set(b["required"]) - {"op"} for b in dream.SCHEMA["properties"]["ops"]["items"]["anyOf"]}
         self.assertEqual(set(need), set(dream.OPS))
         self.assertEqual(need["merge"], {"ids", "category", "title", "text", "kind"})
-        self.assertEqual((need["add"], need["edit"]), ({"category", "title", "text", "kind"}, {"id"}))
+        self.assertEqual((need["edit"], need["retag"]), ({"id"}, {"from", "to"}))
 
     def test_the_request_thinks_at_the_dream_level_and_is_schema_constrained(self):
         srv = Server()

@@ -27,7 +27,7 @@ from serve.tests.test_thinking_batch import Tok, calc, frame
 
 TEMPLATE = Path(__file__).resolve().parents[1] / "chat_template.jinja"
 HIGH = {"reasoning_effort": "high"}
-CTX = 20000
+CTX = 40000
 LINE = re.compile(r"\[context: [\d,]+ / [\d,]+ tokens used[^\]]*\]")
 
 
@@ -163,7 +163,7 @@ class Sentence(unittest.TestCase):
     def test_prepare_puts_it_at_the_end_of_the_helper_text(self):
         svc, _ = make(False)
         text = text_of(prep(svc, [user("hi")]))
-        self.assertIn(mini_batch.INSTRUCTIONS_NOTES + " Your context window is 20,000 tokens.", text)
+        self.assertIn(mini_batch.INSTRUCTIONS_NOTES + " Your context window is 40,000 tokens.", text)
 
 
 class Milestones(unittest.TestCase):
@@ -242,20 +242,20 @@ class Line(unittest.TestCase):
                 self.assertEqual(lines_of(prep(svc, first)), [])               # far under 30%
                 t1 = grow(first, 35, text)
                 p1 = prep(svc, t1)
-                self.assertEqual(lines_of(p1), ["[context: 7,000 / 20,000 tokens used (35%), 13,000 left]"])
+                self.assertEqual(lines_of(p1), ["[context: 14,000 / 40,000 tokens used (35%), 26,000 left]"])
                 self.assertTrue(text_of(p1).endswith(GEN_PROMPT + lines_of(p1)[0] + "\n"))
                 t2 = grow(t1, 40, text)                                        # same level: no line
                 self.assertEqual(lines_of(prep(svc, t2)), [])
                 p3 = prep(svc, grow(t2, 50, text))                             # the next threshold
-                self.assertEqual(lines_of(p3), ["[context: 10,000 / 20,000 tokens used (50%), 10,000 left]"])
+                self.assertEqual(lines_of(p3), ["[context: 20,000 / 40,000 tokens used (50%), 20,000 left]"])
                 self.assertEqual(lines_of(prep(svc, grow(grow(t2, 50, text), 55, text))), [])
 
     def test_a_fixed_cap_that_fills_the_context_gets_no_line(self):
         svc, _ = make(True)
         messages = grow([user("q")], 35)
-        p = svc.prepare(messages, None, dict(HIGH), CTX - 7000 - 8 - 10, mini=svc.mini_tools_on(None, None, HIGH))[0]
+        p = svc.prepare(messages, None, dict(HIGH), CTX - 14000 - 8 - 10, mini=svc.mini_tools_on(None, None, HIGH))[0]
         self.assertEqual(lines_of(p), [])                                      # the line would not fit: none, level kept
-        self.assertEqual(lines_of(prep(svc, messages)), ["[context: 7,000 / 20,000 tokens used (35%), 13,000 left]"])
+        self.assertEqual(lines_of(prep(svc, messages)), ["[context: 14,000 / 40,000 tokens used (35%), 26,000 left]"])
 
     def test_the_line_is_plain_text_and_the_prompt_keeps_its_kind(self):
         svc, _ = make(True)
@@ -271,7 +271,7 @@ class Line(unittest.TestCase):
         first = [user("x" * 10)]
         prep(svc, first)
         jump = grow(first, 70)
-        self.assertEqual(lines_of(prep(svc, jump)), ["[context: 14,000 / 20,000 tokens used (70%), 6,000 left]"])
+        self.assertEqual(lines_of(prep(svc, jump)), ["[context: 28,000 / 40,000 tokens used (70%), 12,000 left]"])
         self.assertEqual(lines_of(prep(svc, grow(jump, 75))), [])
         self.assertEqual(len(lines_of(prep(svc, grow(grow(jump, 75), 85)))), 1)      # 80
         self.assertEqual(len(lines_of(prep(svc, grow(grow(grow(jump, 75), 85), 95)))), 1)   # 90
@@ -329,11 +329,11 @@ class Qwen4Line(unittest.TestCase):
                 self.assertEqual(lines_of(prep(svc, first)), [])
                 t1 = grow(first, 35, text, True)
                 p1 = prep(svc, t1)
-                self.assertEqual(lines_of(p1), ["[context: 7,000 / 20,000 tokens used (35%), 13,000 left]"])
+                self.assertEqual(lines_of(p1), ["[context: 14,000 / 40,000 tokens used (35%), 26,000 left]"])
                 self.assertTrue(text_of(p1).endswith(self.OPEN + lines_of(p1)[0] + "\n"))
                 self.assertEqual(lines_of(prep(svc, grow(t1, 40, text, True))), [])          # same level: none
                 p3 = prep(svc, grow(grow(t1, 40, text, True), 50, text, True))
-                self.assertEqual(lines_of(p3), ["[context: 10,000 / 20,000 tokens used (50%), 10,000 left]"])
+                self.assertEqual(lines_of(p3), ["[context: 20,000 / 40,000 tokens used (50%), 20,000 left]"])
 
     def test_the_text_prompt_keeps_the_line_plain_and_the_count_exact(self):
         svc, _ = make(True, qwen4=True)
@@ -387,8 +387,8 @@ class Counting(unittest.TestCase):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):
             p = prep(svc, grow([user("q")], 35))
-        self.assertRegex(out.getvalue(), r"\[server\] context milestone 30%: 7,000 / 20,000 tokens \(count \d+ ms\)")
-        self.assertEqual(len(p.ids()), 7000 + len(Tok().encode(lines_of(p)[0] + "\n")))
+        self.assertRegex(out.getvalue(), r"\[server\] context milestone 30%: 14,000 / 40,000 tokens \(count \d+ ms\)")
+        self.assertEqual(len(p.ids()), 14000 + len(Tok().encode(lines_of(p)[0] + "\n")))
 
     def test_the_anchor_count_equals_the_full_count(self):
         svc, engine = make(True)
@@ -405,8 +405,8 @@ class Counting(unittest.TestCase):
         second = grow(first, 47)
         with mock.patch.object(PromptText, "ids", side_effect=AssertionError("tokenized")):
             p2 = prep(svc, second)                       # the delta path: only the added text is tokenized
-        self.assertEqual(lines_of(p2), ["[context: 9,400 / 20,000 tokens used (47%), 10,600 left]"])
-        self.assertEqual(9400, size(second))
+        self.assertEqual(lines_of(p2), ["[context: 18,800 / 40,000 tokens used (47%), 21,200 left]"])
+        self.assertEqual(18800, size(second))
 
     def test_an_anchor_that_no_longer_matches_falls_back_to_the_full_count(self):
         svc, _ = make(True)
@@ -415,7 +415,7 @@ class Counting(unittest.TestCase):
         prep(svc, first)
         svc.notes.ctx_anchor(keys[-1], 50, "not the hash", 12)
         second = grow(first, 47)
-        self.assertEqual(lines_of(prep(svc, second)), ["[context: 9,400 / 20,000 tokens used (47%), 10,600 left]"])
+        self.assertEqual(lines_of(prep(svc, second)), ["[context: 18,800 / 40,000 tokens used (47%), 21,200 left]"])
 
     def test_the_bound_path_skips_counting_when_the_bytes_cannot_reach_the_threshold(self):
         svc, _ = make(True)
@@ -443,9 +443,9 @@ class Echo(unittest.TestCase):
 
     def test_it_is_not_duplicated_when_the_reasoning_has_it(self):
         svc, _ = make(True)
-        line, messages = self.conversation(svc, reasoning="[context: 7,000 / 20,000 tokens used (35%), 13,000 left]\nI will check.")
+        line, messages = self.conversation(svc, reasoning="[context: 14,000 / 40,000 tokens used (35%), 26,000 left]\nI will check.")
         got = text_of(prep(svc, messages))
-        self.assertEqual(got.count("[context: 7,000"), 1)
+        self.assertEqual(got.count("[context: 14,000"), 1)
         self.assertEqual(got.count(line), 1)
 
     def test_no_echoed_reasoning_nothing_is_inserted(self):

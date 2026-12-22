@@ -58,7 +58,7 @@ class Flow(unittest.TestCase):
         status, note_id, revised, batch = rows(s, "SELECT status, note, revised, batch FROM inbox")[0]
         self.assertEqual((status, note_id), ("accepted", 1))
         self.assertEqual(json.loads(revised), {"category": "ops", "title": "deploy key rotation",
-                                               "text": "The deploy key rotates every 90 days", "kind": "fact"})
+                                               "text": "The deploy key rotates every 90 days", "kind": "fact", "tags": []})
         self.assertRegex(batch, r"^cur-\d{8}T\d{6}Z-[0-9a-f]{4}$")
         self.assertEqual(box.status(["inbox#1"])["notes"], [{"id": "inbox#1", "status": "accepted", "note": "ops#1"}])
         # the verdicts of one curator call are one batch: undo reverts them like a dream run
@@ -208,7 +208,7 @@ class Retry(unittest.TestCase):
 
     def test_the_schema_makes_each_action_carry_its_fields(self):
         need = {b["properties"]["action"]["enum"][0]: set(b["required"]) for b in curator.SCHEMA["properties"]["notes"]["items"]["anyOf"]}
-        self.assertEqual(need, {"accept": {"id", "action", "category", "title", "text", "kind"},
+        self.assertEqual(need, {"accept": {"id", "action", "category", "title", "text", "kind", "tags"},
                                 "merge": {"id", "action", "into", "text"}, "reject": {"id", "action", "why"}})
 
     def test_a_global_neighbour_is_shown_only_to_a_note_written_for_global(self):
@@ -318,7 +318,7 @@ class Visibility(unittest.TestCase):
         mine.take([{"category": "ops", "title": "key", "text": "The deploy key rotates every ninety days"}])
         seen = mine.get(ids=["inbox#1"])["notes"]
         self.assertEqual(seen, [{"id": "inbox#1", "status": "processing", "category": "ops", "title": "key", "kind": "fact",
-                                 "text": "The deploy key rotates every ninety days", "updated": seen[0]["updated"]}])
+                                 "text": "The deploy key rotates every ninety days", "tags": [], "updated": seen[0]["updated"]}])
         self.assertEqual(other.get(ids=["inbox#1"])["notes"], [{"id": "inbox#1", "error": "no such note"}])
         self.assertEqual(nobody.get(ids=["inbox#1"])["notes"], [{"id": "inbox#1", "error": "no such note"}])
         self.assertEqual([n["id"] for n in mine.get(queries=["deploy key"])["results"][0]["notes"]], ["inbox#1"])

@@ -27,13 +27,15 @@ class Reads(unittest.TestCase):
         self.assertEqual(s.stats()["categories"], [])
         put_all(s, ["a one", "a two"], "zeta")
         put_all(s, ["rule"], "global")
-        put_all(s, ["lesson"], "mistakes")
+        put_all(s, ["lesson"], "general")
         put_all(s, ["b one"], "alpha")
         ui(s, [{"op": "delete", "id": "zeta#1", "why": "x"}, {"op": "describe", "category": "alpha", "about": "letters"}])
         st = s.stats()
-        self.assertEqual([c["slug"] for c in st["categories"]], ["global", "mistakes", "alpha", "zeta"])
-        self.assertEqual(st["categories"][2], {"slug": "alpha", "about": "letters", "live": 1, "deleted": 0})
-        self.assertEqual(st["categories"][3], {"slug": "zeta", "about": "", "live": 1, "deleted": 1})
+        self.assertEqual([c["slug"] for c in st["categories"]], ["global", "general", "alpha", "zeta"])
+        self.assertEqual(st["categories"][2], {"slug": "alpha", "about": "letters", "live": 1, "deleted": 0,
+                                                 "aliases": [], "reserved": False})
+        self.assertEqual(st["categories"][3], {"slug": "zeta", "about": "", "live": 1, "deleted": 1,
+                                                 "aliases": [], "reserved": False})
         self.assertEqual((st["live"], st["deleted"]), (4, 1))
         self.assertEqual((st["global_cap"], st["global_target"], st["global_tokens"]),
                          (notes.GLOBAL_CAP, notes.GLOBAL_TARGET, s.count_tokens(s.global_text())))
@@ -52,7 +54,7 @@ class Reads(unittest.TestCase):
         self.assertIsNotNone(gone["notes"][0]["deleted"])
         row = s.listing("misc")["notes"][0]
         self.assertEqual(set(row), {"id", "note", "category", "title", "kind", "text", "created", "updated", "hits", "deleted",
-                                    "replaced_by", "revs", "near"})
+                                    "replaced_by", "revs", "near", "tags"})
         self.assertEqual((row["note"], row["text"], row["deleted"], row["replaced_by"], row["revs"]), (4, "other", None, None, 1))
         self.assertEqual(s.listing("nothing-here"), {"total": 0, "notes": []})
         for bad in ({"limit": 0}, {"limit": 101}, {"limit": "5"}, {"limit": True}, {"offset": -1}, {"category": "Bad Cat!"}):
@@ -572,7 +574,7 @@ class Http(unittest.TestCase):
         status, found = self.get("/notes/list?q=deploy+key&category=ops")
         self.assertEqual((status, found["query"], found["notes"][0]["id"]), (200, "deploy key", "ops#1"))
         self.assertEqual(set(found["notes"][0]) - {"id", "note", "category", "title", "kind", "text", "created", "updated", "hits",
-                                                   "deleted", "replaced_by", "revs", "near"}, {"score"})
+                                                   "deleted", "replaced_by", "revs", "near", "tags"}, {"score"})
         self.assertEqual(rows(s, "SELECT SUM(hits) FROM notes"), [(0,)])
         status, n = self.get("/notes/note?id=" + quote("ops#1"))
         self.assertEqual((status, n["id"], n["history"][0]["op"]), (200, "ops#1", "add"))
@@ -751,10 +753,10 @@ class Http(unittest.TestCase):
         self.assertEqual({k: older[k] for k in ("id", "category", "title", "text", "kind", "alias", "conv", "status", "note", "reason")},
                          {"id": "inbox#1", "category": "ops", "title": "raw one", "text": "raw one", "kind": "fact",
                           "alias": "qwen4-base", "conv": "conv-1", "status": "accepted", "note": "ops#1", "reason": None})
-        self.assertEqual(older["revised"], {"category": "ops", "title": "one", "text": "raw one", "kind": "fact"})
+        self.assertEqual(older["revised"], {"category": "ops", "title": "one", "text": "raw one", "kind": "fact", "tags": []})
         self.assertEqual((newest["id"], newest["status"], newest["reason"]), ("inbox#2", "rejected", "filler"))
         self.assertEqual(sorted(newest), sorted(["id", "category", "title", "text", "kind", "replaces", "alias", "conv", "created",
-                                                 "status", "note", "reason", "revised", "batch", "tries", "tried", "at"]))
+                                                 "status", "note", "reason", "revised", "batch", "tries", "tried", "at", "tags"]))
         self.assertEqual(self.get("/notes/overview")[1]["stats"]["inbox"], {"processing": 0, "rejected": 1})
         self.assertEqual(self.get("/notes/inbox?limit=1&offset=1")[1]["items"][0]["id"], "inbox#1")
         # restore the rejected one as it was written: a ui batch (undoable), the inbox says accepted

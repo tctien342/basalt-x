@@ -2,7 +2,8 @@
 run the dream (serve/dream.py). `get` and `post` take the shown Service and return (status, JSON); the handler
 authorizes, checks the origin and reads the body. 404: no store (no dream, for the dream routes); 400: bad input; 409:
 the store refused the op; 503: the store's file failed. Writes go through `Notes.apply(source="ui", batch="ui-...")`
-and `/notes/inbox/restore` through `Notes.inbox_restore(batch="ui-...")`, so each can be undone.
+and `/notes/inbox/restore` through `Notes.inbox_restore(batch="ui-...")`, so each can be undone. `/notes/project` sets a
+project's description and aliases (400 on a conflict).
 """
 from __future__ import annotations
 
@@ -14,6 +15,7 @@ from serve import notes as store_mod
 GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/batch",
                  "/notes/inbox", "/notes/dream/log"})
 POST = frozenset({"/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
+                  "/notes/project",
                   "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"})
 PLACEMENT = "system message after the client's leading system messages; new conversations only"
 WHY = "deleted in the notes page"
@@ -62,8 +64,11 @@ def _inbox_id(req: dict) -> str:
 
 
 def _written(batch: str, results: list, many: bool = False) -> tuple[int, dict]:
-    """One write's answer: its batch id and its result (`results` when `many`); 409 when the store refused an op."""
-    return (409 if any("error" in r for r in results) else 200), {"batch": batch, **({"results": results} if many else {"result": results[0]})}
+    """One write's answer: its batch id and its result (`results` when `many`); 409 when the store refused an op, with the
+    first reason as `error.message` too."""
+    out = {"batch": batch, **({"results": results} if many else {"result": results[0]})}
+    refused = next((r["error"] for r in results if "error" in r), None)
+    return (200, out) if refused is None else (409, {**out, "error": {"message": refused}})
 
 
 def get(svc, path: str, query: dict) -> tuple[int, dict]:
@@ -77,6 +82,7 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             stats, (rev, _) = store.stats(), store.global_rev()
             dream = getattr(svc, "dream", None)
             return 200, {"stamp": stamp, "stats": stats, "dream": dream.state() if dream else None,
+                         "tags": store.tags(), "kinds": store.kinds(),
                          "global": {"rev": rev, "tokens": stats["global_tokens"], "cap": stats["global_cap"],
                                     "target": stats["global_target"]}}
         if path == "/notes/stamp":
@@ -106,16 +112,19 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
 def _list(store, query: dict) -> dict:
     category = (query.get("category") or [""])[0] or None
     q = (query.get("q") or [""])[0].strip()
+    kind = (query.get("kind") or [""])[0] or None
+    tag = (query.get("tag") or [""])[0] or None
     deleted = (query.get("deleted") or ["0"])[0]
     if deleted not in ("0", "1"):
         raise ValueError("deleted is 0 or 1")
     if q:                                              # the hybrid search: live notes only, no hit counted
         limit = _number(query, "limit", store_mod.MAX_SEARCH, 1, store_mod.MAX_SEARCH)
-        found = store.get(queries=[q], category=category, k=limit, count_hits=False)["results"][0]["notes"]
+        found = store.get(queries=[q], category=category, k=limit, count_hits=False, kind=kind, tag=tag)["results"][0]["notes"]
         rows = [{**{k: v for k, v in store.note(n["id"]).items() if k != "history"}, "score": n["score"]} for n in found]
         return {"total": len(rows), "notes": rows, "query": q}
     return store.listing(category, deleted == "1", _number(query, "limit", 50, 1, store_mod.MAX_LIST),
-                         _number(query, "offset", 0, 0, 10 ** 9), (query.get("sort") or ["updated"])[0] or "updated")
+                         _number(query, "offset", 0, 0, 10 ** 9), (query.get("sort") or ["updated"])[0] or "updated",
+                         kind, tag)
 
 
 def post(svc, path: str, req: dict) -> tuple[int, dict]:
@@ -135,11 +144,15 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             batch = _batch(req.get("batch"))
             return 200, {"reverted": store.undo(batch, "ui" if batch.startswith("ui-") else "dream")}
         batch = store_mod.ui_batch()
+        if path == "/notes/project":
+            out = store.apply([{"op": "project", **{k: req.get(k) for k in ("category", "about", "aliases")}}],
+                              source="ui", batch=batch)[0]
+            return _error(400, out["error"]) if "error" in out else (200, {"batch": batch, "result": out})
         if path == "/notes/inbox/restore":
             return _written(batch, [store.inbox_restore(_inbox_id(req), batch)])
         if path == "/notes/inbox/dismiss":
             out = store.inbox_dismiss(_inbox_id(req), req.get("why"))
-            return (409 if "error" in out else 200), {"result": out}
+            return (409, {"result": out, "error": {"message": out["error"]}}) if "error" in out else (200, {"result": out})
         if path == "/notes/restore":
             return _written(batch, [store.restore(_id(req), "ui", batch)])
         if path == "/notes/revert":
@@ -159,7 +172,8 @@ def _ops(store, path: str, req: dict) -> list[dict]:
     if path == "/notes/create":
         text = _clean(store_mod._text, req.get("text"))
         return [{"op": "add", "category": _clean(store_mod._category, req.get("category")), "text": text,
-                 "title": _clean(store_mod._title, req.get("title"), text), "kind": _clean(store_mod._kind, req.get("kind"))}]
+                 "title": _clean(store_mod._title, req.get("title"), text), "kind": _clean(store_mod._kind, req.get("kind")),
+                 "tags": _clean(store_mod._tags, req.get("tags"))}]
     ident = _id(req)
     if path == "/notes/delete":
         why = req.get("why", WHY)
@@ -173,11 +187,13 @@ def _ops(store, path: str, req: dict) -> list[dict]:
         edit["title"] = _clean(store_mod._title, req["title"], edit.get("text", "x"))
     if req.get("kind") is not None:
         edit["kind"] = _clean(store_mod._kind, req["kind"])
+    if req.get("tags") is not None:
+        edit["tags"] = _clean(store_mod._tags, req["tags"])
     ops = [{"op": "edit", "id": ident, **edit}] if edit else []
     if req.get("category") is not None:
-        category = _clean(store_mod._category, req["category"])
+        category = store.resolve(_clean(store_mod._category, req["category"]))
         if category != store.note(ident)["category"]:
             ops.append({"op": "move", "id": ident, "category": category})
     if not ops:
-        raise ValueError("edit needs a text, title, kind or another category")
+        raise ValueError("edit needs a text, title, kind, tags or another category")
     return ops

@@ -5,11 +5,14 @@ for keyword search (BM25) and a vector per note from the model's own base weight
 through `embed`: texts -> (vectors, model id)). A note's vector carries the model id; a note with none or another id is
 re-embedded lazily when a search runs. Search fuses the keyword and vector rankings (`fusion`: rrf or sum).
 
-A note is {category, title, text, kind}, shown as `category#id` (the id is the row id, unique across categories, and
-stays when the note moves). Notes are never deleted, only soft-deleted (`deleted` = time, `replaced_by` = the note that
+A note is {category, title, text, kind, tags}, shown as `category#id` (the id is the row id, unique across categories, and
+stays when the note moves). A category is `global`, `general` (what serves several projects; a search within a project
+looks there too) or a project, which may have `aliases`: other slugs that mean it, resolved in one place (`_resolve`)
+wherever a category is read or written. `kind` is one of KINDS, `tags` are 0-3 topic slugs. The old categories RETIRED
+are still taken into the inbox but are never a final category. Notes are never deleted, only soft-deleted (`deleted` = time, `replaced_by` = the note that
 supersedes it); every write appends a `revs` row with the before/after fields, so a dream run (`batch`) can be undone.
-The `global` category is shown in every conversation (`global_text`, versioned by `global_rev`); the rest is found by
-`get`. The first version-1 store found is moved aside, never deleted.
+The `global` category is shown in every conversation (`global_text`, versioned by `global_rev`, with the projects);
+the rest is found by `get`. The first version-1 store found is moved aside, never deleted.
 
 Model-written notes do not go straight into the store: `submit` (the take_notes item) validates each one (the cheap
 checks: bounds, slug, kind), merges an exact or near duplicate of a live note into it without a model call, and queues
@@ -34,6 +37,7 @@ import secrets
 import sqlite3
 import threading
 import time
+from collections import Counter
 from contextlib import closing, contextmanager
 
 DEFAULT_PATH = "/root/Strata/basalt-state/notes/notes.sqlite"
@@ -41,6 +45,9 @@ MAX_NOTE = 1000             # characters of one note
 MAX_TITLE = 80              # characters of a title
 MAX_TITLE_WORDS = 12        # words of a title
 MAX_ABOUT = 120             # characters of a category description
+MAX_TAGS = 3                # tags of one note
+MAX_PROJECTS = 5            # projects internal_find_project returns
+PROJECT_TAGS = 5            # tags shown for each of them
 MAX_QUERY = 300             # characters of one query
 MAX_TAKE = 8                # notes per take_notes item
 MAX_QUERIES = 4             # queries per get_note item
@@ -66,7 +73,8 @@ GLOBAL_TARGET = 1536        # tokens a dream run shrinks the global block to whe
 CONV_DAYS = 30              # a conversation row not touched for this long is pruned at startup
 KINDS = ("pref", "fact", "decision", "mistake")
 SOURCES = ("model", "dream", "ui")
-RESERVED = ("global", "mistakes")
+RETIRED = ("mistakes", "prefs", "decisions")     # old categories: taken into the inbox, never a final category
+RESERVED = ("global", "general", *RETIRED)       # not projects: never renamed, never an alias
 EOL = ('This text: "', '" means in one word: "')    # PromptEOL: the last token's state is the text's meaning
 TEMPLATE_TAG = {"last": "eol1", "mean": "raw1"}     # part of the stored model id: another template re-embeds
 RRF_K = 60
@@ -93,12 +101,16 @@ CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, category TEXT NOT NULL
 CREATE INDEX IF NOT EXISTS inbox_status ON inbox (status, id);
 INSERT OR IGNORE INTO meta (key, value) VALUES ('schema', '2');
 """
+# Columns added to the tables above (space-separated slugs). Additive with a default, so an older bridge, which names
+# its columns, still reads and writes the store.
+_ADDED = (("notes", "tags"), ("inbox", "tags"), ("categories", "aliases"))
 _WORD = re.compile(r"\w+")
 _SLUG = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
 _ID = re.compile(r"^(?:[a-z0-9][a-z0-9-]*#|#)?(\d+)$")
 _INBOX_ID = re.compile(r"^(?:inbox#|#)?(\d+)$")
-_FIELDS = ("category", "title", "text", "kind", "deleted", "replaced_by")
+_FIELDS = ("category", "title", "text", "kind", "deleted", "replaced_by", "tags")
 _GLOBAL = "global"
+_GENERAL = "general"
 
 
 class _Refuse(Exception):
@@ -232,6 +244,67 @@ def _category(category) -> str:
         raise _Refuse(str(exc)) from None
 
 
+def _tags(tags) -> list[str]:
+    """0-3 topic tags as slugs, deduplicated; None is none. A kind is not a tag."""
+    if tags is None:
+        return []
+    if not isinstance(tags, list):
+        raise _Refuse("tags is a list of short lowercase slugs")
+    try:
+        out = list(dict.fromkeys(slug(t) for t in tags))
+    except ValueError:
+        raise _Refuse('a tag is a short lowercase slug (a-z, 0-9 and "-", e.g. "testing")') from None
+    for t in out:
+        if t in KINDS or t in RETIRED:
+            raise _Refuse(f"{t} is a kind, not a tag")
+    if len(out) > MAX_TAGS:
+        raise _Refuse(f"a note has at most {MAX_TAGS} tags")
+    return out
+
+
+def good_tags(tags) -> list[str]:
+    """The valid tags among a model reply's `tags` (at most 3): one bad tag must not cost the whole reply."""
+    out = []
+    for t in tags if isinstance(tags, list) else ():
+        try:
+            out += _tags([t])
+        except _Refuse:
+            pass
+    return list(dict.fromkeys(out))[:MAX_TAGS]
+
+
+def _final(category: str) -> str:
+    """`category` as the category a note is written to: not one of the retired ones."""
+    if category in RETIRED:
+        raise _Refuse(f'{category} is not a category any more: use a project, "general" or "global"')
+    return category
+
+
+def _where(table: str, categories=None, kind=None, tag=None) -> tuple[str, list]:
+    """The SQL condition and its arguments for notes (or inbox rows) of `categories`, `kind` and `tag` (None: any)."""
+    sql, args = "", []
+    if categories:
+        sql += f" AND {table}.category IN ({','.join('?' * len(categories))})"
+        args += categories
+    if kind:
+        sql, args = sql + f" AND {table}.kind = ?", args + [kind]
+    if tag:
+        sql, args = sql + f" AND instr(' ' || {table}.tags || ' ', ?) > 0", args + [f" {tag} "]
+    return sql, args
+
+
+def _filters(kind, tag) -> tuple[str | None, str | None]:
+    """The `kind` and `tag` filters of a read, checked (ValueError)."""
+    if kind is not None and kind not in KINDS:
+        raise ValueError(f"kind must be one of {', '.join(KINDS)}")
+    if tag is not None:
+        try:
+            tag = slug(tag)
+        except ValueError:
+            raise ValueError("tag is a short lowercase slug") from None
+    return kind, tag
+
+
 def _etext(title: str, text: str) -> str:
     """What a note's vector embeds: its title and text."""
     return f"{title}. {text}"
@@ -308,6 +381,9 @@ class Notes:
             self._retire_v1()
             with closing(self._db()) as db:
                 db.executescript(_SCHEMA)
+                for table, column in _ADDED:
+                    if column not in [r[1] for r in db.execute(f"PRAGMA table_info({table})")]:
+                        db.execute(f"ALTER TABLE {table} ADD COLUMN {column} TEXT NOT NULL DEFAULT ''")
             self.prune()
             return None
         except (OSError, sqlite3.Error) as exc:
@@ -384,8 +460,19 @@ class Notes:
 
     @staticmethod
     def _snap(db, note: int) -> dict | None:
-        row = db.execute("SELECT category, title, text, kind, deleted, replaced_by FROM notes WHERE id = ?", (note,)).fetchone()
-        return dict(zip(_FIELDS, row)) if row else None
+        row = db.execute(f"SELECT {', '.join(_FIELDS)} FROM notes WHERE id = ?", (note,)).fetchone()
+        return {**dict(zip(_FIELDS, row)), "tags": row[-1].split()} if row else None
+
+    @staticmethod
+    def _resolve(db, category: str) -> str:
+        """The category `category` names: the project it is an alias of, else itself."""
+        row = db.execute("SELECT slug FROM categories WHERE instr(' ' || aliases || ' ', ?) > 0",
+                         (f" {category} ",)).fetchone()
+        return row[0] if row else category
+
+    def resolve(self, category: str) -> str:
+        with closing(self._db()) as db:
+            return self._resolve(db, category)
 
     @staticmethod
     def _log(db, note, op, before, after, source, batch) -> None:
@@ -404,13 +491,14 @@ class Notes:
                    "value = CAST(value AS INTEGER) + 1")
 
     def _insert(self, db, c: dict, source, batch, alias=None, conv=None, vec=None, model=None) -> int:
-        """A new live note from the clean item `c` (category, title, text, kind)."""
+        """A new live note from the clean item `c` (category, title, text, kind, tags)."""
         now = time.time()
         self._ensure_category(db, c["category"])
-        cur = db.execute("INSERT INTO notes (category, title, text, kind, alias, conv, created, updated, vec, model) "
-                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+        cur = db.execute("INSERT INTO notes (category, title, text, kind, alias, conv, created, updated, vec, model, tags) "
+                         "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (c["category"], c["title"], c["text"], c["kind"], alias, conv, now, now,
-                          None if vec is None else vec.tobytes(), model if vec is not None else None))
+                          None if vec is None else vec.tobytes(), model if vec is not None else None,
+                          " ".join(t for t in c.get("tags", ()) if t != c["category"])))
         db.execute("INSERT INTO notes_fts (rowid, title, text) VALUES (?, ?, ?)", (cur.lastrowid, c["title"], c["text"]))
         self._log(db, cur.lastrowid, "add", None, self._snap(db, cur.lastrowid), source, batch)
         return cur.lastrowid
@@ -420,10 +508,12 @@ class Notes:
         log the revision. False when nothing changes."""
         before = self._snap(db, note)
         after = {**before, **new}
+        after["tags"] = new["tags"] = [t for t in after["tags"] if t != after["category"]]    # never the project's name
         if after == before:
             return False
         sets = ", ".join(f"{k} = ?" for k in new)
-        db.execute(f"UPDATE notes SET {sets}, updated = ? WHERE id = ?", (*new.values(), time.time(), note))
+        values = [" ".join(v) if k == "tags" else v for k, v in new.items()]
+        db.execute(f"UPDATE notes SET {sets}, updated = ? WHERE id = ?", (*values, time.time(), note))
         if before["deleted"] is None:
             db.execute("DELETE FROM notes_fts WHERE rowid = ?", (note,))
         if after["deleted"] is None:
@@ -448,15 +538,18 @@ class Notes:
 
     def _global_text(self, db) -> str:
         rows = db.execute("SELECT id, kind, text FROM notes WHERE category = ? AND deleted IS NULL ORDER BY id", (_GLOBAL,)).fetchall()
-        cats = db.execute("SELECT n.category, COALESCE(c.about, '') FROM notes n LEFT JOIN categories c ON c.slug = n.category "
-                          "WHERE n.deleted IS NULL AND n.category != ? GROUP BY n.category ORDER BY n.category", (_GLOBAL,)).fetchall()
+        cats = db.execute("SELECT n.category, COALESCE(c.about, ''), COALESCE(c.aliases, '') FROM notes n "
+                          "LEFT JOIN categories c ON c.slug = n.category WHERE n.deleted IS NULL AND n.category != ? "
+                          "GROUP BY n.category ORDER BY n.category", (_GLOBAL,)).fetchall()
         if not rows and not cats:
             return ""
         lines = [HEADER]
         if rows:
             lines += ["Global notes:"] + [f"- {display_id(_GLOBAL, i)} ({k}) {' '.join(t.split())}" for i, k, t in rows]
-        if cats:
-            lines.append("Categories: " + "; ".join(f"{s}: {' '.join(a.split())}" if a.strip() else s for s, a in cats))
+        projects = [s + (f" (also {', '.join(x.split())})" if x else "") + (f": {' '.join(a.split())}" if a.strip() else "")
+                    for s, a, x in cats if s not in RESERVED]
+        if projects:
+            lines.append("Projects: " + "; ".join(projects))
         return "\n".join(lines)
 
     def global_text(self) -> str:
@@ -522,7 +615,8 @@ class Notes:
 
     @staticmethod
     def clean_item(item) -> dict:
-        """A note {category, title?, text, kind?, replaces?} as a clean dict, or _Refuse (the curator validates with it too)."""
+        """A note {category, title?, text, kind?, tags?, replaces?} as a clean dict, or _Refuse (the curator validates with it
+        too). The category is as written: the store resolves aliases when it writes."""
         if not isinstance(item, dict):
             raise _Refuse("a note is an object {category, title, text}")
         text = _text(item.get("text"))
@@ -530,7 +624,8 @@ class Notes:
         if rep is not None and parse_id(rep) is None:
             raise _Refuse('replaces is a note id like "quizlm#4"')
         return {"category": _category(item.get("category")), "title": _title(item.get("title"), text), "text": text,
-                "kind": _kind(item.get("kind")), "replaces": None if rep is None else parse_id(rep)}
+                "kind": _kind(item.get("kind")), "tags": _tags(item.get("tags")),
+                "replaces": None if rep is None else parse_id(rep)}
 
     def _clean_items(self, items) -> tuple[list, list, str | None]:
         """Clean every item (a dict, or the error string), embed the valid ones in one call; (cleaned, vectors by item, model)."""
@@ -561,7 +656,8 @@ class Notes:
 
     def _add(self, db, c, vec, model, alias, conv, source, batch) -> dict:
         """One clean item: saved, duplicate, similar, replaced, or _Refuse."""
-        cat, rep, old = c["category"], c["replaces"], None
+        cat, rep, old = _final(self._resolve(db, c["category"])), c["replaces"], None
+        c = {**c, "category": cat}
         if rep is not None:
             try:
                 old = self._live(db, rep)
@@ -612,7 +708,7 @@ class Notes:
 
     def _submit(self, db, c, vec, model, alias, conv) -> dict:
         """One clean take item into the inbox: merged into the live duplicate of its category, else processing."""
-        cat, rep = c["category"], c["replaces"]
+        cat, rep = self._resolve(db, c["category"]), c["replaces"]
         if rep is not None:
             try:
                 self._live(db, rep)
@@ -627,10 +723,10 @@ class Notes:
             if near and near[1] >= SIMILAR:
                 status, note, reason = MERGED, near[0], f"near duplicate (cosine {near[1]:.2f})"
         cur = db.execute("INSERT INTO inbox (category, title, text, kind, replaces, alias, conv, created, status, note, reason, at, "
-                         "vec, model) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
+                         "vec, model, tags) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
                          (cat, c["title"], c["text"], c["kind"], rep, alias, conv, time.time(), status, note, reason,
                           None if status == PENDING else time.time(), None if vec is None else vec.tobytes(),
-                          model if vec is not None else None))
+                          model if vec is not None else None, " ".join(t for t in c["tags"] if t != cat)))
         self._inbox_bump(db)
         out = {"id": inbox_display(cur.lastrowid), "status": status}
         if note is not None:
@@ -638,7 +734,8 @@ class Notes:
         return out
 
     def apply(self, ops: list, source: str = "dream", batch: str | None = None) -> list[dict]:
-        """Apply dream ops, one result per op: add, edit, move, merge, delete, describe, rename (see README). An invalid op is
+        """Apply ops, one result per op: add, edit, move, merge, delete, describe, rename, retag, assign, project (see
+        README). An invalid op is
         `{"error"}` and changes nothing; the valid ones apply. Edited and merged notes are re-embedded in one call."""
         if source not in SOURCES or not batch or not isinstance(ops, list):
             raise ValueError("apply needs a list of ops, a source (model, dream or ui) and a batch id")
@@ -671,7 +768,13 @@ class Notes:
             return self._describe(db, op, source, batch)
         if kind == "rename":
             return self._rename(db, op, source, batch)
-        raise _Refuse("op must be add, edit, move, merge, delete, describe or rename")
+        if kind == "retag":
+            return self._retag(db, op, source, batch)
+        if kind == "assign":
+            return self._assign(db, op, source, batch)
+        if kind == "project":
+            return self._project(db, op, source, batch)
+        raise _Refuse("op must be add, edit, move, merge, delete, describe, rename, retag, assign or project")
 
     def _target(self, db, op) -> int:
         note = parse_id(op.get("id"))
@@ -690,8 +793,10 @@ class Notes:
             new["title"] = _title(op["title"], new.get("text", cur["text"]))
         if op.get("kind") is not None:
             new["kind"] = _kind(op["kind"])
+        if op.get("tags") is not None:
+            new["tags"] = _tags(op["tags"])
         if not new:
-            raise _Refuse("edit needs a text, title or kind")
+            raise _Refuse("edit needs a text, title, kind or tags")
         before = self._gtok(db) if cur["category"] == _GLOBAL else 0
         self._put(db, note, "retitle" if set(new) == {"title"} else "edit", source, batch, touched, **new)
         if cur["category"] == _GLOBAL:
@@ -700,7 +805,7 @@ class Notes:
 
     def _move(self, db, op, source, batch) -> dict:
         note = self._target(db, op)
-        cat = _category(op.get("category"))
+        cat = _final(self._resolve(db, _category(op.get("category"))))
         if self._snap(db, note)["category"] == cat:
             raise _Refuse(f"the note is already in {cat}")
         before = self._gtok(db) if cat == _GLOBAL else 0
@@ -718,8 +823,9 @@ class Notes:
             raise _Refuse("ids is a list of at least 2 different note ids")
         olds = {i: self._live(db, i) for i in ids}
         text = _text(op.get("text"))
-        c = {"category": _category(op.get("category")), "title": _title(op.get("title"), text), "text": text,
-             "kind": _kind(op.get("kind"))}
+        tags = list(dict.fromkeys(t for o in olds.values() for t in o["tags"]))[:MAX_TAGS]    # the sources', unless given
+        c = {"category": _final(self._resolve(db, _category(op.get("category")))), "title": _title(op.get("title"), text),
+             "text": text, "kind": _kind(op.get("kind")), "tags": tags if op.get("tags") is None else _tags(op["tags"])}
         before = self._gtok(db) if c["category"] == _GLOBAL else 0
         nid = self._insert(db, c, source, batch)
         touched.add(nid)
@@ -742,7 +848,7 @@ class Notes:
         return {"id": display_id(cur["category"], note), "status": "deleted"}
 
     def _describe(self, db, op, source, batch) -> dict:
-        cat, about = _category(op.get("category")), op.get("about")
+        cat, about = self._resolve(db, _category(op.get("category"))), op.get("about")
         if cat == _GLOBAL:
             raise _Refuse("global has no description")
         if not isinstance(about, str) or len(about.strip()) > MAX_ABOUT:
@@ -754,54 +860,150 @@ class Notes:
             self._log(db, None, "describe", {"slug": cat, "about": old}, {"slug": cat, "about": about.strip()}, source, batch)
         return {"id": cat, "status": "described"}
 
+    @staticmethod
+    def _category_row(db, category: str) -> dict | None:
+        """The category's row as a revision keeps it."""
+        row = db.execute("SELECT about, created, aliases FROM categories WHERE slug = ?", (category,)).fetchone()
+        return {"slug": category, "about": row[0], "created": row[1], "aliases": row[2].split()} if row else None
+
+    def _set_category(self, db, category: str, op: str, source, batch, about: str, aliases: list) -> None:
+        """Make or change a category's row and log it (nothing when it already says that)."""
+        old = self._category_row(db, category)
+        new = {"slug": category, "about": about, "aliases": aliases}
+        before = {"slug": category, "about": None} if old is None else {k: old[k] for k in new}
+        if before == new:
+            return
+        self._ensure_category(db, category)
+        db.execute("UPDATE categories SET about = ?, aliases = ? WHERE slug = ?", (about, " ".join(aliases), category))
+        self._log(db, None, op, before, new, source, batch)
+
+    def _drop_category(self, db, category: str, op: str, source, batch) -> None:
+        """Delete a category's row, when it has one and no note, live or deleted, is in it."""
+        row = self._category_row(db, category)
+        if row is None or db.execute("SELECT 1 FROM notes WHERE category = ?", (category,)).fetchone():
+            return
+        db.execute("DELETE FROM categories WHERE slug = ?", (category,))
+        self._log(db, None, op, row, {"slug": category, "about": None}, source, batch)
+
     def _rename(self, db, op, source, batch) -> dict:
         """Move every live note of category `category` to `to` (a new slug, or an existing category: a merge of two
-        categories). `to` takes the old description when it has none; the old row goes when no note, live or deleted, is
-        left in it. Category-row changes are note-less revisions `{slug, about}` (about null: no row) logged before the
-        moves, so `undo` puts the notes back first and the rows after."""
-        old, new = _category(op.get("category")), _category(op.get("to"))
+        categories). `to` takes the old description when it has none, and, being a project, the old slug and its aliases
+        as its aliases; the old row goes when no note, live or deleted, is left in it. Category-row changes are note-less
+        revisions `{slug, about, aliases}` (about null: no row) logged before the moves, so `undo` puts the notes back
+        first and the rows after."""
+        old = self._resolve(db, _category(op.get("category")))
+        new = self._resolve(db, _category(op.get("to")))
         if old in RESERVED:
             raise _Refuse(f"{old} cannot be renamed")
         if new == _GLOBAL:
             raise _Refuse("nothing is renamed into global")
+        _final(new)
         if old == new:
             raise _Refuse("the new slug is the old one")
-        row = db.execute("SELECT about, created FROM categories WHERE slug = ?", (old,)).fetchone()
+        row = self._category_row(db, old)
         if row is None:
             raise _Refuse(f"no category {old}")
-        target = db.execute("SELECT about FROM categories WHERE slug = ?", (new,)).fetchone()
-        about = target[0] if target and target[0] else row[0]
-        if target is None or about != target[0]:
-            self._ensure_category(db, new)
-            db.execute("UPDATE categories SET about = ? WHERE slug = ?", (about, new))
-            self._log(db, None, "rename", {"slug": new, "about": None if target is None else target[0]},
-                      {"slug": new, "about": about}, source, batch)
+        target = self._category_row(db, new) or {"about": "", "aliases": []}
+        aliases = set(target["aliases"])
+        if new != _GENERAL:                              # the old names now mean the project they were merged into
+            aliases |= {old, *row["aliases"]} - {new}
+        self._set_category(db, new, "rename", source, batch, target["about"] or row["about"], sorted(aliases))
         live = [r[0] for r in db.execute("SELECT id FROM notes WHERE category = ? AND deleted IS NULL ORDER BY id", (old,))]
-        if not db.execute("SELECT 1 FROM notes WHERE category = ? AND deleted IS NOT NULL", (old,)).fetchone():
+        if db.execute("SELECT 1 FROM notes WHERE category = ? AND deleted IS NOT NULL", (old,)).fetchone():
+            self._set_category(db, old, "rename", source, batch, row["about"], [])
+        else:
             db.execute("DELETE FROM categories WHERE slug = ?", (old,))
-            self._log(db, None, "rename", {"slug": old, "about": row[0], "created": row[1]}, {"slug": old, "about": None},
-                      source, batch)
+            self._log(db, None, "rename", row, {"slug": old, "about": None}, source, batch)
         for note in live:
             self._put(db, note, "move", source, batch, category=new)
         return {"id": new, "status": "renamed", "moved": len(live)}
 
+    def _project(self, db, op, source, batch) -> dict:
+        """Set a project's line (`about`) and/or its `aliases` (the whole list). An alias belongs to one project and is
+        neither a reserved name nor a category with live notes; its empty row goes."""
+        cat = self._resolve(db, _category(op.get("category")))
+        about, aliases = op.get("about"), op.get("aliases")
+        if cat == _GLOBAL or cat in RETIRED:
+            raise _Refuse(f"{cat} is not a project")
+        if about is None and aliases is None:
+            raise _Refuse("pass about or aliases")
+        if about is not None and (not isinstance(about, str) or len(about.strip()) > MAX_ABOUT):
+            raise _Refuse(f"about is a string of at most {MAX_ABOUT} characters")
+        row = self._category_row(db, cat) or {"about": "", "aliases": []}
+        names = row["aliases"]
+        if aliases is not None:
+            if not isinstance(aliases, list):
+                raise _Refuse("aliases is a list of slugs")
+            names = sorted({_category(a) for a in aliases})
+            if names and cat == _GENERAL:
+                raise _Refuse("general is not a project and has no aliases")
+            for a in names:
+                if a in RESERVED:
+                    raise _Refuse(f"{a} is a reserved name, not an alias")
+                if a == cat:
+                    raise _Refuse(f"{a} is the project itself")
+                if db.execute("SELECT 1 FROM notes WHERE category = ? AND deleted IS NULL", (a,)).fetchone():
+                    raise _Refuse(f"{a} is a project with notes; move or rename them first")
+                if self._resolve(db, a) not in (a, cat):
+                    raise _Refuse(f"{a} is already an alias of {self._resolve(db, a)}")
+                if (self._category_row(db, a) or {}).get("aliases"):
+                    raise _Refuse(f"{a} has aliases of its own; remove them first")
+        self._set_category(db, cat, "project", source, batch, row["about"] if about is None else about.strip(), names)
+        for a in names:
+            self._drop_category(db, a, "project", source, batch)
+        return {"id": cat, "status": "saved", "aliases": names}
+
+    def _retag(self, db, op, source, batch) -> dict:
+        """Rename the tag `from` to `to` on every live note that has it (two synonymous tags become one)."""
+        (old,), (new,) = _tags([op.get("from")]), _tags([op.get("to")])
+        if old == new:
+            raise _Refuse("the new tag is the old one")
+        where, args = _where("notes", tag=old)
+        rows = db.execute(f"SELECT id, tags FROM notes WHERE deleted IS NULL{where} ORDER BY id", args).fetchall()
+        if not rows:
+            raise _Refuse(f"no note has the tag {old}")
+        for note, tags in rows:
+            self._put(db, note, "retag", source, batch, tags=list(dict.fromkeys(new if t == old else t for t in tags.split())))
+        return {"id": new, "status": "retagged", "notes": len(rows)}
+
+    def _assign(self, db, op, source, batch) -> dict:
+        """Set category, kind and tags of one note as one revision (serve/notes_migrate.py). `was`: fields of the note as
+        they were read; a note that differs from them now is refused."""
+        note = self._target(db, op)
+        cur = self._snap(db, note)
+        if any(cur.get(k) != v for k, v in (op.get("was") or {}).items()):
+            raise _Refuse("the note changed since it was read")
+        cat = _final(self._resolve(db, _category(op.get("category"))))
+        before = self._gtok(db) if cat == _GLOBAL else 0
+        changed = self._put(db, note, "assign", source, batch, category=cat, kind=_kind(op.get("kind") or cur["kind"]),
+                            tags=_tags(op.get("tags")))
+        if cat == _GLOBAL:
+            self._grow(db, before)
+        return {"id": display_id(cat, note), "status": "assigned" if changed else "unchanged"}
+
     def _revert(self, db, note, op, before, source, batch, touched) -> None:
-        """Put one revision's note back to its `before` state (a category row its old description, or its absence), logged
-        as `op`: a note the revision created (no before) is soft-deleted, any other gets its before-state back."""
+        """Put one revision's note back to its `before` state (a category row its old description and aliases, or its
+        absence), logged as `op`: a note the revision created (no before) is soft-deleted, any other gets its before-state
+        back (the fields the revision knew: one from before tags leaves them)."""
         state = json.loads(before) if before else None
         if note is None:
-            now = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
+            now = self._category_row(db, state["slug"])
             if state["about"] is None:
                 db.execute("DELETE FROM categories WHERE slug = ?", (state["slug"],))
             else:
-                db.execute("INSERT INTO categories (slug, about, created) VALUES (?, ?, ?) "
-                           "ON CONFLICT (slug) DO UPDATE SET about = excluded.about, created = COALESCE(?, created)",
-                           (state["slug"], state["about"], state.get("created") or time.time(), state.get("created")))
-            self._log(db, None, op, {"slug": state["slug"], "about": now[0] if now else None}, state, source, batch)
+                aliases = state.get("aliases", now["aliases"] if now else [])
+                db.execute("INSERT INTO categories (slug, about, created, aliases) VALUES (?, ?, ?, ?) ON CONFLICT (slug) "
+                           "DO UPDATE SET about = excluded.about, aliases = excluded.aliases, created = COALESCE(?, created)",
+                           (state["slug"], state["about"], state.get("created") or time.time(), " ".join(aliases),
+                            state.get("created")))
+            had = {"slug": state["slug"], "about": now["about"] if now else None}
+            if now and "aliases" in state:
+                had["aliases"] = now["aliases"]
+            self._log(db, None, op, had, state, source, batch)
         elif state is None:
             self._put(db, note, op, source, batch, deleted=time.time())
         else:
-            self._put(db, note, op, source, batch, touched, **{k: state[k] for k in _FIELDS})
+            self._put(db, note, op, source, batch, touched, **{k: state[k] for k in _FIELDS if k in state})
 
     def undo(self, batch: str, source: str = "dream") -> int:
         """Revert every revision of `batch`, newest first: a note the batch created is soft-deleted, any other note gets
@@ -837,13 +1039,14 @@ class Notes:
         note, before = row
         state = json.loads(before) if before else None
         if note is None:
-            cur = db.execute("SELECT about FROM categories WHERE slug = ?", (state["slug"],)).fetchone()
-            if (cur[0] if cur else None) == state["about"]:
+            cur = self._category_row(db, state["slug"])
+            if (cur is None) if state["about"] is None else (cur is not None and cur["about"] == state["about"]
+                                                             and cur["aliases"] == state.get("aliases", cur["aliases"])):
                 raise _Refuse("the description is already that")
             self._revert(db, note, "revert", before, source, batch, touched)
             return {"id": state["slug"], "status": "reverted"}
         cur = self._snap(db, note)
-        if (cur["deleted"] is not None) if state is None else all(cur[k] == state[k] for k in _FIELDS):
+        if (cur["deleted"] is not None) if state is None else all(cur[k] == state[k] for k in _FIELDS if k in state):
             raise _Refuse("the note is already in that state")
         if state is not None and state["deleted"] is None and cur["deleted"] is not None:
             self._room(db)
@@ -875,11 +1078,12 @@ class Notes:
             raise _Refuse(f"note {note} is not deleted")
         self._room(db)
         grown = self._gtok(db)
-        self._put(db, note, "restore", source, batch, touched, deleted=None, replaced_by=None)
+        self._put(db, note, "restore", source, batch, touched, deleted=None, replaced_by=None,
+                  category=self._resolve(db, cur["category"]))     # its old slug may have become an alias since
         touched.add(note)
         if cur["category"] == _GLOBAL:
             self._grow(db, grown)
-        return {"id": display_id(cur["category"], note), "status": "restored"}
+        return {"id": display_id(self._snap(db, note)["category"], note), "status": "restored"}
 
     def _room(self, db) -> None:
         if db.execute("SELECT COUNT(*) FROM notes WHERE deleted IS NULL").fetchone()[0] >= self.max_notes:
@@ -888,16 +1092,16 @@ class Notes:
     # ---- the inbox: curator calls and the notes page's review ----
 
     _INBOX_ROW = ("SELECT id, category, title, text, kind, replaces, alias, conv, created, status, note, reason, revised, "
-                  "batch, tries, tried, at FROM inbox")
+                  "batch, tries, tried, at, tags FROM inbox")
     _INBOX_FIELDS = ("id", "category", "title", "text", "kind", "replaces", "alias", "conv", "created", "status", "note",
-                     "reason", "revised", "batch", "tries", "tried", "at")
+                     "reason", "revised", "batch", "tries", "tried", "at", "tags")
 
     @classmethod
     def _inbox_dict(cls, r, db) -> dict:
         d = dict(zip(cls._INBOX_FIELDS, r))
         out = {"id": inbox_display(d["id"]), **{k: d[k] for k in ("category", "title", "text", "kind", "alias", "conv",
                                                                   "created", "status", "reason", "batch", "tries", "tried", "at")},
-               "replaces": None, "note": None, "revised": json.loads(d["revised"]) if d["revised"] else None}
+               "tags": d["tags"].split(), "replaces": None, "note": None, "revised": _state(d["revised"])}
         if d["replaces"] is not None:
             row = db.execute("SELECT category FROM notes WHERE id = ?", (d["replaces"],)).fetchone()
             out["replaces"] = display_id(row[0], d["replaces"]) if row else f"#{d['replaces']}"
@@ -908,13 +1112,14 @@ class Notes:
 
     def inbox_pending(self, limit: int, retry_s: float, now: float | None = None) -> list[dict]:
         """Up to `limit` processing inbox notes a curator call may take now (never tried, or last tried at least
-        `retry_s` seconds ago), oldest first: {id, category, title, text, kind, replaces, created, tries}."""
+        `retry_s` seconds ago), oldest first: {id, category, title, text, kind, replaces, created, tries, tags}."""
         now = time.time() if now is None else now
         with closing(self._db()) as db:
-            rows = db.execute("SELECT id, category, title, text, kind, replaces, created, tries FROM inbox "
+            rows = db.execute("SELECT id, category, title, text, kind, replaces, created, tries, tags FROM inbox "
                               "WHERE status = ? AND (tried IS NULL OR tried <= ?) ORDER BY id LIMIT ?",
                               (PENDING, now - retry_s, limit)).fetchall()
-        return [dict(zip(("id", "category", "title", "text", "kind", "replaces", "created", "tries"), r)) for r in rows]
+        return [{**dict(zip(("id", "category", "title", "text", "kind", "replaces", "created", "tries"), r)),
+                 "tags": r[-1].split()} for r in rows]
 
     def inbox_attempt(self, ids: list[int], now: float | None = None) -> None:
         """Record one curator attempt on each processing inbox note (tries + 1, tried = now): one whose call could not
@@ -959,10 +1164,10 @@ class Notes:
         if conv is None:
             return []
         with closing(self._db()) as db:
-            rows = db.execute("SELECT id, category, title, kind, text, created, replaces FROM inbox WHERE status = ? AND conv = ? "
-                              "ORDER BY id", (PENDING, conv)).fetchall()
+            rows = db.execute("SELECT id, category, title, kind, text, created, replaces, tags FROM inbox "
+                              "WHERE status = ? AND conv = ? ORDER BY id", (PENDING, conv)).fetchall()
         return [{"id": inbox_display(i), "status": PENDING, "category": c, "title": t, "kind": k, "text": x,
-                 "updated": _day(ts), "created": ts, "replaces": r} for i, c, t, k, x, ts, r in rows]
+                 "updated": _day(ts), "created": ts, "replaces": r, "tags": g.split()} for i, c, t, k, x, ts, r, g in rows]
 
     def pending_block(self, conv) -> str:
         """The notes block section for conversation `conv`'s processing notes, "" when it has none (the prompt lists them
@@ -1014,7 +1219,7 @@ class Notes:
         `{"id": "inbox#3", "status": "accepted", "note": "ops#9"}` (a new live note from the normalised fields, the raw
         note's `replaces` applied), `{"id", "status": "merged", "note": "ops#2"}` (the live target edited with the merged
         text) or `{"id", "status": "rejected", "reason"}` (the curator's reason, or why the store refused the write).
-        Decisions: `{"id", "action": "accept", "category", "title", "text", "kind"}`; `{"id", "action": "merge",
+        Decisions: `{"id", "action": "accept", "category", "title", "text", "kind", "tags"?}`; `{"id", "action": "merge",
         "into": note id, "text", "title"?}`; `{"id", "action": "reject", "why"}`. Each verdict runs in its own
         savepoint; the note writes go through the store's normal path (revs, source model, `batch`). An id no longer
         processing answers `{"id", "error": ...}` and changes nothing."""
@@ -1048,7 +1253,7 @@ class Notes:
                 raise _Refuse(f"a reject needs a why of 1-{MAX_REASON} characters")
             return self._resolved(db, iid, REJECTED, None, why.strip(), None, batch)
         if action == "accept":
-            c = self.clean_item({k: d.get(k) for k in ("category", "title", "text", "kind")})
+            c = self.clean_item({k: d.get(k) for k in ("category", "title", "text", "kind", "tags")})
             if c["category"] == _GLOBAL and raw["category"] != _GLOBAL:
                 raise _Refuse("global is only written by a note the model wrote for global")
             c["replaces"] = raw["replaces"]
@@ -1064,8 +1269,7 @@ class Notes:
                 return self._resolved(db, iid, REJECTED, None, f"store refused: {exc}"[:MAX_REASON], None, batch)
             if res.get("status") in ("saved", "replaced"):
                 note = parse_id(res["id"])
-                final = {"category": c["category"], "title": c["title"], "text": c["text"], "kind": c["kind"]}
-                return self._resolved(db, iid, ACCEPTED, note, None, final, batch)
+                return self._resolved(db, iid, ACCEPTED, note, None, self._note_fields(db, note), batch)
             if res.get("status") == "duplicate":
                 note = parse_id(res["id"])
                 return self._resolved(db, iid, MERGED, note, "exact duplicate", self._note_fields(db, note), batch)
@@ -1097,12 +1301,12 @@ class Notes:
 
     @staticmethod
     def _note_fields(db, note: int) -> dict:
-        row = db.execute("SELECT category, title, text, kind FROM notes WHERE id = ?", (note,)).fetchone()
-        return dict(zip(("category", "title", "text", "kind"), row))
+        snap = Notes._snap(db, note)
+        return {k: snap[k] for k in ("category", "title", "text", "kind", "tags")}
 
     def inbox_restore(self, ident, batch: str) -> dict:
         """The owner accepts the raw inbox note as-is into the store (the notes page's Restore) through the normal write
-        path (source ui, `batch`: revs, undoable). Its raw `replaces` applies when that note is still live, else is
+        path (source ui, `batch`: revs, undoable); one written for a retired category goes to `general`. Its raw `replaces` applies when that note is still live, else is
         dropped. `{"id": "inbox#3", "status": "accepted", "note": "ops#9"}` (or `merged` when the store already held
         that text), or `{"error"}` for a store refusal (the inbox note keeps its state); a settled note (accepted,
         merged, dismissed) or unknown id is an error."""
@@ -1115,13 +1319,15 @@ class Notes:
             return self._guarded(db, lambda: self._inbox_restore(db, iid, batch))
 
     def _inbox_restore(self, db, iid, batch) -> dict:
-        row = db.execute("SELECT category, title, text, kind, replaces, alias, conv, status FROM inbox WHERE id = ?", (iid,)).fetchone()
+        row = db.execute("SELECT category, title, text, kind, replaces, alias, conv, status, tags FROM inbox WHERE id = ?",
+                         (iid,)).fetchone()
         if row is None:
             raise _Refuse(f"no inbox note {iid}")
-        cat, title, text, kind, rep, alias, conv, status = row
+        cat, title, text, kind, rep, alias, conv, status, tags = row
         if status not in (PENDING, REJECTED):
             raise _Refuse(f"inbox note {iid} is {status}")
-        c = self.clean_item({"category": cat, "title": title, "text": text, "kind": kind, "replaces": rep})
+        c = self.clean_item({"category": _GENERAL if cat in RETIRED else cat, "title": title, "text": text, "kind": kind,
+                             "tags": tags.split(), "replaces": rep})
         if c["replaces"] is not None and db.execute("SELECT 1 FROM notes WHERE id = ? AND deleted IS NULL", (c["replaces"],)).fetchone() is None:
             c["replaces"] = None
         vecs, model = self._embed([_etext(c["title"], c["text"])])
@@ -1132,8 +1338,7 @@ class Notes:
         note = parse_id(res["id"])
         if res["status"] == "duplicate":
             return self._resolved(db, iid, MERGED, note, "exact duplicate", self._note_fields(db, note), batch)
-        final = {"category": c["category"], "title": c["title"], "text": c["text"], "kind": c["kind"]}
-        return self._resolved(db, iid, ACCEPTED, note, None, final, batch)
+        return self._resolved(db, iid, ACCEPTED, note, None, self._note_fields(db, note), batch)
 
     def inbox_dismiss(self, ident, why=None) -> dict:
         """The owner dismisses an inbox note (the notes page's Dismiss): status `dismissed`, the row is kept forever
@@ -1177,27 +1382,22 @@ class Notes:
 
     def dump(self, category: str | None = None) -> list[dict]:
         """The live notes (of one category) for the dream prompt."""
-        sql = "SELECT id, category, title, kind, text, hits, updated FROM notes WHERE deleted IS NULL"
+        sql = "SELECT id, category, title, kind, text, hits, updated, tags FROM notes WHERE deleted IS NULL"
         args = ()
-        if category is not None:
-            sql, args = sql + " AND category = ?", (slug(category),)
         with closing(self._db()) as db:
+            if category is not None:
+                sql, args = sql + " AND category = ?", (self._resolve(db, slug(category)),)
             return [{"id": display_id(c, i), "note": i, "category": c, "title": t, "kind": k, "text": x, "hits": h,
-                     "updated": _day(u)} for i, c, t, k, x, h, u in db.execute(sql + " ORDER BY id", args)]
+                     "updated": _day(u), "tags": g.split()} for i, c, t, k, x, h, u, g in db.execute(sql + " ORDER BY id", args)]
 
-    def _bm25(self, db, words, category=None) -> dict:
+    def _bm25(self, db, words, where="", args=()) -> dict:
         sql = ("SELECT notes_fts.rowid, bm25(notes_fts) FROM notes_fts JOIN notes ON notes.id = notes_fts.rowid "
-               "WHERE notes_fts MATCH ?")
-        args = [_match(words)]
-        if category:
-            sql, args = sql + " AND notes.category = ?", args + [category]
-        return {i: -s for i, s in db.execute(sql + " ORDER BY bm25(notes_fts) LIMIT ?", (*args, CANDIDATES))}
+               f"WHERE notes_fts MATCH ?{where}")
+        return {i: -s for i, s in db.execute(sql + " ORDER BY bm25(notes_fts) LIMIT ?", (_match(words), *args, CANDIDATES))}
 
     @staticmethod
-    def _vectors(db, model, category=None) -> dict:
-        sql, args = "SELECT id, vec FROM notes WHERE model = ? AND deleted IS NULL", [model]
-        if category:
-            sql, args = sql + " AND category = ?", args + [category]
+    def _vectors(db, model, where="", args=()) -> dict:
+        sql, args = f"SELECT id, vec FROM notes WHERE model = ? AND deleted IS NULL{where}", [model, *args]
         vectors = {}
         for i, blob in db.execute(sql, args):
             vectors[i] = array.array("f")
@@ -1205,12 +1405,13 @@ class Notes:
         return vectors
 
     def get(self, queries=None, ids=None, category=None, k=TOP_K, fusion=None, weight=None, count_hits=True,
-            conv=None) -> dict:
+            conv=None, kind=None, tag=None) -> dict:
         """The model's get_note: {"notes": [...by id...], "results": [{"query", "notes": [...]}]} (an empty part is
         omitted). `ids`: 1-16 note ids, or inbox ids (`inbox#3`): a note still `processing` in this conversation (`conv`,
         never another conversation's) is returned as `{"id", "status": "processing", ...}` ("[processing]" in the
         prompt), an accepted or merged one as its final note; `queries`: 1-4 strings, per query the top 5 live notes by
-        BM25 + cosine, within `category` when given, at most `k` (1-20), then this conversation's processing notes whose
+        BM25 + cosine, within `category` (a project's search looks in `general` too), `kind` and `tag` when given, at most
+        `k` (1-20), then this conversation's processing notes whose
         title or text matches a query word. Every returned store note counts a hit unless `count_hits` is False (the notes
         page's search)."""
         if queries is None and ids is None:
@@ -1225,7 +1426,8 @@ class Notes:
             queries = [q.strip() for q in queries]
             if not all(queries) or any(len(q) > MAX_QUERY for q in queries):
                 raise ValueError(f"a query must be 1-{MAX_QUERY} characters")
-        cat = None
+        kind, tag = _filters(kind, tag)
+        cats = None
         mode, w = fusion or self.fusion, self.weight if weight is None else weight
         qvecs, model = self._embed(queries) if queries and mode != "bm25" else ([], None)
         if model is not None:
@@ -1233,18 +1435,22 @@ class Notes:
         seen, notes, results = set(), {}, []
         with closing(self._db()) as db:
             if category is not None:
-                cat = _category_or_value(category)
-                if not db.execute("SELECT 1 FROM categories WHERE slug = ?", (cat,)).fetchone():
+                cat = self._resolve(db, _category_or_value(category))
+                if cat in RETIRED and not db.execute("SELECT 1 FROM notes WHERE category = ? AND deleted IS NULL", (cat,)).fetchone():
+                    kind = kind or cat[:-1]      # an old conversation's "mistakes": those notes are found by their kind
+                elif cat not in (_GLOBAL, _GENERAL) and not db.execute("SELECT 1 FROM categories WHERE slug = ?", (cat,)).fetchone():
                     raise ValueError(f"no category {cat}")
+                else:
+                    cats = [cat] if cat in RESERVED else [cat, _GENERAL]
             for raw in ids or []:
                 if isinstance(raw, str) and raw.strip().lower().startswith(INBOX + "#"):
                     iid = inbox_id(raw)
-                    row = db.execute("SELECT id, category, title, kind, text, conv, created, status, note FROM inbox WHERE id = ?",
-                                     (iid,)).fetchone() if iid is not None else None
+                    row = db.execute("SELECT id, category, title, kind, text, conv, created, status, note, tags FROM inbox "
+                                     "WHERE id = ?", (iid,)).fetchone() if iid is not None else None
                     if row is not None and row[7] == PENDING and row[5] is not None and row[5] == conv:
                         notes.setdefault(f"i{row[0]}", {"id": inbox_display(row[0]), "status": PENDING, "category": row[1],
                                                             "title": row[2], "kind": row[3], "text": row[4],
-                                                            "updated": _day(row[6])})
+                                                            "tags": row[9].split(), "updated": _day(row[6])})
                         continue
                     if row is not None and row[7] in (ACCEPTED, MERGED) and row[8] is not None:
                         nrow = db.execute("SELECT category FROM notes WHERE id = ?", (row[8],)).fetchone()
@@ -1256,20 +1462,21 @@ class Notes:
                     continue
                 self._lookup(db, notes, seen, raw)
             if queries:
-                vectors = self._vectors(db, model, cat) if qvecs else {}
+                where, args = _where("notes", cats, kind, tag)
+                vectors = self._vectors(db, model, where, args) if qvecs else {}
                 for q, qv in zip(queries, qvecs or [None] * len(queries)):
                     words = _WORD.findall(q)[:16]
-                    bm = self._bm25(db, words, cat) if words and mode != "vector" else {}
+                    bm = self._bm25(db, words, where, args) if words and mode != "vector" else {}
                     cos = {i: math.sumprod(qv, v) for i, v in vectors.items()} if qv is not None and mode != "bm25" else {}
                     top = sorted(fuse(bm, cos, mode, w).items(), key=lambda kv: (-kv[1], kv[0]))[:k]
                     found = []
                     for i, score in top:
-                        c, title, kind, text, updated = db.execute(
-                            "SELECT category, title, kind, text, updated FROM notes WHERE id = ?", (i,)).fetchone()
-                        found.append({"id": display_id(c, i), "title": title, "kind": kind, "text": text,
+                        c, title, note_kind, text, updated, tags = db.execute(
+                            "SELECT category, title, kind, text, updated, tags FROM notes WHERE id = ?", (i,)).fetchone()
+                        found.append({"id": display_id(c, i), "title": title, "kind": note_kind, "text": text, "tags": tags.split(),
                                       "score": round(score, 3), "updated": _day(updated)})
                         seen.add(i)
-                    found += self._pending_hits(db, conv, words, cat)
+                    found += self._pending_hits(db, conv, words, *_where("inbox", cats, kind, tag))
                     results.append({"query": q, "notes": found})
         if seen and count_hits:
             with self._txn() as db:
@@ -1285,7 +1492,7 @@ class Notes:
         """One `ids` entry into `notes` in request order: a note by id (a replaced note: its pointer first, then the
         replacement), or `{"id", "error": "no such note"}`."""
         note = parse_id(raw)
-        sql = "SELECT id, category, title, kind, text, updated, deleted, replaced_by FROM notes WHERE id = ?"
+        sql = "SELECT id, category, title, kind, text, updated, deleted, replaced_by, tags FROM notes WHERE id = ?"
         row = db.execute(sql, (note,)).fetchone() if note is not None else None
         if row is None or (row[6] is not None and row[7] is None):
             notes.setdefault(f"?{raw}", {"id": str(raw), "error": "no such note"})
@@ -1298,39 +1505,84 @@ class Notes:
             if row is None or row[6] is not None:
                 return
         notes.setdefault(row[0], {"id": display_id(row[1], row[0]), "category": row[1], "title": row[2],
-                                  "kind": row[3], "text": row[4], "updated": _day(row[5])})
+                                  "kind": row[3], "text": row[4], "tags": row[8].split(), "updated": _day(row[5])})
         seen.add(row[0])
 
-    def _pending_hits(self, db, conv, words, cat) -> list[dict]:
-        """This conversation's `processing` notes whose title or text holds one of the query `words` (within `cat` when
-        given), as get_note query rows marked status processing (never counts a hit)."""
+    def _pending_hits(self, db, conv, words, where, args) -> list[dict]:
+        """This conversation's `processing` notes whose title or text holds one of the query `words` (within the search's
+        filters `where`), as get_note query rows marked status processing (never counts a hit)."""
         if conv is None or not words:
             return []
         out = []
-        for i, c, title, kind, text, created in db.execute(
-                "SELECT id, category, title, kind, text, created FROM inbox WHERE status = ? AND conv = ? ORDER BY id",
-                (PENDING, conv)):
+        for i, c, title, kind, text, created, tags in db.execute(
+                "SELECT id, category, title, kind, text, created, tags FROM inbox WHERE status = ? AND conv = ?"
+                f"{where} ORDER BY id", (PENDING, conv, *args)):
             hay = f"{title}\n{text}".lower()
-            if (cat is None or c == cat) and any(w.lower() in hay for w in words):
+            if any(w.lower() in hay for w in words):
                 out.append({"id": inbox_display(i), "status": PENDING, "category": c, "title": title, "kind": kind,
-                            "text": text, "updated": _day(created)})
+                            "text": text, "tags": tags.split(), "updated": _day(created)})
         return out
+
+    def find_project(self, query) -> dict:
+        """internal_find_project: {"projects": [{project, about, aliases, notes, tags}]}, at most 5, best first: an exact
+        slug or alias, then a prefix, then a word of the slug, aliases or description, then the closeness of the project's
+        notes to the query (their stored vectors); `general` is added when no name or word matched. Creates nothing."""
+        if not isinstance(query, str) or not query.strip() or len(query.strip()) > MAX_QUERY:
+            raise ValueError(f"query must be 1-{MAX_QUERY} characters")
+        query = query.strip()
+        try:
+            name = slug(query)
+        except ValueError:
+            name = ""
+        words = {w for w in _WORD.findall(query.lower()) if len(w) > 2}
+        vectors, model = self._embed([query])
+        live, tags, near = Counter(), {}, {}
+        with closing(self._db()) as db:
+            rows = {s: (a, x.split()) for s, a, x in db.execute("SELECT slug, about, aliases FROM categories")}
+            for cat, tag, blob, m in db.execute("SELECT category, tags, vec, model FROM notes WHERE deleted IS NULL"):
+                live[cat] += 1
+                tags.setdefault(cat, Counter()).update(tag.split())
+                if vectors and blob is not None and m == model:
+                    v = array.array("f")
+                    v.frombytes(blob)
+                    near[cat] = max(near.get(cat, -1.0), math.sumprod(vectors[0], v))
+        found, aliased = [], {a for _, aliases in rows.values() for a in aliases}
+        for s, (about, aliases) in rows.items():
+            if s in RESERVED or s in aliased or not (live[s] or aliases or about):
+                continue
+            names = [s, *aliases]
+            if name in names:
+                match = 3
+            elif len(name) > 2 and any(n.startswith(name) or name.startswith(n + "-") for n in names):
+                match = 2
+            else:
+                match = int(bool(words & set(_WORD.findall(" ".join([*names, about]).lower()))))
+            if match or s in near:
+                found.append((-match, -near.get(s, -1.0), s))
+        found.sort()
+        best = [s for _, _, s in found[:MAX_PROJECTS]]
+        if not any(m for m, _, _ in found):
+            best.append(_GENERAL)
+        return {"projects": [{"project": s, "about": rows.get(s, ("", []))[0], "aliases": rows.get(s, ("", []))[1],
+                              "notes": live[s], "tags": [t for t, _ in tags.get(s, Counter()).most_common(PROJECT_TAGS)]}
+                             for s in best]}
 
     # ---- reads for the notes page ----
 
     _ROW = ("SELECT n.id, n.category, n.title, n.kind, n.text, n.created, n.updated, n.hits, n.deleted, "
             "(SELECT r.category || '#' || r.id FROM notes r WHERE r.id = n.replaced_by), "
-            "(SELECT COUNT(*) FROM revs WHERE note = n.id) FROM notes n")
+            "(SELECT COUNT(*) FROM revs WHERE note = n.id), n.tags FROM notes n")
 
     @staticmethod
     def _row(r) -> dict:
         return {"id": display_id(r[1], r[0]), "note": r[0], "category": r[1], "title": r[2], "kind": r[3], "text": r[4],
-                "created": r[5], "updated": r[6], "hits": r[7], "deleted": r[8], "replaced_by": r[9], "revs": r[10]}
+                "created": r[5], "updated": r[6], "hits": r[7], "deleted": r[8], "replaced_by": r[9], "revs": r[10],
+                "tags": r[11].split()}
 
     @staticmethod
     def _rev(r, db=None) -> dict:
-        out = {"rev": r[0], "op": r[2], "before": json.loads(r[3]) if r[3] else None,
-               "after": json.loads(r[4]) if r[4] else None, "at": r[5], "source": r[6], "batch": r[7]}
+        out = {"rev": r[0], "op": r[2], "before": _state(r[3]), "after": _state(r[4]), "at": r[5], "source": r[6],
+               "batch": r[7]}
         if db is not None:
             row = db.execute("SELECT category FROM notes WHERE id = ?", (r[1],)).fetchone() if r[1] is not None else None
             out["note_id"] = display_id(row[0], r[1]) if row else None
@@ -1345,22 +1597,40 @@ class Notes:
         return revs + (int(row[0]) if row else 0)
 
     def stats(self) -> dict:
-        """Counts for the notes page: live and deleted notes, per category (with its `about`), the global block's tokens
-        against its cap and target, and the size of the store's files."""
+        """Counts for the notes page: live and deleted notes, per category (with its `about`, `aliases` and whether it is
+        `reserved`, not a project), the global block's tokens against its cap and target, and the size of the store's
+        files. A retired category or an alias without live notes is not listed (its deleted notes stay in the totals)."""
         with closing(self._db()) as db:
             cats = db.execute("SELECT c.slug, c.about, COUNT(n.id) FILTER (WHERE n.deleted IS NULL), "
-                              "COUNT(n.id) FILTER (WHERE n.deleted IS NOT NULL) FROM categories c "
+                              "COUNT(n.id) FILTER (WHERE n.deleted IS NOT NULL), c.aliases FROM categories c "
                               "LEFT JOIN notes n ON n.category = c.slug GROUP BY c.slug").fetchall()
             tokens = self._gtok(db)
         size = sum(os.path.getsize(f) for f in (self.path, self.path + "-wal") if os.path.exists(f))
-        cats.sort(key=lambda c: (c[0] != _GLOBAL, c[0] != "mistakes", c[0]))
+        live, deleted = sum(c[2] for c in cats), sum(c[3] for c in cats)
+        gone = {*RETIRED, *(a for c in cats for a in c[4].split())}
+        cats = sorted((c for c in cats if c[2] or c[0] not in gone),
+                      key=lambda c: (c[0] != _GLOBAL, c[0] != _GENERAL, c[0]))
         with closing(self._db()) as db:
             inbox = dict(db.execute("SELECT status, COUNT(*) FROM inbox WHERE status IN (?, ?, ?, ?) GROUP BY status",
                                     (PENDING, ACCEPTED, MERGED, REJECTED)).fetchall())
-        return {"live": sum(c[2] for c in cats), "deleted": sum(c[3] for c in cats),
-                "categories": [{"slug": s, "about": a, "live": n, "deleted": d} for s, a, n, d in cats],
+        return {"live": live, "deleted": deleted,
+                "categories": [{"slug": s, "about": a, "live": n, "deleted": d, "aliases": x.split(),
+                                "reserved": s in RESERVED} for s, a, n, d, x in cats],
                 "global_tokens": tokens, "global_cap": GLOBAL_CAP, "global_target": GLOBAL_TARGET, "bytes": size,
                 "inbox": {s: inbox.get(s, 0) for s in (PENDING, REJECTED)}}
+
+    def tags(self) -> list[dict]:
+        """[{"tag", "notes"}] of the live notes, most used first."""
+        with closing(self._db()) as db:
+            rows = db.execute("SELECT tags FROM notes WHERE deleted IS NULL AND tags != ''").fetchall()
+        used = Counter(t for (tags,) in rows for t in tags.split())
+        return [{"tag": t, "notes": n} for t, n in sorted(used.items(), key=lambda kv: (-kv[1], kv[0]))]
+
+    def kinds(self) -> dict:
+        """{kind: live notes} for every kind."""
+        with closing(self._db()) as db:
+            got = dict(db.execute("SELECT kind, COUNT(*) FROM notes WHERE deleted IS NULL GROUP BY kind"))
+        return {k: got.get(k, 0) for k in KINDS}
 
     @staticmethod
     def _pairs(vecs, skip=None):
@@ -1432,8 +1702,9 @@ class Notes:
                 self._near_cache = (key, out)
                 return out
 
-    def listing(self, category=None, deleted=False, limit=50, offset=0, sort="updated") -> dict:
-        """{"total", "notes": [row...]}: live notes (or, `deleted`, only the deleted ones) of `category` or all, `limit`
+    def listing(self, category=None, deleted=False, limit=50, offset=0, sort="updated", kind=None, tag=None) -> dict:
+        """{"total", "notes": [row...]}: live notes (or, `deleted`, only the deleted ones) of `category` or all, of `kind`
+        and with `tag` when given, `limit`
         (1-100) from `offset`, ordered by `sort`: `updated` (newest first), `hits` (most hits, then newest) or `created`
         (newest first), then newest id. Each row has `near`. Reading counts no hit."""
         if sort not in SORTS:
@@ -1442,10 +1713,11 @@ class Notes:
             raise ValueError(f"limit is a whole number of 1-{MAX_LIST}")
         if isinstance(offset, bool) or not isinstance(offset, int) or offset < 0:
             raise ValueError("offset is a whole number, 0 or more")
-        where, args = f"n.deleted IS {'NOT ' if deleted else ''}NULL", []
-        if category is not None:
-            where, args = where + " AND n.category = ?", [_category_or_value(category)]
+        kind, tag = _filters(kind, tag)
+        cats = None if category is None else [_category_or_value(category)]
         with closing(self._db()) as db:
+            where, args = _where("n", cats and [self._resolve(db, cats[0])], kind, tag)
+            where = f"n.deleted IS {'NOT ' if deleted else ''}NULL{where}"
             total = db.execute(f"SELECT COUNT(*) FROM notes n WHERE {where}", args).fetchone()[0]
             rows = db.execute(f"{self._ROW} WHERE {where} ORDER BY {SORTS[sort]}, n.id DESC LIMIT ? OFFSET ?",
                               (*args, limit, offset)).fetchall()
@@ -1528,6 +1800,14 @@ class Notes:
             return db.execute("DELETE FROM convs WHERE at < ?", (old,)).rowcount
 
 
+def _state(raw) -> dict | None:
+    """A stored revision state for a reader: every note state has `tags`."""
+    state = json.loads(raw) if raw else None
+    if state and "category" in state:
+        state.setdefault("tags", [])
+    return state
+
+
 def _category_or_value(category) -> str:
     try:
         return slug(category)
@@ -1550,9 +1830,16 @@ class Session:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             raise ValueError("the note store is unavailable; go on without it") from None
 
-    def get(self, queries=None, ids=None, category=None) -> dict:
+    def get(self, queries=None, ids=None, category=None, kind=None, tag=None) -> dict:
         try:
-            return self.store.get(queries, ids, category, conv=self.conv)
+            return self.store.get(queries, ids, category, conv=self.conv, kind=kind, tag=tag)
+        except sqlite3.Error as exc:
+            print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
+            raise ValueError("the note store is unavailable; go on without it") from None
+
+    def find_project(self, query) -> dict:
+        try:
+            return self.store.find_project(query)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
             raise ValueError("the note store is unavailable; go on without it") from None

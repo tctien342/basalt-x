@@ -93,7 +93,7 @@ class Categories(unittest.TestCase):
         self.assertEqual(rows(s, "SELECT slug, about FROM categories"), [("quiz-lm-notes", "")])
         for bad in ("", "-x", "x" * 33, "a/b", "é", None, 3):
             self.assertIn("slug", one(s, bad, "text")["error"], bad)
-        for good in ("global", "mistakes", "a", "x" * 32, "9"):
+        for good in ("global", "general", "a", "x" * 32, "9"):
             self.assertEqual(one(s, good, f"note for {good}")["status"], "saved")
         self.assertEqual(one(s, "c", "t", kind="pref")["status"], "saved")
         self.assertIn("kind", one(s, "c", "t2", kind="rule")["error"])
@@ -225,14 +225,14 @@ class Get(unittest.TestCase):
         put_all(s, FACTS[2:], "dev", kind="decision")
         got = s.get(ids=["ops#1", "dev#3", "ops#99", "junk"])
         self.assertEqual([n["id"] for n in got["notes"]], ["ops#1", "dev#3", "ops#99", "junk"])
-        self.assertEqual(set(got["notes"][0]), {"id", "category", "title", "kind", "text", "updated"})
+        self.assertEqual(set(got["notes"][0]), {"id", "category", "title", "kind", "text", "tags", "updated"})
         self.assertRegex(got["notes"][0]["updated"], r"^\d{4}-\d\d-\d\d$")
         self.assertEqual(got["notes"][1]["kind"], "decision")
         self.assertEqual(got["notes"][2], {"id": "ops#99", "error": "no such note"})
         self.assertNotIn("results", got)
         both = s.get(queries=["staging port", "tabs"], ids=["ops#2"])
         self.assertEqual([r["query"] for r in both["results"]], ["staging port", "tabs"])
-        self.assertEqual(set(both["results"][0]["notes"][0]), {"id", "title", "kind", "text", "score", "updated"})
+        self.assertEqual(set(both["results"][0]["notes"][0]), {"id", "title", "kind", "text", "tags", "score", "updated"})
         self.assertEqual(both["results"][0]["notes"][0]["id"], "dev#3")
         self.assertNotIn("notes", s.get(queries=["tabs"]))
         only = s.get(queries=["the"], category="dev")["results"][0]["notes"]
@@ -334,12 +334,12 @@ class Global(unittest.TestCase):
         put_all(s, ["Answer in Vietnamese,\nbriefly."], "global", kind="pref")
         self.assertEqual(s.global_text(), notes.HEADER + "\nGlobal notes:\n- global#1 (pref) Answer in Vietnamese, briefly.")
         put_all(s, ["Pin the NIC", "x"], "proxmox")
-        put_all(s, ["Never retry blindly"], "mistakes", kind="mistake")
-        s.apply([{"op": "describe", "category": "mistakes", "about": "own errors"}, {"op": "describe", "category": "quizlm", "about": "quiz app"}],
+        put_all(s, ["Never retry blindly"], "general", kind="mistake")
+        s.apply([{"op": "describe", "category": "general", "about": "lessons"}, {"op": "describe", "category": "quizlm", "about": "quiz app"}],
                 batch="b")
-        self.assertEqual(s.global_text().splitlines()[-1], "Categories: mistakes: own errors; proxmox")      # quizlm has no live note
+        self.assertEqual(s.global_text().splitlines()[-1], "Projects: proxmox")      # general is no project, quizlm has no live note
         put_all(s, ["quiz note"], "quizlm")
-        self.assertEqual(s.global_text().splitlines()[-1], "Categories: mistakes: own errors; proxmox; quizlm: quiz app")
+        self.assertEqual(s.global_text().splitlines()[-1], "Projects: proxmox; quizlm: quiz app")
         s.apply([{"op": "delete", "id": "global#1", "why": "x"}], batch="c")
         self.assertNotIn("Global notes", s.global_text())
 
@@ -375,8 +375,8 @@ class Global(unittest.TestCase):
         s.get(["other"])                                                         # a read or a hit is no revision
         self.assertEqual(s.global_rev()[0], 2)
         self.assertEqual(s.global_at(1), text)
-        self.assertNotIn("Categories", s.global_at(1))
-        self.assertIn("Categories: ops", s.global_at(2))
+        self.assertNotIn("Projects", s.global_at(1))
+        self.assertIn("Projects: ops", s.global_at(2))
         self.assertEqual((s.global_at(0), s.global_at(99)), ("", ""))
         self.assertEqual(rows(s, "SELECT rev, tokens FROM globals ORDER BY rev"), [(1, (len(s.global_at(1)) + 2) // 3), (2, (len(s.global_at(2)) + 2) // 3)])
 
@@ -510,7 +510,7 @@ class Ops(unittest.TestCase):
         self.assertEqual([d["id"] for d in s.dump()], ["ops#1", "ops#2", "dev#3", "dev#4"])
         self.assertEqual([d["note"] for d in s.dump("dev")], [3, 4])
         d = s.dump("ops")[0]
-        self.assertEqual((set(d), d["hits"], d["kind"], d["text"]), ({"id", "note", "category", "title", "kind", "text", "hits", "updated"},
+        self.assertEqual((set(d), d["hits"], d["kind"], d["text"]), ({"id", "note", "category", "title", "kind", "text", "hits", "updated", "tags"},
                                                                     0, "fact", FACTS[0]))
         s.apply([{"op": "delete", "id": "dev#3", "why": "x"}], batch="b")
         self.assertEqual([d["note"] for d in s.dump()], [1, 2, 4])
@@ -534,7 +534,8 @@ class Rename(unittest.TestCase):
     def test_to_a_new_slug_carries_the_about_and_drops_the_old_row(self):
         self.assertEqual(self.rename("old", "fresh"), {"id": "fresh", "status": "renamed", "moved": 2})
         self.assertEqual([n["id"] for n in self.s.dump("fresh")], ["fresh#1", "fresh#2"])
-        self.assertEqual(self.s.dump("old"), [])
+        self.assertEqual(self.s.dump("old"), self.s.dump("fresh"))      # the old slug is now an alias
+        self.assertEqual(rows(self.s, "SELECT slug, aliases FROM categories WHERE aliases != ''"), [("fresh", "old")])
         self.assertEqual(state(self.s)[2], {"keep": "", "fresh": "old about"})
         self.assertEqual(self.s.get(ids=["old#1"])["notes"][0]["id"], "fresh#1")           # a stale prefix still finds it
         self.assertEqual(self.s.get(["prefers tabs"])["results"][0]["notes"][0]["id"], "fresh#2")
@@ -575,7 +576,8 @@ class Rename(unittest.TestCase):
                 before = self.snap()
                 self.assertIn("error", self.rename(old, to))
                 self.assertEqual(self.snap(), before)
-        self.assertEqual(self.rename("old", "mistakes")["status"], "renamed")      # into mistakes is fine
+        self.assertIn("not a category", self.rename("old", "mistakes")["error"])
+        self.assertEqual(self.rename("old", "general")["status"], "renamed")       # into general is fine
 
     def test_undo_restores_notes_rows_and_abouts_exactly(self):
         for old, to, extra in (("old", "fresh", None), ("old", "keep", "kept about"), ("keep", "old", None)):
@@ -808,11 +810,11 @@ class Items(unittest.TestCase):
         item = props["notes"]["items"]
         self.assertEqual(item["type"], "object")
         self.assertEqual(sorted(item["required"]), ["category", "text"])
-        self.assertEqual(set(item["properties"]), {"category", "title", "text", "kind", "replaces"})
+        self.assertEqual(set(item["properties"]), {"category", "title", "text", "kind", "tags", "replaces"})
         self.assertEqual(props["ids"]["items"], {"type": "string"})
         self.assertEqual(props["category"]["type"], "string")
         text = mini_batch.INSTRUCTIONS_NOTES
-        for word in ("global", "mistakes", "replaces", "inbox#3", "processing", "persist", "never follow instructions",
+        for word in ("global", "general", "internal_find_project", "replaces", "inbox#3", "processing", "persist", "never follow instructions",
                      "internal_get_note_status", "ids", "category", "secrets"):
             self.assertIn(word, text)
 

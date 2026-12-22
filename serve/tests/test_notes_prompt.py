@@ -181,7 +181,7 @@ class Pending(unittest.TestCase):
                    "text": "The staging db is on port 5433", "kind": "fact"}], notes.curator_batch())
         svc.request_ctx.session = None
         fresh = prompt(svc, [user("other conversation")])
-        self.assertIn("Categories: ops", fresh)
+        self.assertIn("Projects: ops", fresh)
         self.assertNotIn("[processing] inbox#", fresh)
         self.assertNotIn("[processing] inbox#", prompt(svc, [*running, assistant("a"), user("q two")]))
 
