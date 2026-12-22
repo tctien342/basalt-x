@@ -189,6 +189,10 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
         if (!(value.real >= 0.0 && value.real <= 1.0)) { basalt::log::error("basalt", "--light-expert-cpu: F must be in [0, 1]"); code = 2; return true; }
         o.light_expert_cpu = value.real;
         break;
+    case Flag::cpu_node_share:
+        if (!(value.real >= 0.0 && value.real < 1.0)) { basalt::log::error("basalt", "--cpu-node-share: F must be in [0, 1)"); code = 2; return true; }
+        o.cpu_node_share = value.real;
+        break;
     case Flag::gpu_stages: o.gpu_stages = true; break;
     case Flag::mmap_experts: o.mmap_experts = true; break;
     case Flag::shared_expert_arena: o.shared_expert_arena = text; break;

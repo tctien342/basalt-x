@@ -5,6 +5,7 @@
 
 #include "basalt/platform/file.hpp"
 
+#include "basalt/core/ram_load.hpp"
 #include "memory_test_fixture.hpp"
 
 #include <chrono>
@@ -685,6 +686,41 @@ int memlock_limit_cases() {
 
 using namespace memory_test;
 
+// A copy laid out over two NUMA nodes (--cpu-node-share): when it fits, and where its pages land on a machine with two.
+static int node_cases() {
+    using memory_test::gib;
+    using basalt::core::RamSpan;
+    int fail = 0;
+    const auto check = [&](const char* what, bool ok) {
+        std::printf("nodes, %s%s\n", what, ok ? "" : "   <-- WRONG");
+        fail |= !ok;
+    };
+    std::string why;
+    std::vector<basalt::platform::MemoryNode> two = {{0, {0}, gib(26)}, {1, {1}, gib(32)}};
+    check("48 GiB at 0.44 fits 26 + 32", basalt::core::ram_nodes_fit(two, gib(48), 0.44, why) && why.empty());
+    check("at 0.5 node 0 lacks the room", !basalt::core::ram_nodes_fit(two, gib(48), 0.5, why) && why.rfind("node 0", 0) == 0);
+    check("at 0.4 node 1 lacks the room", !basalt::core::ram_nodes_fit(two, gib(48), 0.4, why) && why.rfind("node 1", 0) == 0);
+    two.pop_back();
+    check("one node: no", !basalt::core::ram_nodes_fit(two, gib(1), 0.44, why));
+    const auto nodes = basalt::platform::memory_nodes();
+    if (nodes.size() != 2) return fail;
+    constexpr uint64_t kRow = 512, kRows = 640, kBlobs = 100;
+    std::vector<RamSpan> spans[2];
+    uint8_t* p = basalt::core::alloc_ram(kRow * kRows * kBlobs, /*huge=*/false);
+    for (uint64_t b = 0; b < kBlobs; ++b) {
+        uint8_t* blob = p + b * kRow * kRows;
+        spans[0].push_back({blob, 280 * kRow});
+        spans[1].push_back({blob + 280 * kRow, (kRows - 280) * kRow});
+    }
+    uint64_t on[2] = {0, 0};
+    const bool placed = basalt::core::place_ram(nodes, spans, on);
+    std::printf("nodes, %.1f MiB on node %d, %.1f MiB on node %d\n", (double) on[0] / 1048576.0, nodes[0].id,
+                (double) on[1] / 1048576.0, nodes[1].id);
+    check("a copy's pages land where asked", placed && on[0] == 280 * kRow * kBlobs && on[1] == 360 * kRow * kBlobs);
+    basalt::platform::free_aligned(p);
+    return fail;
+}
+
 int main() {
     int fail_keeps = file_cache_keeps_cases() | ram_reserve_cases() | read_ahead_cases() | drop_view_cases() |
                     working_set_ledger_cases() | guard_reclaim_cases() | reclaim_due_cases() | exhausted_message_cases() | ram_level_cases() |
@@ -692,7 +728,7 @@ int main() {
 #if !defined(_WIN32)
                     memlock_limit_cases() |
 #endif
-                    hugepages_hint_cases() | thp_defrag_cases() | thp_budget_cases() | collapse_cases();
+                    node_cases() | hugepages_hint_cases() | thp_defrag_cases() | thp_budget_cases() | collapse_cases();
     bool reduced = false;
     const uint64_t bytes = lock_test_bytes(reduced);
     if (bytes == 0) {

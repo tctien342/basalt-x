@@ -22,6 +22,7 @@ slots still depend on when each arrives.
 | `adapt-decay` | 0.85 (0.7 with `gpu-mode split`) | Lower follows topic changes sooner. Higher keeps a long-run placement. |
 | `expert-profile-save` | off | Saves the placement; a continuing workload starts on it, a different one starts wrong. |
 | `light-expert-cpu` | 0 (off) | Below 1, the CPU computes more of the experts that are cheap for it and the GPUs hold more of the costly ones. |
+| `cpu-node-share` | 0 (off) | On two NUMA nodes, each node holds a share of every RAM expert's rows and its threads compute them. |
 
 ## Light experts on the CPU (`light-expert-cpu F`)
 
@@ -49,6 +50,20 @@ cost from the gate/up type (IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS; other types and packs
 A pack of one format has no light layer. The start logs `light-expert CPU prior F: N of M layers eligible` with the experts of light and other
 layers on CUDA0, on a peer alone and on the CPU. With `expert-profile-save`, the file holds the resident experts first and is weighed again on the
 next start.
+
+## Two NUMA nodes (`cpu-node-share F`)
+
+On a machine with two sockets the RAM copy of the experts lies where the OS puts it, mostly on one node, and the pool's threads on the other node
+read it over the socket link. With `F` above 0, the first `F` of the rows of each expert's gate, up and down matrices lie on node 0 and the rest on
+node 1, and a pool thread takes the rows of the node it runs on first, then the other node's. Threads are not pinned. The answers are the same bytes.
+Set `F` to node 0's part of the two nodes' combined read speed: 0.5 for equal nodes, 0.44 on the Xeon below (29 GB/s on node 0, 50 on node 1; the
+best of 0.3 to 0.5 measured).
+
+The pages are placed before the experts are read and before the copy is page-locked, on base pages (a node's rows are smaller than a 2 MiB page). The
+start logs `the RAM copy's rows by NUMA node: A GiB on node 0, B GiB on node 1`. It stays off, with one line that says why, when the machine does not
+have two nodes, a node has less room than its part and 4 GiB, the pack has per-expert types, or its blobs are not plain rows (NVFP4, EXL3). Both
+cards then read the copy from both nodes: prompts and adaptive swaps cross the socket link for the part on the far node. Experts added by a RAM
+top-up after the start lie where the OS puts them.
 
 `hit=` in the `done` line counts only the main card's VRAM lookups, so a higher `hit` is not always faster. Compare `tg`.
 

@@ -8,6 +8,8 @@
 #include <string>
 #include <vector>
 
+#include "basalt/platform/cpu.hpp"
+
 namespace basalt::platform {
 struct HostMemory;
 }
@@ -176,6 +178,20 @@ inline uint64_t pinned_cache_keep(uint64_t keep, uint64_t unpinnable) {
 /// Memory a pin takes whole large pages of: aligned to and padded to 2 MiB.
 uint64_t ram_padded(uint64_t bytes);
 uint8_t* alloc_ram(uint64_t bytes, bool huge = true);
+
+/// RAM each NUMA node keeps free beside a copy laid out over the nodes.
+inline constexpr uint64_t kNodeFloor = 4ull << 30;
+/// Whether a copy of `bytes` can lie on `nodes` with `share` of it on the first: two nodes, each with room for its part
+/// above kNodeFloor. `why` says why not.
+bool ram_nodes_fit(const std::vector<platform::MemoryNode>& nodes, uint64_t bytes, double share, std::string& why);
+struct RamSpan {
+    uint8_t* p;
+    uint64_t bytes;
+};
+/// Gives fresh memory (base pages, nothing written yet) its pages before anything is read into it: spans[k] from
+/// nodes[k]. `on_node` gets the bytes that lie on each node. False when under 90% of them lie where they were asked for.
+bool place_ram(const std::vector<platform::MemoryNode>& nodes, const std::vector<RamSpan> (&spans)[2],
+               uint64_t (&on_node)[2]);
 
 /// Whether `bytes` of memory filled before its pin would take pages from the CMA pageblocks: the kernel serves movable
 /// faults from them once their free pages outnumber the free pages outside them.  The pin moves every such page out,

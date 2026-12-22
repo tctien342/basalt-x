@@ -81,6 +81,9 @@ struct Options : CommonOptions {
     /// --light-expert-cpu F: the factor on the demand of the layers whose experts the CPU computes cheaply per VRAM byte,
     /// in the start's placement and the adaptive rounds (serve/tier_rank.hpp).  0 (the default): off.
     double light_expert_cpu = model::flag_default::light_expert_cpu;
+    /// --cpu-node-share F: node 0's share of every RAM expert's rows on a machine with two NUMA nodes, and of the pool's
+    /// work on them (FileExpertSource::set_node_share).  0 (the default): off.
+    double cpu_node_share = model::flag_default::cpu_node_share;
     /// Capture each layer as THREE graphs and time them from outside the capture, which is the only
     /// valid way to get a per-stage table on the real graph.  Prints and exits; it is a measurement, not a run.
     bool gpu_stages = false;
