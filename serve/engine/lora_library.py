@@ -518,9 +518,11 @@ class LoraLibrary(Edits):
             bits = None if e.get("kind") == "ucen" else bits_of(e)
             choice = e.get("kind") == "lora" and e.get("status") in SERVED and not self.has_experts(ident, e)
             have = (eng and eng["bytes"]) or e.get("engine_bytes")
-            # the other choice's tables: what the converter counted once it has, else an estimate (8-bit is about half)
+            # the other choice's tables: what the converter counted once it has, else an estimate: 8-bit is about half, more at a
+            # low rank (a scale per output row beside its `rank` bytes)
             known = (e.get("q8_error") or {}).get("bytes8" if bits == 16 else "bytes16")
-            other = None if not choice else known or (None if not have else have // 2 if bits == 16 else have * 2)
+            ratio = 0.52 + 1 / e["rank"] if e.get("rank") else 0.5
+            other = None if not choice else known or (None if not have else round(have * ratio if bits == 16 else have / ratio))
             rows.append({"id": ident, "status": e.get("status"), "kind": e.get("kind"), "load": e.get("load"), "about": e.get("about") or "",
                          "strength": None if e.get("kind") == "ucen" else default_strength(e), "seated": eng is not None,
                          "bits": bits, "bits_choice": choice, "q8_error": e.get("q8_error"), "bits_error": e.get("bits_error"),

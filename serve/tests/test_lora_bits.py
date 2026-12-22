@@ -49,6 +49,8 @@ class Bits(Base):
         row = self.row()
         self.assertEqual((row["bits"], row["bits_choice"], row["q8_error"]["max"], row["table_bytes_other"]), (8, True, 0.04, 200))
         self.assertEqual(self.row("a00")["table_bytes_other"], None)               # no size known: no estimate
+        self.lib._write(lambda r: r["adapters"]["a00"].update(engine_bytes=1000, rank=8))
+        self.assertEqual(self.row("a00")["table_bytes_other"], 645)                # before the conversion: by the rank
         self.assertEqual(self.to(16)["state"], "done", self.lib.operation)
         e = self.entry()
         self.assertEqual((e.get("bits"), e["engine_name"]), (None, "a01.2"))      # never a name it held before
