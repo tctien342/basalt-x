@@ -551,14 +551,23 @@ def q8_bytes(rank: int, n_in: int, n_out: int) -> int:
     return pad16(rank * n_in + 2 * rank * (n_in // 32)) + pad16(n_out * rank) + pad16(4 * n_out)
 
 
+def q8_balance(a: np.ndarray, b: np.ndarray) -> tuple[np.ndarray, np.ndarray]:
+    """A * c and B / c for the power of two c that puts max|A| in [64, 128): the same product, and A's f16 block scales stay clear of
+    f16's subnormals, where an adapter with small A would have them rounded coarsely or to 0."""
+    peak = float(np.abs(a).max())
+    c = np.float32(2.0 ** min(max(6 - math.floor(math.log2(peak)), -64), 64)) if peak > 0 else np.float32(1)
+    return a * c, b / c
+
+
 def q8_arrays(a: np.ndarray, b: np.ndarray):
-    """A (rank x in) and B (out x rank) quantized as the routed experts' records are (lora_experts.q8_parts): (A int8, its f16 scale per
-    32 inputs, B int8, its f32 scale per output row), each flat. AdapterError for an input width the blocks of 32 do not divide."""
+    """A (rank x in) and B (out x rank), balanced (`q8_balance`) and quantized as the routed experts' records are (lora_experts.q8_parts):
+    (A int8, its f16 scale per 32 inputs, B int8, its f32 scale per output row), each flat. AdapterError for an input width the blocks of
+    32 do not divide."""
     from serve.engine import lora_experts       # here: lora_experts imports this module
     rank, n_in = a.shape
     if n_in % lora_experts.BLOCK:
         raise AdapterError(f"input width {n_in} is not a multiple of {lora_experts.BLOCK}: this module cannot be stored at 8 bits")
-    return [p[0] for p in lora_experts.q8_parts(a, b, rank, 1)]
+    return [p[0] for p in lora_experts.q8_parts(*q8_balance(a, b), rank, 1)]
 
 
 def q8_tables(a: np.ndarray, b: np.ndarray) -> bytes:
@@ -571,7 +580,7 @@ def q8_error(a: np.ndarray, b: np.ndarray) -> float:
     """||B'A' - BA||_F / ||BA||_F of a module's 8-bit tables A', B' (0 for a zero product). ||X Y||_F^2 = sum((X^T X) * (Y Y^T)), so
     only Grams of the rank's size are formed, and the difference is [B' - B, B'] [A; A' - A]."""
     qa, d, qb, bd = q8_arrays(a, b)
-    a, b = a.astype(np.float64), b.astype(np.float64)
+    a, b = (x.astype(np.float64) for x in q8_balance(a, b))
     a8 = (qa.reshape(a.shape[0], d.size // a.shape[0], -1) * d.reshape(a.shape[0], -1, 1).astype(np.float64)).reshape(a.shape)
     b8 = qb.reshape(b.shape) * bd.astype(np.float64)[:, None]
 

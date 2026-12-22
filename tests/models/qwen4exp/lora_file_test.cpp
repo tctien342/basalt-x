@@ -123,7 +123,11 @@ int main() {
         if (!why.empty()) std::printf("      (%s)\n", why.c_str());
     };
     { File f; f.b = {'N', 'O', 'P', 'E'}; refused(f, "refused: not the magic"); }
-    { File f; f.header(1, 3).module(lora::kHead, -1, 2, N, V, 1.0f); refused(f, "refused: another version"); }
+    {
+        File f;
+        f.header(1, 4).module(lora::kHead, -1, 2, N, V, 1.0f);
+        check(lora::parse("x", f.b, N, V, L, a) == "unsupported LoRA file version 4 (this build reads 1 to 3)", "refused: an unknown version, by number");
+    }
     { File f; f.header(0); refused(f, "refused: no modules"); }
     { File f; f.header(1).module(99, 0, 2, N, V, 1.0f); refused(f, "refused: an unknown kind"); }
     { File f; f.header(1).module(lora::kHead, -1, 0, N, V, 1.0f); refused(f, "refused: rank 0"); }
@@ -225,6 +229,41 @@ int main() {
         { File f; f.header(2, 2); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); xrefused(f, "refused: an expert module twice", E, I); }
         { File f; f.header(2, 2); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); expert_module(f, lora::kExpDown, 0, 32, I, H, 1.0f, E); xrefused(f, "refused: gate_up and down of a layer in two ranks", E, I); }
         { File f; f.header(1, 2); expert_module(f, lora::kExpGateUp, 0, 16, H, 2 * I, 1.0f, E); xrefused(f, "refused: no model experts (dense)", 0, 0); }
+    }
+    // ---- version 3: 8-bit modules (and the experts' as in version 2)
+    {
+        const int64_t H = 64, I = 32, E = 3;
+        const uint32_t R = 3, O = 5;
+        check(lora::q8_b(R, H) == 208 && lora::q8_b_scales(R, H, O) == 224 && lora::q8_bytes(R, H, O) == 256,
+              "a rank-3 module's 8-bit layout: A and its scales, B, B's scales, each padded to 16 bytes");
+        auto q8_module = [&](File& f, uint32_t kind, int32_t layer, uint32_t rank, uint32_t in, uint32_t out, size_t nan_a = 0, bool nan_b = false) {
+            f.put(kind).put(layer).put(rank).put(in).put(out).put(1.0f);
+            std::vector<uint8_t> t(lora::q8_bytes(rank, in, out), 1);
+            const uint16_t d = nan_a ? 0x7C00 : 0x3C00;   // (an infinite A scale, else 1.0)
+            const float bd = nan_b ? std::nanf("") : 0.5f;
+            for (size_t i = 0; i < (size_t) rank * (in / 32); ++i) std::memcpy(&t[lora::xrec_a_scales(rank, in) + 2 * i], &d, 2);
+            for (size_t o = 0; o < out; ++o) std::memcpy(&t[lora::q8_b_scales(rank, in, out) + 4 * o], &bd, 4);
+            f.b.insert(f.b.end(), t.begin(), t.end());
+        };
+        File f;
+        f.header(3, 3);
+        q8_module(f, lora::kHead, -1, R, H, O);
+        q8_module(f, lora::kQ, 1, 16, H, 16);
+        expert_module(f, lora::kExpGateUp, 2, 16, H, 2 * I, 1.0f, E);
+        check(lora::parse("x", f.b, H, O, L, a, E, I).empty() && a.runnable(), "a version 3 file with 8-bit and expert modules loads");
+        check(a.modules.size() == 3 && a.modules[0].x.size() == lora::q8_bytes(R, H, O) && a.modules[0].a.empty() && a.modules[0].b.empty() &&
+                  a.modules[1].x.size() == lora::q8_bytes(16, H, 16) && a.modules[2].x.size() == E * lora::xrecord_bytes(16, H, 2 * I),
+              "its modules keep their tables as written");
+        auto q8refused = [&](File g, const char* what, const char* why_has) {
+            const std::string why = lora::parse("bad", g.b, H, O, L, a, E, I);
+            check(why.find(why_has) != std::string::npos, what);
+            if (!why.empty()) std::printf("      (%s)\n", why.c_str());
+        };
+        { File g; g.header(1, 3); q8_module(g, lora::kQ, 1, R, H, 16, 1); q8refused(g, "refused: an infinite A scale (8-bit)", "non-finite A scale"); }
+        { File g; g.header(1, 3); q8_module(g, lora::kQ, 1, R, H, 16, 0, true); q8refused(g, "refused: a NaN B scale (8-bit)", "non-finite B scale"); }
+        { File g; g.header(1, 3); q8_module(g, lora::kQ, 1, R, H + 8, 16); q8refused(g, "refused: a width the blocks do not divide", "multiple of 32"); }
+        { File g; g.header(1, 3); q8_module(g, lora::kQ, 1, R, H, 16); g.b.pop_back(); q8refused(g, "refused: truncated 8-bit weights", "truncated"); }
+        { File g; g.header(1, 3); q8_module(g, lora::kQ, 1, R, H, 16); g.put((uint8_t) 0); q8refused(g, "refused: trailing bytes (8-bit)", "trailing"); }
     }
     {
         using basalt::model::LoraWeights;

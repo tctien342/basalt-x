@@ -625,6 +625,7 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
         m.kind = 0; m.layer = -1; m.bit = bit; m.rank = h.rank; m.in = (int) g.n_embd; m.out = (int) r.head_vocab; m.scale = h.scale;
         m.a = std::move(h.a);
         m.b = std::move(h.b);
+        m.x = std::move(h.x);
         mods.push_back(std::move(m));
     }
     const std::vector<basalt::core::Verifier*> vs = lora_verifiers();

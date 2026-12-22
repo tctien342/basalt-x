@@ -5,7 +5,7 @@
 // adapters: a row whose mask has no bit of a module's adapters is left bit-identical.
 //
 // A module (kind, layer) of adapter i adds to a projection's output rows
-//   y[t] += scale_i * B_i (A_i x_t)        x_t the projection's input row, A_i, B_i BF16, FP32 accumulation,
+//   y[t] += scale_i * B_i (A_i x_t)        x_t the projection's input row, A_i, B_i BF16 or 8-bit (lora_file.hpp version 3), FP32 accumulation,
 // after the projection and before anything reads y (for in_proj_a/b: before softplus / sigmoid, for the router: before the
 // top-k and the routing softmax).  The head (lm_head) is the module (kHead, -1); its rows take the
 // exact head (Verifier::head_keep).  Layer modules run only in "adapter windows" (a separate set of captured graphs
@@ -31,16 +31,17 @@ struct LoraModuleHost {
     int rank = 0;
     int in = 0, out = 0;
     float scale = 0.0f;
-    std::vector<uint16_t> a, b;   // A rank x in, B out x rank (BF16)
+    std::vector<uint16_t> a, b;   // A rank x in, B out x rank (BF16); empty for an 8-bit module, whose tables are in `x`
     uint32_t n_expert = 0;        // kinds 14 / 15 (the routed experts): n_expert Q8 records (lora_file.hpp xrecord_bytes) in `x`; a / b empty.  The pool
-    std::vector<uint8_t> x;       // copies them into the adapter's slice store and drops `x`.
+    std::vector<uint8_t> x;       // copies them into the adapter's slice store and drops `x`.  Other kinds: an 8-bit module's tables (q8_bytes).
 };
 
 struct LoraHeadHost {    // (the head's module, as the loader hands it over)
     int bit = 0;
     int rank = 0;
     float scale = 0.0f;
-    std::vector<uint16_t> a, b;   // A rank x n_embd, B n_vocab x rank (BF16)
+    std::vector<uint16_t> a, b;   // A rank x n_embd, B n_vocab x rank (BF16); empty for an 8-bit head, whose tables are in `x`
+    std::vector<uint8_t> x;       // (lora_file.hpp q8_bytes)
 };
 
 /// The adapters' names in mask-bit order and which bits a request may name.

@@ -299,7 +299,7 @@ class Bits8(unittest.TestCase):
         self.assertTrue(kv)
         for kind, _, a, b in got:
             stem = "base_model.model.lm_head" if kind == 0 else f"{PFX}.3.self_attn.q_proj"
-            src_a, src_b = self.t[stem + ".lora_A.weight"], self.t[stem + ".lora_B.weight"]
+            src_a, src_b = lora.q8_balance(self.t[stem + ".lora_A.weight"], self.t[stem + ".lora_B.weight"])
             step = np.abs(src_a.reshape(3, 2, 32)).max(-1).repeat(32, 1) / 127
             self.assertTrue((np.abs(a - src_a) <= 0.51 * step).all())
             self.assertTrue((np.abs(b - src_b) <= 0.51 * np.abs(src_b).max(1, keepdims=True) / 127).all())
@@ -309,6 +309,14 @@ class Bits8(unittest.TestCase):
         self.assertEqual(len(data), 16 + sum(m.nbytes for m in modules))
         self.assertEqual(lora.q8_bytes(3, 64, 96), 208 + 288 + 384)
         self.assertEqual(lora_seats.file_modules(str(path)), [(0, -1, 3), (1, 3, 3)])
+
+    def test_a_small_a_keeps_its_precision(self):
+        rng = np.random.default_rng(1)
+        a, b = (rng.standard_normal((3, 64)) * 1e-6).astype(np.float32), rng.standard_normal((5, 3)).astype(np.float32)
+        big, small = lora.q8_balance(a, b)
+        self.assertTrue(64 <= np.abs(big).max() < 128)
+        np.testing.assert_array_equal(small @ big, b @ a)        # (a power of two moves no bit of the product)
+        self.assertLess(lora.q8_error(a, b), 0.02)                # (f16 scales of 1e-8 would lose whole blocks)
 
     def test_sixteen_bits_and_the_cache_names(self):
         cache = self.tmp / "c"

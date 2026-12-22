@@ -75,6 +75,7 @@ std::string read(const basalt::core::ModelGeometry& g, const std::string& name, 
         h.scale = m.scale;
         h.a = std::move(m.a);
         h.b = std::move(m.b);
+        h.x = std::move(m.x);
         out.heads.push_back(std::move(h));
     }
     return {};
