@@ -8,6 +8,7 @@
 #include "../../../program/cli/tokens.hpp"
 #include "loans.hpp"
 #include "loan_moves.hpp"
+#include "lora_borrow.hpp"
 #include "lora_pool.hpp"
 #include "qfn_decision.hpp"
 #include "pipe_gate.hpp"
@@ -688,6 +689,7 @@ private:
     /// `keep_free`: device bytes that stay free beside `bytes` above the reserve (a KV grow's headroom for window graphs).
     /// `cut`: where the cache is cut when this reading of the free memory lacks `bytes`, as the caller planned it from its
     /// own reading (the KV floor's cut, pool_floor_cut); -1: at the bytes this reading lacks.
+    bool cache_tail_gone(const KvSide& sd, std::string& e);
     bool graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, const char* what = "batch window graphs",
                          const basalt::core::SessionState* self = nullptr, int64_t keep_free = 0, int64_t cut = -1);
     basalt::program::KvCeiling kv_ceiling_side(const KvSide& sd, int64_t cap = -1);
@@ -1005,6 +1007,7 @@ private:
     std::string lora_devices(int bit); void lora_arena_carve_once(); uint64_t lora_arena_limit(int dev) const; void lora_arena_refuse_oversize(); bool lora_graph_room_side(int side, uint64_t bytes, std::string& e); void lora_graph_sync(int side = -1); std::vector<basalt::core::Verifier*> lora_side_verifiers(int side); uint64_t lora_graph_alive(int side); bool lora_arena_evict(int dev); int lora_victim_on(int dev, uint32_t busy, uint32_t protect); bool lora_graph_give(int dev, uint64_t need_free, std::string& e); std::string lora_arena_json();   // (lora_pool.cpp: the arena, its graph charge)
     std::vector<basalt::core::Verifier*> lora_verifiers();
     uint64_t lora_xl_reclaim(int dev, uint64_t bytes); void lora_xl_resize(uint32_t busy);   // the routed experts' slice pools in the arena
+    BorrowHold lora_borrow_hold_; bool lora_borrow(int dev, uint64_t bytes); void lora_give_back(uint32_t busy);   // (lora_borrow.cpp)
 
     int init_prompt();
     int init_verify();
