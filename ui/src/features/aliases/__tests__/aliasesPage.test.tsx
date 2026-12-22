@@ -246,7 +246,7 @@ describe("skills", () => {
     expect(screen.getByText("update available")).toBeTruthy()
     expect(screen.getByText("used by pol")).toBeTruthy()
 
-    const reactRow = screen.getByText("react").closest("[data-id]")!
+    const reactRow = screen.getByText("react").closest("[data-id]") as HTMLElement
     const reactRemove = within(reactRow).getByRole("button", { name: "Remove" }) as HTMLButtonElement
     expect(reactRemove.disabled).toBe(true)
     expect(reactRemove.getAttribute("title")).toBe("used by pol")
@@ -255,8 +255,8 @@ describe("skills", () => {
     await waitFor(() => expect(postsTo(calls, "/v1/skills/s1/update").length).toBe(1))
     expect(lastBody(calls, "/v1/skills/s1/update")).toEqual({ pack: true })
 
-    const libSection = screen.getByLabelText("Skills library").closest("section")!
-    const nextRow = within(libSection).getByText("next").closest("[data-id]")!
+    const libSection = screen.getByLabelText("Skills library").closest("section") as HTMLElement
+    const nextRow = within(libSection).getByText("next").closest("[data-id]") as HTMLElement
     fireEvent.click(within(nextRow).getByRole("button", { name: "Remove" }))
     const dialog = await screen.findByRole("dialog")
     expect(within(dialog).getByText(/Remove skill next from the library\?/)).toBeTruthy()
@@ -275,7 +275,7 @@ describe("skills", () => {
     fireEvent.change(picker, { target: { value: "s3" } })
     fireEvent.click(screen.getByRole("button", { name: "Attach skill" }))
     const dialog = screen.getByRole("dialog")
-    const chipRow = await waitFor(() => within(dialog).getAllByText("next")[0]!.closest("[data-id]"))
+    const chipRow = (await waitFor(() => within(dialog).getAllByText("next")[0]!.closest("[data-id]"))) as HTMLElement
     expect(chipRow).toBeTruthy()
     const force = within(chipRow!).getByRole("checkbox")
     fireEvent.click(force)
