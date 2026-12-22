@@ -4,8 +4,9 @@ The arithmetic is that of transformers' `qwen4_exp` (test_model.py holds the two
 stored weights: no vision, no MTP, no cache. Rows are padded on the right: everything here is causal, so a padded position changes no real
 one, and only real positions reach the routed experts.
 
-Backward runs layer by layer by hand (`step`): the forward keeps each layer's input in RAM, the backward computes the layer again with
-autograd. Of a layer's first pass only the routing (ids) and the experts' output are kept, so the experts run once forward and once backward.
+Backward runs layer by layer by hand (`step`): each layer is computed again with autograd from its input. That input is not stored (four
+streams, 40 KB a token): a layer only adds its two blocks' outputs to the streams, so the forward parks those in RAM (20 KB a token) and the
+backward subtracts them again. With the routing (ids) parked too, the experts run once forward and once backward.
 
 QSA's selection of blocks is an argmax: like the reference, no gradient flows through the scores, only through the attention over the
 selected tokens. Up to 2,048 tokens of context every block is selected and the layer is plain causal attention.
@@ -121,6 +122,11 @@ def ngram_rows(ids: np.ndarray, cfg: Config) -> np.ndarray:
         for h in range((n - 1) * cfg.ple_heads_per_ngram, n * cfg.ple_heads_per_ngram):
             out.append((mixed % np.uint64(cfg.ple_vocab[h])).astype(np.int64) + cfg.ple_offset[h])
     return np.stack(out, -1)
+
+
+def _spread(y: torch.Tensor, back: torch.Tensor) -> torch.Tensor:
+    """A block's output [B, T, n] as it is added to the streams: once for each, by its weight."""
+    return (y[..., None, :] * back[..., None]).flatten(-2)
 
 
 class _Routed(torch.autograd.Function):
@@ -256,13 +262,12 @@ class FlashNext:
         probs = torch.softmax(self._mm(p + "ffn_gate_inp.weight", flat), -1)
         if "ids" not in kept:
             kept["ids"] = probs.topk(c.top_k, -1).indices
-        ids = kept["ids"].to(x.device)
+        ids = kept["ids"]
         weights = probs.gather(1, ids)
         weights = weights / weights.sum(-1, keepdim=True)
-        out = kept.get("out")
-        routed = _Routed.apply(flat, weights, ids, layer, self.experts, None if out is None else out.to(x.device, non_blocking=True))
-        if out is None:
-            kept["out"] = routed.detach()
+        known = kept.get("ffn")                                                     # the block's output of the first pass
+        out = None if known is None else known[0].flatten(0, 1)[real] - shared.detach()
+        routed = _Routed.apply(flat, weights, ids, layer, self.experts, out)
         return torch.zeros_like(x).flatten(0, 1).index_copy(0, real, shared + routed.float()).view_as(x)
 
     def _ple(self, layer: int, h: torch.Tensor, rows: torch.Tensor) -> torch.Tensor:
@@ -283,10 +288,12 @@ class FlashNext:
             h = h + self._ple(l, h, rows.to(h.device))
         x, back = self._hc(p + "hc_attn", h)
         y = self._attn(l, x) if c.is_attn(l) else self._gdn(l, x)
-        h = h + (y[..., None, :] * back[..., None]).flatten(-2)
+        kept.setdefault("attn", (y.detach(), back.detach()))
+        h = h + _spread(y, back)
         x, back = self._hc(p + "hc_ffn", h)
         y = self._moe(l, x, real, kept)
-        return h + (y[..., None, :] * back[..., None]).flatten(-2)
+        kept.setdefault("ffn", (y.detach(), back.detach()))
+        return h + _spread(y, back)
 
     # ---- whole passes ----
     def _rows(self, batch: Batch) -> torch.Tensor | None:
@@ -317,7 +324,7 @@ class FlashNext:
     @torch.no_grad()
     def forward(self, batch: Batch, keep: list | None = None, check=None, ahead: Batch | None = None) -> torch.Tensor:
         """The last layer's streams; `keep` gets, for the backward pass, the n-gram rows and the real positions, then each layer's
-        (input, its routing and experts' output)."""
+        (input or None, what the layer kept)."""
         h, rows, real = self._start(batch)
         if ahead is not None:
             self.prefetch(ahead)
@@ -328,11 +335,10 @@ class FlashNext:
                 check()
             h = h.to(dev)
             kept: dict = {}
-            if keep is not None:
-                keep.append((self._park(h), kept))
+            stored = self._park(h) if keep is not None and l in (0, self.cfg.ple_layer) else None    # what PLE adds cannot be undone
             h = self.layer(l, h, real[dev], rows, kept)
             if keep is not None:
-                kept["out"] = self._park(kept["out"])
+                keep.append((stored, {k: self._park(v) if k == "ids" else tuple(self._park(t) for t in v) for k, v in kept.items()}))
         return h
 
     def losses(self, h: torch.Tensor, batch: Batch, scale: float | None = None, top: bool = False):
@@ -368,7 +374,6 @@ class FlashNext:
         keep: list = []
         h = self.forward(batch, keep, check, ahead)
         total, grad, _ = self.losses(h, batch, scale)
-        del h
         if grad is None:
             return total
         rows, real = keep[0]
@@ -376,10 +381,16 @@ class FlashNext:
             if check is not None:
                 check()
             dev = self.split[l]
-            parked, kept = keep.pop()
-            h = parked.to(dev, non_blocking=True).detach().requires_grad_(l > 0)
+            stored, kept = keep.pop()
+            kept = {k: v.to(dev, non_blocking=True) if k == "ids" else tuple(t.to(dev, non_blocking=True) for t in v) for k, v in kept.items()}
+            if stored is None:
+                h = h.detach().to(dev) - _spread(*kept["ffn"])
+                h -= _spread(*kept["attn"])
+            else:
+                h = stored.to(dev)
+            h = h.requires_grad_(l > 0)
             out = self.layer(l, h, real[dev], rows, kept)
             out.backward(grad.to(dev))
             grad = h.grad
-            del out, h, parked, kept
+            del out, stored, kept
         return total
