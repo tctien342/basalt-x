@@ -5,7 +5,7 @@ export interface Series {
   label: string; values: (number | null)[]; color: string
   /** Drawn thinner, as the background to the others. */
   faint?: boolean
-  /** Measured now and then: the line goes over the gaps and each reading has a dot. */
+  /** Measured now and then: the line goes over the gaps, and unless it is `faint` each reading has a dot. */
   connect?: boolean
 }
 
@@ -53,7 +53,7 @@ export function TimeChart({ series, format, height = 132, top, area = true, labe
                     </>
                   ) : null}
                   <path d={d} fill="none" stroke={s.color} strokeWidth={s.faint ? 1 : 1.75} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
-                  {s.connect ? <path d={dots(s)} fill="none" stroke={s.color} strokeWidth="6" strokeLinecap="round" vectorEffect="non-scaling-stroke" /> : null}
+                  {s.connect && !s.faint ? <path d={dots(s)} fill="none" stroke={s.color} strokeWidth="6" strokeLinecap="round" vectorEffect="non-scaling-stroke" /> : null}
                 </g>
               )
             })}

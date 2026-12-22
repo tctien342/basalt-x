@@ -1,4 +1,4 @@
-import { useRef, useState } from "react"
+import { useState } from "react"
 import { useNavigate } from "react-router"
 
 import { api } from "@/api/client"
@@ -9,14 +9,15 @@ import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { issueText, rowLines, stateWord, VERB_WORDS, type DataInfo, type Overview, type Verb } from "./domain"
 
+let training = false        // one feed, several readers: the cadence follows its last answer
+
 /** The job list and the runner: every second while a job runs, else every three. */
 export function useOverview() {
-  const busy = useRef(false)
   return usePoll("train", async () => {
     const got = (await api.train.overview()) as Overview
-    busy.current = got.runner?.state === "training"
+    training = got.runner?.state === "training"
     return got
-  }, { intervalMs: () => (busy.current ? 1000 : 3000) })
+  }, { intervalMs: () => (training ? 1000 : 3000) })
 }
 
 export function JobState({ state, className }: { state: string; className?: string }) {
@@ -25,7 +26,7 @@ export function JobState({ state, className }: { state: string; className?: stri
 }
 
 const DONE: Partial<Record<Verb, string>> = {
-  start: "Started", pause: "Pausing", resume: "Going on with", stop: "Stopped", queue: "Queued", unqueue: "Removed from the queue:", duplicate: "Duplicated", delete: "Deleted",
+  start: "Starting", pause: "Pausing", resume: "Going on with", stop: "Stopped", queue: "Queued", unqueue: "Removed from the queue:", duplicate: "Duplicated", delete: "Deleted",
 }
 
 /** Runs one job action, says how it went and reads again. Returns whether it worked. */

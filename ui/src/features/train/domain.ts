@@ -43,7 +43,7 @@ export interface Report {
   notes?: string | string[] | null
 }
 export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null }
-export interface State extends Progress { phase?: string; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
+export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
 export interface JobDetail extends Omit<Summary, "versions"> {
   config: TrainConfig

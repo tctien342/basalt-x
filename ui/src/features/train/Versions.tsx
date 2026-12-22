@@ -54,7 +54,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
         {!state && job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Update the adapter to this</Button> : null}
         <Button size="sm" disabled={locked} onClick={() => setGoing(true)}>Continue training from here</Button>
         {!state && job.adapter ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
-        <Button size="sm" variant="ghost" disabled={locked || !!state} onClick={() => setAsking("delete")}>Delete version</Button>
+        {state ? null : <Button size="sm" variant="ghost" disabled={locked} onClick={() => setAsking("delete")}>Delete version</Button>}
       </div>
       {report ? <ReportView report={report} />
         : feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>No report: {errorText(feed.error)}</ErrorNote>
@@ -107,7 +107,7 @@ function ReportView({ report }: { report: Report }) {
             <caption className="pb-1 text-left font-medium">Regression checks <span className="font-normal text-fg-3">what it must not break</span></caption>
             <thead className="text-fg-3"><tr className="border-b border-line"><th className="py-1.5 pr-3 font-normal">Check</th><th className="py-1.5 pr-3 font-normal">Without</th><th className="py-1.5 font-normal">With the adapter</th></tr></thead>
             <tbody className="num divide-y divide-line">
-              {report.regression.map((r) => <tr key={r.name}><th scope="row" className="py-1.5 pr-3 font-normal">{r.name}</th><td className="py-1.5 pr-3">{score(r.base)}</td><td className={cn("py-1.5", worse(r.base, r.adapter) && "font-medium text-warn")}>{score(r.adapter)}{worse(r.base, r.adapter) ? " (worse)" : ""}</td></tr>)}
+              {report.regression.map((r) => <tr key={r.name}><th scope="row" className="py-1.5 pr-3 font-normal">{r.name}</th><td className="py-1.5 pr-3">{score(r.base)}</td><td className={cn("py-1.5", worse(r.base, r.adapter) && "font-medium text-warn")}>{score(r.adapter)}{worse(r.base, r.adapter) ? (isNum(r.base) ? " (lower)" : " (worse)") : ""}</td></tr>)}
             </tbody>
           </table>
         </div>

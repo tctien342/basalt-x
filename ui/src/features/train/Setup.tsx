@@ -8,7 +8,6 @@ import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Field, Input, Textarea } from "@/components/ui/fields"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
-import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
@@ -196,13 +195,13 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
       </dl>
       {cfg?.rank ? <div className="mt-3"><Estimate cfg={cfg} job={job} tokS={defaults.data?.estimates?.tok_s} /></div> : null}
       <p className="mt-3 text-sm text-pretty text-fg-3">
-        While it trains, the engine sleeps. A request wakes it: training pauses and goes on once the engine has been idle again.
+        It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it: training pauses and goes on once the engine has been idle again.
         {night ? ` Queued jobs start between ${night.start} and ${night.end} (${night.tz}).${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
       </p>
       {ready ? null : <p className="mt-2 text-sm text-warn">{job.state === "preparing" ? "The job is still preparing." : "Prepare the data before it can start."}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2 pr-14 md:pr-0">
         <Button disabled={!ready || busy} onClick={() => void act(job, "queue")}>Queue for tonight</Button>
-        <Button variant="primary" disabled={!ready || busy} onClick={() => void act(job, "start").then((ok) => { if (ok) toast("It starts once the engine is idle") })}>Start now</Button>
+        <Button variant="primary" disabled={!ready || busy} onClick={() => void act(job, "start")}>Start now</Button>
       </div>
     </Panel>
   )

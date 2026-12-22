@@ -111,7 +111,7 @@ function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
 function Run({ job }: { job: JobDetail }) {
   const s = job.trainer ?? {}, p = { ...job.progress, ...Object.fromEntries(Object.entries(s).filter(([, v]) => v != null)) } as NonNullable<JobDetail["trainer"]>
   const overview = useOverview()
-  const lines = curve(job.metrics)
+  const lines = curve(job.metrics), total = p.total ?? p.total_steps
   const why = job.why || p.reason || (overview.data?.runner.job === job.id ? overview.data.runner.why : null)
   const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
   const readings: [string, string, string?][] = [
@@ -124,10 +124,10 @@ function Run({ job }: { job: JobDetail }) {
   return (
     <Panel title="Run" note={p.epoch ? `Pass ${Math.floor(p.epoch * 10) / 10} of the data` : undefined}>
       {why ? <p role="status" className={job.state === "failed" ? "mb-3 rounded-md bg-err/10 px-3 py-2 text-sm text-err [overflow-wrap:anywhere]" : "mb-3 text-sm text-fg-2 [overflow-wrap:anywhere]"}>{why}</p> : null}
-      {p.total ? (
+      {total ? (
         <div className="mb-3">
-          <Meter total={p.total} label={`Step ${int(step)} of ${int(p.total)}`} parts={[{ label: "Done", value: step, className: job.state === "failed" ? "bg-err" : job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
-          <p className="num mt-1 text-sm text-fg-2">Step {int(step)} of {int(p.total)}</p>
+          <Meter total={total} label={`Step ${int(step)} of ${int(total)}`} parts={[{ label: "Done", value: step, className: job.state === "failed" ? "bg-err" : job.state === "paused" ? "bg-warn" : "bg-ok" }]} />
+          <p className="num mt-1 text-sm text-fg-2">Step {int(step)} of {int(total)}</p>
         </div>
       ) : null}
       <dl className="grid grid-cols-2 gap-x-4 gap-y-3 sm:grid-cols-4">
