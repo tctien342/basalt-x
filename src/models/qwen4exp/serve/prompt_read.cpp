@@ -819,7 +819,7 @@ bool PromptRead::read_many(const int64_t* tokens, int64_t total, int64_t pos0, s
     head.on_chunk = on_rows;   // a decision draws no draft: no drafter rows from this read (the hook is the decisions' head)
     if (!lend(total, e, 0, 0, pos0 + total)) { head.on_chunk = nullptr; return false; }
     const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
-    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share, rt_.o.prefill_link_cost); }
     const bool ok = rt_.sp.run(tokens, total, pos0, e);
     if (lend_pool) rt_.sp.set_cpu_pool(nullptr);
     head.on_chunk = nullptr;
@@ -830,7 +830,7 @@ bool PromptRead::read_many(const int64_t* tokens, int64_t total, int64_t pos0, s
 bool PromptRead::read_part(int64_t a0, int64_t b0, std::string& e) {
     // no window runs meanwhile, so the CPU pool is free: it takes its share of the streamed experts
     const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
-    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share, rt_.o.prefill_link_cost); }
     const bool ok = rt_.sp.run(ids + a0, b0 - a0, a0, e);
     if (lend_pool) rt_.sp.set_cpu_pool(nullptr);
     return ok;
@@ -1046,7 +1046,7 @@ bool PromptRead::read_looped(int64_t a0, int64_t b0, int64_t chunk, std::string&
         }
     } rebind{stg};
     const bool lend_pool = !rt_.multi_gpu && !rt_.o.no_pool;
-    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share); }
+    if (lend_pool) { rt_.sp.set_cpu_pool(&rt_.pool); rt_.sp.set_cpu_share(rt_.o.prefill_cpu_share, rt_.o.prefill_link_cost); }
     struct PoolBack {
         Engine& rt;
         bool on;

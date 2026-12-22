@@ -81,6 +81,13 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
                        .min = 0, .max = 1, .step = 0.05, .real = true,
                        .get = [&e] { return e.o.prefill_cpu_share; },
                        .set = [&e](double v) { e.o.prefill_cpu_share = v; return std::string(); }});
+    if (!e.multi_gpu && !e.o.no_pool && !e.o.diag_fixed_experts)
+        out.push_back({.key = "prefill-link-cost", .group = "prompt", .label = "Cost of streaming a prompt expert",
+                       .help = "How long the PCIe link takes for one expert, against the CPU's time for one row of it. The CPU and the "
+                               "cards' links then share a short prompt's missing experts evenly. 0 uses the fixed CPU share.",
+                       .min = 0, .max = 1000, .step = 5, .real = true,
+                       .get = [&e] { return e.o.prefill_link_cost; },
+                       .set = [&e](double v) { e.o.prefill_link_cost = v; return std::string(); }});
     if (e.o.batch > 1)
         out.push_back({.key = "prompt-decode-share", .group = "prompt", .label = "Replies' share during a prompt read",
                        .help = "While a long prompt is read, running replies get at most this share of its time. "

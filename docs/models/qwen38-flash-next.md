@@ -59,7 +59,8 @@ Sizes are on the card. The layout, and how to build a pack: [model file](../mode
   cap is 16,384 tokens: a longer chunk's expert-cache loan costs more to refill over PCIe than it saves. When experts stream
   from RAM, or the cards run in `gpu-mode peer` or a layer split, it is 65,536 (16,384 for experts under 1.5 MiB), since every
   chunk streams the experts again. What the expert cache can lend a chunk can lower it. The CPU computes 0.6 of the prompt
-  experts that stream (`--prefill-cpu-share`).
+  experts that stream (`--prefill-cpu-share`); `--prefill-link-cost` divides a short prompt's between the CPU and both cards' links
+  by cost.
 - A fresh part of 64 tokens or fewer goes through decode windows (`--short-read`).
 - With `gpu-mode peer`, a long prompt is read as a pipeline over the cards ([GPUs](../configuration/gpus.md#peer-mode)).
 - Prompts beside decoding slots: [running](../running.md#prompts-beside-decoding-slots).

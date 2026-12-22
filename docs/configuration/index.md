@@ -181,6 +181,7 @@ namespace, supply its `namespace` alongside its `name`. The server offers only t
 | --- | --- | --- | --- | --- |
 | `prefill` | entry or engine | `auto`, `auto:N` (N = 8192, 16384, 32768 or 65536; another N rounds down to one of them, at least 8192), or tokens | `auto` | Flash-Next only. Prompt chunk size. |
 | `prefill-cpu-share` | entry or engine | 0 to 1 | 0.6 | Flash-Next only. Share of streamed prompt experts the CPU computes. Fixed, so output is the same run to run. |
+| `prefill-link-cost` | entry or engine | number | `0` (off) | Qwen4-35B-A3B and Flash-Next, prompt chunks that do not stream every expert. Above 0, replaces `prefill-cpu-share`: the CPU (experts of up to 32 rows), the main card's link and, with `gpu-mode peer`, the second card's link divide the missed experts so that they end together. The value is the cost of streaming one expert; the CPU pays 4 for each job of up to 8 rows and 1 a row. 60 suits Flash-Next IQ3_S on two PCIe 3.0 x8 cards and a 32-thread AVX2 pool. Constant, so the split does not follow timing. |
 | `short-read` | entry or engine | tokens | 64 (`0` = off) | Flash-Next only. A fresh part of at most N tokens is read through decode windows. |
 | `no-prompt-skip` | entry or engine | switch | off | DeepSeek only. Run every row through every layer. Slower; the same math. [precision](../precision/deepseek41.md#prompt-skip) |
 

@@ -435,7 +435,7 @@ int run_engine(Options& o, std::vector<program::GpuCard>& chosen_cards) {
     double main_link_gbps = 0;   // the probed host->device bandwidth
     if (o.diag_fixed_experts) {   // a prompt's missed experts over PCIe on the GPU, no CPU rows (the windows: serve/verify)
         o.pcie_frac = 1.0;
-        o.prefill_cpu_share = 0.0;
+        o.prefill_cpu_share = o.prefill_link_cost = 0.0;
     }
     if (dense_pack) o.pcie_frac = 0.0;   // no experts to share over the link
     if (o.pcie_frac < 0.0) {

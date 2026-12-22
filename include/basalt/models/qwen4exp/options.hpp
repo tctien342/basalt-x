@@ -145,6 +145,9 @@ struct Options : CommonOptions {
     bool adapt_decay_set = false;
     /// the share of the streamed prompt experts the CPU computes (--prefill-cpu-share)
     double prefill_cpu_share = model::flag_default::prefill_cpu_share;
+    /// --prefill-link-cost: what streaming one missed expert costs, in the CPU's units (prefill/miss_split.hpp).  0 (the
+    /// default): off, the fixed share above
+    double prefill_link_cost = model::flag_default::prefill_link_cost;
     /// --diag-fixed-experts: every expert row runs the same way whatever the cards hold: a prompt's on the GPU (the
     /// missed experts read over PCIe, no CPU share), a window's on the CPU pool (the windows see no expert in VRAM), so
     /// placements that differ (a split and its reference on one card) compute the same rows
