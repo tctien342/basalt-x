@@ -78,6 +78,9 @@ struct Options : CommonOptions {
     /// `expert_profile_save_min` minutes between requests.  Empty (the default): nothing is counted or written.
     std::string expert_profile_save;
     double expert_profile_save_min = model::flag_default::expert_profile_save_every;
+    /// --light-expert-cpu F: the factor on the demand of the layers whose experts the CPU computes cheaply per VRAM byte,
+    /// in the start's placement and the adaptive rounds (serve/tier_rank.hpp).  0 (the default): off.
+    double light_expert_cpu = model::flag_default::light_expert_cpu;
     /// Capture each layer as THREE graphs and time them from outside the capture, which is the only
     /// valid way to get a per-stage table on the real graph.  Prints and exits; it is a measurement, not a run.
     bool gpu_stages = false;

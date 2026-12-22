@@ -342,6 +342,10 @@ private:
     static constexpr float promote_load = 0.0f;
     std::vector<int32_t> prof_rank{};
     SwapRanker swap_ranker_;
+    // --light-expert-cpu: each layer's factor on the routing counts where the tiers choose by them (empty: off)
+    std::vector<float> layer_demand_{}, demand_{};
+    std::span<const float> demand() { return weigh_usage(drive.d.usage, layer_demand_, g.n_expert, demand_); }
+    void report_light_experts() const;
     std::vector<Swap> ranked_swaps_;
     // the next round's ranking, made while the lone slot's drafts run, with what it read and its arguments
     SwapRankSnapshot ahead_in_;

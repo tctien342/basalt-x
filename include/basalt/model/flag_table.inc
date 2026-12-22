@@ -1,5 +1,5 @@
 // Written by tools/flags/gen.py from data/flags.toml: edit the table and run it again.
-// table sha256 813d42ca03af2b94092706b027d7bb08c9ed6fa7991b3322f27e8cb847a0c41f
+// table sha256 dd0ff0fe29628efbd374ccd2e6b89e4742075c080bdab2d3895e58407b8bb1ce
 // models sha256 27409313a9addd8fc6878fe9d43672ffdec8bb84d9696dfe6da0c7adc59bfab1
 //
 // BASALT_FLAG(id, name, kind, common, eq, models, min_models, min, choices, error, area)
@@ -87,6 +87,7 @@ BASALT_FLAG(kv, "--kv", String, false, false, 0xff, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_pool, "--kv-pool", Custom, true, false, 0x0, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_pool_cells, "--kv-pool-cells", I64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(kv_resident, "--kv-resident", I64, false, false, 0xd, 0x0, 0, "", "", "basalt")
+BASALT_FLAG(light_expert_cpu, "--light-expert-cpu", F64, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG_COMMAND(list_flags, "--list-flags")
 BASALT_FLAG(loop, "--loop", String, false, false, 0x1, 0x0, 0, "", "", "basalt")
 BASALT_FLAG(loop_depth, "--loop-depth", Int, false, false, 0x1, 0x0, 0, "", "", "basalt")

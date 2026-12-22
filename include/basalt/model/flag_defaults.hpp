@@ -57,6 +57,7 @@ inline constexpr int target_k_thinking_num = 0;
 inline constexpr int target_k_last_layer_num = 10;
 inline constexpr int mtp_max_t = 0;
 inline constexpr double expert_profile_save_every = 10.0;
+inline constexpr double light_expert_cpu = 0.0;
 inline constexpr int expert_cache = 0;
 inline constexpr int vram_reserve_mib = 0;
 inline constexpr int peer_reserve_mib = 600;

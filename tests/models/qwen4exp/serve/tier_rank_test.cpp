@@ -299,6 +299,55 @@ int main() {
             if (bad || s.size() != 1 || dropped == 0) return 1;
         }
     }
+    {   // --light-expert-cpu: the light layers, the start ranking and the counts the rounds read
+        namespace S = basalt::models::qwen4exp::serve;
+        bool ok = true;
+        const auto check = [&](bool c, const char* what) { if (!c) { std::printf("FAIL light experts: %s\n", what); ok = false; } };
+        // Flash-Next IQ3_S's seven format pairs: IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS over IQ4_NL, then the first three over Q2_0
+        const std::vector<float> cost = {1.00f, 0.98f, 1.52f, 0.68f, 1.00f, 0.98f, 1.52f};
+        const std::vector<uint64_t> bytes = {1971200, 2175800, 2329600, 2662400, 1510400, 1715200, 1868800};
+        const std::vector<float> w = S::light_layer_weights(cost, bytes, 0.75);
+        check(w == std::vector<float>({0.75f, 0.75f, 1.0f, 0.75f, 1.0f, 1.0f, 1.0f}), "cheap per byte, not the Q2_0 downs");
+        check(S::light_layer_weights(cost, bytes, 0.0).empty(), "0 is off");
+        check(S::light_layer_weights(std::vector<float>(3, 0.98f), std::vector<uint64_t>(3, 2175800), 0.75).empty(),
+              "one format: none is light");
+        check(S::light_layer_weights(std::vector<float>(2, 0.0f), std::vector<uint64_t>{1, 2}, 0.75).empty(), "unmeasured");
+        check(S::light_layer_weights(std::vector<float>{0.0f, 1.0f, 1.0f}, std::vector<uint64_t>{1, 100, 300}, 0.5) ==
+                  std::vector<float>({1.0f, 1.0f, 0.5f}), "an unmeasured layer is left out of the mean");
+
+        // layer 0 light: its pair at position r moves to (r + 1) / 0.5, the hottest stays ahead of the cold others
+        std::vector<std::pair<int32_t, int32_t>> ranked = {{0, 0}, {1, 0}, {0, 1}, {1, 1}, {1, 2}, {1, 3}, {1, 4}};
+        auto same = ranked;
+        S::weigh_ranking(same, {});
+        check(same == ranked, "no weights: the ranking as given");
+        S::weigh_ranking(same, std::vector<float>{1.0f, 1.0f});
+        check(same == ranked, "weights of 1: the ranking as given");
+        S::weigh_ranking(ranked, std::vector<float>{0.5f, 1.0f});   // keys 2, 2, 6, 4, 5, 6, 7
+        check(ranked == std::vector<std::pair<int32_t, int32_t>>({{0, 0}, {1, 0}, {1, 1}, {1, 2}, {0, 1}, {1, 3}, {1, 4}}),
+              "the light layer ranks lower, its hottest stays first");
+
+        const std::vector<float> usage = {8.0f, 4.0f, 8.0f, 4.0f};
+        std::vector<float> buf;
+        check(S::weigh_usage(usage, {}, 2, buf).data() == usage.data(), "no weights: the counts themselves");
+        const auto d = S::weigh_usage(usage, std::vector<float>{0.75f, 1.0f}, 2, buf);
+        check(std::vector<float>(d.begin(), d.end()) == std::vector<float>({6.0f, 3.0f, 8.0f, 4.0f}), "per layer");
+
+        // across layers, one swap: the other layer's equal gain goes first
+        Fixture f(2, 2);
+        f.res = {0, -1, 1, -1};
+        f.usage = {1.0f, 9.0f, 1.0f, 9.0f};
+        SwapRankInput in = f.input();
+        const std::vector<float> lw = {0.75f, 1.0f};
+        in.usage = S::weigh_usage(f.usage, lw, f.experts, buf);
+        for (const bool across : {true, false}) {
+            std::vector<Swap> s;
+            SwapRanker r;
+            if (across) r.across(in, 1, 1, 0, s); else r.by_layer(in, 0.0f, 1, 0, s);
+            check(s.size() == 1 && s[0].layer == 1, across ? "across: the heavy layer's swap" : "by_layer: the heavy layer's swap");
+        }
+        if (!ok) return 1;
+        std::printf("light experts: ok\n");
+    }
     if (!snapshot_checks(bench_tables.front())) return 1;
     benchmark(bench_tables);
     std::printf("tier rank: %d ordered parity comparisons passed\n", compare.comparisons);

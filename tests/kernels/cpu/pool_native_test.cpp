@@ -7,7 +7,8 @@
 // quantization, the down rows).  The check runs the formats of the i-quant and NVFP4 packs on random blobs, 1 to 130
 // experts (more than the pool's buffers too), 1 to 8 tokens per expert, at several active worker counts, with a
 // pause longer than the workers' spin in the middle, and fails on the first differing word or untouched output.
-// `--bench` prints the time and rate of one layer of 15 experts.
+// `--bench` prints the time and rate of one layer of 15 experts, and per format the cost of one expert for one token on
+// one thread and on 8 (with the cost per MiB of blob: what --light-expert-cpu weighs a VRAM slot by).
 #include "basalt/models/qwen4exp/geometry.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/kernels/cpu/exl3_cpu.hpp"
@@ -138,7 +139,7 @@ int main(int argc, char** argv) {
         return 0;
     }
     std::vector<Format> formats;
-    for (auto g : {std::pair<int, int>{22, 20}, {18, 20}, {21, 20}, {23, 20}, {22, 42}, {21, 42}, {42, 20}, {42, 42}, {40, 40}}) {
+    for (auto g : {std::pair<int, int>{22, 20}, {18, 20}, {21, 20}, {23, 20}, {22, 42}, {18, 42}, {21, 42}, {42, 20}, {42, 42}, {40, 40}}) {
         Format fm;
         fm.gu = g.first;
         fm.d = g.second;
@@ -623,6 +624,36 @@ int main(int argc, char** argv) {
                             pool.workers(), med, (double) n * (double) fm.f.bytes / (med * 1e3));
             }
         }
+        std::printf("per expert, 1 token (median of 201 layers of 15 experts):\n");
+        pool.set_active_workers(std::min(7, pool.workers()));
+        for (const Format& fm : formats) {
+            constexpr int n = 15, reps = 201;
+            std::vector<std::vector<float>> got((size_t) n, std::vector<float>(H));
+            std::vector<cpu::ExpertJobMulti> jobs((size_t) n);
+            std::vector<double> one, eight;
+            for (int r = 0; r < reps; ++r) {
+                for (int e = 0; e < n; ++e) {
+                    cpu::ExpertJobMulti& j = jobs[(size_t) e];
+                    j.blob = fm.blobs[(size_t) ((r * n + e) % kBlobs)].data();
+                    j.nt = 1;
+                    j.nact[0] = fm.nact[0].data();
+                    j.act[0] = &fm.actq[0];
+                    j.out[0] = got[(size_t) e].data();
+                }
+                const double t0 = now_ms();
+                for (int e = 0; e < n; ++e) serial_expert(fm, jobs[(size_t) e].blob, 1, jobs[(size_t) e].out);
+                one.push_back((now_ms() - t0) * 1e3 / n);
+                const double t1 = now_ms();
+                pool.run_split_multi_native(fm.f, jobs.data(), n);
+                eight.push_back((now_ms() - t1) * 1e3 / n);
+            }
+            std::sort(one.begin(), one.end());
+            std::sort(eight.begin(), eight.end());
+            const double mib = (double) fm.f.bytes / 1048576.0, o1 = one[reps / 2], o8 = eight[reps / 2];
+            std::printf("  gu %2d down %2d: %.3f MiB, 1 thread %.1f us (%.1f us/MiB), %d threads %.2f us (%.2f us/MiB)\n",
+                        fm.gu, fm.d, mib, o1, o1 / mib, pool.active_workers() + 1, o8, o8 / mib);
+        }
+        pool.set_active_workers(pool.workers());
     }
     return bad == 0 ? 0 : 1;
 }
