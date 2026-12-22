@@ -28,7 +28,7 @@ const ctx = { document: mk(), console, Date, Intl, URLSearchParams };
 vm.createContext(ctx);
 vm.runInContext(src + `\nthis.api = { parseRoute, routeHash, keyAction, highlight, snippet, isStale, relTime, nextWindow, chipText, groupResults, windowLabel, dreamLabel, splitResults, catLabel, moveSel, railOrder, emptyText,
   renderRail, renderCatSelect, renderListHead, renderGlobalPreview, renderList, renderPager, renderDetail, renderEditor, renderDrawer, renderRuns, renderBatch, runLine, runTime,
-  renderInbox, renderInboxDetail, inboxChanges, inboxCount, inboxBadge, inboxRow };`, ctx);
+  renderInbox, renderInboxDetail, inboxChanges, inboxCount, inboxBadge, inboxRow, isNew, slugs, renderFilters, renderProjectEditor, revItem };`, ctx);
 const api = ctx.api;
 const J = x => JSON.parse(JSON.stringify(x));   // across the vm realm
 assert.ok(api.renderList, "render functions load without the page root (no boot)");
@@ -383,6 +383,89 @@ assert.ok(slot.children[0].textContent.includes("text: x") && slot.children[0].t
 api.renderBatch(slot, { revs: [] });
 assert.equal(slot.textContent, "No ops.");
 
+/* ---- a server with tags: rail, head, filters, chips, editors ---- */
+const ov2 = { stats: { live: 6, deleted: 1, bytes: 10, inbox: { processing: 0, rejected: 0 }, categories: [
+  { slug: "global", about: "owner rules", live: 1, deleted: 0, aliases: [], reserved: true },
+  { slug: "quizlm", about: EVIL, live: 3, deleted: 0, aliases: ["mai-tools", "quiz"], reserved: false },
+  { slug: "basalt", about: "", live: 2, deleted: 1, aliases: [], reserved: false },
+  { slug: "general", about: "shared lessons", live: 0, deleted: 0, aliases: [], reserved: true }] },
+  tags: [{ tag: "testing", notes: 4 }, { tag: "git", notes: 2 }], kinds: { pref: 1, fact: 3, mistake: 2 },
+  global: { rev: "r", tokens: 1, cap: 2048, target: 1536 } };
+assert.equal(api.isNew(ov2), true); assert.equal(api.isNew(ov), false); assert.equal(api.isNew(null), false);
+assert.deepEqual(J(api.railOrder(ov2)), ["global", "general", "basalt", "quizlm"], "global, general, then the projects by name");
+assert.deepEqual(J(api.slugs(" #Git, testing  git,,")), ["git", "testing"]);
+const rail2 = new El("nav"), picked2 = [];
+api.renderRail(rail2, ov2, "all:mistake", c => picked2.push(c));
+const items2 = all(rail2).filter(e => e.tagName === "BUTTON");
+assert.deepEqual(items2.map(b => b.children[0].textContent), ["Global", "General", "Basalt", "Quizlm", "Inbox", "All mistakes", "All notes", "Deleted"]);
+assert.equal(items2[5].children[1].textContent, "2"); assert.equal(items2[5].attrs["aria-current"], "true");
+assert.ok(items2[3].textContent.includes(EVIL) && items2[3].textContent.includes("Also: mai-tools, quiz") && !hasTag(rail2, "img"), "the project's line and aliases, as text");
+assert.ok(!items2[1].textContent.includes("shared lessons") && items2[1].title === "shared lessons", "a reserved category keeps the compact row");
+items2[5].onclick(); assert.deepEqual(picked2, ["all:mistake"]);
+api.renderCatSelect(sel, ov2, "all:mistake");
+assert.equal(sel.value, "all:mistake"); assert.ok(sel.children.some(o => o.textContent === "All mistakes (2)"));
+let edits = 0;
+api.renderListHead(head, { cat: "quizlm", count: 3, about: EVIL, aliases: ["mai-tools"], edit: () => edits++, q: "" });
+assert.ok(head.textContent.includes("Also: mai-tools") && !hasTag(head, "img"));
+all(head).find(e => e.tagName === "BUTTON" && e.textContent === "Edit project").onclick(); assert.equal(edits, 1);
+api.renderListHead(head, { cat: "global", count: 1, about: "owner rules", aliases: [], edit: null, q: "" });
+assert.ok(!head.textContent.includes("Edit project") && !head.textContent.includes("Also:"));
+
+const fbox = new El("div"), fpicks = [];
+const draw = (kind, tag) => api.renderFilters(fbox, ov2, { kind, tag, pick: (k, t) => fpicks.push([k, t]) });
+draw("", "");
+const [seg, tsel] = fbox.children, kinds = seg.children;
+assert.deepEqual(kinds.map(b => b.textContent), ["All", "Pref", "Fact", "Decision", "Mistake"]);
+assert.deepEqual(tsel.children.map(o => o.textContent), ["All tags", "#testing (4)", "#git (2)"]);
+kinds[4].onclick(); tsel.value = "git"; tsel.onchange();
+assert.deepEqual(J(fpicks), [["mistake", ""], ["", "git"]]);
+draw("mistake", "gone");
+assert.equal(fbox.children[0], seg, "updated in place: focus stays"); assert.equal(fbox.children[1], tsel);
+assert.deepEqual(kinds.map(b => b.attrs["aria-pressed"]), ["false", "false", "false", "false", "true"]);
+assert.equal(tsel.value, "gone"); assert.ok(tsel.textContent.includes("#gone (0)"), "a filter whose tag is gone stays visible");
+kinds[2].onclick(); assert.deepEqual(J(fpicks.at(-1)), ["fact", "gone"], "kind and tag combine");
+
+const chipPicks = [], cf = (k, t) => chipPicks.push([k, t]);
+api.renderList(list, { total: 1, notes: [note({ category: "quizlm", tags: ["testing", EVIL] })] }, { ...o0, filter: cf });
+const chipsOf = root => all(root).filter(e => e.className.includes("nt-tag") && !e.className.includes("nt-tags") || (e.className.startsWith("badge") && e.textContent === "mistake"));
+assert.deepEqual(chipsOf(list).map(e => e.textContent), ["mistake", "#testing", "#" + EVIL]);
+assert.ok(!hasTag(list, "img") && all(list).filter(e => e.tagName === "BUTTON").length === 1, "no button inside the row button");
+let stopped = 0;
+for (const c of chipsOf(list).slice(0, 2)) c.onclick({ stopPropagation: () => stopped++ });
+assert.deepEqual(J(chipPicks), [["mistake", null], [null, "testing"]]); assert.equal(stopped, 2, "a chip click does not open the note");
+api.renderList(list, { total: 1, notes: [note()] }, { ...o0, filter: cf });
+assert.equal(chipsOf(list).length, 0, "a note without tags (old server) has no chips");
+for (const [o, want] of [[{ q: "" }, "No notes match this filter."], [{ q: "a$&b" }, "No notes match “a$&b” with this filter."]]) {
+  api.renderList(list, { total: 0, notes: [] }, { ...o0, ...o, filtered: true });
+  assert.equal(list.textContent, want);
+}
+api.renderDetail(box, note({ tags: ["git"], history: [{ rev: 2, op: "edit", before: { tags: [] }, after: { tags: ["git", "testing"] }, at: NOW, source: "ui" }] }), { ...h, filter: cf });
+assert.ok(box.textContent.includes("mistakes#7 · created"), "the kind moved from the meta line to its badge");
+assert.deepEqual(chipsOf(box).map(e => [e.tagName, e.textContent]), [["BUTTON", "mistake"], ["BUTTON", "#git"]]);
+chipsOf(box)[1].onclick(); assert.deepEqual(J(chipPicks.at(-1)), [null, "git"]);
+assert.deepEqual(all(box).filter(e => e.className.startsWith("nt-df")).map(e => e.textContent), ["tags: ", "tags: git, testing"], "history shows tags");
+
+api.renderEditor(box, note({ title: "t", text: "x", category: "quizlm", tags: ["git", "testing"] }), { ...eh, tags: ["testing", EVIL] });
+assert.deepEqual([0, 1, 2].map(i => field(`f-etag${i}`).value), ["git", "testing", ""]);
+assert.equal(all(box).filter(e => e.tagName === "INPUT" && e.id && e.id.startsWith("f-etag")).length, 3, "at most three tags");
+assert.ok(all(box).some(e => e.tagName === "LABEL" && e.textContent === "Project") && !hasTag(box, "img"));
+const ed2 = api.renderEditor(box, null, { ...eh, tags: [] });
+field("f-etag0").value = " #Prisma "; field("f-etag2").value = "prisma"; ed2.save();
+assert.deepEqual(J(calls.at(-1)[1].tags), ["prisma"]);
+api.renderEditor(box, note(), eh);
+assert.equal(field("f-etag0"), undefined, "no tag fields without tag support");
+
+let saved = null;
+const pe = api.renderProjectEditor(box, ov2.stats.categories[1], { save: f => { saved = f; }, cancel() {}, touch() {} });
+assert.equal(field("f-pabout").value, EVIL); assert.equal(field("f-pabout").maxLength, 120); assert.equal(field("f-paliases").value, "mai-tools, quiz"); assert.ok(!hasTag(box, "img"));
+field("f-paliases").value = "mai-tools Quiz-LM,"; pe.save();
+assert.deepEqual(J(saved), { about: EVIL, aliases: ["mai-tools", "quiz-lm"] });
+
+api.renderInbox(ibox, [inboxItem({ tags: ["deploy"] })], { now: NOW });
+assert.ok(ibox.textContent.includes("#deploy") && all(ibox).filter(e => e.tagName === "BUTTON").length === 1);
+showInbox(inboxItem({ status: "accepted", note: "ops#9", tags: ["deploy"], revised: { category: "ops", title: "deploy key", text: EVIL, kind: "fact", tags: ["git", "deploy"] } }));
+assert.ok(idbox.textContent.includes("#deploy") && all(idbox).some(e => e.textContent === "tags: deploy") && all(idbox).some(e => e.textContent === "tags: git, deploy"));
+
 /* ---- boot on a fake page: routing, the stamp poll, keys, search, sort, the editor guard ---- */
 (async () => {
   const els = new Map(), q = sel => { if (!els.has(sel)) els.set(sel, new El("div")); return els.get(sel); };
@@ -502,5 +585,115 @@ assert.equal(slot.textContent, "No ops.");
   assert.equal(loc.hash, "#notes/global"); assert.equal(q("#notes-root").dataset.open, "0");
   // another tab: no key handling
   bctx.window.basaltTab = () => "monitor"; assert.equal(press("j"), false);
+  // a server without tags: no filter bar, no filter parameters, no "All mistakes"
+  assert.equal(q("#nt-filter").hidden, true); assert.equal(q("#nt-filter").children.length, 0);
+  assert.ok(!urls.some(u => u.includes("kind=") || u.includes("tag=")) && !q("#nt-rail").textContent.includes("All mistakes") && !q("#nt-lh").textContent.includes("Edit project"));
+  await tagged();
   console.log("ok");
 })().catch(e => { console.error(e); process.exit(1); });
+
+/* ---- the booted page against a server with tags: filters, All mistakes, project edit, note tags, an old link ---- */
+async function tagged() {
+  const els = new Map(), q = sel => { if (!els.has(sel)) els.set(sel, new El("div")); return els.get(sel); };
+  const urls = [], posts = [], listeners = {}, winL = {}, timers = [];
+  const loc = { hash: "" };
+  let narrowNow = false, projectReply = [400, { error: { message: "“quiz” is a live project" } }];
+  const notes = [note({ id: "global#1", note: 1, category: "global", title: "One", kind: "pref", tags: [] }),
+    note({ id: "quizlm#2", note: 2, category: "quizlm", title: "Two", kind: "fact", tags: ["testing"] }),
+    note({ id: "basalt#3", note: 3, category: "basalt", title: "Three", kind: "mistake", tags: ["git"] })];
+  const fx = u => {
+    const p = new URLSearchParams(u.split("?")[1]);
+    if (u.startsWith("notes/stamp")) return { stamp: 1, dream_active: false };
+    if (u.startsWith("notes/overview")) return ov2;
+    if (u.startsWith("notes/list")) {
+      const rows = notes.filter(n => (!p.get("category") || n.category === p.get("category")) && (!p.get("kind") || n.kind === p.get("kind")) && (!p.get("tag") || n.tags.includes(p.get("tag"))));
+      return { total: rows.length, notes: rows };
+    }
+    if (u.startsWith("notes/note")) return { ...notes.find(x => x.note === Number(p.get("id"))), history: [] };
+    if (u.startsWith("notes/global")) return { rev: "r", text: "g", tokens: 1, cap: 2048, target: 1536 };
+    if (u.startsWith("notes/dream/log")) return { runs: [] };
+    throw new Error("unexpected " + u);
+  };
+  const page = { document: { ...mk(), querySelector: sel => q(sel), addEventListener: (t, f) => { listeners[t] = f; }, activeElement: null },
+    window: { addEventListener: (t, f) => { winL[t] = f; }, basaltTab: () => "notes", scrollTo() {} },
+    location: loc, history: { pushState: (_, __, h) => { loc.hash = h; }, replaceState: (_, __, h) => { loc.hash = h; } },
+    localStorage: { getItem: () => null, setItem() {} }, sessionStorage: { getItem: () => null, setItem() {} },
+    confirm: () => true, matchMedia: () => ({ matches: narrowNow }), console, Date, Intl, URLSearchParams, encodeURIComponent,
+    setTimeout: fn => { timers.push(fn); return timers.length; }, clearTimeout() {},
+    fetch: async (u, o) => {
+      urls.push(u);
+      const reply = (status, d) => ({ status, ok: status < 300, json: async () => d });
+      if (o && o.method === "POST") {
+        posts.push([u, JSON.parse(o.body)]);
+        return u === "notes/project" ? reply(...projectReply) : reply(200, { batch: "ui-2", results: [{ id: "quizlm#2" }], result: { id: "quizlm#2" } });
+      }
+      return reply(200, fx(u));
+    } };
+  q("#notes-root"); q("#nt-drawer").hidden = true; q("#nt-scrim").hidden = true;
+  vm.createContext(page);
+  vm.runInContext(src, page);
+  const settle = async () => { for (let i = 0; i < 8; i++) await new Promise(r => setImmediate(r)); };
+  const lastList = () => new URLSearchParams(urls.filter(u => u.startsWith("notes/list?")).at(-1).split("?")[1]);
+  const press = (key, extra = {}) => listeners.keydown({ key, preventDefault() {}, ...extra });
+  const button = (sel, text) => all(q(sel)).find(e => e.tagName === "BUTTON" && e.textContent.startsWith(text));
+  const byId = id => all(q("#detail")).find(e => e.id === id);
+  const rows = () => all(q("#nt-rows")).filter(e => e.className === "nt-t").map(e => e.textContent);
+  await settle();
+  assert.equal(q("#nt-filter").hidden, false); assert.deepEqual(rows(), ["One"]);
+  const tagSelect = q("#nt-filter").children[1];
+  // project + kind + tag combine
+  button("#nt-rail", "Quizlm").onclick(); await settle();
+  assert.ok(q("#nt-lh").textContent.includes("Also: mai-tools, quiz") && q("#nt-lh").textContent.includes("Edit project"));
+  button("#nt-filter", "Fact").onclick(); await settle();
+  tagSelect.value = "testing"; tagSelect.onchange(); await settle();
+  assert.equal(lastList().get("category"), "quizlm"); assert.equal(lastList().get("kind"), "fact"); assert.equal(lastList().get("tag"), "testing");
+  assert.deepEqual(rows(), ["Two"]);
+  // one click: every mistake across projects
+  button("#nt-rail", "All mistakes").onclick(); await settle();
+  assert.equal(lastList().get("kind"), "mistake"); assert.equal(lastList().get("category"), null); assert.equal(lastList().get("tag"), null);
+  assert.equal(loc.hash, "#notes/all/3", "opens the first mistake, not a row of the unfiltered list");
+  assert.deepEqual(rows(), ["Three"]); assert.equal(button("#nt-rail", "All mistakes").attrs["aria-current"], "true");
+  assert.equal(button("#nt-filter", "Mistake").attrs["aria-pressed"], "true");
+  // "All mistakes" again from the same category after another filter, then "All notes" drops the kind
+  button("#nt-filter", "Fact").onclick(); await settle(); assert.deepEqual(rows(), ["Two"]);
+  button("#nt-rail", "All mistakes").onclick(); await settle(); assert.deepEqual(rows(), ["Three"]);
+  button("#nt-rail", "All notes").onclick(); await settle();
+  assert.equal(lastList().get("kind"), null); assert.deepEqual(rows(), ["One", "Two", "Three"]);
+  // a chip in a row filters; the search keeps the filter
+  all(q("#nt-rows")).find(e => e.className.startsWith("nt-tag nt-pick") && e.textContent === "#git").onclick({ stopPropagation() {} }); await settle();
+  assert.equal(lastList().get("tag"), "git"); assert.deepEqual(rows(), ["Three"]);
+  q("#f-q").value = "three"; q("#f-q").oninput(); timers.pop()(); await settle();
+  assert.equal(lastList().get("q"), "three"); assert.equal(lastList().get("tag"), "git");
+  press("Escape"); await settle();
+  tagSelect.value = ""; tagSelect.onchange(); await settle(); assert.equal(lastList().get("tag"), null);
+  // narrow: a chip in the open note goes back to the filtered list
+  narrowNow = true; loc.hash = "#notes/all/2"; winL.hashchange(); await settle();
+  assert.equal(q("#notes-root").dataset.open, "1");
+  all(q("#detail")).find(e => e.tagName === "BUTTON" && e.textContent === "#testing").onclick(); await settle();
+  assert.equal(q("#notes-root").dataset.open, "0"); assert.deepEqual(rows(), ["Two"]);
+  narrowNow = false; tagSelect.value = ""; tagSelect.onchange(); await settle();
+  // the project's line and aliases: a conflict is shown, a change is posted
+  button("#nt-rail", "Quizlm").onclick(); await settle();
+  button("#nt-lh", "Edit project").onclick(); await settle();
+  assert.equal(byId("f-paliases").value, "mai-tools, quiz"); assert.equal(q("#notes-root").dataset.open, "1");
+  byId("f-paliases").value = "mai-tools, basalt"; byId("f-paliases").oninput();
+  press("Enter", { ctrlKey: true }); await settle();
+  assert.deepEqual(posts.at(-1), ["notes/project", { category: "quizlm", aliases: ["mai-tools", "basalt"] }]);
+  assert.ok(q("#detail").textContent.includes("is a live project") && byId("f-paliases").value === "mai-tools, basalt", "the form keeps what was typed");
+  projectReply = [200, { batch: "ui-3" }];
+  byId("f-pabout").value = "the quiz app"; byId("f-paliases").value = "mai-tools, quiz"; press("Enter", { ctrlKey: true }); await settle();
+  assert.deepEqual(posts.at(-1), ["notes/project", { category: "quizlm", about: "the quiz app" }]);
+  assert.ok(!byId("f-pabout") && q("#toast").textContent.includes("Saved Quizlm"));
+  // note tags: only a change is sent, [] clears
+  loc.hash = "#notes/quizlm/2"; winL.hashchange(); await settle();
+  press("e"); await settle(); assert.equal(byId("f-etag0").value, "testing");
+  press("Enter", { ctrlKey: true }); await settle(); assert.ok(q("#detail").textContent.includes("Nothing changed."));
+  byId("f-etag0").value = ""; press("Enter", { ctrlKey: true }); await settle();
+  assert.deepEqual(posts.at(-1), ["notes/edit", { id: "quizlm#2", tags: [] }]);
+  press("n"); await settle();
+  byId("f-etext").value = "new one"; byId("f-etag1").value = "git"; press("Enter", { ctrlKey: true }); await settle();
+  assert.deepEqual(posts.at(-1), ["notes/create", { category: "quizlm", text: "new one", kind: "fact", tags: ["git"] }]);
+  // a link from before the reorganisation lands where the note lives now
+  loc.hash = "#notes/mistakes/3"; winL.hashchange(); await settle();
+  assert.equal(loc.hash, "#notes/basalt/3"); assert.ok(q("#detail").textContent.includes("Three"));
+}

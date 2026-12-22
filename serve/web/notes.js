@@ -6,7 +6,8 @@ const $ = s => document.querySelector(s);
 const num = v => typeof v === "number" && Number.isFinite(v);
 const p2 = n => String(n).padStart(2, "0");
 const PAGE = 50, SEARCH_MAX = 20, STALE_DAYS = 14, TOKEN_CAP = 2048, TEXT_MAX = 1000;
-const KINDS = ["fact", "pref", "decision", "mistake"];
+const KINDS = ["fact", "pref", "decision", "mistake"], FILTER_KINDS = ["pref", "fact", "decision", "mistake"];
+const MAX_TAGS = 3, ABOUT_MAX = 120, MISTAKES = "all:mistake";   // MISTAKES: the rail's "All mistakes" view (All notes + the kind filter)
 const SORTS = ["updated", "hits", "created"];
 
 function el(tag, cls, text) {
@@ -48,6 +49,24 @@ const size = n => !num(n) ? "-" : n >= 1048576 ? `${(n / 1048576).toFixed(1)} Mi
 const json = v => v == null ? "null" : JSON.stringify(v);
 const total = o => Object.values(o && typeof o === "object" ? o : {}).reduce((t, n) => t + (num(n) ? n : 0), 0);
 const noteNum = id => { const n = Number(String(id ?? "").split("#").pop()); return Number.isInteger(n) && n > 0 ? n : null; };
+// a server with tags (and kind/tag filters, project aliases); without it the page shows none of them
+const isNew = ov => !!ov && Array.isArray(ov.tags);
+const kindLabel = k => T("notes.kind." + k, String(k));
+const capital = s => String(s ?? "").charAt(0).toUpperCase() + String(s ?? "").slice(1);
+// "#Git, testing" -> ["git", "testing"]: the slugs typed into a tag or alias field
+const slugs = s => [...new Set(String(s ?? "").split(/[\s,]+/).map(x => x.replace(/^#+/, "").toLowerCase()).filter(Boolean))];
+// the kind badge and tag chips of a note that has tags; pick(kind, tag) makes them filters (null = leave as it is)
+function chips(n, pick, tagName = "span") {
+  if (!n || !Array.isArray(n.tags)) return [];
+  const one = (cls, label, kind, tag) => {
+    const c = el(tagName, cls, label);
+    if (tagName === "button") c.type = "button";
+    if (pick) { c.className += " nt-pick"; c.onclick = ev => { if (ev && ev.stopPropagation) ev.stopPropagation(); pick(kind, tag); }; }
+    return c;
+  };
+  return [...(n.kind ? [one("badge", kindLabel(n.kind), n.kind, null)] : []), ...n.tags.map(t => one("nt-tag", `#${t}`, null, t))];
+}
+function chipBox(list) { const b = el("div", "nt-chips"); b.append(...list); return b; }
 
 /* ---- pure functions ---- */
 // #notes[/<cat>[/<n>]] -> { cat, id }: cat is "" (default), a slug, "all" or "deleted"; id the note number or null
@@ -187,13 +206,16 @@ function chipText(d, last, nowMs) {
   return t;
 }
 // one rule for every place a category is named: first letter capitalized (ids like mistakes#3 stay as they are)
-const catLabel = c => c === "all" ? "All notes" : c === "inbox" ? T("notes.inbox", "Inbox") : String(c ?? "").charAt(0).toUpperCase() + String(c ?? "").slice(1);
-// rail order: global, mistakes, the others by slug
+const catLabel = c => c === "all" ? "All notes" : c === "inbox" ? T("notes.inbox", "Inbox") : c === MISTAKES ? T("notes.allMistakes", "All mistakes") : capital(c);
+// rail order: global, general, then the projects by slug (a server without tags: global, mistakes, the others)
 function railOrder(ov) {
-  const cats = (((ov && ov.stats) || {}).categories || []).map(c => c.slug).filter(s => s !== "global" && s !== "mistakes").sort();
-  return ["global", "mistakes", ...cats];
+  const first = isNew(ov) ? ["global", "general"] : ["global", "mistakes"];
+  const cats = (((ov && ov.stats) || {}).categories || []).map(c => c.slug).filter(s => !first.includes(s)).sort();
+  return [...first, ...cats];
 }
-function emptyText(cat, q) {
+function emptyText(cat, q, filtered) {
+  // a replacer function keeps `$` in the query literal
+  if (filtered) return q ? T("notes.noMatchQuery", "No notes match “{q}” with this filter.", { q: () => q }) : T("notes.noMatch", "No notes match this filter.");
   if (q) return `No notes match “${q}”.`;
   if (cat === "deleted") return "Nothing deleted.";
   if (cat === "inbox") return T("notes.inboxEmpty", "Nothing in the inbox: no note is waiting for review.");
@@ -262,8 +284,10 @@ function renderRail(box, ov, cat, pick) {
     const b = el("button", "nt-ri"), name = el("span", "nt-rn", label ?? catLabel(slug));
     b.type = "button";
     b.setAttribute("aria-current", String(slug === cat));
-    if (by[slug] && by[slug].about) b.title = by[slug].about;
+    const c = by[slug], aka = c && c.aliases && c.aliases.length ? T("notes.aka", "Also: {names}", { names: c.aliases.join(", ") }) : "";
+    if (c && (c.about || aka)) b.title = [c.about, aka].filter(Boolean).join("\n");
     b.append(name, el("span", "num", count ?? 0));
+    if (isNew(ov) && c && !c.reserved) for (const line of [c.about, aka]) if (line) b.append(el("span", "nt-rs", line));
     if (pick) b.onclick = () => pick(slug);
     return b;
   };
@@ -275,8 +299,10 @@ function renderRail(box, ov, cat, pick) {
       it.append(gmeter(g.tokens, g.cap, g.target, "span"), el("span", "nt-rt", `${g.tokens} / ${g.cap} tok`));
     }
     kids.push(it);
+    if (isNew(ov) && slug === "general") kids.push(el("hr", "nt-sep"));
   }
   kids.push(el("hr", "nt-sep"), item("inbox", inboxCount(ov), catLabel("inbox")),
+    ...(isNew(ov) ? [item(MISTAKES, (ov.kinds || {}).mistake)] : []),
     item("all", st.live, T("notes.allNotes", "All notes")), item("deleted", st.deleted, T("notes.deleted", "Deleted")));
   kids.push(el("div", "nt-foot", `${st.live ?? "-"} live · ${st.deleted ?? "-"} deleted · ${size(st.bytes)}`));
   box.replaceChildren(...kids);
@@ -286,19 +312,53 @@ function renderCatSelect(sel, ov, cat) {
   const { st, by } = railCounts(ov), opts = [];
   const add = (slug, count) => { const o = el("option", "", `${catLabel(slug)} (${count ?? 0})`); o.value = slug; opts.push(o); };
   for (const slug of railOrder(ov)) add(slug, by[slug] ? by[slug].live : 0);
-  add("inbox", inboxCount(ov)); add("all", st.live); add("deleted", st.deleted);
+  add("inbox", inboxCount(ov));
+  if (isNew(ov)) add(MISTAKES, (ov.kinds || {}).mistake);
+  add("all", st.live); add("deleted", st.deleted);
   sel.replaceChildren(...opts);
   sel.value = cat;
 }
-// o = { cat, count, about, q, narrowMeter: {tokens, cap, target} | null }
+// o = { cat, count, about, aliases, edit, q }
 function renderListHead(box, o) {
   const top = el("div", "nt-lt");
   if (o.q) top.append(el("b", "", "Search results"), el("span", "num", o.count ?? 0));
   else top.append(el("b", "", catLabel(o.cat)), el("span", "num", `${o.count ?? 0} note${o.count === 1 ? "" : "s"}`));
   const kids = [top];
   if (o.q) kids.push(el("div", "nt-la", `for “${o.q}” across all notes`));
-  else if (o.about) kids.push(el("div", "nt-la", o.about));
+  else {
+    if (o.edit) {
+      const e = link(T("notes.editProject", "Edit project"), o.edit);
+      e.className += " nt-pedit"; e.title = T("notes.editProjectHint", "Edit the line and aliases");
+      top.append(e);
+    }
+    if (o.about) kids.push(el("div", "nt-la", o.about));
+    if (o.aliases && o.aliases.length) kids.push(el("div", "nt-la", T("notes.aka", "Also: {names}", { names: o.aliases.join(", ") })));
+  }
   box.replaceChildren(...kids);
+}
+// the kind buttons and the tag select; built once, then updated in place so focus stays. o = { kind, tag, pick(kind, tag) }
+function renderFilters(box, ov, o) {
+  if (!box.firstChild) {
+    const seg = el("div", "seg"), sel = el("select");
+    seg.setAttribute("role", "group");
+    seg.append(...["", ...FILTER_KINDS].map(k => { const b = el("button"); b.type = "button"; b.dataset.k = k; return b; }));
+    box.append(seg, sel);
+  }
+  const [seg, sel] = box.children;
+  seg.setAttribute("aria-label", T("notes.kindFilter", "Kind"));
+  for (const b of seg.children) {
+    const k = b.dataset.k;
+    b.textContent = k ? capital(kindLabel(k)) : T("notes.anyKind", "All");
+    b.setAttribute("aria-pressed", String(k === o.kind));
+    b.onclick = () => o.pick(k, o.tag);
+  }
+  const tags = [...((ov && ov.tags) || [])];
+  if (o.tag && !tags.some(t => t.tag === o.tag)) tags.push({ tag: o.tag, notes: 0 });   // the active filter stays visible
+  const opt = (v, label) => { const x = el("option", "", label); x.value = v; return x; };
+  sel.setAttribute("aria-label", T("notes.tagFilter", "Tag"));
+  sel.replaceChildren(opt("", T("notes.allTags", "All tags")), ...tags.map(t => opt(t.tag, `#${t.tag} (${t.notes})`)));
+  sel.value = o.tag;
+  sel.onchange = () => o.pick(o.kind, sel.value);
 }
 // the collapsible Global block preview; the meter, the exact block text and the "new conversations" line
 function renderGlobalPreview(box, g) {
@@ -329,13 +389,14 @@ function noteRow(n, o) {
   if (n.near) tags.append(el("span", "badge", "similar"));
   if (tags.children.length) m.append(tags);
   row.append(t, p, m);
+  if (Array.isArray(n.tags)) row.append(chipBox(chips(n, o.filter)));   // spans: a button cannot hold buttons (the filter bar is the keyboard path)
   if (o.pick) row.onclick = () => o.pick(n);
   return row;
 }
-// data = /notes/list; o = { sel, q, cat, order, grouped, showCat, now, pick(row) }
+// data = /notes/list; o = { sel, q, cat, order, grouped, showCat, filtered, now, pick(row), filter(kind, tag) }
 function renderList(box, data, o) {
   const rows = (data && data.notes) || [];
-  if (!rows.length) { box.replaceChildren(el("p", "nt-none", emptyText(o.cat, o.q))); return; }
+  if (!rows.length) { box.replaceChildren(el("p", "nt-none", emptyText(o.cat, o.q, o.filtered))); return; }
   if (!o.grouped) { box.replaceChildren(...rows.map(n => noteRow(n, o))); return; }
   const kids = [], { literal, related } = splitResults(rows, o.q), group = (label, list, cls) => {
     const h = el("div", "nt-gh" + (cls ? " " + cls : ""));
@@ -355,7 +416,7 @@ function inboxChanges(item) {
   const r = item && item.revised && typeof item.revised === "object" ? item.revised : null;
   if (!r) return [];
   const out = [];
-  for (const f of ["category", "title", "kind", "text"]) if (r[f] != null && String(r[f]) !== String(item[f] ?? "")) out.push({ field: f, raw: item[f], final: r[f] });
+  for (const f of ["category", "title", "kind", "tags", "text"]) if (r[f] != null && String(r[f]) !== String(item[f] ?? "")) out.push({ field: f, raw: item[f], final: r[f] });
   return out;
 }
 function inboxRow(n, o) {
@@ -373,6 +434,7 @@ function inboxRow(n, o) {
   tags.append(el("span", "badge " + inboxBadge(n.status), inboxStatusText(n.status)));
   m.append(tags);
   row.append(t, p, m);
+  if (Array.isArray(n.tags)) row.append(chipBox(chips(n)));
   if (o.pick) row.onclick = () => o.pick(n);
   return row;
 }
@@ -401,7 +463,7 @@ function renderInboxDetail(box, item, h) {
   if (item.note) st.append(el("span", "", " " + T("notes.finalNote", "Final note") + ": "), link(String(item.note), () => h.open(item.note)));
   kids.push(st);
   kids.push(el("div", "nt-sub", T("notes.rawNote", "Raw note")));
-  kids.push(el("div", "nt-dm", [catLabel(item.category), item.kind, item.title].filter(Boolean).join(" · ")));
+  kids.push(el("div", "nt-dm", [catLabel(item.category), item.kind, item.title, (item.tags || []).map(t => `#${t}`).join(" ")].filter(Boolean).join(" · ")));
   kids.push(el("div", "nt-dx", item.text));
   if (item.revised && typeof item.revised === "object") {
     const changed = inboxChanges(item);
@@ -409,7 +471,8 @@ function renderInboxDetail(box, item, h) {
     if (changed.length) {
       const diff = el("div", "nt-diff");
       for (const c of changed) {
-        diff.append(el("div", "nt-df del", `${c.field}: ${c.raw ?? ""}`), el("div", "nt-df add", `${c.field}: ${c.final ?? ""}`));
+        const show = v => Array.isArray(v) ? v.join(", ") : v ?? "";
+        diff.append(el("div", "nt-df del", `${c.field}: ${show(c.raw)}`), el("div", "nt-df add", `${c.field}: ${show(c.final)}`));
       }
       kids.push(diff);
     } else kids.push(el("div", "nt-la", T("notes.unchanged", "Unchanged by the curator.")));
@@ -427,7 +490,7 @@ function renderPager(box, totalN, offset, limit, go) {
 // one revision's change: edit = the changed fields as `key: before` / `key: after`; others show what they hold
 function revDiff(r) {
   const b = r.before && typeof r.before === "object" ? r.before : {}, a = r.after && typeof r.after === "object" ? r.after : {};
-  const show = (k, v) => k === "deleted" && num(v) ? when(v) : typeof v === "string" ? v : json(v);
+  const show = (k, v) => k === "deleted" && num(v) ? when(v) : typeof v === "string" ? v : Array.isArray(v) ? v.join(", ") : json(v);
   const box = el("div", "nt-diff");
   for (const k of [...new Set([...Object.keys(b), ...Object.keys(a)])]) {
     if (json(b[k]) === json(a[k])) continue;
@@ -443,7 +506,7 @@ function revItem(h, revert) {
   if (revert) r.append(btn("Revert", "", () => revert(h.rev)));
   return r;
 }
-// note = /notes/note (with history); h = { cats, edit(), del(why, msg), restore(msg), revert(rev), open(id), q }
+// note = /notes/note (with history); h = { cats, edit(), del(why, msg), restore(msg), revert(rev), open(id), filter(kind, tag), q }
 function renderDetail(box, note, h) {
   const gone = !!note.deleted, now = Date.now() / 1000, kids = [];
   const dh = el("div", "nt-dh"), title = el("h2", "nt-dt"), acts = el("div", "nt-actions"), msg = el("div", "nt-msg"), ask = el("div", "nt-ask");
@@ -464,7 +527,9 @@ function renderDetail(box, note, h) {
     if (note.replaced_by) g.append(link(String(note.replaced_by), () => h.open(note.replaced_by)));
     kids.push(g);
   }
-  kids.push(el("div", "nt-dm", [note.id, note.kind, `created ${when(note.created)}`, `updated ${when(note.updated)}`, `${note.hits ?? 0} hits`, `${note.revs ?? 0} revs`].join(" · ")));
+  const tagged = Array.isArray(note.tags);                       // then the kind is a badge beside the tags
+  kids.push(el("div", "nt-dm", [note.id, ...(tagged ? [] : [note.kind]), `created ${when(note.created)}`, `updated ${when(note.updated)}`, `${note.hits ?? 0} hits`, `${note.revs ?? 0} revs`].join(" · ")));
+  if (tagged) kids.push(chipBox(chips(note, h.filter, "button")));
   const text = el("div", "nt-dx");
   highlight(text, note.text, h.q);
   kids.push(text);
@@ -483,7 +548,7 @@ function renderDetail(box, note, h) {
   kids.push(d);
   box.replaceChildren(...kids);
 }
-// note = /notes/note or null (new); h = { cats, defaults: {category, kind}, save(fields, msg), cancel(), touch() }
+// note = /notes/note or null (new); h = { cats, tags: known tags | null (no tag support), defaults: {category, kind}, save(fields, msg), cancel(), touch() }
 // returns { save(), focus() } for Ctrl+Enter and the `e` / `n` keys
 function renderEditor(box, note, h) {
   const title = el("input"), cat = el("input"), kind = el("select"), text = el("textarea"), list = el("datalist"), count = el("div", "nt-count"), msg = el("div", "nt-msg");
@@ -496,17 +561,49 @@ function renderEditor(box, note, h) {
   title.value = note ? note.title : ""; cat.value = note ? note.category : d.category || ""; kind.value = note ? note.kind : d.kind || "fact"; text.value = note ? note.text : "";
   const recount = () => { count.textContent = `${text.value.length} / ${TEXT_MAX}`; };
   recount();
-  for (const i of [title, cat, kind, text]) i.oninput = i.onchange = () => { recount(); if (h.touch) h.touch(); };
+  const tagInputs = [], tagRow = [];
+  if (h.tags) {   // one input per tag: the datalist suggests existing tags in each
+    const f = el("div", "nt-field"), l = el("label", "", T("notes.tags", "Tags (up to 3)")), three = el("div", "nt-three"), known = el("datalist");
+    known.id = "nt-taglist";
+    for (const t of h.tags) known.append(el("option", "", t));
+    for (let i = 0; i < MAX_TAGS; i++) {
+      const x = el("input");
+      x.id = `f-etag${i}`; x.value = (note && note.tags && note.tags[i]) || "";
+      x.setAttribute("list", "nt-taglist"); x.setAttribute("aria-label", `${T("notes.tagFilter", "Tag")} ${i + 1}`);
+      tagInputs.push(x);
+    }
+    l.htmlFor = "f-etag0";
+    three.append(...tagInputs);
+    f.append(l, three, known);
+    tagRow.push(f);
+  }
+  for (const i of [title, cat, kind, text, ...tagInputs]) i.oninput = i.onchange = () => { recount(); if (h.touch) h.touch(); };
   const two = el("div", "nt-two");
-  two.append(field("Category", cat, "f-ecat"), field("Kind", kind, "f-ekind"));
-  const read = () => ({ title: title.value.trim(), text: text.value, category: cat.value.trim(), kind: kind.value });
+  two.append(field(h.tags ? T("notes.project", "Project") : "Category", cat, "f-ecat"), field("Kind", kind, "f-ekind"));
+  const read = () => ({ title: title.value.trim(), text: text.value, category: cat.value.trim(), kind: kind.value,
+    ...(h.tags ? { tags: slugs(tagInputs.map(x => x.value).join(",")) } : {}) });
   const save = () => h.save(read(), msg);
   const tf = field("Text", text, "f-etext");
   tf.append(count);
   const acts = el("div", "nt-actions");
   acts.append(btn("Save", "primary", save), btn("Cancel", "", () => h.cancel()));
-  box.replaceChildren(list, el("h2", "nt-dt", note ? "Edit note" : "New note"), field("Title", title, "f-etitle"), two, tf, acts, msg);
+  box.replaceChildren(list, el("h2", "nt-dt", note ? "Edit note" : "New note"), field("Title", title, "f-etitle"), two, ...tagRow, tf, acts, msg);
   return { save, focus: () => { if (title.focus) title.focus(); } };
+}
+// c = the overview's row of a project; h = { save(fields, msg), cancel(), touch() } -> { save(), focus() }
+function renderProjectEditor(box, c, h) {
+  const about = el("input"), aka = el("input"), msg = el("div", "nt-msg");
+  about.maxLength = ABOUT_MAX;
+  about.value = c.about || ""; aka.value = (c.aliases || []).join(", ");
+  for (const i of [about, aka]) i.oninput = () => { if (h.touch) h.touch(); };
+  const save = () => h.save({ about: about.value.trim(), aliases: slugs(aka.value) }, msg);
+  const acts = el("div", "nt-actions");
+  acts.append(btn("Save", "primary", save), btn("Cancel", "", () => h.cancel()));
+  const af = field(T("notes.aliases", "Aliases"), aka, "f-paliases");
+  af.append(el("div", "nt-la", T("notes.aliasesHint", "Other names for this project, separated by commas. A note filed under one of them lands here.")));
+  box.replaceChildren(el("h2", "nt-dt", T("notes.projectTitle", "Project {name}", { name: catLabel(c.slug) })),
+    field(T("notes.projectLine", "Line"), about, "f-pabout"), af, acts, msg);
+  return { save, focus: () => { if (about.focus) about.focus(); } };
 }
 
 // the dream drawer: d = ov.dream or null; h = { run(msg), cancel(msg), close() } -> { runs, msg }
@@ -563,7 +660,7 @@ function renderBatch(slot, b) {
 
 /* ---- page ---- */
 function boot() {
-  const S = { cat: "", sel: null, q: "", sort: "updated", offset: 0, ov: null, list: null, glob: null, runs: [], note: null, editing: null, editor: null,
+  const S = { cat: "", sel: null, q: "", kind: "", tag: "", fsig: null, sort: "updated", offset: 0, ov: null, list: null, glob: null, runs: [], note: null, editing: null, editor: null,
     dirty: false, gen: 0, stamp: null, dreamActive: false, gsig: null, dsig: null, missing: false };
   let apiKey = "", timer = 0, qTimer = 0, ticking = false, opener = null;
   try { apiKey = sessionStorage.getItem("basalt.key") || ""; } catch (e) { /* restricted storage */ }
@@ -608,13 +705,33 @@ function boot() {
   function toastText(text) { const x = $("#toast"); x.replaceChildren(el("span", "", text)); x.hidden = false; }
 
   /* routing */
+  const catRow = slug => ((S.ov && S.ov.stats && S.ov.stats.categories) || []).find(c => c.slug === slug) || null;
   const cats = () => ((S.ov && S.ov.stats && S.ov.stats.categories) || []).map(c => c.slug);
+  const view = () => `${S.cat}|${S.q}|${S.kind}|${S.tag}`;          // what a list answer was asked for
+  const railAt = () => isNew(S.ov) && S.cat === "all" && S.kind === "mistake" && !S.tag ? MISTAKES : S.cat;
   const defaultCat = () => { const c = cats(); return c.includes("global") ? "global" : c[0] || "all"; };
   function nav(cat, id, replace) {
-    if (S.dirty && !(S.editing && confirm("Discard unsaved changes?"))) return;
+    if (S.dirty && !(S.editing && confirm("Discard unsaved changes?"))) return false;
     const h = routeHash(cat, id);
     if (location.hash !== h) history[replace ? "replaceState" : "pushState"](null, "", h);
     applyRoute();
+    return true;
+  }
+  // a rail or select choice. "All mistakes" is All notes with the kind filter; "All notes" drops the kind filter again
+  function pickCat(c) {
+    const was = [S.kind, S.tag];
+    if (c === MISTAKES) { S.kind = "mistake"; S.tag = ""; c = "all"; }
+    else if (c === "all") S.kind = "";
+    const changed = was[0] !== S.kind || was[1] !== S.tag, same = c === S.cat;
+    if (changed) S.offset = 0;
+    if (!nav(c, null)) { [S.kind, S.tag] = was; drawRail(); return; }
+    if (changed) { drawRail(); drawFilters(); if (same) loadList(); }
+  }
+  // the filter bar and the chips; null leaves that filter as it is
+  function setFilter(kind, tag) {
+    S.kind = kind ?? S.kind; S.tag = tag ?? S.tag; S.offset = 0;
+    drawRail(); drawFilters(); loadList();
+    if (narrow() && S.sel && !S.editing) nav(S.cat, null);       // show the filtered list, not the note over it
   }
   function applyRoute() {
     const r = parseRoute(location.hash), cat = r.cat || defaultCat();
@@ -636,7 +753,7 @@ function boot() {
       if (first) nav("inbox", noteNum(first.id), true);
       return;
     }
-    if (!S.list || S.listCat !== S.cat || S.listQ) return;
+    if (!S.list || S.listKey !== view()) return;
     const first = S.list.notes[0];
     if (first) nav(S.cat, first.note, true);
   }
@@ -644,10 +761,19 @@ function boot() {
 
   /* drawing */
   function drawRail() {
-    renderRail($("#nt-rail"), S.ov, S.cat, c => nav(c, null));
-    renderCatSelect($("#f-cat"), S.ov, S.cat);
+    renderRail($("#nt-rail"), S.ov, railAt(), pickCat);
+    renderCatSelect($("#f-cat"), S.ov, railAt());
     const g = (S.ov && S.ov.global) || {}, m = $("#nt-nmeter");
     m.replaceChildren(...(S.cat === "global" && num(g.tokens) && num(g.cap) ? [gmeter(g.tokens, g.cap, g.target), el("div", "nt-rt", `${g.tokens} / ${g.cap} tok`)] : []));
+  }
+  function drawFilters() {
+    const box = $("#nt-filter");
+    box.hidden = !isNew(S.ov) || S.missing || (S.cat === "inbox" && !S.q);
+    if (box.hidden) return;
+    const sig = json([S.ov.tags, S.kind, S.tag]);          // unchanged = leave an open tag menu alone
+    if (sig === S.fsig) return;
+    S.fsig = sig;
+    renderFilters(box, S.ov, { kind: S.kind, tag: S.tag, pick: setFilter });
   }
   function chipUpdate() {
     const chip = $("#dream-chip"), d = S.ov && S.ov.dream;
@@ -657,12 +783,14 @@ function boot() {
     $("#dream-chip-t").textContent = chipText(d, S.runs[0] || null, Date.now());
   }
   function drawHead() {
+    drawFilters();
     if (S.missing) { $("#nt-lh").replaceChildren(); return; }
-    const row = S.ov && S.ov.stats ? (S.ov.stats.categories || []).find(c => c.slug === S.cat) : null;
+    const row = catRow(S.cat);
     const inboxView = S.cat === "inbox" && !S.q;
     const count = inboxView ? (num(S.inboxTotal) ? S.inboxTotal : (S.inbox || []).length) : S.list ? (S.q ? S.list.notes.length : S.list.total) : 0;
     renderListHead($("#nt-lh"), { cat: S.cat, q: S.q, count,        // always the box's current query
-      about: inboxView ? T("notes.inboxAbout", "Notes the model wrote, checked by the curator before they enter the store.") : row && row.about });
+      about: inboxView ? T("notes.inboxAbout", "Notes the model wrote, checked by the curator before they enter the store.") : row && row.about,
+      aliases: row && row.aliases, edit: isNew(S.ov) && row && !row.reserved ? editProject : null });
     $("#nt-gprev").hidden = S.q || S.cat !== "global";
   }
   function drawList() {
@@ -680,14 +808,20 @@ function boot() {
     if (lq) { const sp = splitResults(S.list.notes, lq); S.ids = [...groupResults(sp.literal, order).flatMap(g => g.rows), ...sp.related].map(n => n.note); }
     else S.ids = S.list.notes.map(n => n.note);
     renderList(box, S.list, { sel: S.sel, q: lq, cat: S.cat, order, grouped: !!lq, showCat: S.cat === "all" || S.cat === "deleted", now: now(),
+      filtered: !!(S.kind || S.tag), filter: isNew(S.ov) ? setFilter : null,
       pick: n => nav(lq || S.cat === "all" || S.cat === "deleted" ? (lq ? n.category : S.cat) : S.cat, n.note) });
     renderPager($("#pager"), lq ? 0 : S.list.total, S.offset, PAGE, o => { S.offset = o; loadList(); $("#nt-rows").scrollTop = 0; });
     drawHead();
   }
   function drawDetail() {
-    const box = $("#detail"), d = { category: ["all", "deleted", "inbox"].includes(S.cat) ? "" : S.cat, kind: S.cat === "mistakes" ? "mistake" : S.cat === "global" ? "pref" : "fact" };
+    const box = $("#detail"), d = { category: ["all", "deleted", "inbox"].includes(S.cat) ? "" : S.cat, kind: S.kind || (S.cat === "mistakes" ? "mistake" : S.cat === "global" ? "pref" : "fact") };
     S.editor = null;
     if (S.missing) { box.replaceChildren(); return; }
+    if (S.editing === "project" && catRow(S.cat)) {
+      S.editor = renderProjectEditor(box, catRow(S.cat), projectHandlers(catRow(S.cat)));
+      S.editor.focus();
+      return;
+    }
     if (S.cat === "inbox" && !S.q) {
       if (S.inboxItem) renderInboxDetail(box, S.inboxItem, inboxHandlers());
       else box.replaceChildren(el("p", "nt-none", T("notes.inboxPick", "Select an inbox note to review it.")));
@@ -706,11 +840,13 @@ function boot() {
       S.ov = await get("notes/overview");
       S.missing = false;
       status("");
+      if (!isNew(S.ov)) S.kind = S.tag = "";
       const live = S.ov.stats && S.ov.stats.live;
       $("#tab-count-notes").textContent = num(live) ? String(live) : "";
       const d = S.ov.dream, was = S.dreamActive;
       S.dreamActive = !!(d && d.active);
       drawRail(); chipUpdate();
+      if (S.routed) drawHead();                     // the project's line and aliases, the tag list
       if (!S.routed) { S.routed = true; applyRoute(); loadDreamLog(); }
       const sig = json(d);
       if (sig !== S.dsig) { S.dsig = sig; if (!$("#nt-drawer").hidden) drawDrawer(); }
@@ -719,7 +855,7 @@ function boot() {
       if (g && json(g.rev) !== S.gsig && S.cat === "global") loadGlobal();
     } catch (e) {
       if (e.locked) return;
-      if (e.status === 404) { S.missing = true; status(""); chipUpdate(); $("#dream-chip").hidden = true; drawList(); drawDetail(); $("#nt-lh").replaceChildren(); return; }
+      if (e.status === 404) { S.missing = true; status(""); chipUpdate(); $("#dream-chip").hidden = true; drawFilters(); drawList(); drawDetail(); $("#nt-lh").replaceChildren(); return; }
       status(`Offline · ${e.message}`, true);
     }
   }
@@ -753,6 +889,7 @@ function boot() {
       const cur = await get(`notes/note?id=${n.note}`);
       if (gen !== S.gen) return;     // the note was opened or written meanwhile
       if (cur.revs === n.revs && cur.updated === n.updated && cur.deleted === n.deleted) return;
+      if (S.editing === "project") { S.note = cur; return; }     // the form stays; the note shows on leaving it
       if (S.dirty) {
         const stale = $("#stale");
         stale.replaceChildren(el("span", "", "This note changed elsewhere — "), btn("Reload", "", () => openNote(n.note)));
@@ -767,7 +904,7 @@ function boot() {
       if (want !== `${S.cat}|${S.q}`) return;                 // another category or query is on its way
       S.inbox = d.items || [];
       S.inboxTotal = num(d.total) ? d.total : S.inbox.length;
-      S.listQ = ""; S.listCat = S.cat;
+      S.listQ = ""; S.listKey = view();
       S.inboxItem = S.sel == null ? null : (S.inbox || []).find(n => noteNum(n.id) === S.sel) || null;
       drawList();
       autoOpen();
@@ -782,11 +919,13 @@ function boot() {
       q.set("deleted", S.cat === "deleted" ? "1" : "0"); q.set("sort", S.sort);
       if (S.cat && S.cat !== "all" && S.cat !== "deleted") q.set("category", S.cat);
     }
-    const asked = S.q, want = `${S.cat}|${S.q}`;
+    if (S.kind) q.set("kind", S.kind);
+    if (S.tag) q.set("tag", S.tag);
+    const asked = S.q, want = view();
     try {
       const d = await get(`notes/list?${q}`);
-      if (want !== `${S.cat}|${S.q}`) return;       // a newer category or query is on its way
-      S.list = d; S.listQ = asked; S.listCat = S.cat;
+      if (want !== view()) return;       // a newer category, query or filter is on its way
+      S.list = d; S.listQ = asked; S.listKey = want;
       drawList();
       autoOpen();
     } catch (e) { if (!e.locked && e.status !== 404) status(e.message, true); }
@@ -815,6 +954,8 @@ function boot() {
     try {
       const gen = ++S.gen, n = await get(`notes/note?id=${S.sel}`);
       if (S.sel !== n.note || gen !== S.gen) return;
+      // an old link to a category that is gone (mistakes/8) or to an alias: show the note where it lives now
+      if (isNew(S.ov) && !["all", "deleted", "inbox", n.category].includes(S.cat) && !railOrder(S.ov).includes(S.cat)) { nav(n.category, n.note, true); return; }
       S.note = n; S.dirty = false; S.editing = null; $("#stale").hidden = true;
       drawDetail(); drawList(); drawLayout();
       if (narrow() && typeof window !== "undefined" && window.scrollTo) window.scrollTo(0, 0);
@@ -848,9 +989,33 @@ function boot() {
       },
     };
   }
+  function editProject() {
+    if (S.dirty && !confirm("Discard unsaved changes?")) return;
+    S.editing = "project"; S.dirty = false;
+    drawDetail(); drawLayout();
+  }
+  function projectHandlers(row) {
+    return {
+      touch() { S.dirty = true; },
+      cancel() { cancelEdit(); },
+      async save(f, msg) {
+        const body = { category: row.slug };
+        if (f.about !== (row.about || "")) body.about = f.about;
+        if (json(f.aliases) !== json(row.aliases || [])) body.aliases = f.aliases;
+        if (Object.keys(body).length === 1) return say(msg, "Nothing changed.");
+        const r = await call("notes/project", body);
+        if (!r.ok || ((r.data && r.data.result) || {}).error) return say(msg, r.ok ? resultLine(r.data.result) : errText(r), true);
+        S.dirty = false; S.editing = null;
+        const saved = `Saved ${catLabel(row.slug)}`;
+        if (r.data && r.data.batch) toast(saved, r.data.batch); else toastText(saved);
+        drawDetail(); drawLayout(); reloadAll();
+      },
+    };
+  }
   function handlers(defaults) {
     return {
-      cats: cats(), defaults, q: S.q,
+      cats: isNew(S.ov) ? railOrder(S.ov) : cats(), tags: isNew(S.ov) ? S.ov.tags.map(t => t.tag) : null, defaults, q: S.q,
+      filter: isNew(S.ov) ? setFilter : null,
       touch() { S.dirty = true; },
       edit() { S.editing = "edit"; S.dirty = false; drawDetail(); drawLayout(); },
       cancel() { cancelEdit(); },
@@ -859,6 +1024,7 @@ function boot() {
         if (S.editing === "new") {
           const body = { category: f.category, text: f.text, kind: f.kind };
           if (f.title) body.title = f.title;
+          if (f.tags && f.tags.length) body.tags = f.tags;
           const r = await call("notes/create", body);
           if (!r.ok) return say(msg, errText(r), true);
           const res = r.data.result || {};
@@ -870,6 +1036,7 @@ function boot() {
         }
         const n = S.note, body = { id: n.id };
         for (const k of ["title", "text", "kind", "category"]) if (f[k] !== n[k]) body[k] = f[k];
+        if (f.tags && json(f.tags) !== json(n.tags || [])) body.tags = f.tags;
         if (Object.keys(body).length === 1) return say(msg, "Nothing changed.");
         const r = await call("notes/edit", body);
         if (!r.ok) return say(msg, errText(r), true);
@@ -1008,7 +1175,7 @@ function boot() {
     try { sessionStorage.setItem("basalt.key", apiKey); } catch (x) { /* restricted storage */ }
     start();
   };
-  $("#f-cat").onchange = () => nav($("#f-cat").value, null);
+  $("#f-cat").onchange = () => pickCat($("#f-cat").value);
   $("#f-sort").value = S.sort;
   $("#f-sort").onchange = () => {
     const v = $("#f-sort").value;
@@ -1024,7 +1191,7 @@ function boot() {
     qTimer = setTimeout(() => setQuery($("#f-q").value), 300);
   };
   $("#new-note").onclick = newNote;
-  $("#nt-back").onclick = () => nav(S.cat, null);
+  $("#nt-back").onclick = () => S.editing === "project" ? cancelEdit() : nav(S.cat, null);
   $("#dream-chip").onclick = openDrawer;
   $("#nt-scrim").onclick = closeDrawer;
   $("#nt-drawer").onkeydown = trapTab;
