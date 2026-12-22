@@ -716,3 +716,34 @@ export interface ChatStream {
   read(): AsyncGenerator<SseEvent, void, void>
   close(): void
 }
+
+/* ---------- engine settings changed while it runs (/v1/engine/settings) ---------- */
+
+export type SettingValue = number | boolean | string
+
+export interface EngineSetting {
+  key: string
+  group: string
+  label: string
+  help: string
+  type: "int" | "float" | "bool" | "choice"
+  /** What runs now. */
+  value: SettingValue
+  /** The value of serve.json, or the flag's own. */
+  default: SettingValue
+  min?: number | null
+  max?: number | null
+  step?: number | null
+  unit?: string | null
+  choices?: (string | number)[] | null
+  source?: "engine" | "bridge"
+  /** false: shown for information, needs a restart. */
+  hot: boolean
+  changed: boolean
+  note?: string | null
+}
+
+export interface EngineSettingsResponse {
+  settings: EngineSetting[]
+  overrides_path?: string
+}

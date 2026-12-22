@@ -18,7 +18,9 @@ const LOCKED = "The engine asks for an API key. Enter it, then retry."
 export const SYSTEM =
   "You are the assistant in the BASALT-X engine's web UI. get_stats reads the engine's state; note_* and notes_list " +
   "read and change the agent notes store (writes are saved at once and the user can undo them); change_setting only asks the " +
-  "user to approve a change, so it has not happened until its result says so. A note has a category (global: rules shown in " +
+  "user to approve a change, so it has not happened until its result says so. get_engine_settings reads the settings that " +
+  "change while the engine runs; set_engine_settings asks the user to approve changing them: read first, change only what was " +
+  "asked, and name the cost from the setting's help. A note has a category (global: rules shown in " +
   "every conversation; general: lessons for several projects; otherwise a project slug), a kind (pref, fact, decision, mistake) " +
   "and 0-3 topic tags. Aliases: list_adapters and list_aliases read the " +
   "LoRA library and model aliases; validate_alias checks a stack; create_alias and update_alias save at once; delete_alias " +
@@ -320,11 +322,19 @@ export function createChat() {
     setModel(model: string) { set({ model }); save() },
     setEffort(effort: string) { if (EFFORTS.includes(effort)) { set({ effort }); save() } },
     setTemp(temp: number) { set({ temp: Number.isFinite(temp) ? Math.min(2, Math.max(0, temp)) : DEFAULT_TEMP }); save() },
-    /** Takes back the change of one tool result: a note write, an adapter's settings, or a setting with an inverse. Throws what went wrong. */
+    /** Takes back the change of one tool result: a note write, adapter or engine settings, or a setting with an inverse. Throws what went wrong. */
     async undo(message: Message) {
       const result = parse(message.content), batch = result.batch
       const call = state.messages.flatMap((m) => m.tool_calls ?? []).findLast((c) => c.id === message.tool_call_id)
       const old = call?.function.name === "set_lora" && isObj(result.old) ? result.old : undefined
+      if (call?.function.name === "set_engine_settings" && isObj(result.undo)) {
+        const r = await http("/v1/engine/settings", { set: result.undo })
+        const refused = (r.data as Obj | null)?.errors
+        if (!r.ok) throw new Error(errText(r.data) || (isObj(refused) ? Object.values(refused).join("; ") : `HTTP ${r.status}`))
+        const at = state.messages.indexOf(message)
+        if (at >= 0) patch(at, { undone: "Undone. The engine settings are as before." })
+        return
+      }
       const inverse = old || typeof batch === "string" ? "" : INVERSE[String(parse(call?.function.arguments ?? "").setting)]
       const back = inverse ? SETTINGS[inverse] : undefined
       if (!old && typeof batch !== "string" && !back) return

@@ -28,6 +28,7 @@ import type {
   MonitorResponse,
   NoteDetail,
   DreamLogResponse,
+  EngineSettingsResponse,
   NotesBatch,
   NotesBatchResult,
   NotesGlobal,
@@ -36,6 +37,7 @@ import type {
   NotesOverview,
   NotesStamp,
   Props,
+  SettingValue,
   SkillsResponse,
   SlotRow,
   SseEvent,
@@ -155,6 +157,10 @@ export interface Api {
     vram(body: Record<string, unknown>): Promise<unknown>
     answerNow(body?: Record<string, unknown>): Promise<unknown>
     monitorClear(): Promise<unknown>
+    /** GET /v1/engine/settings; a server without it answers 404. */
+    settings(): Promise<EngineSettingsResponse>
+    /** POST /v1/engine/settings {set}: all checked first; `null` is the default. 400 answers {errors: {key: reason}}. */
+    setSettings(set: Record<string, SettingValue | null>): Promise<EngineSettingsResponse>
   }
 
   chat: {
@@ -375,6 +381,8 @@ export function createApi(options: ApiClientOptions = {}): Api {
       vram: (body) => post(url.control.vram(), body),
       answerNow: (body) => post(url.control.answerNow(), body),
       monitorClear: () => post(url.control.monitorClear()),
+      settings: () => get<EngineSettingsResponse>(url.control.settings()),
+      setSettings: (set) => post<EngineSettingsResponse>(url.control.settings(), { set }),
     },
 
     chat: {
