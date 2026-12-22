@@ -38,14 +38,14 @@ def file_modules(path: str) -> list[tuple[int, int, int]]:
     with open(path, "rb") as f:
         if f.read(8) != b"BSLTLORA":
             raise lora.AdapterError(f"{path}: not an engine LoRA file")
-        _, count = struct.unpack("<II", f.read(8))
+        version, count = struct.unpack("<II", f.read(8))
         for _ in range(count):
             kind, layer, rank, n_in, n_out, _scale = struct.unpack("<IiIIIf", f.read(24))
             if kind in EXPERT_KINDS:
                 (n_expert,) = struct.unpack("<I", f.read(4))
                 f.seek(n_expert * lora_experts.record_bytes(rank, n_in, n_out), 1)
             else:
-                f.seek(2 * rank * (n_in + n_out), 1)
+                f.seek(lora.q8_bytes(rank, n_in, n_out) if version == lora.FORMAT_VERSION_Q8 else 2 * rank * (n_in + n_out), 1)
             out.append((kind, layer, rank))
     return out
 

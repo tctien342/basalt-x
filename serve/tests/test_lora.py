@@ -1,5 +1,6 @@
 """LoRA adapters in the bridge: the config's adapters/aliases, PEFT to the engine's file (names, the GDN order, scales,
 refusals) against a NumPy reference, the aliases an engine serves, and the wire key. No GPU or weights."""
+import hashlib
 import json
 import math
 import struct
@@ -9,7 +10,7 @@ from pathlib import Path
 
 import numpy as np
 
-from serve.engine import lora
+from serve.engine import lora, lora_seats
 
 G = lora.Geometry(n_embd=8, n_vocab=12, n_layers=4, attn_every=4, v_heads=4, k_heads=2, head=2)
 PFX = "base_model.model.model.language_model.layers"
@@ -253,6 +254,101 @@ class Convert(unittest.TestCase):
         stronger, _ = lora.converted(lora.Adapter("ml", "lora", str(src), 0.5), G, self.tmp / "c")
         self.assertEqual(one, again)
         self.assertNotEqual(one, stronger)
+
+
+class Bits8(unittest.TestCase):
+    """8-bit tables: the file's version 3 (lora_file.hpp), its sizes, cache names and the error they cost."""
+    WIDE = lora.Geometry(n_embd=64, n_vocab=96, n_layers=4, attn_every=4, v_heads=4, k_heads=2, head=2)
+
+    def setUp(self):
+        self.tmp = Path(tempfile.mkdtemp())
+        rng = np.random.default_rng(7)
+        self.t = {f"{PFX}.3.self_attn.q_proj.lora_A.weight": rng.standard_normal((3, 64)) * np.arange(1, 4)[:, None],
+                  f"{PFX}.3.self_attn.q_proj.lora_B.weight": rng.standard_normal((5, 3)) * np.arange(1, 6)[:, None],
+                  "base_model.model.lm_head.lora_A.weight": rng.standard_normal((3, 64)),
+                  "base_model.model.lm_head.lora_B.weight": rng.standard_normal((96, 3))}
+        self.t = {k: v.astype(np.float32) for k, v in self.t.items()}
+        self.src = write_peft(self.tmp / "a", self.t, r=3, alpha=3)
+
+    @staticmethod
+    def dequant(data: bytes):
+        """(kind, layer, A, B) of each module of a version 3 file, dequantized."""
+        assert data[:8] == b"BSLTLORA"
+        version, count = struct.unpack_from("<II", data, 8)
+        assert version == 3
+        at, out = 16, []
+        for _ in range(count):
+            kind, layer, rank, n_in, n_out, _ = struct.unpack_from("<IiIIIf", data, at)
+            at += 24
+            b_at = at + lora.pad16(rank * n_in + rank * (n_in // 32) * 2)
+            bs_at = b_at + lora.pad16(n_out * rank)
+            a = np.frombuffer(data, "i1", rank * n_in, at).reshape(rank, n_in // 32, 32)
+            d = np.frombuffer(data, "<f2", rank * (n_in // 32), at + rank * n_in).reshape(rank, -1, 1)
+            b = np.frombuffer(data, "i1", n_out * rank, b_at).reshape(n_out, rank)
+            bd = np.frombuffer(data, "<f4", n_out, bs_at)
+            out.append((kind, layer, (a * d.astype(np.float32)).reshape(rank, n_in), b * bd[:, None]))
+            at += lora.q8_bytes(rank, n_in, n_out)
+        assert at == len(data)
+        return out
+
+    def test_round_trip_sizes_and_seats(self):
+        path, kv = lora.converted(lora.Adapter("a", "lora", str(self.src), bits=8), self.WIDE, self.tmp / "c")
+        data = path.read_bytes()
+        got = self.dequant(data)
+        self.assertEqual([(k, l) for k, l, _, _ in got], [(0, -1), (1, 3)])
+        self.assertTrue(kv)
+        for kind, _, a, b in got:
+            stem = "base_model.model.lm_head" if kind == 0 else f"{PFX}.3.self_attn.q_proj"
+            src_a, src_b = self.t[stem + ".lora_A.weight"], self.t[stem + ".lora_B.weight"]
+            step = np.abs(src_a.reshape(3, 2, 32)).max(-1).repeat(32, 1) / 127
+            self.assertTrue((np.abs(a - src_a) <= 0.51 * step).all())
+            self.assertTrue((np.abs(b - src_b) <= 0.51 * np.abs(src_b).max(1, keepdims=True) / 127).all())
+        modules = lora.peft_modules(self.src, 1.0, self.WIDE)
+        for m in modules:
+            m.bits = 8
+        self.assertEqual(len(data), 16 + sum(m.nbytes for m in modules))
+        self.assertEqual(lora.q8_bytes(3, 64, 96), 208 + 288 + 384)
+        self.assertEqual(lora_seats.file_modules(str(path)), [(0, -1, 3), (1, 3, 3)])
+
+    def test_sixteen_bits_and_the_cache_names(self):
+        cache = self.tmp / "c"
+        p16, _ = lora.converted(lora.Adapter("a", "lora", str(self.src)), self.WIDE, cache)
+        h = hashlib.sha256(f"{lora.CONVERTER_VERSION}|{self.WIDE.key()}|1.0|".encode())      # the name of today's cached files
+        h.update((self.src / "adapter_config.json").read_bytes() + (self.src / "adapter_model.safetensors").read_bytes())
+        self.assertEqual(p16.name, f"a-{h.hexdigest()[:24]}.bsltlora")
+        self.assertEqual(struct.unpack_from("<I", p16.read_bytes(), 8), (1,))
+        p8, _ = lora.converted(lora.Adapter("a", "lora", str(self.src), bits=8), self.WIDE, cache)
+        self.assertNotEqual(p8.name, p16.name)
+        self.assertEqual(lora_seats.file_modules(str(p8)), lora_seats.file_modules(str(p16)))
+        self.assertLess(p8.stat().st_size, p16.stat().st_size)    # (rank 3: the row scales are most of B's saving)
+
+    def test_quant_error_is_the_dense_one(self):
+        got = lora.quant_error(lora.Adapter("a", "lora", str(self.src), bits=8), self.WIDE)
+        path, _ = lora.converted(lora.Adapter("a", "lora", str(self.src), bits=8), self.WIDE, self.tmp / "c")
+        dense = []
+        for kind, _, a, b in self.dequant(path.read_bytes()):
+            stem = "base_model.model.lm_head" if kind == 0 else f"{PFX}.3.self_attn.q_proj"
+            want = self.t[stem + ".lora_B.weight"].astype(np.float64) @ self.t[stem + ".lora_A.weight"]
+            dense.append(np.linalg.norm(b.astype(np.float64) @ a - want) / np.linalg.norm(want))
+        self.assertEqual(got["modules"], 2)
+        self.assertAlmostEqual(got["max"], max(dense), places=6)
+        self.assertAlmostEqual(got["median"], float(np.median(dense)), places=6)
+        self.assertEqual((got["bytes16"], got["bytes8"]), (2 * 3 * (64 + 96 + 64 + 5), lora.q8_bytes(3, 64, 96) + lora.q8_bytes(3, 64, 5)))
+        self.assertTrue(0 < got["max"] < 0.05)
+
+    def test_bits_of_the_plan_and_a_width_the_blocks_do_not_divide(self):
+        plan = lora.parse_plan({"m": {"kind": "lora", "path": "m", "bits": 8}, "w": {"kind": "lora", "path": "w"}}, {"a": ["m", "w"]})
+        self.assertEqual([a.bits for a in plan.loras], [8, 16])
+        for bad in (4, "8", 8.0, True):
+            with self.subTest(bits=bad), self.assertRaisesRegex(lora.AdapterError, "bits"):
+                lora.parse_plan({"m": {"kind": "lora", "path": "m", "bits": bad}}, {"a": []})
+        with self.assertRaisesRegex(lora.AdapterError, "bits"):
+            lora.parse_plan({"u": {"kind": "ucen", "bits": 8}}, {"a": []})
+        src = write_peft(self.tmp / "n", {f"{PFX}.3.self_attn.q_proj.lora_A.weight": np.ones((2, 8)),
+                                          f"{PFX}.3.self_attn.q_proj.lora_B.weight": np.ones((4, 2))})
+        with self.assertRaisesRegex(lora.AdapterError, "multiple of 32"):
+            lora.converted(lora.Adapter("n", "lora", str(src), bits=8), G, self.tmp / "c")
+        self.assertFalse(list((self.tmp / "c").glob("*")))
 
 
 class Variants(unittest.TestCase):
