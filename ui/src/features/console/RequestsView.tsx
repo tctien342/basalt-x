@@ -10,12 +10,12 @@ import { t } from "@/lib/strings"
 import { readRate, realRead } from "./modelControls"
 
 /** The live block as the stream reports it, including the multi-model rows. */
-interface LiveView extends MetricsLive {
+interface LiveView extends Omit<MetricsLive, "queue" | "models"> {
   models?: LiveModelRow[]
   queue?: QueueRow[]
 }
 interface LiveModelRow {
-  model?: string
+  model?: string | null
   state?: string
   generated?: number
   tok_s?: number
@@ -77,10 +77,10 @@ interface Row {
   model?: string | null
   slot?: number | null
   path?: string | null
-  out?: number
-  tps?: number
-  dur?: number
-  finish?: string
+  out?: number | null
+  tps?: number | null
+  dur?: number | null
+  finish?: string | null
   live: boolean
   r?: RequestFields
 }

@@ -63,7 +63,6 @@ export const cardFileName = (model: string, pose?: string | null): string =>
 
 export function drawBest(c: HTMLCanvasElement, d: CardFigure): void {
   const W = 1200
-  const H = 630
   const x = c.getContext("2d")
   if (!x) return
   cardTerrain(c)
@@ -107,7 +106,6 @@ export function drawBest(c: HTMLCanvasElement, d: CardFigure): void {
 }
 
 export function drawBench(c: HTMLCanvasElement, d: CardFigure): void {
-  const W = 1200
   const x = c.getContext("2d")
   if (!x) return
   cardTerrain(c)

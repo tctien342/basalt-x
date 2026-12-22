@@ -99,7 +99,7 @@ export interface BestRead {
 export function bestRead(best: { prefill?: BestRead | null } | null, reqs: MetricsRequest[]): BestRead | null {
   const pre = best?.prefill
   if (pre) return pre
-  const listed = reqs as ReadShape[] & { id?: string; time?: number }[]
+  const listed = reqs as (ReadShape & { id?: string; time?: number })[]
   const top = listed.filter(realRead).sort((a, b) => readRate(b) - readRate(a))[0]
   return top
     ? { tok_s: readRate(top), id: top.id, read_tokens: readOf(top), time: top.time, recent: true }
@@ -135,7 +135,7 @@ export function controlPathFor(act: RowAction, m: StateModel): ControlPath {
 }
 
 /** Whether a model has a request running or waiting (vanilla `rowBusy`). */
-export function rowBusy(m: StateModel, live: MetricsLive & { queued?: number }): boolean {
+export function rowBusy(m: StateModel, live: MetricsLive & { queued?: number; model?: string }): boolean {
   if (typeof m.running === "number") return m.running > 0 || (m.queued ?? 0) > 0
   return m.id === live.model && (live.state === "reading" || live.state === "generating" || (live.queued ?? 0) > 0)
 }
@@ -149,7 +149,7 @@ export interface RowButtons {
 }
 
 export interface RowViewInput {
-  busy: boolean
+  busy?: boolean
   live?: MetricsLive
   pending?: PendingControl | null
 }
@@ -347,7 +347,7 @@ export function rigOf(frame: StateFrame | null): Rig {
     live.state === "loading" ||
     (live.queued ?? 0) > 0 ||
     ((live.slots?.active ?? 0) > 0)
-  return { model: m?.id ?? "", ready: !!m && live.state !== "asleep", busy, gpu, cpu, build: buildOf(eng) }
+  return { model: m?.id ?? "", ready: !!m && live.state !== "asleep", busy, gpu, cpu, build: buildOf(eng as { version?: string | null; commit?: string | null }) }
 }
 
 export interface ShareBest {

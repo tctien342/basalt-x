@@ -8,6 +8,7 @@ import { useCallback, useEffect, useRef, useState } from "react"
 import { IconX } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
+import type { ChatCompletionRequest } from "@/api/types"
 import { Button } from "@/components/ui/button"
 import { t, type StringKey } from "@/lib/strings"
 
@@ -90,7 +91,7 @@ export function BenchPanel({
 
   async function post(id: BenchFixture, model: string, nonce: number, signal: AbortSignal): Promise<BenchRow> {
     const t0 = performance.now()
-    const resp = (await api.chat.completions(benchBody(id, model, nonce), signal)) as BenchChatResponse | null
+    const resp = (await api.chat.completions(benchBody(id, model, nonce) as unknown as ChatCompletionRequest, signal)) as BenchChatResponse | null
     const T = benchTimings(resp, performance.now() - t0)
     if (!T) throw new Error("empty response")
     return benchRow(id, T)

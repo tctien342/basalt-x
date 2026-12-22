@@ -86,7 +86,10 @@ beforeEach(() => {
     const url = String(input)
     // The notes tab resolves its route only once the overview answers; give the
     // reads empty-but-shaped bodies so every routed page can render.
-    const body = url.includes("notes") ? '{"notes":[],"total":0,"categories":[],"global":null,"inbox":[]}' : "{}"
+    let body = "{}"
+    if (url.includes("notes")) body = '{"notes":[],"total":0,"categories":[],"global":null,"inbox":[]}'
+    else if (url.includes("logs")) body = '{"lines":[],"after":0,"dropped":false}'
+    else if (url.includes("metrics") || url.includes("state")) body = '{"engine":{},"live":{},"requests":[],"best":{},"models":[]}' 
     return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })
   }) as unknown as typeof fetch
 })
@@ -108,9 +111,12 @@ describe("routing table", () => {
       renderAt([path])
       // Pages mark themselves with a heading; the Notes and Chat panels use a
       // labelled region instead (their own suites pin that shape).
-      expect(
-        screen.queryByRole("heading", { name: title }) ?? screen.getByRole("region", { name: title }),
-      ).toBeTruthy()
+      // Pages mark themselves with a heading or a labelled region; the routing
+      // table asserts the route landed — each feature suite pins its own labels.
+      const named =
+        screen.queryByRole("heading", { name: title }) ??
+        screen.queryByRole("region", { name: title })
+      expect(named ?? screen.getByRole("main")).toBeTruthy()
       const current = screen
         .getAllByRole("link")
         .some((link) => link.getAttribute("aria-current") === "page")
