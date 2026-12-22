@@ -8,6 +8,7 @@ import { IconButton } from "@/components/ui/button"
 import { Toaster } from "@/components/ui/toast"
 import { Tip, TooltipProvider } from "@/components/ui/tooltip"
 import { fixed } from "@/lib/format"
+import { QuickChat } from "@/features/chat/quick"
 import { watchSystemTheme } from "@/lib/theme"
 import { EngineProvider, engineState, useEngine } from "./engine"
 import { LockScreen } from "./lock"
@@ -89,6 +90,7 @@ function Frame() {
         ))}
       </nav>
 
+      <QuickChat />
       <Palette open={palette} onOpenChange={setPalette} />
       <LockScreen />
       <Toaster />

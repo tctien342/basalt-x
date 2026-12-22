@@ -1,0 +1,90 @@
+// A tool call as one line a person can read.
+import { errText, isObj, type Obj } from "./tools"
+
+export interface ToolLine { text: string; tone: "ok" | "failed" | "declined" }
+
+const SETTING_WORDS: Record<string, [asked: string, done: string]> = {
+  vram_reserve: ["change the VRAM reserve", "Changed the VRAM reserve"],
+  pricing: ["change the prices", "Changed the prices"],
+  totals_reset: ["reset the totals", "Reset the totals"],
+  sleep: ["put the engine to sleep", "Sent the engine to sleep"],
+  wake: ["wake the engine", "Woke the engine"],
+  unload: ["unload the model", "Unloaded the model"],
+  load: ["load the model", "Loaded the model"],
+  monitor_clear: ["clear the request list", "Cleared the request list"],
+  dream_run: ["start a notes clean-up", "Started a notes clean-up"],
+  dream_cancel: ["cancel the notes clean-up", "Cancelled the notes clean-up"],
+}
+
+export function parse(json: string): Obj {
+  try {
+    const v: unknown = JSON.parse(json)
+    return isObj(v) ? v : {}
+  } catch {
+    return {}
+  }
+}
+
+const count = (v: unknown, one: string, many = `${one}s`) => {
+  const n = Array.isArray(v) ? v.length : typeof v === "number" ? v : 0
+  return n === 0 ? `no ${many}` : `${n} ${n === 1 ? one : many}`
+}
+
+/** What went wrong, if the call did not work. Note writes answer 200 with the refusal inside. */
+export function failure(result: Obj): string {
+  const inner = isObj(result.result) ? result.result : Array.isArray(result.results) && isObj(result.results[0]) ? result.results[0] : {}
+  const said = errText(result) || errText(inner)
+  if (said) return said
+  if (Array.isArray(result.errors) && result.errors.length) return result.errors.join("; ")
+  if (result.ok === false || (typeof result.http === "number" && result.http >= 400)) return `the engine answered ${String(result.http ?? "no")}`
+  return ""
+}
+
+/** `[while running, what was attempted, when done]` */
+function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
+  const who = String(a.name ?? ""), id = String(r.id ?? a.id ?? ""), query = String(a.query ?? "")
+  switch (name) {
+    case "get_stats": return ["Checking the engine", "check the engine", `Checked the engine${a.section ? `: ${String(a.section)}` : ""}`]
+    case "notes_list": return ["Looking up notes", "look up notes",
+      query ? `Searched notes for “${query}”, found ${count(r.notes, "note")}` : `Looked up ${count(r.notes, "note")}`]
+    case "note_read": return ["Reading a note", `read note ${id}`, `Read note ${id}`]
+    case "note_create": return ["Saving a note", "save the note", `Saved note ${id}`]
+    case "note_edit": return ["Changing a note", `change note ${id}`, `Changed note ${id}`]
+    case "note_delete": return ["Deleting a note", `delete note ${id}`, `Deleted note ${id}`]
+    case "note_restore": return ["Restoring a note", `restore note ${id}`, `Restored note ${id}`]
+    case "change_setting": {
+      const [asked, done] = SETTING_WORDS[String(a.setting)] ?? ["change a setting", "Changed a setting"]
+      return [`Waiting to ${asked}`, asked, done]
+    }
+    case "list_adapters": return ["Looking up adapters", "look up adapters", `Looked up ${count(r.adapters, "adapter")}`]
+    case "list_aliases": return ["Looking up aliases", "look up aliases", `Looked up ${count(r.aliases, "alias", "aliases")}`]
+    case "validate_alias": return ["Checking an alias", `check alias ${who}`, `Checked alias ${who}: it is valid`]
+    case "create_alias": return ["Creating an alias", `create alias ${who}`, `Created alias ${who}`]
+    case "update_alias": return ["Updating an alias", `update alias ${who}`, `Updated alias ${who}`]
+    case "delete_alias": return ["Waiting to delete an alias", `delete alias ${who}`, `Deleted alias ${who}`]
+    case "test_alias": return ["Testing an alias", `test alias ${who}`, `Tested alias ${who}`]
+    case "suggest_test_prompts": return ["Asking for test prompts", "get test prompts", "Asked for test prompts"]
+    case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
+    case "add_skill": return ["Adding a skill", "add the skill",
+      Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]
+    case "search_skills": return ["Searching skills.sh", "search skills.sh", `Searched skills.sh for “${query}”, found ${count(r.skills, "skill")}`]
+    default: return [`Running ${name}`, `run ${name}`, `Ran ${name}`]
+  }
+}
+
+/** `result` is null while the call runs. */
+export function toolLine(name: string, args: string, result: Obj | null): ToolLine {
+  const [running, asked, done] = phrases(name, parse(args), result ?? {})
+  if (!result) return { text: `${running}…`, tone: "ok" }
+  if (result.rejected || result.declined) return { text: `You declined: ${asked}`, tone: "declined" }
+  const why = failure(result)
+  if (why === "stopped" || why === "interrupted") return { text: `Stopped: did not ${asked}`, tone: "declined" }
+  return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
+}
+
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "create_alias", "update_alias", "delete_alias", "add_skill"])
+/** Did this call change something that stays changed? */
+export function changedSomething(name: string, result: string): boolean {
+  const r = parse(result)
+  return WRITES.has(name) && !r.rejected && !r.declined && !r.choices && !failure(r)
+}

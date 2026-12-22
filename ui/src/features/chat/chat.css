@@ -1,0 +1,31 @@
+/* Markdown in replies (lib/md builds the nodes). Tokens come from index.css. */
+.md { min-width: 0; overflow-wrap: anywhere; line-height: 1.6; }
+.md > * + * { margin-top: 0.7em; }
+.md :is(h1, h2, h3, h4, h5, h6) { font-weight: 600; line-height: 1.35; }
+.md > * + :is(h1, h2, h3, h4) { margin-top: 1.25em; }
+.md h1 { font-size: 1.25em; }
+.md h2 { font-size: 1.125em; }
+.md :is(ul, ol) { padding-left: 1.4em; }
+.md ul { list-style: disc; }
+.md ol { list-style: decimal; }
+.md li::marker { color: var(--fg-3); }
+.md li + li { margin-top: 0.25em; }
+.md li > * + * { margin-top: 0.35em; }
+.md a { text-decoration: underline; text-underline-offset: 3px; text-decoration-color: var(--line-strong); }
+.md a:hover { text-decoration-color: currentColor; }
+.md strong { font-weight: 600; }
+.md blockquote { border-left: 2px solid var(--line-strong); padding-left: 0.85em; color: var(--fg-2); }
+.md blockquote > * + * { margin-top: 0.5em; }
+.md hr { border-top: 1px solid var(--line); }
+.md .md-ic { border-radius: 5px; background: var(--raised); padding: 0.1em 0.35em; font-family: var(--font-mono); font-size: 0.875em; }
+.md .md-code { overflow: hidden; border: 1px solid var(--line); border-radius: 10px; background: var(--surface); }
+.md .md-code-hd { display: flex; align-items: center; justify-content: space-between; border-bottom: 1px solid var(--line); padding: 1px 3px 1px 12px; color: var(--fg-3); font-size: 0.75rem; }
+.md .md-copy { min-height: 28px; border-radius: 7px; padding: 0 9px; color: var(--fg-2); }
+.md .md-copy:hover { background: var(--raised); color: var(--fg); }
+.md pre { overflow-x: auto; padding: 10px 12px; font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.25rem; white-space: pre; overflow-wrap: normal; }
+.md .md-table { overflow-x: auto; }
+.md table { border-collapse: collapse; font-size: 0.8125rem; line-height: 1.25rem; font-variant-numeric: tabular-nums; }
+.md :is(th, td) { border-bottom: 1px solid var(--line); padding: 6px 16px 6px 0; text-align: left; vertical-align: top; overflow-wrap: normal; }
+.md th { color: var(--fg-3); font-weight: 500; white-space: nowrap; }
+.md :is(th, td)[data-align="right"] { text-align: right; }
+.md :is(th, td)[data-align="center"] { text-align: center; }

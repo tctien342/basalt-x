@@ -1,0 +1,112 @@
+import { useEffect, useLayoutEffect, useRef, useState, type FormEvent, type ReactNode } from "react"
+import { IconAdjustmentsHorizontal, IconArrowUp, IconCheck, IconChevronDown, IconPlayerStopFilled } from "@tabler/icons-react"
+import { cn } from "cn"
+import { Command } from "cmdk"
+import { Popover } from "radix-ui"
+
+import { Button } from "@/components/ui/button"
+import { Field, Input } from "@/components/ui/fields"
+import { Segmented } from "@/components/ui/segmented"
+import { aliasName } from "@/lib/format"
+import { chat, EFFORTS, useChat } from "./store"
+
+/** `bare`: inside the quick chat, which is its own frame. */
+export function Composer({ bare = false }: { bare?: boolean }) {
+  const [text, setText] = useState(chat.draft), busy = useChat((s) => s.busy)
+  const box = useRef<HTMLTextAreaElement>(null)
+  useLayoutEffect(() => {
+    const el = box.current!
+    el.style.height = "auto"
+    el.style.height = `${el.scrollHeight}px`
+  }, [text])
+  // the quick chat was just opened to type in; on a phone the page should not raise the keyboard by itself
+  useEffect(() => { if (bare || matchMedia("(pointer: fine)").matches) box.current!.focus() }, [bare])
+  const write = (v: string) => { chat.draft = v; setText(v) }
+  const submit = (e?: FormEvent) => {
+    e?.preventDefault()
+    if (busy || !text.trim()) return
+    write("")
+    void chat.send(text)
+  }
+  return (
+    <form onSubmit={submit} className={cn(!bare && "rounded-lg border border-line-strong bg-surface transition-colors has-[textarea:focus-visible]:border-ember")}>
+      <textarea ref={box} aria-label="Message" placeholder="Ask about the engine" rows={1} value={text} onChange={(e) => write(e.target.value)}
+        onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
+        className={cn("block max-h-[30dvh] w-full resize-none overflow-y-auto bg-transparent px-3.5 pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
+      <div className={cn("flex items-center gap-1 px-2 pb-2", bare && "px-0 pb-0")}>
+        <ModelPicker />
+        <Settings />
+        {busy
+          ? <Button size="sm" className="ml-auto" onClick={() => chat.stop()}><IconPlayerStopFilled />Stop</Button>
+          : <Button size="sm" className="ml-auto" type="submit" variant="primary" disabled={!text.trim()}><IconArrowUp />Send</Button>}
+      </div>
+    </form>
+  )
+}
+
+function Pop({ trigger, children, className, open, onOpenChange }: { trigger: ReactNode; children: ReactNode; className: string; open?: boolean; onOpenChange?(o: boolean): void }) {
+  return (
+    <Popover.Root open={open} onOpenChange={onOpenChange}>
+      <Popover.Trigger asChild>{trigger}</Popover.Trigger>
+      <Popover.Portal>
+        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={8} className={cn("z-50 max-w-[calc(100vw-1rem)] rounded-lg border border-line-strong bg-surface shadow-float duration-100 animate-in fade-in-0 zoom-in-97", className)}>
+          {children}
+        </Popover.Content>
+      </Popover.Portal>
+    </Popover.Root>
+  )
+}
+
+/** The model list, searchable; aliases go by their short name. */
+function ModelPicker() {
+  const model = useChat((s) => s.model), models = useChat((s) => s.models)
+  const [open, setOpen] = useState(false)
+  useEffect(() => { void chat.loadModels() }, [])
+  const base = models.find((m) => m.id.endsWith("-base"))?.id
+  const name = model ? aliasName(model, base) : "Engine's model"
+  return (
+    <Pop open={open} onOpenChange={(o) => { setOpen(o); if (o) void chat.loadModels() }} className="w-72"
+      trigger={<Button size="sm" variant="ghost" aria-label={`Model: ${name}`} className="min-w-0 shrink"><span className="truncate">{name}</span><IconChevronDown /></Button>}>
+      <Command label="Choose a model">
+        <Command.Input autoFocus placeholder="Search models" className="h-10 w-full border-b border-line bg-transparent px-3 text-base outline-none placeholder:text-fg-3" />
+        <Command.List className="max-h-64 overflow-y-auto p-1">
+          <Command.Empty className="px-3 py-4 text-center text-sm text-fg-3">{models.length ? "No model matches." : "The engine listed no models."}</Command.Empty>
+          {models.map((m) => (
+            <Command.Item key={m.id} value={m.id} keywords={[aliasName(m.id, base)]} onSelect={() => { chat.setModel(m.id); setOpen(false) }}
+              className="flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-base data-[selected=true]:bg-raised">
+              <span className="min-w-0 flex-1 [overflow-wrap:anywhere]">{aliasName(m.id, base)}</span>
+              {m.id === model ? <><IconCheck aria-hidden="true" className="size-4" /><span className="sr-only">Selected</span></> : null}
+            </Command.Item>
+          ))}
+        </Command.List>
+      </Command>
+    </Pop>
+  )
+}
+
+const cap = (s: string) => s.charAt(0).toUpperCase() + s.slice(1)
+
+function Settings() {
+  const effort = useChat((s) => s.effort), temp = useChat((s) => s.temp)
+  const supported = useChat((s) => s.models.find((m) => m.id === s.model)?.efforts)
+  const efforts = EFFORTS.filter((e) => !supported?.length || supported.includes(e) || e === effort)
+  const commit = (v: string) => chat.setTemp(v.trim() ? Number(v) : NaN)
+  return (
+    <Pop className="grid w-80 gap-4 p-3.5"
+      trigger={<Button size="sm" variant="ghost" aria-label={`Thinking effort ${effort}, temperature ${temp}`}><IconAdjustmentsHorizontal />{effort === "none" ? "No thinking" : `${cap(effort)} thinking`}</Button>}>
+      <div>
+        <p className="mb-1.5 text-sm font-medium text-fg-2">Thinking effort</p>
+        <Segmented label="Thinking effort" value={effort} onChange={chat.setEffort} options={efforts.map((value) => ({ value, label: cap(value) }))} />
+      </div>
+      <Field label="Temperature" hint="Lower is more predictable, higher more varied.">
+        {(control) => (
+          <div className="flex items-center gap-3">
+            <input type="range" aria-label="Temperature slider" min={0} max={2} step={0.1} value={temp} onChange={(e) => commit(e.target.value)} className="min-w-0 flex-1 accent-(--fg)" />
+            <Input {...control} key={temp} type="number" min={0} max={2} step={0.1} defaultValue={temp} className="num w-18"
+              onBlur={(e) => commit(e.target.value)} onKeyDown={(e) => { if (e.key === "Enter") commit(e.currentTarget.value) }} />
+          </div>
+        )}
+      </Field>
+    </Pop>
+  )
+}

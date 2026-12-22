@@ -1,0 +1,212 @@
+// The conversation and its tools against a fake engine (the behaviour serve/tests/test_web_chat*.cjs and test_web_orb.cjs pin
+// for the earlier console).
+import { afterEach, beforeEach, expect, test } from "bun:test"
+
+import { chatStatus, orbState } from "../status"
+import { createChat, tidy, type Message } from "../store"
+import { changedSomething, toolLine } from "../words"
+
+type Sent = { url: string; method: string; body: any; auth?: string }
+type Net = (r: Sent, signal?: AbortSignal) => Response | Promise<Response>
+
+const real = globalThis.fetch
+let seen: Sent[] = []
+function serve(net: Net) {
+  globalThis.fetch = (async (url: string, init: RequestInit = {}) => {
+    const r = { url, method: init.method ?? "GET", body: init.body ? JSON.parse(init.body as string) : null, auth: (init.headers as Record<string, string>)?.Authorization }
+    seen.push(r)
+    return net(r, init.signal ?? undefined)
+  }) as typeof fetch
+}
+beforeEach(() => { seen = []; localStorage.clear(); sessionStorage.setItem("basalt.key", "sekret"); chatStatus.set({ working: false, approval: false, failed: false }) })
+afterEach(() => { globalThis.fetch = real })
+
+const json = (o: unknown, status = 200) => new Response(JSON.stringify(o), { status })
+const d = (delta: object, finish: string | null = null, more: object = {}) => ({ choices: [{ delta, finish_reason: finish }], ...more })
+const sse = (...chunks: object[]) => new Response(chunks.map((c) => `data: ${JSON.stringify(c)}\n\n`).join("") + "data: [DONE]\n\n")
+const text = (t: string) => sse(d({ content: t }), d({}, "stop"))
+const tool = (name: string, args: unknown, id = "c1") =>
+  sse(d({ tool_calls: [{ index: 0, id, function: { name, arguments: "" } }] }), d({ tool_calls: [{ index: 0, function: { arguments: typeof args === "string" ? args : JSON.stringify(args) } }] }), d({}, "tool_calls"))
+/** Answers the completions in order; everything else goes to `net`. */
+const engine = (replies: (() => Response)[], net: Net = () => json({}, 404)) => {
+  let n = 0
+  serve((r, signal) => (r.url === "/v1/chat/completions" && r.body.stream ? replies[Math.min(n++, replies.length - 1)]() : net(r, signal)))
+}
+const llm = () => seen.filter((r) => r.url === "/v1/chat/completions" && r.body.stream)
+const posts = (url: string) => seen.filter((r) => r.method === "POST" && r.url === url)
+const answered = (i = 1) => JSON.parse(llm()[i].body.messages.at(-1).content)
+const until = async (f: () => unknown) => { for (let i = 0; i < 200 && !f(); i++) await new Promise((r) => setTimeout(r, 2)); expect(!!f()).toBe(true) }
+
+test("a tool turn: request shape, the served model, the result back to the engine, stats on the answer", async () => {
+  localStorage.setItem("basalt.chat.v1", JSON.stringify({ model: "gone", messages: [] }))
+  engine([() => tool("get_stats", { section: "health" }), () => sse(d({ reasoning_content: "hm" }), d({ content: "All good" }), d({}, "stop", { usage: { completion_tokens: 100 }, timings: { predicted_ms: 2000 } }))],
+    (r) => (r.url === "/health" ? json({ status: "ok" }) : r.url === "/v1/models" ? json({ data: [{ id: "q-base" }, { id: "q-uncen" }] }) : json({}, 404)))
+  const chat = createChat()
+  await chat.send("how is it?")
+  const first = llm()[0].body
+  expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
+  expect(first.tools.map((t: any) => t.function.name)).toEqual(["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
+    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "list_skills", "add_skill", "search_skills"])
+  expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
+  expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
+  expect(answered().status).toBe("ok")
+  const stored = JSON.parse(localStorage.getItem("basalt.chat.v1")!)
+  expect(stored.model).toBe("q-base")
+  expect(stored.messages.at(-1)).toMatchObject({ role: "assistant", content: "All good", reasoning_content: "hm", meta: { tokens: 100, speed: 50 } })
+  expect(createChat().get().messages.length).toBe(4)
+})
+
+test("a setting is sent only after Approve, and the back-way posts the inverse", async () => {
+  engine([() => tool("change_setting", { setting: "sleep" }), () => text("ok")], (r) => (r.url === "/sleep" || r.url === "/wake" ? json({ status: "ok" }) : json({}, 404)))
+  const chat = createChat()
+  const turn = chat.send("sleep")
+  await until(() => chat.get().approval)
+  expect(chat.get().approval).toMatchObject({ path: "/sleep", body: {} })
+  expect([posts("/sleep").length, llm().length, orbState(chatStatus.get())]).toEqual([0, 1, "approval"])
+  chat.decide(true)
+  await turn
+  expect(posts("/sleep").length).toBe(1)
+  expect(answered().ok).toBe(true)
+  await chat.undo(chat.get().messages.find((m) => m.role === "tool")!)
+  expect(posts("/wake").length).toBe(1)
+  expect(chat.get().messages.find((m) => m.role === "tool")!.meta!.undone).toBe("Undone. Woke the engine.")
+})
+
+test("Decline, and values that never reach a card", async () => {
+  engine([() => tool("change_setting", { setting: "vram_reserve", value: 2048 }), () => text("ok")])
+  let chat = createChat()
+  const turn = chat.send("reserve")
+  await until(() => chat.get().approval)
+  expect(chat.get().approval!.body).toEqual({ reserve_mib: 2048 })
+  chat.decide(false)
+  await turn
+  expect([posts("/v1/vram").length, answered()]).toEqual([0, { rejected: true }])
+  for (const args of ['{"setting":"rm_rf"}', '{"setting":"vram_reserve","value":-3}', '{"setting":"pricing","value":{"evil":1}}', '{"setting":"constructor"}', "[1]", "{bad"]) {
+    localStorage.clear(); seen = []
+    engine([() => tool("change_setting", args), () => text("ok")])
+    chat = createChat()
+    await chat.send("x")
+    expect(answered().error).toBeString()
+    expect(seen.filter((r) => r.method === "POST" && r.url !== "/v1/chat/completions")).toEqual([])
+  }
+})
+
+test("note writes carry kind and tags; Undo reverts the batch", async () => {
+  const note = { category: "general", text: "t", kind: "pref", tags: ["git"] }
+  engine([() => tool("note_create", { ...note, extra: 1 }), () => text("saved")],
+    (r) => (r.url === "/notes/create" ? json({ batch: "ui-1", result: { id: "general#3" } }) : r.url === "/notes/undo" ? json({ reverted: 1 }) : json({}, 404)))
+  const chat = createChat()
+  await chat.send("remember")
+  expect(posts("/notes/create")[0].body).toEqual(note)
+  const result = chat.get().messages.find((m) => m.role === "tool")!
+  expect(changedSomething("note_create", result.content)).toBe(true)
+  await chat.undo(result)
+  expect(posts("/notes/undo")[0].body).toEqual({ batch: "ui-1" })
+  expect(chat.get().messages.find((m) => m.role === "tool")!.meta!.undone).toBe("Undone, 1 reverted.")
+})
+
+test("aliases: create validates first, delete waits for the user, test_alias is bounded", async () => {
+  engine([() => tool("create_alias", { name: "bad", adapters: ["a"] }), () => text("no")], (r) => (r.url === "/v1/lora/aliases/validate" ? json({ ok: false, errors: ["over the cap"] }) : json({}, 404)))
+  let chat = createChat()
+  await chat.send("make")
+  expect(posts("/v1/lora/aliases").length).toBe(0)
+  expect(toolLine("create_alias", '{"name":"bad"}', answered())).toEqual({ text: "Could not create alias bad: over the cap", tone: "failed" })
+
+  localStorage.clear(); seen = []
+  engine([() => tool("delete_alias", { name: "pol" }), () => text("ok")])
+  chat = createChat()
+  const turn = chat.send("delete")
+  await until(() => chat.get().approval)
+  chat.decide(false)
+  await turn
+  expect([posts("/v1/lora/aliases/pol/delete").length, answered()]).toEqual([0, { declined: true, message: "declined by user" }])
+
+  localStorage.clear(); seen = []
+  engine([() => tool("test_alias", { name: "pol", prompt: "hi", max_tokens: 9999 }), () => text("ok")], () => json({ choices: [{ message: { content: "yo" }, finish_reason: "stop" }] }))
+  chat = createChat()
+  await chat.send("test")
+  const probe = seen.find((r) => r.url === "/v1/chat/completions" && !r.body.stream)!.body
+  expect([probe.max_tokens, probe.temperature, probe.reasoning_effort]).toEqual([2048, 0, "none"])
+  expect(answered()).toEqual({ alias: "pol", text: "yo", finish_reason: "stop" })
+})
+
+test("twelve rounds at most, every call answered", async () => {
+  let n = 0
+  engine([() => tool("list_adapters", {}, `c${n++}`)])
+  const chat = createChat()
+  await chat.send("loop")
+  expect([llm().length, chat.get().messages.filter((m) => m.role === "tool").length]).toEqual([12, 12])
+  expect(chat.get().notice!.text).toContain("Stopped after 12 rounds")
+})
+
+test("streaming leaves the finished messages alone; Stop keeps what arrived and is not a failure", async () => {
+  let out!: ReadableStreamDefaultController<Uint8Array>
+  const push = (c: object) => out.enqueue(new TextEncoder().encode(`data: ${JSON.stringify(c)}\n\n`))
+  serve((r, signal) => (r.url !== "/v1/chat/completions" ? json({}, 404) : new Response(new ReadableStream<Uint8Array>({
+    start(c) { out = c; signal?.addEventListener("abort", () => c.error(new DOMException("aborted", "AbortError"))) },
+  }))))
+  const chat = createChat()
+  const turn = chat.send("long")
+  await until(() => llm().length)
+  const finished = chat.get().messages
+  push(d({ content: "part" }))
+  await until(() => chat.get().live?.content === "part")
+  expect(chat.get().messages).toBe(finished)
+  expect(orbState(chatStatus.get())).toBe("working")
+  chat.stop()
+  await turn
+  expect(chat.get().messages.at(-1)).toMatchObject({ content: "part", meta: { partial: true } })
+  expect([chat.get().notice, orbState(chatStatus.get())]).toEqual([{ text: "Stopped.", failed: false }, "idle"])
+})
+
+test("a failure shows on the button until the conversation is seen; Retry does not run finished tools again", async () => {
+  let fail = true
+  engine([() => tool("note_create", { category: "general", text: "t" }), () => (fail ? json({ error: { message: "boom" } }, 500) : text("done"))],
+    (r) => (r.url === "/notes/create" ? json({ batch: "b", result: {} }) : json({}, 404)))
+  const chat = createChat()
+  await chat.send("x")
+  expect([chat.get().notice, orbState(chatStatus.get())]).toEqual([{ text: "boom", failed: true }, "failed"])
+  const leave = chatStatus.watch()
+  expect(orbState(chatStatus.get())).toBe("idle")
+  leave()
+  fail = false
+  await chat.resume()
+  expect(posts("/notes/create").length).toBe(1)
+  expect(chat.get().messages.at(-1)!.content).toBe("done")
+  await chat.editLast("y")
+  expect(chat.get().messages.map((m) => [m.role, m.content])[0]).toEqual(["user", "y"])
+})
+
+test("a locked engine says so, and New chat during a turn leaves nothing behind and can be undone", async () => {
+  engine([() => json({ error: { message: "unauthorized" } }, 401), () => tool("change_setting", { setting: "wake" })])
+  const chat = createChat()
+  await chat.send("hi")
+  expect(chat.get().notice!.text).toContain("API key")
+  const turn = chat.send("wake")
+  await until(() => chat.get().approval)
+  const before = chat.newChat()
+  await turn
+  expect([chat.get().messages, chat.get().approval, chat.get().busy, posts("/wake").length]).toEqual([[], null, false, 0])
+  chat.restore(before)
+  expect(chat.get().messages.map((m) => m.role)).toEqual(["user", "user", "assistant", "tool"])
+})
+
+test("a stored transcript is repaired and capped at a user turn", async () => {
+  const orphan: Message[] = [{ role: "assistant", content: "cut" }, { role: "user", content: "q" }, { role: "assistant", content: "", tool_calls: [{ id: "z", type: "function", function: { name: "get_stats", arguments: "{}" } }] }]
+  expect(tidy(orphan).map((m) => m.role)).toEqual(["user", "assistant", "tool"])
+  localStorage.setItem("basalt.chat.v1", JSON.stringify({ effort: "low", temp: 0.2, messages: Array.from({ length: 199 }, (_, i) => ({ role: i % 2 ? "assistant" : "user", content: `m${i}` })) }))
+  engine([() => text("r")])
+  const chat = createChat()
+  await chat.send("one")
+  await chat.send("two")
+  const kept = chat.get().messages
+  expect(kept.length <= 200 && kept[0].role === "user").toBe(true)
+  expect(llm()[0].body.reasoning_effort).toBe("low")
+  expect("model" in llm()[0].body).toBe(false)
+})
+
+test("find-skills joins the system prompt when the library has it", async () => {
+  engine([() => text("hi")], (r) => (r.url === "/v1/skills" ? json({ skills: [{ id: "fk", name: "find-skills" }] }) : r.url === "/v1/skills/fk" ? json({ skill_md: "FIND BODY" }) : json({}, 404)))
+  await createChat().send("x")
+  expect(llm()[0].body.messages[0].content).toContain("Third-party skill content: find-skills\nFIND BODY")
+})
