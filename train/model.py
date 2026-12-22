@@ -13,6 +13,7 @@ selected tokens. Up to 2,048 tokens of context every block is selected and the l
 from __future__ import annotations
 
 import math
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 
 import numpy as np
@@ -159,6 +160,8 @@ class FlashNext:
             self.w[name] = pack.dense(name, torch.float32 if f32 else dtype, self.split[layer])
         self.embed = pack.dense("token_embd.weight", torch.bfloat16)                  # 1.3 GB of RAM
         self.pin = any(d.type == "cuda" for d in self.split)
+        self._ahead: tuple | None = None                                             # (batch, its n-gram rows being read)
+        self._reader = ThreadPoolExecutor(1)
 
     def close(self) -> None:
         """Every frozen tensor and the experts' memory go; the LoRA is the caller's."""
@@ -286,11 +289,19 @@ class FlashNext:
         return h + (y[..., None, :] * back[..., None]).flatten(-2)
 
     # ---- whole passes ----
+    def _rows(self, batch: Batch) -> torch.Tensor | None:
+        if self.cfg.ple_layer < 0:
+            return None
+        return self.pack.ple_rows(ngram_rows(batch.ids.numpy(), self.cfg)).flatten(-2)
+
+    def prefetch(self, batch: Batch) -> None:
+        """Reads the n-gram rows of the batch after the running one: about 0.25 ms a token of small disk reads."""
+        self._ahead = (batch, self._reader.submit(self._rows, batch))
+
     def _start(self, batch: Batch):
         ids = batch.ids
-        rows = None
-        if self.cfg.ple_layer >= 0:
-            rows = self.pack.ple_rows(ngram_rows(ids.numpy(), self.cfg)).flatten(-2)
+        ahead, self._ahead = self._ahead, None
+        rows = ahead[1].result() if ahead is not None and ahead[0] is batch else self._rows(batch)
         h = self.embed[ids].float().repeat(1, 1, self.cfg.hc)
         T = ids.shape[1]
         real = torch.cat([torch.arange(n) + b * T for b, n in enumerate(batch.lengths)])
@@ -304,9 +315,14 @@ class FlashNext:
         return host.copy_(t, non_blocking=True)
 
     @torch.no_grad()
-    def forward(self, batch: Batch, keep: list | None = None, check=None) -> torch.Tensor:
-        """The last layer's streams; `keep` gets each layer's (input, routing and experts' output) for `backward`."""
+    def forward(self, batch: Batch, keep: list | None = None, check=None, ahead: Batch | None = None) -> torch.Tensor:
+        """The last layer's streams; `keep` gets, for the backward pass, the n-gram rows and the real positions, then each layer's
+        (input, its routing and experts' output)."""
         h, rows, real = self._start(batch)
+        if ahead is not None:
+            self.prefetch(ahead)
+        if keep is not None:
+            keep.append((rows, real))
         for l, dev in enumerate(self.split):
             if check is not None:
                 check()
@@ -345,16 +361,17 @@ class FlashNext:
             grad = torch.zeros_like(h).index_put(at, leaf.grad)
         return total, grad, (torch.cat(nll), torch.cat(best)) if top else None
 
-    def step(self, batch: Batch, scale: float, check=None) -> float:
+    def step(self, batch: Batch, scale: float, check=None, ahead: Batch | None = None) -> float:
         """Forward and backward of a micro-batch: adds the gradient of scale * (sum of token losses) to the LoRA; returns the sum.
-        `check()` runs before every layer and may raise (Interrupted): the LoRA's gradients are then partly added."""
+        `check()` runs before every layer and may raise (Interrupted): the LoRA's gradients are then partly added. `ahead`: the batch of
+        the next call, whose n-gram rows are read meanwhile."""
         keep: list = []
-        h = self.forward(batch, keep, check)
+        h = self.forward(batch, keep, check, ahead)
         total, grad, _ = self.losses(h, batch, scale)
         del h
         if grad is None:
             return total
-        _, rows, real = self._start(batch)
+        rows, real = keep[0]
         for l in range(self.cfg.n_layers - 1, -1, -1):
             if check is not None:
                 check()

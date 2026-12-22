@@ -134,6 +134,7 @@ class Trainer:
         self.best, self.bad_evals, self.eval_due = None, 0, len(self.eval) > 0
         self.base_eval, self.running, self.high = None, None, 0
         self.step_loss, self.step_tokens = 0.0, 0
+        self._next = None                   # the micro-batch after the running one, its n-gram rows on their way
         self.rate, self.trained_tokens, self.seconds = 0.0, 0, 0.0
         job.put(reason="loading the model", total_steps=self.total)
         make = model_factory or cards
@@ -221,11 +222,17 @@ class Trainer:
             self.step_loss, self.step_tokens = 0.0, 0
         while self.micro < accum:
             t0 = time.time()
-            batch = collate(self.train, batches[self.micro])
+            batch = self._next if self._next is not None else collate(self.train, batches[self.micro])
             for p in self.params:
                 p.grad = None
             self.lora.drop_key = c["seed"] * 1_000_003 + first + self.micro
-            loss = self.model.step(batch, 1.0 / max(n_loss, 1), self.job.check)     # an interruption leaves `gathered` as it was
+            self._next = None
+            if first + self.micro + 1 < self.total * accum:
+                ahead = collate(self.train, self._micro(first + self.micro + 1))
+            else:
+                ahead = None
+            loss = self.model.step(batch, 1.0 / max(n_loss, 1), self.job.check, ahead)      # an interruption leaves `gathered` as it was
+            self._next = ahead
             with torch.no_grad():
                 for g, p in zip(self.gathered, self.params):
                     if p.grad is not None:

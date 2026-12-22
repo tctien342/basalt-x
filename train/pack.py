@@ -3,6 +3,8 @@ rows by mmap. The pack is opened read-only and never copied."""
 from __future__ import annotations
 
 import json
+import os
+from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -84,6 +86,9 @@ _REORDERED = {"attn_qkv.weight": (0, True, True), "attn_gate.weight": (0, False,
               "ssm_a": (0, False, False), "ssm_dt.bias": (0, False, False)}
 
 
+PLE_READERS = 32                            # threads that read n-gram rows: each is a page of its own on the disk
+
+
 class Pack:
     def __init__(self, path: str | Path):
         self.file = model_file.ModelFile(str(path))
@@ -93,6 +98,13 @@ class Pack:
         self.tensors = self.meta["tensors"]
         self._maps: dict[str, np.memmap] = {}
         self.expert_layout = self._expert_layout()
+        path, off, _ = self.file.at("gguf")
+        table = self.tensors.get("per_layer_token_embd.weight")
+        if table is not None:
+            self._ple_at = off + table["offset"]
+            self._ple_fd = os.open(path, os.O_RDONLY)
+            os.posix_fadvise(self._ple_fd, self._ple_at, table["bytes"], os.POSIX_FADV_RANDOM)
+            self._readers = ThreadPoolExecutor(PLE_READERS)
 
     def section(self, name: str) -> np.memmap:
         if name not in self._maps:
@@ -148,6 +160,13 @@ class Pack:
         uniq, back = np.unique(rows.reshape(-1), return_inverse=True)
         if uniq.size and (uniq[0] < 0 or uniq[-1] >= n_rows):
             raise ValueError("an n-gram row outside the table")
-        table = self.section("gguf")[t["offset"]:t["offset"] + t["bytes"]].reshape(n_rows, size)
-        vals = dequantize(torch.from_numpy(np.array(table[uniq])), int(t["type_id"]), (uniq.size, width))
+        raw = bytearray(uniq.size * size)
+        view = memoryview(raw)
+
+        def read(part: range) -> None:
+            for i in part:
+                if os.preadv(self._ple_fd, [view[i * size:(i + 1) * size]], self._ple_at + int(uniq[i]) * size) != size:
+                    raise OSError("the pack ended inside the n-gram table")
+        list(self._readers.map(read, (range(i, uniq.size, PLE_READERS) for i in range(PLE_READERS))))
+        vals = dequantize(torch.frombuffer(raw, dtype=torch.uint8), int(t["type_id"]), (uniq.size, width))
         return vals[torch.from_numpy(back.reshape(-1))].view(*rows.shape, width)
