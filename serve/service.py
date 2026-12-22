@@ -281,7 +281,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                     pt_settled = False                  # the engine's PT line was applied to the total cap
                     watch = ThinkWatch()
                     reply_at = None                     # the prompt's token count where this reply's own tokens begin (once a pass continues it)
-                    adapter = self.request_adapter()
+                    adapter = turn.enter_context(self.adapter_seats())    # seated until the request ends
                     if thinking and prepared.get("ctx_line"):   # sent as written, so a client that echoes reasoning sends it back
                         opening = [Event("reasoning", prepared["ctx_line"] + "\n"), *opening]
                     room_exhausted = False

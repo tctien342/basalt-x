@@ -7,6 +7,7 @@ import time
 
 from serve.api.logprobs import AFFINITY_KEY, DONE_KEY, LPIDS_KEY, parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
+from serve.engine.lora import check_mask
 from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
 from serve.prompt import PromptText, room_error
 
@@ -154,6 +155,7 @@ class EngineBatch:
                 handle, _ = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling))
                 held.update(handle=handle, gen=self.gen)
                 meet, epoch, turns = [], [], set()
+            check_mask(self, lora)             # every run of the request goes out after an attach
             if match and (not meet or epoch != self.slot_epoch):
                 snap = list(self.slot_epoch)
                 meet, turns = self._meet(handle, self.gen, adapter) if adapter else self._meet(handle, self.gen)

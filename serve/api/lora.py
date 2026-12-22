@@ -6,7 +6,12 @@ only) and reads the body.
                                           unloaded, retired, absent), VRAM, last used, aliases, update, and the running operation
     POST /v1/lora/check                   ask the HF API for each adapter's repo head (background; 202 and the operation)
     POST /v1/lora/<id>/update             update to the checked latest commit (background, 202)
-    POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?}: fetch, audit, add and canary (background, 202)
+    POST /v1/lora/add                     {repo, id, revision?, subfolder?, file?, alias?, strength?, about?}: fetch, audit, add and canary
+                                          (background, 202)
+    POST /v1/lora/<id>/set                {strength?, about?}: the default strength (0..4) and about text, now
+                                          (200 and {id, strength, about, aliases: [whose effective weight changed]})
+    POST /v1/lora/<id>/remove             {aliases?: [names]}: retire, drop from the registry, move the files to .removed/ (background,
+                                          202); 409 and `aliases` unless the body names exactly the aliases that use it
     POST /v1/lora/<id>/load | /unload     `LORA LOAD|UNLOAD` now (200 and the engine's reply)
     GET  /v1/lora/aliases                 the registry's aliases with their stacks, weights, metadata, protected flag, served state, r_cap and arena
     POST /v1/lora/aliases/validate        {name, adapters, weights?, display?, purpose?, about?, trigger?, status?, looped?} -> {ok, errors, warnings, packed_rank, ...}
@@ -15,20 +20,20 @@ only) and reads the body.
     POST /v1/lora/aliases/<name>/delete   delete an alias (200 and {name, deleted: true})
     POST /v1/lora/aliases/test-prompts    {name} or {name?, adapters, about?, purpose?, trigger?, display?, n?} -> {alias, base, prompts}
 
-404: the model has no library (its entry has no "lora_registry") or no such adapter; 400: bad input; 409: another operation is running
-or the engine refused; 503: the engine is not up.
+404: the model has no library (its entry has no "lora_registry") or no such adapter; 400: bad input; 409: another operation is running,
+or the registry or the engine refused; 503: the engine is not up, or no seat can be freed.
 """
 from __future__ import annotations
 
 import json
 import re
 
-from serve.engine.errors import EngineDied
-from serve.engine.lora_library import Busy, Refused
+from serve.engine.errors import EngineDied, EngineStarting
+from serve.engine.lora_library import Busy, Conflict, Refused
 
 PREFIX = "/v1/lora"
 OWN_WHAT = "the LoRA adapters and model aliases can be changed"
-ADAPTER = re.compile(r"/v1/lora/([A-Za-z0-9_-]+)/(update|load|unload)")
+ADAPTER = re.compile(r"/v1/lora/([A-Za-z0-9_-]+)/(update|load|unload|set|remove)")
 ALIAS = re.compile(r"/v1/lora/aliases/([A-Za-z0-9._-]+)(?:/(delete))?")
 
 
@@ -74,8 +79,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if path == PREFIX + "/check":
             return 202, {"operation": _op(lib.start("check", "*", lambda step: (step("asking the HF API"), lib.check())))}
         if path == PREFIX + "/add":
-            if set(req) - {"repo", "id", "revision", "subfolder", "file", "alias"}:
-                raise Refused("send repo, id and optionally revision, subfolder, file, alias")
+            if set(req) - {"repo", "id", "revision", "subfolder", "file", "alias", "strength", "about"}:
+                raise Refused("send repo, id and optionally revision, subfolder, file, alias, strength, about")
             return 202, {"operation": _op(lib.add(req))}
         if path == PREFIX + "/aliases":
             return 200, {"alias": lib.create_alias(req)}
@@ -103,13 +108,22 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             return _error(404, f"no adapter {ident!r}")
         if action == "update":
             return 202, {"operation": _op(lib.update(ident))}
+        if action == "set":
+            return 200, lib.set(ident, req)
+        if action == "remove":
+            if set(req) - {"aliases"}:
+                raise Refused("send only aliases")
+            return 202, {"operation": _op(lib.remove(ident, req.get("aliases")))}
         reply = lib.load(ident) if action == "load" else lib.unload(ident)
         return 200, {"adapter": ident, "reply": reply}
     except Busy as exc:
         return _error(409, str(exc))
+    except Conflict as exc:
+        code, body = _error(409, str(exc))
+        return code, body if exc.aliases is None else {**body, "aliases": exc.aliases}
     except Refused as exc:
         return _error(400, str(exc))
-    except EngineDied as exc:
+    except (EngineDied, EngineStarting) as exc:    # (EngineStarting: no seat, serve.engine.errors.AdapterNoRoom)
         return _error(503, str(exc))
     except RuntimeError as exc:                    # the test-prompt helper's base call failed
         return _error(502, str(exc))

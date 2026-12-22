@@ -80,7 +80,7 @@ class ChatRoutes:
             err = {"error": {"type": "server_error", "message": self._died(e)}}
             self.wfile.write(b"data: " + json.dumps(err, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n")
             self.wfile.flush()
-        except ValueError as e:                          # engine ERR after the stream started: no 400 now
+        except (ValueError, EngineStarting) as e:        # engine ERR (or no LoRA seat) after the stream started: no 400/503 now
             err = {"error": {"type": "server_error", "message": str(e)}}
             self.wfile.write(b"data: " + json.dumps(err, ensure_ascii=False).encode() + b"\n\ndata: [DONE]\n\n")
             self.wfile.flush()
@@ -171,7 +171,7 @@ class ChatRoutes:
             cancel.set()                                 # client left: stop the engine
         except EngineDied as e:                          # mid-stream: response.failed
             self._responses_failed(asm, self._died(e), "server_error", send)
-        except ValueError as e:                          # engine ERR after the stream started
+        except (ValueError, EngineStarting) as e:        # engine ERR (or no LoRA seat) after the stream started
             self._responses_failed(asm, str(e), "server_error", send)
         finally:
             try:
@@ -315,7 +315,7 @@ class ChatRoutes:
             err = {"type": "error", "error": {"type": "api_error", "message": self._died(e)}}
             self.wfile.write(b"event: error\ndata: " + json.dumps(err, ensure_ascii=False).encode() + b"\n\n")
             self.wfile.flush()
-        except ValueError as e:                          # engine ERR after the stream started
+        except (ValueError, EngineStarting) as e:        # engine ERR (or no LoRA seat) after the stream started
             err = {"type": "error", "error": {"type": "api_error", "message": str(e)}}
             self.wfile.write(b"event: error\ndata: " + json.dumps(err, ensure_ascii=False).encode() + b"\n\n")
             self.wfile.flush()

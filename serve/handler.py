@@ -910,7 +910,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             svc.request_ctx.path = path
             svc.request_ctx.model = arm.alias
             svc.request_ctx.arrived = time.time()
-            adapter, access, decisions = svc.request_adapter(), self._image_access(), svc.decisions
+            access, decisions = self._image_access(), svc.decisions
             self._open_live("sys1-" + uuid.uuid4().hex[:24], req)
             turn_began = time.monotonic()
             self._take_turn(prompt="decide\n" + "".join(p.get("text", "") for p in parsed.parts)[:POOL_PREFIX_CHARS])
@@ -918,9 +918,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             self.svc.load()
             cancel = self._client_cancel()
             try:
-                result = systemone.run(parsed, arm, decisions.tokens(self.svc.tok), decisions,
-                                       lambda prompt: self.svc.decide(prompt, parsed.parts, cancel, access, adapter,
-                                                                      arm.alias, path), cancel)
+                with svc.adapter_seats() as adapter:      # one mask for every question of the request
+                    result = systemone.run(parsed, arm, decisions.tokens(self.svc.tok), decisions,
+                                           lambda prompt: self.svc.decide(prompt, parsed.parts, cancel, access, adapter,
+                                                                          arm.alias, path), cancel)
             except systemone.Cancelled:
                 raise ClientGone from None
             except systemone.Busy as e:     # the queue is full: nothing of this request ran, the client asks again later
