@@ -665,5 +665,97 @@ int run_prompt_parts_test() {
         check(basalt::program::serve::turn_boundary(one_msg, n_one, 0, kTurn, -1, true) == n_one - 1,
               "a template with no reply header: the turn checkpoint is at the last token, still an identical resend's restore");
     }
+    {   // the donor of a prefix fork (slots that share the host K/V pool), with and without pictures
+        using basalt::program::serve::fork_chain;
+        using basalt::program::serve::fork_start;
+        using Ids = std::vector<int32_t>;
+        using Imgs = std::vector<std::pair<int64_t, int>>;   // {start, content}
+        struct Ck {
+            Ids ids;
+            Imgs imgs;
+            std::vector<uint8_t> state_a = {1};
+        };
+        struct Slot {
+            bool active = false, cached = false, partial = false, swapped = false;
+            uint32_t cvec = 1, wtag = 0;
+            Ids ids;
+            Imgs imgs;
+            std::vector<Ck> checks;
+        };
+        const auto first = [](int n) {
+            Ids v;
+            for (int i = 1; i <= n; ++i) v.push_back(i);
+            return v;
+        };
+        const auto below = [](const Imgs& all, int64_t L) {
+            Imgs v;
+            for (const auto& k : all)
+                if (k.first < L) v.push_back(k);
+            return v;
+        };
+        // the request: 20 tokens, a picture at 4 and one at 10 (their pads are the same tokens whatever they show)
+        const Ids prompt = first(20);
+        Imgs asks = {{4, 'A'}, {10, 'B'}};
+        const auto starts = [&](const Ids& ids, const Imgs& imgs) {
+            return !ids.empty() && ids.size() < prompt.size() && std::equal(ids.begin(), ids.end(), prompt.begin()) &&
+                   below(asks, (int64_t) ids.size()) == imgs;
+        };
+        const auto all = [](int) { return true; };
+        std::vector<Slot> slots(3);
+        Slot& d = slots[0];
+        d.ids = first(16);
+        d.imgs = {{4, 'A'}, {10, 'B'}};
+        d.checks = {{first(3), {}}, {first(8), {{4, 'A'}}}, {first(14), d.imgs}};
+        const auto pick = [&] { return fork_start(slots, 1, 1u, 0u, 0, all, starts, below); };
+
+        check(pick().slot == -1, "fork: a slot that neither decodes nor keeps its conversation is no donor");
+        d.cached = true;
+        auto from = pick();
+        check(from.slot == 0 && from.tokens == 16 && from.at == nullptr, "fork: an idle donor gives its whole conversation");
+        d.cached = false;
+        d.active = true;
+        d.ids.insert(d.ids.end(), {99, 98});   // it decodes on past the request's path
+        from = pick();
+        check(from.slot == 0 && from.tokens == 14 && from.at == &d.checks[2] && from.chain == &d.checks,
+              "fork: a decoding donor gives its deepest checkpoint, after both pictures");
+        asks = {{4, 'A'}, {10, 'X'}};
+        check(pick().at == &d.checks[1], "fork: another second picture: the checkpoint between the pictures");
+        asks = {{4, 'X'}, {10, 'B'}};
+        check(pick().at == &d.checks[0], "fork: another first picture: the checkpoint before both");
+        asks = {{4, 'A'}, {10, 'B'}};
+        d.imgs = {{4, 'A'}, {10, 'C'}};   // rewound and read another picture in the same pads since that checkpoint
+        check(pick().at == &d.checks[1], "fork: a checkpoint whose picture the donor no longer holds is not forked");
+        d.imgs = {{4, 'A'}, {10, 'B'}};
+        d.ids = first(9);   // rewound below the deep checkpoint
+        check(pick().at == &d.checks[1], "fork: nor one past the donor's conversation");
+        d.ids = first(16);
+
+        d.checks[2].state_a.clear();
+        check(pick().at == &d.checks[1], "fork: a checkpoint without running state is no source");
+        d.checks[2].state_a = {1};
+        d.partial = true;
+        check(pick().slot == -1, "fork: a partial read is no donor");
+        d.partial = false;
+        d.swapped = true;
+        check(pick().slot == -1, "fork: nor a swapped slot");
+        d.swapped = false;
+        check(fork_start(slots, 0, 1u, 0u, 0, all, starts, below).slot == -1, "fork: nor the request's own slot");
+        check(fork_start(slots, 1, 1u, 0u, 14, all, starts, below).slot == -1, "fork: nothing past a longer own start");
+        check(fork_start(slots, 1, 1u, 0u, 0, [](int b) { return b != 0; }, starts, below).slot == -1,
+              "fork: nor a slot whose session cannot fork");
+        check(fork_start(slots, 1, 3u, 0u, 0, all, starts, below).slot == -1, "fork: nor another control-vector / adapter profile");
+        check(fork_start(slots, 1, 1u | 1u << 30, 0u, 0, all, starts, below).slot == -1, "fork: nor a looped request");
+        check(fork_start(slots, 1, 1u, 7u, 0, all, starts, below).slot == -1, "fork: nor other adapter weights");
+
+        // slot 0's solo book, beside the slots: its checkpoints only, under the same rules
+        const Ids book_ids = first(18);
+        const Imgs book_imgs = d.imgs;
+        const std::vector<Ck> book = {{first(12), {{4, 'A'}, {10, 'B'}}}, {first(17), book_imgs}};
+        const auto with_book = fork_chain(pick(), 0, book_ids, book_imgs, book, 0, starts, below);
+        check(with_book.tokens == 17 && with_book.at == &book[1] && with_book.chain == &book,
+              "fork: the solo book's longer checkpoint wins");
+        check(fork_chain(pick(), 0, first(12), book_imgs, book, 0, starts, below).at == &d.checks[2],
+              "fork: a book checkpoint past what the book holds leaves the slot's");
+    }
     return failures ? 1 : 0;
 }

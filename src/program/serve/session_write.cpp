@@ -1,6 +1,7 @@
 // src/program/serve/session_write.cpp - the session server's writes of a conversation: its capture, the streamed write
 // and the one beside the slots' windows, parking, the slots' copies and the checkpoints.
 #include "card_kv.hpp"
+#include "prompt_parts.hpp"
 #include "session_runtime.hpp"
 
 #include <cstdint>
@@ -387,7 +388,7 @@ bool SessionRuntime::park_untiered() {
 
 // a checkpoint of slot `b`: its cells into this session, then its running state; a slot's own end is not copied.  A session
 // that forks a committed prefix by sharing the full target pages of the host KV pool (supports_prefix_fork) takes the donor's
-// whole idle conversation too.
+// whole idle conversation too.  Pictures come with the running state: it names the ones below its position.
 bool SessionRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string& e) {
     ckd_finish();
     if (!session().supports_prefix_fork()) {
@@ -404,13 +405,18 @@ bool SessionRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string
         return false;
     }
     const auto& donor = bs[(size_t) b];
-    if ((!donor.cached && !donor.active) || (donor.active && !at) || donor.partial || donor.swapped ||
-        !donor.imgs.empty() || (at && (!at->imgs.empty() || at->state_a.empty() ||
-            at->ids.size() > donor.ids.size() || !std::equal(at->ids.begin(), at->ids.end(), donor.ids.begin())))) {
+    // slot 0's conversation held in the solo book while a request works in another slot: its checkpoints only
+    const bool in_book = b == 0 && at != nullptr && !donor.cached && !donor.active && solo_out != nullptr && solo_out->live_ok;
+    const auto& ids = in_book ? solo_out->live : donor.ids;
+    const auto& imgs = in_book ? solo_out->live_imgs : donor.imgs;
+    if ((!in_book && ((!donor.cached && !donor.active) || (donor.active && !at) || donor.partial || donor.swapped)) ||
+        (at && (at->state_a.empty() ||
+            !fork_holds(ids, imgs, *at, [this](const std::vector<ImgKey>& m, int64_t l) { return imgs_below(m, l); })))) {
         e = "donor no longer holds the committed prefix";
         return false;
     }
-    const int64_t committed = (int64_t) donor.ids.size();
+    const bool ucen = session().has_ucen() && ((in_book ? solo_out->cvec : donor.cvec) & 1u) != 0;
+    const int64_t committed = (int64_t) ids.size();
     const int64_t pos = at ? (int64_t) at->ids.size() : committed;
     basalt::model::Result r;
     basalt::core::CheckpointBytes idle;
@@ -423,8 +429,9 @@ bool SessionRuntime::copy_from_slot(int b, const ConvCheckpoint* at, std::string
         set_active(b);
         r = save_running_now(idle, pos);
     }
+    // the K/V first: the fork backs this session up to `pos`, which restoring the running state there writes into
+    if (r.ok()) r = session().fork_prefix_from(slot_session(b), pos, committed, ucen);
     if (r.ok()) r = restore_running_from(at ? at->state_a : idle, pos);
-    if (r.ok()) r = session().fork_prefix_from(slot_session(b), pos, committed, (donor.cvec & 1u) != 0);
     if (!r.ok()) { e = r.message; return false; }
     return true;
 }

@@ -206,25 +206,25 @@ bool MtpDrafter::fork_store(int from, int to, int64_t cells, int64_t committed, 
     const OnDevice on_device(device_);
     const auto s = shapes_of(*g_);
     const auto page = [&](int64_t pos) { return (pos + s.page_size - 1) / s.page_size; };
-    const int64_t needed = window_ > 0 ? std::max<int64_t>(0, cells - window_) : 0;
     const int64_t hi = store_hi_[(size_t) from];
     const int64_t rings = std::min(store_ring_[(size_t) from], st_.kv_mode == 2 ? st_.n_slots : st_.n_pages);
-    const int64_t retained = std::max<int64_t>(0, page(hi) - rings);
-    const int64_t b0 = needed / s.page_size, b1 = page(cells);
+    // The donor may have run on past `cells`: what it no longer holds of the window is zeros.  These rows are advisory
+    // hints (only the target verifier decides what is accepted; the target KV is not copied here).
+    const ForkSpan span = fork_span(cells, hi, store_lo_[(size_t) from], s.page_size, window_, rings,
+                                    store_mapped(from) >= std::min(store_ring_[(size_t) from], page(hi)));
     const auto dst_ring = store_ring_[(size_t) to];
-    if (cells > hi || b0 < retained || b1 > store_pages_[(size_t) to] ||
-        store_mapped(from) < std::min(store_ring_[(size_t) from], page(hi)) ||
-        store_mapped(to) < std::min(dst_ring, b1) || b1 - b0 > dst_ring) {
-        err = "mtp: donor window not retained (need pages " + std::to_string(b0) + ".." + std::to_string(b1) +
-              ", retained " + std::to_string(retained) + ".." + std::to_string(page(hi)) + ")";
+    if (span.b1 > store_pages_[(size_t) to] || store_mapped(to) < std::min(dst_ring, span.b1) || span.b1 - span.b0 > dst_ring) {
+        err = "mtp: the draft store cannot take the donor window (pages " + std::to_string(span.b0) + ".." +
+              std::to_string(span.b1) + ", mapped " + std::to_string(store_mapped(to)) + ")";
         return false;
     }
     KvArr lay[4];
     const int na = kv_layout(lay);
-    // These rows are advisory hints. Skipped draft rounds can leave stale rows,
-    // and the final row can depend on a different next token. Only the target
-    // verifier decides what is accepted; the target KV is not copied here.
-    const bool copied = na > 0 && copy_pages(to, false, from, true, b0, b1, lay, na);
+    bool copied = na > 0;
+    for (int64_t p = span.b0; copied && p < span.first; ++p)
+        for (int i = 0; copied && i < na; ++i)
+            copied = cudaMemsetAsync(store_at(to, i, dst_ring > 0 ? p % dst_ring : p), 0, (size_t) lay[i].page_bytes, cs_) == cudaSuccess;
+    copied = copied && copy_pages(to, false, from, true, span.first, span.b1, lay, na);
     const auto status = cudaStreamSynchronize(cs_);
     if (!copied || status != cudaSuccess) {
         err = "mtp: copying the donor window failed";
@@ -232,7 +232,9 @@ bool MtpDrafter::fork_store(int from, int to, int64_t cells, int64_t committed, 
     }
     pend_tok_[(size_t) to].clear();
     store_hi_[(size_t) to] = cells;
-    store_lo_[(size_t) to] = std::max(b0 * s.page_size, store_lo_[(size_t) from]);   // the pages copied, as the source held them (copy_store's)
+    // held as written from the first page copied, as the source held them (copy_store's); zeros below
+    store_lo_[(size_t) to] = span.first < span.b1
+        ? std::min(cells, std::max(span.first * s.page_size, store_lo_[(size_t) from])) : cells;
     return true;
 }
 

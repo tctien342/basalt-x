@@ -221,23 +221,20 @@ Flow Request::restore() {
     const auto eligible = [&](int slot, const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) {
         return starts_with(ids, imgs) && runtime_.slot_copy_possible(slot, (int64_t) ids.size());
     };
-    // Slots that share the host KV pool (a prefix fork): an idle slot's whole conversation, or a text checkpoint that holds its
-    // state, is forked by sharing the full target pages (supports_prefix_fork), not copied.
-    const bool shared_fork = in_slot && runtime_.req_imgs.empty() &&
-                             runtime_.slot_session(own_slot).supports_prefix_fork();
+    // Slots that share the host KV pool (a prefix fork): an idle slot's whole conversation, or a checkpoint that holds its
+    // state (a decoding slot's too), is forked by sharing the full target pages (supports_prefix_fork), not copied.  Its
+    // pictures come with the running state; they match by place and content (starts_with).
+    const bool shared_fork = own_slot >= 0 && runtime_.slot_session(own_slot).supports_prefix_fork();
     SlotStart<ConvCheckpoint> from;
     if (runtime_.o.prompt_cache > 0 && shared_fork) {
-        for (int b = 0; b < (int) runtime_.bs.size(); ++b) {
-            const BSlot& sl = runtime_.bs[(size_t) b];
-            if (b == own_slot || (!sl.active && !sl.cached) || sl.cvec != want_cvec || sl.wtag != want_wtag) continue;
-            if (sl.partial || sl.swapped || !sl.imgs.empty() || !runtime_.slot_session(b).supports_prefix_fork()) continue;
-            if (!sl.active && (int64_t) sl.ids.size() > std::max(resume, from.tokens) && starts_with(sl.ids, sl.imgs))
-                from = {b, (int64_t) sl.ids.size(), nullptr, &sl.checks};
-            for (const ConvCheckpoint& c : sl.checks)
-                if (c.imgs.empty() && !c.state_a.empty() && c.ids.size() <= sl.ids.size() &&
-                    (int64_t) c.ids.size() > std::max(resume, from.tokens) && starts_with(c.ids, c.imgs))
-                    from = {b, (int64_t) c.ids.size(), &c, &sl.checks};
-        }
+        const auto starts = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs) { return starts_with(ids, imgs); };
+        const auto below = [&](const std::vector<ImgKey>& m, int64_t l) { return runtime_.imgs_below(m, l); };
+        from = fork_start(runtime_.bs, own_slot, want_cvec, want_wtag, resume,
+                          [&](int b) { return runtime_.slot_session(b).supports_prefix_fork(); }, starts, below);
+        // slot 0's conversation while this request works in another slot is in the solo book, not in slot 0's entry
+        if (in_slot && !runtime_.bs.empty() && !runtime_.bs[0].cached && !runtime_.bs[0].active && solo_book.live_ok &&
+            solo_book.cvec == want_cvec && solo_book.wtag == want_wtag && runtime_.slot_session(0).supports_prefix_fork())
+            from = fork_chain(from, 0, solo_book.live, solo_book.live_imgs, solo_book.checks, resume, starts, below);
     } else if (runtime_.o.prompt_cache > 0 && runtime_.slots_copy_checkpoints()) {
         from = slot_start(runtime_.bs, own_slot, want_cvec, resume, runtime_.slots_share_cells() && !in_slot, eligible, want_wtag);
         // The solo session's chain is slot 0's conversation, a source for requests in another slot.
@@ -436,7 +433,10 @@ Flow Request::restore() {
     }
     if (slot_source >= 0) {
         const auto t0 = Clock::now();
-        if ((shared_fork && (runtime_.bs[(size_t) slot_source].cvec != want_cvec || runtime_.bs[(size_t) slot_source].wtag != want_wtag)) ||
+        const bool from_book = slot_chain == &solo_book.checks;
+        const uint32_t donor_cvec = from_book ? solo_book.cvec : runtime_.bs[(size_t) slot_source].cvec;
+        const uint32_t donor_wtag = from_book ? solo_book.wtag : runtime_.bs[(size_t) slot_source].wtag;
+        if ((shared_fork && (donor_cvec != want_cvec || donor_wtag != want_wtag)) ||
             !runtime_.copy_from_slot(slot_source, slot_ck, runtime_.err)) {
             // Private state may have changed, but a refused fork has not published aliases.
             basalt::log::warn("basalt batch", "restoring slot %d failed (%s); reading the prompt",
@@ -448,6 +448,19 @@ Flow Request::restore() {
             runtime_.checks.clear();
             resume = 0;
             from_live = false;
+            // a refused fork: the RAM tier's match, the request's own parked conversation included, before a full read
+            if (shared_fork) {
+                const auto again = runtime_.conversations->best(ids32, runtime_.req_imgs, want_cvec, want_wtag);
+                if (again.tokens > 0) {
+                    incoming_lent = runtime_.conversations->shares_start_only(again);
+                    runtime_.conversations->note_hit(again.index);
+                    incoming.emplace(runtime_.conversations->take(again.index));
+                    in_tokens = again.tokens;
+                    in_live = again.live;
+                    validate_incoming();
+                }
+            }
+            slot_source = -1;   // nothing of the donor is in the session
         } else {
             runtime_.checks.clear();   // the main session's checkpoints were of the conversation it held before
             runtime_.conversations->limit_reuse(0);   // its cells now hold the slot's conversation, not the retained buffers'

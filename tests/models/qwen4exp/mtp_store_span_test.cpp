@@ -46,6 +46,25 @@ int main() {
     s = MtpDrafter::store_span(4096, low_at(4096 + 2048, ring), ps, window, ring);
     check(s.ok && s.first == 0, "a conversation shorter than the window: from page 0");
 
+    // a fork's draft hints (fork_store): what the donor still holds of the window at the checkpoint is copied, zeros below
+    {
+        const int64_t b0 = (cells - window) / ps;
+        auto f = [&](int64_t hi, int64_t low, bool mapped) {
+            return MtpDrafter::fork_span(cells, hi, low, ps, window, ring, mapped);
+        };
+        auto a = f(cells, 0, true);
+        check(a.b0 == b0 && a.first == b0 && a.b1 == n1, "fork: a donor at the fork point: the whole window copied");
+        a = f(cells + 20000, 0, true);
+        check(a.first == (cells + 20000 + ps - 1) / ps - ring && a.first > b0 && a.first < n1,
+              "fork: a donor past the roll-back allowance: the pages it still keeps, zeros below");
+        a = f(cells + 100000, 0, true);
+        check(a.first == a.b1, "fork: a donor far past: the whole window zero, the fork not refused");
+        check(f(cells - 1, 0, true).first == n1 && f(cells, 0, false).first == n1,
+              "fork: a donor short of the point, or with unmapped pages: nothing copied");
+        check(f(cells, cells - 640, true).first == n1 - 10, "fork: pages below what the donor holds as its own stay zero");
+        check(MtpDrafter::fork_span(4096, 4096, 0, ps, window, ring, true).b0 == 0, "fork: a short conversation: from page 0");
+    }
+
     // wrap, then roll back to the checkpoint: the source read to `cells`, decoded 20000 on (its ring gave the window's
     // first pages away), then a turn rolled back to `cells` and wrote a short reply there.  Its end is near `cells`
     // again, but the pages the ring gave away were not written again: refused right after the wrap and after the reply.
