@@ -411,19 +411,20 @@ class BridgeCall(unittest.TestCase):
     def test_the_curator_asks_the_base_alias_through_the_bridge_own_chat_route(self):
         reply = json.dumps({"notes": [{"id": "inbox#1", "action": "accept", "category": "ops", "title": "key rotation",
                                        "text": "The deploy key rotates every 90 days", "kind": "fact"}]})
-        svc, engine = service([reply])
+        svc, engine = service(["worth keeping</think>\n\n" + reply])   # the call thinks (EFFORT) before its JSON
         s = store()
         svc.notes = s
         httpd = serve(svc, port=0)
         try:
             threading.Thread(target=httpd.serve_forever, daemon=True).start()
-            c = curator.Curator(s, dream.http_ask("127.0.0.1", httpd.server_address[1], svc.model, lambda: None))
+            c = curator.Curator(s, dream.http_ask("127.0.0.1", httpd.server_address[1], svc.model, lambda: None,
+                                                effort=curator.EFFORT, temperature=curator.TEMPERATURE))
             s.bound(svc.model, "conv-1").take([{"category": "ops", "text": "The deploy key rotates every ninety days"}])
             out = c.drain()
             self.assertEqual((out[0]["calls"], out[0]["applied"], out[0]["left"]), (1, {"accepted": 1}, []))
             self.assertEqual(rows(s, "SELECT id, title, alias, conv FROM notes"), [(1, "key rotation", svc.model, "conv-1")])
             self.assertEqual(len(engine.requests), 1)                  # one normal generation on the base alias
-            self.assertNotIn("internal_mini_batch", svc.tok.decode(engine.requests[0][0]))   # thinking off: no helper and no tools
+            self.assertNotIn("internal_mini_batch", svc.tok.decode(engine.requests[0][0]))   # a structured reply: no helper and no tools
         finally:
             httpd.shutdown()
             httpd.server_close()

@@ -462,13 +462,15 @@ class Dream:
             print(f"[server] notes dream: cannot write dream.jsonl: {str(exc)[:120]}", flush=True)
 
 
-def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = 8192):
-    """The dream's `ask`: one thinking-off, temperature 0 chat completion with the answer constrained to `schema`, sent to
+def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = 8192,
+             effort: str = "none", temperature: float = 0):
+    """The dream's `ask` (and the curator's, with its own `effort` and `temperature`): one chat completion, by default
+    thinking off at temperature 0, with the answer constrained to `schema`, sent to
     this bridge's own port; it returns {"content", "usage"} (the reply's usage; a fake ask may return just the str). Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
     cancelled generation; the call then raises."""
     def ask(messages, schema, cancel):
-        body = json.dumps({"model": model, "messages": messages, "temperature": 0, "max_tokens": max_tokens,
-                           "reasoning_effort": "none",
+        body = json.dumps({"model": model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
+                           "reasoning_effort": effort,
                            "response_format": {"type": "json_schema", "json_schema": {"name": "dream_ops", "strict": True, "schema": schema}}})
         headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})}
         conn, done = http.client.HTTPConnection(host, port, timeout=1800), threading.Event()

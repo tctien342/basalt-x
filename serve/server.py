@@ -563,11 +563,12 @@ def notes_of(a, svc):
     print(tagged("engine", f"mini tools: notes on ({cfg['path']}, {store.count()} notes, embed layer {cfg['layer']} {cfg['pool']})"), flush=True)
     from serve import curator, dream
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
-    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key))
+    svc.curator = curator.Curator(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key,
+                                                        effort=curator.EFFORT, temperature=curator.TEMPERATURE))
     store.on_inbox = svc.curator.wake                  # take_notes wakes the curator at once: its call joins the normal queue
     svc.curator.start()
     print(tagged("engine", f"mini tools: notes curator on (base alias {svc.model}, up to {curator.BATCH} notes a call, "
-                           f"poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s)"), flush=True)
+                           f"thinking {curator.EFFORT}, temperature {curator.TEMPERATURE:g}, poll {curator.POLL:g} s, retry {curator.RETRY_S:g} s, {curator.MAX_TRIES} attempts)"), flush=True)
     if cfg["dream"]:
         svc.dream = dream.Dream(store, dream.http_ask(host, a.port, svc.model, lambda: a.api_key), busy=dream.busy_of(svc), **cfg["dream"])
         svc.dream.start()
