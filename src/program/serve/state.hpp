@@ -192,10 +192,10 @@ public:
     /// the cache) is not touched, and a conversation dropped here is read again by the turn that would have resumed it.
     /// Answers one `CACHE conversations=N ram_mib=M disk_conversations=K disk_mib=L` line and the `CONV` figures.
     void clear_conversation_cache();
-    /// `SET` / `SET key value` (settings.cpp): between two windows.  A request that holds the serving thread applies the
-    /// queued ones between its own (`apply_queued_sets`).
+    /// `SET` / `SET key value` and `EXPERTS` (settings.cpp): between two windows.  A request that holds the serving thread
+    /// answers the queued ones between its own (`answer_queued_console_lines`).
     void set_command(const std::string& line);
-    void apply_queued_sets();
+    void answer_queued_console_lines();
     virtual void live_settings(std::vector<basalt::model::LiveSetting>& out) { (void) out; }
     std::vector<basalt::model::LiveSetting> settings_;
     /// The LoRA pool (lora_command.cpp): `LORA ...` lines, the adapters the running slots use, the pool's tick between windows, and the end
@@ -244,6 +244,10 @@ public:
         (void) total; (void) homes; (void) routed;
         return false;
     }
+    /// ModelSession::expert_matrix, for `EXPERTS`
+    virtual bool expert_matrix(basalt::core::ExpertMatrix&) { return false; }
+    void experts_command();
+    uint64_t experts_seq_ = 0;
     /// A dense model's weights as the map: `total` bytes of its layers in `kExpertMapCells` equal slices, each one's home
     /// (where most of its bytes live), the counts all 0 (core/expert_map.hpp). False for a model with experts.
     virtual bool weight_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {

@@ -5,6 +5,7 @@
 // never includes a model's headers, and models never include each other (tools/check_model_layering.sh).
 #pragma once
 
+#include "basalt/core/expert_matrix.hpp"
 #include "basalt/model/live_setting.hpp"
 #include "basalt/core/checkpoint_regions.hpp"
 #include "basalt/core/window_clock.hpp"
@@ -523,6 +524,12 @@ public:
     /// decode lookups since the last call; the first call starts the counting. False without routed experts.
     virtual bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
         (void) total; (void) homes; (void) routed;
+        return false;
+    }
+    /// The Engine page's expert matrix (core/expert_matrix.hpp): every pair's home and recent routed uses. Asked between
+    /// windows. False without routed experts.
+    virtual bool expert_matrix(basalt::core::ExpertMatrix& out) {
+        (void) out;
         return false;
     }
     /// A dense model's weights as the server's map (core::weight_map_build): `total` bytes of its layers, kExpertMapCells

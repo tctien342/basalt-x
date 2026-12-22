@@ -105,6 +105,7 @@ public:
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) override {
         return sessions_[0]->expert_map(total, homes, routed);
     }
+    bool expert_matrix(basalt::core::ExpertMatrix& out) override { return sessions_[0]->expert_matrix(out); }
     basalt::model::ModelSession::KvPoolCells physical_kv_pool() override {
         return sessions_[0]->physical_kv_pool();
     }

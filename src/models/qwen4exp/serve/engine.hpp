@@ -172,7 +172,11 @@ public:
     void at_exit();
     basalt::program::serve::LookupCounts lookup_counts();
     bool expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed);
-    std::vector<uint32_t> tally_now_, tally_prev_;   ///< expert_map: the zero-doorbell windows' routed counts, now and at the last map
+    std::vector<uint32_t> tally_now_, tally_prev_;   ///< count_routed: the zero-doorbell windows' routed counts, now and before
+    std::vector<uint32_t> map_lookups_;              ///< expert_map: the lookups since its last sample
+    basalt::core::ExpertUseWindow heat_;             ///< expert_matrix: the lookups of the last minute or two
+    void count_routed();                             ///< the pairs' lookups since the last call, into both
+    bool expert_matrix(basalt::core::ExpertMatrix& out);
     int serve();
     int init();
     int init_slots();

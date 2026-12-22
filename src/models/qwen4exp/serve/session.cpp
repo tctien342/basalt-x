@@ -1023,6 +1023,10 @@ bool Session::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vecto
     return e_.expert_map(total, homes, routed);
 }
 
+bool Session::expert_matrix(basalt::core::ExpertMatrix& out) {
+    return e_.expert_matrix(out);
+}
+
 std::string Session::info_words() const { return e_.info_words(); }
 
 }  // namespace basalt::models::qwen4exp::serve

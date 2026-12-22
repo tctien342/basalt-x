@@ -57,8 +57,12 @@ class MockEngine:
         self.set_lines: list[str] = []
 
     def set_command(self, command: str, timeout: float = 120.0) -> str:
-        """The engine's `SET` / `SET key value` over `self.settings`, with its refusals as ProcessEngine raises them."""
+        """The engine's `SET` / `SET key value` over `self.settings`, with its refusals as ProcessEngine raises them, and
+        a fixed `EXPERTS` answer."""
         self.set_lines.append(command)
+        if command == "EXPERTS":      # 2 layers of 2: one expert each on a card, in RAM, decoded and in the file
+            return json.dumps({"layers": 2, "experts": 2, "seq": len(self.set_lines), "home": "AAIDBA==", "heat": "/wABAA==",
+                               "counts": {"gpu0": 1, "gpu1": 0, "cpu": 1, "cpu_cached": 1, "disk": 1}, "window_s": 60})
         if command == "SET":
             return json.dumps({"settings": self.settings})
         _, key, text = command.split(" ", 2)

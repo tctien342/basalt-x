@@ -177,7 +177,7 @@ Flow SessionRequest::read_to(int64_t to) {
     const bool cap_span = can_yield || blocks_.size() > 64;
     const bool one_part = to - at < rt_.session().prefill_between_min_rows();
     while (at < to) {
-        runtime_.apply_queued_sets();   // (a read holds the serving thread: SET lines are taken between its chunks)
+        runtime_.answer_queued_console_lines();   // (a read holds the serving thread: SET and EXPERTS are answered between its chunks)
         const bool has_block_in_span = next_block_ < blocks_.size() && blocks_[next_block_].at < to &&
                                        blocks_[next_block_].at + blocks_[next_block_].n_rows <= to;
         const bool coalesce_mixed = mixed_capable && has_block_in_span &&

@@ -1,5 +1,5 @@
-"""The settings that change while the server runs: `GET|POST /v1/engine/settings` (the console's Engine page and the chat
-agent).
+"""The console's Engine page: the settings that change while the server runs (`GET|POST /v1/engine/settings`, also the
+chat agent's) and the expert matrix (`GET /v1/engine/experts`).
 
 Engine settings are the engine's own table (its `SET` lines, src/program/serve/settings.hpp), the bridge's own are the
 nightly dream's schedule, and the engine's start words are listed beside them for information (`hot: false`). Accepted
@@ -14,6 +14,7 @@ import os
 import re
 import tempfile
 import threading
+import time
 from pathlib import Path
 
 from serve.config import secret_name
@@ -58,11 +59,13 @@ def _engine_rows(engine) -> list[dict]:
     return [_row(**r) for r in json.loads(engine.set_command("SET"))["settings"]]
 
 
+def _running(svc) -> bool:
+    return bool(svc.loaded() and getattr(svc.engine, "asleep", False) is not True)
+
+
 def _usable(svc) -> bool:
     """A running engine that takes `SET` lines (INFO settings=1: an older one would read them as a broken request)."""
-    engine = svc.engine
-    return bool(svc.loaded() and getattr(engine, "asleep", False) is not True
-                and (getattr(engine, "info", None) or {}).get("settings"))
+    return _running(svc) and bool((getattr(svc.engine, "info", None) or {}).get("settings"))
 
 
 def _start_rows(words: list[str], skip: set) -> list[dict]:
@@ -119,6 +122,7 @@ class EngineSettings:
         self.stored = self._load()
         self.refused: dict[str, str] = {}      # key -> why its stored value was not applied
         self.defaults: dict[str, float] = {}   # the bridge's own settings as the server started with them
+        self.matrix_lock, self.matrix = threading.Lock(), None     # the last expert matrix: (when, it)
 
     def _load(self) -> dict:
         """The overrides file: numbers only (they go into engine lines). A missing or broken one is empty."""
@@ -213,6 +217,29 @@ class EngineSettings:
             r["changed"] = r["value"] != r["default"]
             r["note"] = "; ".join(x for x in (r["note"], self.refused.get(r["key"])) if x)
         return sorted(rows, key=lambda r: GROUPS.index(r["group"]) if r["group"] in GROUPS else len(GROUPS))
+
+    def experts(self, svcs) -> tuple[int, dict]:
+        """The engine's `EXPERTS` answer, asked at most about once a second for all viewers. 404: this model or engine has
+        no matrix; 503: no running engine to ask now."""
+        def error(status, message):
+            return status, {"error": {"type": "server_error" if status >= 500 else "invalid_request_error",
+                                      "message": message}}
+        with self.matrix_lock:
+            if self.matrix and time.monotonic() - self.matrix[0] < 1.0:
+                return 200, self.matrix[1]
+            svc = next((s for s in svcs if _running(s)), None)
+            if svc is None:
+                return error(503, "the model is not loaded or is asleep")
+            if not (getattr(svc.engine, "info", None) or {}).get("matrix"):
+                return error(404, "this engine has no expert matrix")
+            try:
+                matrix = json.loads(svc.engine.set_command("EXPERTS", timeout=30.0))
+            except (EngineDied, TimeoutError, ValueError) as e:
+                return error(503, str(e))
+            if not matrix.get("layers"):
+                return error(404, "this model has no experts")
+            self.matrix = (time.monotonic(), matrix)
+            return 200, matrix
 
     def get(self, svcs) -> tuple[int, dict]:
         try:

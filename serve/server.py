@@ -684,7 +684,7 @@ def build_model(a, cfg: dict, logs, multi: bool, known, mini_sandbox=None) -> Se
     else:
         engine, vision, sampling_defaults = MockEngine(tok, a.script or [
             "Thinking about it.</think>\n\nHello from the mock engine."], batch=a.max_running or 0), None, dict(a.sampling_launch)
-        engine.info = {"settings": 1}                   # the console's Engine page over the mock's two rows
+        engine.info = {"settings": 1, "matrix": 1}      # the console's Engine page over the mock's rows and matrix
         has_grammar = True
     # the model's exported template, else the bundled one
     template = files["chat_template.jinja"].decode("utf-8") if "chat_template.jinja" in files else \

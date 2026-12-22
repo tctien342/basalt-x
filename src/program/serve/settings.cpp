@@ -1,6 +1,7 @@
 // src/program/serve/settings.cpp - `SET`: the settings that change while the engine runs.  The model names its own
 // (ModelSession::live_settings); the program layer's are here.  The lines and their answers: settings.hpp.
 #include "session_runtime.hpp"
+#include "expert_matrix_line.hpp"
 #include "settings.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/memory.hpp"
@@ -22,18 +23,29 @@ void Runtime::set_command(const std::string& line) {
     std::fflush(stdout);
 }
 
-// a request that holds the serving thread (a solo run, a long prompt read) takes the SET lines between its own windows
-void Runtime::apply_queued_sets() {
+// the Engine page's expert matrix as it is now: between two windows, on the engine thread
+void Runtime::experts_command() {
+    basalt::core::ExpertMatrix m;
+    const std::string out = expert_matrix(m) ? expert_matrix_json(m, ++experts_seq_) : std::string("{\"layers\":0}");
+    std::printf("%s\n", out.c_str());
+    std::fflush(stdout);
+}
+
+// a request that holds the serving thread (a solo run, a long prompt read) takes these lines between its own windows
+void Runtime::answer_queued_console_lines() {
     std::vector<std::string> lines;
     {
         std::lock_guard<std::mutex> lk(in_mu);
         for (auto it = in_lines.begin(); it != in_lines.end();) {
-            if (!is_set_line(*it)) { ++it; continue; }
+            if (!is_set_line(*it) && *it != "EXPERTS") { ++it; continue; }
             lines.push_back(std::move(*it));
             it = in_lines.erase(it);
         }
     }
-    for (const std::string& line : lines) set_command(line);
+    for (const std::string& line : lines) {
+        if (line == "EXPERTS") experts_command();
+        else set_command(line);
+    }
 }
 
 void SessionRuntime::set_sfx_min(int tokens) {

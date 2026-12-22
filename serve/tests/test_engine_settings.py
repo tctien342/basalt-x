@@ -146,6 +146,33 @@ class Route(unittest.TestCase):
         self.assertEqual(self.engine.set_lines, [])
 
 
+class Matrix(unittest.TestCase):
+    """GET /v1/engine/experts: the engine's EXPERTS answer, cached about a second; 404 without one."""
+
+    setUp = Route.setUp
+
+    def experts(self):
+        try:
+            with urllib.request.urlopen(self.url.replace("settings", "experts"), timeout=10) as r:
+                return r.status, json.loads(r.read())
+        except urllib.error.HTTPError as e:
+            return e.code, json.loads(e.read())
+
+    def test_the_matrix_is_cached_and_a_model_or_engine_without_one_is_404(self):
+        self.assertEqual(self.experts()[0], 404)                     # INFO has no matrix=1: nothing is sent
+        self.assertEqual(self.engine.set_lines, [])
+        self.engine.info = {"matrix": 1}
+        status, body = self.experts()
+        self.assertEqual((status, body["layers"], body["experts"], body["counts"]["cpu_cached"]), (200, 2, 2, 1))
+        self.assertEqual(self.experts()[1], body)
+        self.assertEqual(self.engine.set_lines, ["EXPERTS"])
+        self.svc.engine_settings.matrix = None
+        self.engine.set_command = lambda command, timeout=0: '{"layers":0}'
+        self.assertEqual(self.experts()[0], 404)
+        self.engine.asleep = True
+        self.assertEqual(self.experts()[0], 503)
+
+
 class Command(unittest.TestCase):
     """ProcessEngine.set_command over its queue."""
 

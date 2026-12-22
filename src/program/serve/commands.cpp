@@ -297,6 +297,10 @@ Flow Runtime::dispatch() {
         clear_conversation_cache();
         return Flow::next;
     }
+    if (line == "EXPERTS") {   // the Engine page's expert matrix
+        experts_command();
+        return Flow::next;
+    }
     if (is_set_line(line)) {   // a setting read or changed while the engine runs (between requests and windows)
         set_command(line);
         return Flow::next;

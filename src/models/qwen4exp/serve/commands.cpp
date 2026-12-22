@@ -38,11 +38,31 @@ basalt::program::serve::LookupCounts Engine::lookup_counts() {
     return {d.cache_hits, d.cache_hits + d.cache_admitted + d.cache_refused, d.offload_entries, src.file_reads()};
 }
 
-// an expert's home as the start's tier report (report_expert_tiers) counts it: a card's cache, the peer tier, RAM, the file
-bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
+// the pairs' lookups since the last call, for the Overview's map and the Engine page's matrix
+void Engine::count_routed() {
     basalt::core::ExpertMapTally& m = drive.d.map;
     if (!m.is_open()) m.open((int) g.n_layers, (int) g.n_expert);
-    total = m.total();
+    const int64_t total = m.total();
+    std::vector<uint32_t> lookups;
+    m.take(lookups);
+    // the zero-doorbell windows plan on the device and never show the host their routing: their counts come from the
+    // plan kernels' tally, the lookups since the last call added to the host's own
+    if (basalt::core::route_tally_read(total, tally_now_)) {
+        if (tally_prev_.size() == tally_now_.size()) {
+            for (size_t p = 0; p < tally_now_.size() && p < lookups.size(); ++p)
+                lookups[p] += tally_now_[p] - tally_prev_[p];   // wraps as the counts do
+        }
+        tally_prev_.swap(tally_now_);
+    }
+    map_lookups_.resize(lookups.size(), 0u);
+    for (size_t p = 0; p < lookups.size(); ++p) map_lookups_[p] += lookups[p];
+    heat_.add(lookups, std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
+}
+
+// an expert's home as the start's tier report (report_expert_tiers) counts it: a card's cache, the peer tier, RAM, the file
+bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector<uint32_t>& routed) {
+    count_routed();
+    total = drive.d.map.total();
     const bool ram_ok = srcp == &src && src.complement_ready(), arena = srcp != &src;
     std::vector<uint8_t> pair_home((size_t) total);
     for (int l = 0; l < (int) g.n_layers; ++l)
@@ -56,18 +76,44 @@ bool Engine::expert_map(int64_t& total, std::vector<uint8_t>& homes, std::vector
                                                : arena || (ram_ok && src.has_resident(l, e)) ? basalt::core::ExpertHome::Ram
                                                                                              : basalt::core::ExpertHome::File);
         }
-    std::vector<uint32_t> lookups;
-    m.take(lookups);
-    // the zero-doorbell windows plan on the device and never show the host their routing: their counts come from the
-    // plan kernels' tally, the lookups since the last map added to the host's own
-    if (basalt::core::route_tally_read(total, tally_now_)) {
-        if (tally_prev_.size() == tally_now_.size()) {
-            for (size_t p = 0; p < tally_now_.size() && p < lookups.size(); ++p)
-                lookups[p] += tally_now_[p] - tally_prev_[p];   // wraps as the counts do
-        }
-        tally_prev_.swap(tally_now_);
+    basalt::core::expert_map_build(pair_home, map_lookups_, homes, routed);
+    std::fill(map_lookups_.begin(), map_lookups_.end(), 0u);
+    return true;
+}
+
+// every pair's own home, a GPU one by the console's card number
+bool Engine::expert_matrix(basalt::core::ExpertMatrix& out) {
+    count_routed();
+    int n_devices = 0, main_dev = 0;
+    if (cudaGetDeviceCount(&n_devices) != cudaSuccess) return false;
+    if (cudaGetDevice(&main_dev) != cudaSuccess) main_dev = 0;
+    std::vector<std::string> bus((size_t) n_devices);
+    for (int d = 0; d < n_devices; ++d) {
+        char id[32] = {};
+        if (cudaDeviceGetPCIBusId(id, sizeof id, d) == cudaSuccess) bus[(size_t) d] = id;
     }
-    basalt::core::expert_map_build(pair_home, lookups, homes, routed);
+    const auto card = [&](int d) {   // the matrix has two GPU homes; a third card's experts show as the second's
+        return (uint8_t) std::min(basalt::core::pci_card_number(bus[(size_t) d], bus), 1);
+    };
+    const bool ram_ok = srcp == &src && src.complement_ready(), arena = srcp != &src;
+    out.layers = (int) g.n_layers;
+    out.experts = (int) g.n_expert;
+    out.home.assign((size_t) drive.d.map.total(), (uint8_t) basalt::core::MatrixHome::File);
+    for (int l = 0; l < (int) g.n_layers; ++l)
+        for (int e = 0; e < (int) g.n_expert; ++e) {
+            const size_t p = (size_t) l * (size_t) g.n_expert + (size_t) e;
+            int dev = p < host_res.size() && host_res[p] >= 0 ? main_dev : -1;
+            for (const auto& st : stages)
+                if (dev < 0 && st->cache.slot_of(l, e) >= 0) dev = st->dev;
+            if (dev < 0 && peer.valid() && peer.has(l, e)) dev = peer.device();
+            for (const auto& xpe : xpeers)
+                if (dev < 0 && xpe->valid() && xpe->has(l, e)) dev = xpe->device();
+            // a decoded CPU copy (MatrixHome::CpuCached), if the engine gets one: its query goes here, before plain RAM
+            if (dev >= 0) out.home[p] = card(dev);
+            else if (arena || (ram_ok && src.has_resident(l, e))) out.home[p] = (uint8_t) basalt::core::MatrixHome::Cpu;
+        }
+    out.uses = heat_.uses();
+    out.window_s = heat_.seconds(std::chrono::duration<double>(Clock::now().time_since_epoch()).count());
     return true;
 }
 

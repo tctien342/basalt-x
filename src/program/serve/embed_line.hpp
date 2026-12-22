@@ -65,24 +65,28 @@ inline bool parse_embed_line(const std::string& line, EmbedLine& out, std::strin
     return true;
 }
 
+inline std::string base64_bytes(const uint8_t* b, size_t n) {
+    static const char* kAlpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    std::string s;
+    for (size_t i = 0; i < n; i += 3) {
+        const uint32_t x = (uint32_t) b[i] << 16 | (i + 1 < n ? (uint32_t) b[i + 1] << 8 : 0u) | (i + 2 < n ? b[i + 2] : 0u);
+        s += kAlpha[x >> 18 & 63];
+        s += kAlpha[x >> 12 & 63];
+        s += i + 1 < n ? kAlpha[x >> 6 & 63] : '=';
+        s += i + 2 < n ? kAlpha[x & 63] : '=';
+    }
+    return s;
+}
+
 /// `n` floats as base64 of their little-endian IEEE-754 bytes.
 inline std::string base64_f32(const float* v, size_t n) {
-    static const char* kAlpha = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     std::vector<uint8_t> b(n * 4);
     for (size_t i = 0; i < n; ++i) {
         uint32_t u;
         std::memcpy(&u, &v[i], 4);
         for (int k = 0; k < 4; ++k) b[i * 4 + (size_t) k] = (uint8_t) (u >> (8 * k));
     }
-    std::string s;
-    for (size_t i = 0; i < b.size(); i += 3) {
-        const uint32_t x = (uint32_t) b[i] << 16 | (i + 1 < b.size() ? (uint32_t) b[i + 1] << 8 : 0u) | (i + 2 < b.size() ? b[i + 2] : 0u);
-        s += kAlpha[x >> 18 & 63];
-        s += kAlpha[x >> 12 & 63];
-        s += i + 1 < b.size() ? kAlpha[x >> 6 & 63] : '=';
-        s += i + 2 < b.size() ? kAlpha[x & 63] : '=';
-    }
-    return s;
+    return base64_bytes(b.data(), b.size());
 }
 
 }  // namespace basalt::program::serve

@@ -65,7 +65,11 @@ Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written wh
 
 `settings.hpp` (pure) is the table's two answers; `include/basalt/model/live_setting.hpp` is one row; `settings.cpp` adds the program's own rows (suffix draft length, the conversation cache's RAM, slot, disk and queue budgets, the conversation expiry) to the model's (`ModelSession::live_settings`). The table is built at the first `SET`, so `default` is the value the engine started with. A new setting is one more row, and belongs here only when its value is read again at each use: not one a graph, an arena or a plan was built from.
 
-A `SET` line is taken between two batch windows (`commands.cpp`), and also between a solo run's windows and a prompt read's chunks (`Runtime::apply_queued_sets`), so it never waits for a request to end. Shrinking the conversation cache releases its memory at once (`SessionRuntime::set_conversation_cache`).
+A `SET` line is taken between two batch windows (`commands.cpp`), and also between a solo run's windows and a prompt read's chunks (`Runtime::answer_queued_console_lines`), so it never waits for a request to end. Shrinking the conversation cache releases its memory at once (`SessionRuntime::set_conversation_cache`).
+
+## The expert matrix (`EXPERTS`)
+
+`EXPERTS` answers one line of JSON, `{"layers", "experts", "seq", "home", "heat", "counts", "window_s"}`, or `{"layers":0}` for a model without routed experts; INFO `matrix=1` says the engine takes it. `home` and `heat` are base64 of one byte per (layer, expert), layer by layer (`expert_matrix_line.hpp`, `include/basalt/core/expert_matrix.hpp`): home 0 = GPU0, 1 = GPU1, 2 = CPU (RAM), 3 = CPU cached (a decoded copy; no engine here sends it yet), 4 = not in RAM; heat 0 = not used in the window, else a log scale to 255 of the routed uses over the last `window_s` seconds (one to two minutes while asked). The counts are those of the Overview's map, so an `EXPERTS` costs a walk over the pairs and no work in a window. It is answered where `SET` is: between windows, inside a solo run and between a read's chunks.
 
 ## Prefix fork (slots that share the host K/V pool)
 

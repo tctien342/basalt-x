@@ -109,7 +109,7 @@ WEB_PATHS = frozenset({
     "/api/state/stream", "/api/logs", "/api/logs/stream", "/api/monitor", "/api/monitor/clear",
     "/api/pricing", "/api/totals-reset", "/api/docs/search", "/api/docs/read", "/api/salty/config",
     "/load", "/unload", "/sleep", "/wake", "/models/load", "/models/unload",
-    "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings",
+    "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, skills_api.PREFIX)    # the libraries are the console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
@@ -450,10 +450,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if api_script:                              # split ports: before any script, where the client APIs are
                     body = body.replace(b"<script", api_script + b"<script", 1)
                 return self._html(body)
-            if path == "/v1/engine/settings":               # the live settings: a key is needed
+            if path in ("/v1/engine/settings", "/v1/engine/experts"):   # the Engine page's: a key is needed
                 if self._authorized():
                     shown = router.shown()
-                    self._json(*shown.engine_settings.get(router.replicas_for(shown)))
+                    ask = shown.engine_settings.get if path.endswith("settings") else shown.engine_settings.experts
+                    self._json(*ask(router.replicas_for(shown)))
                 return
             if lora_api.owns(path):                         # the LoRA library: a key is needed
                 if self._authorized():

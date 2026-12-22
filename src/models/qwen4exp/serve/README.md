@@ -56,6 +56,8 @@ Prompt loans over the shared host KV pool (q4n-speed 12-19; flags default off un
 
 `settings.cpp` (`Session::live_settings`) gives this model's rows of the `SET` table (`src/program/serve/README.md`): the light experts' CPU weight, the adaptive rounds' interval, decay and swaps, the MTP draft cap (downward only: the chain graphs are those of the start), the wide thinking (on or off; its width and last layers are built into the graphs), the CPU share of a prompt read, the decode share beside it, and the idle time after which a LoRA is unloaded. A row is there only when the start made its feature (no adaptive rows without an expert profile).
 
+The expert matrix (`Engine::expert_matrix`, `commands.cpp`): a GPU home is the console's card number, the card's place in PCI bus order (nvidia-smi's), not CUDA's or the plan's: on the production host GPU0 is `04:00.0` and GPU1 `83:00.0`, whichever is the main card. A third card's experts show as GPU1. An expert a card holds is that card's even while RAM has it too.
+
 ## The LoRA adapter pool (`--lora-lazy`; q4n-lora)
 
 `lora_pool.hpp` (host only, tested by `qwen4exp_lora_pool_test`) holds the decisions and `lora_pool.cpp` the engine's side. Without `--lora-lazy` nothing here exists: every `--lora` loads at the start and stays (`lora=` in INFO as before). With it:

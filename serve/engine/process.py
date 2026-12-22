@@ -451,7 +451,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
-        self.set_q: queue.Queue = queue.Queue()         # the SET lines' answers, never a reply line
+        self.set_q: queue.Queue = queue.Queue()         # the SET and EXPERTS answers, never a reply line
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = flag_int(args, "--max-running") or 0
         self.batch = int(self.info.get("batch_slots") or 0)
@@ -576,7 +576,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
-                if line.startswith(('{"settings"', "OK ", "ERR SET:")):   # the answer to a SET line; never a reply line
+                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:")):   # a SET or EXPERTS answer; never a reply line
                     if self.proc is proc:
                         set_q.put(line)
                     continue
@@ -888,10 +888,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             return [text[5:].strip()]
 
     def set_command(self, command: str, timeout: float = 120.0) -> str:
-        """A `SET` line (the settings that change while the engine runs; src/program/serve/README.md): it goes over stdin like
-        CACHE CLEAR, the engine takes it between two windows, and the pump takes the one-line answer (`{"settings": [...]}`
-        or `OK key value`). One at a time. A refusal (`ERR SET: <why>`) or a sleeping engine is a ValueError; TimeoutError
-        when it did not answer in time. Only for an engine whose INFO says `settings=1`."""
+        """A `SET` or `EXPERTS` line (src/program/serve/README.md; INFO `settings=1`, `matrix=1`): it goes over stdin like
+        CACHE CLEAR, the engine takes it between two windows, and the pump takes the one-line answer (`{"settings": [...]}`,
+        `OK key value` or the matrix's `{"layers": ...}`). One at a time. A refusal (`ERR SET: <why>`) or a sleeping engine is a
+        ValueError; TimeoutError when it did not answer in time."""
         if not self.alive():
             raise EngineDied("the engine is not running")
         with self.set_lock, self.sleep_lock:
