@@ -30,14 +30,15 @@ layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(loc
 uniform vec3 uHalf; uniform float uLive;
 out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg;
 void main() {
-  vec3 w = at + corner * uHalf, v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
-  float x = at.x / ${LENGTH.toFixed(1)} + .5, sum = 0.; vec3 tint = vec3(0.);
+  // the wave of each slot at work: a steep front and a longer tail, layer after layer; what it reaches swells and takes its colour
+  float x = at.x / ${LENGTH.toFixed(1)} + .5, sum = 0., top = 0.; vec3 tint = vec3(0.);
   for (int i = 0; i < N; i++) {
-    float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * 70.) * uSlot[i].y * .28;
-    sum += g; tint += g * uHue[i];
+    float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * (d > 0. ? 420. : 90.)) * uSlot[i].y;
+    sum += g; top = max(top, g); tint += g * uHue[i];
   }
+  vec3 w = at + corner * uHalf * (1. + .38 * top), v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
   vec3 c = look.rgb; c = mix(vec3(dot(c, vec3(.33))), c, .2 + .8 * uLive);
-  vc = vec4(c, (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive)); vg = vec4(tint / max(sum, 1e-3), min(sum, .8));
+  vc = vec4(c, (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive)); vg = vec4(tint / max(sum, 1e-3), top);
 }`
 const BLOCK_FS = `#version 300 es
 precision highp float; in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight; uniform vec3 uEye;
@@ -46,7 +47,7 @@ void main() {
   vec3 l = normalize(vec3(-.35, .85, .5));
   float lit = max(dot(n, l), 0.), rim = pow(1. - max(dot(n, e), 0.), 3.), spec = pow(max(dot(reflect(-l, n), e), 0.), 24.);
   vec3 q = abs(vl) * (1. - abs(n)); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), edge = smoothstep(.88 - aa, .91 + aa, m);
-  vec3 hue = mix(vc.rgb, vg.rgb, vg.a); float glow = vc.a + vg.a * .7;
+  vec3 hue = mix(vc.rgb, vg.rgb, min(1., vg.a * 1.1)); float glow = mix(vc.a, .85, vg.a);
   vec3 dark = hue * (.16 + .32 * lit + .16 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.4 + .7 * glow);
   vec3 pale = mix(vec3(.97), hue, .22 + .7 * min(glow, 1.)) * (.74 + .3 * lit) - edge * .1 * (1. - hue);
   float a = mix(.22 + .5 * min(glow, 1.), .3 + .55 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
