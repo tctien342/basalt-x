@@ -131,6 +131,14 @@ def test_ends_by_itself(tmp_path, models):  # noqa: F811
         start(job(tmp_path, "none", rows=[]), Small(model))
 
 
+def test_saves_early_once(tmp_path, models):  # noqa: F811
+    _, model, _ = models
+    t = start(job(tmp_path, max_steps=14, save_every=1000), Small(model))
+    saved, save = [], t.save
+    t.save = lambda: (saved.append(t.step), save())
+    assert t.run() == "done" and saved == [R.FIRST_SAVE, 14]
+
+
 def test_plan_takes_every_row_once(tmp_path, models):  # noqa: F811
     _, model, _ = models
     t = start(job(tmp_path), Small(model))

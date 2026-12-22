@@ -26,6 +26,8 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 - **stop** ends it for good and exports the best version so far. `done`: all steps, early stop, or `early_stop.target` reached.
 - **failed** (exit code 1): a loss or gradient that is not finite, three steps in a row above three times the running loss, or an error; `reason` says it.
   The last checkpoint stays.
+- A checkpoint is written every `save_every` steps and once at step 10. `state.json` says the working room per card (`reserve_mib`): when a run dies
+  for card memory the server starts it again with more (`vram_reserve_mib`), from the last checkpoint.
 - The order of the data and the dropout masks depend on the seed and the position only, so a run that was paused takes the same steps.
 
 ## Rules worth knowing

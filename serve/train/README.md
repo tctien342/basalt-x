@@ -31,6 +31,8 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 - Waits also for: the notes dream or curator, a library operation, an external `/sleep`, the GPU
   lock `/root/Strata/qwen4-gpu.lock`, and for night jobs `/root/Strata/fn-quiet`. A due dream pauses the run.
 - After a server restart a running job is paused and goes on by the same rules.
+- A trainer that runs out of card memory does not end the job: it starts again from the last checkpoint with 1,536 MiB
+  more working room (`vram_reserve_mib`), at most 3 times; `why`, `log.txt` and the journal say so.
 
 ## States
 

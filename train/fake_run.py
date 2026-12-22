@@ -1,6 +1,7 @@
 """A stand-in for `python -m train.run --job DIR` with the same job-folder contract and no model (train/README.md):
 for the server's tests and for trying the training pages. job.json may carry `fake`: {"step_s", "load_s",
-"pause_s" (time a pause takes), "deaf" (never reads `control`), "fail" (the reason it ends with at step 2)}."""
+"pause_s" (time a pause takes), "deaf" (never reads `control`), "fail" (the reason it ends with at step 2),
+"oom_below" (runs out of card memory at step 2 while `vram_reserve_mib` is below it), "save_at" (a checkpoint at that step)}."""
 from __future__ import annotations
 
 import argparse
@@ -26,7 +27,8 @@ def main() -> int:
     fake = job.get("fake") or {}
     total = min(int(job.get("max_steps") or 6), 50)
     state = {"phase": "loading", "step": 0, "total_steps": total, "epoch": 0, "loss": None, "eval_loss": None,
-             "best": None, "tok_s": 1000.0, "eta_s": None, "vram_mib": [], "ram_mib": 1, "reason": ""}
+             "best": None, "tok_s": 1000.0, "eta_s": None, "vram_mib": [], "ram_mib": 1, "reason": "",
+             "reserve_mib": job.get("vram_reserve_mib") or 5000}
 
     def put(**new) -> None:
         state.update(new, updated=time.time())
@@ -85,6 +87,12 @@ def main() -> int:
         loss = round(2.0 / (step + 1), 4)
         metric(step=step, loss=loss, lr=1e-4, grad_norm=1.0, tok_s=1000.0)
         put(step=step, loss=loss, epoch=step / total, eta_s=total - step)
+        if step == fake.get("save_at"):
+            checkpoint.parent.mkdir(exist_ok=True)
+            checkpoint.write_text(str(step))
+        if step == 2 and state["reserve_mib"] < fake.get("oom_below", 0):
+            put(phase="failed", reason="OutOfMemoryError: CUDA out of memory")
+            return 1
         if fake.get("fail") and step == 2:
             put(phase="failed", reason=fake["fail"])
             return 1

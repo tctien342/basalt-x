@@ -33,6 +33,7 @@ DEFAULTS = {"rank": 16, "alpha": 16, "dropout": 0.0, "targets": ["attention", "g
             "batch_tokens": 4096, "grad_accum": 1, "max_len": 2048, "max_steps": 0, "epochs": 1, "weight_decay": 0.0, "clip": 1.0, "seed": 0,
             "eval_every": 50, "save_every": 50, "early_stop": None, "init_from": None, "expert_profile": None, "vram_reserve_mib": 0}
 KEEP_CHECKPOINTS = 2
+FIRST_SAVE = 10                 # one early checkpoint: a run that dies soon after its start does not begin again
 MIN_LR = 0.1                                # the cosine ends at this share of the rate
 BLOWUP = 3.0                                # a step loss this many times the running one, three steps in a row, ends the run
 
@@ -321,7 +322,7 @@ class Trainer:
                     break
                 self._train_step()
                 self.eval_due = len(self.eval) > 0 and (self.step % c["eval_every"] == 0 or self.step >= self.total)
-                if self.step % c["save_every"] == 0:
+                if self.step % c["save_every"] == 0 or self.step == FIRST_SAVE:
                     self.save()
         except Interrupted:
             why = f"{self.job.word} asked"
@@ -385,6 +386,7 @@ def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashN
     model = FlashNext(pack, experts, split, torch.bfloat16, lora)
     torch.cuda.empty_cache()
     reserve = (c["vram_reserve_mib"] or working_room_mib(max(c["batch_tokens"], c["max_len"]))) << 20
+    job.put(reserve_mib=reserve >> 20)        # the server adds to it when a run dies for card memory
     devices = list(range(torch.cuda.device_count()))
     budgets = [max(0, torch.cuda.mem_get_info(d)[0] - reserve) for d in devices]
     if c["expert_profile"]:

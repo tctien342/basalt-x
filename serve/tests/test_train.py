@@ -192,6 +192,29 @@ class Run(Base):
         self.assertEqual(self.wait_state(ident, "failed")["why"], "the loss is NaN")
         until(lambda: not self.engine.asleep, "the wake")
 
+    def test_out_of_card_memory_goes_on_from_the_checkpoint_with_more_room(self):
+        self.fake = {"oom_below": 8000, "save_at": 1}
+        ident = self.job()
+        self.center.act(ident, "start")
+        job = self.wait_state(ident, "done")
+        self.assertEqual((job["run"]["oom"], job["run"]["reserve_mib"]), (2, 5000 + 2 * 1536))
+        folder = self.center.store.folder(ident)
+        self.assertEqual(json.loads((folder / "job.json").read_text())["vram_reserve_mib"], 8072)
+        steps = [r["step"] for r in store.read_lines(folder / "metrics.jsonl") if "loss" in r]
+        self.assertEqual(steps, [1, 2, 2, 2, 3, 4])                 # each retry goes on after step 1's checkpoint
+        log = (folder / "log.txt").read_text()
+        self.assertIn("retry 1 of 3", log)
+        self.assertIn("retry 2 of 3 from the last checkpoint, working room 8072 MiB", log)
+
+    def test_out_of_card_memory_fails_after_three_retries(self):
+        self.fake = {"oom_below": 1 << 30}
+        ident = self.job()
+        self.center.act(ident, "start")
+        job = self.wait_state(ident, "failed")
+        self.assertEqual((job["run"]["oom"], job["run"]["reserve_mib"]), (3, 5000 + 3 * 1536))
+        self.assertIn("out of card memory 4 times", job["why"])
+        until(lambda: not self.engine.asleep, "the wake")
+
     def test_pause_resume_stop(self):
         self.fake = {"step_s": 0.3}
         ident = self.job(max_steps=40)

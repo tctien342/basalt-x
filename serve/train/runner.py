@@ -14,6 +14,7 @@ import datetime as dt
 import fcntl
 import json
 import os
+import re
 import shutil
 import signal
 import subprocess
@@ -35,6 +36,15 @@ ASAP_S = 5.0                    # "start now": this long without a request is en
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine
 GPU_LOCK = "/root/Strata/qwen4-gpu.lock"      # held by anyone: a GPU window is running
 QUIET = "/root/Strata/fn-quiet"               # exists: the owner wants no background work
+OOM = re.compile(r"out of memory|OutOfMemoryError", re.IGNORECASE)
+OOM_TRIES = 3                   # times a run is started again after the trainer ran out of card memory
+OOM_MORE_MIB = 1536             # working room added each time (the trainer then holds fewer experts on the cards)
+
+
+def oom_note(run: dict) -> str:
+    """What the page and the log say about a run that was started again for card memory."""
+    room = f"working room {run['reserve_mib']} MiB" if run.get("reserve_mib") else "the same working room"
+    return f"ran out of card memory: retry {run['oom']} of {OOM_TRIES} from the last checkpoint, {room}"
 
 
 class Cancelled(Exception):
@@ -299,8 +309,10 @@ class Runner:
                 job["run"] = {"started": True, "versions_before": list(self.store.version_dirs(ident))}
             else:
                 (folder / "state.json").unlink(missing_ok=True)     # the old phase says nothing about the new process
+            room = job["run"].get("reserve_mib")
             st.write_text(folder / "job.json", json.dumps({"id": ident, "name": job["name"], **job["config"],
-                                                          **self.describe(job)}, indent=1))
+                                                          **self.describe(job), **({"vram_reserve_mib": room} if room else {})},
+                                                          indent=1))
             self._control(ident, "run")
             argv, cwd, env = self.command(folder)
             try:
@@ -311,7 +323,8 @@ class Runner:
                 return False
             self.proc_job = ident
         self.deadline, self.killed = None, False
-        self.store.update(ident, state="running", hold=None, why="", asap=False, run=job["run"])
+        self.store.update(ident, state="running", hold=None, why=oom_note(job["run"]) if job["run"].get("oom") else "",
+                          asap=False, run=job["run"])
         print(f"[server] train: {ident} running", flush=True)
         return True
 
@@ -352,9 +365,27 @@ class Runner:
         else:
             tail = self.log_tail(ident, 1)
             why = state.get("reason") or (tail[0] if tail else "") or f"the trainer ended with code {rc}"
+            if OOM.search(str(why)):
+                tries = job["run"].get("oom", 0)
+                if tries < OOM_TRIES:
+                    self._again_with_more_room(job, state)
+                    return False                # a wake now would pause the new trainer: the next request wakes the engine
+                why = f"out of card memory {tries + 1} times: {why}"
             self.store.update(ident, state="failed", hold=None, why=str(why)[:300])
         print(f"[server] train: {ident} {self.store.get(ident)['state']}", flush=True)
         return True
+
+    def _again_with_more_room(self, job: dict, state: dict) -> None:
+        """A trainer that ran out of card memory goes on from its last checkpoint, keeping more room for its work."""
+        ident, run = job["id"], {**job["run"], "oom": job["run"].get("oom", 0) + 1}
+        used = state.get("reserve_mib") or run.get("reserve_mib")       # what the trainer kept (state.json)
+        if used:
+            run["reserve_mib"] = used + OOM_MORE_MIB
+        note = oom_note(run)
+        self.store.update(ident, state="paused", hold="engine", asap=job["mode"] == "now", run=run, why=note)
+        with contextlib.suppress(OSError), open(self._folder(ident) / "log.txt", "a", encoding="utf-8") as f:
+            f.write(f"server: {note}\n")
+        print(f"[server] train: {ident}: {note}", flush=True)
 
     def log_tail(self, ident: str, lines: int = 40) -> list[str]:
         try:
