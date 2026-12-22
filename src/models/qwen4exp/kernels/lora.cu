@@ -36,8 +36,8 @@ constexpr int DROWS = 8;         // rows per down tile
 constexpr int kGroupMax = 2;     // modules of one input in one launch pair (qkv + z, k + v, gate + up)
 
 struct ModParams {
-    const uint16_t* a[kAdapters];
-    const uint16_t* b[kAdapters];
+    const void* a[kAdapters];   // BF16; a bit of `q8`: int8, its f16 scales (one per 32 inputs) behind all the rows (lora_file.hpp q8_b)
+    const void* b[kAdapters];   // BF16; a bit of `q8`: int8, its f32 row scales behind it
     int rank[kAdapters];
     int off[kAdapters];   // the adapter's first entry in a row's packed A x
     float scale[kAdapters];
@@ -50,6 +50,7 @@ struct ModParams {
     const float* weight = nullptr;
     const uint32_t* row_slot = nullptr;
     float uw[kAdapters] = {};
+    uint32_t q8 = 0;      // the adapters whose tables here are 8-bit
 };
 
 // modules that read one input, in one launch pair (lora_apply_pair): their u columns side by side, their outputs
@@ -151,8 +152,42 @@ __device__ __forceinline__ float lora_wbit(const ModParams& p, int row, int bit)
     return p.uw[bit];
 }
 
+// 8-bit tables: where the scales are (A's rank x N/32 f16 behind its rank x N int8; B's V f32 at the next 16 bytes), a table's row at
+// entry `at`, and 8 entries of a row from `k`: BF16, or (`q8`) int8 x their one scale `d`.  A kernel's Q8 instance takes both, the other
+// only BF16.
+__device__ __forceinline__ const __half* q8_a_scales(const void* a, int rank, int N) {
+    return reinterpret_cast<const __half*>((const int8_t*) a + (size_t) rank * N);
+}
+__device__ __forceinline__ const float* q8_b_scales(const void* b, int rank, int V) {
+    return reinterpret_cast<const float*>((const int8_t*) b + (((size_t) V * rank + 15) & ~(size_t) 15));
+}
+__device__ __forceinline__ void bf16x8(const uint4 v, float* f) {
+    const uint32_t w[4] = {v.x, v.y, v.z, v.w};
+#pragma unroll
+    for (int e = 0; e < 4; ++e) {
+        f[2 * e] = __uint_as_float(w[e] << 16);
+        f[2 * e + 1] = __uint_as_float(w[e] & 0xFFFF0000u);
+    }
+}
+__device__ __forceinline__ const void* table_row(const void* table, size_t at, bool q8) {
+    return q8 ? (const void*) ((const int8_t*) table + at) : (const void*) ((const uint16_t*) table + at);
+}
+template <bool Q8>
+__device__ __forceinline__ void load_w8(const void* row, int k, bool q8, float d, float* f) {
+    if (Q8 && q8) {
+        const uint2 v = *reinterpret_cast<const uint2*>((const int8_t*) row + k);
+#pragma unroll
+        for (int e = 0; e < 4; ++e) {
+            f[e] = d * (float) (int8_t) (v.x >> (8 * e));
+            f[4 + e] = d * (float) (int8_t) (v.y >> (8 * e));
+        }
+    } else {
+        bf16x8(*reinterpret_cast<const uint4*>((const uint16_t*) row + k), f);
+    }
+}
+
 // one block per row: u[t, off_i + j] = scale_i * A_i[j] . x_t for each adapter i of the row's mask
-template <int IN>
+template <int IN, bool Q8>
 __global__ void lora_down(ModParams p, const void* x, const float* x2, const uint32_t* row_masks, uint32_t uniform,
                           float* scratch, int T) {
     extern __shared__ float xs[];
@@ -177,10 +212,17 @@ __global__ void lora_down(ModParams p, const void* x, const float* x2, const uin
     const int warp = threadIdx.x >> 5, lane = threadIdx.x & 31, nw = blockDim.x >> 5;
     for (uint32_t mm = m; mm != 0; mm &= mm - 1) {
         const int i = __ffs(mm) - 1;
+        const bool q8 = Q8 && ((p.q8 >> i) & 1u);
         for (int j = warp; j < p.rank[i]; j += nw) {
-            const uint16_t* a = p.a[i] + (size_t) j * p.N;
             float s = 0.0f;
-            for (int k = lane; k < p.N; k += 32) s += bf16f(a[k]) * xs[k];
+            if (q8) {
+                const int8_t* a = (const int8_t*) p.a[i] + (size_t) j * p.N;
+                const __half* d = q8_a_scales(p.a[i], p.rank[i], p.N) + (size_t) j * (p.N / 32);
+                for (int k = lane; k < p.N; k += 32) s += (__half2float(d[k >> 5]) * (float) a[k]) * xs[k];
+            } else {
+                const uint16_t* a = (const uint16_t*) p.a[i] + (size_t) j * p.N;
+                for (int k = lane; k < p.N; k += 32) s += bf16f(a[k]) * xs[k];
+            }
             for (int o = 16; o > 0; o >>= 1) s += __shfl_xor_sync(0xffffffffu, s, o);
             if (lane == 0) u[(size_t) t * p.R + p.off[i] + j] = (p.scale[i] * lora_wbit(p, t, i)) * s;
         }
@@ -199,7 +241,7 @@ __device__ __forceinline__ void store_y(float* y, size_t at, float acc) {
 }
 
 // one thread per output v, UP_ROWS rows per block: y[t, v] += B_i[v] . u[t, off_i ..] over the row's adapters
-template <bool Y16>
+template <bool Y16, bool Q8>
 __global__ void lora_up(ModParams p, float* y, const float* scratch, int T) {
     const int v = blockIdx.x * blockDim.x + threadIdx.x;
     if (v >= p.V) return;
@@ -212,20 +254,18 @@ __global__ void lora_up(ModParams p, float* y, const float* scratch, int T) {
         float acc = 0.0f;
         for (; m != 0; m &= m - 1) {
             const int i = __ffs(m) - 1;
-            const uint16_t* b = p.b[i] + (size_t) v * p.rank[i];
             const float* ut = u + (size_t) t * p.R + p.off[i];
-            for (int j = 0; j < p.rank[i]; ++j) acc += bf16f(b[j]) * ut[j];
+            if (Q8 && ((p.q8 >> i) & 1u)) {
+                const int8_t* b = (const int8_t*) p.b[i] + (size_t) v * p.rank[i];
+                float s = 0.0f;
+                for (int j = 0; j < p.rank[i]; ++j) s += (float) b[j] * ut[j];
+                acc += q8_b_scales(p.b[i], p.rank[i], p.V)[v] * s;
+            } else {
+                const uint16_t* b = (const uint16_t*) p.b[i] + (size_t) v * p.rank[i];
+                for (int j = 0; j < p.rank[i]; ++j) acc += bf16f(b[j]) * ut[j];
+            }
         }
         store_y<Y16>(y, (size_t) t * (p.ldy ? p.ldy : p.V) + v, acc);
-    }
-}
-
-__device__ __forceinline__ void bf16x8(const uint4 v, float* f) {
-    const uint32_t w[4] = {v.x, v.y, v.z, v.w};
-#pragma unroll
-    for (int e = 0; e < 4; ++e) {
-        f[2 * e] = __uint_as_float(w[e] << 16);
-        f[2 * e + 1] = __uint_as_float(w[e] & 0xFFFF0000u);
     }
 }
 
@@ -256,7 +296,7 @@ __device__ __forceinline__ void load_x8(const void* x, const float* x2, size_t a
 
 // one warp per u column (a module's adapter's A row) over a tile of DROWS rows: A read once per tile, not per row.
 // u[t, c] = scale_i * A_i[j] . x_t for the tile's rows whose mask has bit i; masks[t] = the row's mask
-template <int IN>
+template <int IN, bool Q8>
 __global__ void __launch_bounds__(DW * 32) lora_down_win(const __grid_constant__ GroupParams p, const void* x,
                                                          const float* x2, const uint32_t* row_masks, uint32_t uniform,
                                                          float* scratch, int T) {
@@ -281,13 +321,15 @@ __global__ void __launch_bounds__(DW * 32) lora_down_win(const __grid_constant__
     for (int r = 0; r < nt; ++r)
         if (((row_masks != nullptr ? row_masks[t0 + r] : uniform) >> i) & 1u) act |= 1u << r;
     if (act == 0) return;
-    const uint16_t* a = P.a[i] + (size_t) (cc - P.off[i]) * P.N;
+    const bool q8 = Q8 && ((P.q8 >> i) & 1u);
+    const void* a = table_row(P.a[i], (size_t) (cc - P.off[i]) * P.N, q8);
+    const __half* d = q8 ? q8_a_scales(P.a[i], P.rank[i], P.N) + (size_t) (cc - P.off[i]) * (P.N / 32) : nullptr;
     float acc[DROWS];
 #pragma unroll
     for (int r = 0; r < DROWS; ++r) acc[r] = 0.0f;
     for (int k = lane * 8; k < P.N; k += 256) {
         float af[8];
-        bf16x8(*reinterpret_cast<const uint4*>(a + k), af);
+        load_w8<Q8>(a, k, q8, q8 ? __half2float(d[k >> 5]) : 0.0f, af);
 #pragma unroll
         for (int r = 0; r < DROWS; ++r) {
             if (!((act >> r) & 1u)) continue;
@@ -308,7 +350,7 @@ __global__ void __launch_bounds__(DW * 32) lora_down_win(const __grid_constant__
 
 // one thread per output of the concatenation over a tile of UP_ROWS rows: y[t, v] += B_i[v] . u[t, ..] over the
 // row's adapters; a row without one of the module's adapters is not written
-template <bool Y16>
+template <bool Y16, bool Q8>
 __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* scratch, int T) {
     const int vv = blockIdx.x * blockDim.x + threadIdx.x;
     if (vv >= p.voff[p.nm]) return;
@@ -331,13 +373,15 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
     for (int r = 0; r < UP_ROWS; ++r) acc[r] = 0.0f;
     for (uint32_t mm = any; mm != 0; mm &= mm - 1) {
         const int i = __ffs(mm) - 1, rank = P.rank[i];
-        const uint16_t* b = P.b[i] + (size_t) v * rank;
+        const bool q8 = Q8 && ((P.q8 >> i) & 1u);
+        const void* b = table_row(P.b[i], (size_t) v * rank, q8);
+        const float d = q8 ? q8_b_scales(P.b[i], rank, P.V)[v] : 0.0f;
         const float* ui = u + p.uoff[mi] + P.off[i];
         int j = 0;
         if ((rank & 7) == 0)
             for (; j < rank; j += 8) {
                 float bf[8];
-                bf16x8(*reinterpret_cast<const uint4*>(b + j), bf);
+                load_w8<Q8>(b, j, q8, d, bf);
 #pragma unroll
                 for (int r = 0; r < UP_ROWS; ++r) {
                     if (!((mr[r] >> i) & 1u)) continue;
@@ -347,7 +391,7 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
                 }
             }
         for (; j < rank; ++j) {
-            const float bj = bf16f(b[j]);
+            const float bj = q8 ? d * (float) ((const int8_t*) b)[j] : bf16f(((const uint16_t*) b)[j]);
 #pragma unroll
             for (int r = 0; r < UP_ROWS; ++r)
                 if ((mr[r] >> i) & 1u) acc[r] += bj * ui[(size_t) (t0 + r) * R + j];
@@ -361,6 +405,16 @@ __global__ void lora_up_win(const __grid_constant__ GroupParams p, const float* 
 
 // the routed experts' modules (kinds 14 / 15): their records go into the adapter's slice store, not into the image
 bool is_xkind(int kind) { return kind == basalt::models::qwen4exp::lora::kExpGateUp || kind == basalt::models::qwen4exp::lora::kExpDown; }
+
+// a module's tables on a card: A then B (BF16), or its 8-bit blob as it is
+bool is_q8(const LoraModuleHost& m) { return !is_xkind(m.kind) && !m.x.empty(); }
+uint64_t mod_bytes(const LoraModuleHost& m) { return ((is_q8(m) ? m.x.size() : (m.a.size() + m.b.size()) * 2) + 255) / 256 * 256; }
+size_t b_offset(int rank, int in, bool q8) { return q8 ? basalt::models::qwen4exp::lora::q8_b(rank, in) : (size_t) rank * in * 2; }
+bool copy_tables(const LoraModuleHost& m, uint8_t* to) {
+    if (is_q8(m)) return basalt::core::device_copy(to, m.x.data(), m.x.size(), cudaMemcpyHostToDevice) == cudaSuccess;
+    return basalt::core::device_copy(to, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) == cudaSuccess &&
+           basalt::core::device_copy(to + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) == cudaSuccess;
+}
 
 // copy a module's records into its slice store (created with the first module of the bit)
 bool xl_add(LoraModuleHost& m, std::string& err) {
@@ -411,11 +465,13 @@ bool add_module(LoraModuleHost m, std::string& err) {
     ModParams& p = g_layout[k];
     for (int i = 0; i < kAdapters; ++i) p.uw[i] = 1.0f;
     const bool xk = is_xkind(m.kind);
+    const bool q8 = is_q8(m);
     const bool shape = m.bit >= 0 && m.bit < kAdapters && !((p.mask >> m.bit) & 1u) && m.rank >= 1 && m.in >= 1 && m.out >= 1 && m.in <= 16384 &&
                        (p.mask == 0 || (p.N == m.in && p.V == m.out)) &&
                        (xk ? m.a.empty() && m.b.empty() && m.n_expert > 0 && m.in % 32 == 0 && m.rank % 16 == 0 && m.out % 4 == 0 &&
                                  m.x.size() == (size_t) m.n_expert * basalt::models::qwen4exp::lora::xrecord_bytes(m.rank, m.in, m.out)
-                           : m.x.empty() && m.a.size() == (size_t) m.rank * m.in && m.b.size() == (size_t) m.out * m.rank);
+                       : q8 ? m.a.empty() && m.b.empty() && m.in % 32 == 0 && m.x.size() == basalt::models::qwen4exp::lora::q8_bytes(m.rank, m.in, m.out)
+                            : m.x.empty() && m.a.size() == (size_t) m.rank * m.in && m.b.size() == (size_t) m.out * m.rank);
     if (!shape) {
         err = "lora: a module of the wrong shape (kind " + std::to_string(m.kind) + ", layer " + std::to_string(m.layer) + ")";
         return false;
@@ -424,6 +480,7 @@ bool add_module(LoraModuleHost m, std::string& err) {
     p.N = m.in;
     p.V = m.out;
     p.mask |= 1u << m.bit;
+    p.q8 |= (q8 ? 1u : 0u) << m.bit;
     p.rank[m.bit] = m.rank;
     p.off[m.bit] = p.R;
     p.scale[m.bit] = m.scale;
@@ -441,7 +498,7 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
     uint64_t total = 0, resident = 0;
     for (int k : keys)
         for (const LoraModuleHost& m : g_host[k]) {
-            const uint64_t b = ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256;
+            const uint64_t b = mod_bytes(m);
             resident += b;
             if (!g_dev[d].count(k)) total += b;
         }
@@ -459,33 +516,50 @@ bool upload(int d, const std::vector<int>& keys, std::string& err, uint64_t* byt
         ModParams p = g_layout[k];
         for (const LoraModuleHost& m : g_host[k]) {
             uint8_t* a = base + at;
-            uint8_t* b = a + m.a.size() * 2;
-            at += ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256;
-            if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
-                basalt::core::device_copy(b, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+            at += mod_bytes(m);
+            if (!copy_tables(m, a)) {
                 err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
                 return false;   // (the allocation stays: process lifetime, as the uploaded ones)
             }
-            p.a[m.bit] = (const uint16_t*) a;
-            p.b[m.bit] = (const uint16_t*) b;
+            p.a[m.bit] = a;
+            p.b[m.bit] = a + b_offset(m.rank, m.in, is_q8(m));
         }
         g_dev[d][k] = p;
     }
     return true;
 }
 
+template <bool Q8>
 void launch(const ModParams& p, const void* x, const float* x2, int input, float* y, int T, const uint32_t* row_masks,
             uint32_t uniform, float* scratch, cudaStream_t s, bool y16) {
     const size_t smem = (size_t) p.N * sizeof(float);
     if (input == kLoraInF16)
-        lora_down<kLoraInF16><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
+        lora_down<kLoraInF16, Q8><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
     else if (input == kLoraInSwiglu)
-        lora_down<kLoraInSwiglu><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
+        lora_down<kLoraInSwiglu, Q8><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
     else
-        lora_down<kLoraInF32><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
+        lora_down<kLoraInF32, Q8><<<(unsigned) T, THREADS, smem, s>>>(p, x, x2, row_masks, uniform, scratch, T);
     const dim3 up_grid((unsigned) ((p.V + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS));
-    if (y16) lora_up<true><<<up_grid, THREADS, 0, s>>>(p, y, scratch, T);
-    else lora_up<false><<<up_grid, THREADS, 0, s>>>(p, y, scratch, T);
+    if (y16) lora_up<true, Q8><<<up_grid, THREADS, 0, s>>>(p, y, scratch, T);
+    else lora_up<false, Q8><<<up_grid, THREADS, 0, s>>>(p, y, scratch, T);
+    const cudaError_t st = cudaPeekAtLastError();
+    if (st != cudaSuccess) throw std::runtime_error(std::string("lora: launch: ") + cudaGetErrorString(st));
+}
+
+template <bool Q8>
+void launch_win(const GroupParams& g, const void* x, const float* x2, int input, int T, const uint32_t* row_masks, uint32_t uniform,
+                float* scratch, cudaStream_t s, bool y16) {
+    const int nm = g.nm;
+    const dim3 gd((unsigned) ((g.uoff[nm] + DW - 1) / DW), (unsigned) ((T + DROWS - 1) / DROWS));
+    if (input == kLoraInF16)
+        lora_down_win<kLoraInF16, Q8><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
+    else if (input == kLoraInSwiglu)
+        lora_down_win<kLoraInSwiglu, Q8><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
+    else
+        lora_down_win<kLoraInF32, Q8><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
+    const dim3 up_grid((unsigned) ((g.voff[nm] + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS));
+    if (y16) lora_up_win<true, Q8><<<up_grid, THREADS, 0, s>>>(g, scratch, T);
+    else lora_up_win<false, Q8><<<up_grid, THREADS, 0, s>>>(g, scratch, T);
     const cudaError_t st = cudaPeekAtLastError();
     if (st != cudaSuccess) throw std::runtime_error(std::string("lora: launch: ") + cudaGetErrorString(st));
 }
@@ -496,7 +570,8 @@ void launch_group(const ModParams* const* ms, float* const* ys, int nm, const vo
     bool win = lora_window_path(T, rows_only) && ((uintptr_t) x & 15) == 0 && ((uintptr_t) x2 & 15) == 0;
     for (int i = 0; i < nm; ++i) win = win && ms[i]->N % 8 == 0 && ms[i]->N == ms[0]->N;
     if (!win) {
-        for (int i = 0; i < nm; ++i) launch(*ms[i], x, x2, input, ys[i], T, row_masks, uniform, scratch, s, y16);
+        for (int i = 0; i < nm; ++i)
+            (ms[i]->q8 != 0 ? launch<true> : launch<false>)(*ms[i], x, x2, input, ys[i], T, row_masks, uniform, scratch, s, y16);
         return;
     }
     GroupParams g;
@@ -507,18 +582,9 @@ void launch_group(const ModParams* const* ms, float* const* ys, int nm, const vo
         g.uoff[i + 1] = g.uoff[i] + ms[i]->R;
         g.voff[i + 1] = g.voff[i] + ms[i]->V;
     }
-    const dim3 gd((unsigned) ((g.uoff[nm] + DW - 1) / DW), (unsigned) ((T + DROWS - 1) / DROWS));
-    if (input == kLoraInF16)
-        lora_down_win<kLoraInF16><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
-    else if (input == kLoraInSwiglu)
-        lora_down_win<kLoraInSwiglu><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
-    else
-        lora_down_win<kLoraInF32><<<gd, DW * 32, 0, s>>>(g, x, x2, row_masks, uniform, scratch, T);
-    const dim3 up_grid((unsigned) ((g.voff[nm] + THREADS - 1) / THREADS), (unsigned) ((T + UP_ROWS - 1) / UP_ROWS));
-    if (y16) lora_up_win<true><<<up_grid, THREADS, 0, s>>>(g, scratch, T);
-    else lora_up_win<false><<<up_grid, THREADS, 0, s>>>(g, scratch, T);
-    const cudaError_t st = cudaPeekAtLastError();
-    if (st != cudaSuccess) throw std::runtime_error(std::string("lora: launch: ") + cudaGetErrorString(st));
+    bool q8 = false;
+    for (int i = 0; i < nm; ++i) q8 = q8 || ms[i]->q8 != 0;
+    (q8 ? launch_win<true> : launch_win<false>)(g, x, x2, input, T, row_masks, uniform, scratch, s, y16);
 }
 
 // kinds sharing an input (lora_apply_pair)
@@ -583,7 +649,6 @@ bool weight_ensure_locked(int d, std::string& err) {
 
 
 uint64_t round_up(uint64_t x, uint64_t a) { return (x + a - 1) / a * a; }
-uint64_t mod_bytes(const LoraModuleHost& m) { return ((m.a.size() + m.b.size()) * 2 + 255) / 256 * 256; }
 
 const LoraModuleHost* host_module(int bit, int key) {
     const auto it = g_host.find(key);
@@ -668,8 +733,8 @@ bool rebuild_dev(int d, std::string& err) {
             if (g_img[bit].off.count(kv.first) == 0) continue;   // (a retired adapter's stale bit: never in a row's mask)
             if (!ensure_va(bit, d, err)) return false;
             const uint8_t* base = g_img[bit].dev[d].va + g_img[bit].off.at(kv.first);
-            p.a[bit] = (const uint16_t*) base;
-            p.b[bit] = (const uint16_t*) (base + (size_t) kv.second.rank[bit] * kv.second.N * 2);
+            p.a[bit] = base;
+            p.b[bit] = base + b_offset(kv.second.rank[bit], kv.second.N, (kv.second.q8 >> bit) & 1u);
         }
         fresh[kv.first] = p;
     }
@@ -742,10 +807,7 @@ bool map_img(int bit, int d, std::string& err) {
     std::sort(di.pieces.begin(), di.pieces.end(), [](const Piece& x, const Piece& y) { return x.off < y.off; });
     for (const auto& kv : g_img[bit].off) {
         if (!key_on(d, kv.first)) continue;
-        const LoraModuleHost& m = *host_module(bit, kv.first);
-        uint8_t* a = di.va + kv.second;
-        if (basalt::core::device_copy(a, m.a.data(), m.a.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess ||
-            basalt::core::device_copy(a + m.a.size() * 2, m.b.data(), m.b.size() * 2, cudaMemcpyHostToDevice) != cudaSuccess) {
+        if (!copy_tables(*host_module(bit, kv.first), di.va + kv.second)) {
             err = std::string("lora: upload: ") + cudaGetErrorString(cudaGetLastError());
             return false;
         }
@@ -961,6 +1023,7 @@ void relayout() {
             p.N = m.in;
             p.V = m.out;
             p.mask |= 1u << m.bit;
+            p.q8 |= (is_q8(m) ? 1u : 0u) << m.bit;
             p.rank[m.bit] = m.rank;
             p.off[m.bit] = p.R;
             p.scale[m.bit] = m.scale;
@@ -1010,12 +1073,13 @@ std::string lora_info() {
 bool lora_head_set(std::vector<LoraHeadHost> adapters, int64_t n_embd, int64_t n_vocab, std::string& err) {
     if (n_embd < 1 || n_embd > 16384) { err = "lora: unsupported head width"; return false; }
     for (LoraHeadHost& h : adapters) {
-        const int64_t v = n_vocab > 0 ? n_vocab : (h.rank > 0 ? (int64_t) (h.b.size() / (size_t) h.rank) : 0);
+        const int64_t v = n_vocab > 0 ? n_vocab : (h.rank > 0 ? (int64_t) (h.b.size() / (size_t) h.rank) : 0);   // (8-bit: n_vocab)
         LoraModuleHost m;
         m.kind = kHeadKind; m.layer = -1; m.bit = h.bit; m.rank = h.rank; m.scale = h.scale;
         m.in = (int) n_embd; m.out = (int) v;
         m.a = std::move(h.a);
         m.b = std::move(h.b);
+        m.x = std::move(h.x);
         if (!add_module(std::move(m), err)) return false;
     }
     g_head_n = (int) n_embd;

@@ -16,6 +16,10 @@
 // (xrecord_bytes; `in % 32 == 0`, `rank % 16 == 0`, `out % 4 == 0`).  The delta of expert e on x is
 // scale * (Bq_e * Bd) @ ((Aq_e * Ad) @ x), see kernels/xlora.hpp.  A file without those kinds stays version 1.
 //
+// Version 3 is an adapter stored at 8 bits: every module but kinds 14 / 15 (those stay as in version 2) holds, after its header, the tables
+// an expert record has, for the one module, with each part padded to 16 bytes so the card can hold the same bytes (q8_bytes; `in % 32 == 0`):
+//               A  int8 [rank][in] | A scales f16 [rank][in/32] || B  int8 [out][rank] || B scales f32 [out] ||
+//
 // The delta of a module on an input row x is  y += scale * B (A x).  A kind the engine does not run yet makes the
 // adapter not runnable (it is listed, a request for it is refused); an unknown kind or a malformed file is a load error.
 // in_proj_a / in_proj_b (the GDN gates' inputs, one value per value head) and the router (mlp.gate, one logit per
@@ -60,6 +64,15 @@ inline size_t xrec_b(size_t rank, size_t in) { return rank * in + rank * (in / 3
 inline size_t xrec_b_scales(size_t rank, size_t in, size_t out) { return xrec_b(rank, in) + out * rank; }
 inline size_t xrecord_bytes(size_t rank, size_t in, size_t out) { return xrec_b_scales(rank, in, out) + out * 4; }
 
+/// The file versions: BF16 modules; with routed-expert modules; 8-bit modules (and any expert ones).
+constexpr uint32_t kVersionBf16 = 1, kVersionExperts = 2, kVersionQ8 = 3;
+
+/// A version-3 module's tables: A at 0, its scales at xrec_a_scales, B at q8_b, B's scales at q8_b_scales.
+inline size_t q8_pad(size_t n) { return (n + 15) / 16 * 16; }
+inline size_t q8_b(size_t rank, size_t in) { return q8_pad(xrec_b(rank, in)); }
+inline size_t q8_b_scales(size_t rank, size_t in, size_t out) { return q8_b(rank, in) + q8_pad(out * rank); }
+inline size_t q8_bytes(size_t rank, size_t in, size_t out) { return q8_b_scales(rank, in, out) + q8_pad(out * 4); }
+
 /// The kinds this build applies: every kind of the enum.
 inline bool kind_runs(uint32_t k) { return k < kKindCount; }
 
@@ -71,9 +84,9 @@ struct Module {
     int32_t layer = -1;
     uint32_t rank = 0, in = 0, out = 0;
     float scale = 0.0f;
-    std::vector<uint16_t> a, b;   // BF16; left empty for a kind this build does not run
+    std::vector<uint16_t> a, b;   // BF16; left empty for a kind this build does not run, and in version 3
     uint32_t n_expert = 0;        // kinds 14 / 15: the experts' Q8 records (xrecord_bytes each, expert-major) in `x`, a / b empty
-    std::vector<uint8_t> x;
+    std::vector<uint8_t> x;       // those records, or a version-3 module's tables (q8_bytes), a / b empty
 };
 
 struct Adapter {
@@ -97,6 +110,21 @@ inline bool bf16_finite(uint16_t v) { return (v & 0x7F80u) != 0x7F80u; }
 
 inline bool f16_finite(uint16_t v) { return (v & 0x7C00u) != 0x7C00u; }
 
+/// Why a Q8 table's scales (`na` f16 at `a`, `nb` f32 at `b`) are refused, or null.
+inline const char* q8_scales_fault(const uint8_t* a, size_t na, const uint8_t* b, size_t nb) {
+    for (size_t i = 0; i < na; ++i) {
+        uint16_t d;
+        std::memcpy(&d, a + 2 * i, 2);
+        if (!f16_finite(d)) return "non-finite A scale";
+    }
+    for (size_t i = 0; i < nb; ++i) {
+        float d;
+        std::memcpy(&d, b + 4 * i, 4);
+        if (!std::isfinite(d)) return "non-finite B scale";
+    }
+    return nullptr;
+}
+
 /// Parses `bytes` (the whole file) into `out`; an empty string on success, else why it was refused.  `n_expert` / `expert_ff`: the
 /// model's routed experts (count, width); expert modules (version 2) are refused without them.
 inline std::string parse(const std::string& name, const std::vector<char>& bytes, int64_t n_embd, int64_t n_vocab,
@@ -113,7 +141,9 @@ inline std::string parse(const std::string& name, const std::vector<char>& bytes
     char magic[8];
     uint32_t version = 0, count = 0;
     if (!take(magic, 8) || std::memcmp(magic, "BSLTLORA", 8) != 0) return "not a Basalt LoRA file (magic)";
-    if (!take(&version, 4) || (version != 1 && version != 2)) return "unsupported LoRA file version";
+    if (!take(&version, 4)) return "truncated header";
+    if (version != kVersionBf16 && version != kVersionExperts && version != kVersionQ8)
+        return "unsupported LoRA file version " + std::to_string(version) + " (this build reads 1 to 3)";
     if (!take(&count, 4) || count == 0 || count > 4096) return "bad module count";
     std::set<std::pair<uint32_t, int32_t>> seen;
     for (uint32_t i = 0; i < count; ++i) {
@@ -123,7 +153,7 @@ inline std::string parse(const std::string& name, const std::vector<char>& bytes
             return "truncated module header";
         const std::string where = "module " + std::to_string(i) + " (" + kind_name(m.kind) + ", layer " +
                                   std::to_string(m.layer) + "): ";
-        if (m.kind >= kKindCount || (m.kind >= kExpGateUp && version < 2)) return where + "unknown kind " + std::to_string(m.kind);
+        if (m.kind >= kKindCount || (m.kind >= kExpGateUp && version < kVersionExperts)) return where + "unknown kind " + std::to_string(m.kind);
         if (m.rank < 1 || m.rank > kMaxRank) return where + "rank must be 1.." + std::to_string(kMaxRank);
         if (!std::isfinite(m.scale)) return where + "non-finite scale";
         if (kind_is_expert(m.kind)) {
@@ -153,17 +183,20 @@ inline std::string parse(const std::string& name, const std::vector<char>& bytes
             const size_t as = xrec_a_scales(m.rank, m.in), bs = xrec_b_scales(m.rank, m.in, m.out), nas = (size_t) m.rank * (m.in / 32);
             for (uint32_t e = 0; e < m.n_expert; ++e) {
                 const uint8_t* r = m.x.data() + rb * e;
-                for (size_t i = 0; i < nas; ++i) {
-                    uint16_t d;
-                    std::memcpy(&d, r + as + 2 * i, 2);
-                    if (!f16_finite(d)) return where + "non-finite A scale (expert " + std::to_string(e) + ")";
-                }
-                for (size_t i = 0; i < m.out; ++i) {
-                    float d;
-                    std::memcpy(&d, r + bs + 4 * i, 4);
-                    if (!std::isfinite(d)) return where + "non-finite B scale (expert " + std::to_string(e) + ")";
-                }
+                if (const char* why = q8_scales_fault(r + as, nas, r + bs, m.out)) return where + why + " (expert " + std::to_string(e) + ")";
             }
+            out.modules.push_back(std::move(m));
+            continue;
+        }
+        if (version == kVersionQ8) {
+            if (m.in % 32 != 0) return where + "in must be a multiple of 32";
+            const size_t n = q8_bytes(m.rank, m.in, m.out);
+            if (bytes.size() - at < n) return where + "truncated weights";
+            m.x.resize(n);
+            take(m.x.data(), n);
+            if (const char* why = q8_scales_fault(m.x.data() + xrec_a_scales(m.rank, m.in), (size_t) m.rank * (m.in / 32),
+                                                  m.x.data() + q8_b_scales(m.rank, m.in, m.out), m.out))
+                return where + why;
             out.modules.push_back(std::move(m));
             continue;
         }
