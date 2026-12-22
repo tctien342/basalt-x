@@ -1,14 +1,17 @@
 # train: LoRA training on this machine
 
+> **Branch trn-model-next: not for use.** Two threads and dense weights on both cards. No training step has finished on the cards yet (out of
+> VRAM, the working room is corrected since), and the experts' library of this branch once stood still. The proven trainer is 188d5e43b.
+
 Trains a LoRA for the served Flash-Next pack: PyTorch autograd for the light parts (attention, GDN, hyper-connections, norms, router, head,
 loss), `libbasalt_train.so` (`src/train/`) for the frozen routed experts. It trains against the packed weights that are served, so the adapter fits them.
 The server never imports this package; it starts `python -m train.run --job DIR` from the repo's root in the trainer's own venv
 (torch, transformers for the tests, safetensors, numpy, jinja2, regex).
 
 - `run.py`: the job: data, steps, evaluation, checkpoints, pause and resume, versions.
-- `model.py`: the text model (no vision, no MTP) and its backward pass, layer by layer: a layer is computed again with autograd from its input,
-  which comes back by subtracting the two blocks' outputs (parked in RAM, 20 KB a token). The routing is kept too, so the experts run once
-  each way.
+- `model.py`: the text model (no vision, no MTP) and its backward pass, block by block: a block is computed again with autograd from its input,
+  which comes back by subtracting the block's output (parked in RAM, 20 KB a token and layer). Each card holds all dense weights (7.9 GB) and
+  computes its share of a micro-batch's rows; the routed experts are called once for all rows, once each way (the routing is kept).
 - `lora.py`: the LoRA layers on the attention and GDN projections, PEFT folders out and in, always in the checkpoint's value-head order.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch.
@@ -33,6 +36,7 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 - Learned tokens: what the model writes in assistant turns, end-of-turn token included. Without `reasoning_content` in a conversation the empty thinking
   block belongs to the prompt, as in a request with thinking off. A row that spells out a control token is refused, never tokenized as one.
 - A micro-batch is rows of similar length padded on the right, at most `batch_tokens` positions. Rows never share a sequence, so nothing leaks between them.
+- One row is never divided between the cards: a micro-batch of one long row leaves a card without dense work.
 - QSA picks blocks by an argmax: no gradient goes through the choice (as in transformers); below 2,048 tokens every block is picked.
 - The model routes to 10 experts a token. A release that widens the routing (`--target-k-*`) serves the adapter with more experts than it was trained with.
 
@@ -40,3 +44,11 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 
 `CUDA_VISIBLE_DEVICES= python -m pytest train/tests` in the trainer's venv, no GPU. `test_model.py` compares the loss and every LoRA gradient with transformers'
 `qwen4_exp` on a small random model. `BASALT_TRAIN_PACK=FILE` adds the tests that read a real pack's template and tokenizer.
+
+## Checked against the engine (2026-12-22, IQ3_S pack)
+
+On 3,596 tokens (English, Vietnamese, code; up to 3,048 a text) the trainer in bf16 gives an NLL 0.5% below the engine's and the same top-1 on
+94.5% of the tokens; two exact paths of the engine agree with each other on 95.4%. Where the target is not among the engine's likeliest, the
+gap is larger and always the same way: the engine scores the tail of the Q6_K head from a 2-bit copy (docs/precision/qwen38-flash-next.md).
+Finite differences on the real pack confirm the gradients to 0.1% with the routing held fixed; without that, the loss jumps when a small
+change in an early layer sends a token to other experts.

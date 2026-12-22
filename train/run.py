@@ -19,6 +19,7 @@ import time
 import traceback
 from pathlib import Path
 
+os.environ.setdefault("TORCH_DISABLE_NATIVE_JIT", "1")     # read by the import: a card's bmm would go through Python, where the cards' threads wait
 import torch
 from safetensors.torch import load_file, save_file
 
@@ -364,26 +365,23 @@ class Trainer:
 # ---- the machine ----
 
 def split_layers(pack: Pack) -> list[torch.device]:
-    """Each layer's card: one boundary, the dense bytes (the head with the last layer) about even."""
+    """The card that holds each layer's LoRA and its optimizer state: about as much on each."""
     n = torch.cuda.device_count()
     if n < 1:
         raise Failed("no GPU")
-    c = pack.cfg
-    layer = 60 * c.n_embd * 1000                                          # about 154 MB of bf16 a layer
-    total = c.n_layers * layer + 2 * c.n_vocab * c.n_embd
-    return [torch.device("cuda", min(int(l * layer / (total / n)), n - 1)) for l in range(c.n_layers)]
+    return [torch.device("cuda", l * n // pack.cfg.n_layers) for l in range(pack.cfg.n_layers)]
 
 
 def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashNext:
-    """The model on the cards: dense weights by `split`, the most used experts in what the working room leaves."""
+    """The model on the cards: the dense weights on each, the most used experts in what the working room leaves."""
     from train.experts import Experts, read_profile
     c = job.cfg
     t0 = time.time()
     experts = Experts(c["base"], max_tokens=max(c["batch_tokens"], c["max_len"]))
-    model = FlashNext(pack, experts, split, torch.bfloat16, lora)
-    torch.cuda.empty_cache()
-    reserve = (c["vram_reserve_mib"] or working_room_mib(max(c["batch_tokens"], c["max_len"]))) << 20
     devices = list(range(torch.cuda.device_count()))
+    model = FlashNext(pack, experts, [torch.device("cuda", d) for d in devices], torch.bfloat16, lora)
+    torch.cuda.empty_cache()
+    reserve = (c["vram_reserve_mib"] or working_room_mib(share_tokens(c["batch_tokens"], c["max_len"], len(devices)))) << 20
     budgets = [max(0, torch.cuda.mem_get_info(d)[0] - reserve) for d in devices]
     if c["expert_profile"]:
         order = read_profile(c["expert_profile"], pack.cfg.n_layers, pack.cfg.n_expert)
@@ -396,10 +394,15 @@ def cards(job: Job, pack: Pack, lora: Lora, split: list[torch.device]) -> FlashN
     return model
 
 
+def share_tokens(batch_tokens: int, max_len: int, n: int) -> int:
+    """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole."""
+    return max([max_len] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, 65)])
+
+
 def working_room_mib(tokens: int) -> int:
-    """VRAM a card keeps for the activations of a micro-batch, the LoRA with its optimizer and the experts' calls: measured 2,490 MiB at
-    1,024 tokens, 3,500 at 2,048 and 6,330 at 4,096, and some to spare."""
-    return 2000 + tokens * 5 // 4
+    """VRAM a card keeps for the activations of its share of a micro-batch, the LoRA with its optimizer and the experts' calls. Measured: the
+    dense part 2,150 MiB at 2,048 tokens, the experts' buffers 450; 2,300 and 4,050 free were too few for 2,730 and 4,608."""
+    return 1500 + tokens * 5 // 4
 
 
 def main() -> int:

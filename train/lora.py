@@ -53,10 +53,11 @@ class Lora:
             return None
         x = x.float()
         if self.dropout > 0 and self.drop_key is not None:
-            seed = (self.drop_key * 1009 + layer * 16 + (ATTENTION + GDN).index(name)) & (2 ** 63 - 1)
+            seed = ((self.drop_key * 1009 + layer * 16 + (ATTENTION + GDN).index(name)) * 8 + (x.device.index or 0)) & (2 ** 63 - 1)
             draw = torch.Generator(x.device).manual_seed(seed)
             x = x * (torch.rand(x.shape, generator=draw, device=x.device) >= self.dropout) / (1 - self.dropout)
-        return (x @ ab[0].T) @ ab[1].T * self.scale
+        a, b = (t.to(x.device) for t in ab)                                         # the gradient comes back to where the weight lives
+        return (x @ a.T) @ b.T * self.scale
 
     def parameters(self) -> list[torch.Tensor]:
         return [t for ab in self.p.values() for t in ab]

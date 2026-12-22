@@ -104,7 +104,7 @@ def models():
     pack = TinyPack(m, c)
     split = ["cpu"] * c.num_hidden_layers
     lora = Lora(pack.cfg, split, 4, 8, seed=5)
-    return m, FlashNext(pack, TinyExperts(pack, group=5), split, torch.float32, lora), lora
+    return m, FlashNext(pack, TinyExperts(pack, group=5), ["cpu", "cpu"], torch.float32, lora), lora
 
 
 def batch(rows):
@@ -177,9 +177,26 @@ def test_dropout_repeats_in_the_second_pass(models):
         for t in lora.parameters():
             t.add_(0.01)
     keep = []
-    h = mine.forward(b, keep)
-    again = mine.forward(b)
+    (h,), (again,) = mine.forward(b, keep), mine.forward(b)
     assert torch.equal(h, again)
     lora.drop_key = 12
-    assert not torch.equal(h, mine.forward(b))
+    assert not torch.equal(h, mine.forward(b)[0])
     lora.dropout, lora.drop_key = 0.0, None
+
+
+def test_parts_change_nothing(models):
+    """One card or two: the same loss, token rows and gradients, also with fewer rows than cards."""
+    _, two, lora = models
+    one = FlashNext(two.pack, two.experts, ["cpu"], torch.float32, lora)
+    g = torch.Generator().manual_seed(2)
+    for lengths in ((50, 44, 20, 9, 3), (40,)):
+        b, seen = batch([torch.randint(0, 300, (n,), generator=g) for n in lengths]), []
+        for m in (one, two):
+            for t in lora.parameters():
+                t.grad = None
+            total = m.step(b, 1.0)
+            seen.append((total, m.losses(m.forward(b), b, top=True)[2], [t.grad.clone() for t in lora.parameters()]))
+        assert seen[0][0] == pytest.approx(seen[1][0], rel=1e-6)
+        torch.testing.assert_close(seen[0][1][0], seen[1][1][0], atol=1e-4, rtol=1e-4)
+        for x, y in zip(seen[0][2], seen[1][2]):
+            assert torch.linalg.norm(x - y) <= 1e-3 * torch.linalg.norm(x) + 1e-6
