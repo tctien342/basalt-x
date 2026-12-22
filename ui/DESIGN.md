@@ -32,7 +32,7 @@ the kit. Look at both before writing a page.
   panels scroll. The same picture runs behind every page (`src/scene`), dim where people read and edit.
 - Every frame is a `.hud` plate: square, thin line, bright corners. What floats above the page is `.hud-solid`.
 - The picture is data, never decoration alone: the blocks are the sampled experts in the colour of their card, a slab a layer, the wind
-  over them has the colours of the slots at work (`s0`-`s3`, also its mark and its line), broad while it reads, fine while it writes. An idle engine is still. Every fact in it is also written beside it.
+  over them has the colours of the slots at work (`s0`-`s3`, also its mark and its line), broad while it reads, fine while it writes. An idle engine keeps a light breeze. Every fact in it is also written beside it.
 - WebGL without a library. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
 
 ## Words

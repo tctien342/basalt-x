@@ -2,7 +2,7 @@
  * The engine drawn in 3D from its live readings (WebGL 2, no library). The sampled experts are glass blocks standing apart in
  * a matrix, one square a layer, first layer at the left: the colour is the place an expert lives in; the more it was used lately,
  * the brighter and denser its block. Each slot that reads or generates adds its colour to a wind that sweeps through the matrix from
- * left to right: broad and fast while it reads, fine while it writes.
+ * left to right: broad and fast while it reads, fine while it writes. With nothing to do a light breeze is left.
  */
 export interface Stream { mode: "off" | "read" | "write"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData { tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; live: boolean }
@@ -21,7 +21,7 @@ vec3 view(vec3 p) { p -= uEye; return vec3(dot(p, uRight), dot(p, uUp), dot(p, u
 vec2 screen(vec3 v) { return uCentre + uFocal * vec2(v.x, -v.y) / max(v.z, .5); }
 vec4 clip(vec2 px, float z) { return vec4(px.x / uSize.x * 2. - 1., 1. - px.y / uSize.y * 2., 1.05 - 4.1 / z, 1.) * z; }   // near 2, far 80
 const vec4 OUT = vec4(2., 2., 2., 1.);
-const int N = ${SLOTS}; uniform vec4 uSlot[N]; uniform vec3 uHue[N];   // slot: phase, density, strength, 1 reads / 2 writes
+const int N = ${SLOTS}; uniform vec4 uSlot[N]; uniform vec3 uHue[N];   // slot: phase, density, strength, 1 reads / 2 writes / 3 breeze
 `
 const BLOCK_VS = `${COMMON}
 layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec2 tierHeat;
@@ -31,12 +31,12 @@ void main() {
   vec3 w = at + corner * uHalf, v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
   float x = at.x / ${LENGTH.toFixed(1)} + .5, sum = 0.; vec3 tint = vec3(0.);
   for (int i = 0; i < N; i++) {
-    if (uSlot[i].w < .5) continue;
+    if (uSlot[i].w < .5 || uSlot[i].w > 2.5) continue;
     float d = x - fract(uSlot[i].x * (uSlot[i].w < 1.5 ? 1.6 : 2.4) + float(i) * .27) * 1.6 + .3, g = exp(-d * d * 120.) * uSlot[i].z * .5;
     sum += g; tint += g * uHue[i];
   }
   vec3 c = uTier[int(tierHeat.x)]; c = mix(vec3(dot(c, vec3(.33))), c, .2 + .8 * uLive);
-  vc = vec4(c, pow(tierHeat.y, 1.5) * (.2 + .8 * uLive)); vg = vec4(tint / max(sum, 1e-3), min(sum, .8));
+  vc = vec4(c, (.1 + .9 * pow(tierHeat.y, 1.2)) * (.2 + .8 * uLive)); vg = vec4(tint / max(sum, 1e-3), min(sum, .8));
 }`
 const BLOCK_FS = `#version 300 es
 precision highp float; in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight; uniform vec3 uEye;
@@ -46,11 +46,11 @@ void main() {
   float lit = max(dot(n, l), 0.), rim = pow(1. - max(dot(n, e), 0.), 3.), spec = pow(max(dot(reflect(-l, n), e), 0.), 24.);
   vec3 q = abs(vl) * (1. - abs(n)); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), edge = smoothstep(.88 - aa, .91 + aa, m);
   vec3 hue = mix(vc.rgb, vg.rgb, vg.a); float glow = vc.a + vg.a * .7;
-  vec3 dark = hue * (.07 + .2 * lit + .1 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.16 + .75 * glow);
+  vec3 dark = hue * (.16 + .32 * lit + .16 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.4 + .7 * glow);
   vec3 pale = mix(vec3(.97), hue, .22 + .7 * min(glow, 1.)) * (.74 + .3 * lit) - edge * .1 * (1. - hue);
-  float a = mix(.16 + .5 * min(glow, 1.), .3 + .55 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
+  float a = mix(.22 + .5 * min(glow, 1.), .3 + .55 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
   // premultiplied; on the dark page the glow comes on top of what the block covers
-  o = vec4(mix(dark, pale, uLight) * a + hue * glow * .22 * (1. - uLight), a);
+  o = vec4(mix(dark, pale, uLight) * a + hue * glow * .3 * (1. - uLight), a);
 }`
 
 const WIND_VS = `${COMMON}
@@ -58,10 +58,10 @@ layout(location=0) in vec2 q; layout(location=1) in vec4 seed;   // q: side, pla
 uniform vec3 uGust[6]; uniform float uWidth, uTime;
 out vec2 vq; out vec4 vc;
 vec3 path(float u, float slot, float turn, float lift) {
-  float x = mix(-17., 19., u), near = exp(-x * x / 60.);
+  float x = mix(-23., 23., u), near = exp(-x * x / 45.);
   // drawn together where it goes through the matrix, loose before and after
   float a = turn + slot * 1.3 + u * 2.6 + uTime * .04 + sin(u * 6. + uTime * .5 + turn) * .25;
-  float r = mix(${(SIDE * 1.25).toFixed(2)}, ${(SIDE * 0.2).toFixed(2)}, near) + lift * mix(3.2, 3., near) + sin(u * 14. - uTime * 1.1 + turn * 3.) * .22;
+  float r = mix(${(SIDE * 0.9).toFixed(2)}, ${(SIDE * 0.15).toFixed(2)}, near) + lift * mix(4.6, 4.2, near) + sin(u * 14. - uTime * 1.1 + turn * 3.) * .22;
   return vec3(x, sin(a) * r * .82 + sin(u * 5. + uTime * .3 + slot) * .5, cos(a) * r);
 }
 void main() {
@@ -70,11 +70,11 @@ void main() {
   float len = (read ? .2 : .14) * (.5 + g), u = clamp(head - len * (1. - q.y), 0., 1.);
   vec3 v = view(path(u, seed.x, seed.z, seed.w)), v2 = view(path(u + .006, seed.x, seed.z, seed.w)); vec2 p = screen(v), d = screen(v2) - p;
   d /= max(length(d), .001);
-  float w = uWidth * (read ? 1.3 : .95) * (.4 + 1.3 * g * g) * clamp(uFocal / max(v.z, .5) / 34., .5, 2.4);
+  float w = uWidth * (read ? 1.3 : .95) * (.4 + 1.3 * g * g) * clamp(uFocal / max(v.z, .5) / 34., .7, 2.4);
   gl_Position = s.w > .5 && h < s.y && v.z > 2. ? clip(p + vec2(-d.y, d.x) * q.x * w * 3., v.z) : OUT;
   // most of the wind has the slot's colour; some of it picks up the others
   vec3 c = mix(uHue[i], uGust[int(g * 5.99)], fract(h * 7.) > .5 ? .75 : .1);
-  vq = q; vc = vec4(c, smoothstep(0., .18, u) * (1. - smoothstep(.75, 1., u)) * s.z * (.35 + .65 * g));
+  vq = q; vc = vec4(c, smoothstep(0., .07, u) * (1. - smoothstep(.85, 1., u)) * s.z * (.5 + .5 * g));
 }`
 const WIND_FS = `#version 300 es
 precision highp float; in vec2 vq; in vec4 vc; out vec4 o; uniform float uLight;
@@ -158,7 +158,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   let rnd = 7
   const random = () => (rnd = (rnd * 16807) % 2147483647) / 2147483647
   const seeds = new Float32Array(SLOTS * RIBBONS * 4)
-  for (let i = 0; i < SLOTS * RIBBONS; i++) seeds.set([Math.floor(i / RIBBONS), ((i % RIBBONS) + random()) / RIBBONS, random() * 6.283, random() ** 1.6], i * 4)
+  for (let i = 0; i < SLOTS * RIBBONS; i++) seeds.set([Math.floor(i / RIBBONS), ((i % RIBBONS) + random()) / RIBBONS, random() * 6.283, random()], i * 4)
   const ribbon = new Float32Array(Array.from({ length: BENDS + 1 }, (_, i) => [-1, i / BENDS, 1, i / BENDS]).flat())
   const windVao = vao(() => { attr(buffer(ribbon), 0, 2, 0); attr(buffer(seeds), 1, 4, 1) })
   const lineData = lines(), lineVao = vao(() => attr(buffer(lineData), 0, 4, 0))
@@ -200,10 +200,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const up: V3 = [right[1] * fwd[2] - right[2] * fwd[1], right[2] * fwd[0] - right[0] * fwd[2], right[0] * fwd[1] - right[1] * fwd[0]]
     const focal = D * Math.min(place.w / 13.5, place.h / 9.2)
 
+    const resting = data.live && data.streams.every((s) => s.mode === "off")
     for (let i = 0; i < SLOTS; i++) {
-      const s = data.streams[i], on = s && s.mode !== "off", k = i * 4
-      slot[k + 2] += ((on ? 1 : 0) - slot[k + 2]) * ease
-      if (on) { slot[k + 3] = s.mode === "read" ? 1 : 2; slot[k + 1] = 0.5 + 0.5 * s.rate } else if (slot[k + 2] < 0.02) slot[k + 3] = 0
+      const s = data.streams[i], on = s && s.mode !== "off", breeze = resting && !!s, k = i * 4
+      slot[k + 2] += ((on ? 1 : breeze ? 0.55 : 0) - slot[k + 2]) * ease
+      if (breeze) { slot[k + 3] = 3; slot[k + 1] = 0.3 } else if (on) { slot[k + 3] = s.mode === "read" ? 1 : 2; slot[k + 1] = 0.5 + 0.5 * s.rate } else if (slot[k + 2] < 0.02) slot[k + 3] = 0
       slot[k] = (slot[k] + dt * (slot[k + 3] === 1 ? 0.12 + 0.12 * (s?.rate ?? 0) : 0.06 + 0.08 * (s?.rate ?? 0))) % 100
     }
     for (let i = 0; i < count; i++) { const k = (count - 1 - i) * 2; state[k] = data.tier[i] ?? 0; state[k + 1] += ((data.heat[i] ?? 0) - state[k + 1]) * ease }
