@@ -1,0 +1,4 @@
+# bun test configuration: Testing Library renders into happy-dom globals,
+# registered once before every test file (src/test-setup.ts).
+[test]
+preload = ["./src/test-setup.ts"]

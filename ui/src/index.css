@@ -1,0 +1,114 @@
+/* The one source of design tokens (see ui/DESIGN.md). Colour means data or state; everything else is neutral. */
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@font-face { font-family: "Geist"; src: url("/fonts/geist-latin-wght.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+@font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono-latin-wght.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
+
+:root {
+  color-scheme: dark;
+  --bg: oklch(0.165 0.004 60);
+  --surface: oklch(0.205 0.005 60);
+  --raised: oklch(0.25 0.006 60);
+  --hover: oklch(0.232 0.006 60);
+  --line: oklch(0.285 0.006 60);
+  --line-strong: oklch(0.39 0.008 60);
+  --fg: oklch(0.955 0.004 80);
+  --fg-2: oklch(0.79 0.007 75);
+  --fg-3: oklch(0.665 0.009 70);
+  --solid: oklch(0.94 0.005 80);
+  --on-solid: oklch(0.19 0.005 60);
+  --ember: oklch(0.755 0.155 50);
+  --read: oklch(0.735 0.115 245);
+  --gpu0: oklch(0.73 0.1 190);
+  --gpu1: oklch(0.7 0.12 300);
+  --ram: oklch(0.8 0.12 95);
+  --ok: oklch(0.77 0.14 152);
+  --warn: oklch(0.82 0.135 88);
+  --err: oklch(0.715 0.165 18);
+  --shadow: 0 12px 32px oklch(0 0 0 / 0.45), 0 2px 6px oklch(0 0 0 / 0.3);
+}
+[data-theme="light"] {
+  color-scheme: light;
+  --bg: oklch(0.972 0.003 80);
+  --surface: oklch(1 0 0);
+  --raised: oklch(0.95 0.004 80);
+  --hover: oklch(0.968 0.004 80);
+  --line: oklch(0.905 0.005 80);
+  --line-strong: oklch(0.8 0.007 80);
+  --fg: oklch(0.225 0.006 60);
+  --fg-2: oklch(0.415 0.008 60);
+  --fg-3: oklch(0.515 0.009 60);
+  --solid: oklch(0.25 0.006 60);
+  --on-solid: oklch(0.985 0.002 80);
+  --ember: oklch(0.585 0.165 42);
+  --read: oklch(0.52 0.14 250);
+  --gpu0: oklch(0.53 0.09 195);
+  --gpu1: oklch(0.52 0.15 300);
+  --ram: oklch(0.56 0.11 85);
+  --ok: oklch(0.5 0.12 152);
+  --warn: oklch(0.53 0.11 75);
+  --err: oklch(0.54 0.19 22);
+  --shadow: 0 12px 32px oklch(0.3 0.01 60 / 0.16), 0 2px 6px oklch(0.3 0.01 60 / 0.08);
+}
+
+@theme inline {
+  --color-*: initial;
+  --color-transparent: transparent;
+  --color-current: currentColor;
+  --color-bg: var(--bg);
+  --color-surface: var(--surface);
+  --color-raised: var(--raised);
+  --color-hover: var(--hover);
+  --color-line: var(--line);
+  --color-line-strong: var(--line-strong);
+  --color-fg: var(--fg);
+  --color-fg-2: var(--fg-2);
+  --color-fg-3: var(--fg-3);
+  --color-solid: var(--solid);
+  --color-on-solid: var(--on-solid);
+  --color-ember: var(--ember);
+  --color-read: var(--read);
+  --color-gpu0: var(--gpu0);
+  --color-gpu1: var(--gpu1);
+  --color-ram: var(--ram);
+  --color-ok: var(--ok);
+  --color-warn: var(--warn);
+  --color-err: var(--err);
+  --font-sans: "Geist", ui-sans-serif, system-ui, sans-serif;
+  --font-mono: "Geist Mono", ui-monospace, SFMono-Regular, Menlo, monospace;
+  /* 12 is the smallest text in the app */
+  --text-*: initial;
+  --text-xs: 0.75rem;     --text-xs--line-height: 1.125rem;
+  --text-sm: 0.8125rem;   --text-sm--line-height: 1.25rem;
+  --text-base: 0.875rem;  --text-base--line-height: 1.375rem;
+  --text-lg: 1rem;        --text-lg--line-height: 1.5rem;
+  --text-xl: 1.25rem;     --text-xl--line-height: 1.625rem;
+  --text-3xl: 1.75rem;    --text-3xl--line-height: 2.125rem;
+  --radius-*: initial;
+  --radius-sm: 5px;
+  --radius-md: 7px;
+  --radius-lg: 10px;
+  --radius-full: 999px;
+  --shadow-*: initial;
+  --shadow-float: var(--shadow);
+}
+
+@layer base {
+  * { border-color: var(--line); }
+  html, body, #root { height: 100%; }
+  body { background: var(--bg); color: var(--fg); font-family: var(--font-sans); font-size: 0.875rem; line-height: 1.375rem; -webkit-font-smoothing: antialiased; font-feature-settings: "ss01"; }
+  button, [role="button"], select, summary { cursor: pointer; }
+  :disabled { cursor: not-allowed; }
+  :focus-visible { outline: 2px solid var(--ember); outline-offset: 2px; }
+  ::selection { background: color-mix(in oklab, var(--ember) 32%, transparent); }
+  * { scrollbar-width: thin; scrollbar-color: var(--line-strong) transparent; }
+  mark { background: color-mix(in oklab, var(--warn) 30%, transparent); color: inherit; border-radius: 2px; }
+}
+@utility num { font-variant-numeric: tabular-nums; }
+@utility pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+@keyframes pulse-dot { 50% { opacity: 0.55; } }
+
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}

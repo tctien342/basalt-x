@@ -1,0 +1,65 @@
+import { useId, useState } from "react"
+import { cn } from "cn"
+
+export interface Series { label: string; values: (number | null)[]; color: string }
+
+const W = 600
+const niceTop = (v: number) => {
+  if (v <= 0) return 1
+  const p = 10 ** Math.floor(Math.log10(v))
+  return (([1, 1.5, 2, 3, 4, 5, 8, 10].find((s) => s * p >= v * 1.05) ?? 10) * p)
+}
+
+/**
+ * Lines over the last seconds, newest at the right. One unit per chart: measures with different scales get a chart each.
+ * `top` fixes the axis (100 for a percentage).
+ */
+export function TimeChart({ series, format, height = 132, top, area = true, label, stepSeconds = 1 }: {
+  series: Series[]; format(v: number): string; height?: number; top?: number; area?: boolean; label: string; stepSeconds?: number
+}) {
+  const id = useId(), [at, setAt] = useState<number | null>(null)
+  const n = Math.max(2, ...series.map((s) => s.values.length))
+  const max = top ?? niceTop(Math.max(0, ...series.flatMap((s) => s.values.map((v) => v ?? 0))))
+  const x = (i: number, len: number) => ((i + n - len) / (n - 1)) * W, y = (v: number) => height - (Math.min(v, max) / max) * (height - 2) - 1
+  const path = (s: Series) => {
+    let d = "", pen = false
+    s.values.forEach((v, i) => { if (v == null) { pen = false; return } d += `${pen ? "L" : "M"}${x(i, s.values.length).toFixed(1)} ${y(v).toFixed(1)}`; pen = true })
+    return d
+  }
+  const ago = at === null ? 0 : (n - 1 - at) * stepSeconds
+  return (
+    <figure className="min-w-0">
+      <div className="flex gap-2">
+        <div className="relative min-w-0 flex-1" style={{ height }}
+          onPointerMove={(e) => { const r = e.currentTarget.getBoundingClientRect(); setAt(Math.max(0, Math.min(n - 1, Math.round(((e.clientX - r.left) / r.width) * (n - 1))))) }}
+          onPointerLeave={() => setAt(null)}>
+          <svg role="img" aria-label={label} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
+            {[0, 0.5, 1].map((g) => <line key={g} x1="0" x2={W} y1={y(max * g)} y2={y(max * g)} stroke="var(--line)" vectorEffect="non-scaling-stroke" />)}
+            {series.map((s, i) => {
+              const d = path(s)
+              return (
+                <g key={s.label}>
+                  {area && d && !s.values.includes(null) ? (
+                    <>
+                      <linearGradient id={`${id}${i}`} x1="0" x2="0" y1="0" y2="1"><stop offset="0" stopColor={s.color} stopOpacity="0.22" /><stop offset="1" stopColor={s.color} stopOpacity="0" /></linearGradient>
+                      <path d={`${d}L${W} ${height}L${x(0, s.values.length)} ${height}Z`} fill={`url(#${id}${i})`} />
+                    </>
+                  ) : null}
+                  <path d={d} fill="none" stroke={s.color} strokeWidth="1.75" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                </g>
+              )
+            })}
+            {at !== null ? <line x1={x(at, n)} x2={x(at, n)} y1="0" y2={height} stroke="var(--fg-3)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" /> : null}
+          </svg>
+          {at !== null ? (
+            <div className={cn("pointer-events-none absolute top-1 z-10 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs whitespace-nowrap shadow-float", at > n / 2 ? "-translate-x-full" : "")} style={{ left: `calc(${(at / (n - 1)) * 100}% + ${at > n / 2 ? -8 : 8}px)` }}>
+              <p className="text-fg-3">{ago === 0 ? "Now" : `${ago} s ago`}</p>
+              {series.map((s) => { const v = s.values[at - (n - s.values.length)]; return <p key={s.label} className="num flex items-center gap-1.5"><i className="size-2 rounded-xs" style={{ background: s.color }} />{series.length > 1 ? `${s.label} ` : ""}{v == null ? "No reading" : format(v)}</p> })}
+            </div>
+          ) : null}
+        </div>
+        <div aria-hidden="true" className="num flex w-9 flex-col justify-between text-xs leading-none text-fg-3"><span>{format(max).replace(/ .*/, "")}</span><span>{format(max / 2).replace(/ .*/, "")}</span><span>0</span></div>
+      </div>
+    </figure>
+  )
+}

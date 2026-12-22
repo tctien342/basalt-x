@@ -1,0 +1,50 @@
+# Basalt-X console: design rules
+
+One operator watches and steers an inference engine all day, often with several agents running. The interface is quiet and
+exact: the data is the loudest thing on the screen. `src/features/overview` is the model to follow; `src/components/ui` is
+the kit. Look at both before writing a page.
+
+## Colour means something
+- Everything that is not data or state is neutral: `bg`, `surface`, `raised`, `hover`, `line`, `line-strong`, `fg`, `fg-2`
+  (supporting), `fg-3` (captions). Selection is `bg-raised`, the main action is `bg-solid`. There is no accent colour on buttons,
+  links, headings or borders.
+- `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `ok`, `warn`, `err` = state.
+  Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
+- Only these tokens exist; no raw hex, no `dark:` variants. Both themes come from `index.css`. Check both.
+
+## Type
+- Geist for everything, `font-mono` only for code, ids that people copy, and raw JSON. Numbers use `num` (tabular).
+- Sizes: `text-xs` 12 (badges, axis), `text-sm` 13 (captions, tables), `text-base` 14 (default), `text-lg` 16, `text-xl` 20 (page
+  title), `text-3xl` 28 (readings). Nothing smaller than 12. Weights 400, 500, 600.
+- Sentence case. No uppercase labels, no letter spacing tricks, no `01 /` numbers, no emoji.
+
+## Structure
+- `Page` gives the title, one line, the actions. One `primary` button per page at most.
+- `Panel` is the only frame. Never a box in a box: inside a panel use space, `divide-y divide-line`, or a heading.
+- Space 4, 8, 12, 16, 24. Panels have 16 padding and 16 between them.
+- A list with a reader fills the window (`Page fill`), each column scrolls by itself. Below 768 px the list and the reader are
+  two steps with a visible way back, driven by the route, so the browser's Back works.
+- Text never gets cut where the reader needs it: wrap, or truncate only names that are readable in full elsewhere.
+- Nothing scrolls sideways at 390 px except a table inside its own scroller.
+
+## Words
+- Name things as the operator does: "Prompt from cache", not "prefix hit rate". Units always shown. Missing is "–" (`lib/format`).
+- Buttons say what happens ("Delete alias"). The same action keeps its name through the dialog and the message after it.
+- Errors say what happened and what to do. Empty lists say why they are empty and offer the next step (`Empty`).
+- English, plain, short. No exclamation marks.
+
+## Behaviour
+- Every view has its loading (`Skeleton`), empty, error and stale state. A refresh never blanks what is already shown.
+- Saved, deleted, copied: `toast`, with Undo when the server can undo. Not undoable: `Confirm`. Forms: `Sheet`, or in place.
+- Unsaved text is never lost without asking.
+- Real elements: `button`, `a`/`Link`, `label` + `Field`, `table`. Everything works by keyboard, focus is visible, icon buttons have
+  a `label`. Touch targets are at least 28 px high, 36 px for main controls.
+- State that someone would want to link or come back to is in the route.
+- Motion only explains change (120-200 ms) and respects reduced motion.
+
+## Code
+- `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.
+- Live engine data comes from `useEngine()`. Other feeds use `usePoll`; no component makes its own interval.
+- Logic that can be tested without React lives in its own `.ts` with tests beside it. Test behaviour that could break; not markup.
+- No new dependency, no state library, no wrapper for one use.
+- The build is flat files under `/web/` with hash routes, because the bridge serves only that (`serve/handler.py`).

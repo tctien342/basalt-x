@@ -1,0 +1,27 @@
+import { cn } from "cn"
+
+export interface MeterPart { label: string; value: number; className: string }
+
+/** Parts of one total as a bar. `label` says the reading in words for screen readers. */
+export function Meter({ parts, total, label, className }: { parts: MeterPart[]; total: number; label: string; className?: string }) {
+  return (
+    <div role="img" aria-label={label} className={cn("flex h-1.5 gap-px overflow-hidden rounded-full bg-raised", className)}>
+      {parts.map((p) => p.value > 0 && total > 0 ? (
+        <div key={p.label} className={cn("h-full min-w-0.5 transition-[width] duration-500", p.className)} style={{ width: `${Math.min(100, (p.value / total) * 100)}%` }} />
+      ) : null)}
+    </div>
+  )
+}
+
+export function Legend({ items }: { items: { label: string; value?: string; className: string }[] }) {
+  return (
+    <ul className="flex flex-wrap gap-x-4 gap-y-1 text-sm text-fg-2">
+      {items.map((i) => (
+        <li key={i.label} className="flex items-center gap-1.5">
+          <i aria-hidden="true" className={cn("size-2 rounded-xs", i.className)} />
+          {i.label}{i.value ? <span className="num text-fg">{i.value}</span> : null}
+        </li>
+      ))}
+    </ul>
+  )
+}

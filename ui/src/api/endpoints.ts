@@ -1,0 +1,107 @@
+/**
+ * URL builders for every bridge route the console reads (serve/handler*.py,
+ * serve/notes_api.py, serve/api/lora.py, serve/api/skills.py). Pure functions —
+ * the client tests pin the exact URL shape of each family, so a route change
+ * lands here and nowhere else.
+ *
+ * The vanilla console fetches relative paths ("metrics", "api/logs?...") which
+ * resolve against the page root; the SPA keeps the same targets as root-absolute
+ * paths (the handler serves pages and API from one root).
+ */
+
+export type QueryValue = string | number | boolean | undefined | null
+
+/** Append `?a=b&c=d`, skipping undefined/null/"" and encoding like the vanilla URLSearchParams use. */
+export function withQuery(path: string, query: Record<string, QueryValue> = {}): string {
+  const qs = new URLSearchParams()
+  for (const [key, value] of Object.entries(query)) {
+    if (value === undefined || value === null || value === "") continue
+    qs.set(key, String(value))
+  }
+  const suffix = qs.toString()
+  return suffix ? `${path}?${suffix}` : path
+}
+
+export const url = {
+  metrics: (query: { model?: string } = {}) => withQuery("/metrics", { model: query.model }),
+  slots: () => "/slots",
+  logs: (query: { after?: number; limit?: number } = {}) => withQuery("/api/logs", { after: query.after, limit: query.limit }),
+  health: () => "/health",
+  models: () => "/v1/models",
+  props: () => "/props",
+  monitor: (query: { id?: string | number } = {}) => withQuery("/api/monitor", { id: query.id }),
+  monitorClear: () => "/api/monitor/clear",
+  stateStream: () => "/api/state/stream",
+  logsStream: (query: { after?: number; instance?: string | number } = {}) =>
+    withQuery("/api/logs/stream", query),
+
+  notes: {
+    list: (query: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string } = {}) =>
+      withQuery("/notes/list", {
+        limit: query.limit,
+        offset: query.offset,
+        category: query.category,
+        q: query.q,
+        deleted: query.deleted === undefined ? undefined : query.deleted ? "1" : undefined,
+        sort: query.sort,
+      }),
+    note: (id: string) => withQuery("/notes/note", { id }),
+    overview: () => "/notes/overview",
+    stamp: () => "/notes/stamp",
+    global: () => "/notes/global",
+    batch: (id: string) => withQuery("/notes/batch", { id }),
+    inbox: (query: { limit?: number; offset?: number } = {}) =>
+      withQuery("/notes/inbox", { limit: query.limit, offset: query.offset }),
+    create: () => "/notes/create",
+    edit: () => "/notes/edit",
+    delete: () => "/notes/delete",
+    restore: () => "/notes/restore",
+    revert: () => "/notes/revert",
+    undo: () => "/notes/undo",
+    inboxRestore: () => "/notes/inbox/restore",
+    inboxDismiss: () => "/notes/inbox/dismiss",
+    dreamLog: (query: { limit?: number } = {}) => withQuery("/notes/dream/log", { limit: query.limit }),
+    dreamRun: () => "/notes/dream/run",
+    dreamCancel: () => "/notes/dream/cancel",
+  },
+
+  lora: {
+    list: () => "/v1/lora",
+    check: () => "/v1/lora/check",
+    add: () => "/v1/lora/add",
+    /** GET/POST per adapter op: `/v1/lora/<id>/(update|load|unload)` (serve/api/lora.py ADAPTER). */
+    adapter: (id: string, verb: "update" | "load" | "unload") => `/v1/lora/${encodeURIComponent(id)}/${verb}`,
+    aliases: () => "/v1/lora/aliases",
+    aliasValidate: () => "/v1/lora/aliases/validate",
+    aliasTestPrompts: () => "/v1/lora/aliases/test-prompts",
+    /** POST to create (no name) or update: `/v1/lora/aliases[/<name>]`. */
+    alias: (name?: string) => (name === undefined ? "/v1/lora/aliases" : `/v1/lora/aliases/${encodeURIComponent(name)}`),
+    aliasDelete: (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}/delete`,
+  },
+
+  skills: {
+    list: () => "/v1/skills",
+    skill: (id: string) => `/v1/skills/${encodeURIComponent(id)}`,
+    search: (query: { q: string; limit?: number }) => withQuery("/v1/skills/search", { q: query.q, limit: query.limit }),
+    update: (id: string) => `/v1/skills/${encodeURIComponent(id)}/update`,
+    remove: (id: string) => `/v1/skills/${encodeURIComponent(id)}/delete`,
+  },
+
+  control: {
+    load: () => "/v1/load",
+    unload: () => "/v1/unload",
+    sleep: () => "/sleep",
+    wake: () => "/wake",
+    pricing: () => "/api/pricing",
+    totalsReset: () => "/api/totals-reset",
+    cacheClear: () => "/v1/cache/clear",
+    monitorClear: () => "/api/monitor/clear",
+    trace: () => "/v1/trace",
+    vram: () => "/v1/vram",
+    answerNow: () => "/v1/answer_now",
+  },
+
+  chat: {
+    completions: () => "/v1/chat/completions",
+  },
+} as const

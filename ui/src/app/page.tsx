@@ -1,0 +1,21 @@
+import type { ReactNode } from "react"
+import { cn } from "cn"
+
+/**
+ * A page: title, one line about it, its actions, then the content. `fill` pages (lists with a reader) use the window's
+ * height and scroll inside; the others scroll as a whole.
+ */
+export function Page({ title, note, actions, children, fill = false, className }: {
+  title: string; note?: ReactNode; actions?: ReactNode; children: ReactNode; fill?: boolean; className?: string
+}) {
+  return (
+    <div className={cn("mx-auto flex w-full max-w-440 flex-col px-4 pt-4 pb-5 md:px-6 md:pt-5", fill ? "h-full min-h-0" : "min-h-full")}>
+      <header className="mb-4 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
+        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        {note ? <div className="min-w-0 text-base text-fg-3">{note}</div> : null}
+        {actions ? <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div> : null}
+      </header>
+      <div className={cn("min-w-0", fill && "min-h-0 flex-1", className)}>{children}</div>
+    </div>
+  )
+}

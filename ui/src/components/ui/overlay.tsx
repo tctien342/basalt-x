@@ -1,0 +1,93 @@
+import { useState, type ReactNode } from "react"
+import { IconX } from "@tabler/icons-react"
+import { cn } from "cn"
+import { Dialog, DropdownMenu } from "radix-ui"
+
+import { Button, IconButton } from "./button"
+
+const scrim = "fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] animate-in fade-in-0 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
+
+interface OverlayProps { open: boolean; onOpenChange(open: boolean): void; title: ReactNode; description?: ReactNode; children?: ReactNode; footer?: ReactNode; className?: string }
+
+function Head({ title, description }: Pick<OverlayProps, "title" | "description">) {
+  return (
+    <header className="flex items-start gap-3 px-5 pt-4 pb-3">
+      <div className="min-w-0 flex-1">
+        <Dialog.Title className="text-lg font-semibold text-balance">{title}</Dialog.Title>
+        {description ? <Dialog.Description className="mt-0.5 text-sm text-pretty text-fg-3">{description}</Dialog.Description> : null}
+      </div>
+      <Dialog.Close asChild><IconButton label="Close" size="sm" className="-mr-1.5"><IconX /></IconButton></Dialog.Close>
+    </header>
+  )
+}
+
+/** A panel from the right, for forms and detail that belong to the page behind it. */
+export function Sheet({ open, onOpenChange, title, description, children, footer, className }: OverlayProps) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={scrim} />
+        <Dialog.Content aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
+          <Head title={title} description={description} />
+          <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
+          {footer ? <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer> : null}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+export function Modal({ open, onOpenChange, title, description, children, footer, className }: OverlayProps) {
+  return (
+    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+      <Dialog.Portal>
+        <Dialog.Overlay className={scrim} />
+        <Dialog.Content aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col rounded-lg border border-line bg-surface shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
+          <Head title={title} description={description} />
+          {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
+          {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}
+        </Dialog.Content>
+      </Dialog.Portal>
+    </Dialog.Root>
+  )
+}
+
+/** Asks before something that cannot simply be undone. `action` names the act ("Delete alias"), never "OK". */
+export function Confirm({ open, onOpenChange, title, description, action, danger = true, onConfirm }: {
+  open: boolean; onOpenChange(open: boolean): void; title: ReactNode; description: ReactNode; action: string; danger?: boolean
+  /** Rejecting keeps the dialog open and shows the message. */
+  onConfirm(): void | Promise<unknown>
+}) {
+  const [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const run = async () => {
+    setBusy(true); setError("")
+    try { await onConfirm(); onOpenChange(false) } catch (e) { setError(e instanceof Error ? e.message : String(e)) } finally { setBusy(false) }
+  }
+  return (
+    <Modal open={open} onOpenChange={(o) => { if (!busy) { setError(""); onOpenChange(o) } }} title={title} description={description}
+      footer={<><Button onClick={() => onOpenChange(false)} disabled={busy}>Cancel</Button><Button variant={danger ? "danger" : "primary"} onClick={() => void run()} disabled={busy}>{action}</Button></>}>
+      {error ? <p role="alert" className="text-sm text-err">{error}</p> : null}
+    </Modal>
+  )
+}
+
+export interface MenuItem { label: ReactNode; icon?: ReactNode; onSelect(): void; danger?: boolean; disabled?: boolean; hint?: ReactNode }
+
+/** Actions behind one trigger. `null` in items draws a line. */
+export function Menu({ trigger, items, header, align = "end", side }: { trigger: ReactNode; items: (MenuItem | null)[]; header?: ReactNode; align?: "start" | "end"; side?: "top" | "bottom" | "right" }) {
+  return (
+    <DropdownMenu.Root>
+      <DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
+      <DropdownMenu.Portal>
+        <DropdownMenu.Content align={align} side={side} sideOffset={6} collisionPadding={8} className="z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-52 overflow-y-auto rounded-lg border border-line bg-surface p-1 shadow-float duration-100 animate-in fade-in-0 zoom-in-97">
+          {header ? <div className="px-2.5 py-2">{header}</div> : null}
+          {items.map((it, i) => it === null ? <DropdownMenu.Separator key={i} className="-mx-1 my-1 h-px bg-line" /> : (
+            <DropdownMenu.Item key={i} disabled={it.disabled} onSelect={it.onSelect} className={cn("flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-base outline-none data-disabled:cursor-not-allowed data-disabled:opacity-45 data-highlighted:bg-raised [&_svg]:size-4", it.danger ? "text-err" : "[&_svg]:text-fg-3")}>
+              {it.icon}<span className="min-w-0 flex-1">{it.label}</span>{it.hint ? <span className="text-sm text-fg-3">{it.hint}</span> : null}
+            </DropdownMenu.Item>
+          ))}
+        </DropdownMenu.Content>
+      </DropdownMenu.Portal>
+    </DropdownMenu.Root>
+  )
+}
