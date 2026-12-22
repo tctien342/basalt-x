@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import {
-  addBody, addErrors, adapterState, canRemove, canUnload, copyOf, defaultStrengths, draftBody, draftOf, groupAliases, NO_ADD, pickNames, sameDraft, seatsLine, sectionOf, shownWeight, showOperation,
+  addBody, addErrors, adapterState, bitsSizes, operationTitle, canRemove, canUnload, copyOf, defaultStrengths, draftBody, draftOf, groupAliases, NO_ADD, pickNames, sameDraft, seatsLine, sectionOf, shownWeight, showOperation,
   type Adapter, type AliasRow,
 } from "../domain"
 
@@ -79,6 +79,14 @@ describe("lists", () => {
     expect(addErrors({ ...NO_ADD, strength: "x" }, [], []).strength).toBeString()
     expect(Object.keys(addErrors({ ...NO_ADD, repo: "nope", id: "a", revision: "abc", file: "d/x.gguf", alias: "m" }, ["a"], ["m"])).sort())
       .toEqual(["alias", "file", "id", "repo", "revision"])
+  })
+  it("sends 8-bit only when chosen, and says what each choice takes", () => {
+    expect(addBody({ ...NO_ADD, repo: "o/n", id: "z", bits: "16" })).toEqual({ repo: "o/n", id: "z" })
+    expect(addBody({ ...NO_ADD, repo: "o/n", id: "z", bits: "8" })).toEqual({ repo: "o/n", id: "z", bits: 8 })
+    const a = { bits: 16, engine_bytes: 1000, table_bytes_other: 500, engine: { table_bytes: null } } as never
+    expect(bitsSizes(a)).toEqual({ 16: 1000, 8: 500 })
+    expect(bitsSizes({ ...(a as object), bits: 8, engine: { table_bytes: 520 } } as never)).toEqual({ 8: 520, 16: 500 })
+    expect(operationTitle({ kind: "convert", adapter: "stem" } as never)).toBe("Converting stem")
   })
   it("picks a skill by folder when two share a name", () => {
     expect(pickNames([{ name: "a", path: "x/a" }, { name: "a", path: "y/a" }, { name: "b", path: "b" }], [1, 2])).toEqual(["y/a", "b"])

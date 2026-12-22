@@ -1,6 +1,6 @@
-import { useState, type FormEvent, type ReactNode } from "react"
+import { Fragment, useState, type FormEvent, type ReactNode } from "react"
 import { Link } from "react-router"
-import { IconAdjustmentsHorizontal, IconCheck, IconDots, IconDownload, IconExternalLink, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
@@ -14,15 +14,18 @@ import { toast } from "@/components/ui/toast"
 import { ago, bytes } from "@/lib/format"
 import {
   addBody, addErrors, adapterState, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
-  targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData,
+  targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
 import { Strength } from "./Strength"
+import { BITS_SENTENCE, BitsChoice, TableBits } from "./TableBits"
 
 export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   data: AdaptersData; aliases: AliasesData | undefined; onChange(): void; adding: boolean; setAdding(v: boolean): void
 }) {
   const [mode, setMode] = useState<"used" | "all">("used"), [update, setUpdate] = useState<Adapter | null>(null), [dismissed, setDismissed] = useState<number | null>(null)
   const [weigh, setWeigh] = useState<Adapter | null>(null), [drop, setDrop] = useState<Adapter | null>(null)
+  // by id: the dialog follows the readings while the engine converts
+  const [sizing, setSizing] = useState<string | null>(null), sized = data.adapters.find((a) => a.id === sizing)
   const seats = seatsLine(data.seats)
   const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = mode === "all" ? data.adapters : used
   const updates = data.adapters.filter(hasUpdate).length, checked = data.checked_at ? Date.parse(data.checked_at) / 1000 : null
@@ -66,7 +69,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
               </tr>
             </thead>
             <tbody className="divide-y divide-line max-lg:block">
-              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onRemove={() => setDrop(a)} onAct={act} />)}
+              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
             </tbody>
           </table>
         </Panel>
@@ -76,6 +79,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
         description={`From ${shortRev(update.revision)} to ${shortRev(update.update.latest)}. The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails, the old version stays.`}
         onConfirm={async () => { await api.lora.adapter(update.id, "update"); setDismissed(null); onChange() }} /> : null}
       {weigh ? <StrengthModal a={weigh} onClose={() => setWeigh(null)} onSaved={onChange} /> : null}
+      {sized ? <TableBits key={sized.id} a={sized} operation={data.operation} onClose={() => setSizing(null)} onStarted={() => { setDismissed(null); onChange() }} /> : null}
       {drop ? <RemoveDialog a={drop} onClose={() => setDrop(null)} onStarted={() => { setDismissed(null); onChange() }} /> : null}
     </div>
   )
@@ -133,8 +137,8 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
   )
 }
 
-function Row({ a, busy, base, onUpdate, onStrength, onRemove, onAct }: {
-  a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onStrength(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
+function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
+  a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
   const state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
@@ -142,6 +146,7 @@ function Row({ a, busy, base, onUpdate, onStrength, onRemove, onAct }: {
     ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),
     ...(canUnload(a) ? [{ label: "Unload from the card", icon: <IconPlayerEject />, disabled: busy, onSelect: () => onAct(a, "unload") }] : []),
     ...(a.kind === "lora" ? [{ label: "Default strength…", icon: <IconAdjustmentsHorizontal />, disabled: busy, onSelect: onStrength }] : []),
+    ...(a.bits_choice ? [{ label: "16-bit or 8-bit…", icon: <IconBinary />, onSelect: onBits }] : []),
     ...(url ? [{ label: "Open on Hugging Face", icon: <IconExternalLink />, onSelect: () => { window.open(url, "_blank", "noopener,noreferrer") } }] : []),
     ...(canRemove(a) ? [null, { label: "Remove adapter", icon: <IconTrash />, danger: true, disabled: busy, onSelect: onRemove }] : []),
   ]
@@ -152,6 +157,7 @@ function Row({ a, busy, base, onUpdate, onStrength, onRemove, onAct }: {
     <tr className="hover:bg-hover max-lg:relative max-lg:block max-lg:px-4 max-lg:py-3">
       <td className="py-2.5 pr-3 pl-4 align-top max-lg:block max-lg:p-0 max-lg:pr-10">
         <span className="font-medium [overflow-wrap:anywhere]">{a.id}</span>
+        {a.bits === 8 ? <Badge className="ml-2">8-bit</Badge> : null}
         {a.about ? <span className="mt-0.5 block text-sm text-pretty text-fg-2">{a.about}</span> : null}
         {a.targets ? <span className="block text-sm text-fg-3" title={a.targets}>Changes {targetsSummary(a.targets)}{a.license ? `, licence ${a.license}` : ""}</span> : null}
         {typeof a.strength === "number" ? <span className="num block text-sm text-fg-3">Default strength {weightText(a.strength)}</span> : null}
@@ -166,6 +172,7 @@ function Row({ a, busy, base, onUpdate, onStrength, onRemove, onAct }: {
         {a.engine.pinned ? <span className="block text-fg-3">Pinned there</span> : null}
         {a.engine.state === "no seat" && inUse(a) ? <span className="block text-fg-3">Takes one when used</span> : null}
         {a.update.error ? <span className="block text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}
+        {a.bits_error ? <span className="block text-err [overflow-wrap:anywhere]">{a.bits_error}</span> : null}
         {hasUpdate(a) ? <Button size="sm" className="mt-1.5" disabled={busy} onClick={onUpdate}>Update to {shortRev(a.update.latest)}</Button> : null}
       </>)}
       {cell("VRAM", <>
@@ -203,7 +210,7 @@ function OperationStrip({ op, onClose }: { op: NonNullable<AdaptersData["operati
           )
         })}
       </ol>
-      {failed ? <p role="alert" className="mt-2 text-sm text-err [overflow-wrap:anywhere]">{op.error}{op.kind === "update" ? " The old version stays." : ""}</p> : null}
+      {failed ? <p role="alert" className="mt-2 text-sm text-err [overflow-wrap:anywhere]">{op.error}{op.kind === "update" ? " The old version stays." : op.kind === "convert" ? " The adapter stays as it was." : ""}</p> : null}
     </section>
   )
 }
@@ -243,9 +250,18 @@ function AddSheet({ open, onOpenChange, data, aliases, onStarted }: { open: bool
       footer={<><Button onClick={() => onOpenChange(false)}>Cancel</Button><Button variant="primary" type="submit" form="add-adapter" disabled={!ready}>Add adapter</Button></>}>
       <form id="add-adapter" onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
         {ADD_FIELDS.map(([key, label, hint]) => (
-          <Field key={key} label={label} hint={hint} error={errors[key]}>
-            {(c) => <Input {...c} autoFocus={key === "repo"} autoComplete="off" spellCheck={false} inputMode={key === "strength" ? "decimal" : undefined} className="font-mono text-sm" value={fields[key]} onChange={(e) => setFields({ ...fields, [key]: e.target.value })} />}
-          </Field>
+          <Fragment key={key}>
+            <Field label={label} hint={hint} error={errors[key]}>
+              {(c) => <Input {...c} autoFocus={key === "repo"} autoComplete="off" spellCheck={false} inputMode={key === "strength" ? "decimal" : undefined} className="font-mono text-sm" value={fields[key]} onChange={(e) => setFields({ ...fields, [key]: e.target.value })} />}
+            </Field>
+            {key === "strength" ? (
+              <div className="flex flex-col items-start gap-1.5">
+                <span className="text-sm font-medium">Table bits</span>
+                <BitsChoice value={fields.bits === "8" ? "8" : "16"} onChange={(bits: Bits) => setFields({ ...fields, bits })} />
+                <p className="text-sm text-fg-3">{BITS_SENTENCE}</p>
+              </div>
+            ) : null}
+          </Fragment>
         ))}
         {running ? <p className="text-sm text-warn">Another operation is running. Add when it ends.</p> : null}
         {error ? <ErrorNote>{error}</ErrorNote> : null}

@@ -116,8 +116,8 @@ export interface Api {
     check(): Promise<LoraOperationResponse>
     /** POST /v1/lora/add — 202 with the add operation (repo+id required by the
      *  form; the handler reads the optional fields itself). */
-    add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>> & { strength?: number }): Promise<LoraOperationResponse>
-    /** POST /v1/lora/<id>/(update|load|unload|set|remove). `set` answers {id, strength, about, aliases}, the rest an operation. */
+    add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>> & { strength?: number; bits?: number }): Promise<LoraOperationResponse>
+    /** POST /v1/lora/<id>/(update|load|unload|set|remove). `set` answers {id, strength, about, aliases}, or with other bits an operation, as the rest do. */
     adapter(id: string, verb: "update" | "load" | "unload" | "set" | "remove", body?: Record<string, unknown>): Promise<LoraOperationResponse>
     /** GET /v1/lora/aliases. */
     aliases(): Promise<LoraAliasesResponse>

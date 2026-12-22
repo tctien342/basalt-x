@@ -85,6 +85,7 @@ const ALIAS: Obj = {
 const ADAPTER_ID = S("adapter id, as list_adapters names it")
 const STRENGTH = { type: "number", minimum: 0, maximum: 4, description: "default strength: what an alias uses when it names no weight of its own" }
 const ABOUT = { type: "string", maxLength: 500, description: "what the adapter is for, in your own words" }
+const BITS = { type: "integer", enum: [16, 8], description: "how its tables are stored on the cards: 8 takes about half the memory, answers can differ slightly; default 16" }
 const SUBFOLDER = S("folder of the adapter inside the repository, from choices")
 
 export const TOOLS = [
@@ -98,7 +99,7 @@ export const TOOLS = [
   fn("change_setting", "Ask the user to approve a runtime change. Settings: vram_reserve (value: MiB or null), pricing (value: {cost_input_per_million, " +
     "cost_output_per_million, cost_cache_write_per_million, cost_cache_hit_per_million}), totals_reset, sleep, wake, unload, load, monitor_clear, " +
     "dream_run, dream_cancel.", { setting: { type: "string", enum: Object.keys(SETTINGS) }, value: { description: "only for vram_reserve and pricing" } }, ["setting"]),
-  fn("list_adapters", "List the LoRA library's adapters: id, about, targets, rank, status, default strength and whether it holds a seat in the engine (without one it takes one when used). Read-only."),
+  fn("list_adapters", "List the LoRA library's adapters: id, about, targets, rank, status, default strength, table bits (and bits_choice: whether they can be changed) and whether it holds a seat in the engine (without one it takes one when used). Read-only."),
   fn("list_aliases", "List the registry's model aliases: name, adapters, explicit weights, effective weights, status, hidden, served, protected; the base alias and rank cap. Read-only."),
   fn("validate_alias", "Validate an alias spec (adapters, optional per-adapter weights in [0, 4]) without saving it: returns ok, errors, warnings and packed_rank.", ALIAS, ["name", "adapters"]),
   fn("create_alias", "Validate and create a model alias with its adapter weights at once: returns the alias or the validation errors.", ALIAS, ["name", "adapters"]),
@@ -121,10 +122,10 @@ export const TOOLS = [
   fn("add_lora", "Ask the user to approve adding an adapter from Hugging Face to the library, then wait for the outcome. It makes a hidden test alias: " +
     "test it with test_alias before offering it.", {
     repo: S("owner/name"), revision: S("the full 40-character commit that search_loras or inspect_lora returned"), id: S("new adapter id: letters, digits, - and _"),
-    subfolder: SUBFOLDER, file: S("GGUF file name, only for a GGUF adapter"), strength: STRENGTH, about: ABOUT,
+    subfolder: SUBFOLDER, file: S("GGUF file name, only for a GGUF adapter"), strength: STRENGTH, about: ABOUT, bits: BITS,
   }, ["repo", "revision", "id"]),
-  fn("set_lora", "Change an adapter's default strength or description at once. Returns old and new values and the aliases whose weight changed.",
-    { id: ADAPTER_ID, strength: STRENGTH, about: ABOUT }, ["id"]),
+  fn("set_lora", "Change an adapter's default strength or description at once, or its table bits: that converts and tests it, and waits for the outcome. " +
+    "Returns old and new values and the aliases whose weight changed.", { id: ADAPTER_ID, strength: STRENGTH, about: ABOUT, bits: BITS }, ["id"]),
   fn("remove_lora", "Ask the user to approve removing an adapter from the library; the aliases that use it are deleted with it. Its files are moved aside.",
     { id: ADAPTER_ID }, ["id"]),
   fn("list_skills", "List the skills library: id, name, description, pack, files, bytes, update available. Read-only."),
@@ -262,7 +263,7 @@ async function validateSpec(spec: Obj, creating: boolean, signal?: AbortSignal):
 const listAdapters: Run = async (_a, { signal }) => {
   const r = await http("/v1/lora", undefined, signal)
   if (!r.ok) return bad(r)
-  return { adapters: list(obj(r.data).adapters).map((v) => { const x = obj(v); return { id: x.id, about: x.about, targets: x.targets, rank: x.rank, status: x.status, strength: x.strength, seated: x.seated } }) }
+  return { adapters: list(obj(r.data).adapters).map((v) => { const x = obj(v); return { id: x.id, about: x.about, targets: x.targets, rank: x.rank, status: x.status, strength: x.strength, bits: x.bits, bits_choice: x.bits_choice, seated: x.seated } }) }
 }
 
 const listAliases: Run = async (_a, { signal }) => {
@@ -358,6 +359,7 @@ const installedFrom = (rows: Obj[]) => (repo: string) => rows.find((x) => String
 function wrongSettings(a: Obj): string {
   if (a.strength !== undefined && !(typeof a.strength === "number" && a.strength >= 0 && a.strength <= 4)) return "strength: a number from 0 to 4"
   if (a.about !== undefined && !(typeof a.about === "string" && a.about.length <= 500)) return "about: a text of at most 500 characters"
+  if (a.bits !== undefined && a.bits !== 16 && a.bits !== 8) return "bits: 16 or 8"
   return ""
 }
 
@@ -384,7 +386,7 @@ const pause = (ms: number, signal?: AbortSignal) => new Promise<void>((resolve, 
 })
 
 /** Waits for the operation a 202 reply started. `ended`: it is over and another has taken its place; the library says how it went. */
-async function follow(started: unknown, signal?: AbortSignal): Promise<{ state: "done" | "failed" | "ended" | "running"; error?: string; message?: string }> {
+export async function follow(started: unknown, signal?: AbortSignal): Promise<{ state: "done" | "failed" | "ended" | "running"; error?: string; message?: string }> {
   const id = obj(obj(started).operation).id, until = Date.now() + FOLLOW.forMs
   try {
     while (Date.now() < until) {
@@ -413,10 +415,10 @@ const addLora: Run = async (a, { signal, approve }) => {
   if (typeof id !== "string" || !/^[\w-]+$/.test(id)) return { error: 'id: letters, digits, "-" and "_"' }
   const wrong = wrongSettings(a)
   if (wrong) return { error: wrong }
-  const body = { repo, revision, id, ...keep(a, ["subfolder", "file", "strength", "about"]) }
+  const body = { repo, revision, id, ...keep(a, ["subfolder", "file", "strength", "about", "bits"]) }
   const size = await downloadSize(repo, revision, String(a.subfolder ?? "").replace(/^\/+|\/+$/g, ""), String(a.file ?? ""), signal)
   const strength = a.strength ?? 1
-  const what = `Add adapter ${id} from ${repo} at ${revision.slice(0, 8)}: ${mib(size)} MiB to download, default strength ${String(strength)}.`
+  const what = `Add adapter ${id} from ${repo} at ${revision.slice(0, 8)}: ${mib(size)} MiB to download, default strength ${String(strength)}${a.bits === 8 ? ", stored at 8-bit" : ""}.`
   if (!(await approve({ what, path: "/v1/lora/add", body }))) return DECLINED
   const r = await http("/v1/lora/add", body, signal)
   if (!r.ok) return bad(r)
@@ -424,14 +426,14 @@ const addLora: Run = async (a, { signal, approve }) => {
   if (end.state === "running") return { id, ...end }
   if (end.state === "failed") return { ok: false, id, ...end }
   const row = (await library(signal)).rows.find((x) => x.id === id)
-  return row ? { ok: true, id, state: "done", strength, alias: list(row.aliases)[0] ?? null }
+  return row ? { ok: true, id, state: "done", strength, ...keep(row, ["bits"]), alias: list(row.aliases)[0] ?? null }
     : { ok: false, id, state: "failed", error: "the library does not have it; the Models page shows what happened" }
 }
 
 const setLora: Run = async (a, { signal }) => {
   if (typeof a.id !== "string" || !a.id) return { error: "id is required" }
-  const change = keep(a, ["strength", "about"]), keys = Object.keys(change)
-  if (!keys.length) return { error: "send strength, about or both" }
+  const change = keep(a, ["strength", "about", "bits"]), keys = Object.keys(change)
+  if (!keys.length) return { error: "send strength, about or bits" }
   const wrong = wrongSettings(change)
   if (wrong) return { error: wrong }
   const { rows, error } = await library(signal)
@@ -440,7 +442,15 @@ const setLora: Run = async (a, { signal }) => {
   if (!row) return { error: `no adapter ${a.id}` }
   const r = await http(loraPath(a.id, "set"), change, signal)
   if (!r.ok) return bad(r)
-  return { ok: true, id: a.id, old: keep(row, keys), new: keep(obj(r.data), keys), aliases: list(obj(r.data).aliases) }
+  const old = keep(row, keys)
+  // 200: saved. 202: other bits, so the engine converts it first
+  if (r.status !== 202) return { ok: true, id: a.id, old, new: { ...old, ...keep(obj(r.data), keys) }, aliases: list(obj(r.data).aliases) }
+  const end = await follow(r.data, signal)
+  if (end.state === "running") return { id: a.id, ...end }
+  const after = end.state === "failed" ? undefined : (await library(signal)).rows.find((x) => x.id === a.id)
+  if (after?.bits === change.bits) return { ok: true, id: a.id, state: "done", old, new: keep(after!, keys) }
+  return { ok: false, id: a.id, state: "failed", error: end.error ?? "the bits did not change; the Models page shows what happened",
+    ...(keys.length > 1 ? { message: "strength and about were saved; the bits stay as they were" } : {}) }
 }
 
 const removeLora: Run = async (a, { signal, approve }) => {

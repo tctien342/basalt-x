@@ -14,7 +14,7 @@ const row = (name: string, over: object = {}) => ({
 const ALIASES = { base: "m-base", r_cap: 64, arena: [], aliases: [row("m-base", { adapters: [], protected: "a protected base alias" }), row("m-mix")] }
 const ADAPTERS = {
   operation: null, engine_up: true, checked_at: null, seats: { total: 29, used: 3 },
-  adapters: [{ id: "stem", strength: 0.5, seated: false, status: "live", kind: "lora", about: "", source: { repo: "o/stem" }, targets: "q_proj×1", engine_bytes: 1024, revision: "a".repeat(40), rank: 8,
+  adapters: [{ id: "stem", strength: 0.5, seated: false, status: "live", kind: "lora", about: "", source: { repo: "o/stem" }, targets: "q_proj×1", engine_bytes: 1024, revision: "a".repeat(40), rank: 8, bits: 16, bits_choice: true, table_bytes_other: 512,
     engine: { state: "no seat", vram_bytes: 0, table_bytes: 1024, pinned: false, last_used: null }, aliases: ["m-mix"], update: { available: true, latest: "b".repeat(40), error: null } }],
 }
 
@@ -123,6 +123,42 @@ describe("libraries", () => {
     type(within(dialog).getByLabelText("Strength of stem, number"), "0.8")
     await click(within(dialog).getByRole("button", { name: "Save strength" }))
     await waitFor(() => expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { strength: 0.8 } }]))
+  })
+  it("switches an adapter to 8 bits and follows the conversion", async () => {
+    const usual = globalThis.fetch
+    let op = null as Record<string, unknown> | null, bits = 16
+    globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+      if (path === "/v1/lora") return json({ ...ADAPTERS, operation: op, adapters: [{ ...ADAPTERS.adapters[0], bits }] })
+      if (path !== "/v1/lora/stem/set") return usual(path, init)
+      writes.push({ path, body: JSON.parse(String(init.body)) })
+      op = { id: 4, kind: "convert", adapter: "stem", state: "running", step: "converting for the engine", steps: ["converting for the engine"], error: null, finished: null }
+      return json({ operation: op })
+    }) as typeof fetch
+    open("/models/adapters")
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Actions for stem" }), { key: "Enter" })
+    await click(await screen.findByRole("menuitem", { name: "16-bit or 8-bit…" }))
+    const dialog = await screen.findByRole("dialog")
+    expect((within(dialog).getByRole("button", { name: "Switch to 8-bit" }) as HTMLButtonElement).disabled).toBe(true)
+    await click(within(dialog).getByRole("button", { name: "8-bit" }))
+    expect(dialog.textContent).toContain("about 1 KiB of VRAM")
+    await click(within(dialog).getByRole("button", { name: "Switch to 8-bit" }))
+    await within(dialog).findByText("Running: converting for the engine")
+    expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { bits: 8 } }])
+    op = { ...op, state: "failed", error: "canary failed: empty" }
+    await waitFor(() => expect(dialog.textContent).toContain("Could not switch, so it stays 16-bit. canary failed: empty"), { timeout: 3000 })
+    op = { ...op, state: "done", error: null }
+    bits = 8
+    await waitFor(() => expect(dialog.textContent).toContain("Now 8-bit"), { timeout: 8000 })
+  }, 15_000)
+  it("adds an adapter at 8 bits", async () => {
+    open("/models/adapters")
+    await click(await screen.findByRole("button", { name: "Add adapter" }))
+    const sheet = await screen.findByRole("dialog")
+    type(within(sheet).getByLabelText("Repository"), "o/new")
+    type(within(sheet).getByLabelText("Adapter id"), "new")
+    await click(within(sheet).getByRole("button", { name: "8-bit" }))
+    await click(within(sheet).getByRole("button", { name: "Add adapter" }))
+    await waitFor(() => expect(writes).toEqual([{ path: "/v1/lora/add", body: { repo: "o/new", id: "new", bits: 8 } }]))
   })
   it("removes an adapter naming its aliases, and asks again when the server names others", async () => {
     const usual = globalThis.fetch

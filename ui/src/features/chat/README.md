@@ -9,7 +9,7 @@ One conversation with the engine, with tools that read the engine and change not
   and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the round button shows; `conversation.tsx`, `composer.tsx`, `chat.css` the view.
 - Depends on `api.chat.stream`, `api.models`, `api.skills`, `lib/md`, `lib/storage`.
 - Side effects: saves to localStorage `basalt.chat.v1` (the engine's wire messages, at most 200, plus a `meta` field that is
-  not sent). Note, alias and adapter-strength writes are sent at once; settings, alias deletion and adding or removing an
+  not sent). Note, alias and adapter strength or table-bits writes are sent at once (a change of bits is waited for, and so is its Undo); settings, alias deletion and adding or removing an
   adapter only after Approve. The adapter tools read `huggingface.co` from the browser, with no credentials and no referrer.
 - Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
   (fake `fetch`, no engine, no Hugging Face).

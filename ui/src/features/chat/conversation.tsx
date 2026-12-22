@@ -75,7 +75,7 @@ function Start() {
   return (
     <div className="py-4 text-base">
       <h2 className="text-xl font-semibold tracking-tight">Ask about this engine</h2>
-      <p className="mt-1 text-pretty text-fg-3">The chat reads the engine's state, notes, aliases and skills. Note, alias and adapter strength edits are saved at once; it asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
+      <p className="mt-1 text-pretty text-fg-3">The chat reads the engine's state, notes, aliases and skills. Note, alias and adapter strength or bits edits are made at once; it asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
       <ul className="mt-5 divide-y divide-line border-y border-line">
         {QUESTIONS.map((q) => (
           <li key={q}>

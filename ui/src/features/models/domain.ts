@@ -41,6 +41,16 @@ export interface Adapter {
   /** What an alias uses when it names no weight; null for ucen. */
   strength?: number | null
   seated?: boolean
+  /** How its tables are stored on the cards (16 or 8); null for ucen. */
+  bits?: number | null
+  /** Whether that can be changed. */
+  bits_choice?: boolean
+  /** What the converter says 8-bit loses (relative), once it was converted. */
+  q8_error?: { median: number; max: number } | null
+  /** Why the last change of bits failed. */
+  bits_error?: string | null
+  /** The other choice's table size; an estimate until it was converted once. */
+  table_bytes_other?: number | null
   engine: { state: string; vram_bytes: number | null; table_bytes: number | null; pinned: boolean; last_used: number | null }
   aliases: string[]
   update: { available: boolean; latest: string | null; error: string | null }
@@ -181,6 +191,14 @@ export function localChecks(d: Draft, isNew: boolean): { errors: string[]; warni
 
 export const inUse = (a: Adapter): boolean => a.status === "live" || a.status === "testing"
 export const tableBytes = (a: Adapter): number | null => a.engine_bytes ?? a.engine.table_bytes
+export type Bits = "16" | "8"
+export const bitsOf = (a: Adapter): Bits => (a.bits === 8 ? "8" : "16")
+/** What the tables take on a card at each choice; the one it does not have is the server's figure. */
+export function bitsSizes(a: Adapter): Record<Bits, number | null> {
+  const now = a.engine.table_bytes || a.engine_bytes, other = a.table_bytes_other ?? null
+  return bitsOf(a) === "8" ? { 8: now, 16: other } : { 16: now, 8: other }
+}
+export const percentText = (v: number): string => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)} %`
 export const shortRev = (rev: string | null | undefined): string => (rev ? rev.slice(0, 8) : "–")
 
 /** "k_proj×10, lm_head×1" as the parts of the model it changes. */
@@ -222,7 +240,7 @@ export function seatsLine(seats: AdaptersData["seats"]): string {
 
 export function operationTitle(op: Operation): string {
   return op.kind === "check" ? "Checking for updates" : op.kind === "update" ? `Updating ${op.adapter}` : op.kind === "add" ? `Adding ${op.adapter}`
-    : op.kind === "remove" ? `Removing ${op.adapter}` : `${op.kind} ${op.adapter}`
+    : op.kind === "remove" ? `Removing ${op.adapter}` : op.kind === "convert" ? `Converting ${op.adapter}` : `${op.kind} ${op.adapter}`
 }
 
 /** The running operation, a failed one, or one that ended in the last quarter of an hour. */
@@ -231,13 +249,13 @@ export function showOperation(op: Operation | null | undefined, now = Date.now()
   return op.state !== "done" || now - Date.parse(op.finished ?? "") < 15 * 60_000
 }
 
-export interface AddFields { repo: string; id: string; strength: string; revision: string; subfolder: string; file: string; alias: string }
-export const NO_ADD: AddFields = { repo: "", id: "", strength: "", revision: "", subfolder: "", file: "", alias: "" }
+export interface AddFields { repo: string; id: string; strength: string; bits: string; revision: string; subfolder: string; file: string; alias: string }
+export const NO_ADD: AddFields = { repo: "", id: "", strength: "", bits: "", revision: "", subfolder: "", file: "", alias: "" }
 
 const filled = (f: AddFields): Partial<AddFields> => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v))
 export const addBody = (f: AddFields) => {
-  const { strength, ...rest } = filled(f)
-  return { ...rest, ...(strength ? { strength: Number(strength) } : {}) }
+  const { strength, bits, ...rest } = filled(f)
+  return { ...rest, ...(strength ? { strength: Number(strength) } : {}), ...(bits === "8" ? { bits: 8 } : {}) }
 }
 
 /** The server's own rules (lora_library.add), so a typo is said beside its field. */

@@ -110,7 +110,7 @@ class Edits:
             e = self._convertible(self.registry(), ident)
             self._switch(ident, self._new_name(ident, "", bits), Path(e["path"]), bits, step, lambda t: None)
         except BaseException as ex:
-            why = f"to {bits}-bit failed {ll.utc()}: {str(ex)[:300]}"
+            why = f"switch to {bits}-bit failed {ll.utc()}: {str(ex)[:300]}"
             self._write(lambda r: r["adapters"][ident].update(bits_error=why))
             raise
 

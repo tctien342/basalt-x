@@ -55,7 +55,7 @@ const hub = (repos: Record<string, Repo>): Net => (r) => {
   return new Response(repo.card ?? "# Card")
 }
 
-const ROW = { id: "polish", status: "live", kind: "lora", about: "old words", strength: 0.5, seated: true, source: { repo: "o/Good" }, aliases: ["m-polish", "m-mix"] }
+const ROW = { id: "polish", status: "live", kind: "lora", about: "old words", strength: 0.5, bits: 16, bits_choice: true, seated: true, source: { repo: "o/Good" }, aliases: ["m-polish", "m-mix"] }
 /** The engine's library; `after` is its operation and rows once a change was posted. */
 function engine(repos: Record<string, Repo>, post: (r: Sent) => Response = () => json({ operation: { id: 7, state: "running" } }, 202), after: { operation?: Obj; adapters?: Obj[] } = {}): Net {
   const h = hub(repos)
@@ -210,7 +210,55 @@ test("set: old and new values without approval, and Undo posts the old ones", as
   expect(chat.get().messages.find((m) => m.role === "tool")!.meta!.undone).toBe("Undone. polish is as before.")
 })
 
-test("list_adapters carries strength and seated", async () => {
+test("list_adapters carries strength, bits and seated", async () => {
   serve(engine({}))
-  expect((await run("list_adapters", {})).result.adapters[0]).toMatchObject({ id: "polish", strength: 0.5, seated: true })
+  expect((await run("list_adapters", {})).result.adapters[0]).toMatchObject({ id: "polish", strength: 0.5, bits: 16, bits_choice: true, seated: true })
+})
+
+test("set bits: waits for the conversion; a failed one says why and keeps the old bits", async () => {
+  serve(engine({}, undefined, { adapters: [{ ...ROW, bits: 8, strength: 0.8 }] }))
+  const got = await run("set_lora", { id: "polish", bits: 8, strength: 0.8 })
+  expect(posts().map((r) => r.body)).toEqual([{ strength: 0.8, bits: 8 }])
+  expect(got.cards).toEqual([])
+  expect(got.result).toEqual({ ok: true, id: "polish", state: "done", old: { strength: 0.5, bits: 16 }, new: { strength: 0.8, bits: 8 } })
+  expect(toolLine("set_lora", '{"id":"polish","bits":8}', got.result).text).toBe("Switched adapter polish to 8-bit")
+
+  serve(engine({}, undefined, { operation: { id: 7, state: "failed", error: "canary on c: canary failed: empty" } }))
+  const failed = (await run("set_lora", { id: "polish", bits: 8 })).result
+  expect(failed).toEqual({ ok: false, id: "polish", state: "failed", error: "canary on c: canary failed: empty" })
+  expect(toolLine("set_lora", '{"id":"polish"}', failed)).toEqual({ text: "Could not change adapter polish: canary on c: canary failed: empty", tone: "failed" })
+
+  seen = []
+  expect((await run("set_lora", { id: "polish", bits: 4 })).result.error).toBe("bits: 16 or 8")
+  expect(posts()).toEqual([])
+})
+
+test("set bits: Undo converts back and waits for it", async () => {
+  let n = 0, bits = 16, id = 0, fails = false
+  const sse = (...d: object[]) => new Response(d.map((c) => `data: ${JSON.stringify({ choices: [c] })}\n\n`).join("") + "data: [DONE]\n\n")
+  serve((r) => {
+    if (r.url === "/v1/chat/completions") return n++ % 2 === 0
+      ? sse({ delta: { tool_calls: [{ index: 0, id: `c${n}`, function: { name: "set_lora", arguments: '{"id":"polish","bits":8}' } }] }, finish_reason: "tool_calls" })
+      : sse({ delta: { content: "done" }, finish_reason: "stop" })
+    if (r.method === "POST") { if (!fails) bits = r.body.bits; return json({ operation: { id: ++id, state: "running" } }, 202) }
+    return json({ adapters: [{ ...ROW, bits }], operation: { id, state: fails ? "failed" : "done", error: "no room" } })
+  })
+  const chat = createChat()
+  await chat.send("smaller")
+  const message = () => chat.get().messages.find((m) => m.role === "tool")!
+  fails = true
+  await expect(chat.undo(message())).rejects.toThrow("no room")
+  expect(message().meta?.undone).toBeUndefined()
+  fails = false
+  await chat.undo(message())
+  expect(posts().filter((r) => r.url === "/v1/lora/polish/set").map((r) => r.body)).toEqual([{ bits: 8 }, { bits: 16 }, { bits: 16 }])
+  expect([bits, message().meta!.undone]).toEqual([16, "Undone. polish is as before."])
+})
+
+test("add at 8 bits: the card says it and the request carries it", async () => {
+  serve(engine({ "o/Good": { files: PEFT } }, undefined, { adapters: [ROW, { id: "new", bits: 8, aliases: ["m-new"] }] }))
+  const got = await run("add_lora", { ...ADD, bits: 8 })
+  expect(got.cards[0].what).toBe("Add adapter new from o/Good at aaaaaaaa: 2 MiB to download, default strength 0.8, stored at 8-bit.")
+  expect(posts().map((r) => r.body)).toEqual([{ ...ADD, bits: 8 }])
+  expect(got.result).toMatchObject({ ok: true, bits: 8, alias: "m-new" })
 })
