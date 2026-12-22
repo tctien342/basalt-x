@@ -314,7 +314,7 @@ const STRINGS = {
   "notes.stale": "This note changed elsewhere — Reload to swap it in.",
   "notes.noSelection": "Pick a note, or press n for a new one.",
   "notes.noDeleted": "Nothing deleted yet.",
-  "notes.emptyCategory": "No notes in this category.",
+  "notes.emptyCategory": "No notes in {cat} yet. The model saves notes with internal_take_notes; press n to add one.",
   "notes.emptySearch": "No notes match “{q}”.",
   "notes.emptyStore": "This model has no notes (--mini-tools-notes).",
   "notes.prev": "Previous",

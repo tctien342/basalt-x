@@ -5,6 +5,7 @@
  * unit and scope; missing values are the vanilla dash ("-" / "—").
  */
 import type { ConversationCache, Metrics, MetricsLive, MetricsRequest, SlotRow } from "@/api/types"
+import type { StringKey } from "@/lib/strings"
 import { t } from "@/lib/strings"
 
 import { fmt, gib, reading, slotDecodeMode } from "./format"
@@ -226,13 +227,13 @@ export function vramTile(m: Metrics): KpiTile {
 
 /** The whole KPI row in display order. */
 export function buildKpis(m: Metrics, slots: SlotRow[]): KpiTile[] {
-  return [engineStateTile(m), decodeTile(m, slots), prefillTile(m, slots), slotsTile(m), prefixTile(m), vramTile(m)]
+  return [engineStateTile(m), decodeTile(m, slots), prefillTile(m), slotsTile(m), prefixTile(m), vramTile(m)]
 }
 
 /* ---------- identities (vanilla visionBadge / effortTip / identityCell) ---------- */
 
 const EFFORT_NOTE: Record<string, string> = { max: "widest thinking", default: "template's own level", off: "thinking disabled" }
-const VISION_NOTE: Record<string, string> = { cpu: "ov.slots.visionNote.cpu", gpu: "ov.slots.visionNote.gpu", cache: "ov.slots.visionNote.cache" }
+const VISION_NOTE: Record<string, StringKey> = { cpu: "ov.slots.visionNote.cpu", gpu: "ov.slots.visionNote.gpu", cache: "ov.slots.visionNote.cache" }
 
 export function effortTip(v: string | null | undefined): string {
   return v == null

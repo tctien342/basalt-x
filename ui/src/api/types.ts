@@ -147,7 +147,7 @@ export interface MetricsHistoryGpu {
 export interface MetricsHistory {
   tok_s?: (number | null)[]
   prefill_tok_s_mean?: (number | null)[]
-  slot_tok_s?: (number | null)[]
+  slot_tok_s?: (number | null)[][]
   gpus?: MetricsHistoryGpu[]
 }
 
@@ -334,37 +334,7 @@ export interface MonitorRequestRecord {
     [key: string]: unknown
   } | null
   json?: unknown
-  /** Detail fields — present on \ reads; the list rows omit them. */
-  input?: string | null
-  output?: string | null
-  response?: string | null
-  reasoning?: string | null
-  tools?: MonitorToolDef[] | null
-  tool_calls?: MonitorToolCall[] | null
-  error?: { message?: string } | string | null
-  first_token_s?: number | null
-  response_format?: string | null
-  stream?: boolean | null
-  input_truncated?: boolean | null
-  output_truncated?: boolean | null
-  response_truncated?: boolean | null
-  reasoning_truncated?: boolean | null
-  tool_calls_truncated?: boolean | null
   [key: string]: unknown
-}
-
-/** One offered tool and its parsed parameters (the reader's Tools view). */
-export interface MonitorToolDef {
-  name?: string
-  description?: string
-  params?: { name?: string; type?: string; required?: boolean; description?: string }[]
-}
-
-/** One tool call the request made (name + raw arguments, an id to cite). */
-export interface MonitorToolCall {
-  name?: string
-  arguments?: string
-  id?: string
 }
 
 export interface MonitorResponse {
@@ -397,6 +367,20 @@ export interface LogStreamFrame {
   instance_id?: string | number
   dropped?: boolean
   reset?: boolean
+}
+
+/** One tool call the request made (name + raw arguments, an id to cite). */
+export interface MonitorToolCall {
+  name?: string
+  arguments?: string
+  id?: string
+}
+
+/** One offered tool and its parsed parameters (the reader's Tools view). */
+export interface MonitorToolDef {
+  name?: string
+  description?: string
+  params?: { name?: string; type?: string; required?: boolean; description?: string }[]
 }
 
 /* ---------- notes (/notes/*) ---------- */

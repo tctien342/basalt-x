@@ -133,7 +133,7 @@ export function InfoBox({ title, items }: { title: string; items: [string, strin
       <h3 className="mb-1.5 text-[11px] font-semibold text-fg">{title}</h3>
       <dl className="font-mono text-[10px] leading-[1.35]">
         {rows.map(([label, value]) => (
-          <div key={label} className="flex items-baseline justify-between gap-2.5 border-t border-border-line/60 py-1.25 first:border-t-0">
+          <div key={label} className="flex items-baseline justify-between gap-2.5 border-t border-border-line/60 py-[5px] first:border-t-0">
             <dt className="min-w-0 text-fg-3">{label}</dt>
             <dd className="text-right text-fg tnum">{value}</dd>
           </div>
@@ -144,8 +144,6 @@ export function InfoBox({ title, items }: { title: string; items: [string, strin
 }
 
 /* ---------- Sparkline: the vanilla SVG trend (lines()/poly()/spark()) ---------- */
-
-const num = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v)
 
 /** Vanilla `lines`: polyline point segments in a 0..W × 0..100 box; a null sample breaks the line. */
 export function lineSegments(a: (number | null)[], y: (v: number) => number, W = 100): string[][] {

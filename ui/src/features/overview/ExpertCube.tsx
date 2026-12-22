@@ -43,7 +43,7 @@ const PAL = {
   },
 } as const
 
-type Palette = (typeof PAL)["dark"]
+type Palette = (typeof PAL)[keyof typeof PAL]
 
 const TIER_KEYS = ["ov.engine.tier.local", "ov.engine.tier.otherGpu", "ov.engine.tier.hostRam", "ov.engine.tier.ssd"] as const
 
@@ -88,7 +88,7 @@ export interface Wave {
 }
 
 /** Vanilla drawWaves: one wave per model the working slots named; a variant with any slot in prefill sweeps as prefill. */
-export function buildWaves(slots: SlotRow[], variants: string[], palette: Palette): Wave[] {
+export function buildWaves(slots: SlotRow[], variants: string[], palette: Palette, base?: string): Wave[] {
   const by = new Map<string, { model: string; prefill: boolean; slots: number }>()
   for (const s of slots) {
     if (!s.model || (s.state !== "decoding" && s.state !== "prefill")) continue
@@ -97,18 +97,18 @@ export function buildWaves(slots: SlotRow[], variants: string[], palette: Palett
     w.slots++
     by.set(s.model, w)
   }
-  const names = [...new Set(variants.map((id) => variantParts(id).name))]
+  const names = [...new Set(variants.map((id) => variantParts(id, base).name))]
   return [...by.values()]
     .sort((a, b) => (a.model < b.model ? -1 : 1))
     .map((w) => {
-      const v = variantParts(w.model)
+      const v = variantParts(w.model, base)
       let i = names.indexOf(v.name)
       if (i < 0) i = [...v.name].reduce((h, ch) => ((h * 31 + ch.charCodeAt(0)) >>> 0), 7)
       return {
         ...w,
         looped: v.tag === "looped",
         rgb: rgbOf(palette.wave[i % palette.wave.length]),
-        label: variantLabel(w.model) || w.model,
+        label: variantLabel(w.model, base) || w.model,
       }
     })
 }
@@ -120,6 +120,8 @@ export interface ExpertCubeProps {
   expertsMap: ExpertsMap | null | undefined
   /** Served model ids (/v1/models order) — wave colours follow the variant order. */
   variants: string[]
+  /** The engine model — the wave-label stem base (vanilla variantParts base). */
+  base?: string
   /** Working slots; each distinct model sweeps one wave. */
   activeSlots: SlotRow[]
   /** prefers-reduced-motion: pauses the sweep (the toggle can still resume). */
@@ -131,7 +133,7 @@ export interface ExpertCubeProps {
 
 const LATTICE = Array.from({ length: 9 }, (_, i) => (i - 4) / 4)
 
-export function ExpertCube({ expertsMap, variants, activeSlots, reducedMotion, prefillMode = false, className }: ExpertCubeProps) {
+export function ExpertCube({ expertsMap, variants, base, activeSlots, reducedMotion, prefillMode = false, className }: ExpertCubeProps) {
   const { resolved } = useTheme()
   const palette = resolved === "light" ? PAL.light : PAL.dark
 
@@ -151,7 +153,7 @@ export function ExpertCube({ expertsMap, variants, activeSlots, reducedMotion, p
 
   /* Rebuild cells + waves when the data or palette changes (vanilla draw()). */
   const { cells, tierCounts, sampled, cellR } = useMemo(() => buildCells(expertsMap), [expertsMap])
-  const waves = useMemo(() => buildWaves(activeSlots, variants, palette), [activeSlots, variants, palette])
+  const waves = useMemo(() => buildWaves(activeSlots, variants, palette, base), [activeSlots, variants, palette, base])
   useEffect(() => {
     cellsRef.current = cells
     cellRRef.current = cellR
@@ -201,7 +203,7 @@ export function ExpertCube({ expertsMap, variants, activeSlots, reducedMotion, p
       ctx.beginPath()
       vertices.map(point).forEach(([x, y], i) => (i ? ctx.lineTo(x, y) : ctx.moveTo(x, y)))
     }
-    const line = (vertices: number[][], alpha: number, width = 1, color = rgb) => {
+    const line = (vertices: number[][], alpha: number, width = 1, color: string = rgb) => {
       path(vertices)
       ctx.strokeStyle = `rgba(${color},${alpha})`
       ctx.lineWidth = width

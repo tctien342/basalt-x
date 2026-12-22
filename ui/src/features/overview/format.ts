@@ -132,7 +132,9 @@ export function accept(s: { drafts_offered?: unknown; drafts_accepted?: unknown 
 /** Vanilla `kvPool`: the physical K/V cell pool only when it reports consistently. */
 export function kvPool(m: Pick<Metrics, "kv_pool">): { used_cells: number; free_cells: number; total_cells: number } | null {
   const p = m.kv_pool
-  return p && num(p.used_cells) && num(p.free_cells) && num(p.total_cells) && p.total_cells > 0 ? p : null
+  return p && num(p.used_cells) && num(p.free_cells) && num(p.total_cells) && p.total_cells > 0
+    ? { used_cells: p.used_cells, free_cells: p.free_cells, total_cells: p.total_cells }
+    : null
 }
 
 /** Vanilla `nicely`: the chart axis ceiling from the vanilla STEPS ladder. */
