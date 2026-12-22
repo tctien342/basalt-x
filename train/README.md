@@ -6,8 +6,9 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 (torch, transformers for the tests, safetensors, numpy, jinja2, regex).
 
 - `run.py`: the job: data, steps, evaluation, checkpoints, pause and resume, versions.
-- `model.py`: the text model (no vision, no MTP) and its backward pass, layer by layer: each layer's input is parked in RAM and the layer
-  is computed again with autograd. The routing and the experts' output of the first pass are kept, so the experts run once each way.
+- `model.py`: the text model (no vision, no MTP) and its backward pass, layer by layer: a layer is computed again with autograd from its input,
+  which comes back by subtracting the two blocks' outputs (parked in RAM, 20 KB a token). The routing is kept too, so the experts run once
+  each way.
 - `lora.py`: the LoRA layers on the attention and GDN projections, PEFT folders out and in, always in the checkpoint's value-head order.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch.
