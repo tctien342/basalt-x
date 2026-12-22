@@ -363,55 +363,200 @@ export interface LogsResponse {
 
 /* ---------- notes (/notes/*) ---------- */
 
+/** GET /notes/stamp — the write watermark and whether a dream run is in flight. */
 export interface NotesStamp {
-  stamp?: string | number
+  stamp?: number
   dream_active?: boolean
 }
 
-export interface NoteSummary {
+/** A note's closest same-category neighbour (serve/notes.py `_near`), when one exists. */
+export interface NoteNear {
   id?: string
-  category?: string
   title?: string
-  kind?: string
+  score?: number
+}
+
+/** One revision row (serve/notes.py `_rev`); `before`/`after` hold the changed fields. */
+export interface NoteRevision {
+  rev?: number
+  op?: string
+  before?: Record<string, unknown> | null
+  after?: Record<string, unknown> | null
+  at?: number | null
+  source?: string
+  batch?: string
+  /** Batch-revision rows only: the note's display id, null for category describes. */
+  note_id?: string | null
+}
+
+/** A listing row (serve/notes.py `_row`) — shared by /notes/list and /notes/note. */
+export interface NoteSummary {
+  /** Display id like "mistakes#7". */
+  id?: string
+  /** The note number (the route id). */
+  note?: number
+  category?: string
+  title?: string | null
+  kind?: string | null
   text?: string
+  created?: number | null
   updated?: number | null
-  deleted?: boolean
   hits?: number
-  [key: string]: unknown
+  /** Deletion timestamp, null while live. */
+  deleted?: number | null
+  replaced_by?: string | null
+  revs?: number
+  near?: NoteNear | null
+  /** Search rows only (/notes/list?q=): the hybrid score. */
+  score?: number
 }
 
 export interface NotesListResponse {
   total?: number
   notes?: NoteSummary[]
+  /** Echoed by the search branch only. */
+  query?: string
+}
+
+/** One note plus its revision history (GET /notes/note). */
+export interface NoteDetail extends NoteSummary {
+  history?: NoteRevision[]
+}
+
+/** A per-category count row (serve/notes.py `stats`). */
+export interface NoteCategoryStat {
+  slug?: string
+  about?: string
+  live?: number
+  deleted?: number
+}
+
+export interface NotesStats {
+  live?: number
+  deleted?: number
+  categories?: NoteCategoryStat[]
+  global_tokens?: number
+  global_cap?: number
+  global_target?: number
+  bytes?: number
+  inbox?: { processing?: number; rejected?: number }
+}
+
+/** GET /notes/overview `dream` (serve/dream.py `state`). */
+export interface DreamState {
+  active?: boolean
+  run?: string | null
+  step?: string | null
+  started?: number | null
+  window?: string | null
+  tz?: string | null
+  idle_min?: number | null
+  last_night?: string | null
 }
 
 export interface NotesOverview {
-  stamp?: unknown
-  stats?: Record<string, unknown>
-  dream?: unknown
-  global?: { rev?: number; tokens?: number; cap?: number; [key: string]: unknown } | null
-  [key: string]: unknown
+  stamp?: number
+  stats?: NotesStats
+  dream?: DreamState | null
+  global?: { rev?: number; tokens?: number; cap?: number; target?: number } | null
 }
 
-/** One note with its revisions (the reader/editor pane). */
-export interface NoteDetail {
+/** GET /notes/global — the global block and its cap/target/placement. */
+export interface NotesGlobal {
+  rev?: number
+  text?: string
+  tokens?: number
+  cap?: number
+  target?: number
+  placement?: string
+}
+
+/** One inbox row (serve/notes.py `inbox_listing`). */
+export interface InboxItem {
   id?: string
   category?: string
-  title?: string
-  kind?: string
+  title?: string | null
   text?: string
-  updated?: number | null
-  deleted?: boolean
-  revs?: unknown[]
-  [key: string]: unknown
+  kind?: string | null
+  replaces?: string | null
+  alias?: string | null
+  conv?: string | null
+  created?: number | null
+  status?: string
+  note?: string | null
+  reason?: string | null
+  revised?: Record<string, unknown> | null
+  batch?: string | null
+  tries?: number
+  tried?: number | null
+  at?: number | null
 }
 
-export interface NotesInbox {
-  [key: string]: unknown
+export interface NotesInboxListing {
+  total?: number
+  items?: InboxItem[]
 }
 
+/** One dream step row (serve/dream.py step dicts). */
+export interface DreamStep {
+  name?: string
+  status?: string
+  why?: string | null
+  calls?: number
+  tokens_in?: number
+  tokens_out?: number
+  ms?: number
+  applied?: Record<string, number>
+  refused?: Record<string, number>
+}
+
+/** One dream run summary (serve/dream.py `history`). */
+export interface DreamRun {
+  run?: string
+  done?: string[]
+  skipped?: string[]
+  applied?: Record<string, number>
+  refused?: Record<string, number>
+  cancelled?: boolean
+  steps?: DreamStep[] | null
+  calls?: number
+  tokens_in?: number
+  tokens_out?: number
+  nothing?: string | null
+  notes_before?: number
+  notes_after?: number
+  global_before?: number
+  global_after?: number
+  seconds?: number
+  undone?: boolean
+}
+
+export interface DreamLogResponse {
+  runs?: DreamRun[]
+}
+
+/** GET /notes/batch — one batch's revisions, oldest first. */
+export interface NotesBatch {
+  revs?: NoteRevision[]
+  undone?: boolean
+}
+
+/**
+ * One write's answer (serve/notes_api.py `_written`): the ui batch id plus its
+ * result (`result`) or one result per op (`results`, /notes/edit). A refused op
+ * carries `error`; /notes/create's result carries the new note's `id`.
+ */
 export interface NotesBatchResult {
-  [key: string]: unknown
+  batch?: string
+  result?: { id?: string; status?: string; note?: string; error?: string; [key: string]: unknown }
+  results?: Array<{ id?: string; status?: string; note?: string; error?: string; [key: string]: unknown }>
+  /** /notes/undo: how many revisions were reverted. */
+  reverted?: number
+  /** /notes/dream/run: 202 started, 409 skipped (with `skipped`). */
+  started?: boolean
+  skipped?: string
+  /** /notes/dream/cancel. */
+  cancelled?: boolean
 }
 
 /* ---------- LoRA (/v1/lora*) ---------- */
