@@ -56,6 +56,11 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
       const [asked, done] = SETTING_WORDS[String(a.setting)] ?? ["change a setting", "Changed a setting"]
       return [`Waiting to ${asked}`, asked, done]
     }
+    case "get_engine_settings": return ["Reading the engine settings", "read the engine settings", `Read ${count(r.settings, "engine setting")}`]
+    case "set_engine_settings": {
+      const moved = (Array.isArray(r.applied) ? r.applied.filter(isObj) : []).map((x) => `${String(x.key)} from ${String(x.from)} to ${String(x.to)}`)
+      return ["Waiting to change engine settings", "change the engine settings", moved.length ? `Changed ${moved.join(", ")}` : "Changed no engine setting"]
+    }
     case "list_adapters": return ["Looking up adapters", "look up adapters", `Looked up ${count(r.adapters, "adapter")}`]
     case "list_aliases": return ["Looking up aliases", "look up aliases", `Looked up ${count(r.aliases, "alias", "aliases")}`]
     case "validate_alias": return ["Checking an alias", `check alias ${who}`, `Checked alias ${who}: it is valid`]
@@ -92,7 +97,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

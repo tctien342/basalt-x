@@ -1,4 +1,7 @@
 // The chat's tools: what the model is told it can call, and what each call does (port of serve/web/chat.js).
+import { url } from "@/api/endpoints"
+import type { EngineSetting, SettingValue } from "@/api/types"
+import { before, change, check } from "@/lib/engineSettings"
 import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { downloadSize, inspectHub, isRepo, mib, searchHub } from "./hub"
@@ -10,7 +13,7 @@ export interface ToolContext { signal?: AbortSignal; approve(change: Change): Pr
 
 const RESULT_MAX = 6000, TEST_DEFAULT_TOKENS = 512, TEST_MAX_TOKENS = 2048
 /** A model card, or twenty search rows, need more room than other results. */
-const LONG_RESULT: Record<string, number> = { search_loras: 12_000, inspect_lora: 12_000 }
+const LONG_RESULT: Record<string, number> = { search_loras: 12_000, inspect_lora: 12_000, get_engine_settings: 16_000 }
 /** How an operation of the adapter library is followed. */
 export const FOLLOW = { everyMs: 3000, forMs: 5 * 60_000 }
 const SECTIONS: Record<string, string> = { health: "/health", metrics: "/metrics", slots: "/slots", status: "/status", models: "/v1/models", notes: "/notes/overview" }
@@ -99,6 +102,11 @@ export const TOOLS = [
   fn("change_setting", "Ask the user to approve a runtime change. Settings: vram_reserve (value: MiB or null), pricing (value: {cost_input_per_million, " +
     "cost_output_per_million, cost_cache_write_per_million, cost_cache_hit_per_million}), totals_reset, sleep, wake, unload, load, monitor_clear, " +
     "dream_run, dream_cancel.", { setting: { type: "string", enum: Object.keys(SETTINGS) }, value: { description: "only for vram_reserve and pricing" } }, ["setting"]),
+  fn("get_engine_settings", "Read the settings that can change while the engine runs: key, group, value, default, limits, note and help " +
+    "(what it does and what more or less of it costs). needs_restart lists the ones that cannot. Read-only."),
+  fn("set_engine_settings", "Ask the user to approve changing engine settings while it runs. Call get_engine_settings first, change only what " +
+    "the user asked for, and tell them the cost named in that setting's help. Returns old (from) and new (to) values.",
+    { set: { type: "object", additionalProperties: { type: ["number", "boolean", "string", "null"] }, description: "{key: value}; null is back to the default" } }, ["set"]),
   fn("list_adapters", "List the LoRA library's adapters: id, about, targets, rank, status, default strength, table bits (and bits_choice: whether they can be changed) and whether it holds a seat in the engine (without one it takes one when used). Read-only."),
   fn("list_aliases", "List the registry's model aliases: name, adapters, explicit weights, effective weights, status, hidden, served, protected; the base alias and rank cap. Read-only."),
   fn("validate_alias", "Validate an alias spec (adapters, optional per-adapter weights in [0, 4]) without saving it: returns ok, errors, warnings and packed_rank.", ALIAS, ["name", "adapters"]),
@@ -519,6 +527,46 @@ const changeSetting: Run = async (a, { signal, approve }) => {
   return { ok: r.ok, http: r.status, ...obj(r.data) }
 }
 
+/* engine settings: what changes while the engine runs; the server checks again */
+
+async function engineSettings(signal?: AbortSignal): Promise<{ rows: EngineSetting[]; error?: Obj }> {
+  const r = await http(url.control.settings(), undefined, signal)
+  if (r.status === 404) return { rows: [], error: { error: "this server cannot change settings while it runs" } }
+  return r.ok ? { rows: list(obj(r.data).settings) as EngineSetting[] } : { rows: [], error: bad(r) }
+}
+
+const getEngineSettings: Run = async (_a, { signal }) => {
+  const { rows, error } = await engineSettings(signal)
+  return error ?? {
+    settings: rows.filter((s) => s.hot).map((s) => keep(s as unknown as Obj, ["key", "group", "label", "value", "default", "changed", "unit", "min", "max", "step", "choices", "note", "help"])),
+    needs_restart: Object.fromEntries(rows.filter((s) => !s.hot).map((s) => [s.key, s.value])),
+  }
+}
+
+const setEngineSettings: Run = async (a, { signal, approve }) => {
+  if (!isObj(a.set) || !Object.keys(a.set).length) return { error: "set: an object {key: value}; null is back to the default" }
+  const { rows, error } = await engineSettings(signal)
+  if (error) return error
+  const set: Record<string, SettingValue | null> = {}, said: string[] = [], errors: string[] = []
+  for (const [key, raw] of Object.entries(a.set)) {
+    const s = rows.find((x) => x.key === key)
+    if (!s || !s.hot) { errors.push(`${key}: ${s ? "needs a restart" : "no such setting"}`); continue }
+    const r = raw === null ? { value: null } : check(s, raw)
+    if ("error" in r) { errors.push(`${key}: ${r.error}`); continue }
+    set[key] = r.value
+    said.push(`${s.label}: ${change({ setting: s, value: r.value })}`)
+  }
+  if (errors.length) return { ok: false, errors }
+  const path = url.control.settings()
+  if (!(await approve({ what: `Change engine settings while it runs. ${said.join("; ")}.`, path, body: { set } }))) return DECLINED
+  const r = await http(path, { set }, signal)
+  if (!r.ok) {
+    const refused = Object.entries(obj(obj(r.data).errors))
+    return refused.length ? { ok: false, http: r.status, errors: refused.map(([k, v]) => `${k}: ${String(v)}`) } : bad(r)
+  }
+  return { ok: true, applied: list(obj(r.data).applied), undo: before(rows, Object.keys(set)) }
+}
+
 const RUN: Record<string, Run> = {
   get_stats: getStats, notes_list: notesList, note_read: noteRead,
   note_create: noteWrite("/notes/create", ["category", "title", "text", "kind", "tags"]),
@@ -526,6 +574,7 @@ const RUN: Record<string, Run> = {
   note_delete: noteWrite("/notes/delete", ["id", "why"]),
   note_restore: noteWrite("/notes/restore", ["id"]),
   change_setting: changeSetting,
+  get_engine_settings: getEngineSettings, set_engine_settings: setEngineSettings,
   list_adapters: listAdapters, list_aliases: listAliases, validate_alias: validateAlias, create_alias: createAlias,
   update_alias: updateAlias, delete_alias: deleteAlias, test_alias: testAlias, suggest_test_prompts: suggestTestPrompts,
   list_skills: listSkills, add_skill: addSkill, search_skills: searchSkills,

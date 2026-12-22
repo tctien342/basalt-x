@@ -102,6 +102,8 @@ export const url = {
     trace: () => "/v1/trace",
     vram: () => "/v1/vram",
     answerNow: () => "/v1/answer_now",
+    settings: () => "/v1/engine/settings",
+    experts: () => "/v1/engine/experts",
   },
 
   chat: {

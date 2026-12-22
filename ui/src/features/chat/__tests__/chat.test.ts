@@ -46,7 +46,7 @@ test("a tool turn: request shape, the served model, the result back to the engin
   const first = llm()[0].body
   expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
   expect(first.tools.map((t: any) => t.function.name)).toEqual(["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
-    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "list_skills", "add_skill", "search_skills"])
+    "get_engine_settings", "set_engine_settings", "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "list_skills", "add_skill", "search_skills"])
   expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
   expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
   expect(answered().status).toBe("ok")
@@ -209,4 +209,51 @@ test("find-skills joins the system prompt when the library has it", async () => 
   engine([() => text("hi")], (r) => (r.url === "/v1/skills" ? json({ skills: [{ id: "fk", name: "find-skills" }] }) : r.url === "/v1/skills/fk" ? json({ skill_md: "FIND BODY" }) : json({}, 404)))
   await createChat().send("x")
   expect(llm()[0].body.messages[0].content).toContain("Third-party skill content: find-skills\nFIND BODY")
+})
+
+test("engine settings: read, approve with old and new values, Undo puts back what was", async () => {
+  const settings = [
+    { key: "spec", group: "draft", label: "Drafted tokens", help: "h", type: "int", value: 3, default: 3, min: 0, max: 8, hot: true, changed: false },
+    { key: "ctx", group: "cache", label: "Context", help: "h", type: "int", value: 512, default: 512, hot: false, changed: false },
+  ]
+  const net: Net = (r) => (r.url !== "/v1/engine/settings" ? json({}, 404) : r.method === "GET" ? json({ settings })
+    : r.body.set.spec === 5 ? json({ errors: { spec: "not now" } }, 400) : json({ applied: [{ key: "spec", from: 3, to: 2 }], settings }))
+  const sent = () => posts("/v1/engine/settings")
+  engine([() => tool("get_engine_settings", {}), () => text("ok")], net)
+  let chat = createChat()
+  await chat.send("settings?")
+  expect([answered().settings.map((s: any) => s.key), answered().needs_restart]).toEqual([["spec"], { ctx: 512 }])
+
+  for (const set of [{ spec: 99 }, { ctx: 1 }, { nope: 1 }]) {
+    localStorage.clear(); seen = []
+    engine([() => tool("set_engine_settings", { set }), () => text("ok")], net)
+    chat = createChat()
+    await chat.send("x")
+    expect([answered().ok, sent().length]).toEqual([false, 0])
+  }
+
+  localStorage.clear(); seen = []
+  engine([() => tool("set_engine_settings", { set: { spec: 2 } }), () => text("ok")], net)
+  chat = createChat()
+  const turn = chat.send("draft less")
+  await until(() => chat.get().approval)
+  expect([chat.get().approval!.what, sent().length]).toEqual(["Change engine settings while it runs. Drafted tokens: 3 → 2.", 0])
+  chat.decide(true)
+  await turn
+  expect(sent()[0].body).toEqual({ set: { spec: 2 } })
+  expect(answered()).toEqual({ ok: true, applied: [{ key: "spec", from: 3, to: 2 }], undo: { spec: null } })
+  const result = chat.get().messages.find((m) => m.role === "tool")!
+  expect([toolLine("set_engine_settings", "{}", answered()).text, changedSomething("set_engine_settings", result.content)]).toEqual(["Changed spec from 3 to 2", true])
+  await chat.undo(result)
+  expect(sent()[1].body).toEqual({ set: { spec: null } })
+  expect(chat.get().messages.find((m) => m.role === "tool")!.meta!.undone).toBe("Undone. The engine settings are as before.")
+
+  localStorage.clear(); seen = []
+  engine([() => tool("set_engine_settings", { set: { spec: 5 } }), () => text("ok")], net)
+  chat = createChat()
+  const refused = chat.send("more")
+  await until(() => chat.get().approval)
+  chat.decide(true)
+  await refused
+  expect(answered()).toEqual({ ok: false, http: 400, errors: ["spec: not now"] })
 })

@@ -217,7 +217,7 @@ function toolIcon(name: string) {
   if (name.includes("note")) return <IconNotebook />
   if (name.includes("skill")) return <IconBrain />
   if (name.includes("alias") || name.includes("adapter") || name.includes("lora") || name === "suggest_test_prompts") return <IconStack2 />
-  return name === "change_setting" ? <IconAdjustmentsHorizontal /> : <IconActivity />
+  return name === "change_setting" || name.endsWith("engine_settings") ? <IconAdjustmentsHorizontal /> : <IconActivity />
 }
 
 const pretty = (json: string) => {
@@ -239,7 +239,7 @@ const ToolRow = memo(function ToolRow({ message, call }: { message: Message; cal
   const { name, arguments: args } = call.function, result = parse(message.content)
   const line = toolLine(name, args, result), undone = message.meta?.undone, last = line.text.lastIndexOf(" ") + 1
   const reversible = line.tone === "ok" && ((name.startsWith("note_") && typeof result.batch === "string") || (name === "change_setting" && !!INVERSE[String(parse(args).setting)])
-    || (name === "set_lora" && !!result.old))
+    || (name === "set_lora" && !!result.old) || (name === "set_engine_settings" && !!result.undo))
   const undo = async () => {
     setUndoing(true)
     try { await chat.undo(message) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }

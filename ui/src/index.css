@@ -23,6 +23,8 @@
   --gpu0: oklch(0.73 0.1 190);
   --gpu1: oklch(0.7 0.12 300);
   --ram: oklch(0.8 0.12 95);
+  /* the expert matrix: four places told apart by lightness as well as hue */
+  --matrix-gpu1: oklch(0.56 0.15 300); --matrix-file: oklch(0.68 0.19 30);
   /* the four slots, wherever they are told apart: their wind, their lines, their mark */
   --s0: oklch(0.77 0.155 52); --s1: oklch(0.75 0.125 240); --s2: oklch(0.73 0.18 352); --s3: oklch(0.85 0.17 128);
   --ok: oklch(0.77 0.14 152);
@@ -48,6 +50,7 @@
   --gpu0: oklch(0.53 0.09 195);
   --gpu1: oklch(0.52 0.15 300);
   --ram: oklch(0.56 0.11 85);
+  --matrix-gpu1: oklch(0.42 0.19 300); --matrix-file: oklch(0.3 0.1 25);
   --s0: oklch(0.6 0.165 45); --s1: oklch(0.54 0.15 250); --s2: oklch(0.56 0.21 352); --s3: oklch(0.56 0.14 130);
   --ok: oklch(0.5 0.12 152);
   --warn: oklch(0.53 0.11 75);
