@@ -7,7 +7,7 @@ training (`train/`, PyTorch). The experts are frozen: there is no gradient with 
 - `experts.cpp`: opens the pack, sorts a call's (token, pick) rows by expert, deals the experts to the cards and the CPU, adds the parts.
 - `experts_cpu.cpp`: AVX2 (needs FMA, F16C and BMI2). Weights become FP32 a tile at a time; the decoders are the engine's
   (`src/kernels/cpu/iq_avx2_decode.inc`).
-- `experts_card.cu`: a card. Groups of 16 experts become FP16 matrices in a scratch (the engine's `iq_kernels_quant.cuh`), then one cuBLAS
+- `experts_card.cu`: a card. Groups of 8 experts become FP16 matrices in a scratch (the engine's `iq_kernels_quant.cuh`), then one cuBLAS
   product an expert and matrix. Resident experts stay quantised in VRAM; others are read from the file into pinned slots and streamed.
 
 An expert is `down . (silu(gate . x) * (up . x))`. `bt_backward` computes the hidden rows again, so nothing is kept between the calls. Its
@@ -15,6 +15,8 @@ products: gate/up forward, `down^T g_y`, `[gate | up]^T` of the result; `g_w` ne
 
 Rows move between cards and the CPU as FP16 over their largest magnitude, which keeps gradients of any size in range. The split of the work
 is a function of the call and of constants in `experts.cpp`, and sums are added in a fixed order: the same call gives the same bits.
+The streamed experts are shared out by the rate each card loaded its resident ones at, so with several cards the last bits hold for one
+`attach` only.
 
 Supported: packs with one gate/up type and one down type a layer (`experts.layout` v5 to v7), IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, Q2_0.
 
@@ -22,4 +24,4 @@ Build: `-DBASALT_TRAIN=ON`, target `basalt_train`, output `bin/libbasalt_train.s
 trainer's venv; `BASALT_TRAIN_CARDS=0,1` adds the cards (never beside a running engine).
 
 Side effects: maps the pack read-only (its pages are page cache), starts CPU threads, and between `bt_attach` and `bt_release` holds device
-memory (the experts and about 0.8 GiB a card) and pinned host memory.
+memory (the experts and about 0.4 GiB a card) and pinned host memory.

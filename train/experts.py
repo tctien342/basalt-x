@@ -82,7 +82,7 @@ class Experts:
         return home
 
     def attach(self, devices, home: np.ndarray) -> None:
-        """Loads the experts with home == i into devices[i] (CUDA ordinals). Beside them a card needs about 0.8 GiB for the calls."""
+        """Loads the experts with home == i into devices[i] (CUDA ordinals). Beside them a card needs about 0.4 GiB for the calls."""
         home = np.ascontiguousarray(home, np.int8)
         if home.shape != (self.n_layers, self.n_expert):
             raise ValueError("home: one entry for each layer and expert")

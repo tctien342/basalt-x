@@ -69,18 +69,18 @@ def silu(g):
 
 
 def reference(weights, ids, w, x, g_y=None):
-    """y, or (g_x, g_w): one token and pick at a time, in double precision."""
+    """y, or (g_x, g_w): an expert at a time, in double precision."""
     y, g_x, g_w = np.zeros(x.shape), np.zeros(x.shape), np.zeros(w.shape)
-    for t in range(ids.shape[0]):
-        for j in range(ids.shape[1]):
-            gu, down = weights[ids[t, j]]
-            g, u = np.split(gu @ x[t], 2)
-            h = silu(g) * u
-            y[t] += w[t, j] * (down @ h)
-            if g_y is not None:
-                v, s = down.T @ g_y[t], 1 / (1 + np.exp(-g))
-                g_w[t, j] = v @ h
-                g_x[t] += w[t, j] * (gu.T @ np.concatenate((v * s * (1 + g * (1 - s)) * u, v * g * s)))
+    for e in np.unique(ids):
+        t, j = np.nonzero(ids == e)                            # a token has an expert once
+        gu, down = weights[e]
+        g, u = np.split(x[t] @ gu.T, 2, axis=1)
+        h, a = silu(g) * u, w[t, j][:, None]
+        y[t] += a * (h @ down.T)
+        if g_y is not None:
+            v, s = g_y[t] @ down, 1 / (1 + np.exp(-g))
+            g_w[t, j] = (v * h).sum(1)
+            g_x[t] += a * (np.concatenate((v * s * (1 + g * (1 - s)) * u, v * g * s), 1) @ gu)
     return y if g_y is None else (g_x, g_w)
 
 

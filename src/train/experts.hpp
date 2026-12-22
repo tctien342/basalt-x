@@ -60,10 +60,13 @@ struct RowView {
     const float* scale = nullptr;
 };
 
+/// Keeps the calling thread on these CPUs (none given: as it is).
+void run_on(const std::vector<int>& cpus);
+
 /// Workers that run one parallel loop at a time; the caller's thread takes part.
 class ThreadPool {
 public:
-    explicit ThreadPool(int threads);
+    explicit ThreadPool(int threads, const std::vector<int>& cpus = {});
     ~ThreadPool();
     int size() const { return (int) workers_.size() + 1; }
     /// fn(i, worker) for i in [0, n), each i once; returns when all are done.

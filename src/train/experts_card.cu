@@ -16,17 +16,20 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
-#include <deque>
+#include <fstream>
+#include <future>
 #include <stdexcept>
 #include <thread>
 
 namespace basalt::train {
 namespace {
 
-constexpr int kGroup = 16;          // experts of a batch
-constexpr int64_t kRows = 4096;     // rows of a batch
+constexpr int kGroup = 8;          // experts of a batch
+constexpr int64_t kRows = 2048;     // rows of a batch
 constexpr int kSlots = 4;           // batches of streamed blobs in flight
 constexpr int kReaders = 4;         // threads that read the file into pinned memory
+constexpr size_t kRateBytes = 1ull << 30;   // resident bytes that make a measured rate
+constexpr int64_t kSpan = 1024;     // rows a step of the copies between parts
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
 
@@ -170,16 +173,56 @@ struct Batch {
 
 }  // namespace
 
-HostRows host_rows_alloc(int64_t rows, int64_t width) {
-    HostRows h;
-    ck(cudaHostAlloc((void**) &h.v, (size_t) (rows * width) * 2, cudaHostAllocPortable), "pinned rows");
-    ck(cudaHostAlloc((void**) &h.scale, (size_t) rows * 4, cudaHostAllocPortable), "pinned row scales");
-    return h;
+HostRows::HostRows(int64_t rows, int64_t width) {
+    ck(cudaHostAlloc((void**) &v, (size_t) (rows * width) * 2, cudaHostAllocPortable), "pinned rows");
+    const cudaError_t e = cudaHostAlloc((void**) &scale, (size_t) rows * 4, cudaHostAllocPortable);
+    if (e != cudaSuccess) cudaFreeHost(v);
+    ck(e, "pinned row scales");
 }
-void host_rows_free(HostRows& h) {
-    if (h.v != nullptr) cudaFreeHost(h.v);
-    if (h.scale != nullptr) cudaFreeHost(h.scale);
-    h = {};
+HostRows::~HostRows() {
+    cudaFreeHost(v);
+    cudaFreeHost(scale);
+}
+void HostRows::restart() {
+    std::lock_guard<std::mutex> lk(mu_);
+    rows_ = 0;
+    failed_ = false;
+}
+void HostRows::written(int64_t rows) {
+    std::lock_guard<std::mutex> lk(mu_);
+    rows_ = rows;
+    cv_.notify_all();
+}
+void HostRows::fail() {
+    std::lock_guard<std::mutex> lk(mu_);
+    failed_ = true;
+    cv_.notify_all();
+}
+void HostRows::wait(int64_t rows) {
+    std::unique_lock<std::mutex> lk(mu_);
+    cv_.wait(lk, [&] { return failed_ || rows_ >= rows; });
+    if (failed_) throw std::runtime_error("another part of the call failed");
+}
+
+// The CPUs of the card's NUMA node ("0-15,32-47"), empty when the system does not say: its pinned memory and the threads that fill it stay
+// beside the card.
+static std::vector<int> cpus_near(int device) {
+    char id[32] = {};
+    if (cudaDeviceGetPCIBusId(id, sizeof id, device) != cudaSuccess) return {};
+    for (char* p = id; *p; ++p) *p = (char) std::tolower(*p);
+    int node = -1;
+    std::string bus(id), list;
+    if (bus.size() > 12) bus = bus.substr(bus.size() - 12);
+    std::ifstream("/sys/bus/pci/devices/" + bus + "/numa_node") >> node;
+    std::vector<int> cpus;
+    if (node < 0 || !(std::ifstream("/sys/devices/system/node/node" + std::to_string(node) + "/cpulist") >> list)) return cpus;
+    for (size_t at = 0; at < list.size();) {
+        const size_t end = std::min(list.find(',', at), list.size()), dash = list.find('-', at);
+        const int a = std::stoi(list.substr(at)), b = dash < end ? std::stoi(list.substr(dash + 1)) : a;
+        for (int c = a; c <= b; ++c) cpus.push_back(c);
+        at = end + 1;
+    }
+    return cpus;
 }
 
 struct Card::Impl {
@@ -187,7 +230,10 @@ struct Card::Impl {
     int64_t N, F, max_tokens, max_rows;
     size_t blob_max = 0;
     cublasHandle_t blas = nullptr;
-    cudaStream_t cs = nullptr, copy = nullptr;
+    std::vector<int> near;             // the CPUs beside the card
+    int dev_id;
+    cudaStream_t cs = nullptr, copy = nullptr, back = nullptr;   // products, expert copies, rows to the host
+    std::vector<std::future<void>> sending;                      // the input rows on their way to the host
     std::vector<uint8_t*> at;          // [layer * n_expert + expert] the resident blob
     std::vector<void*> dev, pinned;    // everything to free
     __half* in[2] = {};                // x and g_y rows [T][N]
@@ -201,10 +247,10 @@ struct Card::Impl {
     int32_t *meta = nullptr, *meta_host = nullptr;        // the call's row arrays and blob pointers
     size_t meta_words = 0;
     uint8_t *slot = nullptr, *slot_host = nullptr;        // [kSlots][kGroup][blob_max]
-    cudaEvent_t copied[kSlots] = {}, used[kSlots] = {};
-    ThreadPool readers{kReaders};
+    cudaEvent_t copied[kSlots] = {}, used[kSlots] = {}, packed[2] = {};
+    ThreadPool readers;
 
-    explicit Impl(const Pack& p) : pack(p) {}
+    Impl(const Pack& p, int device) : pack(p), near(cpus_near(device)), dev_id(device), readers(kReaders, near) {}
 
     template <class T>
     T* device(int64_t n, const char* what) {
@@ -220,24 +266,60 @@ struct Card::Impl {
         pinned.push_back(p);
         return (T*) p;
     }
+    // waits for the rows on their way to the host; the second transfer looks at the first, so it ends first
+    void settle(bool report) {
+        std::exception_ptr bad;
+        for (; !sending.empty(); sending.pop_back()) {
+            try {
+                sending.back().get();
+            } catch (...) {
+                bad = std::current_exception();
+            }
+        }
+        if (bad && report) std::rethrow_exception(bad);
+    }
     void free_all() {
+        settle(false);
         if (cs != nullptr) cudaStreamSynchronize(cs);
         if (copy != nullptr) cudaStreamSynchronize(copy);
+        if (back != nullptr) cudaStreamSynchronize(back);
         if (blas != nullptr) cublasDestroy(blas);
         for (int i = 0; i < kSlots; ++i) {
             if (copied[i] != nullptr) cudaEventDestroy(copied[i]);
             if (used[i] != nullptr) cudaEventDestroy(used[i]);
         }
+        for (cudaEvent_t e : packed)
+            if (e != nullptr) cudaEventDestroy(e);
         for (void* p : dev) cudaFree(p);
         for (void* p : pinned) cudaFreeHost(p);
         if (cs != nullptr) cudaStreamDestroy(cs);
         if (copy != nullptr) cudaStreamDestroy(copy);
+        if (back != nullptr) cudaStreamDestroy(back);
+    }
+    // rows [0, T) of `which` (packed) to the host, a span at a time
+    void send(Input which, int64_t T, HostRows& out) {
+        ck(cudaMemcpyAsync(out.scale, in_scale[which], (size_t) T * 4, cudaMemcpyDeviceToHost, back), "rows to host");
+        for (int64_t a = 0; a < T; a += kSpan) {
+            const int64_t n = std::min(kSpan, T - a);
+            ck(cudaMemcpyAsync(out.v + a * N, in[which] + a * N, (size_t) (n * N) * 2, cudaMemcpyDeviceToHost, back), "rows to host");
+            ck(cudaStreamSynchronize(back), "rows to host");
+            out.written(a + n);
+        }
+    }
+    void receive(Input which, int64_t T, HostRows& from) {
+        for (int64_t a = 0; a < T; a += kSpan) {
+            const int64_t n = std::min(kSpan, T - a);
+            from.wait(a + n);
+            ck(cudaMemcpyAsync(in[which] + a * N, from.v + a * N, (size_t) (n * N) * 2, cudaMemcpyHostToDevice, cs), "rows to card");
+        }
+        ck(cudaMemcpyAsync(in_scale[which], from.scale, (size_t) T * 4, cudaMemcpyHostToDevice, cs), "rows to card");
     }
 
-    // `n` blobs of the file into slot s, side by side; the copy to the card is queued on `copy`
+    // `n` blobs of the file into slot s, side by side; each one's copy to the card is queued on `copy` as soon as it is read
     void fetch(int s, int n, const std::function<std::pair<uint64_t, uint64_t>(int)>& range) {
         uint8_t* h = slot_host + (size_t) s * kGroup * blob_max;
         std::vector<int> bad((size_t) n, 0);
+        uint8_t* d = slot + (size_t) s * kGroup * blob_max;
         readers.run(n, [&](int64_t i, int) {
             const auto [off, bytes] = range((int) i);
             for (uint64_t done = 0; done < bytes;) {
@@ -245,10 +327,12 @@ struct Card::Impl {
                 if (g <= 0) { bad[(size_t) i] = 1; return; }
                 done += (uint64_t) g;
             }
+            if (cudaSetDevice(dev_id) != cudaSuccess ||
+                cudaMemcpyAsync(d + (size_t) i * blob_max, h + (size_t) i * blob_max, bytes, cudaMemcpyHostToDevice, copy) != cudaSuccess)
+                bad[(size_t) i] = 2;
         });
         for (int b : bad)
-            if (b) throw std::runtime_error("cannot read an expert from " + pack.path);
-        ck(cudaMemcpyAsync(slot + (size_t) s * kGroup * blob_max, h, (size_t) n * blob_max, cudaMemcpyHostToDevice, copy), "expert copy");
+            if (b) throw std::runtime_error(b == 1 ? "cannot read an expert from " + pack.path : "cannot copy an expert to the card");
     }
 
     void product(bool transposed_w, const __half* X, const __half* W, float* Y, int64_t rows, int64_t n, int64_t k) {
@@ -262,9 +346,10 @@ struct Card::Impl {
 };
 
 Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, int64_t max_tokens, int64_t max_k)
-    : p_(std::make_unique<Impl>(pack)), device_(device) {
+    : p_(std::make_unique<Impl>(pack, device)), device_(device) {
     Impl& m = *p_;
     try {
+        run_on(m.near);   // the constructor has a thread of its own (bt_attach)
         ck(cudaSetDevice(device), "cudaSetDevice");
         m.N = pack.n_embd;
         m.F = pack.n_ff;
@@ -274,6 +359,8 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         m.blob_max = (m.blob_max + 255) / 256 * 256;
         ck(cudaStreamCreateWithFlags(&m.cs, cudaStreamNonBlocking), "stream");
         ck(cudaStreamCreateWithFlags(&m.copy, cudaStreamNonBlocking), "stream");
+        ck(cudaStreamCreateWithFlags(&m.back, cudaStreamNonBlocking), "stream");
+        for (cudaEvent_t& e : m.packed) ck(cudaEventCreateWithFlags(&e, cudaEventDisableTiming), "event");
         for (int i = 0; i < kSlots; ++i) {
             ck(cudaEventCreateWithFlags(&m.copied[i], cudaEventDisableTiming), "event");
             ck(cudaEventCreateWithFlags(&m.used[i], cudaEventDisableTiming), "event");
@@ -311,6 +398,7 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         for (int32_t i : order) total += bytes(i);
         uint8_t* arena = m.device<uint8_t>((int64_t) std::max<size_t>(total, 256), "resident experts");
         m.at.assign((size_t) (pack.n_layers * pack.n_expert), nullptr);
+        const double t0 = now();
         for (size_t a = 0, s = 0; a < order.size(); a += kGroup, s = (s + 1) % kSlots) {
             const int n = (int) std::min<size_t>(kGroup, order.size() - a);
             ck(cudaEventSynchronize(m.used[s]), "expert copy");
@@ -328,6 +416,7 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
             ck(cudaEventRecord(m.used[s], m.copy), "event");
         }
         ck(cudaStreamSynchronize(m.copy), "expert copy");
+        if (total >= kRateBytes) load_rate_ = (double) total / (now() - t0);
     } catch (...) {
         m.free_all();
         throw;
@@ -341,30 +430,41 @@ Card::~Card() {
 
 bool Card::resident(int64_t layer, int64_t expert) const { return p_->at[(size_t) (layer * p_->pack.n_expert + expert)] != nullptr; }
 
-void Card::input(Input which, const float* src, int64_t T, const HostRows* host) {
+void Card::input(Input which, const float* src, int64_t T, HostRows* host) {
     Impl& m = *p_;
     ck(cudaSetDevice(device_), "cudaSetDevice");
     pack_kernel<<<(unsigned) T, 128, 0, m.cs>>>(src, (int) m.N, m.in[which], m.in_scale[which]);
     ck(cudaGetLastError(), "pack_kernel");
     if (which == X) ck(cudaMemsetAsync(m.sum, 0, (size_t) (T * m.N) * 4, m.cs), "sums");
     if (host != nullptr) {
-        ck(cudaMemcpyAsync(host->v, m.in[which], (size_t) (T * m.N) * 2, cudaMemcpyDeviceToHost, m.cs), "rows to host");
-        ck(cudaMemcpyAsync(host->scale, m.in_scale[which], (size_t) T * 4, cudaMemcpyDeviceToHost, m.cs), "rows to host");
-        ck(cudaStreamSynchronize(m.cs), "rows to host");
+        ck(cudaEventRecord(m.packed[which], m.cs), "event");
+        // x's rows, then g_y's, on one stream: the second waits for the first
+        m.sending.push_back(std::async(std::launch::async, [this, &m, which, T, host, before = m.sending.empty() ? nullptr : &m.sending.back()] {
+            try {
+                if (before != nullptr) before->wait();
+                ck(cudaSetDevice(device_), "cudaSetDevice");
+                ck(cudaStreamWaitEvent(m.back, m.packed[which], 0), "event");
+                m.send(which, T, *host);
+            } catch (...) {
+                host->fail();
+                throw;
+            }
+        }));
     }
 }
 
-void Card::input(Input which, const HostRows& in, int64_t T) {
+void Card::input(Input which, HostRows& in, int64_t T) {
     Impl& m = *p_;
     ck(cudaSetDevice(device_), "cudaSetDevice");
-    ck(cudaMemcpyAsync(m.in[which], in.v, (size_t) (T * m.N) * 2, cudaMemcpyHostToDevice, m.cs), "rows to card");
-    ck(cudaMemcpyAsync(m.in_scale[which], in.scale, (size_t) T * 4, cudaMemcpyHostToDevice, m.cs), "rows to card");
+    m.receive(which, T, in);
     if (which == X) ck(cudaMemsetAsync(m.sum, 0, (size_t) (T * m.N) * 4, m.cs), "sums");
 }
 
-void Card::run(const Call& c, const std::vector<ExpertRows>& experts) {
-    if (experts.empty()) return;
+void Card::run(const Call& c, const std::vector<ExpertRows>& experts, const std::function<void()>& inputs) {
     Impl& m = *p_;
+    m.settle(false);   // left by a call that failed
+    m.sending.reserve(2);   // `input` keeps a pointer to the first
+    if (experts.empty()) return inputs();
     const double t0 = now();
     ck(cudaSetDevice(device_), "cudaSetDevice");
     const LayerFormat& f = m.pack.layers[(size_t) c.layer];
@@ -446,6 +546,7 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts) {
         reader = std::thread([&] {
             const double s0 = now();
             try {
+                run_on(m.near);
                 ck(cudaSetDevice(device_), "cudaSetDevice");
                 for (int i = 0; i < (int) streamed.size(); ++i) {
                     const int s = i % kSlots;
@@ -475,6 +576,7 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts) {
             stats_.stream_s += now() - s0;
         });
     try {
+        inputs();
         for (int64_t bi = 0; bi < nb; ++bi) {
             const Batch& b = batches[(size_t) bi];
             if (b.stream >= 0) {
@@ -534,23 +636,22 @@ void Card::run(const Call& c, const std::vector<ExpertRows>& experts) {
     stats_.run_s += now() - t0;
 }
 
-void Card::result(int64_t T, const HostRows& out) {
+void Card::result(int64_t T, HostRows& out) {
     Impl& m = *p_;
     ck(cudaSetDevice(device_), "cudaSetDevice");
     // the call's inputs are done with: x's rows hold the packed sum
     pack_kernel<<<(unsigned) T, 128, 0, m.cs>>>(m.sum, (int) m.N, m.in[X], m.in_scale[X]);
     ck(cudaGetLastError(), "pack_kernel");
-    ck(cudaMemcpyAsync(out.v, m.in[X], (size_t) (T * m.N) * 2, cudaMemcpyDeviceToHost, m.cs), "sums to host");
-    ck(cudaMemcpyAsync(out.scale, m.in_scale[X], (size_t) T * 4, cudaMemcpyDeviceToHost, m.cs), "sums to host");
-    ck(cudaStreamSynchronize(m.cs), "sums to host");
+    ck(cudaStreamSynchronize(m.cs), "pack_kernel");
+    m.send(X, T, out);
 }
 
-void Card::result(int64_t T, const std::vector<HostRows>& others, float* dst) {
+void Card::result(int64_t T, const std::vector<HostRows*>& others, float* dst) {
     Impl& m = *p_;
     ck(cudaSetDevice(device_), "cudaSetDevice");
-    for (const HostRows& o : others) {
-        ck(cudaMemcpyAsync(m.in[X], o.v, (size_t) (T * m.N) * 2, cudaMemcpyHostToDevice, m.cs), "sums to card");
-        ck(cudaMemcpyAsync(m.in_scale[X], o.scale, (size_t) T * 4, cudaMemcpyHostToDevice, m.cs), "sums to card");
+    m.settle(true);   // x's rows give their place to the others' sums
+    for (HostRows* o : others) {
+        m.receive(X, T, *o);
         unpack_add_kernel<<<(unsigned) T, 128, 0, m.cs>>>(m.in[X], m.in_scale[X], (int) m.N, m.sum);
         ck(cudaGetLastError(), "unpack_add_kernel");
     }

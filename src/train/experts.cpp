@@ -82,9 +82,9 @@ double now() { return std::chrono::duration<double>(std::chrono::steady_clock::n
 
 // What an expert that lives on no card costs, to balance the CPU against streaming it (this machine: 28 AVX2 threads, PCIe 3.0 x8).
 // Constants, not measurements of the run: the same call must take the same path every time to give the same bits.
-constexpr double kStreamBytesPerS = 6.0e9;
-constexpr double kCpuRowS[2] = {11e-6, 28e-6};      // forward, backward: seconds of the whole pool a row
-constexpr double kCpuExpertS[2] = {40e-6, 80e-6};   // and an expert (its tiles' dequantisation)
+constexpr double kStreamBytesPerS = 4.4e9;
+constexpr double kCpuRowS[2] = {20e-6, 34e-6};        // forward, backward: seconds of the whole pool a row
+constexpr double kCpuExpertS[2] = {180e-6, 290e-6};   // and an expert (its weights' decoding)
 
 }  // namespace
 }  // namespace basalt::train
@@ -96,8 +96,9 @@ struct bt_engine {
     std::unique_ptr<ThreadPool> pool;
     int64_t max_tokens = 0, max_k = 0;
     std::vector<std::unique_ptr<Card>> cards;
-    HostRows host_x, host_g;             // the call's inputs, for the parts that do not hold them
-    std::vector<HostRows> host_sum;      // each card's sum, then the CPU's
+    std::vector<double> speed;           // of streaming to each card, from its attach: the cards share the streamed experts by it
+    std::unique_ptr<HostRows> host_x, host_g;           // the call's inputs, for the parts that do not hold them
+    std::vector<std::unique_ptr<HostRows>> host_sum;    // each card's sum, then the CPU's
     std::vector<float> cpu_sum;
     std::mutex mu;
     std::string error;
@@ -119,9 +120,9 @@ struct bt_engine {
         for (auto& c : cards) f.push_back(std::async(std::launch::async, [&c] { c.reset(); }));
         for (auto& i : f) i.get();
         cards.clear();
-        host_rows_free(host_x);
-        host_rows_free(host_g);
-        for (HostRows& h : host_sum) host_rows_free(h);
+        speed.clear();
+        host_x.reset();
+        host_g.reset();
         host_sum.clear();
     }
 
@@ -173,51 +174,92 @@ void bt_engine::run(Call& c, const int32_t* ids, const float* weights, const flo
             if (cpu_t > stream * (double) (rest.size() - i - 1)) break;
         }
         cpu.assign(rest.begin(), rest.begin() + (std::ptrdiff_t) i);
-        for (size_t n = 0; i < rest.size(); ++i, ++n) deal[n % cards.size()].push_back(rest[i]);
+        std::vector<double> dealt(cards.size(), 0);   // seconds of streaming, relative
+        for (; i < rest.size(); ++i) {
+            size_t to = 0;
+            for (size_t n = 1; n < cards.size(); ++n)
+                if (dealt[n] + 1 / speed[n] < dealt[to] + 1 / speed[to]) to = n;
+            dealt[to] += 1 / speed[to];
+            deal[to].push_back(rest[i]);
+        }
     }
 
-    // the inputs, to every part that computes
-    bool others = !cpu.empty();
-    for (size_t i = 0; i < cards.size(); ++i) others = others || ((int) i != home && !deal[i].empty());
-    if (home >= 0) {
-        cards[(size_t) home]->input(Card::X, x, T, others ? &host_x : nullptr);
-        if (c.backward) cards[(size_t) home]->input(Card::G, g_y, T, others ? &host_g : nullptr);
-    } else if (!cards.empty()) {
-        pack_rows(x, T, N, host_x.v, host_x.scale, *pool);
-        if (c.backward) pack_rows(g_y, T, N, host_g.v, host_g.scale, *pool);
+    // Every card on a thread of its own, the CPU on this one.  The home part (the owner of x and of the result) sends the inputs to the
+    // others through `host_x` and `host_g` and adds their sums.
+    std::vector<HostRows*> shared, sums;
+    if (!cards.empty()) {
+        for (HostRows* h : {host_x.get(), host_g.get()}) shared.push_back(h);
+        for (auto& h : host_sum) shared.push_back(h.get());
     }
+    for (HostRows* h : shared) h->restart();
+    for (size_t i = 0; i < cards.size(); ++i)
+        if ((int) i != home && !deal[i].empty()) sums.push_back(host_sum[i].get());
+    if (home >= 0 && !cpu.empty()) sums.push_back(host_sum.back().get());
+    const bool send = !sums.empty();
     std::vector<std::future<void>> running;
-    std::vector<HostRows> sums;
     for (size_t i = 0; i < cards.size(); ++i) {
-        if (deal[i].empty()) continue;
-        if ((int) i != home) sums.push_back(host_sum[i]);
-        running.push_back(std::async(std::launch::async, [&, i] {
-            if ((int) i != home) {
-                cards[i]->input(Card::X, host_x, T);
-                if (c.backward) cards[i]->input(Card::G, host_g, T);
+        const bool own = (int) i == home;
+        if (deal[i].empty() && !own) continue;
+        running.push_back(std::async(std::launch::async, [&, i, own] {
+            Card& card = *cards[i];
+            try {
+                card.run(c, deal[i], [&] {
+                    for (Card::Input w : {Card::X, Card::G}) {
+                        if (w == Card::G && !c.backward) break;
+                        HostRows& rows = w == Card::X ? *host_x : *host_g;
+                        if (own) card.input(w, w == Card::X ? x : g_y, T, send ? &rows : nullptr);
+                        else card.input(w, rows, T);
+                    }
+                });
+                if (own) card.result(T, sums, out);
+                else card.result(T, *host_sum[i]);
+            } catch (...) {
+                for (HostRows* h : shared) h->fail();
+                throw;
             }
-            cards[i]->run(c, deal[i]);
-            if ((int) i != home) cards[i]->result(T, host_sum[i]);
         }));
     }
-    float* mine = out;   // the CPU's sum: the caller's memory, or rows for the home card
     std::exception_ptr bad;
     try {
+        if (home < 0 && !cards.empty()) {
+            pack_rows(x, T, N, host_x->v, host_x->scale, *pool);
+            host_x->written(T);
+            if (c.backward) {
+                pack_rows(g_y, T, N, host_g->v, host_g->scale, *pool);
+                host_g->written(T);
+            }
+        }
+        float* mine = out;   // the CPU's sum: the caller's memory, or rows for the home card
         if (home >= 0) {
             cpu_sum.resize((size_t) (T * N));
             mine = cpu_sum.data();
         }
         if (home < 0 || !cpu.empty()) pool->run(T, [&](int64_t t, int) { std::memset(mine + t * N, 0, (size_t) N * 4); });
         if (!cpu.empty()) {
+            RowView xv{x, nullptr, nullptr}, gv{g_y, nullptr, nullptr};
+            if (home >= 0) {
+                host_x->wait(T);
+                if (c.backward) host_g->wait(T);
+                xv = {nullptr, host_x->v, host_x->scale};
+                gv = {nullptr, host_g->v, host_g->scale};
+            }
             const double c0 = now();
-            const RowView xv = home < 0 ? RowView{x, nullptr, nullptr} : RowView{nullptr, host_x.v, host_x.scale};
-            const RowView gv = home < 0 ? RowView{g_y, nullptr, nullptr} : RowView{nullptr, host_g.v, host_g.scale};
             cpu_run(pack, c, cpu, xv, gv, mine, *pool);
             cpu_s += now() - c0;
             for (const ExpertRows& r : cpu) cpu_rows += r.count;
+            if (home >= 0) {
+                pack_rows(mine, T, N, host_sum.back()->v, host_sum.back()->scale, *pool);
+                host_sum.back()->written(T);
+            }
         }
+        if (home < 0)
+            for (HostRows* h : sums) {
+                h->wait(T);
+                add_rows(h->v, h->scale, T, N, out, *pool);
+            }
     } catch (...) {
         bad = std::current_exception();
+        for (HostRows* h : shared) h->fail();
     }
     for (auto& f : running) {
         try {
@@ -227,15 +269,6 @@ void bt_engine::run(Call& c, const int32_t* ids, const float* weights, const flo
         }
     }
     if (bad) std::rethrow_exception(bad);
-    if (home >= 0) {
-        if (!cpu.empty()) {
-            pack_rows(mine, T, N, host_sum.back().v, host_sum.back().scale, *pool);
-            sums.push_back(host_sum.back());
-        }
-        cards[(size_t) home]->result(T, sums, out);
-    } else {
-        for (const HostRows& h : sums) add_rows(h.v, h.scale, T, N, out, *pool);
-    }
     tokens += T;
     call_s += now() - t0;
 }
@@ -323,9 +356,11 @@ int bt_attach(bt_engine* e, int n_cards, const int* devices, const int8_t* home)
                 }
             }
             if (bad) std::rethrow_exception(bad);
-            e->host_x = host_rows_alloc(e->max_tokens, e->pack.n_embd);
-            e->host_g = host_rows_alloc(e->max_tokens, e->pack.n_embd);
-            for (int i = 0; i <= n_cards; ++i) e->host_sum.push_back(host_rows_alloc(e->max_tokens, e->pack.n_embd));
+            for (auto& c : e->cards) e->speed.push_back(c->load_rate());
+            if (std::count(e->speed.begin(), e->speed.end(), 0.0) > 0) e->speed.assign(e->cards.size(), 1);
+            e->host_x = std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd);
+            e->host_g = std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd);
+            for (int i = 0; i <= n_cards; ++i) e->host_sum.push_back(std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd));
         } catch (...) {
             e->release();
             throw;

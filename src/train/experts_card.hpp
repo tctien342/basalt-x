@@ -12,13 +12,29 @@ struct CardStats {
     int64_t rows = 0, bytes = 0;
 };
 
-/// What moves between cards and the CPU: FP16 rows over their largest magnitude, in pinned memory.
-struct HostRows {
+/// What moves between cards and the CPU: FP16 rows over their largest magnitude, in pinned memory.  One part writes them in order and says
+/// how far it is, others read behind it, so a card's upload overlaps the other card's download.
+class HostRows {
+public:
+    HostRows(int64_t rows, int64_t width);
+    ~HostRows();
+    HostRows(const HostRows&) = delete;
+    HostRows& operator=(const HostRows&) = delete;
+
     uint16_t* v = nullptr;
     float* scale = nullptr;
+
+    void restart();                 ///< before a call: nothing is written
+    void written(int64_t rows);     ///< rows [0, rows) are
+    void fail();                    ///< the writer gave up: every wait throws
+    void wait(int64_t rows);
+
+private:
+    std::mutex mu_;
+    std::condition_variable cv_;
+    int64_t rows_ = 0;
+    bool failed_ = false;
 };
-HostRows host_rows_alloc(int64_t rows, int64_t width);
-void host_rows_free(HostRows& h);
 
 /// One card: the resident experts' blobs, room to stream others, and the buffers of a call.  Every function selects its device, so any
 /// thread may call it, one at a time.  Failures throw std::runtime_error.
@@ -33,16 +49,19 @@ public:
 
     int device() const { return device_; }
     bool resident(int64_t layer, int64_t expert) const;
+    /// Bytes a second its resident experts came in at, by the path streamed experts take; 0 when they were too few to tell.
+    double load_rate() const { return load_rate_; }
 
-    /// The call's x or g_y from this card's memory; `out` (optional) receives the rows for the other parts.
-    void input(Input which, const float* src, int64_t T, const HostRows* out);
+    /// The call's x or g_y from this card's memory; `out` (optional) receives the rows for the other parts, while the card goes on.
+    void input(Input which, const float* src, int64_t T, HostRows* out);
     /// The same from another part's rows.
-    void input(Input which, const HostRows& in, int64_t T);
-    /// Computes `experts` of the call and adds them to the card's sum of the call, which `input(X)` zeroed.
-    void run(const Call& c, const std::vector<ExpertRows>& experts);
+    void input(Input which, HostRows& in, int64_t T);
+    /// Computes `experts` of the call and adds them to the card's sum of the call, which `input(X)` zeroed.  `inputs` makes the `input`
+    /// calls: it runs when the first streamed experts are on their way.
+    void run(const Call& c, const std::vector<ExpertRows>& experts, const std::function<void()>& inputs);
     /// The sum: to rows for the card that owns the result, or - there - with the others' rows added, to device memory.
-    void result(int64_t T, const HostRows& out);
-    void result(int64_t T, const std::vector<HostRows>& others, float* dst);
+    void result(int64_t T, HostRows& out);
+    void result(int64_t T, const std::vector<HostRows*>& others, float* dst);
 
     const CardStats& stats() const { return stats_; }
 
@@ -50,6 +69,7 @@ private:
     struct Impl;
     std::unique_ptr<Impl> p_;
     int device_;
+    double load_rate_ = 0;
     CardStats stats_;
 };
 
