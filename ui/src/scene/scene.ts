@@ -132,7 +132,8 @@ function lines(): Float32Array {
 }
 
 export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, still: boolean): Scene | null {
-  const gl = canvas.getContext("webgl2", { alpha: true, premultipliedAlpha: true, antialias: true, depth: false, powerPreference: "low-power" })
+  // opaque, on the page's own colour: on a see-through canvas some systems cut off light that covers nothing
+  const gl = canvas.getContext("webgl2", { alpha: false, antialias: true, depth: false, powerPreference: "low-power" })
   if (!gl) return null
   const program = (vs: string, fs: string) => {
     const p = gl.createProgram()
@@ -172,7 +173,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
-    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "fg-3"].map((n) => {
+    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "fg-3", "bg"].map((n) => {
       c.fillStyle = css.getPropertyValue(`--${n}`); c.fillRect(0, 0, 1, 1)
       const [r, g, b] = c.getImageData(0, 0, 1, 1).data
       return [n, [r / 255, g / 255, b / 255] as V3]
@@ -209,7 +210,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     }
     for (let i = 0; i < count; i++) { const k = (count - 1 - i) * 2; state[k] = data.tier[i] ?? 0; state[k + 1] += ((data.heat[i] ?? 0) - state[k + 1]) * ease }
 
-    gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(0, 0, 0, 0)
+    gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1)
     gl.clear(gl.COLOR_BUFFER_BIT); gl.disable(gl.DEPTH_TEST); gl.enable(gl.BLEND); gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA)
     const use = (g: typeof block) => {
       gl.useProgram(g.p)
