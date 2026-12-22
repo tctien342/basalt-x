@@ -1462,7 +1462,7 @@ class LoraLibrary(Edits, Trained):
                 facts = module_facts(str(efile))
             except (OSError, struct.error, AdapterError):
                 facts = {}
-            if not about and self.writer:
+            if not about and self.writer and local is None:        # a trained one has no model card
                 step("describing it from its model card")
                 about = self.writer.about_of(repo, sha, sub)
             entry = {**facts, "status": "testing", "kind": "lora", "load": "lazy",

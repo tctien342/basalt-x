@@ -52,6 +52,7 @@ class Library(unittest.TestCase):
                                                          np.zeros((8, rank), np.float32))]))
             return out, True
         self.lib._convert = convert
+        self.lib.writer = type("NoCard", (), {"about_of": lambda *a: self.fail("asked for a trained adapter's model card")})()
         for n, rank in ((1, 4), (2, 8), (1, 4)):
             self.wait(self.lib.add_trained("mine", version(self.tmp / f"v{n}-{rank}-{len(self.audited)}", str(n)),
                                            job="t-1", version=n))
