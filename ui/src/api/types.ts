@@ -211,7 +211,6 @@ export interface Metrics {
   engine: MetricsEngineInfo
   live: MetricsLive
   requests: MetricsRequest[]
-  best: Record<string, unknown>
   /** The expert cube's sampled experts (Task 3 narrows the renderer side). */
   experts_map: ExpertsMap | null
   gaps: { engine_start?: number; [key: string]: unknown } | null

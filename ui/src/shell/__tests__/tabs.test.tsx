@@ -80,6 +80,15 @@ beforeEach(() => {
   sessionStorage.clear()
   stubMedia()
   refreshTheme()
+  // The feature tabs and the shell stream fetch now; the routing table asserts
+  // navigation, not data — give every read an empty, valid answer so pages render.
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input)
+    // The notes tab resolves its route only once the overview answers; give the
+    // reads empty-but-shaped bodies so every routed page can render.
+    const body = url.includes("notes") ? '{"notes":[],"total":0,"categories":[],"global":null,"inbox":[]}' : "{}"
+    return new Response(body, { status: 200, headers: { "Content-Type": "application/json" } })
+  }) as unknown as typeof fetch
 })
 
 /* ---- routing table ---- */
@@ -97,7 +106,11 @@ describe("routing table", () => {
   for (const [path, title] of table) {
     it(`${path} lands on ${title}`, () => {
       renderAt([path])
-      expect(screen.getByRole("heading", { name: title })).toBeTruthy()
+      // Pages mark themselves with a heading; the Notes and Chat panels use a
+      // labelled region instead (their own suites pin that shape).
+      expect(
+        screen.queryByRole("heading", { name: title }) ?? screen.getByRole("region", { name: title }),
+      ).toBeTruthy()
       const current = screen
         .getAllByRole("link")
         .some((link) => link.getAttribute("aria-current") === "page")
@@ -135,7 +148,7 @@ describe("legacy hash redirects", () => {
     const { router } = renderAt(["/#notes/mistakes/3"])
     await waitFor(() => expect(router.state.location.pathname).toBe("/notes"))
     expect(router.state.location.hash).toBe("#notes/mistakes/3")
-    expect(screen.getByRole("heading", { name: "Notes" })).toBeTruthy()
+    expect(screen.getByRole("region", { name: "Notes" })).toBeTruthy()
   })
 
   it("an unknown hash stays put", async () => {
@@ -274,7 +287,7 @@ describe("command palette", () => {
     renderAt(["/"])
     fireEvent.click(screen.getByRole("button", { name: /Command palette/ }))
     fireEvent.click(await screen.findByText("Go to Notes"))
-    await waitFor(() => expect(screen.getByRole("heading", { name: "Notes" })).toBeTruthy())
+    await waitFor(() => expect(screen.getByRole("region", { name: "Notes" })).toBeTruthy())
     await waitFor(() => expect(screen.queryByPlaceholderText(/Jump to/)).toBeNull())
   })
 })

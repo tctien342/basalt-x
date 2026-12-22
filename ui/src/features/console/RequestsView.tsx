@@ -74,8 +74,8 @@ interface RequestFields extends MetricsRequest {
 interface Row {
   t: number
   id: string
-  model?: string
-  slot?: number
+  model?: string | null
+  slot?: number | null
   path?: string | null
   out?: number
   tps?: number

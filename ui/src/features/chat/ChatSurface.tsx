@@ -16,7 +16,6 @@ import {
   MAX_ROUNDS,
   chat,
   getChatSettings,
-  newChat,
   roundCapHit,
   setChatEffort,
   setChatModel,

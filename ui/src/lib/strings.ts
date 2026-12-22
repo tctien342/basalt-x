@@ -1,12 +1,6 @@
-// English-first strings (plan Global Constraints): every string lives under a
-// BTI18N key name so Task 10 ports the 7 dictionaries without touching a
-// component. Key names follow serve/web/i18n-*.js where the vanilla app had
-// one ("ui.offline", "topbar.menu"-style); new shell keys use the same dotted
-// convention and get folded into the dictionaries later.
 const STRINGS = {
   "app.wordmark": "Basalt-X",
   "app.home": "BASALT-X home",
-
   "shell.sections": "Sections",
   "shell.menu": "Menu",
   "shell.tab.overview": "Overview",
@@ -16,14 +10,11 @@ const STRINGS = {
   "shell.tab.aliases": "Aliases",
   "shell.tab.chat": "Chat",
   "shell.status.label": "Engine status",
-
   "ui.offline": "Offline",
   "ui.connecting": "Connecting",
   "ui.loaded": "Loaded",
   "ui.failed": "Failed",
-
   "theme.switch": "Theme: {choice}. Switch to {next}",
-
   "palette.open": "Command palette (Ctrl+K)",
   "palette.title": "Command palette",
   "palette.description": "Jump to a tab, switch theme, or run a flow",
@@ -40,26 +31,18 @@ const STRINGS = {
   "palette.hint": "↑↓ navigate · ⏎ run · esc close (focus returns)",
   "palette.flow.bench": "Run bench — review fixtures first",
   "palette.flow.serveAlias": "Serve alias — review stack",
-
   "flow.bench.title": "Run bench",
   "flow.bench.body": "Review the four fixtures before the pass runs. The bench panel lands with the console-extras task.",
   "flow.serveAlias.title": "Serve alias",
   "flow.serveAlias.body": "Review the alias stack before serving. The alias editor lands with the LoRA + Aliases task.",
-
   "stub.inProgress": "In progress",
   "stub.caption": "Shell placeholder — the {tab} feature replaces this panel.",
-
   "notfound.title": "Not on the console",
   "notfound.body": "This page is not part of BASALT-X.",
   "notfound.home": "Back to Overview",
-
   "confirm.ok": "Confirm",
   "confirm.cancel": "Cancel",
-
-  "info.details": "Details",
-
-  /* ---- Overview tab (Task 3): BTI18N-style dotted keys, ported strings ---- */
-
+  "info.details": "Details", // API Monitor (Task 4) — key names follow serve/web/i18n-en.js where the // vanilla app had one; the rest use the same dotted convention.,
   "ov.kpi.engine": "Engine",
   "ov.kpi.state": "State",
   "ov.kpi.decode": "Decode",
@@ -79,13 +62,11 @@ const STRINGS = {
   "ov.kpi.notesLocked": "Locked: enter the API key.",
   "ov.kpi.tokS": "tok/s",
   "ov.kpi.lastRequest": "last request",
-  "ov.kpi.last60s": "last 60 s avg",
   "ov.kpi.conversationsCached": "{n} conversations cached, {gib} GiB",
   "ov.kpi.convCached": "{n} chat{s} cached · {gib} GiB",
   "ov.kpi.evicted": "{n} evicted to make room",
   "ov.kpi.restored": "last restore: {n} tokens",
   "ov.kpi.restoredMs": "last restore: {n} tokens in {ms} ms",
-
   "ov.engine.title": "Engine",
   "ov.engine.sub": "Speed · last 60 s",
   "ov.engine.residency": "Expert residency",
@@ -116,9 +97,7 @@ const STRINGS = {
   "ov.engine.loraUsage": "LoRA usage",
   "ov.engine.noSlots": "Waiting for slot telemetry.",
   "ov.engine.noRequests": "No requests yet.",
-
   "ov.gpus.title": "GPUs",
-  "ov.gpus.last60": "Last 60 s",
   "ov.gpus.none": "No GPU readings.",
   "ov.gpus.all": "All {n} GPUs",
   "ov.gpus.meanLoad": "Mean load",
@@ -133,7 +112,6 @@ const STRINGS = {
   "ov.system.ram": "RAM",
   "ov.system.disk": "Disk read",
   "ov.system.driver": "Driver",
-
   "ov.scheduler.title": "Scheduler",
   "ov.scheduler.sub": "queue · parked · prefix cache",
   "ov.scheduler.queue": "queue",
@@ -169,7 +147,6 @@ const STRINGS = {
   "ov.scheduler.model": "Model",
   "ov.scheduler.prompt": "Prompt",
   "ov.scheduler.waited": "Waiting",
-
   "ov.slots.title": "Slots",
   "ov.slots.slot": "Slot",
   "ov.slots.rate": "Rate",
@@ -205,7 +182,6 @@ const STRINGS = {
   "ov.slots.idle": "idle",
   "ov.slots.usageUnavailable": "Usage unavailable",
   "ov.slots.active": "{n} active",
-
   "ov.memory.title": "Memory detail",
   "ov.memory.logical": "Logical slot context · not physical KV occupancy",
   "ov.memory.sumUsedLimit": "Sum of used / limit",
@@ -224,7 +200,6 @@ const STRINGS = {
   "ov.memory.refused": "Refused",
   "ov.memory.lastRestore": "Last restore",
   "ov.memory.tokens": "tokens",
-
   "ov.errors.title": "Recent errors",
   "ov.errors.sub": "text only",
   "ov.errors.none": "No errors in the recent log or requests.",
@@ -233,7 +208,6 @@ const STRINGS = {
   "ov.errors.what.engine": "engine",
   "ov.errors.what.request": "request",
   "ov.errors.requestFailed": "{id} {path} failed",
-
   "ov.totals": "{n} requests served · {w} tokens written",
   "ov.totalsTip": "Since {since}: {prompt} prompt tokens ({reused} reused), {promptMs} reading, {decodeMs} generating",
   "ov.state.idle": "Idle",
@@ -249,7 +223,6 @@ const STRINGS = {
   "ov.state.thinking": "Thinking",
   "ov.state.answering": "Answering",
   "ov.state.toolCall": "Tool call",
-
   "ov.notes.title": "Notes",
   "ov.notes.live": "Live",
   "ov.notes.deleted": "Deleted",
@@ -263,7 +236,6 @@ const STRINGS = {
   "ov.notes.globalRev": "global rev {rev}",
   "ov.notes.targetMark": "dream target {n} tokens",
   "ov.notes.globalValue": "{tokens} of {cap} tokens",
-
   "ov.stale": "stale",
   "ov.offline": "Offline · stale",
   "ui.cancel": "Cancel",
@@ -334,6 +306,7 @@ const STRINGS = {
   "notes.deletedLine": "Deleted {when}",
   "notes.replacedBy": "replaced by",
   "notes.similarTo": "Similar to {id} “{title}” ({score})",
+  "notes.open": "open",
   "notes.staleHint": "Never used in {days}+ days.",
   "notes.history": "History ({n})",
   "notes.noRevisions": "No revisions.",
@@ -373,7 +346,7 @@ const STRINGS = {
   "monitor.index.noRequestMatches": "No request matches.",
   "monitor.index.noRequestsYet": "No requests yet. Calls to the API show up here as they happen.",
   "monitor.reader": "Request",
-  "monitor.back": "\u2190 Requests",
+  "monitor.back": "← Requests",
   "monitor.tabs": "Request content",
   "monitor.read": "Read",
   "monitor.tools": "Tools",
@@ -390,8 +363,7 @@ const STRINGS = {
   "monitor.tools.optional": "optional",
   "monitor.tools.noParameters": "No parameters.",
   "monitor.tools.noTools": "This request offered no tools.",
-  "monitor.request.streamedNoSingleBody":
-    "Streamed: the reply went out as events and has no single body. The text is under Read.",
+  "monitor.request.streamedNoSingleBody": "Streamed: the reply went out as events and has no single body. The text is under Read.",
   "monitor.request.writtenWhenRequestFinishes": "Written when the request finishes.",
   "monitor.request.bodyAsArrived": "The body as it arrived",
   "monitor.request.cutShortNote": ", cut short in this view",
@@ -406,8 +378,7 @@ const STRINGS = {
   "monitor.detail.format": "Format",
   "monitor.detail.tools": "Tools",
   "monitor.detail.request": "Request",
-  "monitor.detail.pickARequest":
-    "Pick a request to read its prompt, thinking and answer. j and k step through the list.",
+  "monitor.detail.pickARequest": "Pick a request to read its prompt, thinking and answer. j and k step through the list.",
   "monitor.colophon.refused": "Refused with HTTP {status} after {elapsed}.",
   "monitor.colophon.running": "Running for {elapsed}.",
   "monitor.colophon.answered": "Answered in {elapsed}.",
@@ -426,8 +397,7 @@ const STRINGS = {
   "monitor.copied": "Copied",
   "monitor.selectTextToCopy": "Select the text to copy",
   "monitor.footer.line": "{n} of {total} kept in memory until the server restarts",
-  "monitor.footer.lineInFlight":
-    "{n} of {total} kept in memory until the server restarts · {inFlight} in flight",
+  "monitor.footer.lineInFlight": "{n} of {total} kept in memory until the server restarts · {inFlight} in flight",
   "static.monitor.requests": "Requests",
   "static.monitor.serverLog": "Server log",
   "static.monitor.clearAll": "Clear all",
@@ -571,10 +541,6 @@ const STRINGS = {
   "chat.emptyReply": "Empty reply.",
   "chat.toolStatus": "Tool: {name}",
   "chat.locked": "Locked: enter the API key in the page header, then try again.",
-
-  /* ---- Task 6: LoRA tab — port of serve/web/lora.js T() keys (BTI18N names
-       kept 1:1) plus the legacy index.html literals, under the same dotted
-       convention. Dictionaries port in Task 10. ---- */
   "lora.loaded": "loaded",
   "lora.unloaded": "unloaded",
   "lora.retired": "retired",
@@ -588,8 +554,7 @@ const STRINGS = {
   "lora.opAdd": "Adding {id}",
   "lora.opDone": "done",
   "lora.opFailed": "failed",
-  "lora.confirm":
-    "Update {id} from {from} to {to}? The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails the old version stays.",
+  "lora.confirm": "Update {id} from {from} to {to}? The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails the old version stays.",
   "lora.update": "Update to {rev}",
   "lora.load": "Load",
   "lora.unload": "Unload",
@@ -634,9 +599,6 @@ const STRINGS = {
   "lora.detail.lastUsed": "last used",
   "lora.detail.idle": "idle",
   "lora.detail.update": "update",
-
-  /* ---- Task 6: Aliases tab — port of serve/web/aliases.js T() keys plus the
-       legacy index.html literals. ---- */
   "aliases.title": "Model aliases",
   "aliases.refresh": "Refresh",
   "aliases.new": "+ New alias",
@@ -756,7 +718,18 @@ const STRINGS = {
   "aliases.logEmpty": "Nothing yet. Send a prompt to test this alias.",
   "aliases.emptyReply": "Empty reply",
   "aliases.locked": "Locked: enter the API key above, then try again.",
-
+  "chat.deleteAlias": "Delete alias {name}? Requests that name it will stop working until another model alias is chosen.",
+  "chat.message": "Message",
+  "chat.newChat": "New chat",
+  "chat.placeholder": "Message the model",
+  "chat.send": "Send",
+  "chat.stop": "Stop",
+  "chat.thinking": "Thinking",
+  "chat.title": "Chat",
+  "chat.aliasCreated": "Alias created: {name}",
+  "chat.aliasUpdated": "Alias updated: {name}",
+  "chat.aliasDeleted": "Alias deleted: {name}",
+  "topbar.requests": "Requests",
 } as const satisfies Record<string, string>
 
 export type StringKey = keyof typeof STRINGS

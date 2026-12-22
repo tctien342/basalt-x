@@ -1,6 +1,6 @@
 // Live status right of the nav (DESIGN.md §3/§9): square indicator + word,
-// never colour alone. The shell fills it from the state stream later; with no
-// data source wired it honestly reads OFFLINE.
+// never colour alone. The shell's state stream (StateStream.tsx) fills it;
+// with no data source wired it honestly reads OFFLINE.
 import { cn } from "cn"
 
 import { t, type StringKey } from "@/lib/strings"
@@ -10,14 +10,22 @@ import { useShellState, type EngineState } from "./shellState"
 const STATE_WORD: Record<EngineState, StringKey> = {
   offline: "ui.offline",
   connecting: "ui.connecting",
+  loading: "ui.loading",
   loaded: "ui.loaded",
+  asleep: "ui.asleep",
+  idle: "ui.idle",
+  locked: "ui.locked",
   error: "ui.failed",
 }
 
 const STATE_SQUARE: Record<EngineState, string> = {
   offline: "bg-err",
   connecting: "bg-info",
-  loaded: "bg-ok live-pulse", // the breath only runs while something is live
+  loading: "bg-info live-pulse", // the breath only runs while something is live
+  loaded: "bg-ok live-pulse",
+  asleep: "bg-fg-3",
+  idle: "bg-fg-3",
+  locked: "bg-warn",
   error: "bg-err",
 }
 

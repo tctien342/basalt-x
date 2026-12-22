@@ -1,14 +1,16 @@
 // The bridge transport: the one place the console speaks the engine's
 // OpenAI-compatible wire (POST /v1/chat/completions, SSE) and the AI SDK's
-// UIMessageChunk stream. Everything above it (useChat, the store, the orb, the
-// Chat tab) is transport-agnostic — port of the request half of
-// serve/web/chat.js `stream()`.
+// UIMessageChunk stream. Port of the request half of serve/web/chat.js
+// `stream()` + `turn()`: ONE user turn = ONE stream = up to MAX_ROUNDS rounds
+// (the transport runs the tool loop itself and answers every call), exactly
+// like the vanilla console — the SDK resubmit loop is not the driver here.
 import type { ChatTransport, UIMessage, UIMessageChunk } from "ai"
 
 import { getSessionKey } from "@/lib/storage"
+import { t } from "@/lib/strings"
 
-import { LOCKED, ensureModels, preloadFindSkills, settingsForRequest, systemText } from "./chatStore"
-import { errText, toolContent, toolWire } from "./tools"
+import { LOCKED, MAX_ROUNDS, ensureModels, preloadFindSkills, setChatStatus, settingsForRequest, systemText } from "./chatSettings"
+import { errText, runTool, toolContent, toolWire } from "./tools"
 
 /* ---- UIMessage[] -> the OpenAI wire messages (vanilla stream() body) ---- */
 
@@ -40,7 +42,7 @@ export function toolCallOf(part: unknown): ToolCallView | null {
     state: String(p.state ?? ""),
     input: p.input,
     output: p.output,
-    errorText: p.errorText,
+    errorText: typeof p.errorText === "string" ? p.errorText : undefined,
   }
 }
 
@@ -88,7 +90,19 @@ function wireMessages(messages: UIMessage[]): WireMessage[] {
   return out
 }
 
-/* ---- SSE -> UIMessageChunk (vanilla eat()) ---- */
+/* ---- one SSE round: chunks out, the round's collected result back ---- */
+
+interface RoundCall {
+  id: string
+  name: string
+  input: unknown
+}
+interface RoundResult {
+  content: string
+  reasoning: string
+  calls: RoundCall[]
+  finish: string | null
+}
 
 interface PartialCall {
   id: string
@@ -97,145 +111,221 @@ interface PartialCall {
   started: boolean
 }
 
-function chunkStream(body: ReadableStream<Uint8Array> | null): ReadableStream<UIMessageChunk> {
-  const reader = body?.getReader()
-  const decoder = new TextDecoder()
-  const calls = new Map<number, PartialCall>()
-  let buf = ""
+async function streamRound(
+  wire: WireMessage[],
+  signal: AbortSignal | undefined,
+  emit: (chunk: UIMessageChunk) => void,
+): Promise<RoundResult> {
+  const s = settingsForRequest()
+  const body: Record<string, unknown> = {
+    ...(s.model ? { model: s.model } : {}),
+    stream: true,
+    tools: toolWire(),
+    tool_choice: "auto",
+    temperature: s.temp,
+    reasoning_effort: s.effort,
+    messages: [{ role: "system", content: systemText() }, ...wire],
+  }
+  const headers: Record<string, string> = { "Content-Type": "application/json" }
+  const key = getSessionKey()
+  if (key) headers.Authorization = "Bearer " + key
+  const r = await fetch("/v1/chat/completions", { method: "POST", headers, body: JSON.stringify(body), signal })
+  if (!r.ok) {
+    let d: unknown = null
+    try {
+      d = await r.json()
+    } catch {
+      /* no JSON body */
+    }
+    throw new Error(r.status === 401 ? LOCKED : errText(d) || "HTTP " + r.status)
+  }
 
-  return new ReadableStream<UIMessageChunk>({
-    async start(controller) {
-      let closed = false
-      const emit = (chunk: UIMessageChunk) => {
-        if (!closed) controller.enqueue(chunk)
+  const result: RoundResult = { content: "", reasoning: "", calls: [], finish: null }
+  const partials = new Map<number, PartialCall>()
+  let textOpen = false
+  let reasoningOpen = false
+  const closeText = () => {
+    if (textOpen) {
+      textOpen = false
+      emit({ type: "text-end", id: "text-0" })
+    }
+  }
+  const closeReasoning = () => {
+    if (reasoningOpen) {
+      reasoningOpen = false
+      emit({ type: "reasoning-end", id: "reasoning-0" })
+    }
+  }
+
+  const eat = (line: string) => {
+    if (!line.startsWith("data:")) return
+    const d = line.slice(5).trim()
+    if (!d || d === "[DONE]") return
+    let j: { error?: unknown; choices?: Array<{ delta?: Record<string, unknown>; finish_reason?: string | null }> }
+    try {
+      j = JSON.parse(d)
+    } catch {
+      return
+    }
+    if (j.error) throw new Error(errText(j.error) || "stream error")
+    const ch = j.choices?.[0]
+    if (!ch) return
+    const x = (ch.delta ?? {}) as {
+      content?: unknown
+      reasoning_content?: unknown
+      reasoning?: unknown
+      tool_calls?: Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>
+    }
+    const rs = typeof x.reasoning_content === "string" ? x.reasoning_content : typeof x.reasoning === "string" ? x.reasoning : ""
+    if (rs) {
+      closeText() // reasoning and answer never interleave inside one part
+      if (!reasoningOpen) {
+        reasoningOpen = true
+        emit({ type: "reasoning-start", id: "reasoning-0" })
       }
-      let textOpen = false
-      let reasoningOpen = false
-      const finishCalls = () => {
-        for (const [index, c] of calls) {
-          const id = c.id || "call_" + index
-          let input: unknown = {}
-          try {
-            input = c.args.trim() ? JSON.parse(c.args) : {}
-          } catch {
-            input = {}
-          }
-          emit({ type: "tool-input-available", toolCallId: id, toolName: c.name, input })
-        }
-        calls.clear()
+      emit({ type: "reasoning-delta", id: "reasoning-0", delta: rs })
+      result.reasoning += rs
+    }
+    const content = typeof x.content === "string" ? x.content : ""
+    if (content) {
+      closeReasoning()
+      if (!textOpen) {
+        textOpen = true
+        emit({ type: "text-start", id: "text-0" })
       }
-      const eat = (line: string) => {
-        if (!line.startsWith("data:")) return
-        const d = line.slice(5).trim()
-        if (!d || d === "[DONE]") return
-        let j: { error?: unknown; choices?: Array<{ delta?: Record<string, unknown>; finish_reason?: string | null }> }
+      emit({ type: "text-delta", id: "text-0", delta: content })
+      result.content += content
+    }
+    for (const tc of x.tool_calls ?? []) {
+      const index = tc.index ?? 0
+      const c = partials.get(index) ?? { id: "", name: "", args: "", started: false }
+      partials.set(index, c)
+      if (tc.id) c.id = tc.id
+      if (tc.function?.name) c.name = tc.function.name
+      if (tc.function?.arguments) c.args += tc.function.arguments
+      const id = c.id || "call_" + index
+      if (!c.started && c.name) {
+        closeText()
+        closeReasoning()
+        c.started = true
+        emit({ type: "tool-input-start", toolCallId: id, toolName: c.name })
+      }
+      if (tc.function?.arguments) emit({ type: "tool-input-delta", toolCallId: id, inputTextDelta: tc.function.arguments })
+    }
+    if (ch.finish_reason) {
+      result.finish = ch.finish_reason
+      for (const [index, c] of partials) {
+        const id = c.id || "call_" + index
+        let input: unknown = {}
         try {
-          j = JSON.parse(d)
+          input = c.args.trim() ? JSON.parse(c.args) : {}
         } catch {
-          return
+          input = {}
         }
-        if (j.error) {
-          emit({ type: "error", errorText: errText(j.error) || "stream error" })
-          return
-        }
-        const ch = j.choices?.[0]
-        if (!ch) return
-        const x = (ch.delta ?? {}) as { content?: unknown; reasoning_content?: unknown; reasoning?: unknown; tool_calls?: Array<Record<string, unknown>> }
-        const rs = typeof x.reasoning_content === "string" ? x.reasoning_content : typeof x.reasoning === "string" ? x.reasoning : ""
-        if (rs) {
-          if (!reasoningOpen) {
-            reasoningOpen = true
-            emit({ type: "reasoning-start", id: "reasoning-0" })
-          }
-          emit({ type: "reasoning-delta", id: "reasoning-0", text: rs })
-        }
-        const content = typeof x.content === "string" ? x.content : ""
-        if (content) {
-          if (!textOpen) {
-            textOpen = true
-            emit({ type: "text-start", id: "text-0" })
-          }
-          emit({ type: "text-delta", id: "text-0", text: content })
-        }
-        for (const tc of (x.tool_calls ?? []) as Array<{ index?: number; id?: string; function?: { name?: string; arguments?: string } }>) {
-          const index = tc.index ?? 0
-          const c = calls.get(index) ?? { id: "", name: "", args: "", started: false }
-          calls.set(index, c)
-          if (tc.id) c.id = tc.id
-          if (tc.function?.name) c.name = tc.function.name
-          if (tc.function?.arguments) c.args += tc.function.arguments
-          const id = c.id || "call_" + index
-          if (!c.started && c.name) {
-            c.started = true
-            emit({ type: "tool-input-start", toolCallId: id, toolName: c.name })
-          }
-          if (tc.function?.arguments) emit({ type: "tool-input-delta", toolCallId: id, inputTextDelta: tc.function.arguments })
-        }
-        if (ch.finish_reason) {
-          finishCalls()
-          const reason =
-            ch.finish_reason === "tool_calls" ? "tool-calls" : ch.finish_reason === "length" ? "length" : ch.finish_reason === "content_filter" ? "content-filter" : "stop"
-          emit({ type: "finish", finishReason: reason })
-        }
+        result.calls.push({ id, name: c.name, input })
+        emit({ type: "tool-input-available", toolCallId: id, toolName: c.name, input })
       }
+      partials.clear()
+      closeText()
+      closeReasoning()
+    }
+  }
 
-      controller.enqueue({ type: "start" })
-      try {
-        if (reader) {
-          for (;;) {
-            const { done, value } = await reader.read()
-            if (done) break
-            buf += decoder.decode(value, { stream: true })
-            for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
-              eat(buf.slice(0, i).replace(/\r$/, ""))
-              buf = buf.slice(i + 1)
-            }
-          }
-          eat(buf.trim())
-        }
-      } finally {
-        closed = true
-        if (calls.size) finishCalls() // a stream that ends without a finish_reason still answers its calls
-        controller.close()
+  const reader = r.body?.getReader()
+  if (reader) {
+    const decoder = new TextDecoder()
+    let buf = ""
+    for (;;) {
+      const { done, value } = await reader.read()
+      if (done) break
+      buf += decoder.decode(value, { stream: true })
+      for (let i = buf.indexOf("\n"); i >= 0; i = buf.indexOf("\n")) {
+        eat(buf.slice(0, i).replace(/\r$/, ""))
+        buf = buf.slice(i + 1)
       }
-    },
-  })
+    }
+    eat(buf.trim())
+  }
+  // a stream that ends without a finish_reason still answers its calls
+  for (const [index, c] of partials) {
+    const id = c.id || "call_" + index
+    let input: unknown = {}
+    try {
+      input = c.args.trim() ? JSON.parse(c.args) : {}
+    } catch {
+      input = {}
+    }
+    result.calls.push({ id, name: c.name, input })
+    emit({ type: "tool-input-available", toolCallId: id, toolName: c.name, input })
+  }
+  closeText()
+  closeReasoning()
+  return result
 }
 
 /* ---- the transport ---- */
+
+let messageSeq = 0
 
 export class BridgeChatTransport implements ChatTransport<UIMessage> {
   sendMessages({ messages, abortSignal }: Parameters<ChatTransport<UIMessage>["sendMessages"]>[0]): Promise<ReadableStream<UIMessageChunk>> {
     return this.request(messages, abortSignal)
   }
 
+  /** The bridge has no resumable streams: a reconnect finds nothing. */
+  reconnectToStream(): Promise<ReadableStream<UIMessageChunk> | null> {
+    return Promise.resolve(null)
+  }
+
   private async request(messages: UIMessage[], signal: AbortSignal | undefined): Promise<ReadableStream<UIMessageChunk>> {
-    // the first request of a page checks the stored model against what is
-    // served, and the chat's default skill loads before the first round
-    if (!signal?.aborted) await Promise.all([ensureModels(), preloadFindSkills()])
-    const s = settingsForRequest()
-    const body: Record<string, unknown> = {
-      ...(s.model ? { model: s.model } : {}),
-      stream: true,
-      tools: toolWire(),
-      tool_choice: "auto",
-      temperature: s.temp,
-      reasoning_effort: s.effort,
-      messages: [{ role: "system", content: systemText() }, ...wireMessages(messages)],
-    }
-    const headers: Record<string, string> = { "Content-Type": "application/json" }
-    const key = getSessionKey()
-    if (key) headers.Authorization = "Bearer " + key
-    const r = await fetch("/v1/chat/completions", { method: "POST", headers, body: JSON.stringify(body), signal })
-    if (!r.ok) {
-      let d: unknown = null
-      try {
-        d = await r.json()
-      } catch {
-        /* no JSON body */
-      }
-      throw new Error(r.status === 401 ? LOCKED : errText(d) || "HTTP " + r.status)
-    }
-    return chunkStream(r.body)
+    return new ReadableStream<UIMessageChunk>({
+      async start(controller) {
+        let closed = false
+        const emit = (chunk: UIMessageChunk) => {
+          if (!closed) controller.enqueue(chunk)
+        }
+        try {
+          // the first request of a page checks the stored model against what is
+          // served, and the chat's default skill loads before the first round
+          if (!signal?.aborted) await Promise.all([ensureModels(), preloadFindSkills()])
+          emit({ type: "start", messageId: "msg-" + ++messageSeq })
+          const wire = wireMessages(messages)
+          let rounds = 0
+          for (;;) {
+            rounds++
+            const round = await streamRound(wire, signal, emit)
+            const wantsTools = round.finish === "tool_calls" && round.calls.length > 0
+            if (!wantsTools) {
+              emit({ type: "finish", finishReason: "stop" })
+              break
+            }
+            // the round's assistant message + every tool answer join the wire
+            const assistant: WireMessage = { role: "assistant", content: round.content }
+            if (round.reasoning) assistant.reasoning_content = round.reasoning
+            assistant.tool_calls = round.calls.map((c) => ({ id: c.id, type: "function" as const, function: { name: c.name, arguments: JSON.stringify(c.input) } }))
+            wire.push(assistant)
+            for (const c of round.calls) {
+              const output = await runTool(c.name, c.input, c.id)
+              emit({ type: "tool-output-available", toolCallId: c.id, output })
+              wire.push({ role: "tool", tool_call_id: c.id, content: toolContent(output) })
+            }
+            // vanilla: the 12th round still answers its calls, then the turn
+            // stops with the "send a message to go on" status
+            if (rounds >= MAX_ROUNDS) {
+              emit({ type: "finish", finishReason: "tool-calls" })
+              setChatStatus(t("chat.roundsCap", { n: MAX_ROUNDS }))
+              break
+            }
+          }
+        } catch (e) {
+          // a failed request reaches the chat as an error chunk (the status line
+          // shows it); an explicit Stop is not an error (vanilla: "Stopped.")
+          if (!(e instanceof Error && e.name === "AbortError")) emit({ type: "error", errorText: e instanceof Error ? e.message : String(e) })
+        } finally {
+          closed = true
+          controller.close()
+        }
+      },
+    })
   }
 }

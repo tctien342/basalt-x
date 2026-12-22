@@ -43,10 +43,10 @@ test("the collapsed chat is the orb: a real button, idle, with its accessible na
 test("opening moves focus into the message box; the panel carries the settings row", async () => {
   renderAt(["/"])
   fireEvent.click(orb())
-  const panel = screen.getByRole("region", { name: "Chat" })
-  expect(panel).toBeTruthy()
+  await waitFor(() => expect(screen.getByRole("region", { name: "Chat" })).toBeTruthy())
   await waitFor(() => expect(document.activeElement).toBe(screen.getByRole("textbox", { name: "Message" })))
   expect(screen.getByRole("button", { name: "New chat" })).toBeTruthy()
+  const panel = screen.getByRole("region", { name: "Chat" })
   const selects = panel.querySelectorAll("select")
   expect(selects.length).toBe(2)
   const effort = selects[1]
@@ -60,7 +60,6 @@ test("opening moves focus into the message box; the panel carries the settings r
 test("collapse (button) and Escape close the panel and return focus to the orb", async () => {
   renderAt(["/"])
   fireEvent.click(orb())
-  const panel = screen.getByRole("region", { name: "Chat" })
   fireEvent.click(screen.getByRole("button", { name: "Collapse chat" }))
   await waitFor(() => expect(screen.queryByRole("region", { name: "Chat" })).toBe(null))
   expect(document.activeElement).toBe(orb())
@@ -138,8 +137,22 @@ test("the Approve card shows endpoint + body; Approve sends the change", async (
   await waitFor(() => expect(screen.queryByRole("button", { name: "Approve" })).toBe(null))
 })
 
+test("a 401 locks the chat: the status line carries the key hint", async () => {
+  globalThis.fetch = (async (input: string | URL | Request) => {
+    const url = String(input)
+    if (url === "/v1/chat/completions") return new Response(JSON.stringify({ error: { message: "unauthorized" } }), { status: 401 })
+    return new Response(JSON.stringify({}), { status: 404 })
+  }) as typeof globalThis.fetch
+  renderAt(["/"])
+  fireEvent.click(orb())
+  const textbox = screen.getByRole("textbox", { name: "Message" })
+  fireEvent.change(textbox, { target: { value: "hi" } })
+  fireEvent.click(screen.getByRole("button", { name: "Send" }))
+  await waitFor(() => expect(document.body.textContent).toContain("Locked: enter the API key"))
+})
+
 test("the orb CSS contract: 52px, per-state rules, tokens, reduced motion, the <520px sheet", () => {
-  const css = fs.readFileSync(join(import.meta.dir, "../../index.css"), "utf8")
+  const css = fs.readFileSync(join(import.meta.dir, "../../../index.css"), "utf8")
   for (const s of ["idle", "thinking", "streaming", "approval", "error"]) expect(css.includes(`.chat-orb[data-state="${s}"]`)).toBe(true)
   expect(css).toMatch(/width: 52px;\n  height: 52px;\n  border-radius: 50%/)
   expect(css).toMatch(/\.chat-orb\[data-state="approval"\][\s\S]{0,200}var\(--warn\)/)

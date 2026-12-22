@@ -16,7 +16,7 @@ import { LockScreen } from "@/features/console/LockScreen"
 import { ModelMenu } from "@/features/console/ModelMenu"
 import { RequestsView } from "@/features/console/RequestsView"
 import { ShareMenu } from "@/features/console/ShareMenu"
-import type { StateFrame, StateModel } from "@/features/console/modelControls"
+import type { StateModel } from "@/features/console/modelControls"
 
 /* ---- a live stream the test drives frame by frame ---- */
 

@@ -471,7 +471,7 @@ async function createAlias(a: Record<string, unknown>): Promise<Record<string, u
 async function updateAlias(a: Record<string, unknown>): Promise<Record<string, unknown>> {
   if (typeof a.name !== "string" || !a.name) return { error: "name is required" }
   const { name, ...spec } = aliasSpec(a)
-  const r = await http(aliasPath(name), spec)
+  const r = await http(aliasPath(String(name)), spec)
   return r.ok ? { ok: true, ...(isObj(r.data) ? r.data : {}) } : bad(r)
 }
 

@@ -5,7 +5,15 @@ import { createContext, useContext, useMemo, useState, type ReactNode } from "re
 
 import type { TabId } from "./routes"
 
-export type EngineState = "offline" | "connecting" | "loaded" | "error"
+export type EngineState =
+  | "offline"
+  | "connecting"
+  | "loading"
+  | "loaded"
+  | "asleep"
+  | "idle"
+  | "locked"
+  | "error"
 
 export interface ShellStatus {
   state: EngineState

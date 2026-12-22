@@ -1,6 +1,9 @@
 // The one glass bar (DESIGN.md §3): wordmark, ONE primary nav per breakpoint
-// (flat tabs ≥900px, the labelled menu below — never both), live status,
-// theme switch and the palette trigger.
+// (flat tabs ≥900px, the labelled menu below — never both), the model control
+// and Share menu (Task 8, port of topbar.js), live status, theme switch and
+// the palette trigger. The nav, status and badge slots come from the shell
+// state; the model control and the share/bench entries arrive as callbacks —
+// the console owns the flow state in AppShell.
 import { type RefObject } from "react"
 import { Link } from "react-router"
 import { IconSearch } from "@tabler/icons-react"
@@ -8,6 +11,9 @@ import { IconSearch } from "@tabler/icons-react"
 import { Button } from "@/components/ui/button"
 import { t } from "@/lib/strings"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+
+import { ModelMenu } from "@/features/console/ModelMenu"
+import { ShareMenu } from "@/features/console/ShareMenu"
 
 import { LiveStatus } from "./LiveStatus"
 import { MenuButton } from "./MenuButton"
@@ -20,9 +26,15 @@ export const WIDE_NAV_QUERY = "(min-width: 900px)"
 export function TopBar({
   onOpenPalette,
   paletteTriggerRef,
+  onOpenBench,
+  onShareBest,
 }: {
   onOpenPalette(): void
   paletteTriggerRef: RefObject<HTMLButtonElement | null>
+  /** Share menu → Benchmark (saved result goes straight to the card). */
+  onOpenBench(): void
+  /** Share menu → Best this session card. */
+  onShareBest(): void
 }) {
   const wide = useMediaQuery(WIDE_NAV_QUERY)
   return (
@@ -37,6 +49,8 @@ export function TopBar({
       </Link>
       {wide ? <TabNav /> : <MenuButton />}
       <span className="flex-1" aria-hidden="true" />
+      <ModelMenu />
+      <ShareMenu onBest={onShareBest} onBench={onOpenBench} />
       <LiveStatus />
       <ThemeSwitch />
       <Button

@@ -125,9 +125,7 @@ describe("createStateStream", () => {
       onStatus: (s) => statuses.push(s),
       onState: (f) => frames.push(f),
     })
-    await act(async () => {
-      await stream.open()
-    })
+    void stream.open() // keep-open: open() settles only when the stream ends
     await flush()
     expect(frames).toHaveLength(2)
     expect(frames[1]).toMatchObject({ started: 2 })
@@ -149,9 +147,7 @@ describe("createStateStream", () => {
       onStatus: () => {},
       onState: () => {},
     })
-    await act(async () => {
-      await stream.open()
-    })
+    void stream.open()
     await flush()
     expect(seen[0].get("Authorization")).toBe("Bearer secret")
     stream.close()
@@ -254,9 +250,7 @@ describe("createStateStream", () => {
       onStatus: () => {},
       onState: () => {},
     })
-    await act(async () => {
-      await stream.open()
-    })
+    void stream.open()
     await flush()
     expect(calls).toBe(1)
     act(() => {
@@ -293,9 +287,7 @@ describe("createStateStream", () => {
     })
     await flush()
     expect(calls).toBe(1)
-    await act(async () => {
-      await stream.open()
-    })
+    void stream.open()
     await flush()
     expect(calls).toBe(2)
     stream.close()
@@ -318,13 +310,9 @@ describe("createStateStream", () => {
       onStatus: (s) => statuses.push(s),
       onState: () => {},
     })
-    await act(async () => {
-      await stream.open()
-    })
+    void stream.open()
     await flush()
-    await act(async () => {
-      await stream.open() // supersede the first connection
-    })
+    void stream.open() // supersede the first connection
     await flush()
     expect(calls).toBe(2)
     expect(statuses).not.toContain("offline")
@@ -396,7 +384,8 @@ describe("StateStreamProvider (whole-shell dedupe)", () => {
       </StrictMode>,
     )
     await flush()
-    const active = () => calls.filter((c) => !c.signal.aborted)
+    // Only the state stream counts: the page's own polls ride the same stub.
+    const active = () => calls.filter((c) => c.url === "/api/state/stream" && !c.signal?.aborted)
     expect(active()).toHaveLength(1) // the StrictMode remount left one live reader
     // The engine word and the Requests badge derive from that same frame.
     expect(screen.getByText("Idle")).toBeDefined()
