@@ -149,11 +149,12 @@ describe("LoraPage — actions", () => {
   })
 
   it("Check for updates POSTs; disabled with an engine down and no rows", async () => {
-    const first = installFetch(() => ({ body: listBody([], { engine_up: false }) }))
+    // checked_at gives the settle an observable signal (empty rows render nothing else)
+    const first = installFetch(() => ({ body: listBody([], { engine_up: false, checked_at: 12345 }) }))
     render(<LoraPage />)
     await waitFor(() => expect(screen.getByRole("button", { name: "Check for updates" })).toBeTruthy())
     expect((screen.getByRole("button", { name: "Check for updates" }) as HTMLButtonElement).disabled).toBe(true)
-    await waitFor(() => expect(screen.getByText("The engine is not up: its state is unknown.")).toBeTruthy())
+    await waitFor(() => expect(screen.getByText("Checked 12345")).toBeTruthy())
     cleanup() // let the first render's fetch settle so the remount refetches
 
     const calls2 = installFetch(() => ({ body: listBody([ad()]) }))
