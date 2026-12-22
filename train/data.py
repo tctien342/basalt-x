@@ -15,7 +15,7 @@ from train.model import Batch
 from train.pack import Pack
 
 END = "<|im_end|>"
-BUCKET = 64                                 # rows sorted by length together: little padding, the order still shuffled
+BUCKET = 512                                # rows sorted by length together: little padding, the order still shuffled
 
 
 class RowError(ValueError):
@@ -132,7 +132,7 @@ def plan(rows: Rows, batch_tokens: int, seed: int | None) -> list[list[int]]:
     out = []
     for i in range(0, len(order), size):
         batch: list[int] = []
-        for r in sorted(order[i:i + size], key=lambda r: (-len(rows.ids[r]), r)):
+        for r in sorted(order[i:i + size], key=lambda r: -len(rows.ids[r])):
             if batch and (len(batch) + 1) * len(rows.ids[batch[0]]) > batch_tokens:
                 out.append(batch)
                 batch = []
