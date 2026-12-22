@@ -1,0 +1,101 @@
+import { describe, expect, it } from "bun:test"
+
+import type { SlotRow } from "@/api/types"
+import { conversation, copyable, counts, endedOf, filtered, finishOf, parsePartial, rowState, slotOf, type Rec } from "../model"
+
+const rec = (extra: Partial<Rec> = {}): Rec => ({ id: "a1", path: "/v1/responses", model: "m-base", state: "completed", started_at: 1000, ...extra })
+
+describe("a request body that was cut short", () => {
+  const whole = JSON.stringify({ model: "m", input: [{ role: "user", content: "say \"hi\" \\ once\né" }, { type: "function_call", name: "shell", arguments: "{\"a\":1}" }], stream: true, n: -1.5e3 }, null, 2)
+
+  it("reads a whole body as JSON.parse does", () => expect(parsePartial(whole)).toEqual(JSON.parse(whole)))
+
+  it("never throws and keeps what came before the cut, wherever it falls", () => {
+    for (let n = 0; n <= whole.length; n++) expect(() => parsePartial(whole.slice(0, n))).not.toThrow()
+    const cut = parsePartial(whole.slice(0, whole.indexOf("once"))) as { input: { content: string }[] }
+    expect(cut.input[0].content).toBe('say "hi" \\ ')
+  })
+
+  it("drops an escape the cut fell into", () => {
+    expect(parsePartial('["ab\\')).toEqual(["ab"])
+    expect(parsePartial('["ab\\u00')).toEqual(["ab"])
+    expect(parsePartial('["ab\\\\')).toEqual(["ab\\"])
+  })
+
+  it("is used only when the engine says the body was cut", () => {
+    const text = whole.slice(0, whole.indexOf("function_call"))
+    expect(conversation(text)).toBeNull()
+    const c = conversation(text, true)!
+    expect(c.cut).toBe(true)
+    expect(c.turns.map((t) => t.who)).toEqual(["User"])
+  })
+})
+
+describe("the conversation", () => {
+  const turns = (body: unknown) => conversation(JSON.stringify(body))!.turns.map((t) => [t.kind, t.who, t.name ?? "", t.text])
+
+  it("reads chat completions with tool calls and reasoning", () => {
+    expect(turns({ messages: [
+      { role: "system", content: "be short" },
+      { role: "assistant", content: null, reasoning_content: "hm", tool_calls: [{ function: { name: "ls", arguments: "{\"p\":\".\"}" } }] },
+      { role: "tool", content: "a.txt" },
+    ] })).toEqual([["text", "System", "", "be short"], ["thinking", "Thinking", "", "hm"], ["call", "Tool call", "ls", '{\n  "p": "."\n}'], ["result", "Result", "", "a.txt"]])
+  })
+
+  it("reads Anthropic blocks and names a picture instead of printing it", () => {
+    expect(turns({ system: "s", messages: [{ role: "user", content: [{ type: "text", text: "look" }, { type: "image", source: { data: "AAAA" } }, { type: "tool_result", content: [{ type: "text", text: "ok" }] }] }] }))
+      .toEqual([["text", "System", "", "s"], ["text", "User", "", "look\n\n[Image, not shown here]"], ["result", "Result", "", "ok"]])
+  })
+
+  it("reads Responses items and keeps a call without arguments", () => {
+    expect(turns({ instructions: "i", input: [{ type: "reasoning", summary: [{ type: "summary_text", text: "t" }] }, { type: "function_call", name: "now", arguments: "" }, { type: "function_call_output", output: "noon" }] }))
+      .toEqual([["text", "System", "", "i"], ["thinking", "Thinking", "", "t"], ["call", "Tool call", "now", ""], ["result", "Result", "", "noon"]])
+  })
+
+  it("says what else the client asked for", () => {
+    expect(conversation(JSON.stringify({ prompt: "x", max_tokens: 4096, temperature: 0, reasoning: { effort: "high" } }))!.asked).toEqual(["high effort", "up to 4,096 tokens", "temperature 0"])
+  })
+})
+
+describe("counts, states and the engine's own records", () => {
+  it("counts the cached part under every API's names", () => {
+    expect(counts(rec({ usage: { input_tokens: 100, output_tokens: 7, input_tokens_details: { cached_tokens: 90 }, output_tokens_details: { reasoning_tokens: 3 } } }))).toMatchObject({ prompt: 100, cached: 90, out: 7, thinking: 3 })
+    // Anthropic's input_tokens does not include the cached part
+    expect(counts(rec({ usage: { input_tokens: 10, cache_read_input_tokens: 90, output_tokens: 1 } }))).toMatchObject({ prompt: 100, cached: 90 })
+  })
+
+  const slot = (extra: Partial<SlotRow>): SlotRow => ({ is_processing: true, model: "m-base", path: "/v1/responses", started: 1000.05, state: "prefill", prompt_tokens: 200, prefill_done: 50, ...extra }) as SlotRow
+
+  it("matches a running request to its slot by model, path and start", () => {
+    const running = rec({ state: "queued" }), mine = slot({})
+    expect(slotOf(running, [slot({ started: 1000.9 }), mine, slot({ model: "other", started: 1000 })])).toBe(mine)
+    expect(slotOf(running, [slot({ started: 1005 })])).toBeUndefined()
+    expect(slotOf(rec(), [mine])).toBeUndefined()
+    expect(rowState(running, mine).word).toBe("Reading 25%")
+    expect(rowState(running, slot({ state: "decoding" })).word).toBe("Generating")
+    expect(rowState(running).word).toBe("Waiting")
+  })
+
+  it("takes the finish reason from the engine, or from a reply sent as one body", () => {
+    const done = rec({ usage: { output_tokens: 5 } })
+    const ended = endedOf(done, [{ model: "m-base", path: "/v1/responses", time: 1000.05, output_tokens: 9 }, { model: "m-base", path: "/v1/responses", time: 1000.1, output_tokens: 5, finish: "cancel" }])
+    expect(finishOf(done, ended)?.word).toBe("Cancelled")
+    expect(rowState(done, undefined, ended).word).toBe("Cancelled")
+    expect(finishOf(rec({ response: '{"choices":[{"finish_reason":"length"}]}' }))?.word).toBe("Hit the limit")
+    expect(finishOf(rec({ response: '{"choices' }))).toBeNull()
+  })
+
+  it("filters by state and by alias, path or id", () => {
+    const list = [rec({ model: "m-writer", state: "error" }), rec({ id: "b2", state: "generating" })]
+    expect(filtered(list, "failed", "", "m-base").map((r) => r.id)).toEqual(["a1"])
+    expect(filtered(list, "running", "", "m-base").map((r) => r.id)).toEqual(["b2"])
+    expect(filtered(list, "all", "WRITER", "m-base").map((r) => r.id)).toEqual(["a1"])
+  })
+
+  it("copies the answer, else the thinking, else the calls", () => {
+    expect(copyable(rec({ output: "o", reasoning: "r" }), "conversation")).toEqual({ what: "answer", text: "o" })
+    expect(copyable(rec({ reasoning: "r" }), "conversation")).toEqual({ what: "thinking", text: "r" })
+    expect(copyable(rec({ tool_calls: [{ name: "ls", arguments: "{}" }] }), "conversation")).toEqual({ what: "tool calls", text: "ls\n{}" })
+    expect(copyable(rec({ input: "i" }), "request")).toEqual({ what: "request", text: "i" })
+  })
+})

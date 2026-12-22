@@ -1,0 +1,331 @@
+/**
+ * The request monitor's data as the page shows it: states in words, token counts under either API's names, the
+ * conversation read out of a request body (whole or cut short) and the match of a running request to its slot.
+ */
+import type { MetricsRequest, MonitorRequestRecord, MonitorToolCall, MonitorToolDef, SlotRow } from "@/api/types"
+import type { Tone } from "@/components/ui/badge"
+import { aliasName, int, isNum } from "@/lib/format"
+
+/** One record of /api/monitor; the text fields come with the detail only. */
+export type Rec = MonitorRequestRecord & {
+  id: string
+  path: string
+  model: string
+  state: string
+  started_at: number
+  stream?: boolean
+  response_format?: string | null
+  error?: { message?: string } | null
+  first_token_s?: number | null
+  input?: string
+  output?: string
+  reasoning?: string
+  response?: string
+  input_truncated?: boolean
+  output_truncated?: boolean
+  reasoning_truncated?: boolean
+  response_truncated?: boolean
+  tool_calls_truncated?: boolean
+  tools?: MonitorToolDef[]
+  tool_calls?: MonitorToolCall[]
+}
+
+export const isLive = (r: Pick<Rec, "state">) => r.state === "queued" || r.state === "generating"
+
+/* ---------- counts ---------- */
+
+type Num = number | null | undefined
+interface Usage {
+  prompt_tokens?: Num; input_tokens?: Num; completion_tokens?: Num; output_tokens?: Num; cache_read_input_tokens?: Num
+  prompt_tokens_details?: { cached_tokens?: Num } | null; input_tokens_details?: { cached_tokens?: Num } | null
+  completion_tokens_details?: { reasoning_tokens?: Num } | null; output_tokens_details?: { reasoning_tokens?: Num } | null
+}
+interface Timings { cache_n?: Num; predicted_per_second?: Num; prompt_ms?: Num; generated?: Num; decode_ms?: Num }
+
+export function counts(r: Rec) {
+  const u = (r.usage ?? {}) as Usage, t = (r.timings ?? {}) as Timings
+  const cached: number = t.cache_n || u.prompt_tokens_details?.cached_tokens || u.input_tokens_details?.cached_tokens || u.cache_read_input_tokens || 0
+  // Anthropic's input_tokens leaves out the cached part
+  const prompt = u.prompt_tokens ?? (isNum(u.input_tokens) ? u.input_tokens + (u.cache_read_input_tokens ?? 0) : null)
+  return {
+    prompt,
+    cached,
+    out: u.completion_tokens ?? u.output_tokens ?? null,
+    thinking: u.completion_tokens_details?.reasoning_tokens ?? u.output_tokens_details?.reasoning_tokens ?? null,
+    rate: t.predicted_per_second ?? (isNum(t.generated) && t.decode_ms ? t.generated / (t.decode_ms / 1000) : null),
+    read: isNum(t.prompt_ms) ? t.prompt_ms / 1000 : null,
+  }
+}
+
+export const took = (r: Rec, now: number): number => r.wallclock_s ?? Math.max(0, now - r.started_at)
+
+/** A request's start as a time of day, with the date when it was not today. */
+export function when(epoch: number, seconds = true): string {
+  const d = new Date(epoch * 1000)
+  const time = d.toLocaleTimeString("en-GB", seconds ? { hour12: false } : { hour: "2-digit", minute: "2-digit", hour12: false })
+  return d.toDateString() === new Date().toDateString() ? time : `${d.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${time}`
+}
+
+/* ---------- what the engine adds while a request runs, and how it ended ---------- */
+
+/** The monitor and the engine stamp a request's start separately, a few tens of milliseconds apart. */
+const near = (a: unknown, b: number) => (isNum(a) && Math.abs(a - b) < 1 ? Math.abs(a - b) : Infinity)
+const closest = <T,>(rows: T[], gap: (x: T) => number): T | undefined =>
+  rows.reduce<[T | undefined, number]>((best, x) => (gap(x) < best[1] ? [x, gap(x)] : best), [undefined, Infinity])[0]
+
+export const slotOf = (r: Rec, slots: SlotRow[] = []): SlotRow | undefined =>
+  isLive(r) ? closest(slots, (s) => (s.model === r.model && s.path === r.path ? near(s.started, r.started_at) : Infinity)) : undefined
+
+/** The engine's record of a finished request: it has the finish reason, which a streamed reply does not keep. */
+export const endedOf = (r: Rec, ended: MetricsRequest[] = []): MetricsRequest | undefined => {
+  if (isLive(r)) return undefined
+  const out = counts(r).out
+  return closest(ended, (e) => (e.model === r.model && e.path === r.path && (out === null || e.output_tokens === out) ? near(e.time, r.started_at) : Infinity))
+}
+
+const FINISH: Record<string, { word: string; tone: Tone }> = {
+  stop: { word: "Finished", tone: "neutral" }, end_turn: { word: "Finished", tone: "neutral" }, completed: { word: "Finished", tone: "neutral" },
+  length: { word: "Hit the limit", tone: "warn" }, max_tokens: { word: "Hit the limit", tone: "warn" }, incomplete: { word: "Hit the limit", tone: "warn" },
+  tool_calls: { word: "Tool call", tone: "neutral" }, tool_use: { word: "Tool call", tone: "neutral" },
+  cancel: { word: "Cancelled", tone: "neutral" }, cancelled: { word: "Cancelled", tone: "neutral" }, error: { word: "Failed", tone: "err" },
+}
+
+/** The finish reason from the engine's record, or else from a reply that was sent as one body. */
+export function finishOf(r: Rec, ended?: MetricsRequest): { word: string; tone: Tone } | null {
+  let reason: unknown = ended?.finish
+  if (!reason && r.response) {
+    try {
+      const body = JSON.parse(r.response)
+      reason = body.choices?.[0]?.finish_reason ?? body.stop_reason ?? body.status
+    } catch { /* cut short */ }
+  }
+  return typeof reason === "string" ? FINISH[reason] ?? { word: reason, tone: "neutral" } : null
+}
+
+export interface RowState { word: string; tone: Tone; busy: boolean }
+
+export function rowState(r: Rec, slot?: SlotRow, ended?: MetricsRequest): RowState {
+  if (r.state === "error") return { word: "Failed", tone: "err", busy: false }
+  if (isLive(r) && slot?.state === "preempted") return { word: "Paused", tone: "warn", busy: false }
+  // the engine can be writing before the monitor has seen text (thinking that the client gets only as a summary)
+  if (r.state === "generating" || (r.state === "queued" && slot?.state === "decoding")) return { word: "Generating", tone: "ember", busy: true }
+  if (r.state === "queued") {
+    if (slot?.state !== "prefill") return { word: "Waiting", tone: "read", busy: true }
+    const done = slot.prompt_tokens ? Math.floor(((slot.prefill_done ?? 0) / slot.prompt_tokens) * 100) : 0
+    const part = done ? ` ${done}%` : ""
+    return { word: `Reading${part}`, tone: "read", busy: true }
+  }
+  const end = finishOf(r, ended)
+  return end && end.word !== "Finished" && end.word !== "Tool call" ? { ...end, busy: false } : { word: "Done", tone: "neutral", busy: false }
+}
+
+/* ---------- the list ---------- */
+
+export type Filter = "all" | "running" | "failed"
+
+const passes: Record<Filter, (r: Rec) => boolean> = { all: () => true, running: isLive, failed: (r) => r.state === "error" }
+
+export const filterCounts = (list: Rec[]) => ({ all: list.length, running: list.filter(isLive).length, failed: list.filter(passes.failed).length })
+
+export function filtered(list: Rec[], filter: Filter, query: string, base?: string | null): Rec[] {
+  const q = query.trim().toLowerCase()
+  return list.filter((r) => passes[filter](r) && `${aliasName(r.model, base)} ${r.model} ${r.path} ${r.id}`.toLowerCase().includes(q))
+}
+
+/* ---------- a request body that was cut short ---------- */
+
+/** Reads JSON that stops in the middle: everything before the cut, strings shortened where it fell. */
+export function parsePartial(text: string): unknown {
+  let i = 0
+  const END = Symbol()
+  const space = () => { while (" \n\r\t,:".includes(text[i] ?? "x")) i++ }
+  const string = (): string => {
+    let j = text.indexOf('"', i + 1)
+    for (; j >= 0; j = text.indexOf('"', j + 1)) {
+      let k = j
+      while (text[k - 1] === "\\") k--
+      if ((j - k) % 2 === 0) break
+    }
+    // a cut may fall inside an escape: drop the unfinished one
+    const body = j >= 0 ? text.slice(i + 1, j) : text.slice(i + 1).replace(/(?<!\\)((?:\\\\)*)\\(u[0-9a-fA-F]{0,3})?$/, "$1")
+    i = j >= 0 ? j + 1 : text.length
+    try { return JSON.parse(`"${body}"`) as string } catch { return body }
+  }
+  const value = (): unknown => {
+    space()
+    const c = text[i]
+    if (c === undefined) return END
+    if (c === '"') return string()
+    if (c === "{" || c === "[") {
+      const list: unknown[] = [], map: Record<string, unknown> = {}
+      i++
+      for (;;) {
+        space()
+        if (i >= text.length) break
+        if (text[i] === "}" || text[i] === "]") { i++; break }
+        if (c === "[") {
+          const v = value()
+          if (v === END) break
+          list.push(v)
+        } else {
+          if (text[i] !== '"') { i = text.length; break }
+          const key = string(), v = value()
+          if (v === END) break
+          map[key] = v
+        }
+      }
+      return c === "[" ? list : map
+    }
+    const word = /^(-?\d+(\.\d+)?([eE][+-]?\d+)?|true|false|null)/.exec(text.slice(i, i + 40))
+    if (!word || i + word[0].length >= text.length) { i = text.length; return END }
+    i += word[0].length
+    return JSON.parse(word[0])
+  }
+  const out = value()
+  return out === END ? undefined : out
+}
+
+/* ---------- the conversation ---------- */
+
+export interface Turn {
+  kind: "text" | "thinking" | "call" | "result"
+  /** Who spoke: "System", "User", "Tool call"… */
+  who: string
+  text: string
+  /** The tool's name, for a call. */
+  name?: string
+}
+
+const WHO: Record<string, string> = { system: "System", developer: "Developer", user: "User", assistant: "Assistant" }
+const whoIs = (role: string) => WHO[role] ?? role
+
+interface Part { type?: string; text?: string; thinking?: string; name?: string; input?: unknown; content?: unknown; output?: unknown; summary?: unknown; source?: { data?: string }; image_url?: unknown }
+
+/** Text of a content value: a string, or the blocks of the three APIs. Pictures are named, not shown. */
+export function plain(c: unknown): string {
+  if (typeof c === "string") return c
+  if (c == null) return ""
+  if (!Array.isArray(c)) return JSON.stringify(c, null, 2)
+  return c.map((raw) => {
+    if (typeof raw === "string") return raw
+    const p = (raw ?? {}) as Part
+    if (p.type === "text" || p.type === "input_text" || p.type === "output_text" || p.type === "summary_text" || p.type === "reasoning_text") return p.text ?? ""
+    if (p.type === "tool_result" || p.type === "function_call_output") return plain(p.content ?? p.output)
+    if (/image/.test(p.type ?? "")) return "[Image, not shown here]"
+    return JSON.stringify(raw, null, 2)
+  }).filter(Boolean).join("\n\n")
+}
+
+/** A tool call's arguments laid out; anything that is not JSON (or a cut stream) stays as sent. */
+export function argsText(raw: unknown): string {
+  if (typeof raw !== "string") return raw == null ? "" : JSON.stringify(raw, null, 2)
+  try { return JSON.stringify(JSON.parse(raw), null, 2) } catch { return raw }
+}
+
+export const pretty = argsText
+
+interface Message {
+  role?: string; type?: string; content?: unknown; output?: unknown; name?: string; arguments?: unknown; input?: unknown; summary?: unknown
+  reasoning_content?: unknown; tool_calls?: { function?: { name?: string; arguments?: unknown } }[] | null
+}
+interface Body {
+  system?: unknown; instructions?: unknown; messages?: unknown; input?: unknown; prompt?: unknown
+  temperature?: number; top_p?: number; max_tokens?: number; max_output_tokens?: number; max_completion_tokens?: number
+  reasoning_effort?: string; reasoning?: { effort?: string } | null; response_format?: { type?: string } | null
+}
+
+export interface Conversation {
+  turns: Turn[]
+  /** The stored body stops in the middle. */
+  cut: boolean
+  /** What the client asked for besides the messages. */
+  asked: string[]
+}
+
+const call = (name: unknown, args: unknown): Turn => ({ kind: "call", who: "Tool call", name: String(name || "tool"), text: argsText(args) })
+const result = (content: unknown): Turn => ({ kind: "result", who: "Result", text: plain(content) })
+
+function messageTurns(m: Message): Turn[] {
+  if (m.type === "function_call" || m.type === "custom_tool_call") return [call(m.name, m.arguments ?? m.input)]
+  if (m.type === "function_call_output" || m.type === "custom_tool_call_output") return [result(m.output)]
+  if (m.type === "reasoning") return [{ kind: "thinking", who: "Thinking", text: plain(m.summary) || plain(m.content) }]
+  if (m.role === "tool") return [result(m.content)]
+  const who = whoIs(m.role || m.type || "message"), out: Turn[] = []
+  if (typeof m.reasoning_content === "string") out.push({ kind: "thinking", who: "Thinking", text: m.reasoning_content })
+  if (Array.isArray(m.content)) {
+    // text blocks stay one turn; thinking and tool blocks each get their own
+    let text: unknown[] = []
+    const flush = () => { if (text.length) out.push({ kind: "text", who, text: plain(text) }); text = [] }
+    for (const raw of m.content) {
+      const p = (raw ?? {}) as Part
+      if (p.type === "tool_use") { flush(); out.push(call(p.name, p.input)) }
+      else if (p.type === "tool_result") { flush(); out.push(result(p.content)) }
+      else if (p.type === "thinking") { flush(); out.push({ kind: "thinking", who: "Thinking", text: p.thinking ?? "" }) }
+      else text.push(raw)
+    }
+    flush()
+  } else out.push({ kind: "text", who, text: plain(m.content ?? m.output ?? (m.type ? m : "")) })
+  for (const t of m.tool_calls ?? []) out.push(call(t.function?.name, t.function?.arguments))
+  return out
+}
+
+/** The conversation in a request body (chat, Anthropic, Responses or plain completion); null when it cannot be read. */
+export function conversation(input: string, truncated = false): Conversation | null {
+  let body: Body, cut = false
+  try { body = JSON.parse(input) as Body }
+  catch {
+    if (!truncated) return null
+    body = parsePartial(input) as Body
+    cut = true
+  }
+  if (!body || typeof body !== "object") return null
+  const turns: Turn[] = []
+  for (const s of [body.system, body.instructions]) if (s) turns.push({ kind: "text", who: "System", text: plain(s) })
+  if (body.messages != null && !Array.isArray(body.messages)) turns.push({ kind: "text", who: "Messages", text: plain(body.messages) })
+  const messages: unknown[] = Array.isArray(body.messages) ? body.messages : typeof body.input === "string" ? [{ role: "user", content: body.input }] : Array.isArray(body.input) ? body.input : []
+  for (const m of messages) {
+    if (m && typeof m === "object") turns.push(...messageTurns(m as Message))
+    else turns.push({ kind: "text", who: "Message", text: plain(m) })
+  }
+  if (typeof body.prompt === "string") turns.push({ kind: "text", who: "Prompt", text: body.prompt })
+  const effort = body.reasoning_effort ?? body.reasoning?.effort, max = body.max_output_tokens ?? body.max_completion_tokens ?? body.max_tokens
+  const asked = [
+    effort ? `${effort} effort` : "", isNum(max) ? `up to ${int(max)} tokens` : "",
+    isNum(body.temperature) ? `temperature ${body.temperature}` : "", isNum(body.top_p) ? `top p ${body.top_p}` : "",
+    body.response_format?.type ? `${body.response_format.type} answer` : "",
+  ].filter(Boolean)
+  return { turns: turns.filter((t) => t.text || t.kind === "call"), cut, asked }
+}
+
+/** Prose with ``` fences split out: odd parts are code. */
+export function fenced(text: string): string[] {
+  const parts = text.split(/```[^\n]*\n([\s\S]*?)(?:```|$)/)
+  if (parts.length === 1) return parts
+  return parts.map((s, i) => (i % 2 ? s.replace(/\n$/, "") : s.replace(i ? /^\n+/ : /^/, "").replace(i < parts.length - 1 ? /\n+$/ : /$/, "")))
+}
+
+/* ---------- copying ---------- */
+
+export type View = "conversation" | "tools" | "request" | "response"
+
+export function copyable(d: Rec, view: View): { what: string; text: string } {
+  if (view === "request") return { what: "request", text: d.input ?? "" }
+  if (view === "response") return { what: "response", text: d.response ?? "" }
+  if (d.output) return { what: "answer", text: d.output }
+  if (d.reasoning) return { what: "thinking", text: d.reasoning }
+  const calls = (d.tool_calls ?? []).map((c) => `${c.name}\n${argsText(c.arguments)}`).join("\n\n")
+  return { what: calls ? "tool calls" : "answer", text: calls }
+}
+
+/** Plain http on a LAN address has no clipboard API: select a hidden field instead. */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true }
+  } catch { /* below */ }
+  const ta = document.createElement("textarea")
+  ta.value = text
+  ta.style.cssText = "position:fixed;opacity:0"
+  document.body.append(ta)
+  ta.select()
+  try { return document.execCommand("copy") } catch { return false } finally { ta.remove() }
+}
