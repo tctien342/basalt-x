@@ -406,7 +406,8 @@ const STRINGS = {
   "monitor.detail.format": "Format",
   "monitor.detail.tools": "Tools",
   "monitor.detail.request": "Request",
-  "monitor.detail.pickARequest": "Pick a request.",
+  "monitor.detail.pickARequest":
+    "Pick a request to read its prompt, thinking and answer. j and k step through the list.",
   "monitor.colophon.refused": "Refused with HTTP {status} after {elapsed}.",
   "monitor.colophon.running": "Running for {elapsed}.",
   "monitor.colophon.answered": "Answered in {elapsed}.",
@@ -425,7 +426,8 @@ const STRINGS = {
   "monitor.copied": "Copied",
   "monitor.selectTextToCopy": "Select the text to copy",
   "monitor.footer.line": "{n} of {total} kept in memory until the server restarts",
-  "monitor.footer.lineInFlight": "{n} of {total} kept in memory · {inFlight} in flight",
+  "monitor.footer.lineInFlight":
+    "{n} of {total} kept in memory until the server restarts · {inFlight} in flight",
   "static.monitor.requests": "Requests",
   "static.monitor.serverLog": "Server log",
   "static.monitor.clearAll": "Clear all",

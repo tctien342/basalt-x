@@ -26,7 +26,7 @@ interface LogStreamState {
 
 export function ServerLog() {
   const [lines, setLines] = useState<LogLine[]>([])
-  const [note, setNote] = useState<string | null>("ui.noLogLinesYet")
+  const [note, setNote] = useState<StringKey | null>("ui.noLogLinesYet")
   const [status, setStatus] = useState<LogConnStatus>("connecting")
   const [following, setFollowing] = useState(true)
   const listRef = useRef<HTMLDivElement | null>(null)

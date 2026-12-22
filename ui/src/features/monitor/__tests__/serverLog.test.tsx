@@ -6,7 +6,7 @@ import { cleanup, render, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, jest } from "bun:test"
 
 import { ServerLog } from "../ServerLog"
-import { flush, jsonResponse, sseOpen, sseResponse, stubFetch, stubMedia } from "./harness"
+import { flush, sseOpen, sseResponse, stubFetch, stubMedia } from "./harness"
 
 const frame = (obj: unknown): string => `data: ${JSON.stringify(obj)}\n\n`
 
@@ -55,7 +55,7 @@ describe("the log stream", () => {
 
   it("resumes past the newest line id on reconnect", async () => {
     let connects = 0
-    const calls = stubFetch((url) => {
+    const calls = stubFetch(() => {
       connects += 1
       return connects === 1
         ? sseResponse([frame({ lines: [{ id: 5, t: 1_700_000_000, msg: "one" }], next: 5, instance_id: "i1" })])

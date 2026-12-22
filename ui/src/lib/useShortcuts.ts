@@ -15,7 +15,7 @@ export type ShortcutMap = Readonly<Record<string, ShortcutHandler>>
 const GUARDED = 'header, dialog, [role="dialog"], [data-slot="sheet-content"]'
 
 function isField(el: Element): boolean {
-  return el.isContentEditable || el.matches("input, textarea, select, [contenteditable]")
+  return (el instanceof HTMLElement && el.isContentEditable) || el.matches("input, textarea, select, [contenteditable]")
 }
 
 export function useShortcuts(map: ShortcutMap, when = true): void {

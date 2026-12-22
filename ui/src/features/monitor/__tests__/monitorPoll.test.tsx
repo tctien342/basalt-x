@@ -24,7 +24,7 @@ function setVisibility(visible: boolean): void {
 /** A fetch recorder answering the whole Monitor page (list, detail, metrics, log stream). */
 function mountRecorder(answers: {
   list?: () => unknown
-  detail?: (id: string) => Response
+  detail?: (id: string) => Response | Promise<Response>
   metrics?: () => unknown
 }) {
   const calls: string[] = []

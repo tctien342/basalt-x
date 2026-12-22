@@ -197,6 +197,9 @@ export default function MonitorPage() {
 
   return (
     <div className="mon">
+      {/* The tabpanel's accessible name (the routing tests and
+          screen readers key on it; the tab itself carries the visible label). */}
+      <h2 className="sr-only">{t("shell.tab.monitor")}</h2>
       <RequestList
         records={records}
         shown={shown}
