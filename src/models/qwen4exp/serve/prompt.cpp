@@ -45,7 +45,7 @@ int Engine::init_prompt_paths() {   // 0: ready; 1: failed (err set); 2: failed 
         }
     }
     if (multi_gpu) sp.set_stage(0, split_at[0], &stages[0]->sp);
-    if (!multi_gpu && o.batch <= 0 && !o.no_pool) { sp.set_cpu_pool(&pool); sp.set_cpu_share(o.prefill_cpu_share); }   // the pool is idle while a prompt is read
+    if (!multi_gpu && o.batch <= 0 && !o.no_pool) { sp.set_cpu_pool(&pool); sp.set_cpu_share(o.prefill_cpu_share, o.prefill_link_cost); }   // the pool is idle while a prompt is read
     if (!sp.init(wt, g, ss, srcp, &xcache, host_res.data(), o.prefill_chunk, main_cs, err, borrow, borrow_bytes))
         return err.find("do not fit") != std::string::npos ? 2 : 1;
     return 0;
@@ -293,7 +293,7 @@ int Engine::init_prompt() {
     }
     if (peer.valid() && o.peer_exclusive) sp.set_ring_peer(&peer);
     if (peer.valid()) {
-        if (!sp.set_peer(&peer, err)) {   // the routed-only chunks' rows, up to kPeerSlowRows
+        if (!sp.set_peer(&peer, err, o.prefill_link_cost > 0)) {   // the routed-only chunks' rows, up to kPeerSlowRows
             basalt::log::warn("basalt serve", "%s - the prompt path stays on the primary GPU", err.c_str());
             err.clear();
         }

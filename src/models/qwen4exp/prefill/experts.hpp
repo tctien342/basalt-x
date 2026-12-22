@@ -135,6 +135,7 @@ struct Prefill::Run::Chunk::Experts::Group {
     bool execute();
     bool group();
     void cpu_select();
+    void split_misses_by_cost();
     bool cpu_start();
     bool prepare_products();
     bool peer_experts();

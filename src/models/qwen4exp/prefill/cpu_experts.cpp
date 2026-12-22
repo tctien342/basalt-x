@@ -1,4 +1,5 @@
 #include "experts.hpp"
+#include "miss_split.hpp"
 #include "basalt/models/qwen4exp/prefill/prefill.hpp"
 #include "basalt/models/qwen4exp/decode/mtp.hpp"
 #include "basalt/core/progress.hpp"
@@ -20,7 +21,9 @@ namespace basalt::prefill {
 using namespace detail;
 
 void Prefill::Run::Chunk::Experts::Group::cpu_select() {
-    if (cpu_maybe) {
+    if (cpu_maybe && m.link_cost > 0) {
+        split_misses_by_cost();
+    } else if (cpu_maybe) {
         // Experts outside the VRAM cache with a host copy and few rows go to the CPU, fewest rows first, up to the
         // share at which the CPU and the GPU's streaming end together.  "Outside" is the cache's own table, not
         // the residency of this read: the slots a read lends, and which lent experts keep a RAM copy, follow its
@@ -49,6 +52,41 @@ void Prefill::Run::Chunk::Experts::Group::cpu_select() {
             rows_local -= rows_cpu;
         }
     }
+}
+
+// --prefill-link-cost: the experts no card holds, divided between the CPU, this card's link and the second card's
+// (miss_split.hpp).  An expert the next-layer guess already copied is no miss; one in the cache's table whose slot this read
+// lent is streamed, never the CPU's, for the reason above.
+void Prefill::Run::Chunk::Experts::Group::split_misses_by_cost() {
+    const bool peer_link = ppc && ppc->peer && pre_mmq && use_mmq;
+    const int32_t E = (int32_t) m.g->n_expert;
+    std::vector<MissedExpert> misses;
+    for (int32_t e = 0; e < E; ++e) {
+        const int32_t c = m.cnt[(size_t) e];
+        if (c == 0 || (!on_peer.empty() && on_peer[(size_t) e]) || (m.host_res && m.host_res[(size_t) (l * E + e)] >= 0) ||
+            (m.ring_peer && m.ring_peer->exclusive() && m.ring_peer->has(l, e)) ||
+            (ahead_n > 0 && m.ahead_layer[l & 1] == l && m.ahead_slot[l & 1][(size_t) e] >= 0))
+            continue;
+        int fd = -1;
+        uint64_t fo = 0;
+        const bool pinned = m.src->pinned(l, e), lent = m.cache && m.cache->slot_of(l, e) >= 0;
+        misses.push_back({c, e, !lent && (pinned || !m.src->file_extent(l, e, fd, fo)), pinned});
+    }
+    n_stream = (int64_t) misses.size();
+    const MissSplit s = split_misses(std::move(misses), m.link_cost, peer_link, peer_link ? ppc->cap_rows - rows_peer : 0);
+    for (int32_t e : s.peer) {
+        on_peer[(size_t) e] = 1;
+        rows_peer += m.cnt[(size_t) e];
+        rows_local -= m.cnt[(size_t) e];
+    }
+    if (s.cpu.empty()) return;
+    on_cpu.assign((size_t) E, 0);
+    for (int32_t e : s.cpu) {
+        on_cpu[(size_t) e] = 1;
+        rows_cpu += m.cnt[(size_t) e];
+    }
+    n_cpu = (int64_t) s.cpu.size();
+    rows_local -= rows_cpu;
 }
 
 bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
@@ -103,15 +141,17 @@ bool Prefill::Run::Chunk::Experts::Group::cpu_start() {
                 per_fmts->push_back(ef);
                 j.fmt = &per_fmts->back();
             }
-            j.nt = m.cnt[(size_t) e];
-            for (int r = 0; r < j.nt; ++r) {
-                const int64_t pr = (int64_t) m.off[(size_t) e] + r;
-                const size_t slot = (size_t) m.cpu_inputs.slot[(size_t) src_h[(size_t) pr]];
-                if (q2) j.act[r] = &m.cpu_actq[slot];
-                else j.nact[r] = m.cpu_nact.data() + slot * act_stride;
-                j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+            for (int32_t r0 = 0; r0 < m.cnt[(size_t) e]; r0 += kc::MAXT) {   // a job holds at most MAXT rows
+                j.nt = std::min(m.cnt[(size_t) e] - r0, kc::MAXT);
+                for (int r = 0; r < j.nt; ++r) {
+                    const int64_t pr = (int64_t) m.off[(size_t) e] + r0 + r;
+                    const size_t slot = (size_t) m.cpu_inputs.slot[(size_t) src_h[(size_t) pr]];
+                    if (q2) j.act[r] = &m.cpu_actq[slot];
+                    else j.nact[r] = m.cpu_nact.data() + slot * act_stride;
+                    j.out[r] = m.cpu_rows + (size_t) (pr - r0c) * N;
+                }
+                m.cpu_jobs.push_back(j);
             }
-            m.cpu_jobs.push_back(j);
         }
         if (copy_cpu_inputs(m.cpu_rows, m.mixed, (size_t) N, m.cpu_inputs.tokens, m.cpu_s) != cudaSuccess) {
             cudaStreamSynchronize(m.cpu_s);

@@ -245,10 +245,11 @@ public:
 
     /// multi-GPU: the experts the peer GPU holds are computed THERE for every routed-only prompt chunk up to a fixed size,
     /// with the rows crossing through host memory.  Allocates the peer's buffers for those chunks.
-    bool set_peer(core::PeerExperts* peer, std::string& err);
+    /// `streams`: it also reads missed experts from RAM over its own link, so a group is staged while the last one computes.
+    bool set_peer(core::PeerExperts* peer, std::string& err, bool streams = false);
     /// The bytes `set_peer` needs on both cards (including the host-memory mappings), and in pinned host memory.
     struct PeerMemory { uint64_t main = 0, peer = 0, host = 0; };
-    static PeerMemory peer_memory(const core::ModelGeometry& g, int64_t chunk, int peer_dev);
+    static PeerMemory peer_memory(const core::ModelGeometry& g, int64_t chunk, int peer_dev, bool streams = false);
     /// --peer-exclusive: experts only `peer` holds have no host copy; the prompt path copies them from its memory
     /// through host staging into the ring.  Independent of set_peer.
     void set_ring_peer(core::PeerExperts* peer);
@@ -268,8 +269,9 @@ public:
     /// set_cpu_share(). Only for a pool no other thread runs meanwhile. Null: every expert on the GPU.
     void set_cpu_pool(kernels::cpu::ExpertPool* pool);
     /// The share, 0 to 1 (default 0.6), of the streamed experts the CPU computes; 0 leaves them all to the GPU. Fixed
-    /// for the run, so the output does not depend on timing.
-    void set_cpu_share(double share);
+    /// for the run, so the output does not depend on timing.  `link_cost` above 0 (--prefill-link-cost) replaces the share:
+    /// the CPU, this card's link and the second card's (set_peer) divide the missed experts by constant costs.
+    void set_cpu_share(double share, double link_cost = 0);
 
     /// Called after every chunk with the chunk's final multi-stream residual rows (device,
     /// T x hc*n_embd, valid until the next chunk) and the chunk's first position; the MTP draft layer builds its

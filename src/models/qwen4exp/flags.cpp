@@ -122,6 +122,10 @@ bool apply_flag(const model::FlagRow& row, const model::FlagValue& value, model:
     case Flag::adapt_every: o.adapt_every = (int) value.number; o.adapt_every_given = true; break;
     case Flag::adapt_decay: o.adapt_decay = (float) value.real; o.adapt_decay_set = true; break;
     case Flag::prefill_cpu_share: o.prefill_cpu_share = value.real; break;
+    case Flag::prefill_link_cost:
+        if (!(value.real >= 0.0 && value.real <= 1000.0)) { basalt::log::error("basalt", "--prefill-link-cost: F must be in [0, 1000]"); code = 2; return true; }
+        o.prefill_link_cost = value.real;
+        break;
     case Flag::relaxed_drafting:   // the value is optional: a number in (0, 1] when one follows
         o.relaxed_drafting = kRelaxedDraftingDefault;
         if (args.peek() != nullptr) {

@@ -47,7 +47,7 @@ void Prefill::set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next) {
 
 // The peer card's prompt buffers for routed-only chunks of up to `Tp` tokens in groups of `G` rows: the shared
 // transport's dimensions, in one place so that the tier's reserve and the allocation count the same bytes.
-static PeerShare::Dims share_dims(const core::ModelGeometry& g, int64_t Tp, int64_t G, const MmqPlan& mp) {
+static PeerShare::Dims share_dims(const core::ModelGeometry& g, int64_t Tp, int64_t G, const MmqPlan& mp, bool streams) {
     PeerShare::Dims d;
     d.n_embd = g.n_embd;
     d.n_ff = g.n_ff;
@@ -58,8 +58,9 @@ static PeerShare::Dims share_dims(const core::ModelGeometry& g, int64_t Tp, int6
     d.n_expert = (int) g.n_expert;
     d.launch_experts = MMQ_GROUP;
     d.launch_rows = G;
-    // one group buffer, as many as its own gathers had: the group's gather follows the last group's products
-    d.stage_bufs = 1;
+    // one group buffer, as many as its own gathers had: the group's gather follows the last group's products; a second one
+    // where blobs also come over the link, which then runs beside the products
+    d.stage_bufs = streams ? 2 : 1;
     d.bufs = 2;
     return d;
 }
@@ -73,16 +74,16 @@ static int64_t peer_tokens(int64_t chunk, int dev) {
     return std::min<int64_t>({chunk, no_fp4 ? kPeerNoFp4Rows : kPeerSlowRows, Prefill::kStreamAllMinPeer - 1});
 }
 
-Prefill::PeerMemory Prefill::peer_memory(const core::ModelGeometry& g, int64_t chunk, int peer_dev) {
+Prefill::PeerMemory Prefill::peer_memory(const core::ModelGeometry& g, int64_t chunk, int peer_dev, bool streams) {
     if (!mmq_plan().any || chunk <= 0) return {};
     const int64_t Tp = peer_tokens(chunk, peer_dev);
-    const auto dims = share_dims(g, Tp, Tp, mmq_plan());
+    const auto dims = share_dims(g, Tp, Tp, mmq_plan(), streams);
     const uint64_t host = PeerShare::host_bytes(dims);
     const uint64_t mappings = core::pin_mapping_bytes(host);
     return {PeerShare::main_bytes(dims) + mappings, PeerShare::peer_bytes(dims) + mappings, host};
 }
 
-bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
+bool Prefill::set_peer(core::PeerExperts* peer, std::string& err, bool streams) {
     Impl& m = *impl_;
     if (peer == nullptr || !peer->valid()) { m.pp.reset(); return true; }
     // The peer takes the rows of the routed-only chunks (below stream_all_min()) up to kPeerSlowRows tokens
@@ -104,7 +105,7 @@ bool Prefill::set_peer(core::PeerExperts* peer, std::string& err) {
     pp->dev = peer->device();
     pp->share = std::make_unique<PeerShare>();
     std::string e2;
-    const bool ok = pp->share->open(prim, pp->dev, share_dims(*m.g, pp->T_max, pp->G, mmq_plan()), e2);
+    const bool ok = pp->share->open(prim, pp->dev, share_dims(*m.g, pp->T_max, pp->G, mmq_plan(), streams), e2);
     size_t fb = 0, tb = 0;
     {
         const core::OnDevice od(pp->dev);
