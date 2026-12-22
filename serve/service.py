@@ -325,9 +325,11 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                         if think_wide is not None and thinking and may_think:
                             pass_sampling = {**(pass_sampling or {}), "_think_wide": think_wide}
                         pass_last0 = getattr(self.engine, "last", None)
-                        gen = self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
-                                                   session=session, **more) if emb \
-                            else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more)
+                        gen = self.lora_room.generate(
+                            lambda: self.engine.generate(prompt, cap, pass_sampling, cancel, embeddings=emb,
+                                                         session=session, **more) if emb
+                            else self.engine.generate(prompt, cap, pass_sampling, cancel, session=session, **more),
+                            cancel, stamps if takes_stamps else None, first=n == 0)
                         n_pass0 = n
                         seg, wrap, leaving = [], False, False   # this pass's tokens; budget reached; consumer left
                         call_long = False               # the private call ran past its limit: dropped below
@@ -886,8 +888,9 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                 before, pick, finish = getattr(self.engine, "last", None), None, "stop"
                 asked = time.monotonic()
                 try:
-                    gen = self.engine.generate(ids, 1, sampling, cancel, embeddings=emb, **adapter) if emb \
-                        else self.engine.generate(ids, 1, sampling, cancel, **adapter)
+                    gen = self.lora_room.generate(
+                        lambda: self.engine.generate(ids, 1, sampling, cancel, embeddings=emb, **adapter) if emb
+                        else self.engine.generate(ids, 1, sampling, cancel, **adapter), cancel)
                     try:
                         for t in gen:
                             if t is not None and pick is None:
