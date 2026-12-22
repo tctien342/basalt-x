@@ -10,6 +10,7 @@ import { Badge, Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend, Meter } from "@/components/ui/meter"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { heat, last60, placement, readings, requestRead } from "./readings"
 
@@ -30,6 +31,7 @@ export default function OverviewPage() {
       <div className={cn("grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]", !live && "opacity-60")}>
         <div className="flex min-w-0 flex-col gap-4">
           <Readings frame={frame} />
+          <RecentErrors />
           <Speed frame={frame} />
           <Slots frame={frame} />
           <Recent requests={frame.requests} base={frame.engine.model} />
