@@ -238,6 +238,11 @@ they were made with, and checked by hash; a bad file is deleted. The folder is c
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A model that goes to sleep writes its conversations first.
 
+A conversation that is still in a slot or in RAM is otherwise not written, so a crash, a kill or a power loss loses it (a copy an
+earlier write left stays). The exit writes only when the engine is asked to quit and given the time to finish, and not a slot whose
+request is still running. Under systemd use `KillMode=mixed`: the default sends the stop signal to the engine itself, which then ends
+without writing.
+
 The disk budget and the write queue have separate limits. `--conversation-cache-disk-queue-mib` (default 4096)
 caps the RAM held by all queued snapshots, including the one being written. A whole snapshot must fit in the
 queue and in free RAM above the guard. The writer releases that RAM after the write. For example, a million

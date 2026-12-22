@@ -218,24 +218,21 @@ Flow Runtime::dispatch() {
         // asleep, the GPU is not the engine's to call (sleep_order.hpp): the idle work below, all of which reads it,
         // waits for the WAKE
         if (!asleep) kv_ceiling_note();   // between requests too: the free VRAM also moves without the KV
-        // idle: once no line has come for a second (a client's next turn usually comes sooner), what a crash would
-        // lose goes to disk, then the idle conversations whose time is up leave VRAM, one at a time while no line
-        // waits
+        // idle: once no line has come for a second (a client's next turn usually comes sooner), the idle conversations
+        // whose time is up leave VRAM, one at a time while no line waits. Nothing that stays in a slot or in RAM is
+        // written to the disk tier here: it takes a conversation that leaves RAM or that RAM refuses, and what a SLEEP
+        // and the exit hand it
         bool got = try_next_line(line), parking = true;
         int park_wait_ms = 0;   // >0: the wait is open only until a conversation ripens for parking, and for that long
         if (!got && !asleep) expire_idle_conversations();   // after the read: a turn already waiting keeps its KV
         if (!got && !asleep) lora_tick();
         if (!got && !asleep) prefault_during_idle();
         std::string pe;
-        while (!asleep && !got && (disk.enabled() || parking || park_wait_ms > 0)) {
+        while (!asleep && !got && (parking || park_wait_ms > 0)) {
             const int r = next_idle_line(park_wait_ms > 0 ? park_wait_ms : 1000);
             if (r < 0) { basalt::log::info("basalt serve", "input pipe closed"); return Flow::quit; }
             got = r == 1;
-            while (!got && !(got = try_next_line(line)) && disk.enabled()) {
-                const BusyScope busy_scope("spill to disk");
-                if (spill_to_disk(false, 1) == 0) break;
-            }
-            if (got) break;
+            if (got || (got = try_next_line(line))) break;
             if (parking || park_wait_ms > 0) {
                 park_wait_ms = 0;
                 finish_park_prefault(true);

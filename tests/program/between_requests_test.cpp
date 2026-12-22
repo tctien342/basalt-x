@@ -1,9 +1,13 @@
-// tests/program/between_requests_test.cpp - Runtime::dispatch between_requests() hooks (CPU only):
-// fires once no batch slot is active after a solo request or final batch window, skips while decoding and on QUIT.
+// tests/program/between_requests_test.cpp - what Runtime does between requests (CPU only):
+// dispatch's between_requests() hook fires once no batch slot is active after a solo request or final batch window,
+// and skips while decoding and on QUIT; with the disk tier on, the awake idle loop writes nothing, while a
+// conversation leaving RAM, a SLEEP and the exit still write.
 #include "state.hpp"
 
 #include <cstdio>
+#include <filesystem>
 #include <string>
+#include <utility>
 #include <vector>
 
 using namespace basalt::program::serve;
@@ -27,6 +31,8 @@ struct TestRuntime final : Runtime {
     FakeSession sess{};
     bool activate_on_request = false;
     bool finish_on_window = false;
+    std::vector<std::pair<bool, size_t>> spills;   // every spill_to_disk(at_exit, limit) asked for
+    std::string line_at_park;                      // the idle loop's park step queues this line, once
 
     TestRuntime(basalt::program::CommonOptions& opts, basalt::core::ModelFile& mf,
                 std::string& err_s, const int64_t& nv,
@@ -51,8 +57,17 @@ struct TestRuntime final : Runtime {
     bool copy_to_slot(int, const std::vector<int32_t>&, std::string&) override { return false; }
     bool slot0_solo() const override { return false; }
     void enc_command(const std::string&) override {}
-    size_t spill_to_disk(bool, size_t) override { return 0; }
-    bool park_idle_engine(std::string&) override { return false; }
+    size_t spill_to_disk(bool at_exit, size_t limit) override {
+        spills.emplace_back(at_exit, limit);
+        return 0;
+    }
+    bool park_idle_engine(std::string&) override {
+        if (!line_at_park.empty()) {
+            std::lock_guard<std::mutex> lk(in_mu);
+            in_lines.push_back(std::exchange(line_at_park, {}));
+        }
+        return false;
+    }
     int64_t disk_min_tokens() const override { return 0; }
     basalt::model::ModelSession& slot_session(int) override { return sess; }
 };
@@ -101,10 +116,61 @@ void test_between_requests_dispatch() {
     CHECK(rt.sess.between_calls == 2);
 }
 
+basalt::core::SavedConversation conversation(std::vector<int32_t> ids) {
+    basalt::core::SavedConversation s;
+    s.live.ids = std::move(ids);
+    s.live.state_a.resize(64, 7);
+    return s;
+}
+
+void test_disk_writes() {
+    basalt::program::CommonOptions opts{};
+    opts.conversation_cache_min_tokens = 0;
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    const std::filesystem::path dir = std::filesystem::temp_directory_path() / "basalt_between_requests_test";
+    std::filesystem::remove_all(dir);
+    std::string err;
+    CHECK(rt.disk.open(dir.string(), 1, 1ull << 30, err));
+    rt.bs.resize(1);
+    rt.bs[0].cached = true;   // an idle slot's conversation, not on disk
+    rt.bs[0].ids = {1, 2, 3};
+
+    // 1. Idle for over a second (the park step is reached, and ends the wait): nothing is written.
+    rt.line_at_park = "BYIELD";
+    CHECK(rt.dispatch() == Flow::next);
+    CHECK(rt.line_at_park.empty());
+    CHECK(rt.spills.empty());
+
+    // 2. Conversations leaving RAM (one evicted by another, one moved out for room) are written.
+    rt.conversations.emplace(1ull << 30, 1);
+    rt.conversations->set_spill(true);
+    CHECK(rt.conversations->put(conversation({10, 11})));
+    CHECK(rt.conversations->put(conversation({20, 21})));
+    CHECK(!rt.admit_streamed(1ull << 60, 0));   // never admitted: every parked conversation leaves
+    CHECK(rt.conversations->size() == 0);
+    CHECK(rt.disk.stats().written == 2);
+
+    // 3. A SLEEP writes the slots' conversations.
+    rt.in_lines.push_back("SLEEP");
+    CHECK(rt.dispatch() == Flow::next);
+    CHECK((rt.spills == std::vector<std::pair<bool, size_t>>{{false, 1}}));
+
+    // 4. So does the exit.
+    rt.spills.clear();
+    CHECK(rt.shutdown() == 0);
+    CHECK((rt.spills == std::vector<std::pair<bool, size_t>>{{true, SIZE_MAX}}));
+    std::filesystem::remove_all(dir);
+}
+
 }  // namespace
 
 int main() {
     test_between_requests_dispatch();
+    test_disk_writes();
     if (g_fail) return 1;
     std::printf("between_requests_test: ok\n");
     return 0;
