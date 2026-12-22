@@ -3,6 +3,7 @@
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
+#include "basalt/kernels/cpu/pool.hpp"
 
 #include "basalt/core/pinned.hpp"
 #include "basalt/core/loader.hpp"
@@ -392,13 +393,30 @@ bool FileExpertSource::plan_cache_complement(
         else basalt::platform::free_aligned(arena);
         arena = nullptr;
     };
+    // --cpu-node-share: two nodes, room on both, and blobs that are plain rows of one format a layer
+    std::vector<basalt::platform::MemoryNode> nodes;
+    row_nodes_.clear();
+    if (bytes > 0 && node_share_ > 0) {
+        const auto& fmt = basalt::kernels::cpu::expert_layout().fmt;
+        std::string why;
+        nodes = basalt::platform::memory_nodes();
+        if (plan_expert_bytes != nullptr ||
+            std::any_of(fmt.begin(), fmt.end(), [](const basalt::kernels::cpu::NativeFmt& f) { return f.tail != 0; }))
+            why = "this pack's expert blobs are not plain rows of one format a layer";
+        else (void) ram_nodes_fit(nodes, bytes, node_share_, why);
+        if (!why.empty()) {
+            basalt::log::warn("basalt", "FileExpertSource: --cpu-node-share is off, the RAM copy stays where the OS puts "
+                                        "it: %s", why.c_str());
+            nodes.clear();
+        }
+    }
     if (bytes > 0) {
         basalt::log::info("basalt", "FileExpertSource: allocating %.2f GiB %s cache complement",
                      (double) bytes / 1073741824.0, pin ? "page-locked" : "pageable resident");
         if (pin) {
             // Allocation-backed pins need no portable registration. Ordinary spans are registered after the read.
-            const bool huge = !pin_reaches_cma(bytes);
-            if (!huge)
+            const bool cma = pin_reaches_cma(bytes), huge = !cma && nodes.empty();   // a node's rows are under a huge page
+            if (cma)
                 basalt::log::info("basalt", "FileExpertSource: the complement reaches into the CMA pageblocks: base "
                                             "pages, so its pin moves no huge page");
             if (allocation.allocate(bytes, true, huge)) arena = allocation.data();
@@ -489,8 +507,42 @@ bool FileExpertSource::plan_cache_complement(
             basalt::log::info("basalt", "FileExpertSource: %lld free places for the adaptive swaps (%zu blob sizes, %.0f MiB)",
                          (long long) spare_free_.size(), spare_sizes.size(), (double) (at - spare_at) / 1048576.0);
     }
+    if (!nodes.empty() && !complement_allocation_.allocation_pinned()) place_rows(nodes);
     complement_ready_ = true;
     return true;
+}
+
+void FileExpertSource::place_rows(const std::vector<platform::MemoryNode>& nodes) {
+    using basalt::kernels::cpu::ExpertPool;
+    const auto t0 = std::chrono::steady_clock::now();
+    const auto& fmt = basalt::kernels::cpu::expert_layout().fmt;
+    std::vector<RamSpan> spans[2];
+    const auto add = [&](uint8_t* p, size_t row, int64_t rows) {
+        const int cut = ExpertPool::node_rows((int) rows, node_share_);
+        spans[0].push_back({p, (uint64_t) cut * row});
+        spans[1].push_back({p + (size_t) cut * row, (uint64_t) (rows - cut) * row});
+    };
+    const auto add_blob = [&](uint64_t offset, const basalt::kernels::cpu::NativeFmt& f) {
+        uint8_t* p = (uint8_t*) complement_arena_ + offset;
+        add(p, f.gu_row, f.n_ff);
+        add(p + f.up_off, f.up_row, f.n_ff);
+        add(p + f.down_off, f.d_row, f.n_embd);
+    };
+    for (size_t i = 0; i < complement_offsets_.size(); ++i)
+        if (complement_offsets_[i] != kNoComplement) add_blob(complement_offsets_[i], fmt[i / (size_t) n_expert_]);
+    for (const auto& [offset, blob] : spare_free_)   // a free place takes the experts of the layers of its size
+        add_blob(offset, fmt[(size_t) (std::find(layer_blob_bytes_.begin(), layer_blob_bytes_.end(), blob) -
+                                       layer_blob_bytes_.begin())]);
+    uint64_t on_node[2] = {0, 0};
+    const bool placed = place_ram(nodes, spans, on_node);
+    if (placed)
+        for (const auto& node : nodes) row_nodes_.push_back(node.cpus);
+    char text[200];
+    std::snprintf(text, sizeof text, "%.2f GiB on node %d, %.2f GiB on node %d (share %.2f, %.1f s)",
+                  (double) on_node[0] / 1073741824.0, nodes[0].id, (double) on_node[1] / 1073741824.0, nodes[1].id,
+                  node_share_, std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count());
+    if (placed) basalt::log::info("basalt", "FileExpertSource: the RAM copy's rows by NUMA node: %s", text);
+    else basalt::log::warn("basalt", "FileExpertSource: --cpu-node-share is off, the OS did not give the pages asked for: %s", text);
 }
 
 void FileExpertSource::pin_landed_complement() {

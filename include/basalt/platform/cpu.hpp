@@ -48,6 +48,21 @@ std::string arm_cpu_name(const std::string& cpuinfo);
 /// Intel die. Processors are named as above. Empty when the OS does not say.
 std::vector<std::vector<int>> cpu_l3_groups();
 
+/// One NUMA node with processors and RAM: its logical processors, and the bytes an allocation on it can take (its free
+/// pages and the file cache's, which the OS gives up).
+struct MemoryNode {
+    int id = 0;
+    std::vector<int> cpus;
+    uint64_t room = 0;
+};
+/// The machine's NUMA nodes in the OS's order. Empty when the OS does not say (and on Windows).
+std::vector<MemoryNode> memory_nodes();
+/// The calling thread takes fresh pages from node `id` from here on, from another node when that one is full. False when
+/// the OS refuses.
+bool prefer_memory_node(int id);
+/// The node each address's page lies on, -1 where the OS does not say (or no page is there yet).
+std::vector<int> page_nodes(const std::vector<const void*>& at);
+
 namespace detail {
 
 /// What the OS says about one logical CPU: its package and core ids (-1 where it gives none) and the logical CPUs on

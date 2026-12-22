@@ -1,9 +1,9 @@
 // src/kernels/cpu/iq_avx2_rows.inc - the i-quant expert rows in 256-bit lanes, several tokens at once.
 //
-// Included by iq_avx2.cpp (BASALT_IQ_VNNI 0: `madd` and `add`) and iq_avx2_vnni.cpp (BASALT_IQ_VNNI 1: the AVX-VNNI
-// instruction that does both), which name the exported functions through BASALT_IQ_EXPORT.  BASALT_IQ_BMI2 1 builds the
-// IQ3_S and IQ2_S grid indices with `pdep`; the build without it keeps the scalar index arithmetic, since `pdep` is
-// slow on some AVX2 CPUs.
+// Included by iq_avx2.cpp and iq_avx2_bmi2.cpp (BASALT_IQ_VNNI 0: `madd` and `add`) and iq_avx2_vnni.cpp (BASALT_IQ_VNNI 1:
+// the AVX-VNNI instruction that does both), which name the exported functions through BASALT_IQ_EXPORT.  BASALT_IQ_BMI2 1
+// builds the IQ3_S and IQ2_S grid indices with `pdep`; the build without it keeps the scalar index arithmetic, since `pdep`
+// is slow on some AVX2 CPUs.
 // The AVX-512 kernels' (iq_avx512.cpp) multi-token scheme on the CPUs without AVX-512: each 32-value chunk is decoded once - grid lookups, one sign vector,
 // one scale vector - and every token of the verify window applies them with a load, a `sign`, a `maddubs`,
 // a `madd` and an `add`.  ggml-cpu's own AVX2 dot products for these formats are single-token: every token
@@ -605,7 +605,8 @@ inline void row_dot_any(const uint8_t* row, int nblocks, const block_q8_K* const
 
 // Gathered grid rows pay on Intel performance cores and lose on efficient ones (core type 0x20 in CPUID leaf 0x1a) and on
 // other vendors' cores: a hybrid part reads the calling thread's core type again every 64 calls, as the OS may move it.
-// The base build never gathers.
+// The base build never gathers.  The BMI2 build (Broadwell) gathers IQ3_S only: IQ3_XXS gains nothing there, and IQ2_S is
+// faster with four loads by `pdep` indices.
 inline bool core_gathers_fast() {
     unsigned r[4] = {0, 0, 0, 0};
     platform::cpuid(0x1a, 0, r);
@@ -636,7 +637,14 @@ inline bool gather_here() {
 #endif
 }
 
-inline int rows_mode() { return gather_here() ? 1 : 0; }
+inline int rows_mode(int type) {
+#if BASALT_IQ_BMI2 && !BASALT_IQ_VNNI
+    return type == 21 ? 1 : 0;
+#else
+    (void) type;
+    return gather_here() ? 1 : 0;
+#endif
+}
 
 template <int TY, int NT, int M>
 void gu_rows(const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, float* const* ff,
@@ -837,7 +845,7 @@ void iq4nl_rows(const uint8_t* w, size_t row_bytes, int n, const block_q8_0* con
 
 void BASALT_IQ_EXPORT(iq256_gu_rows)(int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n, const void* const* act, int nt,
                    float* const* ff, int r0, int r1) {
-    BASALT_IQ_EXPORT(iq256_gu_rows_mode)(rows_mode(), type, blob, gu_row, up_off, n, act, nt, ff, r0, r1);
+    BASALT_IQ_EXPORT(iq256_gu_rows_mode)(rows_mode(type), type, blob, gu_row, up_off, n, act, nt, ff, r0, r1);
 }
 
 void BASALT_IQ_EXPORT(iq256_gu_rows_mode)(int mode, int type, const uint8_t* blob, size_t gu_row, size_t up_off, int n,
@@ -859,7 +867,7 @@ void BASALT_IQ_EXPORT(iq256_gu_rows_mode)(int mode, int type, const uint8_t* blo
 
 void BASALT_IQ_EXPORT(iq256_rows)(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act, int nt, float* const* out,
                 int r0, int r1) {
-    BASALT_IQ_EXPORT(iq256_rows_mode)(rows_mode(), type, w, row_bytes, n, act, nt, out, r0, r1);
+    BASALT_IQ_EXPORT(iq256_rows_mode)(rows_mode(type), type, w, row_bytes, n, act, nt, out, r0, r1);
 }
 
 void BASALT_IQ_EXPORT(iq256_rows_mode)(int mode, int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act,
@@ -881,7 +889,7 @@ void BASALT_IQ_EXPORT(iq256_rows_mode)(int mode, int type, const uint8_t* w, siz
 
 void BASALT_IQ_EXPORT(iq_exact_256_rows)(int type, const uint8_t* w, size_t row_bytes, int n, const void* const* act,
                                          int nt, float* const* out, int r0, int r1) {
-    const int m = (type == 18 || type == 21 || type == 22) ? rows_mode() : 0;
+    const int m = (type == 18 || type == 21 || type == 22) ? rows_mode(type) : 0;
     switch (type * 4 + m) {
         case 16 * 4: dot_rows_nt<16, 0, true>(nt, w, row_bytes, n, act, out, r0, r1); break;
         case 17 * 4: dot_rows_nt<17, 0, true>(nt, w, row_bytes, n, act, out, r0, r1); break;

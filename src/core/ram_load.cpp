@@ -11,6 +11,7 @@
 #include <algorithm>
 #include <atomic>
 #include <chrono>
+#include <cstdio>
 #include <cstring>
 #include <mutex>
 #include <thread>
@@ -317,6 +318,58 @@ uint8_t* alloc_ram(uint64_t bytes, bool huge) {
     auto* p = (uint8_t*) platform::alloc_aligned((size_t) padded, 2ull << 20);
     if (p != nullptr) (huge ? platform::advise_hugepages : platform::advise_no_hugepages)(p, padded);
     return p;
+}
+
+bool ram_nodes_fit(const std::vector<platform::MemoryNode>& nodes, uint64_t bytes, double share, std::string& why) {
+    if (nodes.size() != 2) {
+        why = "it needs two NUMA nodes, this machine has " + std::to_string(nodes.size());
+        return false;
+    }
+    const uint64_t first = (uint64_t) ((double) bytes * share), need[2] = {first, bytes - first};
+    for (int k = 0; k < 2; ++k)
+        if (nodes[(size_t) k].room < need[k] + kNodeFloor) {
+            char text[160];
+            std::snprintf(text, sizeof text, "node %d has room for %.1f GiB, its part is %.1f GiB and %.0f GiB stay free",
+                          nodes[(size_t) k].id, (double) nodes[(size_t) k].room / 1073741824.0,
+                          (double) need[k] / 1073741824.0, (double) kNodeFloor / 1073741824.0);
+            why = text;
+            return false;
+        }
+    return true;
+}
+
+bool place_ram(const std::vector<platform::MemoryNode>& nodes, const std::vector<RamSpan> (&spans)[2],
+               uint64_t (&on_node)[2]) {
+    // by first touch: a policy on the ranges themselves would cut the mapping into one area a range, past the kernel's limit
+    constexpr int kThreads = 8;   // per node
+    const uint64_t page = platform::system_page_size();
+    std::vector<std::thread> touch;
+    for (int k = 0; k < 2; ++k)
+        for (int t = 0; t < kThreads; ++t)
+            touch.emplace_back([&, k, t] {
+                if (!platform::prefer_memory_node(nodes[(size_t) k].id)) return;
+                const size_t n = spans[k].size();
+                for (size_t i = n * (size_t) t / kThreads; i < n * (size_t) (t + 1) / kThreads; ++i) {
+                    const uintptr_t lo = (uintptr_t) spans[k][i].p, hi = lo + spans[k][i].bytes;
+                    // a page belongs to the span its first byte lies in
+                    for (uintptr_t q = (lo + page - 1) / page * page; q < hi; q += page) *(volatile uint8_t*) q = 0;
+                }
+            });
+    for (std::thread& t : touch) t.join();
+    on_node[0] = on_node[1] = 0;
+    uint64_t asked = 0, right = 0;
+    for (int k = 0; k < 2; ++k) {
+        std::vector<const void*> middle;
+        for (const RamSpan& s : spans[k]) middle.push_back(s.p + s.bytes / 2);
+        const std::vector<int> at = platform::page_nodes(middle);
+        for (size_t i = 0; i < at.size(); ++i) {
+            asked += spans[k][i].bytes;
+            for (int j = 0; j < 2; ++j)
+                if (at[i] == nodes[(size_t) j].id) on_node[j] += spans[k][i].bytes;
+            if (at[i] == nodes[(size_t) k].id) right += spans[k][i].bytes;
+        }
+    }
+    return (double) right >= 0.9 * (double) asked;
 }
 
 bool pin_reaches_cma(uint64_t bytes, const platform::HostMemory& m) {

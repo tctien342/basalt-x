@@ -163,7 +163,13 @@ public:
     /// (warming the same ranges between batches) is read from there. A down task whose expert's gate/up rows are not done
     /// runs gate/up tasks of any group meanwhile, so no group waits on another group's unclaimed work. False, with
     /// nothing changed, unless 2..kMaxGroups groups and at least as many workers (and on Windows).
-    bool split_by_groups(const std::vector<std::vector<int>>& groups);
+    ///
+    /// `share` > 0: the two groups are NUMA nodes, and group 0's memory holds the first `share` of each matrix's rows
+    /// (node_rows), group 1's the rest. No worker is pinned then: a thread takes the tasks of the node it runs on when it
+    /// claims.
+    bool split_by_groups(const std::vector<std::vector<int>>& groups, double share = 0);
+    /// How many of `rows` rows node 0 holds at `share`.
+    static int node_rows(int rows, double share) { return (int) (rows * share); }
     static constexpr int kMaxGroups = 4;
     int groups() const { return n_groups_; }
     /// The group of the processor the calling thread runs on (0 without split_by_groups).
@@ -360,7 +366,15 @@ private:
     // split_by_groups: the groups, each worker's, each logical processor's (-1: none), and per group the head of its
     // task list (epoch << 32 | tasks << 16 | next index); the gate/up and down parts per expert in each list
     int n_groups_ = 0;
-    std::vector<int> worker_group_, cpu_group_;
+    std::vector<int> worker_group_, cpu_group_;   // worker_group_ is empty when the groups are nodes (nobody is pinned)
+    double node_share_ = 0;                       // the groups are nodes: node 0's share of the rows
+    /// Rows [lo, hi) of `rows` that group g takes: equal shares, or the nodes'.
+    void group_range(int g, int rows, int& lo, int& hi) const {
+        if (!(node_share_ > 0)) return group_rows(g, n_groups_, rows, lo, hi);
+        const int cut = node_rows(rows, node_share_);
+        lo = g == 0 ? 0 : cut;
+        hi = g == 0 ? cut : rows;
+    }
     struct alignas(64) GroupHead {
         std::atomic<uint64_t> h{0};
     };

@@ -376,6 +376,12 @@ public:
     // place joins the free ones (`spare_release`) once it is resident on the GPU: no host copy, no exchange buffer.
     // Call between verify windows (the pool reads the offsets during one).
     void set_spares(int64_t n) { spares_want_ = n; }
+    /// --cpu-node-share F (before plan_cache_complement): the first F of each matrix's rows of every expert in the copy
+    /// lie on NUMA node 0, the rest on node 1, so the pool's threads can read their own node's rows
+    /// (ExpertPool::split_by_groups). The bytes and their addresses stay as without it. 0: off.
+    void set_node_share(double share) { node_share_ = share; }
+    /// The processors of the two nodes the rows lie on; empty when the copy is not laid out over them.
+    const std::vector<std::vector<int>>& row_nodes() const { return row_nodes_; }
     int64_t spares_free() const { return (int64_t) spare_free_.size(); }
     /// A free place for `layer`'s blob (or `expert`'s exact v8 size when `expert >= 0`), or nullptr.
     uint8_t* spare_take(int64_t layer, uint64_t& off, int64_t expert = -1);
@@ -544,6 +550,10 @@ private:
     uint64_t xstage_blob_ = 0;
     int64_t exchanges_ = 0;
     int64_t spares_want_ = 0;
+    double node_share_ = 0;
+    std::vector<std::vector<int>> row_nodes_;
+    /// Lays the planned copy's rows out over the NUMA nodes, before its reads: its experts and its free places.
+    void place_rows(const std::vector<platform::MemoryNode>& nodes);
     std::vector<std::pair<uint64_t, uint64_t>> spare_free_;   // (offset, capacity bytes) of free places
     std::unordered_map<uint64_t, uint64_t> spare_cap_;        // offset -> true slot capacity while taken or landed
     std::atomic<int64_t> file_reads_{0};

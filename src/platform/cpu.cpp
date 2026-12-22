@@ -18,6 +18,7 @@
 #else
 #include <pthread.h>
 #include <sched.h>
+#include <sys/syscall.h>
 #include <unistd.h>
 #include "affinity_linux.hpp"
 #if defined(__aarch64__)
@@ -297,6 +298,10 @@ int current_cpu() {
     return cpu.Group * 64 + cpu.Number;
 }
 
+std::vector<MemoryNode> memory_nodes() { return {}; }
+bool prefer_memory_node(int) { return false; }
+std::vector<int> page_nodes(const std::vector<const void*>& at) { return std::vector<int>(at.size(), -1); }
+
 #else
 // --------------------------------------------------------------------------------------------- Linux
 
@@ -568,6 +573,52 @@ bool lower_thread_priority() {
 }
 
 int current_cpu() { return sched_getcpu(); }
+
+std::vector<MemoryNode> memory_nodes() {
+    std::vector<MemoryNode> nodes;
+    std::vector<char> online, mark;
+    if (!read_cpu_list("/sys/devices/system/node/online", online)) return nodes;
+    for (size_t id = 0; id < online.size(); ++id) {
+        if (!online[id]) continue;
+        const std::string dir = "/sys/devices/system/node/node" + std::to_string(id);
+        MemoryNode node;
+        node.id = (int) id;
+        if (!read_cpu_list((dir + "/cpulist").c_str(), mark)) continue;   // memory without processors
+        for (size_t c = 0; c < mark.size(); ++c)
+            if (mark[c]) node.cpus.push_back((int) c);
+        std::ifstream in(dir + "/meminfo");   // "Node 0 MemFree:  123 kB"
+        std::string word, key;
+        uint64_t n = 0, kb = 0;
+        for (std::string line; std::getline(in, line);) {
+            std::istringstream row(line);
+            if (row >> word >> n >> key >> kb && (key == "MemFree:" || key == "Active(file):" || key == "Inactive(file):"))
+                node.room += kb * 1024;
+        }
+        nodes.push_back(std::move(node));
+    }
+    return nodes;
+}
+
+bool prefer_memory_node(int id) {
+#if defined(SYS_set_mempolicy)
+    if (id < 0 || id >= 64) return false;
+    const unsigned long mask[2] = {1ul << id, 0};
+    return syscall(SYS_set_mempolicy, 1 /* MPOL_PREFERRED */, mask, 65ul) == 0;
+#else
+    (void) id;
+    return false;
+#endif
+}
+
+std::vector<int> page_nodes(const std::vector<const void*>& at) {
+    std::vector<int> node(at.size(), -1);
+#if defined(SYS_move_pages)
+    if (!at.empty() && syscall(SYS_move_pages, 0, (unsigned long) at.size(), at.data(), nullptr, node.data(), 0) != 0)
+        node.assign(at.size(), -1);
+#endif
+    for (int& n : node) n = (std::max)(n, -1);   // a page that is not there reads as an error number
+    return node;
+}
 
 #endif
 

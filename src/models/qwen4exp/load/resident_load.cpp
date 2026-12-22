@@ -17,6 +17,7 @@ int resident_load(Context& context) {
     auto& srcp = *context.srcp;
     auto& auto_resident_bytes = *context.auto_resident_bytes;
     auto& xcache = *context.xcache;
+    auto& pool = **context.pool_store;
     auto& kv_tail_slots = *context.kv_tail_slots;
     auto& cache_fill_bytes = *context.cache_fill_bytes;
     auto& peer = *context.peer;
@@ -48,6 +49,7 @@ int resident_load(Context& context) {
         if (adapt_fast_on)
             src.set_spares(o.peer_exclusive ? o.adapt_swaps * kSatBoost + std::max(o.peer_adapt_swaps, o.adapt_swaps)
                                             : o.adapt_swaps * kSatBoost);
+        src.set_node_share(o.no_pool ? 0 : o.cpu_node_share);
         // the copy leaves the reserve free (or the legacy headroom, when larger), and the driver's tracking of the
         // buffers whose RAM is held for them
         const uint64_t reserve = basalt::core::plan_reserve(basalt::platform::ram_reserve());
@@ -171,6 +173,9 @@ int resident_load(Context& context) {
             if (up > cap && funded(up)) chunk_cap = up;
             auto_ceiling = std::max<int64_t>(8192, chunk_cap);
         }
+        if (resident_ok && !src.row_nodes().empty() && !pool.split_by_groups(src.row_nodes(), o.cpu_node_share))
+            basalt::log::warn("basalt generate", "--cpu-node-share: the expert pool has too few workers to split over the "
+                                 "nodes, its threads read both nodes' rows");
         if (resident_ok) {
             // the copy is registered with the driver once the pass has filled it, and what it pinned then sizes the loans
             context.after->push_back([&](std::string& e) {

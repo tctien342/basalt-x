@@ -169,6 +169,16 @@ int main(int argc, char** argv) {
     const int hw = (int) std::thread::hardware_concurrency();
     const int W = std::max(3, std::min(15, hw - 1));
     cpu::ExpertPool pool(W);
+    // a pool split over two halves of the processors as over two NUMA nodes (--cpu-node-share), uneven shares
+    cpu::ExpertPool nodes(W);
+    {
+        std::vector<std::vector<int>> half(2);
+        for (int c = 0; c < std::max(hw, 2); ++c) half[(size_t) (c % 2)].push_back(c);
+        if (nodes.split_by_groups(half, 1.0) || !nodes.split_by_groups(half, 0.44)) {
+            std::printf("FAIL: split_by_groups with a node share\n");
+            return 1;
+        }
+    }
     const float kSentinel = -1.2345e30f;
     const int ns[] = {1, 2, 3, 7, 15, 16, 33, 64, 96, 97, 130};
     int checked = 0, bad = 0;
@@ -194,10 +204,13 @@ int main(int argc, char** argv) {
                     j.out[t] = got[(size_t) e * MAXT + (size_t) t].data();
                 }
             }
-            for (int k : {W, 1, 2, std::max(1, W / 2), W, W}) {
-                pool.set_active_workers(k);
+            for (int k : {W, 1, 2, std::max(1, W / 2), W, W, 0, -1}) {   // the last two: the pool split over nodes
+                if (k <= 0 && fm.f.tail != 0) continue;   // only blobs of plain rows are laid out over nodes
+                cpu::ExpertPool& p = k > 0 ? pool : nodes;
+                p.set_active_workers(k > 0 ? k : k == 0 ? W : 1);
                 for (auto& v : got) std::fill(v.begin(), v.end(), kSentinel);
-                pool.run_split_multi_native(fm.f, jobs.data(), n);
+                if (k > 0) p.run_split_multi_native(fm.f, jobs.data(), n);
+                else if (p.start_split_multi_native(fm.f, jobs.data(), n)) p.finish_split_multi_native();
                 ++checked;
                 bool ok = true;
                 for (int e = 0; e < n && ok; ++e)

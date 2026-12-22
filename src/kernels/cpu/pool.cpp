@@ -334,9 +334,10 @@ int ExpertPool::claim_from(std::atomic<uint64_t>& head, uint32_t epoch, uint32_t
     }
 }
 
-bool ExpertPool::split_by_groups(const std::vector<std::vector<int>>& groups) {
+bool ExpertPool::split_by_groups(const std::vector<std::vector<int>>& groups, double share) {
     const int G = (int) groups.size();
-    if (G < 2 || G > kMaxGroups || n_ < G) return false;
+    const bool nodes = share > 0;
+    if (G < 2 || G > kMaxGroups || n_ < G || (nodes && (G != 2 || share >= 1))) return false;
     int max_cpu = 0;
     for (const auto& g : groups) {
         if (g.empty()) return false;
@@ -347,8 +348,8 @@ bool ExpertPool::split_by_groups(const std::vector<std::vector<int>>& groups) {
         for (int c : groups[(size_t) g]) cg[(size_t) c] = g;
     idle_stop();
     wait_parked("before pinning the workers to their groups");
-    std::vector<int> wg((size_t) n_);
-    for (int i = 0; i < n_; ++i) {
+    std::vector<int> wg((size_t) (nodes ? 0 : n_));
+    for (int i = 0; i < (int) wg.size(); ++i) {
         wg[(size_t) i] = i % G;
         if (!basalt::platform::pin_thread_to_cpus(threads_[(size_t) i], groups[(size_t) (i % G)])) {
             basalt::log::warn("basalt", "expert pool: cannot pin worker %d to its L3 group", i);
@@ -357,6 +358,7 @@ bool ExpertPool::split_by_groups(const std::vector<std::vector<int>>& groups) {
     }
     cpu_group_ = std::move(cg);
     worker_group_ = std::move(wg);
+    node_share_ = share;
     n_groups_ = G;
     return true;
 }
@@ -381,8 +383,8 @@ void ExpertPool::warm_expert(const NativeFmt& f, const uint8_t* blob) {
     };
     for (int g = 0; g < n_groups_; ++g) {
         int flo = 0, fhi = 0, dlo = 0, dhi = 0;
-        group_rows(g, n_groups_, (int) f.n_ff, flo, fhi);
-        group_rows(g, n_groups_, (int) f.n_embd, dlo, dhi);
+        group_range(g, (int) f.n_ff, flo, fhi);
+        group_range(g, (int) f.n_embd, dlo, dhi);
         add(g, blob + (size_t) flo * f.gu_row, (uint64_t) (fhi - flo) * f.gu_row);
         add(g, blob + f.up_off + (size_t) flo * f.up_row, (uint64_t) (fhi - flo) * f.up_row);
         add(g, blob + f.down_off + (size_t) dlo * f.d_row, (uint64_t) (dhi - dlo) * f.d_row);
@@ -424,9 +426,12 @@ int ExpertPool::part_row_tail(int part, int parts, int rows, int tail) {
 }
 
 void ExpertPool::drain_groups(int id, uint32_t epoch) {
-    const int G = n_groups_, mine = id >= 0 ? worker_group_[(size_t) id] : group_here();
+    const int G = n_groups_;
+    const bool pinned = id >= 0 && !worker_group_.empty();
+    int mine = pinned ? worker_group_[(size_t) id] : 0;
     for (;;) {
         int g = 0, i = -1;
+        if (!pinned) mine = group_here();   // the OS may have moved the thread
         for (int k = 0; k < G && i < 0; ++k) {
             g = (mine + k) % G;
             i = claim_from(ghead_[g].h, epoch, 0xffffu);
@@ -441,11 +446,11 @@ void ExpertPool::drain_groups(int id, uint32_t epoch) {
 }
 
 void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
-    const int n = fused_n_, pg = group_gu_parts_, pd = group_d_parts_, G = n_groups_;
+    const int n = fused_n_, pg = group_gu_parts_, pd = group_d_parts_;
     if (i < n * pg) {
         const int e = i / pg, part = i % pg;
         int lo = 0, hi = 0;
-        group_rows(g, G, (int) nfmt_->n_ff, lo, hi);
+        group_range(g, (int) nfmt_->n_ff, lo, hi);
         native_gu_range(e, lo + part_row_tail(part, pg, hi - lo, group_tail_),
                         lo + part_row_tail(part + 1, pg, hi - lo, group_tail_));
         FusedExpert& fe = fused_[(size_t) e];
@@ -457,7 +462,7 @@ void ExpertPool::run_group_task(int g, int i, uint32_t epoch) {
     }
     const int k = i - n * pg, e = k / pd, part = k % pd;
     int lo = 0, hi = 0;
-    group_rows(g, G, (int) nfmt_->n_embd, lo, hi);
+    group_range(g, (int) nfmt_->n_embd, lo, hi);
     const int r0 = lo + part_row_tail(part, pd, hi - lo, group_tail_);
     const int r1 = lo + part_row_tail(part + 1, pd, hi - lo, group_tail_);
     const NativeFmt& jf = mjobs_[e].fmt ? *mjobs_[e].fmt : *nfmt_;
