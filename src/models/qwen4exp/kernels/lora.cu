@@ -1283,14 +1283,14 @@ uint64_t lora_arena_carve(int dev, uint64_t want, std::string& err) {   // (the 
     return arena_detail::carve(dev, held, want, err);
 }
 
-bool lora_pool_map(int bit, int dev, std::string& err) {
+bool lora_pool_map(int bit, int dev, std::string& err, bool tables) {
     if (bit < 0 || bit >= kAdapters || dev < 0 || dev >= kDevices) { err = "lora: no such adapter or device"; return false; }
     std::lock_guard<std::mutex> lk(g_mu);
     const DevGuard on(dev);
-    if (!map_img(bit, dev, err)) return false;
+    if (tables && !map_img(bit, dev, err)) return false;
     if (xl_map(bit, dev, err)) return true;
     std::string ignore;
-    (void) unmap_img(bit, dev, ignore);
+    if (tables) (void) unmap_img(bit, dev, ignore);
     return false;
 }
 

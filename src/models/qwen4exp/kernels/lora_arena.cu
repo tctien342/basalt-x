@@ -45,6 +45,7 @@ struct Arena {
     uint64_t graphs = 0;                        // bytes released to the driver for adapter-window graphs
     uint64_t xgraphs = 0;                       // the same for other owners' graphs (lora_arena_graph_room)
     std::vector<unsigned long long> freeh;      // free granules (handles of one granule each)
+    uint64_t borrowed = 0;                      // of total: from the expert cache
 };
 Arena g_arena[kDevices];
 struct Ext { uint8_t* va = nullptr; uint64_t span = 0; std::string owner; std::vector<unsigned long long> handles; };   // one lora_arena_alloc
@@ -122,9 +123,41 @@ LoraArena lora_arena_state(int dev) {
     a.total = ar.total;
     a.free = ar.freeh.size() * ar.gran;
     a.graphs = ar.graphs;
+    a.borrowed = ar.borrowed;
     a.external = ar.xgraphs;
     for (const auto& kv : g_ext[dev]) a.external += kv.second.span;
     return a;
+}
+
+uint64_t lora_arena_grow(int dev, uint64_t bytes) {
+    if (dev < 0 || dev >= kDevices) return 0;
+    std::lock_guard<std::mutex> lk(g_amu);
+    const DevGuard on(dev);
+    Arena& ar = g_arena[dev];
+    uint64_t got = 0;
+    for (; ar.on && got + ar.gran <= bytes; got += ar.gran) {
+        const unsigned long long h = basalt::core::vmm::create(ar.gran);
+        if (h == 0) break;
+        ar.freeh.push_back(h);
+    }
+    ar.total += got;
+    ar.borrowed += got;
+    return got;
+}
+
+uint64_t lora_arena_give_back(int dev, uint64_t bytes) {
+    if (dev < 0 || dev >= kDevices) return 0;
+    std::lock_guard<std::mutex> lk(g_amu);
+    const DevGuard on(dev);
+    Arena& ar = g_arena[dev];
+    uint64_t gave = 0;
+    for (; ar.on && gave + ar.gran <= std::min(bytes, ar.borrowed) && !ar.freeh.empty(); gave += ar.gran) {
+        (void) basalt::core::vmm::release(ar.freeh.back());
+        ar.freeh.pop_back();
+    }
+    ar.total -= gave;
+    ar.borrowed -= gave;
+    return gave;
 }
 
 bool lora_arena_fits_graphs(int dev, uint64_t bytes) {
@@ -170,10 +203,11 @@ bool arena_room(int dev, uint64_t need, const std::string& who, std::string& err
         std::lock_guard<std::mutex> lk(g_amu);
         if (!g_arena[dev].on) { err = "the arena on CUDA" + std::to_string(dev) + " is not held (--lora-lazy off or no adapter runs there)"; return false; }
     }
-    std::function<bool(uint64_t)> ev, gg;
+    std::function<bool(uint64_t)> ev, bw, gg;
     if (g_hooks.evict_idle) ev = [dev](uint64_t b) { return g_hooks.evict_idle(dev, b); };
+    if (g_hooks.borrow) bw = [dev](uint64_t b) { return g_hooks.borrow(dev, b); };
     if (g_hooks.give_graph) gg = [dev](uint64_t b) { return g_hooks.give_graph(dev, b); };
-    if (basalt::kernels::arena_make_room(dev, need, free_now, ev, gg, [dev](uint64_t b) { return basalt::kernels::lora_arena_reclaim(dev, b); }, err)) return true;
+    if (basalt::kernels::arena_make_room(dev, need, free_now, ev, bw, gg, [dev](uint64_t b) { return basalt::kernels::lora_arena_reclaim(dev, b); }, err)) return true;
     err = "model_busy: " + err;
     err += "; held by";
     for (const auto& o : basalt::kernels::lora_arena_owners(dev)) err += " " + o.name + " (" + o.kind + ") " + std::to_string(o.bytes >> 20) + " MiB,";

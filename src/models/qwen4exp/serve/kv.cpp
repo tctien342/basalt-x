@@ -719,22 +719,7 @@ bool Engine::kv_fit_side(const KvSide& sd, basalt::core::SessionState& s, int64_
         if (sd.idx == 0 && kv_keep_routed && !move_routed_below(xc.slots_after_shrink(keep), "elastic KV", e)) return false;
         if (!xc.shrink(keep, e)) return false;
         if (xc.mapped_bytes() >= cache_before) return fail_room();
-        const int64_t live = xc.slots();
-        std::vector<int32_t> off;
-        for (size_t i = (size_t) (sd.lb * g.n_expert), hi = std::min<size_t>((size_t) (sd.le * g.n_expert), host_res.size()); i < hi; ++i)
-            if (host_res[i] >= live) {
-                sd.evicted->emplace_back((int32_t) i, host_res[i]);
-                host_res[i] = basalt::core::kNotResident;
-                off.push_back((int32_t) i);
-            }
-        {   // res_upload() and relend() work on CUDA0
-            const basalt::core::OnDevice on0(home_dev());
-            res_upload();
-            relend();
-        }
-        // the experts the cells took from CUDA0's cache stay on the peer: the copies already there cost nothing, the rest
-        // swap in for less-routed ones
-        if (sd.idx == 0 && !peer_take(off, e)) return false;
+        if (!cache_tail_gone(sd, e)) return false;
         driver_oom = false;
         room = read_kv_vram_room(sd.idx, reserve_b);
         // On paged drivers, allow a brief settle read if telemetry still appears short right after unmapping.
@@ -788,6 +773,25 @@ int Engine::resident_peers_side(const KvSide& sd, const basalt::core::SessionSta
 }
 
 int Engine::resident_peers(const basalt::core::SessionState& self) { return resident_peers_side(kv_side(0), self); }
+
+// The cache's tail went (a shrink): its experts leave this side's residency table and, from CUDA0's, stay on the peer (the copies already there
+// cost nothing, the rest swap in for less-routed ones)
+bool Engine::cache_tail_gone(const KvSide& sd, std::string& e) {
+    const int64_t live = sd.cache->slots();
+    std::vector<int32_t> off;
+    for (size_t i = (size_t) (sd.lb * g.n_expert), hi = std::min<size_t>((size_t) (sd.le * g.n_expert), host_res.size()); i < hi; ++i)
+        if (host_res[i] >= live) {
+            sd.evicted->emplace_back((int32_t) i, host_res[i]);
+            host_res[i] = basalt::core::kNotResident;
+            off.push_back((int32_t) i);
+        }
+    {   // res_upload() and relend() work on CUDA0
+        const basalt::core::OnDevice on0(home_dev());
+        res_upload();
+        relend();
+    }
+    return sd.idx != 0 || peer_take(off, e);
+}
 
 // A batch window's graphs take `bytes` of device memory: with less than that above the reserve the cache's tail segments go,
 // as for a KV grow, so the graphs are counted in the same budget
@@ -848,21 +852,7 @@ bool Engine::graph_room_side(const KvSide& sd, uint64_t bytes, std::string& e, c
     }
     // the routed experts live on CUDA0 only: a stage's side has none to move
     if (sd.idx == 0 && kv_keep_routed && !move_routed_below(xc.slots_after_shrink(keep), what, e)) return false;
-    if (!xc.shrink(keep, e)) return false;
-    const int64_t live = xc.slots();
-    std::vector<int32_t> off;
-    for (size_t i = (size_t) (sd.lb * g.n_expert), hi = std::min<size_t>((size_t) (sd.le * g.n_expert), host_res.size()); i < hi; ++i)
-        if (host_res[i] >= live) {
-            sd.evicted->emplace_back((int32_t) i, host_res[i]);
-            host_res[i] = basalt::core::kNotResident;
-            off.push_back((int32_t) i);
-        }
-    {   // res_upload() and relend() work on CUDA0
-        const basalt::core::OnDevice on0(home_dev());
-        res_upload();
-        relend();
-    }
-    if (sd.idx == 0 && !peer_take(off, e)) return false;
+    if (!xc.shrink(keep, e) || !cache_tail_gone(sd, e)) return false;
     basalt::log::info("basalt serve", "%s: +%.0f MiB, the expert cache %lld -> %lld slots, in %.1f ms", what,
                       (double) add / 1048576.0, (long long) before, (long long) xc.slots(),
                       std::chrono::duration<double, std::milli>(Clock::now() - t0).count());

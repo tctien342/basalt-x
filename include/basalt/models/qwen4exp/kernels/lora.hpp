@@ -206,16 +206,22 @@ struct LoraArena {
     uint64_t free = 0;     // granules nothing uses
     uint64_t graphs = 0;   // bytes handed to the driver for adapter-window graphs
     uint64_t external = 0; // other owners' allocations and graph charges (arena.hpp)
+    uint64_t borrowed = 0; // of `total`: granules taken from the expert cache (serve/lora_borrow.cpp)
 };
 LoraArena lora_arena_state(int dev);
+/// The arena of `dev` grows by granules of memory the expert cache just let go (`bytes`, counted as borrowed), and gives free granules of the
+/// borrowed part back to the driver (at most `bytes`).  Both return the bytes moved.
+uint64_t lora_arena_grow(int dev, uint64_t bytes);
+uint64_t lora_arena_give_back(int dev, uint64_t bytes);
 /// Adapter-window graphs of `dev` hold `bytes` now (the engine's count of them times their charge): the difference to the last call
 /// is taken from or given back to the arena's free granules.  False (nothing taken) when a growth does not fit.  No-op without the arena.
 bool lora_arena_graphs(int dev, uint64_t bytes);
 /// Whether the arena of `dev` could hold graphs of `bytes` in all (its free granules plus what the graphs already hold).  True without the arena.
 bool lora_arena_fits_graphs(int dev, uint64_t bytes);
 /// Back and fill `bit`'s tables on `dev` (the current device); false with `err` when the device lacks the memory (nothing stays mapped
-/// of this call).  Idempotent.
-bool lora_pool_map(int bit, int dev, std::string& err);
+/// of this call).  Idempotent.  `tables` false: only the routed experts' slice cache, for a card whose module tables only the prompt split reads
+/// (lora_missing_on then keeps reads with this adapter off that card).
+bool lora_pool_map(int bit, int dev, std::string& err, bool tables = true);
 /// Unmap `bit`'s tables on `dev` (the current device).  The caller has drained every stream that may read them.
 bool lora_pool_unmap(int bit, int dev, std::string& err);
 /// Hot ADD: register a new adapter's modules (the head as kind 0, layer -1) under the free `bit` (a retired bit that

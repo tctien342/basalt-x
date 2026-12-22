@@ -1,10 +1,13 @@
 // tests/models/qwen4exp/lora_pool_test.cpp - the LoRA pool's host decisions (serve/lora_pool.hpp): bit allocation, retire and reuse,
-// LRU choice, idle policy, admission split, the INFO and LORA lines.  No GPU.
+// LRU choice, idle policy, admission split, the INFO and LORA lines; the arena's room-making order and its borrowing from the expert cache
+// (serve/lora_borrow.hpp).  No GPU.
 #include "basalt/models/qwen4exp/arena.hpp"
+#include "serve/lora_borrow.hpp"
 #include "serve/lora_pool.hpp"
 
 #include <cstdio>
 #include <cstdlib>
+#include <random>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,7 +29,120 @@ static LoraPool start() {   // bits 0..3: a pinned+loaded, b unloaded, c loaded,
     return p;
 }
 
+using basalt::models::qwen4exp::serve::BorrowHold;
+using basalt::models::qwen4exp::serve::borrow_needed;
+using basalt::models::qwen4exp::serve::copies_left;
+using basalt::models::qwen4exp::serve::wake_reserve;
+
+// The budget in every order of borrow, give-back, regrow, slot lend and wake: a card holding the hottest experts (its tail the coldest), a peer
+// holding the rest and copies of the card's coldest, and peer_take's rule (a dropped expert the peer lacks takes a copy of an expert the card
+// keeps, of its pool).  No expert may ever be on neither card.  `pool`: experts per pool (layers: peer slots are not interchangeable across them).
+static void borrow_orders(int pool, unsigned seed) {
+    constexpr int kExperts = 256, kCard = 160, kCopies = 80, kWake = 20, kSlots = 3;
+    std::mt19937 rng(seed);
+    const auto roll = [&](int n) { return (int) (rng() % (unsigned) n); };
+    std::vector<int> hot((size_t) kExperts);
+    for (int i = 0; i < kExperts; ++i) hot[(size_t) i] = i;
+    for (int i = kExperts - 1; i > 0; --i) std::swap(hot[(size_t) i], hot[(size_t) roll(i + 1)]);
+    std::vector<int32_t> card((size_t) kExperts, -1), peer((size_t) kExperts, -1);
+    for (int r = 0; r < kCard; ++r) card[(size_t) hot[(size_t) r]] = r;
+    int32_t next = 0;
+    for (int r = kCard; r < kExperts; ++r) peer[(size_t) hot[(size_t) r]] = next++;
+    for (int r = kCard - 1; r >= kCard - kCopies; --r) peer[(size_t) hot[(size_t) r]] = next++;
+    std::vector<std::pair<int, int32_t>> out;   // (expert, its card slot) the shrinks took
+    int live = kCard, borrowed = 0, lent = kSlots, room = 0, took = 0, refused = 0;
+    bool lost = false;
+    const auto shrink = [&](int to) {
+        std::vector<int> off;
+        for (int i = 0; i < kExperts; ++i)
+            if (card[(size_t) i] >= to) {
+                out.emplace_back(i, card[(size_t) i]);
+                card[(size_t) i] = -1;
+                off.push_back(i);
+            }
+        for (const int i : off) {
+            if (peer[(size_t) i] >= 0) continue;
+            std::vector<int> held;   // the copies the card keeps, in i's pool
+            for (int j = i / pool * pool; j < i / pool * pool + pool; ++j)
+                if (card[(size_t) j] >= 0 && peer[(size_t) j] >= 0) held.push_back(j);
+            if (held.empty()) { lost = true; continue; }
+            const int j = held[(size_t) roll((int) held.size())];
+            peer[(size_t) i] = peer[(size_t) j];
+            peer[(size_t) j] = -1;
+        }
+        live = to;
+    };
+    for (int step = 0; step < 400; ++step) {
+        switch (roll(6)) {
+            case 0: {   // borrow: only with what the budget allows, the lent slots' wakes included
+                const int n = 1 + roll(24);
+                const int64_t worst = live - n - wake_reserve((int64_t) lent * kWake, room, 0);
+                if (worst < 0 || copies_left(card, peer, worst, (size_t) pool) < 0) { ++refused; break; }
+                shrink(live - n);
+                borrowed += n;
+                ++took;
+                break;
+            }
+            case 1: room += borrowed; borrowed = 0; break;   // give back (the regrow takes it)
+            case 2: {   // regrow: the freed room back into the cache, each slot with its expert again
+                if (room <= 0) break;
+                live += room;
+                room = 0;
+                std::vector<std::pair<int, int32_t>> still;
+                for (const auto& [i, slot] : out)
+                    if (slot < live) card[(size_t) i] = slot;
+                    else still.emplace_back(i, slot);
+                out = std::move(still);
+                break;
+            }
+            case 3:   // a slot idles and is lent
+                if (lent < kSlots) { ++lent; room += kWake; }
+                break;
+            default:   // a lent slot wakes: free room first, then the cache's tail
+                if (lent == 0) break;
+                --lent;
+                room -= kWake;
+                if (room < 0) {
+                    shrink(live + room);
+                    room = 0;
+                }
+                break;
+        }
+        for (int i = 0; i < kExperts; ++i) lost = lost || (card[(size_t) i] < 0 && peer[(size_t) i] < 0);
+        if (lost) { std::printf("FAIL borrow_orders pool %d seed %u step %d: an expert left both cards\n", pool, seed, step); ++g_fail; return; }
+    }
+    CHECK(took > 0 && refused > 0);
+}
+
+static void borrow_rules() {
+    const std::vector<int32_t> card = {0, 1, 2, 3, -1, -1}, peer = {-1, -1, 0, 1, 2, 3};
+    CHECK(copies_left(card, peer, 4, 6) == 2);    // nothing leaves: two experts are held twice
+    CHECK(copies_left(card, peer, 2, 6) == 0);    // the copied tail goes
+    CHECK(copies_left(card, peer, 1, 6) == -1);   // a third expert: no copy left to give way
+    CHECK(copies_left(card, peer, 2, 3) == 0);    // two pools, one copy and one leaver in each
+    CHECK(copies_left(card, peer, 1, 3) == -1);   // the first pool loses two with one copy
+    CHECK(copies_left(card, {-1, -1, -1, -1, 0, 1}, 3, 6) == -1);   // no copies: no budget
+    // one pool short while the other has copies to spare: the total would not show it
+    CHECK(copies_left({0, 1, 2, 3}, {0, 1, -1, -1}, 2, 4) == 0);
+    CHECK(copies_left({0, 1, 2, 3}, {0, 1, -1, -1}, 2, 2) == -1);
+    CHECK(wake_reserve(600, 0, 64) == 664);      // lent slots, nothing free
+    CHECK(wake_reserve(600, 600, 0) == 0);       // just lent: the range is still free
+    CHECK(wake_reserve(600, -90, 0) == 690);     // something else took free memory: the wake pays it
+    CHECK(wake_reserve(0, 500, 64) == 0);
+    CHECK(!borrow_needed(160, 200, 0, 0, true));    // the free part covers the borrowed one
+    CHECK(borrow_needed(160, 100, 40, 50, true));   // a running slot's graphs stay
+    CHECK(!borrow_needed(160, 100, 40, 50, false));   // no slot runs an adapter: the graphs go too
+    BorrowHold h;
+    CHECK(!h.due(true, 10) && !h.due(false, 39) && h.due(false, 40));
+    CHECK(!h.due(true, 41) && !h.due(false, 70) && h.due(false, 71));
+    for (unsigned seed = 1; seed <= 200; ++seed) {
+        borrow_orders(256, seed);
+        borrow_orders(64, seed);
+    }
+}
+
 int main() {
+    borrow_rules();
     LoraPool p = start();
     CHECK(p.requestable() == 0x7u);          // a b c; the hidden one is not
     CHECK(p.loaded() == 0xDu);               // a c loop
@@ -96,21 +212,23 @@ int main() {
     const std::string j = start().json(0, 5, "0:100");
     CHECK(j.find("\"name\":\"a\"") != std::string::npos && j.find("\"state\":\"loaded\"") != std::string::npos &&
           j.find("\"pinned\":true") != std::string::npos);
-    // the arena's room-making order (arena.hpp): idle adapters, then adapter window graphs, then the owners' reclaim, then a refusal.  Fake granules:
-    // free bytes, `idle` adapters of 2 MiB, `graphs` window graphs of 8 MiB (they outlive the adapters that made them), a reclaim of `rec` MiB.
+    // the arena's room-making order (arena.hpp): idle adapters, then the expert cache, then adapter window graphs, then the owners' reclaim, then a
+    // refusal.  Fake granules: free bytes, `idle` adapters of 2 MiB, `spare` MiB of cache to borrow, `graphs` window graphs of 8 MiB (they outlive
+    // the adapters that made them), a reclaim of `rec` MiB.
     {
         namespace K = basalt::kernels;
         constexpr uint64_t MiB = 1 << 20;
         uint64_t freeb = 0;
         int idle = 0, graphs = 0;
-        uint64_t rec = 0;
+        uint64_t rec = 0, spare = 0;
         std::string order;
         const auto fb = [&] { return freeb; };
         const auto ev = [&](uint64_t) { if (idle == 0) return false; --idle; freeb += 2 * MiB; order += "E"; return true; };
         const auto gg = [&](uint64_t) { if (graphs == 0) return false; --graphs; freeb += 8 * MiB; order += "G"; return true; };
         const auto rc = [&](uint64_t) { order += "R"; freeb += rec * MiB; return rec * MiB; };
+        const auto bw = [&](uint64_t want) { if (want > spare * MiB) return false; spare -= want / MiB; freeb += want; order += "B"; return true; };
         std::string why;
-        const auto run = [&](uint64_t need_mib) { order.clear(); return K::arena_make_room(0, need_mib * MiB, fb, ev, gg, rc, why); };
+        const auto run = [&](uint64_t need_mib) { order.clear(); return K::arena_make_room(0, need_mib * MiB, fb, ev, bw, gg, rc, why); };
 
         freeb = 10 * MiB; idle = 2; graphs = 2; rec = 4;
         CHECK(run(8) && order.empty());                               // already free: nothing is touched
@@ -127,10 +245,15 @@ int main() {
         CHECK(why == "the arena on CUDA0 has 146 MiB free, 162 MiB wanted");
         // no hooks at all: a plain refusal
         freeb = 0; order.clear();
-        CHECK(!K::arena_make_room(1, 1, fb, nullptr, nullptr, nullptr, why) && order.empty() && why.find("CUDA1") != std::string::npos);
+        CHECK(!K::arena_make_room(1, 1, fb, nullptr, nullptr, nullptr, nullptr, why) && order.empty() && why.find("CUDA1") != std::string::npos);
         // an eviction that fails (returns false) ends the idle step; the graphs are still tried
         freeb = 0; idle = 0; graphs = 1;
         CHECK(run(8) && order == "G");
+        // the cache lends what the idle adapters did not free, and no graph goes; short of budget the graphs go as before
+        freeb = 0; idle = 1; graphs = 3; spare = 40;
+        CHECK(run(30) && order == "EB" && graphs == 3 && spare == 12);
+        freeb = 0; idle = 0; graphs = 3; spare = 12;
+        CHECK(run(24) && order == "GGG");
     }
     std::printf(g_fail ? "lora_pool_test: %d FAILED\n" : "lora_pool_test: ok\n", g_fail);
     return g_fail ? 1 : 0;

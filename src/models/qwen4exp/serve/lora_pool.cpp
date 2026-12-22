@@ -93,6 +93,7 @@ int Engine::init_lora_pool() {
     lora_pool_on_ = true;
     K::lora_arena_set_hooks({[this](int) { lora_arena_carve_once(); return lora_arena_done_; },
                              [this](int dev, uint64_t) { return lora_arena_evict(dev); },
+                             [this](int dev, uint64_t bytes) { return lora_borrow(dev, bytes); },
                              [this](int dev, uint64_t want) { std::string e; return lora_graph_give(dev, K::lora_arena_state(dev).free + want, e); }});
     K::lora_xl_set_reclaim([this](int dev, uint64_t bytes) { return lora_xl_reclaim(dev, bytes); });
     lora_arena_refuse_oversize();
@@ -108,7 +109,7 @@ int Engine::init_lora_pool() {
 // leaves at least kArenaKeepFreeMib free on the card.
 
 uint64_t Engine::lora_arena_limit(int dev) const {
-    if (const K::LoraArena a = K::lora_arena_state(dev); a.on) return a.total;
+    if (const K::LoraArena a = K::lora_arena_state(dev); a.on) return a.total - a.borrowed;
     return lora_arena_cfg_.empty() ? 0 : lora_arena_cfg_[(size_t) std::min(dev, 1)];
 }
 
@@ -118,11 +119,13 @@ void Engine::lora_arena_refuse_oversize() {
     for (int bit = 0; bit < LoraPool::kBits; ++bit) {
         if (!lora_pool_.live(bit) || !lora_pool_.at(bit).runnable) continue;
         for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
-            if (d.bytes <= lora_arena_limit(d.dev)) continue;
+            // (without a layer split another card's module tables are the prompt split's only: the adapter serves without them)
+            const uint64_t need = stages.empty() && d.dev != home_dev() ? d.xl : d.bytes;
+            if (need <= lora_arena_limit(d.dev)) continue;
             lora_pool_.at(bit).runnable = false;
             any = true;
             basalt::log::warn("basalt serve", "lora %s: refused, its tables need %llu MiB on CUDA%d and the arena holds %llu MiB (--lora-arena-mib)",
-                              lora_pool_.at(bit).name.c_str(), (unsigned long long) (d.bytes >> 20), d.dev, (unsigned long long) (lora_arena_limit(d.dev) >> 20));
+                              lora_pool_.at(bit).name.c_str(), (unsigned long long) (need >> 20), d.dev, (unsigned long long) (lora_arena_limit(d.dev) >> 20));
             break;
         }
     }
@@ -227,7 +230,7 @@ std::string Engine::lora_arena_json() {
         if (a.graphs > 0) add("adapter-window-graphs", "graph", a.graphs);
         for (const K::LoraArenaOwner& o : K::lora_arena_owners(dev)) add(o.name, o.kind.c_str(), o.bytes);
         s += std::string(s.size() > 1 ? "," : "") + "{\"dev\":" + std::to_string(dev) + ",\"total_mib\":" + std::to_string(a.total >> 20) +
-             ",\"free_mib\":" + std::to_string(a.free >> 20) + ",\"owners\":[" + owners + "]}";
+             ",\"free_mib\":" + std::to_string(a.free >> 20) + ",\"borrowed_mib\":" + std::to_string(a.borrowed >> 20) + ",\"owners\":[" + owners + "]}";
     }
     return s + "]";
 }
@@ -244,13 +247,16 @@ uint64_t Engine::lora_graph_alive(int side) {
     return alive;
 }
 
-// an adapter window graph about to be captured on `side`: the arena must be able to hold the graphs alive plus this one (short of that the
-// caller gives up its least lately used graph and asks again).  Nothing is taken yet: the capture allocates, then lora_graph_sync releases
+// an adapter window graph about to be captured on `side`: the arena must be able to hold the graphs alive plus this one (short of that it
+// borrows from the expert cache, and failing that the caller gives up its least lately used graph and asks again).  Nothing is taken yet: the capture allocates, then lora_graph_sync releases
 // as many arena granules as the graph measured, so the card's free memory ends where it began.
 bool Engine::lora_graph_room_side(int side, uint64_t bytes, std::string& e) {
     lora_arena_carve_once();
     const int dev = stage_device((size_t) side);
-    if (K::lora_arena_fits_graphs(dev, lora_graph_alive(side) + bytes)) return true;
+    const uint64_t want = lora_graph_alive(side) + bytes;
+    if (K::lora_arena_fits_graphs(dev, want)) return true;
+    const K::LoraArena a = K::lora_arena_state(dev);
+    if (lora_borrow(dev, want - a.graphs - a.free)) return true;
     e = "no room in the LoRA arena on CUDA" + std::to_string(dev) + " for an adapter window graph";
     return false;
 }
@@ -304,6 +310,7 @@ uint64_t Engine::lora_xl_reclaim(int dev, uint64_t bytes) {
 void Engine::lora_xl_resize(uint32_t busy) {
     for (uint32_t m = K::lora_xl_growable(); m != 0; m &= m - 1) {
         const int dev = __builtin_ctz(m);
+        if (K::lora_arena_state(dev).borrowed != 0) continue;   // (borrowed room is not for slices to grow into)
         const uint64_t keep = (uint64_t) kXlKeepFreeMib << 20;
         std::string e;
         if (K::lora_arena_state(dev).free <= keep) {
@@ -357,8 +364,9 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
     for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
         if (d.mapped >= d.bytes) continue;
         const uint64_t need = d.bytes - d.mapped;
-        // the table comes out of the card's arena and nowhere else.  Short of free granules the room is made in this order: the least lately used idle
-        // adapters, then adapter window graphs (LRU), then other owners' reclaim; short of that the request is refused (model_busy), never the engine
+        // the table comes out of the card's arena.  Short of free granules the room is made in this order: the least lately used idle adapters, then the
+        // expert cache (lora_borrow), then adapter window graphs (LRU), then other owners' reclaim; short of that the request is refused (model_busy),
+        // never the engine
         std::string why, ue;
         bool unload_failed = false;
         const auto fb = [&]() -> uint64_t { return K::lora_arena_state(d.dev).free; };
@@ -368,13 +376,32 @@ bool Engine::lora_load_bit(int bit, uint32_t busy, uint32_t protect, Clock::time
             unload_failed = !lora_unload_bit(v, ("room for " + name).c_str(), ue);
             return !unload_failed;
         };
+        const auto bw = [&](uint64_t want) { return lora_borrow(d.dev, want); };
         const auto gg = [&](uint64_t want) { std::string ge; return lora_graph_give(d.dev, fb() + want, ge); };
         const auto rc = [&](uint64_t want) { return K::lora_arena_reclaim(d.dev, want); };
-        bool ok = K::lora_arena_state(d.dev).on || (why = "the arena on CUDA" + std::to_string(d.dev) + " is not held", false);
-        ok = ok && K::arena_make_room(d.dev, need, fb, ev, gg, rc, why);
-        if (ok) {
-            const basalt::core::OnDevice on(d.dev);
-            ok = K::lora_pool_map(bit, d.dev, why);
+        const auto map = [&](uint64_t room, bool tables) {
+            bool ok = K::lora_arena_state(d.dev).on || (why = "the arena on CUDA" + std::to_string(d.dev) + " is not held", false);
+            ok = ok && K::arena_make_room(d.dev, room, fb, ev, bw, gg, rc, why);
+            if (ok) {
+                const basalt::core::OnDevice on(d.dev);
+                ok = K::lora_pool_map(bit, d.dev, why, tables);
+            }
+            return ok;
+        };
+        bool ok = map(need, true);
+        // without a layer split another card's module tables are the prompt split's only: short there, the adapter serves without them and its
+        // long prompts read on CUDA0 alone (the routed experts' slices are still needed there)
+        if (!ok && !unload_failed && stages.empty() && d.dev != home_dev()) {
+            basalt::log::info("basalt serve", "lora %s: no prompt-split tables on CUDA%d (%s): long prompts with it read on CUDA0", name.c_str(), d.dev, why.c_str());
+            ok = d.xl <= d.mapped || map(d.xl - d.mapped, false);
+            if (ok) {
+                if (d.xl > d.mapped) {
+                    mapped_devs.push_back(d.dev);
+                    bytes += d.xl;
+                    where += (where.empty() ? "" : ", ") + std::to_string(need_mib(d.xl - d.mapped)) + " MiB on CUDA" + std::to_string(d.dev);
+                }
+                continue;
+            }
         }
         if (!ok) {
             undo();
@@ -440,6 +467,16 @@ Result Engine::lora_admit(uint32_t want, uint32_t busy) {
         std::string e;
         if (!lora_load_bit(bit, busy, want, since, e)) return refuse("lora: " + e);
     }
+    // an adapter loaded without its prompt-split tables gets them once the arena has that much free
+    for (uint32_t m = want & lora_pool_.loaded(); m != 0; m &= m - 1) {
+        const int bit = __builtin_ctz(m);
+        for (const K::LoraDevBytes& d : K::lora_pool_devices(bit)) {
+            if (d.mapped >= d.bytes || K::lora_arena_state(d.dev).free < d.bytes - d.mapped) continue;
+            const basalt::core::OnDevice on(d.dev);
+            std::string why;
+            if (!K::lora_pool_map(bit, d.dev, why)) basalt::log::warn("basalt serve", "lora: %s", why.c_str());
+        }
+    }
     return {};
 }
 
@@ -476,6 +513,7 @@ void Engine::lora_tick(uint32_t busy, basalt::model::ModelSession::LoraRetired& 
         if (!lora_unload_bit(bit, why, e)) basalt::log::warn("basalt serve", "lora: %s", e.c_str());
     }
     for (uint32_t m = lora_pool_.retire_ready(busy); m != 0; m &= m - 1) lora_retire_end(__builtin_ctz(m), done);
+    lora_give_back(busy);
     lora_xl_resize(busy);
     if (K::lora_xl_prepare() > 0) {   // the routed experts' VRAM slice caches: promote the hottest slices (the pipeline drains first, as for an unload)
         std::string e;
