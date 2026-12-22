@@ -1,7 +1,6 @@
 /** What the Overview shows, worked out from one engine frame. No React here. */
 import type { MetricsRequest } from "@/api/types"
 import type { Frame } from "@/app/engine"
-import type { Stream } from "./scene"
 import { duration, fixed, int, isNum, percent, tokens } from "@/lib/format"
 
 export interface Reading { label: string; value: string; unit?: string; note: string; dim?: boolean; tone?: string }
@@ -43,25 +42,10 @@ export function placement(f: Frame): Placement | null {
   return { local: n(0), peer: n(1), ram: n(2), disk: n(3), total: tiers.length }
 }
 
-/** How often each sampled expert was used lately, 0..1, on a scale that keeps the quiet ones visible. */
-export function heat(recent: readonly number[] | undefined, count: number): number[] {
-  const max = Math.max(0, ...(recent ?? []))
-  return Array.from({ length: count }, (_, i) => (max > 0 ? Math.sqrt((recent?.[i] ?? 0) / max) : 0))
-}
-
-/** History has 0 where nothing ran; the last 60 readings, padded so that the newest is at the right. */
+/** The last 60 readings, padded so that the newest is at the right. */
 export function last60(values: readonly (number | null)[] | undefined): (number | null)[] {
   const v = (values ?? []).slice(-60)
   return [...Array<null>(60 - v.length).fill(null), ...v]
 }
 
 export const requestRead = fresh
-
-/** What each slot sends through the picture. The rates are full at what one slot reaches on a good day. */
-export function streams(f: Frame): Stream[] {
-  return (f.slots ?? []).map((s) => {
-    if (s.state === "prefill") return { mode: "read", rate: Math.min(1, (f.live.prefill_tok_s_mean ?? 0) / 2500) }
-    if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
-    return { mode: "off", rate: 0 }
-  })
-}

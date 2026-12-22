@@ -1,0 +1,50 @@
+import { useEffect, useRef, useState } from "react"
+import { useLocation } from "react-router"
+import { cn } from "cn"
+
+import { useEngine } from "@/app/engine"
+import { useMediaQuery } from "@/lib/useMediaQuery"
+import { heat, streams } from "./feed"
+import { createScene, type Scene } from "./scene"
+
+/**
+ * The 3D picture behind the whole app. A page that marks a `data-stage` area gets it there in full; behind the
+ * other pages it is dim. Without WebGL there is simply no picture.
+ */
+export function Backdrop() {
+  const { frame, live } = useEngine(), { pathname } = useLocation()
+  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), [lost, setLost] = useState(0)
+  const inset = useRef({ left: 320, top: 138, right: 352, bottom: 240 })   // the Overview's, until it was measured
+  const still = useMediaQuery("(prefers-reduced-motion: reduce)")
+
+  useEffect(() => {
+    // a canvas of its own each time: a released WebGL context cannot be used again
+    const canvas = document.createElement("canvas")
+    canvas.className = "absolute inset-0 size-full"
+    box.current!.append(canvas)
+    const layout = () => {
+      const c = canvas.getBoundingClientRect(), mark = document.querySelector("[data-stage]")?.getBoundingClientRect()
+      const m = (document.getElementById("main") ?? canvas).getBoundingClientRect(), wide = innerWidth >= 1024
+      if (mark && wide) inset.current = { left: mark.left - m.left, top: mark.top - m.top, right: m.right - mark.right, bottom: m.bottom - mark.bottom }
+      // on the other pages it stays where the Overview has it
+      const i = wide ? inset.current : { left: 0, top: 310, right: 0, bottom: m.height - 598 }
+      const s = mark ?? { left: m.left + i.left, top: m.top + i.top, width: m.width - i.left - i.right, height: m.height - i.top - i.bottom }
+      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: !mark }
+    }
+    const s = createScene(canvas, layout, still)
+    scene.current = s
+    const onLost = (e: Event) => { e.preventDefault(); setLost((n) => n + 1) }
+    canvas.addEventListener("webglcontextlost", onLost)
+    const themes = new MutationObserver(() => s?.theme())
+    themes.observe(document.documentElement, { attributes: true, attributeFilter: ["data-theme"] })
+    return () => { canvas.removeEventListener("webglcontextlost", onLost); themes.disconnect(); s?.destroy(); scene.current = null; canvas.remove() }
+  }, [still, lost])
+
+  useEffect(() => {
+    if (!frame) return
+    const tier = frame.experts_map?.tier ?? []
+    scene.current?.update({ tier, heat: heat(frame.experts_map?.recent, tier.length), streams: streams(frame), live })
+  }, [frame, live, still, lost])
+
+  return <div ref={box} aria-hidden="true" className={cn("pointer-events-none absolute inset-0 -z-10 overflow-hidden transition-opacity duration-500", pathname !== "/" && "opacity-20")} />
+}

@@ -29,7 +29,7 @@ export function Composer({ bare = false }: { bare?: boolean }) {
     void chat.send(text)
   }
   return (
-    <form onSubmit={submit} className={cn(!bare && "rounded-lg border border-line-strong bg-surface transition-colors has-[textarea:focus-visible]:border-ember")}>
+    <form onSubmit={submit} className={cn(!bare && "hud hud-solid transition-colors has-[textarea:focus-visible]:border-ember")}>
       <textarea ref={box} aria-label="Message" placeholder="Ask about the engine" rows={1} value={text} onChange={(e) => write(e.target.value)}
         onKeyDown={(e) => { if (e.key === "Enter" && !e.shiftKey && !e.nativeEvent.isComposing) { e.preventDefault(); submit() } }}
         className={cn("block max-h-[30dvh] w-full resize-none overflow-y-auto bg-transparent px-3.5 pt-3 pb-1.5 text-lg outline-none placeholder:text-fg-3", bare && "px-2 pt-1 text-base")} />
@@ -49,7 +49,7 @@ function Pop({ trigger, children, className, open, onOpenChange }: { trigger: Re
     <Popover.Root open={open} onOpenChange={onOpenChange}>
       <Popover.Trigger asChild>{trigger}</Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={8} className={cn("z-50 max-w-[calc(100vw-1rem)] rounded-lg border border-line-strong bg-surface shadow-float duration-100 animate-in fade-in-0 zoom-in-97", className)}>
+        <Popover.Content side="top" align="start" sideOffset={8} collisionPadding={8} className={cn("z-50 max-w-[calc(100vw-1rem)] hud hud-solid shadow-float duration-100 animate-in fade-in-0 zoom-in-97", className)}>
           {children}
         </Popover.Content>
       </Popover.Portal>

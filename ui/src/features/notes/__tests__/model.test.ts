@@ -76,6 +76,6 @@ test("the page line says when the dream ran and what it did", () => {
   const d = { active: false, window: "01:00-06:00", tz: "Asia/Ho_Chi_Minh" }
   const now = runEpoch(run.run)! * 1000 + 3_600_000
   expect(dreamLine(d, run, now)).toBe("Tidied 1 h ago: 5 changes · next 01:00 GMT+7")
-  expect(dreamLine(d, undefined, now)).toStartWith("No dream run yet")
+  expect(dreamLine(d, null, now)).toStartWith("No dream run yet")
   expect(dreamLine({ active: true, step: "category infra" }, run, now)).toBe("Dream running: category infra")
 })

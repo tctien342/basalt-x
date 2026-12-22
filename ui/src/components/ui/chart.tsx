@@ -1,7 +1,7 @@
 import { useId, useState } from "react"
 import { cn } from "cn"
 
-export interface Series { label: string; values: (number | null)[]; color: string }
+export interface Series { label: string; values: (number | null)[]; color: string; /** Drawn thinner, as the background to the others. */ faint?: boolean }
 
 const W = 600
 const niceTop = (v: number) => {
@@ -45,7 +45,7 @@ export function TimeChart({ series, format, height = 132, top, area = true, labe
                       <path d={`${d}L${W} ${height}L${x(0, s.values.length)} ${height}Z`} fill={`url(#${id}${i})`} />
                     </>
                   ) : null}
-                  <path d={d} fill="none" stroke={s.color} strokeWidth="1.75" strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
+                  <path d={d} fill="none" stroke={s.color} strokeWidth={s.faint ? 1 : 1.75} strokeLinejoin="round" vectorEffect="non-scaling-stroke" />
                 </g>
               )
             })}

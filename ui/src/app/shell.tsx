@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react"
 import { NavLink, Outlet, useLocation } from "react-router"
-import { IconSearch } from "@tabler/icons-react"
+import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { Status } from "@/components/ui/badge"
@@ -9,7 +9,10 @@ import { Toaster } from "@/components/ui/toast"
 import { Tip, TooltipProvider } from "@/components/ui/tooltip"
 import { fixed } from "@/lib/format"
 import { QuickChat } from "@/features/chat/quick"
+import { getSidebar, setSidebar } from "@/lib/storage"
+import { useMediaQuery } from "@/lib/useMediaQuery"
 import { watchSystemTheme } from "@/lib/theme"
+import { Backdrop } from "@/scene/backdrop"
 import { EngineProvider, engineState, useEngine } from "./engine"
 import { LockScreen } from "./lock"
 import { Palette } from "./palette"
@@ -38,22 +41,25 @@ function Frame() {
   useEffect(watchSystemTheme, [])
   const here = NAV.find((n) => isAt(n.to, pathname)), state = engineState(engine), rate = engine.frame?.live.state === "generating" ? engine.frame.live.tok_s : null
   useEffect(() => { document.title = here ? `${here.label} · Basalt-X` : "Basalt-X" }, [here])
+  const roomy = useMediaQuery("(min-width: 80rem)"), [chosen, setChosen] = useState(getSidebar), open = chosen ?? roomy
+  const toggle = () => { setChosen(!open); setSidebar(!open) }
   const active = engine.frame?.live.slots?.active ?? 0
 
   return (
-    <div className="flex h-dvh flex-col md:flex-row">
+    <div className="relative isolate flex h-dvh flex-col md:flex-row">
+      <Backdrop />
       <a href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus() }} className="sr-only focus:not-sr-only focus:absolute focus:z-60 focus:m-2 focus:rounded-md focus:bg-solid focus:px-3 focus:py-2 focus:text-on-solid">Skip to content</a>
 
-      <aside className="hidden shrink-0 flex-col border-r border-line md:flex md:w-15 xl:w-54">
-        <div className="flex h-15 items-center gap-2.5 px-4.5"><Mark className="size-6 shrink-0" /><span className="hidden text-lg font-semibold tracking-tight xl:block">Basalt-X</span></div>
+      <aside className={cn("hud m-4 mr-0 hidden shrink-0 flex-col overflow-hidden transition-[width] duration-200 md:flex", open ? "w-52" : "w-15")}>
+        <div className={cn("flex items-center gap-2.5 py-3", open ? "h-14 pr-2.5 pl-4" : "flex-col gap-1.5 px-2.5")}><Mark className="size-6 shrink-0" />{open ? <span className="flex-1 text-lg font-semibold tracking-tight">Basalt-X</span> : null}<IconButton label={open ? "Collapse the menu" : "Expand the menu"} aria-expanded={open} onClick={toggle}>{open ? <IconLayoutSidebarLeftCollapse /> : <IconLayoutSidebarLeftExpand />}</IconButton></div>
         <nav aria-label="Pages" className="flex flex-1 flex-col gap-0.5 px-2.5">
           {NAV.map((n) => {
             const on = n === here
             return (
-              <NavLink key={n.to} to={n.to} aria-label={n.label} title={undefined}
-                className={cn("flex h-9 items-center gap-3 rounded-md px-2.5 font-medium transition-colors [&_svg]:size-5 [&_svg]:shrink-0", on ? "bg-raised text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
-                {n.icon}<span className="hidden flex-1 xl:block">{n.label}</span>
-                {n.to === "/requests" && active ? <span className="num hidden text-sm text-ember xl:block" aria-label={`${active} running`}>{active}</span> : null}
+              <NavLink key={n.to} to={n.to} aria-label={n.label} title={open ? undefined : n.label}
+                className={cn("relative flex h-9 items-center gap-3 rounded-md px-2.5 font-medium transition-colors [&_svg]:size-5 [&_svg]:shrink-0", on ? "bg-raised/80 text-fg before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-ember" : "text-fg-2 hover:bg-hover hover:text-fg")}>
+                {n.icon}{open ? <span className="flex-1">{n.label}</span> : null}
+                {n.to === "/requests" && active && open ? <span className="num text-sm text-ember" aria-label={`${active} running`}>{active}</span> : null}
               </NavLink>
             )
           })}
@@ -61,22 +67,22 @@ function Frame() {
         <div className="border-t border-line p-2.5">
           <Tip side="right" label={`${state.word}${state.detail ? `\n${state.detail}` : ""}`}>
             <NavLink to="/engine" aria-label={`Engine: ${state.word}. ${state.detail}`} className="flex min-h-11 items-center rounded-md px-2.5 py-1.5 hover:bg-hover">
-              <Status tone={state.tone} live={state.busy} className="xl:hidden">{null}</Status>
-              <span className="hidden min-w-0 flex-1 xl:block">
+              {open ? null : <Status tone={state.tone} live={state.busy}>{null}</Status>}
+              <span className={open ? "min-w-0 flex-1" : "hidden"}>
                 <span className="flex items-center justify-between gap-2"><Status tone={state.tone} live={state.busy} className="font-medium">{state.word}</Status>{rate != null ? <span className="num text-sm text-fg-2">{fixed(rate, 0)} tok/s</span> : null}</span>
                 <span className="block truncate pl-4 text-sm text-fg-3">{state.detail}</span>
               </span>
             </NavLink>
           </Tip>
-          <div className="mt-1 flex flex-col items-center gap-0.5 xl:flex-row">
-            <button type="button" onClick={() => setPalette(true)} className="hidden h-9 flex-1 items-center gap-2 rounded-md px-2.5 text-fg-3 hover:bg-hover hover:text-fg xl:flex"><IconSearch className="size-4.5" />Go to<kbd className="ml-auto font-sans text-xs">Ctrl K</kbd></button>
-            <span className="xl:hidden"><IconButton label="Go to (Ctrl K)" onClick={() => setPalette(true)}><IconSearch /></IconButton></span>
+          <div className={cn("mt-1 flex items-center gap-0.5", !open && "flex-col")}>
+            {open ? <button type="button" onClick={() => setPalette(true)} className="flex h-9 flex-1 items-center gap-2 rounded-md px-2.5 text-fg-3 hover:bg-hover hover:text-fg"><IconSearch className="size-4.5" />Go to<kbd className="ml-auto font-sans text-xs">Ctrl K</kbd></button>
+              : <IconButton label="Go to (Ctrl K)" onClick={() => setPalette(true)}><IconSearch /></IconButton>}
             <ThemeButton />
           </div>
         </div>
       </aside>
 
-      <header className="flex h-13 shrink-0 items-center gap-2.5 border-b border-line px-4 md:hidden">
+      <header className="flex h-13 shrink-0 items-center gap-2.5 border-b border-line bg-bg/70 px-4 md:hidden">
         <Mark className="size-6" /><span className="text-lg font-semibold">Basalt-X</span>
         <span className="ml-auto text-sm text-fg-2"><Status tone={state.tone} live={state.busy}>{state.word}</Status></span>
         <IconButton label="Go to" onClick={() => setPalette(true)}><IconSearch /></IconButton><ThemeButton />
@@ -84,7 +90,7 @@ function Frame() {
 
       <main id="main" tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto outline-none"><Outlet /></main>
 
-      <nav aria-label="Pages" className="grid shrink-0 grid-cols-6 border-t border-line bg-surface pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav aria-label="Pages" className="grid shrink-0 grid-cols-6 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden">
         {NAV.map((n) => (
           <NavLink key={n.to} to={n.to} className={cn("flex h-14 flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.label}</NavLink>
         ))}

@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { heat, last60, placement, readings } from "../readings"
+import { last60, placement, readings } from "../readings"
 
 const frame = (over: object) => ({ engine: {}, live: { state: "idle", slots: { active: 0, total: 4 } }, requests: [], experts_map: null, gaps: null, ...over }) as unknown as Frame
 
@@ -19,9 +19,5 @@ test("no reading yet is a dash", () => { expect(readings(frame({}))[0].value).to
 test("placement counts every sampled expert once", () => {
   expect(placement(frame({ experts_map: { tier: [0, 1, 1, 2] } }))).toEqual({ local: 1, peer: 2, ram: 1, disk: 0, total: 4 })
   expect(placement(frame({}))).toBeNull()
-})
-test("heat has a value per expert even when use is missing", () => {
-  expect(heat([4, 1], 3)).toEqual([1, 0.5, 0])
-  expect(heat(undefined, 2)).toEqual([0, 0])
 })
 test("history keeps the newest reading at the right", () => { const v = last60([1, 2]); expect([v.length, v[57], v[59]]).toEqual([60, null, 2]) })

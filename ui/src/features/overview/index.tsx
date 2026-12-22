@@ -1,4 +1,3 @@
-import { useRef } from "react"
 import { Link } from "react-router"
 import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -13,12 +12,10 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { Core } from "./core"
 import { last60, placement, readings, requestRead } from "./readings"
 
 export default function OverviewPage() {
   const { frame, status, live } = useEngine(), wide = useMediaQuery("(min-width: 64rem)")
-  const root = useRef<HTMLDivElement>(null), stage = useRef<HTMLDivElement>(null)
   if (!frame) {
     return (
       <Page title="Overview">
@@ -29,15 +26,14 @@ export default function OverviewPage() {
     )
   }
   const lost = live ? null : <ErrorNote>Connection lost. These are the last readings; trying again every 2 seconds.</ErrorNote>
-  const core = <Core frame={frame} live={live} root={root} stage={stage} />
   // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
   if (!wide) {
     return (
       <Page title="Overview">
-        <div ref={root} className="grid gap-4">
+        <div className="grid gap-4">
           {lost}
           <Readings frame={frame} />
-          <div ref={stage} className="relative -mx-4 h-72 md:-mx-6"><div className="absolute inset-0">{core}</div></div>
+          <div data-stage className="h-72" />
           <Experts frame={frame} />
           <Slots frame={frame} />
           <RecentErrors />
@@ -50,19 +46,18 @@ export default function OverviewPage() {
     )
   }
   return (
-    <div ref={root} className="relative h-full min-h-160 overflow-hidden">
-      {core}
+    <div className="h-full min-h-160">
       <h1 className="sr-only">Overview</h1>
-      <div className="pointer-events-none relative grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_13rem] gap-4 p-4 *:pointer-events-auto xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
-        <div className="pointer-events-none! col-span-2 grid gap-3">{lost}<Readings frame={frame} open /></div>
+      <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_13rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
+        <div className="col-span-2 grid gap-3">{lost}<Readings frame={frame} open /></div>
         <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-14">
-          <RecentErrors className="hud shrink-0" />
+          <RecentErrors className="shrink-0" />
           <Gpus frame={frame} />
           <Experts frame={frame} />
           <Memory frame={frame} />
         </div>
         <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow /></div>
-        <div ref={stage} className="pointer-events-none!" />
+        <div data-stage className="cursor-grab active:cursor-grabbing" />
         <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
           <Speed frame={frame} narrow />
           <Recent requests={frame.requests} base={frame.engine.model} narrow />
@@ -87,15 +82,23 @@ function Readings({ frame, open }: { frame: Frame; open?: boolean }) {
   )
 }
 
+const SLOT_BG = ["bg-s0", "bg-s1", "bg-s2", "bg-s3"], SLOT_COLOR = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)"]
+
 function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
-  const h = frame.history, height = narrow ? 104 : 132
+  const h = frame.history, { reads } = useEngine(), height = narrow ? 104 : 132
+  const lines = (all: (number | null)[] | undefined, each: (number | null)[][]) => [
+    { label: "All", color: "var(--fg-3)", values: last60(all), faint: true },
+    ...each.map((v, i) => ({ label: `Slot ${i + 1}`, color: SLOT_COLOR[i % 4], values: v.some(Boolean) ? last60(v) : [] })),   // a slot that did nothing has no line
+  ]
+  const chart = (title: string, label: string, series: ReturnType<typeof lines>) => (
+    <div className="min-w-0"><p className="mb-2 text-sm text-fg-2">{title}</p><TimeChart height={height} area={false} label={label} format={(v) => `${int(v)} tok/s`} series={series} /></div>
+  )
   return (
-    <Panel title="Speed" note={narrow ? "tok/s, last minute" : "Tokens per second, last minute"} className="hud min-h-0" bodyClassName="overflow-hidden">
-      <div className={cn("grid gap-x-5 gap-y-5", narrow ? "grid-cols-2" : "sm:grid-cols-2")}>
-        <div className="min-w-0"><p className="mb-2 text-sm text-fg-2"><i aria-hidden="true" className="mr-2 inline-block size-2 rounded-xs bg-ember" />Generating</p>
-          <TimeChart height={height} label="Generating speed of all slots over the last minute" format={(v) => `${int(v)} tok/s`} series={[{ label: "Generating", color: "var(--ember)", values: last60(h?.tok_s) }]} /></div>
-        <div className="min-w-0"><p className="mb-2 text-sm text-fg-2"><i aria-hidden="true" className="mr-2 inline-block size-2 rounded-xs bg-read" />Reading</p>
-          <TimeChart height={height} label="Prompt reading speed over the last minute" format={(v) => `${int(v)} tok/s`} series={[{ label: "Reading", color: "var(--read)", values: last60(h?.prefill_tok_s_mean) }]} /></div>
+    <Panel title="Speed" note={narrow ? "tok/s" : "Tokens per second, last minute"} className="min-h-0" bodyClassName="overflow-hidden"
+      actions={<Legend items={[{ label: "All", className: "bg-fg-3" }, ...(frame.slots ?? []).map((_, i) => ({ label: String(i + 1), className: SLOT_BG[i % 4] }))]} />}>
+      <div className={cn("grid gap-5", narrow ? "grid-cols-2" : "sm:grid-cols-2")}>
+        {chart("Generating", "Generating speed of each slot over the last minute", lines(h?.tok_s, h?.slot_tok_s ?? []))}
+        {chart("Reading prompts", "Prompt reading speed of each slot over the last minute", lines(h?.prefill_tok_s_mean, reads))}
       </div>
     </Panel>
   )
@@ -104,15 +107,15 @@ function Speed({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
 function Slots({ frame, narrow }: { frame: Frame; narrow?: boolean }) {
   const slots = frame.slots ?? []
   return (
-    <Panel title="Slots" note={narrow ? undefined : `${slots.length} conversations can run at once`} className="hud min-h-0" bodyClassName="overflow-y-auto px-0 pb-1">
+    <Panel title="Slots" note={narrow ? undefined : `${slots.length} conversations can run at once`} className="min-h-0" bodyClassName="overflow-y-auto px-0 pb-1">
       <ul className="divide-y divide-line">
         {slots.map((s, i) => {
-          const st = slotState(s), used = s.ctx_used ?? 0, limit = s.n_ctx ?? 0, reading = s.state === "prefill"
+          const st = slotState(s), used = s.ctx_used ?? 0, limit = s.n_ctx ?? 0
           return (
-            <li key={s.id ?? i} data-slot-start className="px-4 py-2.5">
-              <p className="flex items-center justify-between gap-3"><Status tone={st.tone} live={st.busy} className="font-medium">{st.word}</Status><span className={cn("num", reading ? "text-read" : "text-ember")}>{slotRate(s)}</span></p>
+            <li key={s.id ?? i} className="px-4 py-2.5">
+              <p className="flex items-center justify-between gap-3"><span className="flex items-center gap-2 font-medium"><i aria-hidden="true" className={cn("h-3.5 w-1 rounded-full", SLOT_BG[i % 4], !s.is_processing && "opacity-40")} />Slot {i + 1}<Status tone={st.tone} live={st.busy} className="text-sm font-normal text-fg-2">{st.word}</Status></span><span className="num">{slotRate(s)}</span></p>
               <p className="truncate text-sm text-fg-2">{s.is_processing ? <>{slotAlias(s, frame)}{isNum(s.generated) && s.generated > 0 ? <span className="num text-fg-3">, {int(s.generated)} tokens</span> : null}</> : <span className="text-fg-3">{used ? "Keeps its last conversation" : "Free"}</span>}</p>
-              <Meter className="mt-2 mb-1 h-1" total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: reading ? "bg-read" : s.is_processing ? "bg-ember" : "bg-fg-3" }]} />
+              <Meter className="mt-2 mb-1 h-1" total={limit} label={`${int(used)} of ${int(limit)} context tokens used`} parts={[{ label: "Used", value: used, className: s.is_processing ? SLOT_BG[i % 4] : "bg-fg-3" }]} />
               <p className="num text-xs text-fg-3">{used ? `${tokens(used)} of ${tokens(limit)} context` : "Empty"}</p>
             </li>
           )
@@ -129,7 +132,7 @@ const FINISH: Record<string, { word: string; tone: "neutral" | "warn" | "err" }>
 function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?: string | null; narrow?: boolean }) {
   const pad = narrow ? "py-1.5 pr-3 last:pr-4" : "py-2 pr-4", th = `${pad} font-normal whitespace-nowrap`, td = `num ${pad} whitespace-nowrap`
   return (
-    <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} className="hud min-h-0" bodyClassName="overflow-auto px-0 pt-0 pb-1">
+    <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} className="min-h-0" bodyClassName="overflow-auto px-0 pt-0 pb-1">
       {requests.length === 0 ? <Empty title="No requests yet">They appear here when a client calls the engine.</Empty> : (
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-surface text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right")}>From cache</th>{narrow ? null : <th className={cn(th, "text-right")}>First token</th>}<th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>{narrow ? "tok/s" : "Speed"}</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
@@ -160,7 +163,7 @@ const GPU_COLOR = ["var(--gpu0)", "var(--gpu1)"], GPU_BG = ["bg-gpu0", "bg-gpu1"
 function Gpus({ frame }: { frame: Frame }) {
   const gpus = frame.hardware?.gpus ?? [], names = frame.hardware_static?.gpus ?? []
   return (
-    <Panel title="Graphics cards" note={shortName(names[0]?.name)} className="hud shrink-0">
+    <Panel title="Graphics cards" note={shortName(names[0]?.name)} className="shrink-0">
       <TimeChart height={56} top={100} area={false} label="Load of each card over the last minute" format={(v) => `${int(v)}%`}
         series={gpus.map((g, i) => ({ label: `Card ${g.index ?? i}`, color: GPU_COLOR[i % 2], values: last60(frame.history?.gpus?.[i]?.util) }))} />
       <div className="mt-4 grid gap-4">{gpus.map((g, i) => <Gpu key={g.index ?? i} g={g} i={i} />)}</div>
@@ -189,7 +192,7 @@ function Experts({ frame }: { frame: Frame }) {
   if (!p || !map?.tier) return null
   const off = p.ram + p.disk, share = (n: number) => percent(n, p.total)
   return (
-    <Panel title="Experts" note={off ? `${share(off)} outside the cards` : "All on the cards"} className="hud shrink-0">
+    <Panel title="Experts" note={off ? `${share(off)} outside the cards` : "All on the cards"} className="shrink-0">
       <Meter className="h-2" total={p.total} label={`Card 0 ${share(p.local)}, card 1 ${share(p.peer)}, RAM ${share(p.ram)}, disk ${share(p.disk)}`} parts={[
         { label: "Card 0", value: p.local, className: "bg-gpu0" }, { label: "Card 1", value: p.peer, className: "bg-gpu1" },
         { label: "RAM", value: p.ram, className: "bg-ram" }, { label: "Disk", value: p.disk, className: "bg-err" }]} />
@@ -211,7 +214,7 @@ function Memory({ frame }: { frame: Frame }) {
     { label: "System RAM", used: hw?.ram_used, total: hw?.ram_total, text: `${gib(hw?.ram_used, 0)} of ${gib(hw?.ram_total, 0)} GiB`, note: `processor at ${int(hw?.cpu)}%`, cls: "bg-fg-3" },
   ]
   return (
-    <Panel title="Memory" className="hud shrink-0">
+    <Panel title="Memory" className="shrink-0">
       <ul className="grid gap-3">
         {rows.map((r) => (
           <li key={r.label}>

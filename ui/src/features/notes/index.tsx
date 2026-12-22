@@ -246,8 +246,8 @@ export default function NotesPage() {
       note={dream ? (
         <button type="button" onClick={() => setDreamOpen(true)} className="flex min-h-7 items-center gap-2 rounded-sm text-left text-sm text-fg-3 hover:text-fg">
           {dream.active ? <Status tone="ember" live>{null}</Status> : <IconMoon aria-hidden="true" className="size-4 shrink-0" />}
-          <span className="max-md:hidden">{dreamLine(dream, log.data?.[0])}</span>
-          <span className="underline underline-offset-3 md:hidden">{dreamLine(dream, log.data?.[0]).split(/[:·]/)[0].trim()}</span>
+          <span className="max-md:hidden">{dreamLine(dream, log.data && (log.data[0] ?? null))}</span>
+          <span className="underline underline-offset-3 md:hidden">{dreamLine(dream, log.data && (log.data[0] ?? null)).split(/[:·]/)[0].trim()}</span>
         </button>
       ) : undefined}
       actions={<>

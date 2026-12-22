@@ -12,7 +12,7 @@ export function Panel({ title, note, actions, children, className, bodyClassName
   bodyClassName?: string
 }) {
   return (
-    <section className={cn("flex min-w-0 flex-col rounded-lg border border-line bg-surface", className)}>
+    <section className={cn("flex min-w-0 flex-col hud", className)}>
       {title || actions ? (
         <header className="flex min-h-12 flex-wrap items-center gap-x-3 gap-y-1 px-4 pt-2">
           <h2 className="text-base font-semibold">{title}</h2>

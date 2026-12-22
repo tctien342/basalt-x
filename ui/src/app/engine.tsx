@@ -4,6 +4,8 @@ import { createContext, useCallback, useContext, useEffect, useMemo, useRef, use
 import type { Metrics, SlotRow } from "@/api/types"
 import type { Tone } from "@/components/ui/badge"
 import { aliasName, fixed, int, isNum } from "@/lib/format"
+import { createReadMeter } from "./read-meter"
+import { createSettler } from "./settle"
 import { createStateStream, type StateStream, type StreamStatus } from "@/lib/stateStream"
 
 export type Frame = Metrics & { slots?: SlotRow[] }
@@ -13,6 +15,8 @@ export interface EngineValue {
   frame: Frame | null
   status: StreamStatus
   live: boolean
+  /** Prompt tokens each slot read in each of the last 60 seconds, newest last; null before this page was open. */
+  reads: (number | null)[][]
   /** Connect again now, for example after a key was entered. */
   reopen(): void
 }
@@ -21,15 +25,18 @@ const Context = createContext<EngineValue | null>(null)
 
 export function EngineProvider({ children }: { children: ReactNode }) {
   const [frame, setFrame] = useState<Frame | null>(null), [status, setStatus] = useState<StreamStatus>("connecting")
-  const stream = useRef<StateStream | null>(null)
+  const stream = useRef<StateStream | null>(null), [meter] = useState(createReadMeter), [settle] = useState(createSettler), [reads, setReads] = useState<(number | null)[][]>([])
   useEffect(() => {
-    const s = createStateStream({ onStatus: setStatus, onState: (f) => setFrame(f as Frame) })
+    const s = createStateStream({ onStatus: setStatus, onState: (f) => {
+      const now = Date.now(), slots = settle((f as Frame).slots ?? [], now)
+      meter.push(slots, now); setReads(meter.last60(now)); setFrame({ ...f, slots } as Frame)
+    } })
     stream.current = s
     void s.open()
     return () => { s.close(); stream.current = null }
-  }, [])
+  }, [meter, settle])
   const reopen = useCallback(() => void stream.current?.open(), [])
-  const value = useMemo(() => ({ frame, status, live: status === "live" && frame !== null, reopen }), [frame, status, reopen])
+  const value = useMemo(() => ({ frame, status, live: status === "live" && frame !== null, reads, reopen }), [frame, status, reads, reopen])
   return <Context.Provider value={value}>{children}</Context.Provider>
 }
 

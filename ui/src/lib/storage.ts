@@ -7,6 +7,7 @@ export const STORAGE_KEYS = {
   key: "basalt.key",
   chat: "basalt.chat.v1",
   notesSort: "basalt.notes.sort",
+  sidebar: "basalt.sidebar",
 } as const
 
 export type ThemeChoice = "auto" | "light" | "dark"
@@ -89,4 +90,13 @@ export function getChat(): ChatV1 | null {
 }
 export function setChat(chat: ChatV1): void {
   write(local(), STORAGE_KEYS.chat, JSON.stringify(chat))
+}
+
+/* basalt.sidebar: open or closed; null until the reader chose, then the width decides. */
+export function getSidebar(): boolean | null {
+  const v = read(local(), STORAGE_KEYS.sidebar)
+  return v === "open" ? true : v === "closed" ? false : null
+}
+export function setSidebar(open: boolean): void {
+  write(local(), STORAGE_KEYS.sidebar, open ? "open" : "closed")
 }

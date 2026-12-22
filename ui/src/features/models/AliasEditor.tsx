@@ -208,7 +208,7 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
           <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
 
           {/* It follows the window only while there is something to save; then, on a phone, it keeps clear of the chat button. */}
-          <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 rounded-lg border bg-surface px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
+          <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
             <div className="min-w-0 flex-1 text-sm">
               {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
                 : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>

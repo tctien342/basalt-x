@@ -124,7 +124,7 @@ function Row({ a, busy, base, onUpdate, onAct }: { a: Adapter; busy: boolean; ba
 function OperationStrip({ op, onClose }: { op: NonNullable<AdaptersData["operation"]>; onClose(): void }) {
   const running = isRunning(op), failed = op.state === "failed"
   return (
-    <section aria-live="polite" className={cn("rounded-lg border bg-surface px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
+    <section aria-live="polite" className={cn("hud hud-solid px-4 py-3", failed ? "border-err/50" : "border-line-strong")}>
       <div className="flex items-center gap-3">
         <Status tone={running ? "read" : failed ? "err" : "ok"} live={running} className="font-medium">{operationTitle(op)}</Status>
         <span className="text-sm text-fg-3">{running ? "Running" : failed ? "Failed" : "Done"}</span>

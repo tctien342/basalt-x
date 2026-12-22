@@ -238,11 +238,11 @@ export function nextRun(d: DreamState, now = Date.now()): string | null {
   return new Intl.DateTimeFormat("en-GB", { timeZone: d.tz || undefined, hourCycle: "h23", hour: "2-digit", minute: "2-digit", timeZoneName: "shortOffset" }).format(new Date(next))
 }
 
-/** The one line on the page: when the dream ran and what it did. */
-export function dreamLine(d: DreamState, last: DreamRun | undefined, now = Date.now()): string {
+/** The one line on the page: when the dream ran and what it did. `last`: null when it never ran, undefined while that is loading. */
+export function dreamLine(d: DreamState, last: DreamRun | null | undefined, now = Date.now()): string {
   if (d.active) return `Dream running${d.step ? `: ${d.step}` : ""}`
   const at = last && runEpoch(last.run)
-  const ran = last ? `Tidied ${ago(at, now / 1000)}: ${runResult(last).replace(/^./, (c) => c.toLowerCase())}${last.undone ? " (undone)" : ""}` : "No dream run yet"
+  const ran = last ? `Tidied ${ago(at, now / 1000)}: ${runResult(last).replace(/^./, (c) => c.toLowerCase())}${last.undone ? " (undone)" : ""}` : last === null ? "No dream run yet" : "Dream"
   const next = nextRun(d, now)
   return next ? `${ran} · next ${next}` : ran
 }

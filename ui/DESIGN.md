@@ -8,7 +8,7 @@ the kit. Look at both before writing a page.
 - Everything that is not data or state is neutral: `bg`, `surface`, `raised`, `hover`, `line`, `line-strong`, `fg`, `fg-2`
   (supporting), `fg-3` (captions). Selection is `bg-raised`, the main action is `bg-solid`. There is no accent colour on buttons,
   links, headings or borders.
-- `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `ok`, `warn`, `err` = state.
+- `ember` = generating. `read` = reading a prompt. `gpu0`, `gpu1`, `ram` = where something lives. `s0`-`s3` = which slot. `ok`, `warn`, `err` = state.
   Nothing else gets a hue. A state always says its word too (`Status`, `Badge`).
 - Only these tokens exist; no raw hex, no `dark:` variants. Both themes come from `index.css`. Check both.
 
@@ -28,10 +28,11 @@ the kit. Look at both before writing a page.
 - Nothing scrolls sideways at 390 px except a table inside its own scroller.
 
 ## The Overview is the cockpit
-- The one page with a show: from 1024 px everything stands on one screen around a 3D picture (`features/overview/scene.ts`), and only
-  panels scroll. Its panels carry the `.hud` frame. Other pages stay plain, because people read and edit there.
-- The picture is data, never decoration alone: plates are the sampled experts in the colour of their card, streaks are the slots that read
-  (blue) and generate (orange), density and speed follow the measured rates. An idle engine is still. Every fact in it is also written beside it.
+- The one page with a show: from 1024 px everything stands on one screen around a 3D picture (`src/scene/scene.ts`), and only
+  panels scroll. The same picture runs behind every page (`src/scene`), dim where people read and edit.
+- Every frame is a `.hud` plate: square, thin line, bright corners. What floats above the page is `.hud-solid`.
+- The picture is data, never decoration alone: the blocks are the sampled experts in the colour of their card, a slab a layer, the wind
+  over them has the colours of the slots at work (`s0`-`s3`, also its mark and its line), broad while it reads, fine while it writes. An idle engine is still. Every fact in it is also written beside it.
 - WebGL without a library. It stops in a hidden tab, stands still with reduced motion, and the page works without it.
 
 ## Words

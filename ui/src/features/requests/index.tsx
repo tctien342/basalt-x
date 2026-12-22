@@ -206,7 +206,7 @@ function Shortcuts() {
     <Popover.Root>
       <Popover.Trigger asChild><IconButton label="Keyboard shortcuts"><IconKeyboard /></IconButton></Popover.Trigger>
       <Popover.Portal>
-        <Popover.Content align="end" sideOffset={6} collisionPadding={8} className="z-50 w-72 rounded-lg border border-line bg-surface p-3 shadow-float animate-in fade-in-0 duration-100">
+        <Popover.Content align="end" sideOffset={6} collisionPadding={8} className="z-50 w-72 hud hud-solid p-3 shadow-float animate-in fade-in-0 duration-100">
           <p className="mb-2 font-medium">Keyboard shortcuts</p>
           <dl className="grid grid-cols-[3rem_minmax(0,1fr)] gap-x-3 gap-y-1.5 text-sm">
             {KEYS.map(([key, what]) => (

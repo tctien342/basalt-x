@@ -49,7 +49,7 @@ export function Modal({ open, onOpenChange, title, description, children, footer
     <Dialog.Root open={open} onOpenChange={onOpenChange}>
       <Dialog.Portal>
         <Dialog.Overlay className={scrim} />
-        <Dialog.Content onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col rounded-lg border border-line bg-surface shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
+        <Dialog.Content onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
           {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}
@@ -86,7 +86,7 @@ export function Menu({ trigger, items, header, align = "end", side }: { trigger:
     <DropdownMenu.Root>
       <DropdownMenu.Trigger asChild>{trigger}</DropdownMenu.Trigger>
       <DropdownMenu.Portal>
-        <DropdownMenu.Content align={align} side={side} sideOffset={6} collisionPadding={8} className="z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-52 overflow-y-auto rounded-lg border border-line bg-surface p-1 shadow-float duration-100 animate-in fade-in-0 zoom-in-97">
+        <DropdownMenu.Content align={align} side={side} sideOffset={6} collisionPadding={8} className="z-50 max-h-(--radix-dropdown-menu-content-available-height) min-w-52 overflow-y-auto hud hud-solid p-1 shadow-float duration-100 animate-in fade-in-0 zoom-in-97">
           {header ? <div className="px-2.5 py-2">{header}</div> : null}
           {items.map((it, i) => it === null ? <DropdownMenu.Separator key={i} className="-mx-1 my-1 h-px bg-line" /> : (
             <DropdownMenu.Item key={i} disabled={it.disabled} onSelect={it.onSelect} className={cn("flex min-h-8 cursor-pointer items-center gap-2 rounded-md px-2.5 py-1 text-base outline-none data-disabled:cursor-not-allowed data-disabled:opacity-45 data-highlighted:bg-raised [&_svg]:size-4", it.danger ? "text-err" : "[&_svg]:text-fg-3")}>

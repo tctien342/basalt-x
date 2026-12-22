@@ -9,9 +9,9 @@ export function Page({ title, note, actions, children, fill = false, className }
   title: string; note?: ReactNode; actions?: ReactNode; children: ReactNode; fill?: boolean; className?: string
 }) {
   return (
-    <div className={cn("mx-auto flex w-full max-w-440 flex-col px-4 pt-4 md:px-6 md:pt-5", fill ? "h-full min-h-0 pb-5" : "min-h-full pb-20")}>
+    <div className={cn("mx-auto flex w-full max-w-440 flex-col px-4 pt-4", fill ? "h-full min-h-0 pb-4" : "min-h-full pb-20")}>
       <header className="mb-4 flex min-h-9 flex-wrap items-center gap-x-4 gap-y-2">
-        <h1 className="text-xl font-semibold tracking-tight">{title}</h1>
+        <h1 className="border-l border-ember pl-3 text-xl font-semibold tracking-tight">{title}</h1>
         {note ? <div className="min-w-0 text-base text-fg-3">{note}</div> : null}
         {actions ? <div className="ml-auto flex flex-wrap items-center gap-2">{actions}</div> : null}
       </header>

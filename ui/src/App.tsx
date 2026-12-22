@@ -34,4 +34,5 @@ const router = createHashRouter([{
   ],
 }])
 
-export default function App() { return <RouterProvider router={router} /> }
+// not as a transition: the engine's frames keep React busy, and a page change would wait behind them
+export default function App() { return <RouterProvider router={router} useTransitions={false} /> }
