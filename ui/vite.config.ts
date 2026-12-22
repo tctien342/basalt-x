@@ -32,6 +32,8 @@ export default defineConfig(({ command }) => ({
   plugins: [react(), tailwindcss()],
   base: command === "build" ? "/web/" : "/",
   build: { assetsDir: "", assetsInlineLimit: 0 },
+  // public files get the /web/ base too, but the bridge has the fonts at /fonts/
+  experimental: { renderBuiltUrl: (file, { type }) => (type === "public" && file.startsWith("fonts/") ? `/${file}` : undefined) },
   resolve: { alias: { "@": path.resolve(import.meta.dirname, "src") } },
   server: {
     host: "0.0.0.0",
