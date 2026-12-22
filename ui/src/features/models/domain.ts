@@ -10,7 +10,9 @@ export const isMissing = (e: unknown): boolean => e instanceof ApiError && e.sta
 export interface AliasRow {
   name: string
   adapters: string[]
+  /** The weights the alias names itself; `effective` also has the adapters' defaults. */
   weights: Record<string, number>
+  effective?: Record<string, number>
   display: string
   purpose: string
   about: string
@@ -36,12 +38,15 @@ export interface Adapter {
   revision: string
   rank: number | null
   license?: string
+  /** What an alias uses when it names no weight; null for ucen. */
+  strength?: number | null
+  seated?: boolean
   engine: { state: string; vram_bytes: number | null; table_bytes: number | null; pinned: boolean; last_used: number | null }
   aliases: string[]
   update: { available: boolean; latest: string | null; error: string | null }
 }
 export interface Operation { id: number; kind: string; adapter: string; state: string; step: string; steps: string[]; error: string | null; finished: string | null }
-export interface AdaptersData { adapters: Adapter[]; operation: Operation | null; engine_up: boolean; checked_at: string | null }
+export interface AdaptersData { adapters: Adapter[]; operation: Operation | null; engine_up: boolean; checked_at: string | null; seats?: { total: number | null; used: number | null } }
 
 export interface Skill {
   id: string
@@ -105,7 +110,14 @@ export const MAX_WEIGHT = 4
 /** The server refuses more SKILL.md text than this in "always load". */
 export const MAX_FORCED_BYTES = 48 * 1024
 
-export const recommendedWeight = (id: string): number => (id === "stem" ? 0.5 : 1)
+/** Each adapter's default strength, as far as the library has been read. */
+export const defaultStrengths = (adapters: Adapter[] | undefined): Record<string, number> =>
+  Object.fromEntries((adapters ?? []).flatMap((a) => (isNum(a.strength) ? [[a.id, a.strength]] : [])))
+/** What an alias row runs an adapter at, when that is worth showing: not 1, or said by the alias itself. */
+export function shownWeight(a: AliasRow, id: string): number | undefined {
+  const w = a.effective?.[id] ?? a.weights[id]
+  return w !== undefined && (w !== 1 || a.weights[id] !== undefined) ? w : undefined
+}
 export const clampWeight = (v: number): number => (Number.isFinite(v) ? Math.min(MAX_WEIGHT, Math.max(0, Math.round(v * 1000) / 1000)) : 1)
 export const weightText = (w: number): string => String(Number(w.toFixed(3)))
 
@@ -132,10 +144,11 @@ export function copyOf(a: AliasRow, taken: readonly string[]): Draft {
   return { ...draftOf(a), name, display: "", status: "live" }
 }
 
-/** What a save sends: trimmed text, strengths only where they differ from 1.0 ({} clears them). */
-export function draftBody(d: Draft) {
+/** What a save sends: trimmed text, strengths only where they differ from the adapter's default ({} clears them). An adapter
+ *  whose default is not known keeps what the draft names. */
+export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
   const weights: Record<string, number> = {}
-  for (const id of d.adapters) if (isNum(d.weights[id]) && d.weights[id] !== 1) weights[id] = d.weights[id]
+  for (const id of d.adapters) if (isNum(d.weights[id]) && d.weights[id] !== defaults[id]) weights[id] = d.weights[id]
   return {
     name: d.name.trim(), display: d.display.trim(), purpose: d.purpose.trim(), about: d.about.trim(), instructions: d.instructions.trim(),
     status: d.status, looped: d.status === "live" && d.looped,
@@ -143,7 +156,7 @@ export function draftBody(d: Draft) {
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
   }
 }
-export const sameDraft = (a: Draft, b: Draft): boolean => JSON.stringify(draftBody(a)) === JSON.stringify(draftBody(b))
+export const sameDraft = (a: Draft, b: Draft, defaults?: Record<string, number>): boolean => JSON.stringify(draftBody(a, defaults)) === JSON.stringify(draftBody(b, defaults))
 
 export type Section = "basics" | "adapters" | "instructions" | "skills" | "other"
 
@@ -191,6 +204,7 @@ export function adapterState(a: Adapter): AdapterState {
     case "unloaded": return { word: "Ready to load", tone: "neutral" }
     case "retired":
     case "retiring": return { word: "Retired", tone: "warn" }
+    case "no seat": return { word: "No seat yet", tone: "neutral" }
     case "absent": return { word: "Not in the engine", tone: "warn" }
     default: return { word: "Not served", tone: "neutral" }
   }
@@ -200,9 +214,15 @@ export const isRunning = (op: Operation | null | undefined): boolean => op?.stat
 export const canLoad = (a: Adapter): boolean => a.kind === "lora" && inUse(a) && a.engine.state === "unloaded"
 export const canUnload = (a: Adapter): boolean => a.kind === "lora" && inUse(a) && a.engine.state === "loaded" && !a.engine.pinned
 export const hasUpdate = (a: Adapter): boolean => a.kind === "lora" && inUse(a) && !!a.update.available
+export const canRemove = (a: Adapter): boolean => a.kind === "lora" && !a.engine.pinned
+
+export function seatsLine(seats: AdaptersData["seats"]): string {
+  return isNum(seats?.used) && isNum(seats?.total) ? `${seats.used} of ${seats.total} seats used` : ""
+}
 
 export function operationTitle(op: Operation): string {
-  return op.kind === "check" ? "Checking for updates" : op.kind === "update" ? `Updating ${op.adapter}` : op.kind === "add" ? `Adding ${op.adapter}` : `${op.kind} ${op.adapter}`
+  return op.kind === "check" ? "Checking for updates" : op.kind === "update" ? `Updating ${op.adapter}` : op.kind === "add" ? `Adding ${op.adapter}`
+    : op.kind === "remove" ? `Removing ${op.adapter}` : `${op.kind} ${op.adapter}`
 }
 
 /** The running operation, a failed one, or one that ended in the last quarter of an hour. */
@@ -211,14 +231,19 @@ export function showOperation(op: Operation | null | undefined, now = Date.now()
   return op.state !== "done" || now - Date.parse(op.finished ?? "") < 15 * 60_000
 }
 
-export interface AddFields { repo: string; id: string; revision: string; subfolder: string; file: string; alias: string }
-export const NO_ADD: AddFields = { repo: "", id: "", revision: "", subfolder: "", file: "", alias: "" }
+export interface AddFields { repo: string; id: string; strength: string; revision: string; subfolder: string; file: string; alias: string }
+export const NO_ADD: AddFields = { repo: "", id: "", strength: "", revision: "", subfolder: "", file: "", alias: "" }
 
-export const addBody = (f: AddFields): Partial<AddFields> => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v))
+const filled = (f: AddFields): Partial<AddFields> => Object.fromEntries(Object.entries(f).map(([k, v]) => [k, v.trim()]).filter(([, v]) => v))
+export const addBody = (f: AddFields) => {
+  const { strength, ...rest } = filled(f)
+  return { ...rest, ...(strength ? { strength: Number(strength) } : {}) }
+}
 
 /** The server's own rules (lora_library.add), so a typo is said beside its field. */
 export function addErrors(f: AddFields, ids: readonly string[], aliases: readonly string[]): Partial<Record<keyof AddFields, string>> {
-  const e: Partial<Record<keyof AddFields, string>> = {}, b = addBody(f)
+  const e: Partial<Record<keyof AddFields, string>> = {}, b = filled(f)
+  if (b.strength && !(Number(b.strength) >= 0 && Number(b.strength) <= MAX_WEIGHT)) e.strength = `A number from 0 to ${MAX_WEIGHT}.`
   if (b.repo && !/^[\w.-]+\/[\w.-]+$/.test(b.repo)) e.repo = "Written as owner/name, as on Hugging Face."
   if (b.id && !/^[\w-]+$/.test(b.id)) e.id = "Letters, digits, - and _ only."
   else if (b.id && ids.includes(b.id)) e.id = "There is an adapter with this id already."

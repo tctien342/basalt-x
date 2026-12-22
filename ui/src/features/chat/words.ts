@@ -64,6 +64,12 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "delete_alias": return ["Waiting to delete an alias", `delete alias ${who}`, `Deleted alias ${who}`]
     case "test_alias": return ["Testing an alias", `test alias ${who}`, `Tested alias ${who}`]
     case "suggest_test_prompts": return ["Asking for test prompts", "get test prompts", "Asked for test prompts"]
+    case "search_loras": return ["Searching Hugging Face", "search Hugging Face", `Searched Hugging Face${query ? ` for “${query}”` : ""}, found ${count(r.loras, "adapter")}`]
+    case "inspect_lora": return ["Looking into a repository", `look into ${String(a.repo ?? "")}`, `Looked into ${String(a.repo ?? "")}${r.runs ? `: runs ${String(r.runs)}` : ""}`]
+    case "add_lora": return ["Adding an adapter", `add adapter ${id}`,
+      r.state === "running" ? `Adapter ${id} is still being added` : `Added adapter ${id}${r.alias ? `, to try as ${String(r.alias)}` : ""}`]
+    case "set_lora": return ["Changing an adapter", `change adapter ${id}`, `Changed adapter ${id}`]
+    case "remove_lora": return ["Removing an adapter", `remove adapter ${id}`, r.state === "running" ? `Adapter ${id} is still being removed` : `Removed adapter ${id}`]
     case "list_skills": return ["Looking up skills", "look up skills", `Looked up ${count(r.skills, "skill")}`]
     case "add_skill": return ["Adding a skill", "add the skill",
       Array.isArray(r.choices) ? `Found ${count(r.choices, "skill")} to choose from` : `Added ${Array.isArray(r.added) ? count(r.added, "skill") : "a skill"}`]
@@ -82,7 +88,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "create_alias", "update_alias", "delete_alias", "add_skill"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

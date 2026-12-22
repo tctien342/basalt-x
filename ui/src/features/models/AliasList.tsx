@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
 import { Empty, Panel } from "@/components/ui/panel"
 import { CopyButton } from "./bits"
-import { groupAliases, matches, ownDisplay, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
+import { groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
 
 export function AliasList({ data }: { data: AliasesData }) {
   const [query, setQuery] = useState(""), [showOff, setShowOff] = useState(false)
@@ -80,8 +80,8 @@ function MadeOf({ a }: { a: AliasRow }) {
   return (
     <span className="flex flex-wrap items-center gap-1">
       {a.adapters.map((id) => {
-        const w = a.weights[id]
-        return <Badge key={id}>{id}{w !== undefined && w !== 1 ? <span className="num text-fg">×{weightText(w)}</span> : null}</Badge>
+        const w = shownWeight(a, id)
+        return <Badge key={id}>{id}{w !== undefined ? <span className="num text-fg">×{weightText(w)}</span> : null}</Badge>
       })}
       {a.adapters.length === 0 ? <span className="text-sm text-fg-3">No adapters</span> : null}
       {adds.length ? <span className={cn("text-sm text-fg-3", a.adapters.length && "ml-0.5")}>+ {adds.join(", ")}</span> : null}

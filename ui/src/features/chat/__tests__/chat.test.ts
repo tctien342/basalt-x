@@ -46,7 +46,7 @@ test("a tool turn: request shape, the served model, the result back to the engin
   const first = llm()[0].body
   expect([first.model, first.reasoning_effort, first.temperature, first.tool_choice, llm()[0].auth]).toEqual(["q-base", "max", 0.7, "auto", "Bearer sekret"])
   expect(first.tools.map((t: any) => t.function.name)).toEqual(["get_stats", "notes_list", "note_read", "note_create", "note_edit", "note_delete", "note_restore", "change_setting",
-    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "list_skills", "add_skill", "search_skills"])
+    "list_adapters", "list_aliases", "validate_alias", "create_alias", "update_alias", "delete_alias", "test_alias", "suggest_test_prompts", "search_loras", "inspect_lora", "add_lora", "set_lora", "remove_lora", "list_skills", "add_skill", "search_skills"])
   expect(llm()[1].body.messages.map((m: any) => m.role)).toEqual(["system", "user", "assistant", "tool"])
   expect(llm()[1].body.messages.some((m: any) => "meta" in m)).toBe(false)
   expect(answered().status).toBe("ok")

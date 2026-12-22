@@ -72,8 +72,8 @@ export const url = {
     list: () => "/v1/lora",
     check: () => "/v1/lora/check",
     add: () => "/v1/lora/add",
-    /** GET/POST per adapter op: `/v1/lora/<id>/(update|load|unload)` (serve/api/lora.py ADAPTER). */
-    adapter: (id: string, verb: "update" | "load" | "unload") => `/v1/lora/${encodeURIComponent(id)}/${verb}`,
+    /** POST per adapter op: `/v1/lora/<id>/(update|load|unload|set|remove)` (serve/api/lora.py ADAPTER). */
+    adapter: (id: string, verb: "update" | "load" | "unload" | "set" | "remove") => `/v1/lora/${encodeURIComponent(id)}/${verb}`,
     aliases: () => "/v1/lora/aliases",
     aliasValidate: () => "/v1/lora/aliases/validate",
     aliasTestPrompts: () => "/v1/lora/aliases/test-prompts",

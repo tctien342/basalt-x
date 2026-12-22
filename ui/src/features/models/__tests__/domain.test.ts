@@ -1,7 +1,7 @@
 import { describe, expect, it } from "bun:test"
 
 import {
-  addBody, addErrors, adapterState, canUnload, copyOf, draftBody, draftOf, groupAliases, NO_ADD, pickNames, sameDraft, sectionOf, showOperation,
+  addBody, addErrors, adapterState, canRemove, canUnload, copyOf, defaultStrengths, draftBody, draftOf, groupAliases, NO_ADD, pickNames, sameDraft, seatsLine, sectionOf, shownWeight, showOperation,
   type Adapter, type AliasRow,
 } from "../domain"
 
@@ -15,9 +15,17 @@ const adapter = (state: string, over: Partial<Adapter> = {}): Adapter => ({
 })
 
 describe("alias form", () => {
-  it("sends only strengths that differ from 1.0, only for listed adapters, and forced skills as objects", () => {
-    const d = draftOf(alias({ adapters: ["a", "b"], weights: { a: 1, b: 0.5, gone: 2 }, skills: ["s", { id: "t", force: true }], display: " D " }))
-    expect(draftBody(d)).toMatchObject({ display: "D", weights: { b: 0.5 }, skills: ["s", { id: "t", force: true }] })
+  it("sends only strengths that differ from the adapter's default, only for listed adapters, and forced skills as objects", () => {
+    const d = draftOf(alias({ adapters: ["a", "b", "stem", "new"], weights: { a: 1, b: 0.5, stem: 1, new: 1, gone: 2 }, skills: ["s", { id: "t", force: true }], display: " D " }))
+    const defaults = defaultStrengths([adapter("loaded", { strength: 1 }), adapter("loaded", { id: "b", strength: 0.5 }), adapter("loaded", { id: "stem", strength: 0.5 })])
+    // an adapter whose default is not known keeps what the draft names
+    expect(draftBody(d, defaults)).toMatchObject({ display: "D", weights: { stem: 1, new: 1 }, skills: ["s", { id: "t", force: true }] })
+    expect(sameDraft(d, { ...d, weights: { stem: 1, new: 1 } }, defaults)).toBe(true)
+    expect(sameDraft(d, { ...d, weights: { new: 1 } }, defaults)).toBe(false)
+  })
+  it("shows the weight an alias runs at when it is not 1 or the alias says it", () => {
+    const a = alias({ adapters: ["a", "stem", "one"], weights: { one: 1 }, effective: { a: 1, stem: 0.5, one: 1 } })
+    expect(a.adapters.map((id) => shownWeight(a, id))).toEqual([undefined, 0.5, 1])
   })
   it("drops looped on a hidden alias, and sees no change in trailing spaces", () => {
     const d = draftOf(alias({ looped: true }))
@@ -53,6 +61,10 @@ describe("lists", () => {
     expect(adapterState(adapter("unloaded")).word).toBe("Ready to load")
     expect(adapterState(adapter("not served", { status: "removed" })).word).toBe("Removed")
     expect(canUnload(adapter("loaded", { engine: { state: "loaded", vram_bytes: 1, table_bytes: 1, pinned: true, last_used: null } }))).toBe(false)
+    expect(canRemove(adapter("loaded", { engine: { state: "loaded", vram_bytes: 1, table_bytes: 1, pinned: true, last_used: null } }))).toBe(false)
+    expect([canRemove(adapter("no seat")), canRemove(adapter("loaded", { kind: "ucen" }))]).toEqual([true, false])
+    expect(adapterState(adapter("no seat")).word).toBe("No seat yet")
+    expect([seatsLine({ total: 29, used: 12 }), seatsLine({ total: null, used: null }), seatsLine(undefined)]).toEqual(["12 of 29 seats used", "", ""])
   })
   it("keeps a failed operation on show and lets a finished one age out", () => {
     const op = { id: 1, kind: "check", adapter: "*", state: "done", step: "", steps: [], error: null, finished: "2026-01-01T00:00:00Z" }
@@ -62,6 +74,9 @@ describe("lists", () => {
   })
   it("checks the add form as the server will", () => {
     expect(addBody({ ...NO_ADD, repo: " o/n ", id: "z" })).toEqual({ repo: "o/n", id: "z" })
+    expect(addBody({ ...NO_ADD, repo: "o/n", id: "z", strength: " 0.8 " })).toEqual({ repo: "o/n", id: "z", strength: 0.8 })
+    expect(addErrors({ ...NO_ADD, strength: "5" }, [], []).strength).toBeString()
+    expect(addErrors({ ...NO_ADD, strength: "x" }, [], []).strength).toBeString()
     expect(Object.keys(addErrors({ ...NO_ADD, repo: "nope", id: "a", revision: "abc", file: "d/x.gguf", alias: "m" }, ["a"], ["m"])).sort())
       .toEqual(["alias", "file", "id", "repo", "revision"])
   })

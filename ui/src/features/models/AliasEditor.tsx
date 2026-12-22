@@ -14,10 +14,11 @@ import { toast } from "@/components/ui/toast"
 import { bytes, int } from "@/lib/format"
 import { CopyButton } from "./bits"
 import {
-  clampWeight, copyOf, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, MAX_WEIGHT, protectedSentence, recommendedWeight,
-  sameDraft, sectionOf, shortRev, tableBytes, targetsSummary, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
+  copyOf, defaultStrengths, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
+  sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
 } from "./domain"
 import { AddSkillSheet } from "./Skills"
+import { Strength } from "./Strength"
 import { TryIt } from "./TryIt"
 
 export interface EditorProps {
@@ -67,7 +68,7 @@ const toTry = <Button size="sm" className="lg:hidden" onClick={() => document.ge
 function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
   const facts: [string, ReactNode][] = [
     ["Display name", row.display], ["Purpose", row.purpose], ["About", row.about],
-    ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => <Badge key={id}>{id}{row.weights[id] !== undefined && row.weights[id] !== 1 ? ` ×${weightText(row.weights[id])}` : ""}</Badge>)}</span> : "None: the base model"],
+    ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
@@ -91,8 +92,8 @@ function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
 interface Check { key: string; errors: string[]; warnings: string[]; packed?: [string, number]; cap?: number }
 
 /** The server's opinion of the draft, asked 300 ms after the last change. */
-function useValidation(draft: Draft, isNew: boolean): Check | null {
-  const key = JSON.stringify(draftBody(draft))
+function useValidation(body: ReturnType<typeof draftBody>, isNew: boolean): Check | null {
+  const key = JSON.stringify(body)
   const [check, setCheck] = useState<Check | null>(null)
   useEffect(() => {
     let gone = false
@@ -120,10 +121,11 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
   row?: AliasRow; saved: Draft; isNew?: boolean; data: AliasesData; adapters: Adapter[] | undefined; skills: Skill[] | undefined; onSaved(row?: AliasRow): void
 }) {
   const navigate = useNavigate()
-  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved)
+  const defaults = defaultStrengths(adapters)
+  const [edited, setEdited] = useState<Draft | null>(null), draft = edited ?? saved, dirty = !!edited && !sameDraft(edited, saved, defaults)
   const set = (patch: Partial<Draft>) => setEdited((d) => ({ ...(d ?? saved), ...patch }))
   const [busy, setBusy] = useState(false), [failed, setFailed] = useState(""), [remove, setRemove] = useState(false)
-  const check = useValidation(draft, isNew), local = localChecks(draft, isNew)
+  const check = useValidation(draftBody(draft, defaults), isNew), local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
   const unnamed = isNew && !draft.name.trim()
   const errors = [...local.errors, ...(check?.errors ?? []).filter((m) => !(unnamed && m.startsWith("name")))], warnings = [...local.warnings, ...(check?.warnings ?? [])]
@@ -143,7 +145,7 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
     if (!canSave) return
     setBusy(true); setFailed("")
     try {
-      const body = draftBody(draft)
+      const body = draftBody(draft, defaults)
       const got = isNew ? await api.lora.createAlias(body) : await api.lora.updateAlias(row!.name, body)
       const next = got.alias as AliasRow | undefined
       toast(isNew ? `Created ${body.name}` : `Saved ${body.name}`)
@@ -213,7 +215,7 @@ function Form({ row, saved, isNew = false, data, adapters, skills, onSaved }: {
               {failed ? <p role="alert" className="text-err [overflow-wrap:anywhere]">Not saved: {failed}</p>
                 : unnamed ? <p className="text-fg-3">Give the alias a model id to create it.</p>
                 : errors.length ? <p className="text-err">{errors.length === 1 ? "1 problem" : `${errors.length} problems`} to fix{errors.some((m) => sectionOf(m) === "other") ? "" : ", marked above"}.</p>
-                : <p className="text-fg-3">{check?.key !== JSON.stringify(draftBody(draft)) ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
+                : <p className="text-fg-3">{check?.key !== JSON.stringify(draftBody(draft, defaults)) ? "Checking…" : dirty || isNew ? (warnings.length ? "Ready to save, with warnings." : "Checked and ready to save.") : "No unsaved changes."}</p>}
               <Messages {...messages} section="other" />
             </div>
             {dirty && !isNew ? <Button variant="ghost" onClick={() => { setEdited(null); setFailed("") }}>Discard changes</Button> : null}
@@ -238,7 +240,7 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
       {ids.length === 0 ? <p className="text-sm text-fg-3">No adapters: the alias answers like the base model, apart from instructions and skills.</p> : (
         <ol className="divide-y divide-line border-b border-line">
           {ids.map((id, i) => {
-            const a = adapters?.find((x) => x.id === id), w = draft.weights[id] ?? 1, best = recommendedWeight(id)
+            const a = adapters?.find((x) => x.id === id), usual = a?.strength ?? 1, w = draft.weights[id] ?? usual
             const facts = a ? [a.rank ? `rank ${a.rank}` : "", targetsSummary(a.targets), tableBytes(a) ? bytes(tableBytes(a)) : "", a.revision ? shortRev(a.revision) : ""].filter(Boolean).join(", ") : adapters ? "Not in the library" : "Reading the library…"
             return (
               <li key={id} className="py-2.5 first:pt-0">
@@ -249,32 +251,18 @@ function Stack({ draft, adapters, set }: { draft: Draft; adapters: Adapter[] | u
                   <IconButton label={`Move ${id} down`} size="sm" disabled={i === ids.length - 1} onClick={() => move(i, 1)}><IconArrowDown /></IconButton>
                   <IconButton label={`Remove ${id}`} size="sm" onClick={() => set({ adapters: ids.filter((x) => x !== id) })}><IconX /></IconButton>
                 </div>
-                {a?.kind === "ucen" ? <p className="mt-1 pl-7 text-sm text-fg-3">No strength setting.</p> : <Strength id={id} value={w} best={best} onChange={(v) => weigh(id, v)} />}
+                {a?.kind === "ucen" ? <p className="mt-1 pl-7 text-sm text-fg-3">No strength setting.</p> : <Strength id={id} value={w} usual={usual} onChange={(v) => weigh(id, v)} className="mt-1.5 pl-7" />}
               </li>
             )
           })}
         </ol>
       )}
       <Select aria-label="Add an adapter" className="mt-3 w-full sm:w-auto sm:max-w-full" disabled={!rest.length} value=""
-        onChange={(e) => { const id = e.target.value; if (id) set({ adapters: [...ids, id], weights: { ...draft.weights, [id]: recommendedWeight(id) } }) }}>
+        onChange={(e) => { const id = e.target.value; if (id) { const { [id]: _was, ...weights } = draft.weights; set({ adapters: [...ids, id], weights }) } }}>
         <option value="">{!adapters ? "Reading the adapter library…" : rest.length ? "Add an adapter…" : "No other adapter to add"}</option>
         {rest.map((a) => <option key={a.id} value={a.id}>{[a.id, targetsSummary(a.targets)].filter(Boolean).join(": ")}</option>)}
       </Select>
     </>
-  )
-}
-
-function Strength({ id, value, best, onChange }: { id: string; value: number; best: number; onChange(v: number): void }) {
-  // The box keeps what is being typed ("0.", "") and settles on leaving it.
-  const [typing, setTyping] = useState<string | null>(null)
-  return (
-    <div className="mt-1.5 flex flex-wrap items-center gap-x-3 gap-y-1 pl-7">
-      <span className="text-sm text-fg-2">Strength</span>
-      <input type="range" aria-label={`Strength of ${id}`} min="0" max="2" step="0.05" value={Math.min(2, value)} onChange={(e) => { setTyping(null); onChange(clampWeight(Number(e.target.value))) }} className="h-7 w-40 min-w-24 flex-1 accent-fg sm:max-w-64" />
-      <Input type="number" aria-label={`Strength of ${id}, number`} min="0" max={MAX_WEIGHT} step="0.05" value={typing ?? weightText(value)} className="num h-7.5 w-20 px-2"
-        onChange={(e) => { setTyping(e.target.value); const v = Number.parseFloat(e.target.value); if (Number.isFinite(v)) onChange(clampWeight(v)) }} onBlur={() => setTyping(null)} />
-      {best !== 1 ? (value === best ? <span className="text-sm text-fg-3">Recommended value</span> : <Button variant="ghost" size="sm" onClick={() => { setTyping(null); onChange(best) }}>Use recommended {weightText(best)}</Button>) : null}
-    </div>
   )
 }
 

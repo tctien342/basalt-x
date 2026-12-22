@@ -1,26 +1,29 @@
 import { useState, type FormEvent, type ReactNode } from "react"
 import { Link } from "react-router"
-import { IconCheck, IconDots, IconDownload, IconExternalLink, IconPlayerEject, IconStack2, IconX } from "@tabler/icons-react"
+import { IconAdjustmentsHorizontal, IconCheck, IconDots, IconDownload, IconExternalLink, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { api } from "@/api/client"
+import { api, ApiError } from "@/api/client"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
-import { Confirm, Menu, Sheet, type MenuItem } from "@/components/ui/overlay"
+import { Confirm, Menu, Modal, Sheet, type MenuItem } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes } from "@/lib/format"
 import {
-  addBody, addErrors, adapterState, canLoad, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, shortRev, showOperation, tableBytes, targetsSummary,
-  type Adapter, type AdaptersData, type AddFields, type AliasesData,
+  addBody, addErrors, adapterState, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
+  targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData,
 } from "./domain"
+import { Strength } from "./Strength"
 
 export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   data: AdaptersData; aliases: AliasesData | undefined; onChange(): void; adding: boolean; setAdding(v: boolean): void
 }) {
   const [mode, setMode] = useState<"used" | "all">("used"), [update, setUpdate] = useState<Adapter | null>(null), [dismissed, setDismissed] = useState<number | null>(null)
+  const [weigh, setWeigh] = useState<Adapter | null>(null), [drop, setDrop] = useState<Adapter | null>(null)
+  const seats = seatsLine(data.seats)
   const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = mode === "all" ? data.adapters : used
   const updates = data.adapters.filter(hasUpdate).length, checked = data.checked_at ? Date.parse(data.checked_at) / 1000 : null
 
@@ -43,7 +46,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       {data.operation && data.operation.id !== dismissed && showOperation(data.operation) ? <OperationStrip op={data.operation} onClose={() => setDismissed(data.operation!.id)} /> : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
         <Segmented<"used" | "all"> label="Which adapters" value={mode} onChange={setMode} options={[{ value: "used", label: "In use", count: used.length }, { value: "all", label: "All", count: data.adapters.length }]} />
-        <p className="text-sm text-fg-3">{[updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
+        <p className="text-sm text-fg-3">{[seats, updates ? `${updates} ${updates === 1 ? "update" : "updates"} available` : "", checked ? `checked ${ago(checked)}` : "never checked for updates"].filter(Boolean).join(", ").replace(/^./, (c) => c.toUpperCase())}</p>
         <Button size="sm" className="ml-auto" disabled={busy} onClick={() => void check()}>Check for updates</Button>
       </div>
       {rows.length === 0 ? (
@@ -63,7 +66,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
               </tr>
             </thead>
             <tbody className="divide-y divide-line max-lg:block">
-              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} onUpdate={() => setUpdate(a)} onAct={act} />)}
+              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onRemove={() => setDrop(a)} onAct={act} />)}
             </tbody>
           </table>
         </Panel>
@@ -72,17 +75,75 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       {update ? <Confirm open onOpenChange={(o) => { if (!o) setUpdate(null) }} title={`Update ${update.id}?`} danger={false} action="Update adapter"
         description={`From ${shortRev(update.revision)} to ${shortRev(update.update.latest)}. The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails, the old version stays.`}
         onConfirm={async () => { await api.lora.adapter(update.id, "update"); setDismissed(null); onChange() }} /> : null}
+      {weigh ? <StrengthModal a={weigh} onClose={() => setWeigh(null)} onSaved={onChange} /> : null}
+      {drop ? <RemoveDialog a={drop} onClose={() => setDrop(null)} onStarted={() => { setDismissed(null); onChange() }} /> : null}
     </div>
   )
 }
 
-function Row({ a, busy, base, onUpdate, onAct }: { a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onAct(a: Adapter, verb: "load" | "unload"): void }) {
+/** The default strength: what every alias uses that names no weight of its own. Saved at once, with Undo. */
+function StrengthModal({ a, onClose, onSaved }: { a: Adapter; onClose(): void; onSaved(): void }) {
+  const was = a.strength ?? 1, [value, setValue] = useState(was), [busy, setBusy] = useState(false), [error, setError] = useState("")
+  const put = async (strength: number) => {
+    const got = (await api.lora.adapter(a.id, "set", { strength })) as { aliases?: string[] }
+    onSaved()
+    return got.aliases ?? []
+  }
+  const save = async () => {
+    setBusy(true); setError("")
+    try {
+      const changed = await put(value)
+      toast(`Saved the strength of ${a.id}${changed.length ? `, which changes ${changed.join(", ")}` : ""}`,
+        { action: { label: "Undo", run: () => void put(was).catch((e) => toast(`Undo failed: ${errorText(e)}`, { tone: "err" })) } })
+      onClose()
+    } catch (e) {
+      setError(errorText(e))
+    } finally {
+      setBusy(false)
+    }
+  }
+  return (
+    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title={`Default strength of ${a.id}`} description="Used by every alias that sets no strength of its own for it."
+      footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" disabled={busy || value === was} onClick={() => void save()}>Save strength</Button></>}>
+      <Strength id={a.id} value={value} usual={was} onChange={setValue} />
+      {error ? <p role="alert" className="mt-2 text-sm text-err">{error}</p> : null}
+    </Modal>
+  )
+}
+
+/** Names the aliases that go with the adapter; when the server expects others, it shows those and asks again. */
+function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; onStarted(): void }) {
+  const [aliases, setAliases] = useState(a.aliases)
+  const remove = async () => {
+    try {
+      await api.lora.adapter(a.id, "remove", { aliases })
+    } catch (e) {
+      const expected = e instanceof ApiError && e.status === 409 ? (e.data as { aliases?: string[] } | null)?.aliases : undefined
+      if (!expected) throw e
+      setAliases(expected)
+      throw new Error("The aliases that use it have changed. Check them and remove again.")
+    }
+    onStarted()
+  }
+  return (
+    <Confirm open onOpenChange={(o) => { if (!o) onClose() }} title={`Remove ${a.id}?`} action="Remove adapter" onConfirm={remove}
+      description={<>Its files are moved aside, not deleted. {aliases.length
+        ? <>{aliases.length === 1 ? "This alias is deleted with it: " : "These aliases are deleted with it: "}<span className="font-medium text-fg [overflow-wrap:anywhere]">{aliases.join(", ")}</span>.</>
+        : "No alias uses it."}</>} />
+  )
+}
+
+function Row({ a, busy, base, onUpdate, onStrength, onRemove, onAct }: {
+  a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onStrength(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
+}) {
   const state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
   const items: (MenuItem | null)[] = [
     ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),
     ...(canUnload(a) ? [{ label: "Unload from the card", icon: <IconPlayerEject />, disabled: busy, onSelect: () => onAct(a, "unload") }] : []),
+    ...(a.kind === "lora" ? [{ label: "Default strength…", icon: <IconAdjustmentsHorizontal />, disabled: busy, onSelect: onStrength }] : []),
     ...(url ? [{ label: "Open on Hugging Face", icon: <IconExternalLink />, onSelect: () => { window.open(url, "_blank", "noopener,noreferrer") } }] : []),
+    ...(canRemove(a) ? [null, { label: "Remove adapter", icon: <IconTrash />, danger: true, disabled: busy, onSelect: onRemove }] : []),
   ]
   const cell = (label: string, children: ReactNode, className?: string) => (
     <td className={cn("py-2.5 pr-3 align-top text-sm max-lg:flex max-lg:gap-3 max-lg:p-0 max-lg:pt-1", className)}><span className="hidden w-20 shrink-0 text-fg-3 max-lg:block">{label}</span><span className="min-w-0 max-lg:flex-1 lg:block">{children}</span></td>
@@ -93,6 +154,7 @@ function Row({ a, busy, base, onUpdate, onAct }: { a: Adapter; busy: boolean; ba
         <span className="font-medium [overflow-wrap:anywhere]">{a.id}</span>
         {a.about ? <span className="mt-0.5 block text-sm text-pretty text-fg-2">{a.about}</span> : null}
         {a.targets ? <span className="block text-sm text-fg-3" title={a.targets}>Changes {targetsSummary(a.targets)}{a.license ? `, licence ${a.license}` : ""}</span> : null}
+        {typeof a.strength === "number" ? <span className="num block text-sm text-fg-3">Default strength {weightText(a.strength)}</span> : null}
       </td>
       {cell("Source", <>
         {repo ? <a href={url} target="_blank" rel="noopener noreferrer" className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a> : "Local files"}
@@ -102,6 +164,7 @@ function Row({ a, busy, base, onUpdate, onAct }: { a: Adapter; busy: boolean; ba
         <Status tone={state.tone}>{state.word}</Status>
         {a.status === "testing" ? <Badge tone="warn" className="mt-0.5">Hidden, testing</Badge> : null}
         {a.engine.pinned ? <span className="block text-fg-3">Pinned there</span> : null}
+        {a.engine.state === "no seat" && inUse(a) ? <span className="block text-fg-3">Takes one when used</span> : null}
         {a.update.error ? <span className="block text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}
         {hasUpdate(a) ? <Button size="sm" className="mt-1.5" disabled={busy} onClick={onUpdate}>Update to {shortRev(a.update.latest)}</Button> : null}
       </>)}
@@ -148,6 +211,7 @@ function OperationStrip({ op, onClose }: { op: NonNullable<AdaptersData["operati
 const ADD_FIELDS: [keyof AddFields, string, string][] = [
   ["repo", "Repository", "Hugging Face, owner/name."],
   ["id", "Adapter id", "The short name aliases use."],
+  ["strength", "Default strength (optional)", "0 to 4. Empty means 1."],
   ["revision", "Commit (optional)", "Empty takes the newest one and pins it."],
   ["subfolder", "Subfolder (optional)", "Where the adapter files are, if not at the top."],
   ["file", "GGUF file (optional)", "Only for a GGUF adapter."],
@@ -180,7 +244,7 @@ function AddSheet({ open, onOpenChange, data, aliases, onStarted }: { open: bool
       <form id="add-adapter" onSubmit={(e) => void submit(e)} className="flex flex-col gap-4">
         {ADD_FIELDS.map(([key, label, hint]) => (
           <Field key={key} label={label} hint={hint} error={errors[key]}>
-            {(c) => <Input {...c} autoFocus={key === "repo"} autoComplete="off" spellCheck={false} className="font-mono text-sm" value={fields[key]} onChange={(e) => setFields({ ...fields, [key]: e.target.value })} />}
+            {(c) => <Input {...c} autoFocus={key === "repo"} autoComplete="off" spellCheck={false} inputMode={key === "strength" ? "decimal" : undefined} className="font-mono text-sm" value={fields[key]} onChange={(e) => setFields({ ...fields, [key]: e.target.value })} />}
           </Field>
         ))}
         {running ? <p className="text-sm text-warn">Another operation is running. Add when it ends.</p> : null}

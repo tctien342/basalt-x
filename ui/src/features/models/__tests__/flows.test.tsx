@@ -13,9 +13,9 @@ const row = (name: string, over: object = {}) => ({
 })
 const ALIASES = { base: "m-base", r_cap: 64, arena: [], aliases: [row("m-base", { adapters: [], protected: "a protected base alias" }), row("m-mix")] }
 const ADAPTERS = {
-  operation: null, engine_up: true, checked_at: null,
-  adapters: [{ id: "stem", status: "live", kind: "lora", about: "", source: { repo: "o/stem" }, targets: "q_proj×1", engine_bytes: 1024, revision: "a".repeat(40), rank: 8,
-    engine: { state: "unloaded", vram_bytes: 0, table_bytes: 1024, pinned: false, last_used: null }, aliases: ["m-mix"], update: { available: true, latest: "b".repeat(40), error: null } }],
+  operation: null, engine_up: true, checked_at: null, seats: { total: 29, used: 3 },
+  adapters: [{ id: "stem", strength: 0.5, seated: false, status: "live", kind: "lora", about: "", source: { repo: "o/stem" }, targets: "q_proj×1", engine_bytes: 1024, revision: "a".repeat(40), rank: 8,
+    engine: { state: "no seat", vram_bytes: 0, table_bytes: 1024, pinned: false, last_used: null }, aliases: ["m-mix"], update: { available: true, latest: "b".repeat(40), error: null } }],
 }
 
 let writes: { path: string; body: any }[] = []
@@ -47,16 +47,18 @@ const click = async (el: Element) => { await act(async () => { fireEvent.click(e
 const type = (el: Element, value: string) => fireEvent.change(el, { target: { value } })
 
 describe("alias page", () => {
-  it("saves the changed fields, with the recommended strength one click away", async () => {
+  it("saves the changed fields, with a weight only where it differs from the adapter's default", async () => {
     open("/models/aliases/m-mix")
     const purpose = await screen.findByLabelText("Purpose")
     expect(button("Save alias").disabled).toBe(true)
     type(purpose, "New purpose")
-    await click(await screen.findByRole("button", { name: "Use recommended 0.5" }))
+    const strength = await screen.findByLabelText("Strength of stem, number") as HTMLInputElement
+    await waitFor(() => expect(strength.value).toBe("0.5"))
+    type(strength, "1")
     await click(button("Save alias"))
     await waitFor(() => expect(writes).toHaveLength(1))
     expect(writes[0].path).toBe("/v1/lora/aliases/m-mix")
-    expect(writes[0].body).toMatchObject({ name: "m-mix", purpose: "New purpose", weights: { stem: 0.5 }, adapters: ["stem"] })
+    expect(writes[0].body).toMatchObject({ name: "m-mix", purpose: "New purpose", weights: { stem: 1 }, adapters: ["stem"] })
   })
   it("asks before leaving with changes, and stays on Cancel", async () => {
     const router = open("/models/aliases/m-mix")
@@ -109,6 +111,37 @@ describe("libraries", () => {
     expect(writes).toHaveLength(0)
     await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Update adapter" }))
     await waitFor(() => expect(writes.map((w) => w.path)).toEqual(["/v1/lora/stem/update"]))
+  })
+  it("says how full the seats are, and saves a default strength", async () => {
+    open("/models/adapters")
+    await screen.findByText(/3 of 29 seats used/)
+    expect(screen.getByText("Takes one when used")).toBeTruthy()
+    fireEvent.keyDown(button("Actions for stem"), { key: "Enter" })
+    await click(await screen.findByRole("menuitem", { name: "Default strength…" }))
+    const dialog = await screen.findByRole("dialog")
+    expect((within(dialog).getByRole("button", { name: "Save strength" }) as HTMLButtonElement).disabled).toBe(true)
+    type(within(dialog).getByLabelText("Strength of stem, number"), "0.8")
+    await click(within(dialog).getByRole("button", { name: "Save strength" }))
+    await waitFor(() => expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { strength: 0.8 } }]))
+  })
+  it("removes an adapter naming its aliases, and asks again when the server names others", async () => {
+    const usual = globalThis.fetch
+    globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+      const body = init.body ? JSON.parse(String(init.body)) : undefined
+      if (path !== "/v1/lora/stem/remove" || body.aliases.length === 2) return usual(path, init)
+      writes.push({ path, body })
+      return new Response(JSON.stringify({ error: { message: "in use" }, aliases: ["m-mix", "m-late"] }), { status: 409 })
+    }) as typeof fetch
+    open("/models/adapters")
+    fireEvent.keyDown(await screen.findByRole("button", { name: "Actions for stem" }), { key: "Enter" })
+    await click(await screen.findByRole("menuitem", { name: "Remove adapter" }))
+    const dialog = await screen.findByRole("dialog")
+    expect(writes).toHaveLength(0)
+    await click(within(dialog).getByRole("button", { name: "Remove adapter" }))
+    await within(dialog).findByText("m-mix, m-late")
+    await click(within(dialog).getByRole("button", { name: "Remove adapter" }))
+    await waitFor(() => expect(writes.map((w) => w.body)).toEqual([{ aliases: ["m-mix"] }, { aliases: ["m-mix", "m-late"] }]))
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
   })
   it("asks which skills of a repository to add", async () => {
     open("/models/skills")

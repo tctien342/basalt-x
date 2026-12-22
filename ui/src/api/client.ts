@@ -116,9 +116,9 @@ export interface Api {
     check(): Promise<LoraOperationResponse>
     /** POST /v1/lora/add — 202 with the add operation (repo+id required by the
      *  form; the handler reads the optional fields itself). */
-    add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>>): Promise<LoraOperationResponse>
-    /** POST /v1/lora/<id>/(update|load|unload). */
-    adapter(id: string, verb: "update" | "load" | "unload", body?: Record<string, unknown>): Promise<LoraOperationResponse>
+    add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>> & { strength?: number }): Promise<LoraOperationResponse>
+    /** POST /v1/lora/<id>/(update|load|unload|set|remove). `set` answers {id, strength, about, aliases}, the rest an operation. */
+    adapter(id: string, verb: "update" | "load" | "unload" | "set" | "remove", body?: Record<string, unknown>): Promise<LoraOperationResponse>
     /** GET /v1/lora/aliases. */
     aliases(): Promise<LoraAliasesResponse>
     /** POST /v1/lora/aliases/validate — `creating` checks a new name as a create. */

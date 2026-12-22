@@ -75,7 +75,7 @@ function Start() {
   return (
     <div className="py-4 text-base">
       <h2 className="text-xl font-semibold tracking-tight">Ask about this engine</h2>
-      <p className="mt-1 text-pretty text-fg-3">The chat reads the engine's state, notes, aliases and skills. Note and alias edits are saved at once; it asks before it changes a setting or deletes an alias.</p>
+      <p className="mt-1 text-pretty text-fg-3">The chat reads the engine's state, notes, aliases and skills. Note, alias and adapter strength edits are saved at once; it asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
       <ul className="mt-5 divide-y divide-line border-y border-line">
         {QUESTIONS.map((q) => (
           <li key={q}>
@@ -216,7 +216,7 @@ function Thinking({ text, seconds, running = false }: { text: string; seconds?: 
 function toolIcon(name: string) {
   if (name.includes("note")) return <IconNotebook />
   if (name.includes("skill")) return <IconBrain />
-  if (name.includes("alias") || name.includes("adapter") || name === "suggest_test_prompts") return <IconStack2 />
+  if (name.includes("alias") || name.includes("adapter") || name.includes("lora") || name === "suggest_test_prompts") return <IconStack2 />
   return name === "change_setting" ? <IconAdjustmentsHorizontal /> : <IconActivity />
 }
 
@@ -238,7 +238,8 @@ const ToolRow = memo(function ToolRow({ message, call }: { message: Message; cal
   const [open, setOpen] = useState(false), [undoing, setUndoing] = useState(false)
   const { name, arguments: args } = call.function, result = parse(message.content)
   const line = toolLine(name, args, result), undone = message.meta?.undone, last = line.text.lastIndexOf(" ") + 1
-  const reversible = line.tone === "ok" && ((name.startsWith("note_") && typeof result.batch === "string") || (name === "change_setting" && !!INVERSE[String(parse(args).setting)]))
+  const reversible = line.tone === "ok" && ((name.startsWith("note_") && typeof result.batch === "string") || (name === "change_setting" && !!INVERSE[String(parse(args).setting)])
+    || (name === "set_lora" && !!result.old))
   const undo = async () => {
     setUndoing(true)
     try { await chat.undo(message) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }
