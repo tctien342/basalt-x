@@ -47,8 +47,9 @@ PromptRead::SplitPlan PromptRead::split_plan(int64_t a0, int64_t b0, const char*
             return plan;
         }
     }
-    basalt::log::info("basalt serve", "prompt split: %lld tokens read across, %s", (long long) (b0 - a0),
-                      rt_.split_layers_text(stages, cuts).c_str());
+    basalt::log::info("basalt serve", "prompt split: %lld tokens read across, %s%s", (long long) (b0 - a0),
+                      rt_.split_layers_text(stages, cuts).c_str(),
+                      rt_.vis_sel_off_ != 0 ? " (with the slot's own positions)" : "");
     plan.chunk = pr.chunk;
     plan.head = pr.head;
     plan.stages = stages;

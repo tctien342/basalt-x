@@ -9,6 +9,27 @@ constexpr int prompt_store(bool batch_spec, int slot, int main_store) {
     return batch_spec ? slot : main_store;
 }
 
+// Why a part is read on the main card whatever its length: nullptr when it may be read across the cards. Picture
+// rows go through the main card's prompt path alone. A slot's own position table is no reason: every card's table
+// moves with it (for_each_mrope_table).
+inline const char* picture_split_refusal(const float* const* embd_rows) {
+    return embd_rows != nullptr ? "the read has picture rows" : nullptr;
+}
+
+// Every card's image-position table: the main card's (device 0), each layer-split stage's and each prompt-split
+// stage's, with the stream its uploads go on. A card without one (no --vision, or a prompt stage that did not set up)
+// is passed over. `f(dev, table, stream)` returns false to stop.
+template <class Stream, class Stages, class PromptStages, class F>
+bool for_each_mrope_table(int32_t* main_table, Stream main_stream, const Stages& stages,
+                          const PromptStages& prompt_stages, F f) {
+    if (main_table != nullptr && !f(0, main_table, main_stream)) return false;
+    for (const auto& st : stages)
+        if (st->mrope != nullptr && !f(st->dev, st->mrope, st->stream)) return false;
+    for (const auto& st : prompt_stages)
+        if (st->mrope != nullptr && !f(st->dev, st->mrope, st->stream)) return false;
+    return true;
+}
+
 // Verify windows stage offset + cell and capture the base table. Only prompt reads
 // index by the raw cell and need the table itself moved to the slot's rows.
 template <class SetSlotTable, class WindowRead, class PromptReader>

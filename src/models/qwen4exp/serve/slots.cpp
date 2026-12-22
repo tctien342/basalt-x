@@ -1277,7 +1277,6 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     const bool own_table = vis_rope_offset(b) != 0;
     if (mtp_on) mtp.set_rope_offset(mtp.main_store(), vis_rope_offset(b));   // prompt-path rows use the main store. vis_set sets the slot store's offset
     if (mtp_on) mtp.set_rope_profile(mtp.main_store(), stage_state(0, b).rope_prof);
-    read_no_split_ = own_table || sp.embd_rows != nullptr;
     make_view(view, b);
     sp.set_session(view);   // (it waits for the last read's warm-up of the PLE rows: the tokens below may go)
     sp.set_ucen(slot.ucen);
@@ -1351,7 +1350,6 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
     if (!mrope_host.empty() && vis_slot[(size_t) b].range != 0 &&
         !vis_ensure(b, r.pos + r.n_tokens, window, e)) {
         sp.should_stop = nullptr;
-        read_no_split_ = false;
         return 1;
     }
     const auto read_window = [&] {
@@ -1392,7 +1390,6 @@ int64_t Engine::slot_read(int b, const basalt::model::PrefillRequest& r, std::st
         if (select) vis_select(b); else vis_unselect();
     }, read_window, read_prompt);
     sp.should_stop = nullptr;
-    read_no_split_ = false;
     committed = ok;
     claim_guard.set_keep(ok);   // a completed read's claim stays for read_finish; a failed read rolls it back
     if (ok) return 0;

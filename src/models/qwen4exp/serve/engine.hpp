@@ -403,7 +403,6 @@ private:
     bool embedding_read_ = false;      ///< the read in hand is a picture's rows (its picture is already in the slot's list)
     void release_kept_own();
     bool keep_own_ = false;            ///< another admission's read follows at once: a read keeps its own buffers for it (round_begin gives them back)
-    bool read_no_split_ = false;       ///< the read in hand needs the main card alone (pictures, a slot's own table rows)
     int64_t mrope_cells() const { return o.max_context + 64; }
     /// slot b's rotary offset into the image position table (SlotVision::off; 0: the identity rows)
     int32_t vis_rope_offset(int b) const { return mrope_host.empty() ? 0 : vis_slot[(size_t) b].off; }
@@ -412,7 +411,7 @@ private:
     bool vis_set(int b, std::vector<VisImg> imgs, bool rows, std::string& e);
     /// Fill and upload [min(dirty_from, uploaded_to), need_end) of slot b's M-RoPE range.
     bool vis_ensure(int b, int64_t need_end, bool sync_upload, std::string& e);
-    void vis_select(int b);            ///< the prompt path reads the table rows of slot b (the current device and every stage's)
+    void vis_select(int b);            ///< the prompt path reads the table rows of slot b (CUDA0, every layer-split and prompt-split stage)
     void vis_unselect();
     /// Moves every device's table pointer by `off` rows: the body of vis_select/vis_unselect, and the way the drafter's
     /// prefill puts the base back while it captures (a capture bakes the pointer the kernels are given).

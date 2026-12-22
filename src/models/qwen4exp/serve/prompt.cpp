@@ -352,6 +352,18 @@ int Engine::init_prompt() {
             ok = st.sp.init(st.wt, g, st.ss, srcp, &st.tier->cache(), st.res.data(), split_chunk_max,
                             (void*) st.stream, err, b_at, (uint64_t) (s_at - b_at));
         }
+        // --vision: its image-position table (the identity until a slot with pictures reads), as on a layer split's
+        // stage: a text read of such a slot splits, and the stage's rope kernels read the slot's positions there
+        if (ok && !mrope_host.empty()) {
+            const size_t bytes = mrope_host.size() * sizeof(int32_t);
+            ok = cudaMalloc(&st.mrope, bytes) == cudaSuccess &&
+                 basalt::core::device_copy(st.mrope, mrope_host.data(), bytes, cudaMemcpyHostToDevice) == cudaSuccess;
+            if (ok) basalt::kernels::mrope_table_set(st.mrope);
+            else {
+                st.mrope = nullptr;
+                err = "the image position table";
+            }
+        }
         // Intermediate stages retain the draft window in the same two pinned buffers as the main card.
         ok = ok && (j == 0 || st.sp.reserve_hand_off(hand_rows, err));
         // a read's kernels and small buffers load on the card outside the lent slots: a card without room for them
