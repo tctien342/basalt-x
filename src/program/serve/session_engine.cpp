@@ -35,6 +35,11 @@ int SessionRuntime::init_before_input() {
             o.model, basalt::core::conversation_store_hash(text.data(), text.size(), 1));
         std::string de;
         disk.set_row_cells(session().disk_row_cells());
+        // the profile's bits are positions: the store matches a conversation only by what stood behind them
+        disk.set_profile_content([this](uint32_t cvec) {
+            return session().profile_content((cvec & 1u) != 0, (cvec & ~(kLoopProfileBit | kRopeProfileBit)) >> 1,
+                                             (cvec & kLoopProfileBit) != 0);
+        });
         if (o.prompt_cache <= 0) {
             basalt::log::warn("basalt serve", "conversation cache on disk off: --prompt-cache 0");
         } else if (!disk.open(o.conversation_cache_dir, identity, (uint64_t) o.conversation_cache_disk_mib << 20, de)) {

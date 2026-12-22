@@ -576,6 +576,15 @@ Result Session::set_logit_bias(const float* bias) {
 bool Session::has_ucen() const { return !e_.o.ucen_artifact.empty(); }
 uint32_t Session::lora_kv_mask() const { return basalt::kernels::lora_kv_mask(); }
 
+uint64_t Session::profile_content(bool ucen, uint32_t lora, bool loop) const {
+    uint64_t loop_id = 0;
+    if (loop) {   // the loop file, and a version 2 file's hidden adapters (in a looped conversation's rows, never in its profile)
+        loop_id = basalt::core::conversation_store_hash(e_.loop_identity_.data(), e_.loop_identity_.size(), 1);
+        for (int p = 0; e_.o.loop_lora_first >= 0 && p < e_.o.loop_depth; ++p) lora |= 1u << (e_.o.loop_lora_first + p);
+    }
+    return basalt::model::profile_content_digest(ucen ? e_.o.ucen_digest : 0, lora, e_.o.lora_digest, loop_id);
+}
+
 void Session::set_ucen(bool enabled) {
     for (size_t k = 0; k <= e_.stages.size(); ++k) e_.stage_state(k, b_).ucen = enabled;
     if ((size_t) b_ < e_.rviews.size()) e_.rviews[(size_t) b_].ucen = enabled;

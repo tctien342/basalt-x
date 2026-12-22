@@ -95,4 +95,28 @@ inline uint32_t lora_weight_tag(uint32_t mask, const LoraWeights& lw) {
     return h == 0 ? 1u : h;
 }
 
+/// What stands behind a conversation profile for the disk store, which outlives the process (an adapter bit is only a
+/// position): the ucen table's digest, each profile adapter's file digest at its bit, the loop's.  `ucen`, `loop`: 0 when
+/// the profile has none; `lora`: the profile's adapter bits; `adapters`: the loaded files' digests by bit.  0: nothing
+/// beyond the store's identity (the base model).
+inline uint64_t profile_content_digest(uint64_t ucen, uint32_t lora, const std::array<uint64_t, kLoraAdapters>& adapters,
+                                       uint64_t loop) {
+    if (ucen == 0 && lora == 0 && loop == 0) return 0;
+    uint64_t h = 1469598103934665603ull;
+    const auto mix = [&h](uint64_t v) {
+        for (int i = 0; i < 8; ++i) {
+            h ^= (v >> (8 * i)) & 0xFFu;
+            h *= 1099511628211ull;
+        }
+    };
+    mix(ucen);
+    mix(loop);
+    for (int b = 0; b < kLoraAdapters; ++b) {
+        if (((lora >> b) & 1u) == 0) continue;
+        mix((uint64_t) b);
+        mix(adapters[(size_t) b]);
+    }
+    return h == 0 ? 1 : h;
+}
+
 }  // namespace basalt::model

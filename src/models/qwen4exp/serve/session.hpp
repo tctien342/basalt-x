@@ -161,8 +161,8 @@ public:
     // (loop_p1 has no seats: the slot reports itself as the holder of one, so the program layer never waits or refuses)
     std::vector<int> loop_seats() const override { return e_.loop_p1_ ? std::vector<int>{b_} : e_.seat_holder_; }
     void loop_release() override { e_.loop_unbind(b_); }
-    // (commit_p1: none, so the disk store stays the one without the loop: plain conversations keep theirs; a looped conversation is told apart
-    // by its profile bit, and a new loop file needs the looped ones dropped by hand)
+    // (commit_p1: none, so the disk store stays the one without the loop: plain conversations keep theirs; a looped conversation carries
+    // the loop's identity in its own content digest, profile_content)
     std::string loop_identity() const override { return e_.loop_p1_ ? std::string() : e_.loop_identity_; }
 
     // the engine's facts
@@ -208,6 +208,7 @@ private:
     void set_rope_profile(int profile) override;
     int rope_profile() const override { return e_.stage_state(0, b_).rope_prof; }
     uint32_t lora_kv_mask() const override;
+    uint64_t profile_content(bool ucen, uint32_t lora, bool loop) const override;
     uint32_t lora_runnable() const override;
     void set_lora(uint32_t mask, const float* weights = nullptr) override;
     // the adapter pool (lora_pool.cpp)

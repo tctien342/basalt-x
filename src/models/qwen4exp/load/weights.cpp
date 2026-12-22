@@ -1,4 +1,5 @@
 #include "basalt/core/gpu_mem_info.hpp"
+#include "basalt/core/conversation_store.hpp"
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "context.hpp"
@@ -228,8 +229,7 @@ int weights(Context& context) {
         // The artifact is FP32 [layers][n_embd][2]. One row set per layer of the model projects every layer's writers (and the token
         // embedding and PLE value rows, which the same table covers); the published Qwen4 artifact has 26 rows, layers 8..33. Slots are
         // told apart by the conversation profile (ucen bit), whichever KV they use.
-        if (!o.cvec_files.empty() || o.conversation_cache_disk_mib > 0)
-            return fatal_start_error("--ucen-artifact requires no control vector or disk cache");
+        if (!o.cvec_files.empty()) return fatal_start_error("--ucen-artifact requires no control vector");
         const int width = (int) g.n_embd;
         std::error_code ec;
         const uintmax_t bytes = std::filesystem::file_size(o.ucen_artifact, ec);
@@ -246,6 +246,7 @@ int weights(Context& context) {
             !std::all_of(basis.begin(), basis.end(), [](float x) { return std::isfinite(x); }))
             return fatal_start_error("--ucen-artifact: unreadable or non-finite FP32-LE values");
         if (!basalt::kernels::ucen_upload(basis, first, last, width, err)) return fatal_start_error(err);
+        o.ucen_digest = basalt::core::conversation_store_hash(basis.data(), basis.size() * sizeof(float), 1);
     }
     // --lora: every adapter is read and checked; the ones of kinds this build runs are kept for the devices that apply
     // them (the head's tables go up where the head is, Verifier::init).  --lora-lazy: the tables are pooled (kernels/lora.hpp):
@@ -267,6 +268,7 @@ int weights(Context& context) {
             lora::Read r;
             const std::string why = lora::read(g, name, o.lora_files[i].second, (int) i, head_vocab, r);
             if (!why.empty()) return fatal_start_error("--lora " + name + ": " + why);
+            o.lora_digest[i] = r.digest;
             names.push_back(name);
             if (!r.runnable) {
                 basalt::log::info("basalt generate", "lora %s: listed, not loaded: this build does not run %s",

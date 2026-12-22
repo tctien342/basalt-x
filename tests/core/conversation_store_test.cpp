@@ -11,13 +11,15 @@
 // and the budget does not count what a read still holds open; one that fails before its entry is indexed leaves the
 // copy it would replace. A match reads the entry it matched or none, and one touched is evicted last. A read buffer
 // that could not be allocated is allocated again by the next read, and the conversation stays. A write asked from
-// within a write on the same thread is refused instead of waiting for itself.
+// within a write on the same thread is refused instead of waiting for itself. A conversation is met only by the ucen
+// table and adapter files it was computed with (content_cases).
 #include "conversation_store_fixture.hpp"
 
 using namespace conversation_store_test;
 
 namespace conversation_store_test {
 void xxh64_and_parallel_hash_parity();
+void content_digest_cases(const std::string& dir);
 }  // namespace conversation_store_test
 
 
@@ -349,6 +351,7 @@ int main() {
     same_name_again(dir + "-again", id);
     interrupted_write(dir + "-interrupted", id);
     xxh64_and_parallel_hash_parity();
+    content_digest_cases(dir + "-content");
     write_within_a_write(dir + "-within", id);
     ram_tier_to_store(dir + "-tiers", id);
     read_without_buffers(dir + "-buffers", id);

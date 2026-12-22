@@ -295,11 +295,12 @@ bool ConversationStore::load(const Match& m, SavedConversation& out, std::string
     img.cvec = h.cvec;
     img.wtag = h.wtag;
     const uint32_t cvec = h.cvec, wtag = h.wtag;
+    const uint64_t content = h.content;
     // a block or state file checks out against the token prefix it belongs to as well as its bytes
     auto open_part = [&](char kind, uint64_t key, int64_t prefix_tokens, int64_t position) -> bool {
         if (!open_file(part_name(identity_, kind, key), kind == 'b' ? kBlockFile : kStateFile, key)) return false;
         const Opened& f = opened.back();
-        const uint64_t prefix = key_of(all_ids.data(), (size_t) prefix_tokens, all_imgs, cvec, wtag);
+        const uint64_t prefix = key_of(all_ids.data(), (size_t) prefix_tokens, all_imgs, cvec, wtag, content);
         if (f.h.prefix_key != prefix || f.h.position != position ||
             content_key(f.tab, f.hashes, prefix) != key) {
             error = "its bytes or its tokens do not match its key";

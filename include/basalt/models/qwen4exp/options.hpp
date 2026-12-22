@@ -6,6 +6,7 @@
 #include "basalt/models/qwen4exp/kernels/lora.hpp"
 #include "basalt/models/qwen4exp/kernels/verify_kernels.hpp"
 
+#include <array>
 #include <string>
 #include <vector>
 
@@ -203,6 +204,10 @@ struct Options : CommonOptions {
     /// lora_files, -1: none.
     std::vector<std::pair<std::string, std::string>> loop_lora_files;
     int loop_lora_first = -1;
+    /// Not options, set while loading: the digests of the ucen table and of each adapter file by mask bit (load/weights.cpp; a hot
+    /// ADD sets its bit's), which the disk conversation store keys profiles by (Session::profile_content).
+    uint64_t ucen_digest = 0;
+    std::array<uint64_t, 32> lora_digest{};
     int cvec_first = -1, cvec_last = -1;   ///< llama.cpp's defaults: 1 .. the last layer
     int cvec_mode = 1;                     ///< 0 = project, 1 = add (llama.cpp's default)
     int cvec_single = -1;                  ///< --cvec-dir single:L (project mode): layer L's direction everywhere

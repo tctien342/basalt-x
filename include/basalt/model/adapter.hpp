@@ -546,6 +546,9 @@ public:
     virtual void set_ucen(bool) {}
     /// The LoRA adapters (mask bits) that change the K/V: a conversation's profile carries them.
     virtual uint32_t lora_kv_mask() const { return 0; }
+    /// What stands behind a conversation profile with these parts, as a digest the disk store keys it by (lora_weights.hpp
+    /// profile_content_digest); `lora`: its K/V adapter bits.  0: nothing beyond the store's identity.
+    virtual uint64_t profile_content(bool ucen, uint32_t lora, bool loop) const { (void) ucen; (void) lora; (void) loop; return 0; }
     /// The LoRA adapters (one bit per --lora) a request may name; 0 without any.
     virtual uint32_t lora_runnable() const { return 0; }
     /// The adapters this session's rows apply from now on (a subset of lora_runnable()), with their per-request factors

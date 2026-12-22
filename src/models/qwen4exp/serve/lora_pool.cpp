@@ -453,6 +453,8 @@ void Engine::lora_retire_end(int bit, basalt::model::ModelSession::LoraRetired& 
     const bool kv = ((K::lora_kv_mask() >> bit) & 1u) != 0;
     K::lora_pool_forget(bit);
     lora_pool_.freed(bit);
+    // the decision roots read with it: they are matched by mask bit, which another adapter may take
+    std::erase_if(dec_roots_, [bit](const std::unique_ptr<DecisionRoot>& r) { return ((r->lora >> bit) & 1u) != 0; });
     lora_publish();
     done.bits |= 1u << bit;
     if (kv) done.kv |= 1u << bit;
@@ -608,6 +610,7 @@ Result Engine::lora_add(const std::string& name, const std::string& file, bool p
                       " and the arena holds " + std::to_string(lora_arena_limit(d.dev) >> 20) + " MiB (--lora-arena-mib)");
     }
     const uint64_t bytes = total_bytes(K::lora_pool_devices(bit));
+    o.lora_digest[(size_t) bit] = r.digest;
     lora_pool_.add(bit, name, file, true, pin, bytes, lora_now());
     LoraPool::Entry& en = lora_pool_.at(bit);
     en.modules = K::lora_pool_modules(bit, en.kinds);

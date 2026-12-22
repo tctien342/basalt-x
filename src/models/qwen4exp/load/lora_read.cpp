@@ -1,6 +1,7 @@
 // src/models/qwen4exp/load/lora_read.cpp - see include/basalt/models/qwen4exp/lora_read.hpp.
 #include "basalt/models/qwen4exp/lora_read.hpp"
 
+#include "basalt/core/conversation_store.hpp"
 #include "basalt/models/qwen4exp/lora_file.hpp"
 
 #include <algorithm>
@@ -18,6 +19,7 @@ std::string read(const basalt::core::ModelGeometry& g, const std::string& name, 
     Adapter a;
     const std::string why = parse(name, bytes, g.n_embd, -1, g.n_layers, a, g.n_expert, g.n_ff);
     if (!why.empty()) return why;
+    out.digest = basalt::core::conversation_store_hash(bytes.data(), bytes.size(), 1);
     out.modules = a.modules.size();
     out.runnable = a.runnable();
     if (!out.runnable) {

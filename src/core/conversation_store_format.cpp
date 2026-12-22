@@ -190,12 +190,13 @@ uint64_t key_from_ids_hash(uint64_t ids_hash, size_t n, const std::vector<Conver
     return h;
 }
 
-uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, uint32_t cvec, uint32_t wtag) {
-    return key_from_ids_hash(conversation_store_hash(ids, n * sizeof(int32_t), cvec_seed(cvec, wtag)), n, imgs);
+uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, uint32_t cvec, uint32_t wtag, uint64_t content) {
+    return key_from_ids_hash(conversation_store_hash(ids, n * sizeof(int32_t), cvec_seed(cvec, wtag, content)), n, imgs);
 }
 
-uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, uint32_t cvec, uint32_t wtag) {
-    return key_of(ids.data(), ids.size(), imgs, cvec, wtag);
+uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, uint32_t cvec, uint32_t wtag,
+                uint64_t content) {
+    return key_of(ids.data(), ids.size(), imgs, cvec, wtag, content);
 }
 
 // the images of `all` that start before `tokens`

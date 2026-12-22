@@ -49,6 +49,7 @@ struct Header {
     int64_t n_ids, n_imgs, n_checks, n_kv;
     int64_t block_cells, n_blocks, position;   // a block's index, a state's tokens
     uint32_t n_sections, wtag;   // wtag: the adapter-weight identity (0: all weights 1.0; was the zero pad)
+    uint64_t content;   // the profile's content digest (ConversationStore::set_profile_content; 0: nothing beyond the identity)
     uint64_t table_offset, table_bytes, hash_offset, hash_count;
     uint64_t table_hash, hashes_hash, header_hash;
 };
@@ -143,21 +144,21 @@ private:
 
 uint64_t key_from_ids_hash(uint64_t ids_hash, size_t n, const std::vector<ConversationImageKey>& imgs);
 
-// The seed of the ids hash for a cvec profile (profiles 1 and 0 keep the seeds of the files written before the K/V adapters).
-inline uint64_t cvec_seed(uint32_t cvec, uint32_t wtag = 0) {
-    if (wtag == 0) return cvec == 1 ? 1 : cvec == 0 ? 2 : 2 + (uint64_t) cvec;
-    // A weighted profile's seed has the top bit set (no earlier seed does) and hashes both parts.
+// The seed of the ids hash for a cvec profile and its content digest.
+inline uint64_t cvec_seed(uint32_t cvec, uint32_t wtag = 0, uint64_t content = 0) {
+    if (wtag == 0 && content == 0) return cvec == 1 ? 1 : cvec == 0 ? 2 : 2 + (uint64_t) cvec;
+    // A weighted or content-bound profile's seed has the top bit set (no other seed does) and hashes all parts.
     uint64_t h = 1469598103934665603ull;
-    for (uint64_t v : { (uint64_t) cvec, (uint64_t) wtag })
+    for (uint64_t v : { (uint64_t) cvec, (uint64_t) wtag, content })
         for (int i = 0; i < 8; ++i) { h ^= (v >> (8 * i)) & 0xff; h *= 1099511628211ull; }
     return (1ull << 63) | (h & ~(1ull << 63));
 }
 
 uint64_t key_of(const int32_t* ids, size_t n, const std::vector<ConversationImageKey>& imgs, uint32_t cvec,
-                uint32_t wtag = 0);
+                uint32_t wtag = 0, uint64_t content = 0);
 
 uint64_t key_of(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& imgs, uint32_t cvec,
-                uint32_t wtag = 0);
+                uint32_t wtag = 0, uint64_t content = 0);
 
 // the images of `all` that start before `tokens`
 std::vector<ConversationImageKey> imgs_below(const std::vector<ConversationImageKey>& all, int64_t tokens);
@@ -278,7 +279,7 @@ using namespace conversation_store_format;
 struct ConversationStore::Job {
     SavedConversation image;                  ///< what put() queued (empty for a write())
     std::string name;
-    uint64_t key = 0, bytes = 0;
+    uint64_t key = 0, bytes = 0, content = 0;  ///< content: the profile's digest when the caller handed it over
     std::vector<std::string> held;            ///< part files it refers to, counted while it is written
     std::vector<uint64_t> blocks, check_keys;
 };
@@ -289,6 +290,7 @@ struct ConversationStore::Entry {
     uint64_t key = 0, bytes = 0, used = 0;
     bool mine = true;                         ///< written under this identity (others count for the budget only)
     uint32_t cvec = 1, wtag = 0;
+    uint64_t content = 0;                     ///< the profile's content digest it was computed with
     std::vector<int32_t> ids;                 ///< live tokens
     std::vector<ConversationImageKey> imgs;   ///< live pictures
     std::vector<int64_t> checks;              ///< checkpoint lengths, in stored order

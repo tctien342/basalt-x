@@ -137,7 +137,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
                     }
                     ok = end == Read::kDone;
                 }
-                ok = ok && key_of(e->ids, e->imgs, e->head.cvec, e->head.wtag) == e->head.key;
+                ok = ok && key_of(e->ids, e->imgs, e->head.cvec, e->head.wtag, e->head.content) == e->head.key;
                 for (int64_t c : e->checks) ok = ok && c > 0 && c <= e->head.n_ids;
             }
             if (!ok) {   // fail closed: a file of this identity that does not check out is removed
@@ -151,6 +151,7 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
             e->key = e->head.key;
             e->cvec = e->head.cvec;
             e->wtag = e->head.wtag;
+            e->content = e->head.content;
             for (uint64_t k : e->blocks) e->refs.push_back(part_name(identity_, 'b', k));
             for (uint64_t k : e->check_keys) e->refs.push_back(part_name(identity_, 's', k));
         }
@@ -186,20 +187,22 @@ bool ConversationStore::open(const std::string& dir, uint64_t identity, uint64_t
 
 void ConversationStore::each_live_ids(uint32_t cvec, const std::function<void(const std::vector<int32_t>&)>& f, uint32_t wtag) const {
     if (!open_) return;
+    const uint64_t content = content_of(cvec);
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_)
-        if (e->mine && e->cvec == cvec && e->wtag == wtag && e->imgs.empty() && !e->ids.empty()) f(e->ids);
+        if (e->mine && e->cvec == cvec && e->wtag == wtag && e->content == content && e->imgs.empty() && !e->ids.empty()) f(e->ids);
 }
 
 ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n,
                                                  const std::vector<ConversationImageKey>& images, uint32_t cvec, uint32_t wtag) const {
     Match best;
     if (!open_ || n < 2) return best;
+    const uint64_t content = content_of(cvec);
     std::lock_guard<std::mutex> lk(mu_);
     uint64_t best_used = 0;
     for (size_t i = 0; i < entries_.size(); ++i) {
         const Entry& e = *entries_[i];
-        if (!e.mine || e.cvec != cvec || e.wtag != wtag || e.ids.empty()) continue;
+        if (!e.mine || e.cvec != cvec || e.wtag != wtag || e.content != content || e.ids.empty()) continue;
         // the common prefix, in bulk first
         const size_t lim = std::min(e.ids.size(), n - 1);
         size_t common = 0;
@@ -231,10 +234,11 @@ ConversationStore::Match ConversationStore::best(const int32_t* prompt, size_t n
 bool ConversationStore::holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images,
                               uint32_t cvec, uint32_t wtag) const {
     if (!open_) return false;
-    const uint64_t key = key_of(ids, images, cvec, wtag);
+    const uint64_t content = content_of(cvec);
+    const uint64_t key = key_of(ids, images, cvec, wtag, content);
     std::lock_guard<std::mutex> lk(mu_);
     for (const auto& e : entries_)
-        if (e->mine && e->key == key && e->ids == ids && e->imgs == images && e->cvec == cvec && e->wtag == wtag) return true;
+        if (e->mine && e->key == key && e->ids == ids && e->imgs == images && e->cvec == cvec && e->wtag == wtag && e->content == content) return true;
     return false;
 }
 

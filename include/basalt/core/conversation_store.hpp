@@ -42,7 +42,8 @@ namespace basalt::core {
 /// whenever the stored bytes of a conversation change: the file layouts, the snapshot layout, the K/V or GDN state
 /// layout, a checkpoint state.
 /// 3: the Qwen4 indexer's pooled keys and spare key are stored as f16 bits (they were f32); a format-2 file is dropped.
-inline constexpr uint32_t kConversationFormat = 3;
+/// 4: the header carries the profile's content digest (set_profile_content), mixed into the keys; a format-3 file is dropped.
+inline constexpr uint32_t kConversationFormat = 4;
 
 /// One aligned buffer of a read or a write, freed with it; `p` is null when it could not be allocated.
 struct ConversationStoreBuffer {
@@ -86,6 +87,12 @@ public:
     ~ConversationStore();
     ConversationStore(const ConversationStore&) = delete;
     ConversationStore& operator=(const ConversationStore&) = delete;
+
+    /// What stands behind a conversation profile's bits beyond the identity (an adapter file, the ucen table), as a digest;
+    /// 0: nothing.  A conversation is stored with its profile's digest at put()/write() time and matched only while `f` gives
+    /// the same one for that profile: a bit is only a position, and the files outlive the process that assigned it.  Called on
+    /// the caller's thread of put, write, best, holds and each_live_ids, never by the writer.  Set before open; none: 0.
+    void set_profile_content(std::function<uint64_t(uint32_t cvec)> f) { content_ = std::move(f); }
 
     /// Creates `dir` if needed and indexes the files written under `identity`.  `budget` bytes of files at most (every
     /// identity's files count).  False with `error` when the directory cannot be used.
@@ -184,7 +191,8 @@ private:
     class KvFileRead;
     class KvQueuedRead;
     void writer();
-    std::unique_ptr<Entry> entry_of(const ConversationSource& c, uint64_t bytes) const;
+    uint64_t content_of(uint32_t cvec) const { return content_ ? content_(cvec) : 0; }
+    std::unique_ptr<Entry> entry_of(const ConversationSource& c, uint64_t bytes, uint64_t content) const;
     std::vector<const Entry*> superseded_locked(const Entry& e) const;
     Entry& place_locked(std::unique_ptr<Entry> e);
     void supersede_locked(std::vector<const Entry*>& superseded, const Entry& e, bool own_file);
@@ -235,6 +243,7 @@ private:
     std::vector<std::unique_ptr<ConversationStoreBuffer>> read_bufs_;   ///< the loads' aligned read buffers, kept
     std::thread thread_;
     int64_t row_cells_ = 1;
+    std::function<uint64_t(uint32_t)> content_;
 };
 
 /// What conversation_cache_to_store moved: the conversations that left the cache and their bytes, those of them it

@@ -234,7 +234,9 @@ more; what stops hurting is the switch.
 
 Off at 0. With a budget, conversations of at least 8,192 tokens are written to `conversations` in the model's cache folder when they leave
 RAM, a session, or at exit. Only the system prompt's and the last three turns' states are stored. Files are bound to the model and settings
-they were made with, and checked by hash; a bad file is deleted. The folder is capped by the budget (least recently used first), and a
+they were made with, and checked by hash; a bad file is deleted. A conversation read with `--ucen-artifact` or with adapters that
+change the K/V is read back only while the same table and adapter files are loaded; base-model conversations stay whatever adapter is
+added, updated or removed. Control-vector files are not recorded: clear the folder after changing one. The folder is capped by the budget (least recently used first), and a
 write always leaves 4 GiB of the volume free. After a restart, a prompt that starts with a stored conversation reads it back.
 A model that goes to sleep writes its conversations first.
 
