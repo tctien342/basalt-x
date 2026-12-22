@@ -87,9 +87,10 @@ def record_bytes(rank: int, n_in: int, n_out: int) -> int:
     return rank * n_in + 2 * rank * (n_in // BLOCK) + n_out * rank + 4 * n_out
 
 
-def quantize(a: np.ndarray, b: np.ndarray, rank: int, n_expert: int) -> np.ndarray:
-    """The records of one module: uint8 [E, record bytes]. `a`: [r*E, in] f32, `b`: [out, r*E] f32 (interleaved). AdapterError when a
-    weight or a scale is not finite."""
+def q8_parts(a: np.ndarray, b: np.ndarray, rank: int, n_expert: int) -> tuple:
+    """The four arrays of one module's records, expert-major: A int8 [E, r*in], its f16 block scales [E, r*in/32], B int8 [E, out*r], its
+    f32 row scales [E, out]. `a`: [r*E, in] f32, `b`: [out, r*E] f32 (interleaved). A dense module is E = 1 (lora.q8_tables).
+    AdapterError when a weight or a scale is not finite."""
     n_in, n_out = a.shape[1], b.shape[0]
     if not (np.isfinite(a).all() and np.isfinite(b).all()):
         raise L.AdapterError("a non-finite weight")
@@ -102,8 +103,12 @@ def quantize(a: np.ndarray, b: np.ndarray, rank: int, n_expert: int) -> np.ndarr
     rows = b.reshape(n_out, rank, n_expert).transpose(2, 0, 1)               # [E, out, r]: B_e[o, k] = b[o, k*E + e]
     bd = (np.abs(rows).max(-1) / np.float32(127)).astype(np.float32)         # B's scale per output row, f32
     qb = np.where(bd[..., None] > 0, np.clip(np.rint(rows / np.where(bd[..., None] > 0, bd[..., None], 1)), -127, 127), 0).astype(np.int8)
-    parts = (qa.reshape(n_expert, -1), d.astype("<f2").reshape(n_expert, -1), qb.reshape(n_expert, -1), bd.astype("<f4").reshape(n_expert, -1))
-    return np.concatenate([np.ascontiguousarray(p).view(np.uint8) for p in parts], axis=1)
+    return (qa.reshape(n_expert, -1), d.astype("<f2").reshape(n_expert, -1), qb.reshape(n_expert, -1), bd.astype("<f4").reshape(n_expert, -1))
+
+
+def quantize(a: np.ndarray, b: np.ndarray, rank: int, n_expert: int) -> np.ndarray:
+    """The records of one module: uint8 [E, record bytes] (`q8_parts`, each expert's four arrays in a row)."""
+    return np.concatenate([np.ascontiguousarray(p).view(np.uint8) for p in q8_parts(a, b, rank, n_expert)], axis=1)
 
 
 @dataclass

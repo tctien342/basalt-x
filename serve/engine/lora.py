@@ -10,7 +10,8 @@ A `lora` adapter is a PEFT directory: only `adapter_config.json` and `adapter_mo
 code, tokenizer or template of the repo is used). It is converted once into the engine's file (`--lora NAME=FILE`,
 the engine's own LoRA file format): each module in the pack's tensor order, alpha / r x strength folded
 into its scale, A and B as BF16 (a routed-expert LoRA, `target_parameters` mlp.experts.{gate_up_proj,down_proj}, becomes Q8 modules of
-kinds 14/15 and a version 2 file: serve/engine/lora_experts.py). The file is cached by the hash of its inputs. A `ucen` adapter is the engine's
+kinds 14/15 and a version 2 file: serve/engine/lora_experts.py). An adapter with `"bits": 8` has its other modules at 8 bits too
+(`q8_tables`, a version 3 file; `quant_error` says what that costs). The file is cached by the hash of its inputs. A `ucen` adapter is the engine's
 `--ucen-artifact` (its `path`, else the one the command line gives).
 
 Each `lora` adapter owns one bit of a request's `lora=<hex>` mask, in the order declared. An alias is served only when
@@ -34,6 +35,7 @@ from serve.engine.errors import AdapterNoRoom
 
 FORMAT_VERSION = 1
 FORMAT_VERSION_EXPERTS = 2      # a file with routed-expert modules (kinds 14/15: serve/engine/lora_experts.py)
+FORMAT_VERSION_Q8 = 3           # a file whose other modules are 8-bit (`q8_tables`); its expert modules are as in version 2
 CONVERTER_VERSION = 1           # bump when the conversion changes: the cache key includes it
 MAX_ADAPTERS = 32
 MAX_RANK = 256                  # the engine's kMaxRank (qwen4exp lora_file.hpp)
@@ -73,6 +75,7 @@ class Adapter:
     kind: str                   # "ucen" | "lora"
     path: str | None = None
     strength: float = 1.0
+    bits: int = 16              # the tables of its modules other than the routed experts' (always 8): 16 (BF16) or 8 (Q8)
 
 
 @dataclass(frozen=True)
@@ -121,9 +124,9 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
     for name, spec in adapters.items():
         if not NAME.fullmatch(name):
             raise AdapterError(f"adapters.{name}: a name of letters, digits, '-', '_' or '.'")
-        if not isinstance(spec, dict) or set(spec) - {"kind", "path", "strength"}:
-            raise AdapterError(f'adapters.{name}: an object of "kind", "path" and "strength"')
-        kind, path, strength = spec.get("kind"), spec.get("path"), spec.get("strength", 1.0)
+        if not isinstance(spec, dict) or set(spec) - {"kind", "path", "strength", "bits"}:
+            raise AdapterError(f'adapters.{name}: an object of "kind", "path", "strength" and "bits"')
+        kind, path, strength, bits = spec.get("kind"), spec.get("path"), spec.get("strength", 1.0), spec.get("bits", 16)
         if kind not in ("ucen", "lora"):
             raise AdapterError(f'adapters.{name}: "kind" is "ucen" or "lora"')
         if path is not None and (not isinstance(path, str) or not path.strip()):
@@ -134,9 +137,13 @@ def parse_plan(adapters, aliases, here: Path | None = None) -> Plan:
             raise AdapterError(f'adapters.{name}: "strength" is a number')
         if kind == "ucen" and strength != 1.0:
             raise AdapterError(f'adapters.{name}: a ucen adapter has no "strength"')
+        if not isinstance(bits, int) or bits not in (8, 16):
+            raise AdapterError(f'adapters.{name}: "bits" is 8 or 16')
+        if kind == "ucen" and bits != 16:
+            raise AdapterError(f'adapters.{name}: a ucen adapter has no "bits"')
         if path is not None and here is not None:
             path = str(here / os.path.expanduser(path))
-        plan.adapters[name] = Adapter(name, kind, path, float(strength))
+        plan.adapters[name] = Adapter(name, kind, path, float(strength), bits)
     if sum(a.kind == "ucen" for a in plan.adapters.values()) > 1:
         raise AdapterError("adapters: at most one ucen adapter")
     for name, spec in aliases.items():
@@ -445,11 +452,13 @@ class Module:
     scale: float
     a: np.ndarray               # rank x in, the pack's order
     b: np.ndarray               # out x rank
+    bits: int = 16              # 16: A and B as BF16 in the file; 8: `q8_tables`
 
     @property
     def nbytes(self) -> int:
-        """Its bytes in the engine's file: the header and A and B as BF16."""
-        return 24 + 2 * (self.a.size + self.b.size)
+        """Its bytes in the engine's file: the header and its tables."""
+        rank, n_in = self.a.shape
+        return 24 + (q8_bytes(rank, n_in, self.b.shape[0]) if self.bits == 8 else 2 * (self.a.size + self.b.size))
 
 
 def pattern_map(src: Path, value, key: str) -> dict[str, int | float]:
@@ -533,18 +542,73 @@ def peft_modules(src: Path, strength: float, g: Geometry) -> list[Module]:
     return out
 
 
+def pad16(n: int) -> int:
+    return (n + 15) // 16 * 16
+
+
+def q8_bytes(rank: int, n_in: int, n_out: int) -> int:
+    """The size of a module's 8-bit tables (lora_file.hpp q8_bytes)."""
+    return pad16(rank * n_in + 2 * rank * (n_in // 32)) + pad16(n_out * rank) + pad16(4 * n_out)
+
+
+def q8_arrays(a: np.ndarray, b: np.ndarray):
+    """A (rank x in) and B (out x rank) quantized as the routed experts' records are (lora_experts.q8_parts): (A int8, its f16 scale per
+    32 inputs, B int8, its f32 scale per output row), each flat. AdapterError for an input width the blocks of 32 do not divide."""
+    from serve.engine import lora_experts       # here: lora_experts imports this module
+    rank, n_in = a.shape
+    if n_in % lora_experts.BLOCK:
+        raise AdapterError(f"input width {n_in} is not a multiple of {lora_experts.BLOCK}: this module cannot be stored at 8 bits")
+    return [p[0] for p in lora_experts.q8_parts(a, b, rank, 1)]
+
+
+def q8_tables(a: np.ndarray, b: np.ndarray) -> bytes:
+    """A module's 8-bit tables as the file and the card hold them: A and its scales | B | B's scales, each part padded to 16 bytes."""
+    qa, d, qb, bd = q8_arrays(a, b)
+    return b"".join(x.ljust(pad16(len(x)), b"\0") for x in (qa.tobytes() + d.tobytes(), qb.tobytes(), bd.tobytes()))
+
+
+def q8_error(a: np.ndarray, b: np.ndarray) -> float:
+    """||B'A' - BA||_F / ||BA||_F of a module's 8-bit tables A', B' (0 for a zero product). ||X Y||_F^2 = sum((X^T X) * (Y Y^T)), so
+    only Grams of the rank's size are formed, and the difference is [B' - B, B'] [A; A' - A]."""
+    qa, d, qb, bd = q8_arrays(a, b)
+    a, b = a.astype(np.float64), b.astype(np.float64)
+    a8 = (qa.reshape(a.shape[0], d.size // a.shape[0], -1) * d.reshape(a.shape[0], -1, 1).astype(np.float64)).reshape(a.shape)
+    b8 = qb.reshape(b.shape) * bd.astype(np.float64)[:, None]
+
+    def fro2(x, y):
+        return max(float(((x.T @ x) * (y @ y.T)).sum()), 0.0)
+
+    whole = fro2(b, a)
+    return math.sqrt(fro2(np.hstack((b8 - b, b8)), np.vstack((a, a8 - a))) / whole) if whole else 0.0
+
+
+def quant_error(ad: Adapter, g: Geometry) -> dict:
+    """What 8 bits cost the adapter `ad`, over its modules other than the routed experts' (those are 8-bit either way): their count,
+    their table bytes at 16 and at 8 bits, and the median and max `q8_error` (the module's scale does not move a relative error)."""
+    modules = [m for m in peft_modules(Path(ad.path), 1.0, g) if isinstance(m, Module)]
+    errors = [q8_error(m.a, m.b) for m in modules]
+    return {"modules": len(modules), "bytes16": sum(2 * (m.a.size + m.b.size) for m in modules),
+            "bytes8": sum(q8_bytes(*m.a.shape, m.b.shape[0]) for m in modules),
+            "median": float(np.median(errors)) if errors else 0.0, "max": max(errors, default=0.0)}
+
+
 def lora_chunks(modules: list[Module]):
     """The engine's LoRA file (lora_file.hpp) for these modules, in pieces. A routed-expert module (lora_experts.ExpertModule: it has
-    `chunks()`) makes the file version 2; a file without one is version 1 as ever."""
+    `chunks()`) makes the file version 2; a file without one is version 1 as ever. 8-bit modules (`bits` 8) make it version 3, and
+    then every module but the experts' is 8-bit."""
     experts = any(hasattr(m, "chunks") for m in modules)
-    yield b"BSLTLORA" + struct.pack("<II", FORMAT_VERSION_EXPERTS if experts else FORMAT_VERSION, len(modules))
+    bits = {m.bits for m in modules if not hasattr(m, "chunks")}
+    if len(bits) > 1:
+        raise AdapterError("a LoRA file holds 8-bit or 16-bit modules, not both")
+    version = FORMAT_VERSION_Q8 if bits == {8} else FORMAT_VERSION_EXPERTS if experts else FORMAT_VERSION
+    yield b"BSLTLORA" + struct.pack("<II", version, len(modules))
     for m in modules:
         if hasattr(m, "chunks"):
             yield from m.chunks()
             continue
         rank, n_in = m.a.shape
         yield struct.pack("<IiIIIf", LOOP_KIND[m.kind], m.layer, rank, n_in, m.b.shape[0], m.scale) + \
-            to_bf16(m.a).tobytes() + to_bf16(m.b).tobytes()
+            (q8_tables(m.a, m.b) if m.bits == 8 else to_bf16(m.a).tobytes() + to_bf16(m.b).tobytes())
 
 
 def lora_bytes(modules: list[Module]) -> bytes:
@@ -556,7 +620,7 @@ def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
     """The engine's file for a `lora` adapter, converted once and cached by the hash of its inputs; and whether it
     changes the K/V (a module other than the head)."""
     src = Path(ad.path)
-    h = hashlib.sha256(f"{CONVERTER_VERSION}|{g.key()}|{ad.strength!r}|".encode())
+    h = hashlib.sha256(f"{CONVERTER_VERSION}|{g.key()}|{ad.strength!r}|{'q8|' if ad.bits == 8 else ''}".encode())
     for part in ("adapter_config.json", "adapter_model.safetensors"):
         try:
             with open(src / part, "rb") as f:
@@ -573,6 +637,9 @@ def converted(ad: Adapter, g: Geometry, cache: Path) -> tuple[Path, bool]:
     except (OSError, ValueError, KeyError, TypeError):
         pass
     modules = peft_modules(src, ad.strength, g)
+    for m in modules:
+        if isinstance(m, Module):
+            m.bits = ad.bits
     cache.mkdir(parents=True, exist_ok=True)
     kv = any(m.kind != "lm_head" for m in modules)
     for path, chunks in ((out, lora_chunks(modules)), (meta, [json.dumps({"kv_affecting": kv}).encode()])):
