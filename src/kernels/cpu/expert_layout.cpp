@@ -82,6 +82,21 @@ bool cpu_avxvnni_ok() {
     return ok;
 }
 
+bool cpu_broadwell_ok() {
+    static const bool ok = [] {
+        if (!cpu_avx2_ok()) return false;
+        unsigned r[4] = {0, 0, 0, 0};
+        platform::cpuid(0, 0, r);
+        if (r[0] < 7 || r[1] != 0x756e6547u) return false;   // "GenuineIntel"
+        platform::cpuid(1, 0, r);
+        const unsigned family = (r[0] >> 8) & 15u, model = ((r[0] >> 4) & 15u) | ((r[0] >> 12) & 0xf0u);
+        if (family != 6 || (model != 0x3D && model != 0x47 && model != 0x4F && model != 0x56)) return false;
+        platform::cpuid(7, 0, r);
+        return ((r[1] >> 8) & 1u) != 0;                      // BMI2
+    }();
+    return ok;
+}
+
 bool cpu_avxvnni_int8_ok() {
     static const bool ok = [] {
         if (!cpu_avx2_ok()) return false;

@@ -134,6 +134,7 @@ int main(int argc, char** argv) {
     // ---- gate/up and plain dot rows against the frozen hashes
     bad += frozen_rows("base", cpu::iq256_gu_rows_base, cpu::iq256_rows_base, print);
     if (vnni) bad += frozen_rows("vnni", cpu::iq256_gu_rows_vnni, cpu::iq256_rows_vnni, false);
+    if (cpu::cpu_broadwell_ok()) bad += frozen_rows("bmi2", cpu::iq256_gu_rows_bmi2, cpu::iq256_rows_bmi2, false);
 
     // ---- gate/up and plain dot rows (Q8_K activations)
     for (int type : {16, 17, 18, 21, 22, 23}) {
