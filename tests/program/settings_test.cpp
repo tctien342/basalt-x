@@ -57,6 +57,13 @@ int main() {
     expect(settings_apply(table, "wide 0"), "OK wide 0", "apply choice");
     expect(std::to_string(writes), "3", "three writes");
 
+    // conversation-cache-mib's bound: RAM less 40 GiB, or the start's value; the RAM is MemTotal (a container's)
+    const uint64_t ram = meminfo_total("MemFree:  1 kB\nMemTotal:       159383552 kB\n");
+    expect(std::to_string(ram), std::to_string(159383552ull << 10), "MemTotal");
+    expect(std::to_string(meminfo_total("MemFree: 1 kB\n")), "0", "no MemTotal");
+    expect(std::to_string((long long) ram_cache_most_mib(32768, ram)), std::to_string(159383552 / 1024 - 40960), "RAM less 40 GiB");
+    expect(std::to_string((long long) ram_cache_most_mib(32768, 48ull << 30)), "32768", "never below the start's value");
+
     if (!is_set_line("SET") || !is_set_line("SET a 1") || is_set_line("SETX") || is_set_line("STATS")) {
         std::printf("FAIL is_set_line\n");
         ++failures;

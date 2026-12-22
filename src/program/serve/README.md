@@ -65,7 +65,7 @@ Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written wh
 
 `settings.hpp` (pure) is the table's two answers; `include/basalt/model/live_setting.hpp` is one row; `settings.cpp` adds the program's own rows (suffix draft length, the conversation cache's RAM, slot, disk and queue budgets, the conversation expiry) to the model's (`ModelSession::live_settings`). The table is built at the first `SET`, so `default` is the value the engine started with. A new setting is one more row, and belongs here only when its value is read again at each use: not one a graph, an arena or a plan was built from.
 
-A `SET` line is taken between two batch windows (`commands.cpp`), and also between a solo run's windows and a prompt read's chunks (`Runtime::answer_queued_console_lines`), so it never waits for a request to end. Shrinking the conversation cache releases its memory at once (`SessionRuntime::set_conversation_cache`).
+A `SET` line is taken between two batch windows (`commands.cpp`), and also between a solo run's windows and a prompt read's chunks (`Runtime::answer_queued_console_lines`), so it never waits for a request to end. Shrinking the conversation cache releases its memory at once (`SessionRuntime::set_conversation_cache`). Its RAM budget goes up to the machine's (the container's `MemTotal`) less 40 GiB, or the start's value if that is more. Its disk budget goes up to what it uses now plus the volume's free space less 4 GiB (`ConversationStore::budget_refusal`); the row's note says the figure.
 
 ## The expert matrix (`EXPERTS`)
 

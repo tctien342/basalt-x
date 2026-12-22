@@ -101,6 +101,11 @@ public:
     uint64_t budget() const { return budget_; }
     /// The budget while serving: what is over it leaves now, least recently used first.
     void set_budget(uint64_t budget);
+    /// The most the budget may be raised to: what the budget counts now plus the volume's free space, less the floor a
+    /// write leaves free.
+    uint64_t most_budget() const;
+    /// Why a change to `budget` is refused, naming the most that fits; empty when it is taken.  Lowering never is.
+    std::string budget_refusal(uint64_t budget) const;
 
     /// The longest stored prefix of `prompt` (live tokens or a checkpoint, with the same pictures and control-vector
     /// state), at most prompt.size() - 1 tokens; tokens == 0 when there is none.

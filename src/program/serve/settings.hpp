@@ -4,13 +4,27 @@
 
 #include "basalt/model/live_setting.hpp"
 
+#include <algorithm>
 #include <cmath>
+#include <cstdint>
 #include <cstdio>
 #include <cstdlib>
 #include <string>
 #include <vector>
 
 namespace basalt::program::serve {
+
+/// MemTotal of /proc/meminfo's text in bytes, 0 when it has none: in a container the container's RAM, where sysconf
+/// still gives the host's.
+inline uint64_t meminfo_total(const std::string& meminfo) {
+    const size_t at = meminfo.find("MemTotal:");
+    return at == std::string::npos ? 0 : (uint64_t) std::strtoull(meminfo.c_str() + at + 9, nullptr, 10) << 10;
+}
+
+/// The most `conversation-cache-mib` may be set to: the RAM less 40 GiB, or the start's value when that is more.
+inline double ram_cache_most_mib(int64_t start_mib, uint64_t ram_bytes) {
+    return std::max((double) start_mib, (double) (ram_bytes >> 20) - 40.0 * 1024);
+}
 
 inline bool is_set_line(const std::string& line) { return line == "SET" || line.rfind("SET ", 0) == 0; }
 

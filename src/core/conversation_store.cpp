@@ -356,6 +356,20 @@ void ConversationStore::set_budget(uint64_t budget) {
     unlink_unread_locked();
 }
 
+uint64_t ConversationStore::most_budget() const {
+    std::lock_guard<std::mutex> lk(mu_);
+    const uint64_t have = counted_bytes_locked() + basalt::platform::disk_free_bytes(dir_);
+    return have > kSpaceFloor ? have - kSpaceFloor : 0;
+}
+
+std::string ConversationStore::budget_refusal(uint64_t budget) const {
+    if (budget <= budget_) return {};
+    const uint64_t most = most_budget();
+    if (budget <= most) return {};
+    return "at most " + std::to_string(most >> 20) + " MiB fits: the volume of the cache keeps " +
+           std::to_string(kSpaceFloor >> 30) + " GiB free";
+}
+
 void ConversationStore::evict_locked() {
     auto total = [&]() { return counted_bytes_locked(); };
     uint64_t have = total();

@@ -5,9 +5,12 @@
 #include "settings.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/memory.hpp"
+#include "basalt/platform/system.hpp"
 
 #include <climits>
 #include <cstdio>
+#include <fstream>
+#include <iterator>
 
 namespace basalt::program::serve {
 
@@ -78,11 +81,15 @@ void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out)
                        .get = [this] { return sfx_min_ == INT_MAX ? 0.0 : (double) sfx_min_; },
                        .set = [this](double v) { set_sfx_min((int) v); return std::string(); }});
     if (conversations && conversations->enabled()) {
-        const double ram_mib = (double) (basalt::platform::total_physical_memory() >> 20);
+        std::ifstream meminfo(basalt::platform::meminfo_path());
+        uint64_t ram = meminfo_total({std::istreambuf_iterator<char>(meminfo), std::istreambuf_iterator<char>()});
+        if (ram == 0) ram = basalt::platform::total_physical_memory();
+        basalt::platform::HostMemory host;
+        if (basalt::platform::host_available_memory(host)) ram = std::min(ram, host.cgroup_limit);
         out.push_back({.key = "conversation-cache-mib", .group = "cache", .label = "Conversation cache in RAM",
                        .help = "Host RAM for conversations that left a slot, so their next turn is not read again. "
                                "Less frees RAM at once; the RAM guard still stops it from filling the machine.",
-                       .unit = "MiB", .min = 512, .max = ram_mib > 512 ? ram_mib : (double) o.conversation_cache_mib, .step = 512,
+                       .unit = "MiB", .min = 512, .max = ram_cache_most_mib(o.conversation_cache_mib, ram), .step = 512,
                        .get = [this] { return (double) o.conversation_cache_mib; },
                        .set = [this](double v) { set_conversation_cache((int64_t) v, o.conversation_cache_slots); return std::string(); },
                        .note = [this] { return std::to_string(conversations->bytes() >> 20) + " MiB in use"; }});
@@ -100,12 +107,16 @@ void SessionRuntime::live_settings(std::vector<basalt::model::LiveSetting>& out)
                        .unit = "MiB", .min = 512, .max = 1 << 22, .step = 512,
                        .get = [this] { return (double) o.conversation_cache_disk_mib; },
                        .set = [this](double v) {
+                           if (std::string why = disk.budget_refusal((uint64_t) v << 20); !why.empty()) return why;
                            o.conversation_cache_disk_mib = (int64_t) v;
                            disk.set_budget((uint64_t) v << 20);
                            report_conversations();
                            return std::string();
                        },
-                       .note = [this] { return std::to_string(disk.stats().bytes >> 20) + " MiB in use"; }});
+                       .note = [this] {
+                           return std::to_string(disk.stats().bytes >> 20) + " MiB in use, at most " +
+                                  std::to_string(disk.most_budget() >> 20) + " MiB fits";
+                       }});
         out.push_back({.key = "conversation-cache-disk-queue-mib", .group = "cache", .label = "RAM for disk writes",
                        .help = "Host RAM that conversations on their way to the disk may hold at one time. "
                                "Less skips writes when several conversations leave together.",

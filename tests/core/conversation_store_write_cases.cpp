@@ -41,6 +41,11 @@ void cleared_store(const std::string& dir, uint64_t id) {
         Store st;
         CHECK(st.open(small, id, 1ull << 30, err));
         CHECK(st.write(source(a), err) && st.stats().files == 1);
+        // a budget the volume cannot hold is refused with the figure that fits; lowering never is
+        const uint64_t most = st.most_budget(), step = 1ull << 30;
+        const std::string why = st.budget_refusal(most + step);
+        CHECK(most > step && why.find("at most ") == 0 && why.find(" MiB fits") != std::string::npos);
+        CHECK(st.budget_refusal(most - step).empty() && st.budget_refusal(1).empty());
         st.set_budget(1);
         CHECK(st.stats().files == 0 && st.budget() == 1);
         st.set_budget(1ull << 30);
