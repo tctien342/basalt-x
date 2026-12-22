@@ -128,7 +128,7 @@ describe("weight rules", () => {
     expect(draftWeights(["a"], { a: 0 })).toEqual({ a: 0 }) // 0 is kept: weight 0 turns the adapter off
     expect(draftWeights(["a"], {})).toEqual({})
     // a removed adapter loses its weight: recompute after the splice
-    const before = { a: 1.5, b: 1.5 }
+    const before: Record<string, number> = { a: 1.5, b: 1.5 }
     delete before.a
     expect(draftWeights(["b"], before)).toEqual({ b: 1.5 })
   })
