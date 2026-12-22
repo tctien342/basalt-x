@@ -6,12 +6,14 @@ tree as committed static files. Design language: `DESIGN.md` (glass cyber
 console); implementation plan: `docs/plans/2026-12-21-javis-webui.md` in the
 NvidiaLLM workspace; visual target: `docs/plans/javis-ui-preview.html`.
 
-**Status: shell (Task 1) complete.** Tokens, toolchain, shadcn base, ship
-pipeline, the router, the one-nav top bar, theme, the component kit, the
-command palette and the feature route stubs are in. Feature tabs are being
-replaced per-directory by the feature agents; `src/api` + `src/lib` data layer
-(typed client, `usePoll`, the `variantParts` port) is in — see
-`docs/reports/2026-12-21-javis-data.md`.
+**Status: shell (Task 1) + data layer + API Monitor (Task 4) complete.**
+Tokens, toolchain, shadcn base, ship pipeline, the router, the one-nav top
+bar, theme, the component kit, the command palette and the feature route
+stubs are in; `src/api` + `src/lib` (typed client, `usePoll`, the
+`variantParts` port) and the `src/features/monitor` tab (request list +
+filters, request reader, server log stream, shortcuts, tab badge) are in —
+see `docs/reports/2026-12-21-javis-{data,monitor}.md`. The remaining feature
+tabs are being replaced per-directory by the feature agents.
 
 ## Stack
 

@@ -32,7 +32,8 @@ export const url = {
   monitor: (query: { id?: string | number } = {}) => withQuery("/api/monitor", { id: query.id }),
   monitorClear: () => "/api/monitor/clear",
   stateStream: () => "/api/state/stream",
-  logsStream: () => "/api/logs/stream",
+  logsStream: (query: { after?: number; instance?: string | number } = {}) =>
+    withQuery("/api/logs/stream", query),
 
   notes: {
     list: (query: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string } = {}) =>
@@ -49,7 +50,8 @@ export const url = {
     stamp: () => "/notes/stamp",
     global: () => "/notes/global",
     batch: (id: string) => withQuery("/notes/batch", { id }),
-    inbox: () => "/notes/inbox",
+    inbox: (query: { limit?: number; offset?: number } = {}) =>
+      withQuery("/notes/inbox", { limit: query.limit, offset: query.offset }),
     create: () => "/notes/create",
     edit: () => "/notes/edit",
     delete: () => "/notes/delete",
@@ -58,7 +60,7 @@ export const url = {
     undo: () => "/notes/undo",
     inboxRestore: () => "/notes/inbox/restore",
     inboxDismiss: () => "/notes/inbox/dismiss",
-    dreamLog: () => "/notes/dream/log",
+    dreamLog: (query: { limit?: number } = {}) => withQuery("/notes/dream/log", { limit: query.limit }),
     dreamRun: () => "/notes/dream/run",
     dreamCancel: () => "/notes/dream/cancel",
   },

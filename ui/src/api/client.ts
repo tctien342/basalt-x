@@ -24,10 +24,14 @@ import type {
   LogsResponse,
   Metrics,
   ModelEntry,
+  MonitorRequestRecord,
   MonitorResponse,
   NoteDetail,
+  DreamLogResponse,
+  NotesBatch,
   NotesBatchResult,
-  NotesInbox,
+  NotesGlobal,
+  NotesInboxListing,
   NotesListResponse,
   NotesOverview,
   NotesStamp,
@@ -40,11 +44,14 @@ import { url } from "./endpoints"
 
 export class ApiError extends Error {
   readonly status: number
+  /** The parsed response body (the handler's `{"error": …}` envelopes, or a write result). */
+  readonly data: unknown
 
-  constructor(status: number, message: string) {
+  constructor(status: number, message: string, data: unknown = null) {
     super(message)
     this.name = "ApiError"
     this.status = status
+    this.data = data
   }
 }
 
@@ -70,17 +77,21 @@ export interface Api {
   models(): Promise<{ object?: string; data?: ModelEntry[]; models?: ModelEntry[] }>
   /** GET /props — the server's own description (llama.cpp shape + the basalt block). */
   props(): Promise<Props>
-  /** GET /api/monitor — the request monitor; `id` fetches one request's detail. */
+  /** GET /api/monitor — the request monitor's list (newest first). */
   monitor(query?: { id?: string | number }): Promise<MonitorResponse>
+  /** GET /api/monitor?id= — one request's detail; null when it left the kept list. */
+  monitorDetail(id: string): Promise<MonitorRequestRecord | null>
+  /** GET /api/logs/stream — the server log SSE; `after` resumes past a line id. */
+  logsStream(query?: { after?: number; instance?: string | number }, signal?: AbortSignal): Promise<ChatStream>
 
   notes: {
     list(query?: { limit?: number; offset?: number; category?: string; q?: string; deleted?: boolean; sort?: string }): Promise<NotesListResponse>
     get(id: string): Promise<NoteDetail>
     overview(): Promise<NotesOverview>
     stamp(): Promise<NotesStamp>
-    global(): Promise<NotesInbox>
-    batch(id: string): Promise<NotesBatchResult>
-    inbox(): Promise<NotesInbox>
+    global(): Promise<NotesGlobal>
+    batch(id: string): Promise<NotesBatch>
+    inbox(query?: { limit?: number; offset?: number }): Promise<NotesInboxListing>
     create(body: Record<string, unknown>): Promise<NotesBatchResult>
     edit(body: Record<string, unknown>): Promise<NotesBatchResult>
     delete(body: Record<string, unknown>): Promise<NotesBatchResult>
@@ -90,9 +101,9 @@ export interface Api {
     inboxRestore(body: Record<string, unknown>): Promise<NotesBatchResult>
     inboxDismiss(body: Record<string, unknown>): Promise<NotesBatchResult>
     dream: {
-      log(): Promise<NotesInbox>
-      run(body?: Record<string, unknown>): Promise<NotesInbox>
-      cancel(): Promise<NotesInbox>
+      log(query?: { limit?: number }): Promise<DreamLogResponse>
+      run(body?: Record<string, unknown>): Promise<NotesBatchResult>
+      cancel(): Promise<NotesBatchResult>
     }
   }
 
@@ -264,7 +275,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
     } catch {
       /* no JSON body */
     }
-    if (!response.ok) throw new ApiError(response.status, errorMessage(data, response.status))
+    if (!response.ok) throw new ApiError(response.status, errorMessage(data, response.status), data)
     return data as T
   }
 
@@ -280,15 +291,37 @@ export function createApi(options: ApiClientOptions = {}): Api {
     models: () => get(url.models()),
     props: () => get<Props>(url.props()),
     monitor: (query) => get<MonitorResponse>(url.monitor(query)),
+    monitorDetail: (id) => get<MonitorRequestRecord | null>(url.monitor({ id })),
+    logsStream: async (query, signal) => {
+      const headers: Record<string, string> = { Accept: "text/event-stream" }
+      const key = getKey()
+      if (key) headers.Authorization = `Bearer ${key}`
+      const response = await doFetch(base + url.logsStream(query), {
+        method: "GET",
+        cache: "no-store",
+        headers,
+        signal,
+      })
+      if (!response.ok) {
+        let data: unknown = null
+        try {
+          data = await response.json()
+        } catch {
+          /* no JSON body */
+        }
+        throw new ApiError(response.status, errorMessage(data, response.status))
+      }
+      return sseStream(response)
+    },
 
     notes: {
       list: (query) => get<NotesListResponse>(url.notes.list(query)),
       get: (id) => get<NoteDetail>(url.notes.note(id)),
       overview: () => get<NotesOverview>(url.notes.overview()),
       stamp: () => get<NotesStamp>(url.notes.stamp()),
-      global: () => get<NotesInbox>(url.notes.global()),
-      batch: (id) => get<NotesBatchResult>(url.notes.batch(id)),
-      inbox: () => get<NotesInbox>(url.notes.inbox()),
+      global: () => get<NotesGlobal>(url.notes.global()),
+      batch: (id) => get<NotesBatch>(url.notes.batch(id)),
+      inbox: (query) => get<NotesInboxListing>(url.notes.inbox(query)),
       create: (body) => post<NotesBatchResult>(url.notes.create(), body),
       edit: (body) => post<NotesBatchResult>(url.notes.edit(), body),
       delete: (body) => post<NotesBatchResult>(url.notes.delete(), body),
@@ -298,9 +331,9 @@ export function createApi(options: ApiClientOptions = {}): Api {
       inboxRestore: (body) => post<NotesBatchResult>(url.notes.inboxRestore(), body),
       inboxDismiss: (body) => post<NotesBatchResult>(url.notes.inboxDismiss(), body),
       dream: {
-        log: () => get<NotesInbox>(url.notes.dreamLog()),
-        run: (body) => post<NotesInbox>(url.notes.dreamRun(), body),
-        cancel: () => post<NotesInbox>(url.notes.dreamCancel()),
+        log: (query) => get<DreamLogResponse>(url.notes.dreamLog(query)),
+        run: (body) => post<NotesBatchResult>(url.notes.dreamRun(), body),
+        cancel: () => post<NotesBatchResult>(url.notes.dreamCancel()),
       },
     },
 
@@ -361,7 +394,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
           } catch {
             /* no JSON body */
           }
-          throw new ApiError(response.status, errorMessage(data, response.status))
+          throw new ApiError(response.status, errorMessage(data, response.status), data)
         }
         return sseStream(response)
       },

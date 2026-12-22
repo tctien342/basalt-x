@@ -44,7 +44,7 @@ export function MenuButton() {
                 )}
               >
                 {t(meta.labelKey)}
-                <CountBadge count={counts[meta.id] ?? 0} />
+                <CountBadge count={counts[meta.id] ?? 0} tone={meta.badgeTone ?? "default"} />
               </Link>
             )
           })}
