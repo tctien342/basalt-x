@@ -49,9 +49,15 @@ export function ago(epoch: unknown, now = Date.now() / 1000): string {
 }
 export const clock = (epoch: unknown): string => (isNum(epoch) ? new Date(epoch * 1000).toLocaleTimeString([], { hour12: false }) : NONE)
 
+/** What a family's alias names repeat: "qwen4-35b-" under the base "qwen4-35b-base", "qwen3.8-flash-next-" under a base without "-base". */
+export function familyStem(base: string | null | undefined): string {
+  if (base?.endsWith("-base")) return base.slice(0, -4)
+  return base?.includes("-") ? `${base}-` : ""
+}
+
 /** "qwen4-35b-opencode-uncen" beside base "qwen4-35b-base" is "opencode-uncen". */
 export function aliasName(model: string | null | undefined, base: string | null | undefined): string {
   if (!model) return NONE
-  const stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
+  const stem = familyStem(base)
   return stem && model.startsWith(stem) ? model.slice(stem.length) : model
 }

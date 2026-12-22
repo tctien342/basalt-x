@@ -348,10 +348,10 @@ const suggestTestPrompts: Run = async (a, { signal }) => {
 const DECLINED = { declined: true, message: "declined by user" }
 const loraPath = (id: string, verb: "set" | "remove") => `/v1/lora/${encodeURIComponent(id)}/${verb}`
 
-/** The library's rows, or what the engine said instead. */
-async function library(signal?: AbortSignal): Promise<{ rows: Obj[]; error?: Obj }> {
+/** The library's rows and the repository of its base model, or what the engine said instead. */
+async function library(signal?: AbortSignal): Promise<{ rows: Obj[]; base: string; error?: Obj }> {
   const r = await http("/v1/lora", undefined, signal)
-  return r.ok ? { rows: list(obj(r.data).adapters).map(obj) } : { rows: [], error: bad(r) }
+  return r.ok ? { rows: list(obj(r.data).adapters).map(obj), base: String(obj(r.data).base_repo ?? "") } : { rows: [], base: "", error: bad(r) }
 }
 /** Which adapter came from a repository. */
 const installedFrom = (rows: Obj[]) => (repo: string) => rows.find((x) => String(obj(x.source).repo ?? "").toLowerCase() === repo.toLowerCase())?.id ?? null
@@ -365,10 +365,11 @@ function wrongSettings(a: Obj): string {
 
 const searchLoras: Run = async (a, { signal }) => {
   const limit = a.limit === undefined ? 10 : Math.min(20, Math.max(1, Math.trunc(Number(a.limit)) || 10))
-  const { rows, error } = await library(signal)
+  const { rows, base, error } = await library(signal)
   if (error) return error
+  if (!base) return { error: "the library's registry names no base model to search adapters of" }
   const installed = installedFrom(rows)
-  return { loras: (await searchHub(String(a.query ?? ""), limit, signal)).map((x) => ({ ...x, installed: installed(x.repo) })) }
+  return { loras: (await searchHub(base, String(a.query ?? ""), limit, signal)).map((x) => ({ ...x, installed: installed(x.repo) })) }
 }
 
 const inspectLora: Run = async (a, { signal }) => {

@@ -11,7 +11,7 @@ import { Confirm, Menu, Modal, Sheet, type MenuItem } from "@/components/ui/over
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
-import { ago, bytes } from "@/lib/format"
+import { ago, bytes, familyStem } from "@/lib/format"
 import {
   addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isRunning, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
@@ -140,7 +140,7 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
 function Row({ a, busy, base, onUpdate, onStrength, onBits, onRemove, onAct }: {
   a: Adapter; busy: boolean; base: string | null | undefined; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
-  const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
+  const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
   const items: (MenuItem | null)[] = [
     ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),

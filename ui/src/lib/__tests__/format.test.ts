@@ -16,4 +16,6 @@ test("an alias loses the model family, a foreign name stays whole", () => {
   expect(aliasName("qwen4-35b-base", "qwen4-35b-base")).toBe("base")
   expect(aliasName("other-model", "qwen4-35b-base")).toBe("other-model")
   expect(aliasName("m", "m")).toBe("m")
+  expect(aliasName("qwen3.8-flash-next-uncen", "qwen3.8-flash-next")).toBe("uncen")
+  expect(aliasName("qwen3.8-flash-next", "qwen3.8-flash-next")).toBe("qwen3.8-flash-next")
 })

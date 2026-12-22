@@ -62,7 +62,8 @@ function ModelPicker() {
   const model = useChat((s) => s.model), models = useChat((s) => s.models)
   const [open, setOpen] = useState(false)
   useEffect(() => { void chat.loadModels() }, [])
-  const base = models.find((m) => m.id.endsWith("-base"))?.id
+  // the family's base: named "-base", or the model the others' names extend
+  const base = (models.find((m) => m.id.endsWith("-base")) ?? models.find((m) => models.some((o) => o.id.startsWith(`${m.id}-`))))?.id
   const name = model ? aliasName(model, base) : "Engine's model"
   return (
     <Pop open={open} onOpenChange={(o) => { setOpen(o); if (o) void chat.loadModels() }} className="w-72"

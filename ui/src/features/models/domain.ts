@@ -1,6 +1,6 @@
 /** Aliases, adapters and skills as the page reads and writes them. No React here. */
 import { ApiError } from "@/api/client"
-import { isNum } from "@/lib/format"
+import { familyStem, isNum } from "@/lib/format"
 
 export const errorText = (e: unknown): string => (e instanceof Error ? e.message : String(e))
 export const isMissing = (e: unknown): boolean => e instanceof ApiError && e.status === 404
@@ -99,7 +99,7 @@ export function matches(a: AliasRow, query: string): boolean {
 
 /** "qwen4-35b-" of the base "qwen4-35b-base": repeated on nearly every id, so it is shown quietly. */
 export function splitName(name: string, base: string | null | undefined): [string, string] {
-  const stem = base?.endsWith("-base") ? base.slice(0, -4) : ""
+  const stem = familyStem(base)
   return stem && name.startsWith(stem) && name.length > stem.length ? [stem, name.slice(stem.length)] : ["", name]
 }
 

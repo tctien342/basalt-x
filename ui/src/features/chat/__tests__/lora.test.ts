@@ -63,7 +63,7 @@ function engine(repos: Record<string, Repo>, post: (r: Sent) => Response = () =>
   return (r) => {
     if (r.url.startsWith(HUB)) return h(r)
     if (r.method === "POST") { const got = post(r); posted ||= got.ok; return got }
-    return json({ adapters: posted ? after.adapters ?? [ROW] : [ROW], operation: posted ? after.operation ?? { id: 7, state: "done" } : null })
+    return json({ base_repo: "Qwen/Qwen4-35B-A3B", adapters: posted ? after.adapters ?? [ROW] : [ROW], operation: posted ? after.operation ?? { id: 7, state: "done" } : null })
   }
 }
 const run = async (name: string, args: Obj, approve: (c: Change) => boolean = () => true, signal?: AbortSignal) => {
@@ -91,6 +91,14 @@ test("search: yes, no, check, installed; Hugging Face gets no key and no referre
   const out = seen.filter((r) => r.url.startsWith(HUB))
   expect(out[0].url).toBe(`${HUB}/api/models?filter=base_model:adapter:Qwen/Qwen4-35B-A3B&search=fix&sort=downloads&direction=-1&limit=20&full=true`)
   expect(out.every((r) => r.init.credentials === "omit" && r.init.referrerPolicy === "no-referrer" && !(r.init.headers as any)?.Authorization)).toBe(true)
+})
+
+test("search asks for the adapters of the base the registry names, and says so when it names none", async () => {
+  serve((r) => (r.url.startsWith(HUB) ? json([]) : json({ base_repo: "Qwen/Qwen3.8-Flash-Next", adapters: [] })))
+  await run("search_loras", {})
+  expect(seen.find((r) => r.url.startsWith(HUB))!.url).toContain("filter=base_model:adapter:Qwen/Qwen3.8-Flash-Next&")
+  serve((r) => (r.url.startsWith(HUB) ? json([]) : json({ adapters: [] })))
+  expect((await run("search_loras", {})).result.error).toContain("no base model")
 })
 
 test("the verdict follows the engine's lists", () => {
@@ -124,7 +132,7 @@ test("inspect: one adapter in a folder, several adapters, a header too big, the 
   expect([huge.runs, huge.reason]).toEqual(["check", "its tensor list is above 8 MB and was not read"])
   expect(seen.filter((r) => r.url.endsWith(".safetensors"))).toHaveLength(1)
 
-  serve((r) => { if (r.url.startsWith(HUB)) throw new TypeError("Failed to fetch"); return json({ adapters: [] }) })
+  serve((r) => { if (r.url.startsWith(HUB)) throw new TypeError("Failed to fetch"); return json({ base_repo: "b/b", adapters: [] }) })
   expect((await run("inspect_lora", { repo: "o/Sub" })).result).toEqual({ error: "Hugging Face could not be reached: Failed to fetch" })
   expect((await run("search_loras", {})).result.error).toContain("could not be reached")
 })

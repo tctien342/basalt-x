@@ -2,7 +2,6 @@
 // Nothing about the user or the engine is sent. Everything read is written by strangers: data, never run.
 import type { Obj } from "./tools"
 
-export const BASE_REPO = "Qwen/Qwen4-35B-A3B"
 const HUB = "https://huggingface.co"
 const HEADER_MAX = 8 << 20, CARD_MAX = 6000, FETCH_MAX = 2 ** 31, MAX_RANK = 256
 
@@ -144,8 +143,9 @@ export interface Found extends Verdict { repo: string; downloads: number; likes:
 
 const licenseOf = (info: Obj) => (Array.isArray(info.tags) ? info.tags.map(String).find((t) => t.startsWith("license:"))?.slice(8) : undefined) ?? "none stated"
 
-export async function searchHub(query: string, limit: number, signal?: AbortSignal): Promise<Found[]> {
-  const q = `filter=base_model:adapter:${BASE_REPO}&search=${encodeURIComponent(query)}&sort=downloads&direction=-1&limit=${limit}&full=true`
+/** `base`: the model's repository, as the library's registry names it. */
+export async function searchHub(base: string, query: string, limit: number, signal?: AbortSignal): Promise<Found[]> {
+  const q = `filter=base_model:adapter:${base}&search=${encodeURIComponent(query)}&sort=downloads&direction=-1&limit=${limit}&full=true`
   const got: unknown = await (await get(`${HUB}/api/models?${q}`, signal)).json()
   const rows = (Array.isArray(got) ? got : []).filter((r): r is Obj & { id: string; sha: string } => isObj(r) && isRepo(r.id) && /^[0-9a-f]{40}$/.test(String(r.sha)))
   return Promise.all(rows.map(async (r) => {
