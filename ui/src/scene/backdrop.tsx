@@ -4,7 +4,7 @@ import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { heat, streams } from "./feed"
+import { heat, places, streams } from "./feed"
 import { createScene, type Scene } from "./scene"
 
 /**
@@ -13,7 +13,7 @@ import { createScene, type Scene } from "./scene"
  */
 export function Backdrop() {
   const { frame, live } = useEngine(), { pathname } = useLocation()
-  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), [lost, setLost] = useState(0)
+  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), tiers = useRef<number[]>([]), [lost, setLost] = useState(0)
   const inset = useRef({ left: 320, top: 138, right: 352, bottom: 240 })   // the Overview's, until it was measured
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
 
@@ -42,7 +42,7 @@ export function Backdrop() {
 
   useEffect(() => {
     if (!frame) return
-    const tier = frame.experts_map?.tier ?? []
+    const tier = tiers.current = places(frame.experts_map, tiers.current)
     scene.current?.update({ tier, heat: heat(frame.experts_map?.recent, tier.length), streams: streams(frame), live })
   }, [frame, live, still, lost])
 

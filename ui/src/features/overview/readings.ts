@@ -32,14 +32,13 @@ export function readings(f: Frame): Reading[] {
   ]
 }
 
-export interface Placement { local: number; peer: number; ram: number; disk: number; total: number }
+export interface Room { card0: number; card1: number; total: number }
 
-/** Shares of the sampled experts by where they live now. */
-export function placement(f: Frame): Placement | null {
-  const tiers = f.experts_map?.tier
-  if (!tiers?.length) return null
-  const n = (t: number) => tiers.filter((x) => x === t).length
-  return { local: n(0), peer: n(1), ram: n(2), disk: n(3), total: tiers.length }
+/** How many experts each card has room for, and how many there are. (The map's own marks are not a count: see `places`.) */
+export function room({ engine: e }: Frame): Room | null {
+  if (!isNum(e.expert_slots) || !isNum(e.expert_total) || !e.expert_total) return null
+  const card0 = isNum(e.expert_slots_primary) ? Math.min(e.expert_slots_primary, e.expert_slots) : e.expert_slots
+  return { card0, card1: e.expert_slots - card0, total: e.expert_total }
 }
 
 /** The last 60 readings, padded so that the newest is at the right. */

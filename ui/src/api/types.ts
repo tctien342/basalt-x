@@ -17,6 +17,8 @@ export interface ApiErrorBody {
 /* ---------- /metrics ---------- */
 
 export interface MetricsEngineInfo {
+  expert_slots?: number | null
+  expert_slots_primary?: number | null
   model?: string | null
   max_context?: number | null
   spill?: unknown

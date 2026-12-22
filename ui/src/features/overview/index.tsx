@@ -12,7 +12,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { last60, placement, readAll, readings, requestRead } from "./readings"
+import { last60, readAll, readings, requestRead, room } from "./readings"
 
 export default function OverviewPage() {
   const { frame, status, live } = useEngine(), wide = useMediaQuery("(min-width: 64rem)")
@@ -188,18 +188,15 @@ function Gpu({ g, i }: { g: GpuReading; i: number }) {
 }
 
 function Experts({ frame }: { frame: Frame }) {
-  const p = placement(frame), map = frame.experts_map
-  if (!p || !map?.tier) return null
-  const off = p.ram + p.disk, share = (n: number) => percent(n, p.total)
+  const r = room(frame), map = frame.experts_map
+  if (!r) return null
+  const all = r.card0 + r.card1, short = r.total - all
+  const parts = [{ label: "Card 0", value: r.card0, className: "bg-gpu0" }, { label: "Card 1", value: r.card1, className: "bg-gpu1" }].filter((x) => x.value > 0)
   return (
-    <Panel title="Experts" note={off ? `${share(off)} outside the cards` : "All on the cards"} className="shrink-0">
-      <Meter className="h-2" total={p.total} label={`Card 0 ${share(p.local)}, card 1 ${share(p.peer)}, RAM ${share(p.ram)}, disk ${share(p.disk)}`} parts={[
-        { label: "Card 0", value: p.local, className: "bg-gpu0" }, { label: "Card 1", value: p.peer, className: "bg-gpu1" },
-        { label: "RAM", value: p.ram, className: "bg-ram" }, { label: "Disk", value: p.disk, className: "bg-err" }]} />
-      <div className="mt-2.5"><Legend items={[
-        { label: "Card 0", value: share(p.local), className: "bg-gpu0" }, { label: "Card 1", value: share(p.peer), className: "bg-gpu1" }, { label: "RAM", value: share(p.ram), className: "bg-ram" },
-        ...(p.disk ? [{ label: "Disk", value: share(p.disk), className: "bg-err" }] : [])]} /></div>
-      <p className="mt-2 text-sm text-pretty text-fg-3">The picture shows {int(p.total)} of {int(map.total)}, first layer at the left. Brighter means used more in the last seconds.</p>
+    <Panel title="Experts" note={short > 0 ? `${int(short)} do not fit on the cards` : "All fit on the cards"} className="shrink-0">
+      <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on card 0 and ${int(r.card1)} on card 1, of ${int(r.total)}`} parts={parts} />
+      <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
+      <p className="mt-2 text-sm text-pretty text-fg-3">Room for {int(all)}, there are {int(r.total)}.{map?.tier?.length ? ` A block is ${Math.round(r.total / map.tier.length)} experts in the colour of their card, brighter when used more.` : ""}</p>
     </Panel>
   )
 }

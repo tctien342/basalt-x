@@ -1,7 +1,7 @@
 import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
-import { heat, streams } from "../feed"
+import { heat, places, streams } from "../feed"
 import { blocks } from "../scene"
 
 test("every sampled expert gets its own place, layers from left to right", () => {
@@ -19,4 +19,9 @@ test("a slot's stream follows its state, and its rate stays in 0..1", () => {
 test("heat has a value per expert even when use is missing", () => {
   expect(heat([4, 1], 3)).toEqual([1, 0.5, 0])
   expect(heat(undefined, 2)).toEqual([0, 0])
+})
+test("a map with hardly any lookups does not repaint the blocks", () => {
+  expect(places({ tier: [1, 1], routed: [0, 0.4] }, [0, 1])).toEqual([0, 1])
+  expect(places({ tier: [1, 1], routed: [80, 90] }, [0, 1])).toEqual([1, 1])
+  expect(places({ tier: [1, 1], routed: [0, 0] }, [])).toEqual([1, 1])
 })

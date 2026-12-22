@@ -8,6 +8,16 @@ export function heat(recent: readonly number[] | undefined, count: number): numb
   return Array.from({ length: count }, (_, i) => (max > 0 ? Math.sqrt((recent?.[i] ?? 0) / max) : 0))
 }
 
+/**
+ * The card each block is coloured for. The engine marks a block by where its lookups went, and with hardly any lookups by
+ * where copies lie, which turns the whole picture to one card for a moment; so such a map only counts when there is no other.
+ */
+export function places(map: { tier?: number[]; routed?: number[] } | null | undefined, before: number[]): number[] {
+  const tier = map?.tier ?? [], routed = map?.routed ?? []
+  const used = routed.reduce((sum, n) => sum + n, 0) >= 5 * tier.length
+  return used || before.length !== tier.length ? tier : before
+}
+
 /** What each slot sends through the picture. The rates are full at what one slot reaches on a good day. */
 export function streams(f: Frame): Stream[] {
   return (f.slots ?? []).map((s) => {
