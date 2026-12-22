@@ -409,11 +409,11 @@ class Notes:
             print(f"[server] notes: embed failed: {str(exc)[:160]}", flush=True)
             return [], None
 
-    def _store_vectors(self, db, ids, texts) -> int:
+    def _store_vectors(self, db, ids, texts, table: str = "notes") -> int:
         vectors, model = self._embed(texts)
         if len(vectors) != len(ids):
             return 0
-        db.executemany("UPDATE notes SET vec = ?, model = ? WHERE id = ?",
+        db.executemany(f"UPDATE {table} SET vec = ?, model = ? WHERE id = ?",
                        [(v.tobytes(), model, i) for v, i in zip(vectors, ids)])
         return len(ids)
 
@@ -434,28 +434,32 @@ class Notes:
                 self._store_vectors(db, [r[0] for r in rows], [_etext(r[1], r[2]) for r in rows])
 
     def reembed_all(self, batch: int = 16) -> tuple[int, int]:
-        """Embed every live note that has no vector of the embed model's current id (a store copied from another model
-        keeps its notes and loses their vectors): the lazy REEMBED of a search, all in one go. `batch` texts per embed
-        call; (notes embedded, notes still without), the second not 0 when the embed fails or stops answering."""
+        """Embed every live note, and every inbox note still processing (the curator merges by its vector), that has no
+        vector of the embed model's current id (a store copied from another model keeps its notes and loses their
+        vectors): the lazy REEMBED of a search, all in one go. `batch` texts per embed call; (notes embedded, notes
+        still without), the second not 0 when the embed fails or stops answering."""
+        wanted = (("notes", "deleted IS NULL", ()), ("inbox", "status = ?", (PENDING,)))
         with closing(self._db()) as db:
-            first = db.execute("SELECT title, text FROM notes WHERE deleted IS NULL ORDER BY id LIMIT 1").fetchone()
+            first = db.execute("SELECT title, text FROM notes WHERE deleted IS NULL UNION ALL "
+                               "SELECT title, text FROM inbox WHERE status = ? LIMIT 1", (PENDING,)).fetchone()
         if first is None:
             return 0, 0
         model = self._embed([_etext(*first)])[1]                         # the id the embed command answers with now
         with closing(self._db()) as db:
             if model is None:
-                return 0, db.execute("SELECT COUNT(*) FROM notes WHERE deleted IS NULL").fetchone()[0]
-            rows = db.execute("SELECT id, title, text FROM notes WHERE deleted IS NULL AND (vec IS NULL OR model IS NOT ?) "
-                              "ORDER BY id", (model,)).fetchall()
-        done = 0
-        for i in range(0, len(rows), batch):
-            part = rows[i:i + batch]
-            with self._txn() as db:
-                stored = self._store_vectors(db, [r[0] for r in part], [_etext(r[1], r[2]) for r in part])
-            if not stored:
-                break
-            done += stored
-        return done, len(rows) - done
+                return 0, sum(db.execute(f"SELECT COUNT(*) FROM {t} WHERE {w}", a).fetchone()[0] for t, w, a in wanted)
+            todo = [(t, db.execute(f"SELECT id, title, text FROM {t} WHERE {w} AND (vec IS NULL OR model IS NOT ?) ORDER BY id",
+                                   (*a, model)).fetchall()) for t, w, a in wanted]
+        done, total = 0, sum(len(rows) for _, rows in todo)
+        for table, rows in todo:
+            for i in range(0, len(rows), batch):
+                part = rows[i:i + batch]
+                with self._txn() as db:
+                    stored = self._store_vectors(db, [r[0] for r in part], [_etext(r[1], r[2]) for r in part], table)
+                if not stored:
+                    return done, total - done
+                done += stored
+        return done, 0
 
     # ---- rows, revisions ----
 

@@ -759,6 +759,18 @@ class Reembed(unittest.TestCase):
         self.assertEqual((res, out.strip()), (0, "embedded 0 notes, 0 without a vector"))
         self.assertEqual(len(self.calls), 1)                                                # only the probe
 
+    def test_a_processing_inbox_note_is_embedded_too_and_a_closed_one_is_not(self):
+        s = seeded(item("a", "one two"))
+        row = ("INSERT INTO inbox (category, title, text, kind, created, status, vec, model) "
+               "VALUES ('a', ?, 'three four', 'fact', 0, ?, x'00', 'm1')")
+        with contextlib.closing(sqlite3.connect(s.path)) as db, db:
+            db.execute(row, ("waiting", "processing"))
+            db.execute(row, ("closed", "accepted"))
+        res, out = quiet(dream.main, ["dream", "reembed", s.path, "--url", self.url])
+        self.assertEqual((res, out.strip()), (0, "embedded 2 notes, 0 without a vector"))
+        with contextlib.closing(sqlite3.connect(s.path)) as db:
+            self.assertEqual(dict(db.execute("SELECT title, model FROM inbox")), {"waiting": "m2", "closed": "m1"})
+
     def test_layer_and_pool_go_to_the_server(self):
         s = seeded(item("a", "one two"))
         quiet(dream.main, ["dream", "reembed", s.path, "--url", self.url, "--layer", "32", "--pool", "mean"])
