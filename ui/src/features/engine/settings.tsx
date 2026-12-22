@@ -41,6 +41,7 @@ export function Settings({ live }: { live: boolean }) {
 
   const hot = settings.filter((s) => s.hot), cold = settings.filter((s) => !s.hot)
   const pending = edits(hot, draft), wrong = pending.some((e) => e.error)
+  const oneHelp = cold.every((s) => s.help === cold[0]?.help) ? cold[0]?.help : ""    // said once, not on every row
 
   const put = (key: string, value: Draft[string] | undefined) => {
     setDraft((d) => {
@@ -53,7 +54,7 @@ export function Settings({ live }: { live: boolean }) {
 
   const send = async (set: Record<string, SettingValue | null>) => {
     const r = await api.control.setSettings(set)
-    setAnswer({ over: feed.data, settings: r.settings })
+    if (r.settings.length) setAnswer({ over: feed.data, settings: r.settings })       // empty: the engine could not list them just now
     feed.refresh()
   }
   const apply = async () => {
@@ -101,12 +102,13 @@ export function Settings({ live }: { live: boolean }) {
             <IconChevronRight aria-hidden="true" className="size-4 text-fg-3 transition-transform group-open:rotate-90" />
             Needs a restart <span className="num font-normal text-fg-3">{cold.length}</span>
           </summary>
+          {oneHelp ? <p className="text-sm text-pretty text-fg-3">{oneHelp}</p> : null}
           <dl className="divide-y divide-line">
             {cold.map((s) => (
               <div key={s.key} className="flex flex-wrap items-baseline justify-between gap-x-4 py-2">
                 <dt>{s.label}</dt>
                 <dd className="num ml-auto max-w-full text-right font-medium break-words">{shown(s, s.value)}</dd>
-                <dd className="w-full text-sm text-pretty text-fg-3">{s.help}{s.note ? ` ${s.note}` : ""}</dd>
+                {oneHelp && !s.note ? null : <dd className="w-full text-sm text-pretty text-fg-3">{oneHelp ? s.note : `${s.help}${s.note ? ` ${s.note}` : ""}`}</dd>}
               </div>
             ))}
           </dl>
