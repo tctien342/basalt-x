@@ -212,6 +212,14 @@ export const inUse = (a: Adapter): boolean => a.status === "live" || a.status ==
 /** Those of an alias's adapters that are still marked testing. */
 export const testingAmong = (ids: readonly string[], adapters: readonly Adapter[] | undefined): string[] =>
   ids.filter((id) => adapters?.some((a) => a.id === id && a.kind === "lora" && a.status === "testing"))
+/** An adapter's own testing aliases: they name no other lora adapter, so making one live publishes nothing else. */
+export const ownTestingAliases = (id: string, aliases: readonly AliasRow[] | undefined, adapters: readonly Adapter[] | undefined): string[] =>
+  (aliases ?? []).filter((x) => x.status === "testing" && x.adapters.includes(id) && x.adapters.every((o) => o === id || !adapters?.some((a) => a.id === o && a.kind === "lora"))).map((x) => x.name)
+/** What to offer when adapters are marked live: their own testing aliases, ticked where an adapter has exactly one. */
+export function liveOffers(ids: readonly string[], aliases: readonly AliasRow[] | undefined, adapters: readonly Adapter[] | undefined): { names: string[]; picked: string[] } {
+  const own = ids.map((id) => ownTestingAliases(id, aliases, adapters))
+  return { names: [...new Set(own.flat())], picked: [...new Set(own.filter((x) => x.length === 1).flat())] }
+}
 /** Served lora adapters that lack a description. */
 export const undescribed = (adapters: readonly Adapter[]): Adapter[] => adapters.filter((a) => a.kind === "lora" && inUse(a) && !a.about)
 /** An adapter is offered through its aliases: hidden while it has some and none of them is live. (The registry's own status stays

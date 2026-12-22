@@ -81,7 +81,7 @@ export function AutoStrip({ job, aliases, adapters, onChange, onRetry }: {
           </dl>
         </details>
       ) : null}
-      {row?.status === "live" ? <StillTesting ids={testingAmong(row.adapters, adapters)} onChange={onChange} className="mt-2" /> : null}
+      {row?.status === "live" ? <StillTesting ids={testingAmong(row.adapters, adapters)} aliases={aliases?.aliases} adapters={adapters} onChange={onChange} className="mt-2" /> : null}
       {job.state === "done" && aliases && !row ? <p className="mt-2 text-sm text-fg-3">The alias has been deleted.</p> : null}
       {running ? null : (
         <div className="mt-3 flex flex-wrap gap-2">

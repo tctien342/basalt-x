@@ -220,7 +220,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
 
           <Panel title="Adapters" note="Applied in this order">
             <Stack draft={draft} adapters={adapters} set={set} />
-            {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} onChange={() => onSaved()} className="mt-3" /> : null}
+            {draft.status === "live" ? <StillTesting ids={testingAmong(draft.adapters, adapters)} aliases={data.aliases} adapters={adapters} onChange={() => onSaved()} className="mt-3" /> : null}
             <Messages {...messages} section="adapters" />
             {data.r_cap ? <p className="num mt-3 text-sm text-fg-3">Rank limit {int(data.r_cap)}{check?.packed ? `, this stack needs ${int(check.packed[1])}` : ""}{arena ? `. Table space: ${arena}.` : "."}</p> : null}
           </Panel>

@@ -14,3 +14,5 @@ An adapter is switched between Testing and Live in the list, and its description
 An adapter's default strength is saved without asking, with Undo; an alias stores a weight only where it differs from it.
 Switching an adapter's table bits is an operation of the engine (the old file serves until the new one passed), so it is chosen in a dialog that shows its progress; the list tags an 8-bit one.
 The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
+
+Marking an adapter live asks one question when it has a testing alias of its own (one naming no other lora adapter): make that alias live too, ticked when there is exactly one. The chat tool `set_lora` answers with `testing_aliases`.

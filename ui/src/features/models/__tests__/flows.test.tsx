@@ -199,6 +199,22 @@ describe("status and auto generate", () => {
     await click(within(group).getByRole("button", { name: "Testing" }))
     await waitFor(() => expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { status: "testing" } }]))
   })
+  it("offers the adapter's own testing alias in the same step as going live", async () => {
+    const usual = globalThis.fetch
+    globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
+      if (init.method !== "POST" && path === "/v1/lora") return json({ ...ADAPTERS, adapters: [{ ...ADAPTERS.adapters[0], status: "testing" }] })
+      if (init.method !== "POST" && path === "/v1/lora/aliases") return json({ ...ALIASES, aliases: [row("m-stem", { status: "testing" })] })
+      return usual(path, init)
+    }) as typeof fetch
+    open("/models/adapters")
+    const group = await screen.findByRole("group", { name: "Status of stem" })
+    await click(within(group).getByRole("button", { name: "Live" }))
+    const dialog = await screen.findByRole("dialog")
+    expect((within(dialog).getByRole("checkbox", { name: /Also make alias m-stem live/ }) as HTMLInputElement).checked).toBe(true)
+    expect(writes).toHaveLength(0)
+    await click(within(dialog).getByRole("button", { name: "Mark live" }))
+    await waitFor(() => expect(writes).toEqual([{ path: "/v1/lora/stem/set", body: { status: "live" } }, { path: "/v1/lora/aliases/m-stem", body: { status: "live" } }]))
+  })
   it("starts a job from the new-alias form, follows it and makes the alias live", async () => {
     const usual = globalThis.fetch, made = row("m-sea", { status: "testing", adapters: ["stem"], generated: { at: "", why: "Because.", request: "the sea" } })
     let job = null as Record<string, unknown> | null

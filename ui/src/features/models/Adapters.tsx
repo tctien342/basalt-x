@@ -16,7 +16,7 @@ import {
   addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, undescribed, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
-import { setStatus } from "./bits"
+import { useMarkLive } from "./bits"
 import { Strength } from "./Strength"
 import { BITS_SENTENCE, BitsChoice, TableBits } from "./TableBits"
 
@@ -25,6 +25,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
 }) {
   const [mode, setMode] = useState<"used" | "all">("used"), [update, setUpdate] = useState<Adapter | null>(null), [dismissed, setDismissed] = useState<number | null>(null)
   const [weigh, setWeigh] = useState<Adapter | null>(null), [drop, setDrop] = useState<Adapter | null>(null)
+  const live = useMarkLive(aliases?.aliases, data.adapters, onChange)
   const [word, setWord] = useState<string | null>(null), worded = data.adapters.find((a) => a.id === word)
   const writing = data.describing ?? null, blank = writing ? undescribed(data.adapters) : []
   // by id: the dialog follows the readings while the engine converts
@@ -81,7 +82,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
             </thead>
             <tbody className="divide-y divide-line max-lg:block">
               {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}
-                onWords={() => setWord(a.id)} onStatus={(status) => void setStatus([a.id], status, onChange)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
+                onWords={() => setWord(a.id)} onStatus={(status) => live.mark([a.id], status)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
             </tbody>
           </table>
         </Panel>
@@ -90,6 +91,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       {update ? <Confirm open onOpenChange={(o) => { if (!o) setUpdate(null) }} title={`Update ${update.id}?`} danger={false} action="Update adapter"
         description={`From ${shortRev(update.revision)} to ${shortRev(update.update.latest)}. The new version is downloaded, checked and tested on a hidden alias before any alias switches to it. If anything fails, the old version stays.`}
         onConfirm={async () => { await api.lora.adapter(update.id, "update"); setDismissed(null); onChange() }} /> : null}
+      {live.dialog}
       {weigh ? <StrengthModal a={weigh} onClose={() => setWeigh(null)} onSaved={onChange} /> : null}
       {worded ? <AboutModal key={worded.id} a={worded} canWrite={!!writing && worded.source.type === "hf" && inUse(worded)} writing={!!writing?.includes(worded.id)}
         failed={data.describe_errors?.[worded.id]} onClose={() => setWord(null)} onSaved={onChange} /> : null}

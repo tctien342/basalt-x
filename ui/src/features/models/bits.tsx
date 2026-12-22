@@ -1,12 +1,13 @@
-import { useLayoutEffect, useRef } from "react"
+import { useLayoutEffect, useRef, useState } from "react"
 import { IconCopy } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Button, IconButton } from "@/components/ui/button"
+import { Modal } from "@/components/ui/overlay"
 import { toast } from "@/components/ui/toast"
 import { createView } from "@/lib/md"
-import { errorText } from "./domain"
+import { errorText, liveOffers, type Adapter, type AliasRow } from "./domain"
 
 /** Also over plain http, where the clipboard API does not exist. */
 async function copy(text: string): Promise<boolean> {
@@ -33,27 +34,60 @@ export function CopyButton({ text, label, className }: { text: string; label: st
   )
 }
 
-/** The owner's judgement of adapters, saved at once, with Undo. */
-export async function setStatus(ids: string[], status: "testing" | "live", onChange: () => void): Promise<void> {
+/** The owner's judgement of adapters (and of `aliases` with them), saved at once, with Undo. */
+export async function setStatus(ids: string[], status: "testing" | "live", onChange: () => void, aliases: string[] = []): Promise<void> {
   const put = async (to: "testing" | "live") => {
-    try { for (const id of ids) await api.lora.adapter(id, "set", { status: to }) } finally { onChange() }
+    try {
+      for (const id of ids) await api.lora.adapter(id, "set", { status: to })
+      for (const name of aliases) await api.lora.updateAlias(name, { status: to })
+    } finally { onChange() }
   }
   try {
     await put(status)
-    toast(`${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} now ${status === "live" ? "live" : "testing"}`,
+    const also = aliases.length ? `, with ${aliases.length === 1 ? "alias" : "aliases"} ${aliases.join(", ")}` : ""
+    toast(`${ids.join(", ")} ${ids.length === 1 ? "is" : "are"} now ${status === "live" ? "live" : "testing"}${also}`,
       { action: { label: "Undo", run: () => void put(status === "live" ? "testing" : "live").catch((e) => toast(`Undo failed: ${errorText(e)}`, { tone: "err" })) } })
   } catch (e) {
     toast(`Could not change the status: ${errorText(e)}`, { tone: "err" })
   }
 }
 
+/** `mark` saves a status at once, except that going live with a testing alias of one's own is one question: the alias would
+ *  otherwise stay hidden without a word. `dialog` is that question, to be rendered. */
+export function useMarkLive(aliases: readonly AliasRow[] | undefined, adapters: readonly Adapter[] | undefined, onChange: () => void) {
+  const [ask, setAsk] = useState<{ ids: string[]; names: string[]; picked: string[] } | null>(null)
+  const mark = (ids: string[], status: "testing" | "live") => {
+    const offers = status === "live" ? liveOffers(ids, aliases, adapters) : null
+    if (offers?.names.length) setAsk({ ids, ...offers })
+    else void setStatus(ids, status, onChange)
+  }
+  const dialog = ask ? (
+    <Modal open onOpenChange={(o) => { if (!o) setAsk(null) }} title={`Mark ${ask.ids.join(", ")} live`}
+      description={`${ask.names.length === 1 ? "An alias of its own is" : "Aliases of its own are"} still testing: served, but left out of the model list.`}
+      footer={<><Button onClick={() => setAsk(null)}>Cancel</Button><Button variant="primary" onClick={() => { setAsk(null); void setStatus(ask.ids, "live", onChange, ask.picked) }}>Mark live</Button></>}>
+      {ask.names.map((name) => (
+        <label key={name} className="flex items-start gap-2 py-1.5 text-sm">
+          <input type="checkbox" className="mt-1 size-4 shrink-0 accent-fg" checked={ask.picked.includes(name)}
+            onChange={(e) => setAsk({ ...ask, picked: e.target.checked ? [...ask.picked, name] : ask.picked.filter((x) => x !== name) })} />
+          <span className="[overflow-wrap:anywhere]">Also make alias <code className="font-mono">{name}</code> live</span>
+        </label>
+      ))}
+    </Modal>
+  ) : null
+  return { mark, dialog }
+}
+
 /** Offered where an alias is live and adapters of it are still marked testing. */
-export function StillTesting({ ids, onChange, className }: { ids: string[]; onChange(): void; className?: string }) {
+export function StillTesting({ ids, aliases, adapters, onChange, className }: {
+  ids: string[]; aliases: readonly AliasRow[] | undefined; adapters: readonly Adapter[] | undefined; onChange(): void; className?: string
+}) {
+  const live = useMarkLive(aliases, adapters, onChange)
   if (!ids.length) return null
   return (
     <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-1.5 text-sm", className)}>
       <p className="text-warn [overflow-wrap:anywhere]">{ids.join(", ")} {ids.length === 1 ? "is" : "are"} still marked testing, so the chat assistant calls {ids.length === 1 ? "it" : "them"} unproven.</p>
-      <Button size="sm" onClick={() => void setStatus(ids, "live", onChange)}>Mark {ids.length === 1 ? ids[0] : "them"} live</Button>
+      <Button size="sm" onClick={() => live.mark(ids, "live")}>Mark {ids.length === 1 ? ids[0] : "them"} live</Button>
+      {live.dialog}
     </div>
   )
 }

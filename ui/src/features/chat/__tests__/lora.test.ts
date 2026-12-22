@@ -284,4 +284,12 @@ test("an adapter's status is said with what it means, and changing it asks the u
   expect(posts().map((r) => r.body)).toEqual([{ status: "testing" }])
   expect(toolLine("set_lora", '{"id":"polish"}', yes.result).text).toBe("Marked adapter polish testing")
   expect((await run("set_lora", { id: "polish", status: "planned" })).result.error).toBe("status: testing or live")
+
+  // going live while an alias of its own is still testing is said, on the card and in the answer
+  const row = { ...ROW, kind: "lora", status: "testing" }
+  serve((r) => (r.url === "/v1/lora/aliases" ? json({ aliases: [{ name: "m-polish", status: "testing", adapters: ["polish"] }, { name: "m-mix", status: "testing", adapters: ["polish", "stem"] }] })
+    : r.method === "POST" ? json({ id: "polish", status: "live" }) : json({ adapters: [row, { id: "stem", kind: "lora" }] })))
+  const up = await run("set_lora", { id: "polish", status: "live" })
+  expect(up.cards[0].what).toContain("Its own alias m-polish stays testing")
+  expect(up.result.testing_aliases).toEqual(["m-polish"])
 })

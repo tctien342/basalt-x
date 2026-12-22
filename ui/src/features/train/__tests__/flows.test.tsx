@@ -94,6 +94,13 @@ describe("training view", () => {
     await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Stop training" }))
     expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/stop")
   })
+  it("has no run panel for a job that never ran, only why it waits", async () => {
+    reads["/v1/train"] = overview([summary("a", { state: "queued" })])
+    reads["/v1/train/jobs/a"] = detail("a", { state: "queued", why: "waiting for the night window", progress: {}, metrics: { train: [], eval: [] }, versions: [] })
+    open("/models/training/a")
+    expect(await screen.findByText("waiting for the night window")).toBeDefined()
+    expect(screen.queryByText("Time left")).toBeNull()
+  })
   it("shows a version's report, publishes it and continues from it", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "done", versions: 1 })])
     reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [{ v: 1, step: 300, eval_loss: 1.702, adapter_state: null }] })

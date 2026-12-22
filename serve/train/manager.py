@@ -282,8 +282,15 @@ class TrainCenter:
     def _duplicate(self, job: dict) -> dict:
         if job["busy"]:
             raise Conflict("the job is being prepared")
-        new = self.store.create(job["name"][:NAME_MAX - 7] + " (copy)", job["about"], job["data"],
-                                {**job["config"], "init_from": None})
+        stem = re.sub(r" \(copy(?: \d+)?\)$", "", job["name"])
+        with self.runner.lock:                                  # two copies at once must not get one name
+            taken = {j["name"] for j in self.store.jobs()}
+            for n in range(1, len(taken) + 2):
+                tail = " (copy)" if n == 1 else f" (copy {n})"
+                name = stem[:NAME_MAX - len(tail)] + tail
+                if name not in taken:
+                    break
+            new = self.store.create(name, job["about"], job["data"], {**job["config"], "init_from": None})
         shutil.copytree(self.store.folder(job["id"]) / "data", self.store.folder(new["id"]) / "data", dirs_exist_ok=True)
         return self.store.update(new["id"], testset=job["testset"], state="ready" if job["data"].get("train") else "draft")
 

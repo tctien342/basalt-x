@@ -168,6 +168,14 @@ class Run(Base):
         until(lambda: self.get(ident)["state"] == "done" and len(self.get(ident)["versions"]) == 2, "v2")
         self.assertEqual(len([r for r in store.read_lines(folder / "metrics.jsonl") if "loss" in r]), 4)
 
+    def test_copies_are_numbered(self):
+        ident = self.job()
+        first = self.center.act(ident, "duplicate")
+        second = self.center.act(ident, "duplicate")
+        of_a_copy = self.center.act(first["id"], "duplicate")
+        self.assertEqual([first["name"], second["name"], of_a_copy["name"]],
+                         ["Film Maker (copy)", "Film Maker (copy 2)", "Film Maker (copy 3)"])
+
     def test_verbs_refuse_what_the_state_does_not_allow(self):
         ident = self.center.create({"name": "x", "data": {"source": "none"}})["id"]
         for verb in ("start", "queue", "resume", "stop", "pause", "unqueue"):

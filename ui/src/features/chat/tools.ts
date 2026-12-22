@@ -1,4 +1,5 @@
 // The chat's tools: what the model is told it can call, and what each call does (port of serve/web/chat.js).
+import { ownTestingAliases, type Adapter, type AliasRow } from "@/features/models/domain"
 import { url } from "@/api/endpoints"
 import type { EngineSetting, SettingValue } from "@/api/types"
 import { before, change, check } from "@/lib/engineSettings"
@@ -150,7 +151,8 @@ export const TOOLS = [
     subfolder: SUBFOLDER, file: S("GGUF file name, only for a GGUF adapter"), strength: STRENGTH, about: ABOUT, bits: BITS,
   }, ["repo", "revision", "id"]),
   fn("set_lora", "Change an adapter's default strength or description at once, its status (testing or live: the user approves it first), or its table bits: " +
-    "that converts and tests it, and waits for the outcome. Returns old and new values and the aliases whose weight changed.",
+    "that converts and tests it, and waits for the outcome. Returns old and new values and the aliases whose weight changed. testing_aliases in the result: the " +
+    "adapter is live but these aliases of its own are still testing, so clients do not see them; offer to make them live with update_alias.",
     { id: ADAPTER_ID, strength: STRENGTH, about: ABOUT, status: { type: "string", enum: ["testing", "live"] }, bits: BITS }, ["id"]),
   fn("remove_lora", "Ask the user to approve removing an adapter from the library; the aliases that use it are deleted with it. Its files are moved aside.",
     { id: ADAPTER_ID }, ["id"]),
@@ -490,20 +492,26 @@ const setLora: Run = async (a, { signal, approve }) => {
   if (error) return error
   const row = rows.find((x) => x.id === a.id)
   if (!row) return { error: `no adapter ${a.id}` }
+  let hidden: string[] = []          // its own aliases that stay testing when it goes live
   if (change.status !== undefined && change.status !== row.status) {
+    if (change.status === "live") {
+      const named = await http("/v1/lora/aliases", undefined, signal)
+      hidden = ownTestingAliases(a.id, list(obj(named.data).aliases) as AliasRow[], rows as unknown as Adapter[])
+    }
     const rest = keys.filter((k) => k !== "status").map((k) => `${k} ${String(change[k])}`)
     const what = `Mark adapter ${a.id} ${String(change.status)} (now ${String(row.status)})${rest.length ? `, and set ${rest.join(", ")}` : ""}.`
+      + (hidden.length ? ` Its own ${hidden.length === 1 ? "alias" : "aliases"} ${hidden.join(", ")} ${hidden.length === 1 ? "stays" : "stay"} testing, hidden from clients, unless made live too.` : "")
     if (!(await approve({ what, path: loraPath(a.id, "set"), body: change }))) return DECLINED
   }
   const r = await http(loraPath(a.id, "set"), change, signal)
   if (!r.ok) return bad(r)
-  const old = keep(row, keys)
+  const old = keep(row, keys), still = hidden.length ? { testing_aliases: hidden } : {}
   // 200: saved. 202: other bits, so the engine converts it first
-  if (r.status !== 202) return { ok: true, id: a.id, old, new: { ...old, ...keep(obj(r.data), keys) }, aliases: list(obj(r.data).aliases) }
+  if (r.status !== 202) return { ok: true, id: a.id, old, new: { ...old, ...keep(obj(r.data), keys) }, aliases: list(obj(r.data).aliases), ...still }
   const end = await follow(r.data, signal)
   if (end.state === "running") return { id: a.id, ...end }
   const after = end.state === "failed" ? undefined : (await library(signal)).rows.find((x) => x.id === a.id)
-  if (after?.bits === change.bits) return { ok: true, id: a.id, state: "done", old, new: keep(after!, keys) }
+  if (after?.bits === change.bits) return { ok: true, id: a.id, state: "done", old, new: keep(after!, keys), ...still }
   return { ok: false, id: a.id, state: "failed", error: end.error ?? "the bits did not change; the Models page shows what happened",
     ...(keys.length > 1 ? { message: "the other changes were saved; the bits stay as they were" } : {}) }
 }
