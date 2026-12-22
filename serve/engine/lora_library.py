@@ -57,6 +57,8 @@ CHECK_EVERY_S = 6 * 3600
 CHECK_WAIT_S = 120.0                         # an update or add that arrives during a revision check waits this long for it to end
 SHA40 = re.compile(r"[0-9a-f]{40}")
 CANARY_PROMPT = "Write two short sentences about the sea, then count from one to five in words."
+# asked in turn while the answers equal the base's: a mild adapter (a head-only language fix) can leave a plain English text as it is
+CANARY_MORE = ("Viết ba câu tiếng Việt về một buổi sáng mùa thu ở Hà Nội.", "Write a short Python function that merges two sorted lists.")
 CANARY_TOKENS = 64
 SKIP_AUTO = ("auto", "internal")
 LONG_ALIAS_SUFFIX = "-512k"
@@ -1306,8 +1308,11 @@ class LoraLibrary(Edits):
         if self._ask is None:
             raise RuntimeError("no canary: the library has no way to ask the model")
         step(f"canary on {alias}")
-        out, ref = self._ask(alias, CANARY_PROMPT), self._ask(base, CANARY_PROMPT)
-        why = judge_canary(ref, out, allow_same)
+        for prompt in (CANARY_PROMPT, *CANARY_MORE):
+            out, ref = self._ask(alias, prompt), self._ask(base, prompt)
+            why = judge_canary(ref, out, allow_same)
+            if why is None or judge_canary(ref, out, True) is not None:     # accepted, or refused for more than being the same
+                break
         if why:
             raise RuntimeError(f"canary failed: {why}")
 

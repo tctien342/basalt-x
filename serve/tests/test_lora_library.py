@@ -393,6 +393,24 @@ class Canary(unittest.TestCase):
         self.assertIn("equals the base", ll.judge_canary(ok, ok + "\n"))
         self.assertIsNone(ll.judge_canary(ok, ok, allow_same=True))
 
+    def test_canary_asks_more_while_the_answer_is_the_base_one(self):
+        def run(answers):               # (alias's answer, base's answer) per prompt
+            asked = []
+            def ask(alias, prompt):
+                asked.append((alias, prompt))
+                return answers[len({p for _, p in asked}) - 1][alias == "base"]
+            lib = ll.LoraLibrary.__new__(ll.LoraLibrary)
+            lib._ask = ask
+            lib._canary("a", "base", False, lambda text: None)
+            return len({p for _, p in asked})
+        same = ("The sea is calm.", "The sea is calm.")
+        self.assertEqual(run([("The sea is wide.", "The sea is calm.")]), 1)
+        self.assertEqual(run([same, ("Trời se lạnh.", "Trời trong xanh.")]), 2)
+        with self.assertRaisesRegex(RuntimeError, "equals the base"):
+            run([same] * 3)
+        with self.assertRaisesRegex(RuntimeError, "empty"):
+            run([("", "The sea is calm."), ("x", "y")])
+
 
 class MockEngine:
     """Speaks the LORA commands: bits in ADD order, INFO lora= kept as the real engine prints it."""
