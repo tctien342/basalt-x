@@ -17,7 +17,7 @@ from contextlib import closing
 from itertools import islice
 from pathlib import Path
 
-from serve import ROOT, aside, github, hf, prepare, tokens
+from serve import ROOT, aside, blocks, github, hf, prepare, tokens
 from serve.background import PAUSED
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
@@ -116,6 +116,7 @@ class TrainCenter:
 
     def summary(self, job: dict, reg: dict | None = None) -> dict:
         return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")}, "pack": is_pack(job),
+                "data": {"source": job["data"].get("source"), "rows": job["data"].get("rows"), "blocks": len(blocks.on(job["data"].get("script"))), "tests": len(job["testset"] or [])},
                 "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0],
                 **({"why": PAUSED} if job["state"] == "evaluating" and self.runner.background.held([self.runner.evaluation_cancel]) else {})}
 
@@ -301,7 +302,7 @@ class TrainCenter:
             job = self._pack_job(source)
             if job and self._begun(job):
                 raise Conflict(f"its pack is being trained already: the job is {job['state']}")
-            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"], **{k: got[k] for k in ("licence", "dataset", "script") if got.get(k)}}
+            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"], **{k: got[k] for k in ("licence", "dataset", "script", "fact_script") if got.get(k)}}
             if job and changed and {json.dumps(r, sort_keys=True) for r in st.read_lines(self.store.folder(job["id"]) / "data" / "train.jsonl")} == {json.dumps(r, sort_keys=True) for r in got["train"]}:
                 return None
             name, about, waits = name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", bool(job) and job["state"] == "queued"
@@ -317,7 +318,7 @@ class TrainCenter:
         packs, source = self._packs(), job["data"]["of"]
         reg, origin = self._registry(), {"type": "trained", "source": source, "version": job["data"]["of_version"], "job": job["id"], "run": v,
                                            **({"dataset": job["data"]["dataset"]} if job["data"].get("dataset") else {}),
-                                           **({"script": {k: s[k] for k in ("sha", "by")}} if (s := job["data"].get("script")) else {})}
+                                           **{key: {k: s[k] for k in ("sha", "by")} for key in ("script", "fact_script") if (s := job["data"].get(key))}}
         have = (reg.get("ple_packs") or {}).get(source)
         if have and any(x.get("origin") == origin for x in have["versions"]):
             return have
@@ -528,14 +529,16 @@ class TrainCenter:
                 if job["state"] == "queued":
                     raise Conflict("take the job out of the queue first")
                 keep = {n for s in sources for n in src.files_of(s)} | ({"written.jsonl"} if job["data"]["source"] == "mix" else set())
+                if job["data"]["source"] == "mix" and job["data"].get("script"):
+                    data["script"] = job["data"]["script"]          # the blocks over the whole set work on its new rows too
                 for old in (self.store.folder(job["id"]) / "data").glob("*"):
-                    if old.name not in keep:
+                    if old.name not in keep and old.is_file():
                         old.unlink()
                 self.store.update(job["id"], name=name, about=about, data=data, state="draft", why="",
                                   config=self._checked(spec.get("config"), job))
             if written is not None:
                 st.write_lines(self.store.folder(job["id"]) / "data" / "written.jsonl", written)
-            return self.prepare(job["id"], {"eval_share": share})
+            return self.prepare(job["id"], {"eval_share": share, **({"script": data["script"]} if data.get("script") else {})})
 
     def upload(self, ident: str, name: str, read, length: int) -> dict:
         """`read(n)` gives the request body; `length` is its size."""
@@ -616,8 +619,8 @@ class TrainCenter:
         if spec.get("script") is not None:
             try:
                 script = prepare.checked(spec["script"])
-                if source not in ("hf", "upload") or synthetic:
-                    raise data_mod.DataError("only for the rows of one dataset or file")
+                if source not in ("hf", "upload", "mix") or synthetic:
+                    raise data_mod.DataError("only for the rows of datasets or a file")
                 self.scripts.allowed(self.script_place({"job": ident})[0], script, job["data"].get("script"))
             except data_mod.DataError as exc:
                 errors["script"] = str(exc)
@@ -636,7 +639,7 @@ class TrainCenter:
                     data.update(data_mod.fetch_dataset(data, folder, self.python))
                     self.store.update(ident, data=data)
                 if source == "mix":
-                    return self._prepare_set(ident, job["config"], data, folder, limit, share)
+                    return self._prepare_set(ident, job["config"], data, folder, limit, share, script)
                 if not synthetic:
                     (folder / "synthetic.jsonl").unlink(missing_ok=True)
                 else:
@@ -648,7 +651,7 @@ class TrainCenter:
                     data.pop(key, None)
                 if script:
                     self.store.update(ident, why="the script is running")
-                    data.update(script=script, prepared=self._through(folder, script, limit))
+                    data.update(script=script, prepared=self._through(folder, script, limit, folder / "raw.jsonl"))
                 if (now := origin_mod.with_answers(data.get("origin"), data.get("prepared") or {})) is not None:
                     data["origin"] = now
                 got = self._split(folder, [folder / ("made.jsonl" if script else "raw.jsonl")], "synthetic.jsonl", job["config"], mapping=mapping, limit=limit, eval_share=share, made=bool(script))
@@ -658,16 +661,15 @@ class TrainCenter:
         self._background("preparing the data", ident, work, "draft")
         return self.summary(self.store.get(ident))
 
-    def _through(self, folder: Path, script: dict, limit: int) -> dict:
-        """The script over raw.jsonl into made.jsonl, up to `limit` rows that hold; what it did. Not again for the same script, rows and limit."""
-        raw = (folder / "raw.jsonl").stat()
-        of = [script["sha"], limit, raw.st_size, raw.st_mtime_ns]
+    def _through(self, folder: Path, script: dict, limit: int, raw: Path | list[Path], named: list[str] | None = None) -> dict:
+        """The script over `raw` into made.jsonl, up to `limit` rows that hold; what it did. Not again for the same script, rows and limit. `raw` with `named`: the files of a set and their datasets' names."""
+        of = [script["sha"], limit, *(x for p in (raw if named else [raw]) for x in (p.stat().st_size, p.stat().st_mtime_ns)), *(named or [])]
         if (done := st.read_json(folder / "made.json")) and done["of"] == of and (folder / "made.jsonl").is_file():
             return done["told"]
         tmp = folder / "made.jsonl.tmp"
         try:
             lent, served = self.scripts.lent(script, folder / "blocks")
-            told = aside.call("serve.train.sources:made", {"raw": str(folder / "raw.jsonl"), "out": str(tmp), "limit": limit, "lent": lent}, served)
+            told = aside.call("serve.train.sources:made", {"raw": [str(p) for p in raw] if named else str(raw), "out": str(tmp), "limit": limit, "lent": lent, "named": named}, served)
             os.replace(tmp, folder / "made.jsonl")
         finally:
             tmp.unlink(missing_ok=True)
@@ -701,18 +703,31 @@ class TrainCenter:
         data = self._job(str(place["job"]))["data"] if "job" in place else {**place, "source": "hf"}
         if data["source"] == "hf":
             return data_mod.sample(data, self.store.root / "staging", self.python), self._tried
+        if data["source"] == "mix":
+            return self._of_set(self.store.folder(place["job"]) / "data", data["sources"])
         raw = self.store.folder(place["job"]) / "data" / "raw.jsonl"
         if data["source"] != "upload" or not raw.is_file():
             raise Conflict("choose a dataset or upload a file first")
         with closing(st.iter_lines(raw)) as rows:
             return list(islice(rows, prepare.TRIED)), self._tried
 
+    def _of_set(self, folder: Path, sources: list[dict]) -> tuple[list[dict], object]:
+        """Some rows of each dataset of a set, and the check of what blocks over the whole set make."""
+        files, named, some = [folder / src.files_of(s)[0] for s in sources], src.names(sources), []
+        if not all(f.is_file() for f in files):
+            raise Conflict("its datasets are not read yet: prepare the set first")
+        each = -(-prepare.TRIED // len(files))
+        for file, name in zip(files, named):
+            with closing(src.merged([file], [name])) as rows:
+                some += islice(rows, each)
+        return some[:prepare.TRIED], lambda rows: self._tried(rows, lambda row: src.of_set(row, named))
+
     @staticmethod
-    def _tried(rows: list[dict]) -> dict:
+    def _tried(rows: list[dict], check=data_mod.made_messages) -> dict:
         dropped = {}
         for row in rows:
             try:
-                data_mod.made_messages(row)
+                check(row)
             except data_mod.DataError as exc:
                 dropped[str(exc)] = dropped.get(str(exc), 0) + 1
         kept = len(rows) - sum(dropped.values())
@@ -724,14 +739,26 @@ class TrainCenter:
         return {"data": data, "state": "ready" if usable else "draft", "why": "" if usable else "no usable rows",
                 "run": {"started": False}, "stage": "train", "progress": {}}      # new data: no old checkpoint fits
 
-    def _prepare_set(self, ident: str, config: dict, data: dict, folder: Path, limit: int, share: float) -> dict:
-        """The sources' rows, fetched one by one, then merged, checked and split together."""
+    def _prepare_set(self, ident: str, config: dict, data: dict, folder: Path, limit: int, share: float, script: dict | None) -> dict:
+        """The sources' rows, fetched one by one, then merged, through the blocks over the whole set, checked and split together."""
         sources, notes = [], []
         for n, source in enumerate(data["sources"], 1):
             self.store.update(ident, why=f"reading source {n} of {len(data['sources'])}: {source['repo']}")
             sources.append({**source, **src.fetch(source, folder, self.python, self.scripts)})
+        files, told = [folder / src.files_of(s)[0] for s in sources], {}
+        for key in ("script", "prepared"):
+            data.pop(key, None)
+        if script:
+            self.store.update(ident, why="the script is running")
+            told = self._through(folder, script, limit, files, src.names(sources))
+            data.update(script=script, prepared=told)
+            files = [folder / "made.jsonl"]
+        for source in sources:
+            own = (source.get("origin") or {}).get("script", []) if source.get("script") else []         # models that its own blocks asked
+            if (now := origin_mod.with_answers(source.get("origin"), told)) is not None and ((told.get("asked") or {}).get("rows") or not own):
+                source["origin"] = {**now, "script": [*own, *(m for m in now["script"] if m not in own)]} if own else now
         self.store.update(ident, why="preparing the data")
-        got = self._split(folder, [folder / src.files_of(s)[0] for s in sources], "written.jsonl", config, mapping={"messages": "messages"}, limit=limit, eval_share=share, tag="source", made=True)
+        got = self._split(folder, files, "written.jsonl", config, mapping={"messages": "messages"}, limit=limit, eval_share=share, tag="source", made=True)
         counts = got.pop("by_source")
         for i, source in enumerate(sources):
             source.update(counts.get(str(i)) or {"train": 0, "eval": 0})

@@ -1,5 +1,5 @@
 /** All facts found in a source, by what becomes of them, for the owner to pin, put right or drop. Changes count from the next writing on. */
-import { useState } from "react"
+import { useEffect, useState } from "react"
 
 import { api } from "@/api/client"
 import { Badge } from "@/components/ui/badge"
@@ -17,7 +17,7 @@ import { byText, type FactRow, type FactsAnswer, type FactState, type SourceDeta
 
 const STATES: { value: FactState; label: string; about: string }[] = [
   { value: "in", label: "In the pack", about: "Best first. A pinned fact is taken in before all others." },
-  { value: "look", label: "To look at", about: "The writer and the checker disagree, or two facts contradict each other. None of these is trained until you say that it holds." },
+  { value: "look", label: "To look at", about: "The writer and the checker disagree, two facts contradict each other, or no questions could be written for one. None of these is trained until you say that it holds." },
   { value: "refused", label: "Refused", about: "The model that is to learn them found these not worth learning, or not true by themselves. Say of one that it holds, and it goes into the pack." },
   { value: "weak", label: "Weak name", about: "The model does not know these, but a pack would not find them reliably: it wakes at the name a fact is about. A name must be long enough, must not stand all over the pages, and holds one fact. Pin one to train it all the same." },
   { value: "left", label: "Did not fit", about: "Good facts for which there was no room, best first." },
@@ -28,8 +28,14 @@ const STATES: { value: FactState; label: string; about: string }[] = [
 const STEP = 100         // as many as the server gives at once
 
 export function FactList({ source: s, run }: { source: SourceDetail; run: ReturnType<typeof useDo>["run"] }) {
-  const [state, setState] = useState<FactState>("in"), [start, setStart] = useState(0), [editing, setEditing] = useState<FactRow | null>(null)
+  const [picked, setState] = useState<FactState | null>(null), [start, setStart] = useState(0), [editing, setEditing] = useState<FactRow | null>(null)
+  // none for the pack: the tab with the most of them tells why
+  const l = s.learnt, why = ([["weak", l?.weak], ["refused", l?.refused], ["known", l?.known], ["look", l?.out]] as const).reduce((a, x) => ((x[1] ?? 0) > (a[1] ?? 0) ? x : a))
+  const state: FactState = picked ?? (l?.facts || !why[1] ? "in" : why[0])
   const feed = usePoll(`knowledge-facts-${s.id}`, async () => (await api.knowledge.facts(s.id, state, start)) as FactsAnswer, { key: `${state}-${start}-${s.learnt?.at ?? 0}`, intervalMs: 60_000 })
+  // the list opens where facts are, whatever the text was written from
+  const some = feed.data?.counts, most = some && !picked && !some[state] ? STATES.reduce((a, x) => ((some[x.value] ?? 0) > (some[a] ?? 0) ? x.value : a), state) : state
+  useEffect(() => { if (most !== state) setState(most) }, [most, state])
   if (!s.learnt?.v || s.writing) return null
   const { counts = {}, facts = [] } = feed.data ?? {}, total = counts[state] ?? 0, here = STATES.find((x) => x.value === state)!
   const change = async (f: FactRow, what: string, body: Record<string, unknown>, done: string) => { await run(what, () => api.knowledge.act(s.id, "fact", { sha: f.sha, ident: f.ident, ...body }), done); feed.refresh() }

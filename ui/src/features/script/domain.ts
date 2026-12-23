@@ -2,7 +2,8 @@
 import { duration, int, tokens } from "@/lib/format"
 
 /** What the rows are for, and of which source, job or dataset. */
-export interface Place { for: "pack" | "lora"; source?: string; job?: string; repo?: string; config?: string; split?: string }
+/** `at`: behind the facts that a model picked from a source, not before them. */
+export interface Place { for: "pack" | "lora"; at?: "facts"; source?: string; job?: string; repo?: string; config?: string; split?: string }
 /** `batch`: rows that a block with prepare_rows(rows) gets at a time, 0: all. `asks`: of a block that asks a model, how often a row and all rows may. */
 export interface Block { id: string; name: string; text: string; sha?: string; workers: number; batch?: number; asks?: { row: number; run: number }; off?: boolean }
 /** `read`: rows taken from the source at most. */
@@ -37,7 +38,8 @@ export interface Ready { blocks: ReadyBlock[]; flows: Flow[] }
 
 export const BLOCKS_MAX = 20
 
-export const RETURNS: Record<Place["for"], string> = {
+export const RETURNS: Record<Place["for"] | NonNullable<Place["at"]>, string> = {
+  facts: "Each row is a fact that a model picked from the source. Give it back as it is, change its fact, answer, subject or question, or leave it out. Keep its id, by which it is found again. Its line on the page must still bear it out, and it is sorted and checked like the others.",
   pack: "At the end a finished fact has subject and answer, and a question with the subject in it or a sentence as fact. Anything longer has text and, if wanted, title, and a model picks the facts from it.",
   lora: "At the end each row has messages (role and content) or text.",
 }
@@ -170,9 +172,9 @@ export function fitted(text: string, rows: Row[], made = ""): string {
 export function startBlock(of: Place["for"], columns: Partial<Record<string, string>>): Omit<Block, "id">[] {
   const q = (name?: string) => JSON.stringify(name), sq = (name = "") => `'${name.replace(/[\\']/g, "\\$&")}'`, c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
   if (c.messages) return c.messages === "messages" ? [] : block(of === "lora" ? "Make chats" : "Make facts", `    return {**row, "messages": row[${q(c.messages)}]}\n`)
-  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}]}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
+  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}] or ''}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
   const pairs = (["subject", "relation", "question", "answer", "title", "text"] as const).filter((k) => c[k] && c[k] !== k)
   if (!pairs.length && !c.relation) return []
-  if (c.relation && !c.question) return block("Make facts", `    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
+  if (c.relation && !c.question) return block("Make facts", `    if not row[${q(c.subject)}] or not row[${q(c.relation)}]:\n        return None\n    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
   return block(c.text ? "Make texts" : "Make facts", `    return {**row, ${pairs.filter((k) => k !== "relation").map((k) => `"${k}": row[${q(c[k])}]`).join(", ")}}\n`)
 }

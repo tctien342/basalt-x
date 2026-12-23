@@ -239,8 +239,8 @@ export interface Api {
     try(body: Record<string, unknown>): Promise<unknown>
     /** A block of the script in use runs again. */
     again(body: Record<string, unknown>): Promise<unknown>
-    /** The ready-made blocks and the flows kept under a name, for "pack" or "lora"; the next two answer with the same. */
-    ready(kind: string): Promise<unknown>
+    /** The ready-made blocks and the flows kept under a name, for {for: "pack" | "lora", at?}; the next two answer with the same. */
+    ready(place: { for: string; at?: string }): Promise<unknown>
     saveFlow(body: Record<string, unknown>): Promise<unknown>
     dropFlow(body: Record<string, unknown>): Promise<unknown>
   }
@@ -534,7 +534,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       write: (body) => post(url.scripts.draft(), body),
       try: (body) => post(url.scripts.try(), body),
       again: (body) => post(url.scripts.again(), body),
-      ready: (kind) => get(url.scripts.ready(kind)),
+      ready: (place) => get(url.scripts.ready(place)),
       saveFlow: (body) => post(url.scripts.flows(), body),
       dropFlow: (body) => post(url.scripts.dropFlow(), body),
     },

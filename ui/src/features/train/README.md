@@ -5,6 +5,7 @@ LoRA training on the machine itself, as a fourth view of the Models page: `/mode
 the run, its loss, versions and reports). The server side is `serve/train`; a server without `/v1/train` gets an empty state.
 
 - `domain.ts`: the server's shapes and everything without React (states and their actions, the settings in words, chart rows).
+- The page of a job begins with its way (`wayOf`; in the list in small, `shortWay`), each stage leading to a part that is there. While it runs the run stands first, after it the version with its test and *Publish*.
 - `List.tsx` jobs and queue, `Setup.tsx` + `DataStep.tsx` (columns, or a script: `features/script`) + `TestStep.tsx` the five steps, `Job.tsx` the run,
   `Versions.tsx` test reports, publish and roll back. `Beside.tsx` is shown on the packs page: what training a pack does while somebody chats, with the
   server's texts (`server_settings`), nothing on a server that sends none; its `Prepares` is in the night queue's panel: when data are prepared by themselves. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.

@@ -17,7 +17,7 @@ import { JobState, useAct, useOverview } from "./bits"
 import { DataStep } from "./DataStep"
 import {
   canSetUp, changesOf, fieldErrors, flatConfig, fromText, loss, partsText, planText, promptText, settingsText,
-  type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig,
+  type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig, toOwn,
 } from "./domain"
 import { TestStep } from "./TestStep"
 import { useUnsaved } from "./unsaved"
@@ -229,7 +229,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
       <div className="mt-3"><PlanView plan={job.plan} /></div>
       <p className="mt-3 text-sm text-pretty text-fg-3">
         It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it, which took 23 to 93 seconds when measured: training pauses, and goes on once the engine has been idle again.
-        {night ? ` Queued jobs start between ${night.start} and ${night.end} (${night.tz}).${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
+        {night ? ` Queued jobs start between ${toOwn(night.start, night.tz)} and ${toOwn(night.end, night.tz)} your time.${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
       </p>
       {ready ? null : <p className="mt-2 text-sm text-warn">{job.state === "preparing" ? "The job is still preparing." : "Prepare the data before it can start."}</p>}
       <div className="mt-3 flex flex-wrap justify-end gap-2 pr-14 md:pr-0">

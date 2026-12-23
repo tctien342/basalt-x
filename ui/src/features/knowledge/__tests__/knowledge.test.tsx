@@ -1,4 +1,5 @@
 /** The Knowledge view against a fake fetch: what it says of a source, and what it sends. */
+import { toOwn } from "@/features/train/domain"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
@@ -8,6 +9,8 @@ import { FOLLOW, runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
 import ModelsPage from "@/features/models"
 import { chosenText, foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
+import { stepOf } from "../due"
+import type { Pack } from "../packData"
 
 const NOW = Date.now() / 1000
 const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
@@ -55,8 +58,7 @@ describe("training a pack", () => {
   const learnt = { v: 2, at: NOW, facts: 40, weak: 12, pages: 2, of: 2, rows: 500, test: {}, languages: ["en"], error: null }
   it("says how much, how long and that the engine is off, before it starts", async () => {
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null } })])
-    await click(await screen.findByRole("button", { name: "Train a pack" }))
-    const says = screen.getByRole("dialog").textContent
+    const says = (await screen.findByRole("button", { name: "Start training" })).closest("section")!.textContent
     for (const part of ["40, each found by its own name", "12 more are left out", "has not been measured here", "The engine is off", "switched off everywhere"]) expect(says).toContain(part)
     expect(writes).toEqual([])
     await click(button("Start training"))
@@ -64,21 +66,19 @@ describe("training a pack", () => {
   })
   it("says that the engine goes on answering when it lends a card", async () => {
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, beside: true } })])
-    await click(await screen.findByRole("button", { name: "Train a pack" }))
-    expect(screen.getByRole("dialog").textContent).toContain("The engine goes on answering")
+    expect((await screen.findByRole("button", { name: "Start training" })).closest("section")!.textContent).toContain("The engine goes on answering")
     expect(screen.queryByText(/The engine is off/)).toBeNull()
   })
   it("puts it into the night queue, and says when that is", async () => {
     const night = { start: "23:00", end: "07:00", tz: "Asia/Ho_Chi_Minh", enabled: false }
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, night } })])
-    await click(await screen.findByRole("button", { name: "Train a pack" }))
-    expect(screen.getByRole("dialog").textContent).toContain("Between 23:00 and 07:00 (Asia/Ho_Chi_Minh), before the adapters.")
-    expect(screen.getByRole("dialog").textContent).toContain("The night queue is off at the moment")
+    expect((await screen.findByRole("button", { name: "Start training" })).closest("section")!.textContent).toContain(`Between ${toOwn("23:00", night.tz)} and ${toOwn("07:00", night.tz)} your time, before the adapters.`)
+    expect(button("Start training").closest("section")!.textContent).toContain("The night queue is off at the moment")
     await click(button("Tonight"))
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/train", body: { night: true } }])
     cleanup()
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: { id: "t1", state: "queued", mode: "night" }, why: null, night } })])
-    expect((await screen.findByText(/Its pack is in the night queue/)).textContent).toContain("show the training")
+    expect(await screen.findByText(/Its pack is in the night queue/)).toBeDefined()
   })
   it("trains it again by night only when the owner says so", async () => {
     const learn = { languages: ["en"], facts: 40, night: true, subject: "Next.js" }, pack = { seconds: null, job: null, why: null }
@@ -92,26 +92,25 @@ describe("training a pack", () => {
     expect(await screen.findByText(/nothing starts by itself/)).toBeDefined()
     cleanup()
     open("/models/knowledge/next", [source({ learn, learnt, pack })])                       // an older server
-    await screen.findByRole("button", { name: "Train a pack" })
+    await screen.findByRole("button", { name: "Start training" })
     expect(screen.queryByRole("switch")).toBeNull()
   })
   it("does not promise the number of a text written before weak names were left out", async () => {
     open("/models/knowledge/next", [source({ learnt: { ...learnt, weak: undefined }, pack: { seconds: null, job: null, why: null } })])
-    await click(await screen.findByRole("button", { name: "Train a pack" }))
-    expect(screen.getByRole("dialog").textContent).toContain("At most 40")
+    expect((await screen.findByRole("button", { name: "Start training" })).closest("section")!.textContent).toContain("At most 40")
   })
   it("offers it once, and only where it can be done", async () => {
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: 900, job: { id: "t1", state: "running" }, why: null } })])
-    expect((await screen.findByRole("link", { name: "show the training" })).getAttribute("href")).toBe("/models/training/t1")
-    expect(screen.queryByRole("button", { name: "Train a pack" })).toBeNull()
+    expect((await screen.findByRole("link", { name: "Show the training" })).getAttribute("href")).toBe("/models/training/t1")
+    expect(screen.queryByRole("button", { name: "Start training" })).toBeNull()
     cleanup()
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: { id: "t1", state: "failed", why: "the model knows every fact" }, why: null } })])
     expect(await screen.findByText(/the model knows every fact/)).toBeDefined()
-    expect(button("Train a pack").disabled).toBe(false)
+    expect(button("Start training").disabled).toBe(false)
     cleanup()
     open("/models/knowledge/next", [source({ learnt, pack: null })])
-    await screen.findByRole("button", { name: "Write learning text" })
-    expect(screen.queryByRole("button", { name: "Train a pack" })).toBeNull()
+    await screen.findByRole("button", { name: "Write again" })
+    expect(screen.queryByRole("button", { name: "Start training" })).toBeNull()
   })
 })
 
@@ -196,7 +195,7 @@ describe("knowledge view", () => {
     expect(await screen.findByText("7 of 10 rows read were taken. Left out: 3 because the same row again.")).toBeDefined()
     for (const text of ["abcdef01", "default, train, at most 1,000 rows", "question: question, answer: answer", "origin unknown: its card does not say how it was made"]) expect(screen.getByText(text)).toBeDefined()
     expect(screen.getByLabelText("Read it again")).toBeDefined()
-    await click(button("Write learning text"))
+    await click(button("Settings"))
     expect(within(await screen.findByRole("dialog")).queryByLabelText("Name of the subject")).toBeNull()                    // each row has a name of its own
   })
   it("adds a dataset with the owner's script instead of columns", async () => {
@@ -255,7 +254,7 @@ describe("knowledge view", () => {
     const script = { blocks: [{ id: "b1", name: "", text: "x", workers: 8 }, { id: "b2", name: "", text: "y", workers: 8, off: true }], sha: "s" }
     open("/models/knowledge/next", [source({ script, prepared: { sha: "s", in: 20, out: 18, left_out: 2, failed: 0, errors: [] }, pages: 20, learnt: { v: 1, at: 1, facts: 40, found: 90, rows: 500, error: null }, writing: { step: "wordings", done: 3, total: 40, facts: 40, why: "" } })])
     const way = await screen.findByRole("navigation", { name: "From the source to its use" })
-    expect(within(way).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["Pages20 pages", "Blocks1 block, 18 out", "Facts90 found", "Sieve40 worth learning", "Sentences3 of 40", "Trainingnot trained yet", "In useno pack yet"])
+    expect(within(way).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["Pages20 pages", "Blocks1 block, 18 out", "Facts90 found", "Fact blocksnone, facts go on as they are", "Sieve40 worth learning", "Sentences3 of 40", "Trainingnot trained yet", "In useno pack yet"])
     reads["/v1/scripts?for=pack&source=next"] = { version: 0, blocks: [], sha: "", last: null, kept: null, problem: null, workers: { min: 1, max: 9, default: 8 }, batch: { min: 0, max: 9, default: 0 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 9, default: 9 } } }
     await click(within(way).getByRole("button", { name: /^Blocks/ }))
     expect(await screen.findByRole("dialog", { name: "Prepare the rows" })).toBeDefined()
@@ -311,10 +310,32 @@ describe("knowledge view", () => {
     await waitFor(() => expect(reader.textContent).toContain("Run it."))
     expect(reader.querySelector("img")).toBeNull()
   })
+  it("puts the step that is due first, and starts it with one click", async () => {
+    const learn = { languages: ["en"], facts: 20, night: true, subject: "Next.js", wordings: 8 }, learnt = { v: 1, at: 100, facts: 10, seconds: 60, found: 12, refused: 2, error: null }
+    open("/models/knowledge/next", [source({ version: 1 }), source({ id: "other", learnt })])
+    expect((await screen.findByText(/going by the 1 text written here before/)).textContent).toContain("30 min")     // 6 s a fact, 300 at most
+    await click(button("Write learning text"))
+    expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/write", body: { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 } }])
+    const pack = (at?: number, used_by: { alias: string; on: boolean }[] = []): Pack => ({ status: "live", version: 1, digest: "d", rows: 1, bytes: 1, origin: { type: "trained", source: "next", version: 1 }, versions: [{ version: 1, digest: "d", rows: 1, added_at: at }], used_by })
+    const s = source({ version: 1, learn, learnt, pack: { seconds: null, job: null, why: null } })
+    expect([stepOf(source({ version: 0, state: "checking" })), stepOf(source({ version: 0 })), stepOf(s), stepOf(s, pack(200)), stepOf(s, pack(50)), stepOf(s, pack(200, [{ alias: "a", on: true }])), stepOf({ ...s, version: 2 }, pack(200)), stepOf({ ...s, learnt: { ...learnt, facts: 0 } }), stepOf({ ...s, pack: { ...s.pack!, job: { id: "t", state: "running" } } })])
+      .toEqual(["read", "empty", "train", "use", "train", "used", "write", "none", "training"])
+  })
+  it("has the text written again after its blocks changed, before a pack is trained", async () => {
+    const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }, blocks = { sha: "a", in: 2, changed: 0, left_out: 0, failed: 0 }, chain = (sha: string) => ({ blocks: [], sha })
+    const learnt = { v: 2, at: 100, facts: 2, error: null }, s = source({ learn, learnt, pack: { seconds: null, job: null, why: null } })
+    expect([stepOf({ ...s, fact_script: chain("a") }), stepOf({ ...s, fact_script: chain("a"), learnt: { ...learnt, blocks } }), stepOf({ ...s, fact_script: chain("b"), learnt: { ...learnt, blocks } }), stepOf({ ...s, learnt: { ...learnt, blocks } }), stepOf({ ...s, learnt: { ...learnt, blocks: { ...blocks, sha: "" } } })])
+      .toEqual(["write", "train", "write", "write", "train"])
+    open("/models/knowledge/next", [{ ...s, fact_script: chain("b"), learnt: { ...learnt, blocks } }])
+    expect(await screen.findByText("Your blocks changed: write the learning text again")).toBeDefined()
+    expect(button("Write again")).toBeDefined()
+    expect(screen.queryByRole("button", { name: "Start training" })).toBeNull()
+  })
   it("says what is written by itself, why it waits, and leaves it", async () => {
     const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }
     open("/models/knowledge/next", [source({ learn, waits: "waiting for the engine to be idle for 10 min" })])
-    expect(await screen.findByText("Will be written by itself, with at most 300 facts, 8 questions a fact, in English: waiting for the engine to be idle for 10 min.")).toBeDefined()
+    expect(await screen.findByText("Will be written by itself: waiting for the engine to be idle for 10 min.")).toBeDefined()
+    expect(screen.getByText("At most 300 facts, 8 questions a fact, in English")).toBeDefined()
     expect(button("Write learning text")).toBeDefined()                          // with another choice, at once
     await click(button("Not now"))
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/stop", body: {} }])
@@ -327,7 +348,7 @@ describe("knowledge view", () => {
   it("has the learning text written and shows the facts of a page", async () => {
     reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: [{ fact: "It is fast.", why: "it names no line of the page" }], model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", old: "5 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
     open("/models/knowledge/next", [source()])
-    await click(await screen.findByRole("button", { name: "Write learning text" }))
+    await click(await screen.findByRole("button", { name: "Settings" }))
     const box = within(await screen.findByRole("dialog"))
     expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])          // taught in English, written again after a change
     await click(box.getByLabelText("Vietnamese"))
@@ -370,7 +391,7 @@ describe("what goes into the pack", () => {
     await screen.findByText("130 facts found: 30 did not fit.")
     screen.getByText("Fonts, Local fonts: 30 facts")
     screen.getByText(/1 reply could not be used/)
-    await click(button("Write learning text"))
+    await click(button("Write again"))
     const field = await screen.findByLabelText("Questions a fact") as HTMLInputElement
     expect(field.value).toBe("8")
     fireEvent.change(field, { target: { value: "11" } })
