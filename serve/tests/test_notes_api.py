@@ -13,7 +13,7 @@ import unittest
 from unittest import mock
 from urllib.parse import quote
 
-from serve import ROOT, background, dream, notes
+from serve import ROOT, background, dream, notes, notes_api
 from serve.background import Background
 from serve.handler import serve
 from serve.tests.test_dream import DAY, NIGHT, Fake, item, make, quiet, seeded
@@ -190,6 +190,54 @@ class SortAndNear(unittest.TestCase):
             self.assertEqual([n["near"] for n in s.listing()["notes"]], [None, None, None])
         finally:
             notes.NEAR_DOTS = old
+
+    def test_around_is_the_closest_live_notes_of_any_category_and_nothing_without_a_vector(self):
+        emb = Embed()
+        s = store(emb)
+        put_all(s, [TWELVE, FACTS[1]], "ops")
+        put_all(s, [NEAR], "misc")
+        gone, = put_all(s, [twin("y")], "ops")
+        ui(s, [{"op": "delete", "id": gone, "why": "x"}])
+        got = s.around("ops#1")
+        self.assertEqual([n["id"] for n in got], ["misc#3", "ops#2"])                    # closest first, the deleted one never
+        self.assertEqual({k: got[0][k] for k in ("category", "title", "kind")},
+                         {k: s.note("misc#3")[k] for k in ("category", "title", "kind")})
+        self.assertGreater(got[0]["score"], got[1]["score"])
+        self.assertEqual((s.around(gone), s.around("ops#99")), ([], []))
+        put_all(s, [f"subject{n} thing{n} place{n}" for n in range(notes.AROUND + 2)], "misc")
+        self.assertEqual(len(s.around("ops#1")), notes.AROUND)
+        with s._txn() as db:
+            db.execute("UPDATE notes SET model = 'old' WHERE id = 2")
+        self.assertEqual(s.around("ops#2"), [])                                       # alone in its embed model
+        emb.fail = True
+        bare, = put_all(s, ["w01 w02 without a vector"], "ops")
+        self.assertEqual(s.around(bare), [])
+        self.assertNotIn(bare, [n["id"] for n in s.around("ops#1")])
+
+    def test_around_reads_the_vectors_once_per_change_and_calls_no_model(self):
+        emb = Embed()
+        s = store(emb)
+        put_all(s, [TWELVE, NEAR], "ops")
+        calls, stamp = len(emb.calls), s.stamp()
+        s.around("ops#1")
+        read = s._vec_cache[1]
+        s.around("ops#2")
+        self.assertIs(s._vec_cache[1], read)
+        self.assertEqual((len(emb.calls), s.stamp(), rows(s, "SELECT SUM(hits) FROM notes")), (calls, stamp, [(0,)]))
+        ui(s, [{"op": "edit", "id": "ops#2", "title": "Renamed"}])
+        self.assertEqual(s.around("ops#1")[0]["title"], "Renamed")
+
+    def test_around_is_in_the_pages_answer_alone(self):
+        svc, _ = service(["ok"])
+        svc.notes = s = store()
+        put_all(s, [TWELVE, NEAR], "ops")
+        plain, tool = s.note("ops#1"), json.dumps(s.get(ids=["ops#1"], queries=["w01"], count_hits=False))
+        status, page = notes_api.get(svc, "/notes/note", {"id": ["ops#1"]})
+        self.assertEqual((status, page), (200, {**plain, "around": s.around("ops#1")}))
+        self.assertNotIn("around", plain)
+        self.assertEqual(json.dumps(s.get(ids=["ops#1"], queries=["w01"], count_hits=False)), tool)  # what get_note reads
+        self.assertNotIn("around", tool)
+        self.assertNotIn("around", json.dumps(notes_api.get(svc, "/notes/list", {"q": ["w01"]})))
 
     def test_near_is_cached_by_the_stamp_and_follows_a_write(self):
         s = store()

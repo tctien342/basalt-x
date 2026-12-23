@@ -130,7 +130,7 @@ export interface Stage {
   /** `none`: this request had or has no such stage. */
   state: "done" | "now" | "next" | "none"
   seconds: number | null
-  /** The page came to it late: it was this long at most. */
+  /** The page did not see it begin: it was this long at most. */
   upTo?: boolean
   /** 0..1 of the prompt, while it is read. */
   part: number | null
@@ -149,28 +149,47 @@ const writes = (r: Rec, slot?: SlotRow) => r.state === "generating" || (r.state 
 const stageAt = (r: Rec, slot?: SlotRow): number => (writes(r, slot) ? (r.reasoning && !r.output && !r.tool_calls?.length ? 2 : 3) : slot?.state === "prefill" ? 1 : 0)
 
 /** What the page saw of a running request, in seconds after its start. The engine says how long a stage took only when the request is over. */
-export interface Seen { at: number; /** When its prompt began to be read, and its answer to be written. */ read?: Mark; wrote?: Mark }
-interface Mark { s: number; /** It was so already when the page first looked. */ late: boolean }
-
-export function watch(before: Seen | undefined, r: Rec, slot: SlotRow | undefined, now: number): Seen | undefined {
-  if (!isLive(r)) return before
-  const at = Math.max(before?.at ?? 0, stageAt(r, slot)), mark = { s: took(r, now), late: !before }
-  return { at, read: before?.read ?? (at >= 1 ? mark : undefined), wrote: before?.wrote ?? (at >= 3 ? mark : undefined) }
+export interface Seen {
+  at: number
+  /** The last look that could tell. */
+  look: number
+  /** This look could tell whether it waits or is read: only the slots say so. */
+  known: boolean
+  /** When its prompt began to be read, and its answer to be written. */
+  read?: Mark
+  wrote?: Mark
 }
+/** It began after the look at `after` (0: no look before) and not later than the one at `s`. */
+interface Mark { after: number; s: number }
+/** Two looks this close together count as having seen what began between them. */
+const CLOSE = 2
+
+export function watch(before: Seen | undefined, r: Rec, slot: SlotRow | undefined, now: number, known: boolean): Seen | undefined {
+  if (!isLive(r)) return before
+  const at = Math.max(before?.at ?? 0, stageAt(r, slot)), s = took(r, now), mark = { after: before?.look ?? 0, s }
+  return { at, known, look: known || at > 1 ? s : mark.after, read: before?.read ?? (at >= 1 ? mark : undefined), wrote: before?.wrote ?? (at >= 3 ? mark : undefined) }
+}
+
+const sawBegin = (m: Mark) => m.after > 0 && m.s - m.after <= CLOSE
+/** How long from a begin until `to`: to one look where the page saw it, else (or under a second) the most it can have been. */
+function since(m: Mark | undefined, to: number | null | undefined): Partial<Stage> {
+  if (!m || !isNum(to)) return {}
+  return sawBegin(m) && to - m.s >= 1 ? { seconds: to - m.s } : { seconds: Math.max(0, to - m.after), upTo: true }
+}
+/** How long from `from` until a begin. */
+const until = (from: number, m: Mark | undefined, most = Infinity): Partial<Stage> => (m ? { seconds: Math.max(0, Math.min(m.s, most) - from), upTo: !sawBegin(m) } : {})
 
 /** The four stages of a request. A finished one has the engine's times; it does not measure thinking and writing apart, so these two have tokens then. */
 export function journey(r: Rec, slot: SlotRow | undefined, now: number, seen?: Seen): Stage[] {
   const c = counts(r), live = isLive(r), { waited, read } = before(r), said = !!r.output || !!r.tool_calls?.length
-  const at = live ? stageAt(r, slot) : 4, total = took(r, now), first = r.first_token_s
+  const at = live ? Math.max(stageAt(r, slot), seen?.at ?? 0) : 4, total = took(r, now), first = r.first_token_s
   const thought = !!r.reasoning || !!c.thinking
   const stage = (i: number, key: Stage["key"], more: Partial<Stage>): Stage => ({ key, state: i < at ? "done" : i === at ? "now" : "next", seconds: null, part: null, tokens: null, ...more })
-  /** From one moment to the next; without the second it still goes on. Whoever came late knows only the most it can have been. */
-  const span = (from: Mark | undefined, to: number | null | undefined): Partial<Stage> => (from && isNum(to) ? { seconds: Math.max(0, to - (from.late ? 0 : from.s)), upTo: from.late } : {})
   const list = live ? [
-    stage(0, "waiting", at === 0 ? { seconds: total } : seen?.read ? { seconds: Math.min(seen.read.s, first ?? Infinity), upTo: seen.read.late } : {}),
-    stage(1, "reading", { ...span(seen?.read, at === 1 ? total : first), part: at === 1 && slot?.prompt_tokens ? Math.min(1, (slot.prefill_done ?? 0) / slot.prompt_tokens) : null }),
-    stage(2, "thinking", isNum(first) ? (at === 2 ? { seconds: total - first } : seen?.wrote ? { seconds: Math.max(0, seen.wrote.s - first), upTo: seen.wrote.late } : {}) : {}),
-    stage(3, "writing", at === 3 && isNum(first) ? (thought ? (seen?.wrote && !seen.wrote.late ? { seconds: total - seen.wrote.s } : {}) : { seconds: total - first }) : {}),
+    stage(0, "waiting", at > 0 ? until(0, seen?.read, first ?? undefined) : seen?.known === false ? {} : { seconds: total }),
+    stage(1, "reading", { ...since(seen?.read, at === 1 ? total : first), part: at === 1 && slot?.prompt_tokens ? Math.min(1, (slot.prefill_done ?? 0) / slot.prompt_tokens) : null }),
+    stage(2, "thinking", isNum(first) ? (at === 2 ? { seconds: total - first } : until(first, seen?.wrote)) : {}),
+    stage(3, "writing", at === 3 && isNum(first) ? (thought ? since(seen?.wrote, total) : { seconds: total - first }) : {}),
   ] : [
     stage(0, "waiting", { seconds: waited }),
     stage(1, "reading", { seconds: read }),

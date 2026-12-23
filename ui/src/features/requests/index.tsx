@@ -16,6 +16,7 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
+import { FirstRequest } from "@/features/overview/first"
 import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
@@ -26,6 +27,9 @@ import { Reader } from "./Reader"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 const KEYS: [string, string][] = [["j  k", "Next or previous request"], ["1 – 4", "Conversation, tools, raw request, raw response"], ["c", "Copy what is shown"], ["/", "Filter the list"], ["Esc", "Back to the list on a phone"]]
+
+/** Slots older than this (ms) say nothing about now: the stream sends them every second, and stands still in a hidden tab. */
+const FRESH = 2500
 
 /** The list's answer for one id; `rec` is null when the engine no longer keeps it. */
 interface Detail { id: string; rec: Rec | null; seen?: Seen }
@@ -54,13 +58,13 @@ export default function RequestsPage() {
     if (wide && !id && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true })
   }, [wide, id, newest, navigate, location.search])
 
-  const last = useRef<Detail | null>(null), rows = useRef(slots)
-  useEffect(() => { rows.current = slots }, [slots])
+  const last = useRef<Detail | null>(null), rows = useRef<{ slots?: SlotRow[]; at: number }>({ at: 0 })
+  useEffect(() => { rows.current = { slots, at: Date.now() } }, [slots])
   const detail = usePoll<Detail>("request", async () => {
-    const rid = id as string
+    const rid = id as string, { slots: now, at } = rows.current
     try {
       const rec = (await api.monitorDetail(rid)) as Rec | null, seen = last.current?.id === rid ? last.current.seen : undefined
-      last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, rows.current), Date.now() / 1000) : undefined }
+      last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, now), Date.now() / 1000, !!now && Date.now() - at < FRESH) : undefined }
     }
     catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: rid, rec: null } }
     return last.current
@@ -104,6 +108,8 @@ export default function RequestsPage() {
     toast("List cleared")
   }
 
+  // nothing was asked yet: how to ask stands in the reader's place, on a phone in the list's
+  const first = feed.data && !all.length && !id && base ? <FirstRequest model={base} className="min-h-0" /> : null
   const offline = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
@@ -114,7 +120,7 @@ export default function RequestsPage() {
         {wide || !id ? <Button disabled={!finished} onClick={() => setClearing(true)}>Clear list</Button> : null}
       </>}>
       <div className="grid h-full min-h-0 grid-cols-1 grid-rows-1 gap-4 md:grid-cols-[18.5rem_minmax(0,1fr)] lg:grid-cols-[23.75rem_minmax(0,1fr)]">
-        {wide || !id ? (
+        {first && !wide ? first : wide || !id ? (
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
               <SearchInput id="request-filter" label="Filter by question, model or id" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -143,7 +149,7 @@ export default function RequestsPage() {
             ) : <Empty title="No requests yet">Calls to the API appear here as they happen.</Empty>}
           </Panel>
         ) : null}
-        {wide || id ? (
+        {first && wide ? first : wide || id ? (
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
             {!wide ? <div className="flex items-center justify-between border-b border-line py-1 pr-4 pl-2">
               <Button variant="ghost" onClick={back}><IconArrowLeft />All requests</Button>
