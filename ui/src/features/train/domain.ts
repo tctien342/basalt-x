@@ -1,5 +1,6 @@
 /** Training jobs as the pages read and write them (the server's /v1/train). No React here. */
-import type { Counts, Script } from "@/features/script/domain"
+import { every, type Counts, type Script } from "@/features/script/domain"
+import type { Stage } from "@/features/script/Way"
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
@@ -280,3 +281,19 @@ export function asTurns(row: Record<string, unknown>, m: Mapping): Record<string
   return { messages: [...turn("system", m.system), ...(m.user ? [{ role: "user", content: [row[m.user], m.input ? row[m.input] : ""].filter((v) => typeof v !== "string" || v.trim()).map(String).join("\n\n") }] : []), ...turn("assistant", m.assistant)] }
 }
 export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]
+
+/** The way of a job's rows on one strip. `step`: opens a step of the setup. */
+export function wayOf(job: JobDetail, step?: (to: "data" | "test") => void): Stage[] {
+  const d = job.data, some = every(d?.script).filter((b) => !b.off).length, made = d?.prepared, word = stateWord(job.state, job.mode), n = (job.prompts ?? []).length
+  const p = job.trainer ?? job.progress, best = job.versions.at(-1), judge = best?.report?.judge, total = p?.total ?? (p as State | null)?.total_steps
+  const sources = d?.sources?.length, rows = d?.rows ?? undefined, data = step && (() => step("data"))
+  return [
+    { id: "data", name: "Data", go: data, tone: rows !== undefined ? "ok" : "neutral", out: made?.in, note: sources ? `${sources} datasets` : d?.repo ?? d?.file ?? (d?.source === "none" ? "written by the model" : "not chosen yet") },
+    { id: "blocks", name: "Blocks", go: data, tone: !some ? "neutral" : made?.failed ? "warn" : "ok", out: made?.out, note: some ? `${int(some)} ${some === 1 ? "block" : "blocks"}${made ? `, ${int(made.out)} out` : ""}` : "none, rows go through as they are" },
+    { id: "split", name: "Check and split", go: data, live: job.state === "preparing", tone: rows !== undefined ? "ok" : "neutral", out: rows, note: rows !== undefined ? `${int(d?.train ?? 0)} to learn from, ${int(d?.eval ?? 0)} to check` : "not prepared yet" },
+    { id: "test", name: "Test set", go: step && (() => step("test")), tone: n ? "ok" : "neutral", note: n ? `${int(n)} prompts` : "none of its own" },
+    { id: "train", name: "Training", go: "run", tone: word.tone, live: word.live, note: job.state === "running" && total ? `step ${int(p?.step ?? 0)} of ${int(total)}` : word.word.toLowerCase() },
+    { id: "report", name: "Test", go: "versions", tone: best?.report ? "ok" : "neutral", note: judge ? `better in ${int(judge.win)}, worse in ${int(judge.loss)}` : best ? "no report" : "after the training" },
+    { id: "use", name: "In use", go: job.adapter ? "versions" : undefined, tone: job.adapter ? "ok" : "neutral", note: job.adapter ? `in the library as ${job.adapter}` : "not in the library yet" },
+  ]
+}

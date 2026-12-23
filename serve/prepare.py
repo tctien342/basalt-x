@@ -281,11 +281,11 @@ class Scripts:
 
     # -- what a flow is begun from: the ready-made blocks, and flows of the owner's --
     def ready(self, spec: dict) -> dict:
-        """{"for"}: {"blocks": ready.py's, "flows": [{"id", "name", "blocks", "at"}] that the owner kept under a name}."""
+        """{"for"}: {"blocks": ready.py's, "flows": [{"id", "name", "blocks", "at"}] that the owner kept under a name, then ready.py's, without an id}."""
         if spec.get("for") not in self.takers:
             raise Invalid({"for": "pack or lora"})
         flows = [f for p in sorted((self.root / "flows").glob("*.json")) if (f := read_json(p)) and f["for"] == spec["for"]]
-        return {"blocks": ready.of(spec["for"]), "flows": sorted(flows, key=lambda f: f["name"].lower())}
+        return {"blocks": ready.of(spec["for"]), "flows": [*sorted(flows, key=lambda f: f["name"].lower()), *ready.flows(spec["for"])]}
 
     def save_flow(self, spec: dict) -> dict:
         """{"for", "name", "blocks"}: kept to begin others from; one of the same name is replaced."""
@@ -598,6 +598,7 @@ class Chain:
     def items(self):
         try:
             yield from self.last
+            self.whole = True
         except ScriptError as exc:
             self.error = str(exc)
             raise
@@ -617,6 +618,8 @@ class Chain:
         total = lambda k: sum(t[k] for _, t in all_)
         out = {"sha": self.script["sha"], "in": all_[0][1]["in"], "out": all_[-1][1]["out"], "left_out": total("left_out"), "failed": total("failed"),
                "errors": [{**({"block": run.title} if run.title else {}), **e} for run, t in all_ for e in t["errors"]][:ERRORS_SHOWN]}
+        if self.closing and not self.whole and not self.error:
+            out["enough"] = True                    # who takes the rows had as many as it wanted
         if asked := [t["asked"] for _, t in all_ if "asked" in t]:
             by = Counter()
             for a in asked:
@@ -634,7 +637,7 @@ class Chain:
             self.at = time.monotonic()
             write_text(self.folder / LAST, json.dumps({"at": time.time(), "sha": self.script["sha"], "over": self.closing, "error": self.error, "block": self.broke, "blocks": self.shown()}, ensure_ascii=False))
 
-    closing = False
+    closing = whole = False
 
     def close(self) -> None:
         if self.over:

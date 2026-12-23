@@ -42,6 +42,8 @@ export function sharedText(pair: Shared["pairs"][number], packs: Record<string, 
 
 /** The aliases it is switched on for. */
 export const onFor = (p: Pack): string[] => (p.used_by ?? []).filter((u) => u.on).map((u) => u.alias)
+/** The pack that was made from a source, with its id. */
+export const packFrom = (packs: Record<string, Pack> | undefined, source: string): [string, Pack] | undefined => Object.entries(packs ?? {}).find(([id, p]) => p.origin?.source === source || (id === source && p.origin?.type === "trained"))
 export const hitText = (p: Pack): string => percent(p.hit)
 
 export function originText(p: Pack): string {

@@ -12,8 +12,9 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { DataSummary, JobState, Rows, useAct, useJob, useOverview } from "./bits"
-import { canSetUp, curve, fromText, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, curve, fromText, isSetup, leftText, loss, partsText, timeLeft, VERB_WORDS, verbsOf, wayOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
+import { Way } from "@/features/script"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
 
@@ -51,10 +52,11 @@ function JobPage({ id }: { id: string }) {
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
       {feed.stale ? <div className="mb-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote></div> : null}
+      {job.pack ? null : <Way label="From the data to its use" stages={wayOf(job, canSetUp(job.state) ? (step) => setSearch({ step }) : undefined)} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
         <div className="flex min-w-0 flex-col gap-4">
-          <Run job={job} />
-          <Versions job={job} refresh={feed.refresh} />
+          <div id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Run job={job} /></div>
+          <div id="versions" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Versions job={job} refresh={feed.refresh} /></div>
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <About job={job} />

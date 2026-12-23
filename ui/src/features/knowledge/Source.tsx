@@ -17,14 +17,15 @@ import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { askedText, countsText, FlowSheet, sent, useOpenPage } from "@/features/script"
+import { askedText, countsText, FlowSheet, sent, useOpenPage, Way } from "@/features/script"
 import { OriginNote } from "@/features/train/bits"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FactList } from "./FactList"
 import { FilePicker, sendFiles } from "./Files"
 import { Facts, Learning } from "./Learning"
-import { PackOf } from "./Packs"
-import { COLUMN_NAMES, count, foundText, intervals, leftOut, nextText, things, type Columns, type PageRow, type PageText, type SourceDetail } from "./domain"
+import { onFor, packFrom } from "./packData"
+import { PackOf, usePacks } from "./Packs"
+import { COLUMN_NAMES, count, foundText, intervals, leftOut, nextText, things, wayOf, type Columns, type PageRow, type PageText, type SourceDetail } from "./domain"
 
 const SHOWN = 200       // rows drawn at once; the filter finds the others
 
@@ -33,6 +34,7 @@ const Back = () => <Link to="/models/knowledge" className="mb-3 inline-flex h-8 
 export function SourcePage({ id }: { id: string }) {
   const feed = useSource(id), overview = useOverview(), navigate = useNavigate(), s = feed.data
   const { run, busy } = useDo(() => { feed.refresh(); overview.refresh() }), [asking, setAsking] = useState<"name" | "delete" | null>(null)
+  const [writing, setWriting] = useState(false), packs = usePacks(), pack = packFrom(packs.data?.packs, id)?.[1]
   if (!s) {
     return (
       <Page title="Knowledge source"><Back />
@@ -51,13 +53,14 @@ export function SourcePage({ id }: { id: string }) {
       </>
     }>
       <Back />
+      <Way label="From the source to its use" stages={wayOf(s, pack && onFor(pack), () => setWriting(true))} />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]">
         <div className="flex min-w-0 flex-col gap-4"><Pages source={s} run={run} /><FactList source={s} run={run} /></div>
         <div className="flex min-w-0 flex-col gap-4 max-xl:order-first">
-          <Current source={s} run={run} />
+          <div id="source" tabIndex={-1} className="scroll-mt-4 outline-none"><Current source={s} run={run} writing={writing} setWriting={setWriting} /></div>
           {s.kind === "upload" ? <MoreFiles source={s} accepted={overview.data?.files ?? []} refresh={feed.refresh} /> : null}
-          {Object.keys(overview.data?.languages ?? {}).length ? <Learning source={s} overview={overview.data!} run={run} /> : null}
-          <PackOf source={s.id} />
+          {Object.keys(overview.data?.languages ?? {}).length ? <div id="learning" tabIndex={-1} className="scroll-mt-4 outline-none"><Learning source={s} overview={overview.data!} run={run} /></div> : null}
+          {pack ? <div id="pack" tabIndex={-1} className="scroll-mt-4 outline-none"><PackOf source={s.id} /></div> : null}
           <Versions source={s} />
         </div>
       </div>
@@ -71,8 +74,8 @@ export function SourcePage({ id }: { id: string }) {
 
 type Run = ReturnType<typeof useDo>["run"]
 
-function Current({ source: s, run }: { source: SourceDetail; run: Run }) {
-  const [writing, setWriting] = useState(false), made = s.prepared, waits = (made?.sha ?? "") !== (s.script?.sha ?? "")
+function Current({ source: s, run, writing, setWriting }: { source: SourceDetail; run: Run; writing: boolean; setWriting(on: boolean): void }) {
+  const made = s.prepared, waits = (made?.sha ?? "") !== (s.script?.sha ?? "")
   useOpenPage({ place: { for: "pack", source: s.id }, name: `the knowledge source ${s.id}`, showScript: () => setWriting(true) })
   const facts: [string, React.ReactNode][] = [
     ...(s.link ? [["Link", <a href={s.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3 [overflow-wrap:anywhere]">{s.link}</a>] as [string, React.ReactNode]] : []),
@@ -140,7 +143,7 @@ function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
   const show = (key: string | null) => setSearch(key ? { page: key } : {}, { replace: !key })
   const unread = s.page_list.filter((p) => p.error).length
   return (
-    <Panel title={s.kind === "upload" ? "Files" : "Pages"} note={unread ? `${count(unread, things(s))} could not be read last time` : undefined} className="self-start"
+    <Panel title={s.kind === "upload" ? "Files" : s.dataset ? "What was read" : "Pages"} note={unread ? `${count(unread, things(s))} could not be read last time` : undefined}
       actions={s.page_list.length > 10 ? <SearchInput label="Filter pages" className="w-44" value={find} onChange={(e) => setFind(e.target.value)} /> : null}>
       {hits.length ? (
         <ul aria-label={s.kind === "upload" ? "Files" : "Pages"} className="divide-y divide-line">
