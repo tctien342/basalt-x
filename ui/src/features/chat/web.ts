@@ -32,6 +32,15 @@ export function written(text: string, loose = false): string[] {
   })
 }
 
+/** Tools whose results hold what strangers wrote: search results, pages, model cards, the rows of a dataset. */
+const STRANGERS = new Set(["web_search", "web_fetch", "search_loras", "inspect_lora", "search_datasets", "inspect_dataset", "create_training_set", "read_training_job", "search_skills", "add_skill", "script_read", "script_try"])
+
+/** Whether a stranger's text stands in the conversation: it may try to have something written. */
+export function strangers(said: Said[]): boolean {
+  const ids = new Set(said.flatMap((m) => m.tool_calls ?? []).filter((c) => STRANGERS.has(c.function.name)).map((c) => c.id))
+  return said.some((m) => m.role === "tool" && ids.has(m.tool_call_id ?? ""))
+}
+
 /** The addresses that may be read, as they were seen: `same(address)` -> address. */
 export function known(said: Said[]): Map<string, string> {
   const out = new Map<string, string>(), tools = new Map<string, string>()

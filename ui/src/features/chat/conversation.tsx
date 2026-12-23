@@ -314,11 +314,11 @@ function Approval() {
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" onClick={() => chat.decide(true)}>Approve</Button>
         <Button onClick={() => chat.decide(false)}>Decline</Button>
-        <button type="button" aria-expanded={shown} onClick={() => setShown(!shown)} className={cn(fold, "ml-auto")}>
+        {change.path ? <button type="button" aria-expanded={shown} onClick={() => setShown(!shown)} className={cn(fold, "ml-auto")}>
           <IconChevronRight aria-hidden="true" className={cn("transition-transform", shown && "rotate-90")} />Exact request
-        </button>
+        </button> : null}
       </div>
-      {shown ? <pre className="mt-2 overflow-x-auto rounded-md bg-surface px-3 py-2 font-mono text-xs">{`POST ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
+      {shown && change.path ? <pre className="mt-2 overflow-x-auto rounded-md bg-surface px-3 py-2 font-mono text-xs">{`POST ${change.path}\n${JSON.stringify(change.body)}`}</pre> : null}
     </section>
   )
 }
