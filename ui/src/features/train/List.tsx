@@ -15,9 +15,10 @@ import { toast } from "@/components/ui/toast"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, int } from "@/lib/format"
 import type { UsePollResult } from "@/lib/usePoll"
+import { SmallWay } from "@/features/script"
 import { Prepares } from "./Beside"
 import { JobState, useAct, useOverview } from "./bits"
-import { fieldErrors, isActive, leftText, loss, when, type NightWindow, type Overview, type Summary } from "./domain"
+import { fieldErrors, isActive, leftText, loss, shortWay, when, type NightWindow, type Overview, type Summary } from "./domain"
 
 export function NewTraining() {
   const { data } = useOverview(), navigate = useNavigate()
@@ -76,6 +77,7 @@ function Job({ job }: { job: Summary }) {
           <JobState state={job.state} mode={job.mode} className="text-sm" />
         </p>
         {job.about ? <p className="line-clamp-2 text-sm text-fg-2" title={job.about}>{job.about}</p> : null}
+        {job.data && !job.pack ? <div className="my-1"><SmallWay stages={shortWay(job)} /></div> : null}
         <p className="num text-sm text-fg-3">
           {[job.versions ? `${job.versions} ${job.versions === 1 ? "version" : "versions"}` : "no version yet", updated ? `changed ${ago(updated)}` : ""].filter(Boolean).join(", ")}
           {job.adapter ? <>, adapter <Link to="/models/adapters" className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{job.adapter}</Link></> : null}

@@ -138,6 +138,8 @@ class Dataset(Written):
         self.center._count = lambda text: 2
         self.add("o/books")
         self.know.write(self.ident, {})
+        some = self.know.detail(self.ident)["sample"]
+        self.assertEqual(some, [{"subject": f["subject"], "question": f["ask"][0], "answer": f["answer"]} for f in self.table()[:8]])
         got = until(lambda: (d := self.know.detail(self.ident))["learnt"] and d["writing"] is None and d["learnt"], "the end")
         self.assertEqual((got["weak"], got["facts"]), (4, 0))
         self.assertIn("too short to be found", self.know.facts(self.ident, "weak", 0)["facts"][0]["why"])

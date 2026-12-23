@@ -95,15 +95,35 @@ COLUMN = "text"
 LINKS = True  # take links out too
 
 CODE = re.compile(r"(```.*?(?:```|\Z)|`[^`\n]+`)", re.S)      # stays as it is
-NAMES = ("a|abbr|article|aside|b|blockquote|body|br|button|caption|center|cite|code|dd|del|details|div|dl|dt|em|figcaption|figure|font|footer|form|h[1-6]|head|header|hr|html|i|iframe|img|input|ins|kbd|label|li|link|main|mark|meta|"
-         "nav|ol|option|p|picture|pre|q|s|samp|section|select|small|source|span|strike|strong|style|sub|summary|sup|svg|table|tbody|td|textarea|tfoot|th|thead|time|title|tr|tt|u|ul|var|video|wbr")
-UNSEEN = re.compile(r"<!--.*?-->|<(script|style)\b[^<>]*>.*?</\1>", re.S | re.I)
-LINES = re.compile(r"<(?:br|hr|p|/p|/div|/li|/tr|/h[1-6])(?:\s[^<>]*)?/?>", re.I)
-CELLS = re.compile(r"</t[dh]>", re.I)
-TAGS = re.compile(rf"</?(?:{NAMES})(?:\s[^<>]*)?/?>", re.I)       # only tags of HTML: vector<int>, x < 3 and <think> are none
+NAMES = set("a abbr article aside b blockquote body br button caption center cite code dd del details div dl dt em figcaption figure font footer form h1 h2 h3 h4 h5 h6 head header hr html i iframe img input ins kbd label li link main mark meta "
+            "nav ol option p picture pre q s samp section select small source span strike strong style sub summary sup svg table tbody td textarea tfoot th thead time title tr tt u ul var video wbr".split())
+LINES, UNCLOSED = set("br hr p div li tr h1 h2 h3 h4 h5 h6".split()), set("p li td th tr dt dd option".split())     # start a new line; may stand without an end
+BARE = set("allowfullscreen async autofocus autoplay checked controls defer disabled hidden loop multiple muted novalidate open readonly required reversed selected".split())
+UNSEEN = re.compile(r"<!--.*?-->|<(script|style)(?:\s[^<>]*)?>.*?</\1>", re.S | re.I)
+TAG = re.compile(r"""<(/?)([A-Za-z][A-Za-z0-9]*)((?:\s+[A-Za-z_:@][\w:.@-]*(?:\s*=\s*(?:"[^"]*"|'[^']*'|[^\s"'<>=`]+))?)*)\s*/?>""")
 ''' + EACH + r'''
+def tags(text):                                     # takes tags of HTML out; what may be something else stays: a<b and c>d, List<Button>, "the <title> tag"
+    ends = {name for end, name, _ in TAG.findall(text) if end}
+    begins = {name for end, name, _ in TAG.findall(text) if not end}
+
+    def out(m):
+        end, name, given = m.groups()
+        low = name.lower()
+        if low not in NAMES or name not in (low, name.upper()):
+            return m[0]
+        if end:
+            sure = name in begins
+        elif given:
+            sure = "=" in given or {x.lower() for x in given.split()} <= BARE
+        else:
+            sure = name in ends or low in ("br", "hr", "wbr") or low in UNCLOSED and text[:m.start()].rstrip(" ")[-1:] in ("", "\n", ">")
+        if not sure:
+            return m[0]
+        return "\n" if low in LINES and (end or low in ("br", "hr", "p")) else " " if end and low in ("td", "th") else ""
+    return TAG.sub(out, text)
+
 def plain(text):
-    text = TAGS.sub("", CELLS.sub(" ", LINES.sub("\n", UNSEEN.sub("", text))))
+    text = tags(UNSEEN.sub("", text))
     if LINKS:
         text = re.sub(r"!\[[^\]\n]*\]\([^()\s]*\)", "", text)
         text = re.sub(r"\[([^\]\n]*)\]\(https?://[^()\s]*\)", r"\1", text)
@@ -568,6 +588,7 @@ FLOWS = [
     {"name": "Chats from long texts", "for": "lora", "blocks": [("cut", {}), ("ask-chats", {}), ("judge", {"COLUMN": "messages", "QUESTION": "Does the answer fit the question, and is it complete?"}), ("near", {"COLUMN": "messages"})]},
     {"name": "Chats in another language", "for": "lora", "blocks": [("translate", {"COLUMN": "messages"}), ("language", {"COLUMN": "messages", "LANGUAGE": "vi"}), ("near", {"COLUMN": "messages"})]},
     {"name": "Facts from long texts", "for": "pack", "blocks": [("cut", {}), ("ask-facts", {}), ("doubles", {"COLUMN": "question"})]},
+    {"name": "Facts people ask for", "for": "facts", "blocks": [("judge", {"COLUMN": "fact", "QUESTION": "Would somebody who works with this ask for it, and is it more than the obvious?"}), ("near", {"COLUMN": "fact"})]},
     {"name": "Tidy up pages", "for": "pack", "blocks": [("clean", {}), ("length", {"MOST": 100000}), ("near", {})]},
 ]
 
@@ -588,5 +609,5 @@ def flows(kind: str) -> list[dict]:
 
 
 def of(kind: str) -> list[dict]:
-    """The blocks for a pack or an adapter ("lora")."""
+    """The blocks for a pack, an adapter ("lora") or behind the "facts" of a source."""
     return [{k: v for k, v in b.items() if k != "for"} for b in READY if b.get("for", kind) == kind]

@@ -21,10 +21,12 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
   const why = job.state === "stopped" || job.state === "failed" ? "" : job.why      // those say it of the last run
   const [picked, setPicked] = useState<Source | null>(null)
-  const source: Source = picked ?? (prepared && data?.source && data.source !== "mix" ? data.source : "hf")
+  const source: Source = picked ?? (data?.source && data.source !== "mix" && (prepared || data.source !== "none") ? data.source : "hf")
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
   const [repo, setRepo] = useState(data?.repo ?? ""), [config, setConfig] = useState(data?.config ?? ""), [split, setSplit] = useState(data?.split ?? "")
-  const [found, setFound] = useState<Inspection | null>(null), [mapping, setMapping] = useState<Mapping>({})
+  // the file that the job has already; its first rows are kept until they are prepared
+  const kept = data?.source === "upload" && data.raw_rows ? { rows: data.raw_rows, columns: data.columns, preview: prepared ? [] : data.preview ?? [], mapping_guess: data.mapping ?? data.mapping_guess } as Inspection : null, mapped = () => (kept ? guessMapping(kept.columns ?? [], kept.mapping_guess) : {})
+  const [looked, setFound] = useState<Inspection | null>(null), [mapping, setMapping] = useState<Mapping>(mapped), found = looked ?? (source === "upload" && busy !== "upload" ? kept : null)
   const [limit, setLimit] = useState(data?.limit ? String(data.limit) : ""), [share, setShare] = useState(String(Math.round((data?.eval_share ?? 0.1) * 100)))
   const [write, setWrite] = useState("200"), [file, setFile] = useState<File | null>(null)
 
@@ -128,7 +130,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     <>
       <Panel title="Data" note="The examples it learns from">
         <div className="flex flex-col gap-4">
-          <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setScript(null); setFound(null); setError("") }} />
+          <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setScript(v === data?.source ? data.script ?? null : null); setFound(null); setMapping(v === "upload" ? mapped() : {}); setError("") }} />
 
           {data?.source === "mix" ? <p className="text-sm text-pretty text-fg-3">This set was put together in the chat{fromText(data)}. Ask there to change it; preparing data here replaces it.</p> : null}
           {source === "hf" ? (
@@ -144,7 +146,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             <label onDragOver={(e) => e.preventDefault()} onDrop={(e) => { e.preventDefault(); const f = e.dataTransfer.files[0]; if (f && !busy) void upload(f) }}
               className={cn("flex cursor-pointer flex-col items-center gap-1 rounded-md border border-dashed border-line-strong px-4 py-8 text-center hover:bg-hover has-[:focus-visible]:outline-2 has-[:focus-visible]:outline-offset-2 has-[:focus-visible]:outline-ember", busy && "opacity-60")}>
               <IconUpload aria-hidden="true" className="size-6 text-fg-3" />
-              <span className="font-medium">Drop a file here, or choose one</span>
+              <span className="font-medium">{kept ? "Drop another file here, or choose one" : "Drop a file here, or choose one"}</span>
               <span className="text-sm text-fg-3">{ACCEPTED.join(", ")}. One example a row: chat messages, or a prompt and an answer.</span>
               <input type="file" className="sr-only" accept={ACCEPTED.join(",")} disabled={!!busy} onChange={(e) => { const f = e.target.files?.[0]; if (f) void upload(f); e.target.value = "" }} />
             </label>
@@ -181,7 +183,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
                     ) : null}
                     <Button size="sm" className="mt-2" disabled={!!busy || preparing} onClick={() => setWriting(true)}>Prepare with blocks</Button>
                   </fieldset>}
-                  {script ? null : <div>
+                  {script || !found.preview?.length ? null : <div>
                     <p className="mb-1.5 text-sm font-medium text-fg-2">Preview</p>
                     <Rows label="The first rows as chats" rows={(found.preview ?? []).slice(0, 20).map((r) => asTurns(r, mapping))} />
                   </div>}

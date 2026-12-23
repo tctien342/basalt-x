@@ -48,6 +48,9 @@ function JobPage({ id }: { id: string }) {
     )
   }
   if (isSetup(job) || (asked && !job.pack && canSetUp(job.state))) return <SetupPage job={job} refresh={feed.refresh} />
+  const ended = ["done", "stopped", "failed"].includes(job.state) && job.versions.length > 0
+  const run = <div key="run" id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Run job={job} /></div>
+  const versions = <div key="versions" id="versions" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Versions job={job} refresh={feed.refresh} /></div>
   return (
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
@@ -55,8 +58,8 @@ function JobPage({ id }: { id: string }) {
       {job.pack ? null : <Way label="From the data to its use" stages={wayOf(job, canSetUp(job.state) ? (step) => setSearch({ step }) : undefined)} />}
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,26rem)]">
         <div className="flex min-w-0 flex-col gap-4">
-          <div id="run" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Run job={job} /></div>
-          <div id="versions" tabIndex={-1} className="scroll-mt-4 outline-none empty:hidden"><Versions job={job} refresh={feed.refresh} /></div>
+          {/* what is due stands first: the run while it goes, then what came of it */}
+          {ended ? [versions, run] : [run, versions]}
         </div>
         <div className="flex min-w-0 flex-col gap-4">
           <About job={job} />

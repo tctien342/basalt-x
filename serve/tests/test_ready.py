@@ -161,6 +161,10 @@ class Ready(unittest.TestCase):
     def test_clean_leaves_code_alone(self):
         for text in (self.CODE, f"Chạy thử:\n```python\n{self.CODE}\n\n\n\nx  =  1\n```\nxong", "`a  <b>  c` và <think>nghĩ</think> xong", "    indented\n  less\nnone", "if a < b and c > d: Map<String, List<T>>"):
             self.assertEqual(self.go("clean", [{"text": text}])[0]["text"], text)
+        for text in ("a<b and c>d", "nếu a<b và c>d thì", "List<Button> và Promise<Table>", "x<i>y, Array<a>", "Thẻ <title> và <input> nằm trong <head>.", "if (i<p && q>r)", "<Button onClick={go}>Lưu</Button>", "1 <2> 3, <https://a>", "for i<s or t>u"):
+            self.assertEqual(self.go("clean", [{"text": text}], LINKS=False)[0]["text"], text)
+        got = self.go("clean", [{"text": t} for t in ('<a href="x" target=_blank>Xem</a> <img src=a.png alt="a > b"/><input disabled>đây', "<P>Một\n<P>Hai<BR>Ba", "<p>Một\n<li>hai", "<details open><summary>Tên</summary>x</details>")], LINKS=False)
+        self.assertEqual([r["text"] for r in got], ["Xem đây", "Một\n\nHai\nBa", "Một\nhai", "Tênx"])
         got = self.go("clean", [{"text": t} for t in ("<ul><li>Hà Nội</li><li>Huế &lt;3</li></ul>", "<b>Đậm</b>đặc <!-- ẩn --><script>x()</script>", "[Trang](https://a.vn/b) và ![h](h.png) https://a.vn/c, xong", "<td>a</td><td>b</td>")])
         self.assertEqual([r["text"] for r in got], ["Hà Nội\nHuế <3", "Đậmđặc", "Trang và , xong", "a b"])
         self.assertEqual(self.go("clean", [{"text": "a https://b.c"}], LINKS=False)[0]["text"], "a https://b.c")

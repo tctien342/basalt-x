@@ -271,7 +271,7 @@ class Scripts:
     def _place(self, spec: dict):
         if spec.get("for") not in self.takers:
             raise Invalid({"for": "pack or lora"})
-        return self.takers[spec["for"]], {k: v for k, v in spec.items() if k in ("source", "job", "repo", "config", "split") and v is not None}
+        return self.takers[spec["for"]], {k: v for k, v in spec.items() if k in ("source", "job", "repo", "config", "split", "at") and v is not None}
 
     def _shown(self, draft: dict, kept: dict | None, folder=None) -> dict:
         some, now = draft["blocks"], blocks.written({k: draft[k] for k in ("blocks", "read") if draft.get(k) is not None})
@@ -281,23 +281,29 @@ class Scripts:
 
     # -- what a flow is begun from: the ready-made blocks, and flows of the owner's --
     def ready(self, spec: dict) -> dict:
-        """{"for"}: {"blocks": ready.py's, "flows": [{"id", "name", "blocks", "at"}] that the owner kept under a name, then ready.py's, without an id}."""
-        if spec.get("for") not in self.takers:
-            raise Invalid({"for": "pack or lora"})
-        flows = [f for p in sorted((self.root / "flows").glob("*.json")) if (f := read_json(p)) and f["for"] == spec["for"]]
-        return {"blocks": ready.of(spec["for"]), "flows": [*sorted(flows, key=lambda f: f["name"].lower()), *ready.flows(spec["for"])]}
+        """{"for", "at"?}: {"blocks": ready.py's, "flows": [{"id", "name", "blocks", "at"}] that the owner kept under a name, then ready.py's, without an id}."""
+        kind = self._kind(spec)
+        flows = [f for p in sorted((self.root / "flows").glob("*.json")) if (f := read_json(p)) and f["for"] == kind]
+        return {"blocks": ready.of(kind), "flows": [*sorted(flows, key=lambda f: f["name"].lower()), *ready.flows(kind)]}
+
+    def _kind(self, spec: dict) -> str:
+        """Which rows go through: "pack", "lora", or "facts" behind the facts of a source."""
+        if spec.get("for") not in self.takers or spec.get("at") not in (None, "facts"):
+            raise Invalid({"for": "pack or lora; at: facts"})
+        return spec.get("at") or spec["for"]
 
     def save_flow(self, spec: dict) -> dict:
-        """{"for", "name", "blocks"}: kept to begin others from; one of the same name is replaced."""
+        """{"for", "at"?, "name", "blocks"}: kept to begin others from; one of the same name is replaced."""
         name = " ".join(str(spec.get("name") or "").split())
-        if spec.get("for") not in self.takers or not 1 <= len(name) <= blocks.NAME_MAX:
+        kind = self._kind(spec)
+        if not 1 <= len(name) <= blocks.NAME_MAX:
             raise Invalid({"name": f"1-{blocks.NAME_MAX} characters"})
         some = blocks.written({"blocks": spec.get("blocks")})["blocks"]
         if not some:
             raise Invalid({"blocks": "at least one"})
-        ident = hashlib.sha1(json.dumps([spec["for"], name.lower()]).encode()).hexdigest()[:16]
+        ident = hashlib.sha1(json.dumps([kind, name.lower()]).encode()).hexdigest()[:16]
         (self.root / "flows").mkdir(parents=True, exist_ok=True)
-        write_text(self.root / "flows" / f"{ident}.json", json.dumps({"id": ident, "for": spec["for"], "name": name, "blocks": some, "at": self.clock()}, ensure_ascii=False))
+        write_text(self.root / "flows" / f"{ident}.json", json.dumps({"id": ident, "for": kind, "name": name, "blocks": some, "at": self.clock()}, ensure_ascii=False))
         return self.ready(spec)
 
     def drop_flow(self, spec: dict) -> dict:

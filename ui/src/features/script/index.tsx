@@ -24,7 +24,7 @@ import {
 } from "./domain"
 
 export { MovedFields } from "./Moved"
-export { Way, type Stage } from "./Way"
+export { SmallWay, Way, type Stage } from "./Way"
 export { changed, useChanged, useOpenPage, type OpenField, type Values } from "./open"
 export { askedText, countsText, every, sent, startBlock, type Block, type Counts, type Script } from "./domain"
 
@@ -63,7 +63,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
       // the rows come from the source itself and may take a moment
       void api.scripts.read({ ...ask, rows: "3" }).then((r) => { if (!gone) setFirst({ rows: (r as Draft).rows ?? [], why: "" }) }, (e) => { if (!gone) setFirst({ rows: [], why: errorText(e) }) })
     }, (e) => { if (!gone) setError(errorText(e)) })
-    void api.scripts.ready(ask.for).then((got) => { if (!gone) setReady(got as Ready) }, () => undefined)
+    void api.scripts.ready({ for: ask.for, at: ask.at }).then((got) => { if (!gone) setReady(got as Ready) }, () => undefined)
     return () => { gone = true }
   }, [load])
   // one write after the other: each is made from the version before it
@@ -135,7 +135,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
   const toWork = () => run("use", async () => { await use({ ...sent(now), sha: draft!.sha } as Script); onClose() })
 
   const stops: Stop[] = draft ? [
-    { id: "in", name: "Rows come in", note: first.rows === null ? "reading the first rows" : first.why ? "could not be read" : now.read ? `the first ${int(now.read)}` : columnsOf(first.rows).join(", ") || "none", tone: first.why ? "err" : "read", live: first.rows === null, out: stopIn(draft, blocks, inRun, inTry, fresh) },
+    { id: "in", name: place.at ? "Facts come in" : "Rows come in", note: first.rows === null ? "reading the first rows" : first.why ? "could not be read" : now.read ? `the first ${int(now.read)}` : columnsOf(first.rows).join(", ") || "none", tone: first.why ? "err" : "read", live: first.rows === null, out: stopIn(draft, blocks, inRun, inTry, fresh) },
     ...blocks.map((b, n): Stop => {
       const did = inRun(b.id), test = fresh ? inTry(b.id) : undefined, got = did ?? test, broke = fresh && draft.last?.block === b.id, broken = inUse && draft.run!.block === b.id
       return {
@@ -144,11 +144,11 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
         note: b.off ? "switched off" : broke || broken ? "stopped here" : got ? noteOf(got, !!did) : b.text.trim() ? "not tried yet" : "empty",
       }
     }),
-    { id: "out", name: "What is learnt from", note: !blocks.length ? "nothing changed" : inUse && draft.run!.over && !draft.run!.error ? `${int(draft.run!.blocks.at(-1)?.out ?? 0)} came out` : fresh && draft.last?.check ? (draft.last.check.why ? "nothing can be used yet" : `${int(draft.last.check.kept)} taken of ${int(draft.last.out ?? 0)} tried`) : "not tried yet", tone: fresh && draft.last?.check ? (draft.last.check.why ? "warn" : "ok") : "neutral" },
+    { id: "out", name: place.at ? "What the sieve gets" : "What is learnt from", note: !blocks.length ? "nothing changed" : inUse && draft.run!.over && !draft.run!.error ? `${int(draft.run!.blocks.at(-1)?.out ?? 0)} came out` : fresh && draft.last?.check ? (draft.last.check.why ? "nothing can be used yet" : `${int(draft.last.check.kept)} taken of ${int(draft.last.out ?? 0)} tried`) : "not tried yet", tone: fresh && draft.last?.check ? (draft.last.check.why ? "warn" : "ok") : "neutral" },
   ] : []
   return (
-    <Sheet beside open onOpenChange={(o) => { if (!o && busy !== "use") onClose() }} className="max-w-300" title="Prepare the rows"
-      description="Blocks of Python, one after the other, between the source and what is learnt. They run on this server with no network and no files."
+    <Sheet beside open onOpenChange={(o) => { if (!o && busy !== "use") onClose() }} className="max-w-300" title={place.at ? "Change the facts" : "Prepare the rows"}
+      description={`Blocks of Python, one after the other, ${place.at ? "between the facts that a model picked and the sieve" : "between the source and what is learnt"}. They run on this server with no network and no files.`}
       footer={draft ? <>
         {!tried && blocks.some((b) => !b.off) && pending === null && !draft.problem ? <p className="min-w-0 text-right text-sm text-pretty text-fg-3">{fresh && draft.last?.error ? "The try stopped with an error." : fresh && draft.last?.check?.why ? `Not usable yet: ${draft.last.check.why}.` : "Try them first, then they can be used."}</p> : null}
         <Button disabled={!!busy || !!draft.problem || !blocks.some((b) => !b.off) || pending !== null} onClick={() => void tryIt()}>{busy === "try" ? "Trying…" : "Try on 20 rows"}</Button>
@@ -166,13 +166,13 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
                 {draft.kept ? <Button size="sm" variant="ghost" className="-mt-1 self-start" disabled={!!busy} onClick={() => void run("use", async () => { await use(null); onClose() })}>Do without blocks</Button> : null}
               </div>
               <div id="flow-panel" className="min-w-0 scroll-mt-2"><Swap id={adding === null ? at : "add"} order={adding === null ? (at === "in" ? 0 : at === "out" ? 99 : index + 1) : adding + 0.5} className="flex flex-col gap-4">
-                {adding !== null || (!blocks.length && at !== "in") ? <Gallery ready={ready} full={BLOCKS_MAX - blocks.length} add={(some) => add(some, adding ?? 0)} drop={(id) => void run("flows", async () => setReady((await api.scripts.dropFlow({ for: place.for, id })) as Ready))} />
+                {adding !== null || (!blocks.length && at !== "in") ? <Gallery ready={ready} full={BLOCKS_MAX - blocks.length} add={(some) => add(some, adding ?? 0)} drop={(id) => void run("flows", async () => setReady((await api.scripts.dropFlow({ for: place.for, at: place.at, id })) as Ready))} />
                   : at === "in" ? <>
                     <Incoming first={first} />
                     {!blocks.length ? <Button variant="primary" className="self-start" onClick={() => setAdding(0)}>Add the first block</Button> : null}
-                    <Field label="Rows taken at most (optional)" hint="Blocks that see all rows together need this for a large source.">
+                    {place.at ? null : <Field label="Rows taken at most (optional)" hint="Blocks that see all rows together need this for a large source.">
                       {(c) => <Input {...c} inputMode="numeric" className="num w-32" value={now.read ?? ""} onChange={(e) => { const n = Number(e.target.value.replace(/\D/g, "")); setNow((t) => ({ ...t, read: n ? Math.min(n, 1_000_000) : null })) }} />}
-                    </Field>
+                    </Field>}
                   </>
                   : block ? <BlockPanel key={block.id} block={block} n={index} of={blocks.length} draft={draft} given={given(index)} rows={rows} busy={!!busy} test={inTry(block.id)} did={inRun(block.id)} stale={!fresh}
                     edit={(to) => edit(block.id, to)} move={(by) => move(index, by)} remove={() => setAsking(true)} copy={() => add([{ ...block, name: `${blockName(block, index)} again`.slice(0, 60) }], index + 1)}
@@ -184,7 +184,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
         </div>
       )}
       {error ? <div className="mt-4"><ErrorNote>{error}</ErrorNote></div> : null}
-      {naming ? <NameFlow onClose={() => setNaming(false)} save={async (name) => { setReady((await api.scripts.saveFlow({ for: place.for, name, blocks: sent(now).blocks })) as Ready); setNaming(false) }} /> : null}
+      {naming ? <NameFlow onClose={() => setNaming(false)} save={async (name) => { setReady((await api.scripts.saveFlow({ for: place.for, at: place.at, name, blocks: sent(now).blocks })) as Ready); setNaming(false) }} /> : null}
       <Confirm open={asking} onOpenChange={setAsking} title={block ? `Remove ${blockName(block, index)}?` : ""} action="Remove block" description="Its code goes with it. To leave it out for a while, switch it off instead."
         onConfirm={() => { change(blocks.filter((b) => b.id !== at)); setAt(blocks[index - 1]?.id ?? "in") }} />
     </Sheet>
@@ -216,7 +216,7 @@ function Outcoming({ draft, fresh, place, rows }: { draft: Draft; fresh: boolean
   const t = draft.last, most = draft.blocks.reduce((n, b) => n + (b.off ? 0 : b.asks?.run ?? 0), 0), cost = t ? costText(t, rows, most) : null
   return (
     <section aria-label="The last try" className="flex flex-col gap-2">
-      <p className="text-sm text-pretty text-fg-3">{RETURNS[place.for]}</p>
+      <p className="text-sm text-pretty text-fg-3">{RETURNS[place.at ?? place.for]}</p>
       {!t ? <p className="text-sm">Try the blocks on 20 rows to see what comes out.</p> : <>
         <p role="status" className="num text-sm">{t.error ? "The flow does not run." : `${countsText(t)}${t.seconds != null ? `, in ${duration(t.seconds)}` : ""}.`}{fresh ? null : <span className="text-warn"> The blocks have changed since: try them again.</span>}</p>
         {t.error ? <p role="alert" className="font-mono text-sm text-err [overflow-wrap:anywhere]">{t.error}</p> : <p className={t.check?.why ? "text-sm text-pretty text-warn" : "num text-sm text-pretty text-fg-3"}>{checkText(t)}</p>}

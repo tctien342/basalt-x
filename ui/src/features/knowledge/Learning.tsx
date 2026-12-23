@@ -1,45 +1,36 @@
 /** The learning text: what the model on this server writes from the pages, for a pack to be trained and tested on. */
 import { useState } from "react"
-import { Link } from "react-router"
 
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
 import { Field, Input, Switch } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
-import { ago, duration, int } from "@/lib/format"
+import { ago, int } from "@/lib/format"
 import { Names, type useDo } from "./bits"
-import { byText, choiceText, chosenText, count, doneBy, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { byText, chosenText, count, doneBy, isRows, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { trainSays, underWay, type Step } from "./due"
 
 const LEFT_SHOWN = 50
 
-export function Learning({ source: s, overview, run }: { source: SourceDetail; overview: Overview; run: ReturnType<typeof useDo>["run"] }) {
+export function Learning({ source: s, overview, step, run, change }: { source: SourceDetail; overview: Overview; step: Step; run: ReturnType<typeof useDo>["run"]; /** Opens the blocks behind the facts. */ change(): void }) {
   const [open, setOpen] = useState(false), [training, setTraining] = useState(false), names = overview.languages ?? {}, l = s.learnt
-  const test = l?.test ? Object.values(l.test).reduce((a, b) => a + b, 0) : 0
+  if (!l?.v || s.writing) return null
+  const test = l.test ? Object.values(l.test).reduce((a, b) => a + b, 0) : 0
   return (
-    <Panel title="Learning text" actions={s.writing
-      ? <>{s.writing.auto ? <Button size="sm" onClick={() => setOpen(true)}>Change</Button> : null}<Button size="sm" onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button></>
-      : <><Button size="sm" disabled={!s.version} onClick={() => setOpen(true)}>{s.learn && l?.v ? "Write again" : "Write learning text"}</Button>
-        {s.pack && !s.pack.why && !underWay(s) ? <Button size="sm" variant="primary" onClick={() => setTraining(true)}>Train a pack</Button> : null}</>}>
-      {learntText(s) ? <p role={s.writing ? "status" : undefined} className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
-        : <p className="text-sm text-pretty text-fg-3">{isRows(s) ? "The rows are the facts. What the model knows already is left out, and a model asks for the rest in other words, unless the dataset does so itself." : `A model picks facts from the ${things(s)}s, each with the words it rests on, and puts them into sentences and questions.`} A knowledge pack is trained on them.</p>}
-      {s.waits && s.learn ? (
-        <div className="num mt-1 flex flex-wrap items-center gap-x-3 text-sm">
-          <p role="status" className="min-w-0 flex-1 text-pretty">Will be written {l?.v ? "again " : ""}by itself, {choiceText(s.learn, names)}: {s.waits}.</p>
-          <Button size="sm" variant="ghost" onClick={() => void run("leave it", () => api.knowledge.act(s.id, "stop"), "Left until the source changes or you start it")}>Not now</Button>
-        </div>
-      ) : null}
-      {s.pack?.job && underWay(s) ? <p role="status" className="mt-1 text-sm text-pretty">{s.pack.job.state === "queued" && s.pack.job.mode === "night" ? "Its pack is in the night queue" : "Its pack is being trained"}: <Link to={`/models/training/${encodeURIComponent(s.pack.job.id)}`} className="underline underline-offset-3">show the training</Link>.</p>
-        : s.pack?.job?.why ? <p className="mt-1 text-sm text-pretty text-warn [overflow-wrap:anywhere]">The last training: {s.pack.job.why}. <Link to={`/models/training/${encodeURIComponent(s.pack.job.id)}`} className="underline underline-offset-3">Show it</Link></p> : null}
-      {l?.v && !s.writing ? (
-        <p className="num mt-1 text-sm text-pretty text-fg-3">
-          {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}{l.by ? ` by ${byText(l.by)}` : ""}.
-          {s.learn?.night ? " Written again when the source changes." : ""}
-        </p>
-      ) : null}
-      {l && !s.writing && chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
-      {s.writing ? null : <Names names={s.names} />}
-      {s.left?.length && !s.writing ? (
+    <Panel title="Learning text" actions={<>
+      {isRows(s) || !l.found ? null : <Button size="sm" variant="ghost" onClick={change}>{s.fact_script ? "Change the blocks behind the facts" : "Change the facts with blocks"}</Button>}
+      {s.pack && !s.pack.why && !underWay(s) && step !== "train" ? <Button size="sm" onClick={() => setTraining(true)}>Train again</Button> : null}
+      {step === "write" || step === "none" ? null : <Button size="sm" onClick={() => setOpen(true)}>Write again</Button>}
+    </>}>
+      <p className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
+      <p className="num mt-1 text-sm text-pretty text-fg-3">
+        {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}{l.by ? ` by ${byText(l.by)}` : ""}.
+        {s.learn?.night ? " Written again when the source changes." : ""}
+      </p>
+      {chosenText(l) ? <p className="num mt-1 text-sm text-pretty text-fg-3">{chosenText(l)}.{l.unread ? ` ${count(l.unread, "section")} could not be read: write again to try them.` : ""}</p> : null}
+      <Names names={s.names} />
+      {s.left?.length ? (
         <details className="num mt-2 text-sm">
           <summary className="cursor-pointer text-fg-3 hover:text-fg">What did not fit, by section</summary>
           <ul className="mt-1.5 list-disc space-y-0.5 pl-5 text-fg-2 [overflow-wrap:anywhere]">
@@ -49,8 +40,7 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
           <p className="mt-1.5 text-pretty text-fg-3">Pin a section to take its facts in first, or raise the number of facts. Both count from the next writing on.</p>
         </details>
       ) : null}
-      {l?.cut && !s.writing ? <p className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">{int(l.cut.replies)} {l.cut.replies === 1 ? "reply" : "replies"} could not be used, so facts may be missing. The last one: {l.cut.last}.</p> : null}
-      {l?.error && !s.writing ? <p role="alert" className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">The last writing ended early: {l.error}.</p> : null}
+      {l.cut ? <p className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">{int(l.cut.replies)} {l.cut.replies === 1 ? "reply" : "replies"} could not be used, so facts may be missing. The last one: {l.cut.last}.</p> : null}
       {s.retrain !== undefined && s.learn && s.pack && !s.pack.why ? (
         <div className="mt-3 border-t border-line pt-3">
           <div className="flex items-center justify-between gap-3 text-sm">
@@ -67,31 +57,21 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
 }
 
 
-const ENDED = ["ready", "done", "stopped", "failed"]          // ready: taken out of the queue
-const underWay = (s: SourceDetail) => !!s.pack?.job && !ENDED.includes(s.pack.job.state)
-
 /** Said before a pack is trained: how much, how long, and that nobody is answered meanwhile. */
 function TrainDialog({ source: s, onClose, send }: { source: SourceDetail; onClose(): void; send(night: boolean): Promise<boolean> }) {
-  const night = s.pack?.night, [busy, setBusy] = useState(false), n = s.learnt?.facts ?? 0, seconds = s.pack?.seconds, weak = s.learnt?.weak
-  const says: [string, string][] = [
-    ["Facts", `${weak === undefined ? "At most " : ""}${int(n)}, each found by its own name.${weak === undefined ? " This text was written before facts with weak names were left out; that happens now, when it is trained." : weak ? ` ${int(weak)} more are left out because a pack would not find them reliably: see "Weak name" under Facts.` : ""}`],
-    ["Time", seconds != null ? `About ${duration(seconds)}, longer when chats interrupt it.` : "Not known yet: this way of training has not been measured here."],
-    ["Meanwhile", s.pack?.beside ? "The engine goes on answering. It lends one of the two cards to the training, so answers are slower until it is done." : "The engine is off. A request wakes it, which took 23 to 93 seconds when measured: the training pauses, and goes on once the engine has been idle again."],
-    ...(night ? [["Tonight", `Between ${night.start} and ${night.end} (${night.tz}), before the adapters. What is not done by then goes on the next night.${night.enabled ? "" : " The night queue is off at the moment, so nothing starts until you turn it on."}`] as [string, string]] : []),
-    ["After it", "The pack is in the library, switched off everywhere, and nothing has tested it. Switch it on for an alias and ask about some of the names."],
-  ]
+  const night = s.pack?.night, [busy, setBusy] = useState(false)
   const start = async (tonight: boolean) => { setBusy(true); if (await send(tonight)) onClose(); else setBusy(false) }
   return (
     <Modal open onOpenChange={(o) => { if (!o) onClose() }} title={`Train a pack from ${s.name}?`}
       footer={<><Button onClick={onClose}>Cancel</Button>{night ? <Button disabled={busy} onClick={() => void start(true)}>Tonight</Button> : null}<Button variant="primary" disabled={busy} onClick={() => void start(false)}>Start training</Button></>}>
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2.5 text-sm">
-        {says.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="num min-w-0 text-pretty">{v}</dd></div>)}
+        {trainSays(s).map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="num min-w-0 text-pretty">{v}</dd></div>)}
       </dl>
     </Modal>
   )
 }
 
-function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDetail; overview: Overview; onClose(): void; send(body: Learn): Promise<boolean> }) {
+export function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDetail; overview: Overview; onClose(): void; send(body: Learn): Promise<boolean> }) {
   const names = overview.languages ?? {}, range = overview.facts ?? { min: 10, max: 5000, default: 300 }
   const [picked, setPicked] = useState(s.learn?.languages ?? overview.trained ?? ["en"]), [facts, setFacts] = useState(String(s.learn?.facts ?? range.default)), [night, setNight] = useState(s.learn?.night ?? true), [wordings, setWordings] = useState(String(s.learn?.wordings ?? overview.wordings?.default ?? "")), [subject, setSubject] = useState(s.learn?.subject ?? s.subject), [busy, setBusy] = useState(false)
   const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, forms = overview.wordings, m = Number(wordings), few = !!forms && (!Number.isInteger(m) || m < forms.min || m > forms.max), path = /[/\\]/.test(subject), ready = !wrong && !few && !path && !!subject.trim() && picked.length > 0 && !busy

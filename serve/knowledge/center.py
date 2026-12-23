@@ -17,6 +17,7 @@ from collections import deque
 
 from serve import blocks, github, prepare
 from serve.knowledge import dataset as ds
+from serve.knowledge import factblocks as fb
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
 from serve.knowledge.store import SOURCE_ID, Store
@@ -37,6 +38,7 @@ SOURCE_CHARS = 64 << 20             # text of one source
 CHECKS_KEPT = 20
 CHECK_S, LOOK_S = 3600.0, 45.0
 TICK_S = 30.0
+SAMPLED = 8                         # facts of a dataset that its page shows
 
 
 class KnowledgeCenter:
@@ -92,7 +94,7 @@ class KnowledgeCenter:
     def summary(self, doc: dict) -> dict:
         doing = self.doing
         mine = doing if doing and doing["id"] == doc["id"] else None
-        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"), "script": doc.get("script"), "prepared": {k: v for k, v in p.items() if k not in ("of", "answered")} if (p := doc.get("prepared")) else None,
+        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"), "script": doc.get("script"), "fact_script": doc.get("fact_script"), "prepared": {k: v for k, v in p.items() if k not in ("of", "answered")} if (p := doc.get("prepared")) else None,
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
@@ -112,7 +114,14 @@ class KnowledgeCenter:
             by = doc["prepared"].get("answered") or {}
             rows = [{"key": k, "fetched": doc["changed"], "error": None, **p, "answered": by.get(k)} for k, p in self._last(doc).items()] + [r for r in rows if r["error"]]
         facts = (doc.get("learnt") or {}).get("facts")
-        return {**self.summary(doc), "pack": self.writer.train.pack_plan(ident, facts) if self.writer and facts else None, "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
+        return {**self.summary(doc), "pack": self.writer.train.pack_plan(ident, facts) if self.writer and facts else None, "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, "sample": self._sample(doc), **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
+
+    def _sample(self, doc: dict) -> list[dict]:
+        """The first facts of a dataset whose rows are facts."""
+        if not ds.is_rows(doc) or not (page := next((p for p in self._last(doc).values() if p.get("sha")), None)):
+            return []
+        some = ds.facts("\n".join(self.store.text(doc["id"], page["sha"]).split("\n", 2 + 3 * SAMPLED)[:2 + 3 * SAMPLED]))
+        return [{"subject": f["subject"], "question": f["ask"][0], "answer": f["answer"]} for f in some[:SAMPLED]]
 
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
@@ -189,11 +198,12 @@ class KnowledgeCenter:
                 out["link"] = clean_url(spec["link"])
             except WebError as exc:
                 errors["link"] = str(exc)
-        if "script" in spec:
-            try:
-                out["script"] = prepare.checked(spec["script"])
-            except DataError as exc:
-                errors["script"] = str(exc)
+        for key in ("script", "fact_script"):
+            if key in spec:
+                try:
+                    out[key] = prepare.checked(spec[key])
+                except DataError as exc:
+                    errors[key] = str(exc)
         if errors:
             raise Invalid(errors)
         if at := ds.of_link(out.get("link", "")):
@@ -261,14 +271,16 @@ class KnowledgeCenter:
         return self.summary(doc)
 
     def edit(self, ident: str, spec: dict) -> dict:
-        """{"name"?, "every_h"?, "retrain"?, "script"?: a tried one, or null}: with another script everything is prepared anew."""
-        got = self._checked(spec, {"name", "every_h", "retrain", "script"})
+        """{"name"?, "every_h"?, "retrain"?, "script"?: a tried one, or null: with another script everything is prepared anew, "fact_script"?: the same for the blocks behind the facts, which work at the next writing}."""
+        got = self._checked(spec, {"name", "every_h", "retrain", "script", "fact_script"})
         with self.lock:
             was = self._source(ident)
             if was["kind"] == "upload":
                 got.pop("every_h", None)
             if "script" in got:
                 self.scripts.allowed(self.script_place({"source": ident})[0], got["script"], was.get("script"))
+            if "fact_script" in got:
+                self.scripts.allowed(self.script_place({"source": ident, "at": "facts"})[0], got["fact_script"], was.get("fact_script"))
             doc = self.store.update(ident, **got, **({"named": True} if "name" in got else {}))
         if "script" in got and (got["script"] or {}).get("sha") != (was.get("prepared") or {}).get("sha"):     # also after a run that failed, say at a limit that is higher now
             self._ask(ident)
@@ -277,8 +289,10 @@ class KnowledgeCenter:
 
     # -- the script of a source (serve/prepare.py) --
     def script_place(self, place: dict) -> tuple[str, dict | None]:
-        """(the key of its draft, the script it has) of {"source"} or a dataset {"repo", "config", "split"}."""
+        """(the key of its draft, the script it has) of {"source"}, with "at": "facts" of the blocks behind its facts, or of a dataset {"repo", "config", "split"}."""
         doc = self._source(str(place["source"])) if "source" in place else None
+        if self._behind(place):
+            return f"pack:facts:{doc['id']}", doc.get("fact_script")
         want = doc.get("dataset") if doc else place
         if want is not None:
             if not data_mod.REPO.fullmatch(str(want.get("repo"))):
@@ -286,12 +300,23 @@ class KnowledgeCenter:
             return prepare.hub_key("pack", want["repo"], want.get("config"), want.get("split")), doc and doc.get("script")
         return f"pack:source:{doc['id']}", doc.get("script")
 
+    def _behind(self, place: dict) -> bool:
+        """Whether the place is the one behind the facts."""
+        if "at" in place and (place["at"] != "facts" or "source" not in place or self.writer is None):
+            raise Invalid({"at": "facts, with a source"})
+        return "at" in place
+
     def script_folder(self, place: dict):
         """Where the blocks of a source's script keep what they made; None for a dataset that is no source yet."""
+        if self._behind(place):
+            return self.writer.fact_folder(str(place["source"]))
         return self.store.folder(str(place["source"])) / "blocks" if "source" in place else None
 
     def script_again(self, place: dict) -> None:
         """Its script goes over everything again, though neither it nor the pages changed."""
+        if self._behind(place):
+            doc = self._source(str(place["source"]))
+            return self.writer.ask(doc, doc.get("learn") or {})
         with self.lock:
             doc = self._source(str(place["source"]))
             if had := doc.get("prepared"):
@@ -299,8 +324,10 @@ class KnowledgeCenter:
         self._ask(doc["id"])
 
     def script_rows(self, place: dict) -> tuple[list[dict], object]:
-        """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages from all over the source."""
+        """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages, or facts, from all over the source."""
         doc = self._source(str(place["source"])) if "source" in place else None
+        if self._behind(place):
+            return self.writer.fact_rows(doc, prepare.TRIED), fb.check
         want = doc.get("dataset") if doc else place
         if want is not None:
             with tempfile.TemporaryDirectory(prefix=".try-", dir=self.store.root) as tmp:

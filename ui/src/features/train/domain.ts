@@ -14,6 +14,8 @@ export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
   /** It trains a knowledge pack: its rows come from a source, its settings from the trainer. */
   pack?: boolean
+  /** How far its data are; not sent by an older server. */
+  data?: { source: string; rows: number | null; blocks: number; tests: number }
   versions: number; adapter: string | null; mode?: "now" | "night" | null; created?: number | string | null; updated?: number | string | null; why?: string | null
 }
 export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null; card?: "engine" | "lent" | "returning" | null }
@@ -62,6 +64,7 @@ export interface DataInfo {
   source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
   script?: Script | null; prepared?: (Counts & { sha: string }) | null
   columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
+  /** Of an upload: the rows of the file. */ raw_rows?: number | null
   rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
   histogram?: [number, number][] | null; issues?: (Issue | string)[] | null; preview?: Record<string, unknown>[] | null
 }
@@ -79,7 +82,7 @@ export interface Report {
 export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null; trained?: { config: Partial<TrainConfig>; parts: string[] } | null }
 export interface State extends Progress { phase?: string; total_steps?: number | null; best?: { step: number; eval_loss: number } | null; vram_mib?: number[] | null; ram_mib?: number | null; reason?: string | null }
 /** GET /v1/train/jobs/ID: the summary with its details. `state` stays the job's state; the trainer's own file is `trainer`. */
-export interface JobDetail extends Omit<Summary, "versions"> {
+export interface JobDetail extends Omit<Summary, "versions" | "data"> {
   config: TrainConfig
   plan?: Plan | null
   data?: DataInfo | null
@@ -286,6 +289,13 @@ export const ACCEPTED = [".jsonl", ".json", ".csv", ".parquet", ".txt"]
 export function hasRun(job: JobDetail): boolean {
   const lines = curve(job.metrics)
   return ["running", "evaluating", "pausing"].includes(job.state) || (job.trainer?.step ?? job.progress?.step) != null || lines.steps.length > 0 || job.versions.length > 0
+}
+
+/** The same way for a row of the list, from what the overview tells. */
+export function shortWay(job: Summary): Pick<Stage, "id" | "name" | "tone" | "live">[] {
+  const d = job.data, word = stateWord(job.state, job.mode), tone = (on: unknown) => (on ? "ok" : "neutral") as Tone, begun = !["draft", "preparing", "ready"].includes(job.state)
+  return [{ id: "data", name: "Data", tone: tone(d && d.source !== "none" || d?.rows) }, { id: "blocks", name: "Blocks", tone: tone(d?.blocks) }, { id: "split", name: "Check and split", tone: tone(d?.rows), live: job.state === "preparing" }, { id: "test", name: "Test set", tone: tone(d?.tests) },
+    { id: "train", name: "Training", tone: begun ? word.tone : tone(job.versions), live: job.state === "running" }, { id: "report", name: "Test", tone: tone(job.versions), live: job.state === "evaluating" }, { id: "use", name: "In use", tone: tone(job.adapter) }]
 }
 
 /** The way of a job's rows on one strip. `step`: opens a step of the setup. */
