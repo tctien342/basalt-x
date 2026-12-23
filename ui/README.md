@@ -9,6 +9,7 @@ Read [DESIGN.md](DESIGN.md) before changing anything visible.
   (default `http://127.0.0.1:8080`). Reads and chat pass; other writes are refused unless `UI_WRITE=1`.
 - Checks: `node_modules/.bin/tsc -b`, and `bash scripts/test-ram.sh 512 45 FILE...` for the tests of what you changed (each file in
   its own process with a memory limit; a plain `bun test` of everything once used up the machine's RAM).
+  A list with the same key twice fails its test (`src/test-setup.ts`): in the browser, rows that are gone would stay on the page.
 - The training on the Overview, without a trainer: `/dev/show.html?play=lora|pack|beside|chat|idle&at=start|run|late|paused|back|cycle|end|failed|stopped`
   on the same preview (`dev/engine.ts` makes the answers up). It also tells what a frame of the picture costs the graphics card. Never built or shipped.
 - When the engine is idle there is little to see: send it a few requests to look at the matrix, the waves and the charts.

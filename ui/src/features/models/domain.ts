@@ -211,12 +211,7 @@ export function sectionOf(message: string): Section {
 }
 
 /** What this form can tell before the server does. */
-export function localChecks(d: Draft, isNew: boolean): { errors: string[]; warnings: string[] } {
-  return {
-    errors: isNew && d.name.trim() === "new" ? ["name: \"new\" is the address of this form; pick another"] : [],
-    warnings: d.name.trim() && !d.adapters.length ? ["adapter list is empty, so once saved this alias cannot be changed or deleted"] : [],
-  }
-}
+export const localChecks = (d: Draft, isNew: boolean): string[] => (isNew && d.name.trim() === "new" ? ["name: \"new\" is the address of this form; pick another"] : [])
 
 /* ---- adapters ---- */
 
