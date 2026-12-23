@@ -33,12 +33,12 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 ## Where things are
 
 - `src/App.tsx`: the routes; an error of a page is shown in its place, with the menu still there. `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
-  `read-meter.ts` works out each slot's reading speed.
+  `read-meter.ts` works out each slot's reading speed. `palette.tsx` is Go to (Ctrl K): pages and their views, aliases, adapters, settings by name, and a search in the notes and the log.
 - `src/scene`: the 3D picture behind every page. `scene.ts` draws, `glsl.ts` has the shaders, `training.ts` the paths and places of the training
   (light, cells of names, deck of the lent card). `feed.ts` turns an engine frame and the training feed into what it shows, and decides which
   training is shown (`show.ts` gives it to the page too, so that picture and words agree); `backdrop.tsx` places it. The canvas must stay
   opaque: on a see-through one some browsers drop light that covers nothing.
-- `src/features/overview`: the page. `readings.ts` works out every figure and the words to the picture (`doing`), `training.tsx` has what stands there while a model is trained.
+- `src/features/overview`: the page. `readings.ts` works out every figure and the words to the picture (`doing`), `training.tsx` has what stands there while a model is trained. `first.tsx` says where to send the first request, also on the empty Requests page.
 - `src/features`: one folder a page. `src/components/motion`: everything that moves, with its own README. `src/components/ui`: the kit (`failure.tsx`: why the server could not do something, GitHub's limit in the reader's time). `src/api`: the typed client. `src/lib`: helpers.
 
 To add a page: a folder in `src/features`, a route in `src/app/routes.tsx`, an entry in the menu of `src/app/shell.tsx`.
