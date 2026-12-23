@@ -465,7 +465,7 @@ class TrainCenter:
         return {"id": ident, "deleted": True}
 
     def queue(self, spec: dict) -> dict:
-        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min, on_request, resume_after_s}}."""
+        """{"order": [ids]} and/or {"window": {start, end, tz, enabled, idle_min, on_request, resume_after_s, prepare}}."""
         if not spec or set(spec) - {"order", "window"}:
             raise st.Invalid({"body": "order and/or window"})
         with self.runner.lock:
@@ -755,8 +755,7 @@ class TrainCenter:
     def background(self, cancel: threading.Event, who: str, what: str):
         """Room for one call of the server's own work, asked for as by the owner's click: gives why it may not go now, or None. No training job starts while it runs."""
         with self.runner.lock:                      # the queue starts no job between this look and the call
-            job = self.store.current()
-            why = f"the training job {job['name']} is at work" if job else self.runner.why_waits({"asap": True, "stage": "train", "mode": "now"}, bool(self.sent))
+            why = self.runner.training_first(True) or self.runner.why_waits({"asap": True, "stage": "train", "mode": "now"}, bool(self.sent))
             if why:
                 self.runner.guests.pop(who, None)
             else:

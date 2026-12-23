@@ -1007,16 +1007,6 @@ class Writing(Written):
         until(lambda: self.know.writer.doing is None, "the end")
         self.assertFalse(os.path.exists(os.path.join(self.tmp, "knowledge", self.ident)))
 
-    def test_by_night_after_a_change(self):
-        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
-        self.written()
-        with mock.patch.object(self.center.runner, "window_open", return_value=False):
-            self.add("b.md", PAGE.replace("Cache", "Other"))
-            time.sleep(0.3)
-            self.assertEqual(self.know.detail(self.ident)["learnt"]["v"], 1)
-        with mock.patch.object(self.center.runner, "window_open", return_value=True), mock.patch.object(self.center.runner, "settle_s", return_value=0.1):
-            self.written(2)
-
     def test_what_is_refused(self):
         for bad in ({"test_in": ["vi"]}, {"languages": []}, {"languages": ["xx"]}, {"languages": ["en", "en"]}, {"languages": ["en"], "facts": 1}, {"languages": ["en"], "wordings": 2}, {"languages": ["en"], "night": 1}, {"languages": "en"}, {"languages": [["en"]]}, {"languages": ["en"], "subject": "next.js: docs/01-app"}, {"languages": ["en"], "subject": " "}):
             with self.assertRaises(Invalid, msg=bad):
@@ -1024,6 +1014,152 @@ class Writing(Written):
         empty = self.know.create({"name": "Empty"})["id"]
         with self.assertRaises(Conflict):
             self.know.write(empty, {"languages": ["en"]})
+
+
+class ByItself(Written):
+    """What begins without a click, what does not, and what goes first."""
+    def setUp(self):
+        super().setUp()
+        self.when("ask")
+        for patch in (mock.patch.object(writer, "SETTLED_S", 0.0), mock.patch.object(self.center.runner, "window_open", return_value=False)):
+            self.night = patch.start()
+            self.addCleanup(patch.stop)
+
+    def when(self, prepare):
+        self.center.queue({"window": {"prepare": prepare}})
+
+    def waits(self):
+        return self.know.detail(self.ident)["waits"]
+
+    def quiet(self, seconds=0.3):
+        """Several looks at what is due, and nothing began."""
+        n = len(self.calls)
+        time.sleep(seconds)
+        self.assertEqual((len(self.calls), self.know.writer.doing), (n, None))
+
+    def test_a_new_source_begins_with_the_defaults_at_the_hours_that_are_set(self):
+        got = self.know.detail(self.ident)
+        self.assertEqual((got["learn"], got["waits"], got["writing"]), ({"languages": ["en"], "facts": 300, "night": True, "subject": "Next.js", "wordings": 8}, "it begins when you start it", None))
+        self.quiet()
+        self.when("night")
+        self.quiet()
+        self.assertEqual(self.waits(), "waiting for the night window")
+        self.night.return_value = True
+        self.assertIsNone(self.written()["waits"])
+        self.night.return_value = False
+        self.when("idle")
+        self.add("b.md", PAGE.replace("Cache", "Other"))
+        self.written(2)                                     # by day
+        self.assertEqual(self.center.store.jobs(), [])      # nothing is trained by itself
+
+    def test_what_lay_there_unlearned_stays_so_and_a_changed_one_keeps_its_choice(self):
+        self.know.store.update(self.ident, learn=None)      # as an older server left it
+        self.when("idle")
+        self.add("b.md", PAGE.replace("Cache", "Other"))
+        self.quiet()
+        self.assertIsNone(self.waits())
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
+        self.written(2)
+        self.add("b.md", PAGE.replace("Cache", "Third"))
+        self.assertEqual(self.written(3)["learn"]["facts"], 10)
+        self.know.store.update(self.ident, learn={**self.know.store.get(self.ident)["learn"], "night": False})
+        self.add("b.md", PAGE.replace("Cache", "Fourth"))
+        self.quiet()
+
+    def test_a_stop_holds_until_a_change_or_a_click_also_after_a_restart(self):
+        self.hold = threading.Event()
+        self.when("idle")
+        until(lambda: self.running, "its calls")
+        self.assertTrue(self.know.detail(self.ident)["writing"]["auto"])
+        self.know.stop(self.ident)
+        until(lambda: self.know.writer.doing is None, "the end", 2.0)
+        self.hold.set()
+        self.quiet()
+        self.assertIsNone(self.waits())
+        again = kc.KnowledgeCenter(os.path.join(self.tmp, "knowledge"), web=Site().web, train=self.center, helper=helper.Helper())
+        self.assertIsNone(again.writer._due())
+        self.add("b.md", PAGE.replace("Cache", "Other"))
+        self.assertEqual(again.writer._due() or self.ident, self.ident)
+        self.written(2)
+        self.add("b.md", PAGE.replace("Cache", "Third"))
+        self.know.stop(self.ident)
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
+        self.written(3)
+
+    def test_the_owner_s_click_goes_before_what_began_by_itself(self):
+        other = self.know.create({"name": "Other"})["id"]
+        self.know.upload(other, "a.md", lambda n: PAGE.encode(), len(PAGE.encode()))
+        self.hold = threading.Event()
+        self.when("idle")
+        first = until(lambda: self.running and self.know.writer.doing, "its calls")["id"]
+        second = next(i for i in (self.ident, other) if i != first)
+        self.assertEqual(self.know.detail(second)["waits"], "another source is written first")
+        self.hold.set()
+        self.know.write(second, {"languages": ["en"]})
+        at = {i: until(lambda: (self.know.detail(i)["learnt"] or {}).get("at"), "both texts") for i in (second, first)}
+        self.assertLess(at[second], at[first])
+        with self.assertRaises(Conflict):
+            with mock.patch.object(self.know.writer, "doing", {"id": first, "asap": True, "calls": (), "step": "facts", "done": 0, "total": 0, "facts": 0, "why": ""}):
+                self.know.write(first, {})
+
+    def test_the_setting_and_the_quiet_file_end_it_at_once(self):
+        self.hold, quiet = threading.Event(), os.path.join(self.tmp, "quiet")
+        self.when("idle")
+        until(lambda: self.running, "its calls")
+        open(quiet, "w").close()
+        until(lambda: self.know.writer.doing is None, "the end", 2.5)
+        self.assertIn("exists", self.waits())
+        os.remove(quiet)
+        until(lambda: self.running, "its calls")
+        self.when("ask")
+        until(lambda: self.know.writer.doing is None, "the end", 2.5)
+        self.know.write(self.ident, {"languages": ["en"]})  # a click is not asked about the hour
+        until(lambda: self.running, "its calls")
+        time.sleep(1.3)
+        self.assertIsNotNone(self.know.writer.doing)
+        self.hold.set()
+
+    def test_a_sleeping_engine_and_the_training_whose_turn_it_is(self):
+        why = self.know.writer.why_not
+        self.engine.asleep = True
+        self.when("idle")
+        self.quiet()
+        self.assertEqual((self.waits(), why(True)), ("the engine is asleep", None))
+        self.night.return_value = True
+        self.assertIsNone(why(False))                       # the night wakes it
+        self.night.return_value = False
+        self.engine.asleep = False
+        with mock.patch.object(self.center.runner, "next_job", return_value={"name": "x", "state": "queued"}) as job:
+            self.assertEqual((why(False), why(True)), ("the training job x goes first", None))
+            job.return_value["state"] = "paused"
+            self.assertEqual((why(False), why(True)), ("the training job x is at work",) * 2)
+        self.when("ask")
+        ident = self.center.store.create("x", "", {"train": 1}, {})["id"]
+        self.center.store.update(ident, state="paused", hold="window", mode="night")
+        self.assertIsNone(why(True))                        # it waits for the night, the data do not wait for it
+
+    def test_a_script_that_asks_is_read_by_itself_at_the_same_hours(self):
+        self.know.store.update(self.ident, kind="link", every_h=24, created=0, checks=[], script={"text": "", "sha": "x"})
+        self.assertEqual((self.know._due(), self.know.auto), (self.ident, True))
+        self.know.store.update(self.ident, kind="upload", script={"text": "", "sha": "x", "asks": {"row": 1, "run": 1}})
+        with mock.patch.object(self.know, "_next", return_value=0):
+            self.assertIsNone(self.know._due())
+            self.know.writer.close()                        # only the reading is looked at
+            self.when("idle")
+            self.assertEqual(self.know._due(), self.ident)
+
+        def prepared(doc, doing):
+            seen.append(doing["stopped"]())
+            self.when("ask")
+            seen.append(doing["stopped"]())
+            raise kc.DataError("stopped")
+        with mock.patch.object(self.know, "_prepared", prepared):
+            seen = []
+            self.know.refresh(self.ident, True)
+            self.assertEqual((seen, self.know.store.get(self.ident)["checks"]), ([False, True], []))        # no failed check: its next turn goes on
+            seen = []
+            self.know.refresh(self.ident)
+            self.assertEqual((seen, self.know.store.get(self.ident)["checks"][0]["ok"]), ([False, False], False))
 
 
 class Assistant(ThreadingHTTPServer):
@@ -1173,22 +1309,6 @@ class Endpoints(Writing):
         self.assertEqual(self.written()["learnt"]["by"]["writer"], {"model": "other", "at": "this engine"})
         self.assertEqual(set(seen), {"other", self.center.writer_alias()})
 
-    def test_a_stop_by_night_holds_until_the_next_night(self):
-        self.far.hold = threading.Event()
-        self.choose("writer")
-        with mock.patch.object(self.center.runner, "window_open", return_value=True) as night:
-            self.know.write(self.ident, {"languages": ["en"], "facts": 10})
-            until(lambda: self.far.running == 1, "its call")
-            self.know.stop(self.ident)
-            until(lambda: self.know.writer.doing is None, "the end", 2.0)
-            time.sleep(0.3)                                     # several looks at what is due
-            self.assertIsNone(self.know.writer.doing)
-            self.far.hold.set()
-            night.return_value = False
-            until(lambda: not self.know.writer.stopped, "the day")
-            night.return_value = True
-            self.written()                                      # goes on by itself
-
     def test_stop_ends_its_calls(self):
         self.choose("writer")
         self.far.hold = threading.Event()
@@ -1304,7 +1424,7 @@ class PackJob(Written):
     def test_only_the_night_s_writing_asks_for_it(self):
         self.know.writer.write(self.ident, True)
         self.assertFalse(self.know.store.get(self.ident).get("pack_due"))
-        with mock.patch.object(self.know.writer, "_why_not", return_value=None), mock.patch.object(self.center.runner, "window_open", return_value=True):
+        with mock.patch.object(self.know.writer, "why_not", return_value=None), mock.patch.object(self.center.runner, "window_open", return_value=True):
             self.know.writer.write(self.ident, False)
         self.assertTrue(self.know.store.get(self.ident)["pack_due"])
 

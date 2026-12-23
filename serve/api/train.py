@@ -13,7 +13,7 @@ shown Service and return (status, JSON).
     POST /v1/train/jobs/<id>/data                     {mapping?, limit?, eval_share?, synthetic?}
     POST /v1/train/jobs/<id>/testset                  {count} | {prompts: [...]}
     POST /v1/train/jobs/<id>/versions/N/publish|rollback|delete
-    POST /v1/train/queue                              {order?: [ids], window?: {start, end, tz, enabled, idle_min, on_request, resume_after_s}}
+    POST /v1/train/queue                              {order?: [ids], window?: {start, end, tz, enabled, idle_min, on_request, resume_after_s, prepare}}
     POST /v1/train/data/inspect                       {repo, config?, split?, revision?}
     POST /v1/train/data/search                        {query?, language?, limit?}: datasets of the hub
     POST /v1/train/sets/plan                          the body of /sets, checked and explained; nothing is kept

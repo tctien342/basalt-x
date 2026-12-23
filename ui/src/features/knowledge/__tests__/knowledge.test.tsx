@@ -282,12 +282,25 @@ describe("knowledge view", () => {
     await waitFor(() => expect(reader.textContent).toContain("Run it."))
     expect(reader.querySelector("img")).toBeNull()
   })
+  it("says what is written by itself, why it waits, and leaves it", async () => {
+    const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }
+    open("/models/knowledge/next", [source({ learn, waits: "waiting for the engine to be idle for 10 min" })])
+    expect(await screen.findByText("Will be written by itself, with at most 300 facts, 8 questions a fact, in English: waiting for the engine to be idle for 10 min.")).toBeDefined()
+    expect(button("Write learning text")).toBeDefined()                          // with another choice, at once
+    await click(button("Not now"))
+    expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/stop", body: {} }])
+    cleanup()
+    open("/models/knowledge/next", [source({ learn, writing: { step: "facts", done: 0, total: 2, facts: 0, why: "", auto: true } })])
+    expect(await screen.findByRole("button", { name: "Stop writing" })).toBeDefined()
+    await click(button("Change"))
+    expect((within(await screen.findByRole("dialog")).getByLabelText("Facts at most") as HTMLInputElement).value).toBe("300")
+  })
   it("has the learning text written and shows the facts of a page", async () => {
     reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: [{ fact: "It is fast.", why: "it names no line of the page" }], model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", old: "5 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
     open("/models/knowledge/next", [source()])
     await click(await screen.findByRole("button", { name: "Write learning text" }))
     const box = within(await screen.findByRole("dialog"))
-    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])          // taught in English, written again at night
+    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])          // taught in English, written again after a change
     await click(box.getByLabelText("Vietnamese"))
     type(box.getByLabelText("Facts at most"), "100")
     type(box.getByLabelText("Name of the subject"), "docs/01-app")
@@ -397,7 +410,7 @@ describe("knowledge in the chat", () => {
     expect(await write(["xx"])).toEqual({ error: "languages: some of en, vi" })
     await write(["en", "vi"], false)
     expect(writes.length).toBe(1)
-    expect(card).toEqual(["Write the learning text of Next.js with the model on this server.", "At most 300 facts from 2 pages, in English and Vietnamese", "The sentences call it Next.js", "Your requests go first; nothing is trained", "Written again at night when the source changes"])
+    expect(card).toEqual(["Write the learning text of Next.js with the model on this server.", "At most 300 facts from 2 pages, in English and Vietnamese", "The sentences call it Next.js", "Your requests go first; nothing is trained", "Written again when the source changes"])
     answers["/v1/knowledge/sources/next/write"] = [source({ writing: { step: "facts", done: 0, total: 2, facts: 0, why: "" } }), 202]
     expect(await write(["en"])).toMatchObject({ ok: true, learning_text: "Picking facts, 0 from 0 of 2 sections" })
     expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en"], facts: 300, night: true, subject: "Next.js" } })

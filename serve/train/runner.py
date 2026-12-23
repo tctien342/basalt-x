@@ -277,6 +277,22 @@ class Runner:
         start, end = q["start"], q["end"]
         return now >= start or now < end if start > end else start <= now < end
 
+    def why_not_prepare(self) -> str | None:
+        """Why the server may not prepare data by itself at this hour (the setting `prepare`), None when it may. What the owner started is not asked about."""
+        when = self.store.queue_settings()["prepare"]
+        if when == "ask":
+            return "it begins when you start it"
+        if when == "night" and not self.window_open():
+            return "waiting for the night window"
+        return f"{self.quiet_flag} exists" if os.path.exists(self.quiet_flag) else None
+
+    def training_first(self, asap: bool) -> str | None:
+        """The training job that the server's own calls wait for: the one at work, and unless `asap` also the one whose turn it is. Not one that the end of the window paused."""
+        job = self.next_job()
+        if job is None or asap and job["state"] == "queued":
+            return None
+        return f"the training job {job['name']} {'goes first' if job['state'] == 'queued' else 'is at work'}"
+
     def why_waits(self, job: dict, own: bool = False) -> str | None:
         """Why `job` may not start or go on now, None when it may. `own`: as for `why_busy`."""
         # a job that a chat took off the lent card goes on soon: taking it and giving it back costs the next chat little

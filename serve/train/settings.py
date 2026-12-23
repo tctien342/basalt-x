@@ -61,13 +61,16 @@ SETTINGS = [
      "another alpha rescales what it learned. Null starts from the base model."},
 ]
 BY_KEY = {s["key"]: s for s in SETTINGS}
-# of the server, for the knowledge packs' jobs: kept beside the night window (`store.check_queue`) and changed there, also while a job runs
+# of the server, for the knowledge packs' jobs and their data: kept beside the night window (`store.check_queue`) and changed there, also while a job runs
 SERVER_SETTINGS = [
     {"key": "on_request", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["on_request"], "choices": [
         {"value": "pause", "label": "Pause the training"}, {"value": "keep", "label": "Keep training"}],
      "label": "When a chat arrives", "help": "Pause: the chat gets the full speed and the training goes on later. Keep training: one ordinary chat runs beside it, but its answers come about 40 % slower while training."},
     {"key": "resume_after_s", "group": "server", "type": "int", "min": RESUME_S[0], "max": RESUME_S[1], "default": DEFAULT_QUEUE["resume_after_s"],
      "label": "Go on after, in seconds", "help": "How long the server must be without a request before a paused job goes on."},
+    {"key": "prepare", "group": "server", "type": "choice", "default": DEFAULT_QUEUE["prepare"], "choices": [
+        {"value": "idle", "label": "When idle, day and night"}, {"value": "night", "label": "At night only"}, {"value": "ask", "label": "Only when I start it"}],
+     "label": "Prepare data by itself", "help": "Learning texts of new and changed sources, and what their scripts ask a model. Your requests go first, a sleeping engine is woken for it only at night, and training keeps its own hours."},
 ]
 PACK_BATCH_TOKENS = 2048        # of a pack's job, from its creation on: what one card holds beside the experts it needs
 BATCH_FILL = 0.88               # how full batches are: 87 and 88 % in the two real runs of 2026-12-22

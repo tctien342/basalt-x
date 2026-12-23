@@ -4,6 +4,7 @@ owner's (serve/prepare.py): then a version holds what the script made of the pag
 `serve/api/knowledge.py` is the HTTP face. The learning text for a pack is `writer.py`'s; nothing else here uses the model."""
 from __future__ import annotations
 
+import contextlib
 import functools
 import hashlib
 import json
@@ -45,7 +46,8 @@ class KnowledgeCenter:
         self.lock = threading.RLock()               # a source's document and its pages change together
         self.wake, self.closed = threading.Event(), threading.Event()
         self.asked: deque[str] = deque()
-        self.doing: dict | None = None              # {"id", "done", "total", "cancel"}: the check that runs
+        self.doing: dict | None = None              # {"id", "done", "total", "cancel", "stopped"}: the check that runs
+        self.auto = False                           # whether nobody asked for it
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
         self.writer = Writer(self.store, train, clock, helper) if train is not None else None
         self.python = train.python if train is not None else sys.executable         # reads parquet files
@@ -94,7 +96,7 @@ class KnowledgeCenter:
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
-                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "retrain": bool(doc.get("retrain")), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
+                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "retrain": bool(doc.get("retrain")), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None, "waits": self.writer.waits(doc) if self.writer else None}
 
     def overview(self) -> dict:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
@@ -119,7 +121,7 @@ class KnowledgeCenter:
                 "dropped": [*kept.get("dropped", []), *({**f, "why": f["out"]} for f in kept.get("facts", []) if f.get("out"))]}
 
     def write(self, ident: str, spec: dict) -> dict:
-        """{"languages"?, "facts"?, "wordings"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
+        """{"languages"?, "facts"?, "wordings"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change, at the hours of the setting `prepare`."""
         doc, writer = self._source(ident), self._writes()
         self._allowed(doc)
         writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
@@ -315,7 +317,7 @@ class KnowledgeCenter:
             for n, page in enumerate(pages.values()):
                 doing.update(done=n)
                 yield self._row(ident, page)
-        made, told = ds.prepared({k: {"url": p["show"] or p["url"], "title": p["title"] or p["key"]} for k, p in pages.items()}, self.scripts.run(script, rows(), doing["cancel"].is_set))
+        made, told = ds.prepared({k: {"url": p["show"] or p["url"], "title": p["title"] or p["key"]} for k, p in pages.items()}, self.scripts.run(script, rows(), doing["stopped"]))
         return {"prepared": {**self._told(told, made, doc), "of": of}, "made": made}
 
     @staticmethod
@@ -405,7 +407,7 @@ class KnowledgeCenter:
                 self.wake.clear()
                 continue
             try:
-                self.refresh(ident)
+                self.refresh(ident, self.auto)
             except Exception as exc:                    # one bad source must not end the others' updates
                 print(f"[server] knowledge: {ident}: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
                 self._failed(ident, "the check ended with an error of this server; its log says which")
@@ -414,9 +416,15 @@ class KnowledgeCenter:
         while self.asked:
             ident = self.asked.popleft()
             if self.store.get(ident) is not None:
+                self.auto = False
                 return ident
-        due = [(at, d["id"]) for d in self.store.sources() if (at := self._next(d)) is not None and at <= self.clock()]
+        self.auto = True
+        due = [(at, d["id"]) for d in self.store.sources() if (at := self._next(d)) is not None and at <= self.clock() and not (self._asks(d) and self.writer.why_not(False))]
         return min(due)[1] if due else None
+
+    def _asks(self, doc: dict) -> bool:
+        """Whether its script asks a model here: reading it is then the engine's work too."""
+        return self.writer is not None and bool((doc.get("script") or {}).get("asks"))
 
     def _failed(self, ident: str, why: str, limit: dict | None = None) -> None:
         with self.lock:
@@ -447,10 +455,13 @@ class KnowledgeCenter:
         self.store.put_page(ident, {**page, "title": got["title"] or page.get("title") or "", "sha": self.store.put_text(ident, got["text"]), "chars": len(got["text"]),
                                     "links": got["links"] if page.get("follow") else [], "fetched": self.clock(), "error": None})
 
-    def refresh(self, ident: str) -> dict | None:
-        """Read the source again. What cannot be read keeps its last text; a check that finds no page at all changes nothing."""
+    def refresh(self, ident: str, auto: bool = False) -> dict | None:
+        """Read the source again. What cannot be read keeps its last text; a check that finds no page at all changes nothing. `auto`: nobody asked for it, so a script
+        that asks a model ends when the server may not prepare data any more or the owner wants something read; the answers it had are kept for its next turn."""
         doc = self._source(ident)
-        doing = self.doing = {"id": ident, "done": 0, "total": 0, "cancel": threading.Event()}
+        cancel, auto = threading.Event(), auto and self._asks(doc)
+        ended = lambda: auto and bool(self.asked or self.writer.train.runner.why_not_prepare())
+        doing = self.doing = {"id": ident, "done": 0, "total": 0, "cancel": cancel, "stopped": lambda: cancel.is_set() or ended()}
         began = time.monotonic()
         try:
             if doc.get("dataset"):
@@ -479,7 +490,8 @@ class KnowledgeCenter:
                                   **({"name": title[:NAME_MAX]} if title else {}))
                 return self._close(ident, facts, **made)
         except (WebError, DataError) as exc:
-            self._failed(ident, str(exc), getattr(exc, "limit", None))
+            if cancel.is_set() or not ended():
+                self._failed(ident, str(exc), getattr(exc, "limit", None))
         finally:
             self.doing = None
         return None
@@ -497,7 +509,7 @@ class KnowledgeCenter:
             raise DataError(want["refused"])
         if doc["version"] and doc["commit"] == now["commit"] and (doc.get("prepared") or {}).get("sha") == (script or {}).get("sha"):
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
-        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["cancel"].is_set, lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script))
+        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["stopped"], lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script))
         with self.lock:
             if self.store.get(ident) is None:                       # deleted meanwhile
                 return None
@@ -579,4 +591,7 @@ class KnowledgeCenter:
             self.store.write_version(ident, v, now, commit=doc["commit"], **diff)
             entry = {"v": v, "at": self.clock(), "pages": len(has), "commit": doc["commit"], **diff}
             fields.update(version=v, changed=entry["at"], versions=[entry, *doc["versions"]][:10])
+            if v == 1 and self.writer and not doc.get("learn") and not ds.refused(doc):         # a new source: learned with the defaults, unless the owner says otherwise
+                with contextlib.suppress(Invalid):          # no name to call it by: the owner has to give one
+                    fields["learn"] = Writer.checked({"subject": self.summary(doc)["subject"]})
         return self.store.update(ident, **fields)

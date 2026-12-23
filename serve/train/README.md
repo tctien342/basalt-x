@@ -103,11 +103,17 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 - A trainer that runs out of card memory does not end the job: it starts again from the last checkpoint with 1,536 MiB
   more working room (`vram_reserve_mib`), at most 3 times; `why`, `log.txt` and the journal say so.
 
+### Preparing the data
+
+Learning texts of knowledge sources and the ask() calls of a source's script need no window: the setting `prepare` says when the server does them by itself: `idle` (default: `idle_min` without a request, day and night),
+`night` (inside the window) or `ask` (only on a click). `Runner.why_not_prepare` is that rule and the quiet file; `Writer.why_not` adds what else goes first: a sleeping engine sleeps on by day, a training job whose turn it is
+starts before it (`training_first`), the owner's requests hold it (`serve/background.py`). When nothing is left, nothing keeps the engine awake. Training itself keeps the rules above.
+
 ### The lent card
 
 A pack's job (`store.is_pack`) runs beside the engine when that is the only one loaded and lends its second card (INFO `peer_lend=1`): `PEER LEND`, then the
 trainer with that card alone (`CUDA_VISIBLE_DEVICES`), batches of 2,048 tokens and 12 GiB of RAM available. Else it takes the cards as an adapter's job does.
-A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`; in the `window` object, changed at any time):
+A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`; in the `window` object, changed at any time; the third is below):
 
 | | `on_request: pause` (default) | `on_request: keep` |
 |---|---|---|
