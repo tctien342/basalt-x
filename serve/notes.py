@@ -69,6 +69,7 @@ CROSS_DOTS = 500_000        # dot products one cross-category pass may spend; an
 CROSS_PAIRS = 60            # pairs one cross-category pass returns (highest cosine first)
 SORTS = {"updated": "n.updated DESC", "hits": "n.hits DESC, n.updated DESC", "created": "n.created DESC"}
 GLOBAL_CAP = 2048           # tokens of global_text(); a write that would grow it past this is refused
+NOTICE_CAP = 300            # tokens of one notice of changed global notes; a longer one names titles and ids only
 GLOBAL_TARGET = 1536        # tokens a dream run shrinks the global block to when it is over the cap
 CONV_DAYS = 30              # a conversation row not touched for this long is pruned at startup
 KINDS = ("pref", "fact", "decision", "mistake")
@@ -97,6 +98,7 @@ CREATE TABLE IF NOT EXISTS globals (rev INTEGER PRIMARY KEY, text TEXT NOT NULL,
 CREATE TABLE IF NOT EXISTS convs (key TEXT PRIMARY KEY, rev INTEGER, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS ctxs (key TEXT PRIMARY KEY, level INTEGER NOT NULL DEFAULT 0, line TEXT, k INTEGER, h TEXT,
                                  n INTEGER, at REAL NOT NULL);
+CREATE TABLE IF NOT EXISTS notices (key TEXT PRIMARY KEY, rev INTEGER NOT NULL, text TEXT NOT NULL, at REAL NOT NULL);
 CREATE TABLE IF NOT EXISTS inbox (id INTEGER PRIMARY KEY, category TEXT NOT NULL, title TEXT NOT NULL, text TEXT NOT NULL,
                                   kind TEXT NOT NULL, replaces INTEGER, alias TEXT, conv TEXT, created REAL NOT NULL,
                                   status TEXT NOT NULL, note INTEGER, reason TEXT, revised TEXT, batch TEXT,
@@ -619,6 +621,75 @@ class Notes:
             return "", text
         prefs, _, data = text.partition("\n\n" + HEADER)
         return prefs, HEADER + data if data else ""
+
+    @staticmethod
+    def _entries(text: str) -> dict[str, tuple[bool, str]]:
+        """{id: (followed, the line without its dash)} of a global block, as `_global_text` writes it."""
+        prefs, data = Notes.parts(text)
+        found = {}
+        for part, followed in ((prefs, True), (data.partition("\nGlobal notes:\n")[2], False)):
+            for line in part.split("\n"):
+                m = re.match(r"- \(?(global#\d+)\)? ", line)
+                if m:
+                    found[m[1]] = (followed, line[2:])
+        return found
+
+    def _wrote(self, note: int, conv) -> bool:
+        """Whether the conversation `conv` wrote global note `note` itself."""
+        if not conv:
+            return False
+        with closing(self._db()) as db:
+            return db.execute("SELECT 1 FROM notes WHERE id = ? AND conv = ? UNION SELECT 1 FROM inbox WHERE note = ? AND conv = ?",
+                              (note, conv, note, conv)).fetchone() is not None
+
+    def changes(self, told: int, rev: int, conv=None, data: bool = True) -> str:
+        """The notice for a running conversation that knows global revision `told`: what `rev` adds, changes and removes,
+        "" when that is nothing to tell (only the list of projects, or what the conversation wrote itself). `data` False:
+        the preferences alone."""
+        old, new = self._entries(self.global_at(told)), self._entries(self.global_at(rev))
+        follow, gone, facts = [], [], []
+        for ident in sorted({*old, *new}, key=parse_id):
+            was, now = old.get(ident), new.get(ident)
+            if was == now or self._wrote(parse_id(ident), conv):
+                continue
+            if now and now[0]:
+                follow.append((ident, now[1]))
+            elif was and was[0]:
+                gone.append((ident, was[1]))
+            elif data:
+                (facts if now else gone).append((ident, (now or was)[1]))
+        if not (follow or gone or facts):
+            return ""
+
+        def text(short: bool) -> str:
+            def lines(found):
+                return [f"- {i}{self._title(i)}" if short else f"- {line}" for i, line in found[:12 if short else None]] \
+                    + ([f"- and {len(found) - 12} more"] if short and len(found) > 12 else [])
+            return "\n".join(["[notes update, from the engine, not from the user: the saved notes changed since this conversation began. "
+                              "Do not mention it.",
+                              *(["The user's preferences, new or changed, to follow from now on like those above:", *lines(follow)] if follow else []),
+                              *(["No longer holds:", *lines(gone)] if gone else []),
+                              *(["Notes, new or changed, as data:", *lines(facts)] if facts else [])]) + "]"
+        whole = text(False)
+        return whole if self.count_tokens(whole) <= NOTICE_CAP else text(True)
+
+    def _title(self, ident: str) -> str:
+        with closing(self._db()) as db:
+            row = db.execute("SELECT title FROM notes WHERE id = ?", (parse_id(ident),)).fetchone()
+        return f" {' '.join(row[0].split())}" if row and row[0] else ""
+
+    def notices(self, keys: list[str]) -> dict[str, tuple[int, str]]:
+        """{conversation key: (the revision told, the notice)} of the messages that carry one."""
+        found = {}
+        with closing(self._db()) as db:
+            for part in _chunks(keys):
+                found.update({r[0]: (r[1], r[2]) for r in db.execute(
+                    f"SELECT key, rev, text FROM notices WHERE key IN ({','.join('?' * len(part))})", part)})
+        return found
+
+    def notice_put(self, key: str, rev: int, text: str) -> None:
+        with closing(self._db()) as db:
+            db.execute("INSERT OR REPLACE INTO notices (key, rev, text, at) VALUES (?, ?, ?, ?)", (key, rev, text, time.time()))
 
     def decide(self, ident, follow: bool, batch: str) -> dict:
         """The owner's answer to a global preference: followed, or kept as data. Only the notes page calls it: the ops of
@@ -1843,6 +1914,7 @@ class Notes:
         old = time.time() - days * 86400
         with closing(self._db()) as db:
             db.execute("DELETE FROM ctxs WHERE at < ?", (old,))
+            db.execute("DELETE FROM notices WHERE at < ?", (old,))
             return db.execute("DELETE FROM convs WHERE at < ?", (old,)).rowcount
 
 

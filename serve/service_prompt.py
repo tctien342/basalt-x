@@ -241,41 +241,58 @@ class ServicePrompt:
         if not state.startswith("on"):
             _refuse_images("this server cannot read video: " + state[4:].strip())
 
-    def _with_notes(self, messages, prepared, record: bool = True):
+    def _with_notes(self, messages, prepared, record: bool = True, data: bool = True):
         """(the client's messages, the owner's preferences) with the saved notes that are data after the client's leading
         system messages (the end of the merged system turn, so a changed block re-reads only from there). A conversation keeps
         the notes it started with
-        (its row in the note store, found by the fingerprint of its messages); a new one gets the current ones. The
+        (its row in the note store, found by the fingerprint of its messages); a new one gets the current ones, and a
+        running one hears of a change once (`_with_notices`). The
         row of this request's messages is written for the next request, whose fingerprints extend these. The context
         milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`). `record` False: a
-        prompt read ahead, no conversation."""
+        prompt read ahead, no conversation. `data` False: the preferences alone (thinking off: no tool to read notes with)."""
         keys = conversation_keys(messages) if record else []
-        if keys:
+        if keys and data:
             messages = self._context_echo(messages, keys, prepared)
+        prefs = ""
         try:
             row = self.notes.conv_get(keys) if keys else None
             rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
             if keys:
                 self.notes.conv_put(keys[-1], rev)
+            if self.dialect.own_part_before:                 # else they stay in front of the data, one block
+                prefs, block = self.notes.parts(block)
+                if row:
+                    messages = self._with_notices(messages, keys, rev, data)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
-            return messages, ""
-        prefs = ""
-        if self.dialect.own_part_before:                 # else they stay in front of the data, one block
-            prefs, block = self.notes.parts(block)
-        if not block:
+            return messages, prefs
+        if not block or not data:
             return messages, prefs
         prepared["notes_block"] = block
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
         return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]], prefs
 
-    def _preferences(self) -> str:
-        """The owner's preferences as they are now, for a prompt without the other notes."""
-        try:
-            return self.notes.parts(self.notes.global_rev()[1])[0]
-        except sqlite3.Error as exc:
-            print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
-            return ""
+    def _with_notices(self, messages, keys, rev: int, data: bool):
+        """What a running conversation is told of changed global notes: at the end of the message that was the last when it
+        was told, the same bytes there in every later request (clients do not send it back), so the prompt before and
+        after it is found again. One notice for all that changed since the last one; the same messages asked again have
+        the one they had."""
+        mark = {k: k if data else k + "-" for k in keys}      # without the data another text, and another prompt from the front on
+        told = self.notes.notices(list(mark.values()))
+        last = messages[-1]
+        if mark[keys[-1]] not in told and last.get("role") in ("user", "tool"):
+            now = self.notes.global_rev()[0]
+            known = next((told[mark[k]][0] for k in reversed(keys) if mark[k] in told), rev)
+            if now != known:
+                told[mark[keys[-1]]] = got = (now, self.notes.changes(known, now, getattr(self.request_ctx, "session", None), data))
+                self.notes.notice_put(mark[keys[-1]], *got)
+        out = list(messages)
+        for i, key in enumerate(keys):
+            text = told.get(mark[key], (0, ""))[1]
+            if text:
+                was = out[i].get("content")
+                out[i] = {**out[i], "content": [*was, {"type": "text", "text": "\n\n" + text}] if isinstance(was, list) else f"{was or ''}\n\n{text}"}
+        return out
 
     def _context_echo(self, messages, keys, prepared):
         """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
@@ -520,7 +537,7 @@ class ServicePrompt:
             prepared["mini_search"] = notes and self.notes_searched()
             asked, asked_tools, preferences = messages, tools, ""     # as the client sent them
             if notes and warm == "own":
-                preferences = self._preferences()
+                _, preferences = self._with_notes([], prepared, record=False, data=False)
             elif notes:
                 messages, preferences = self._with_notes(messages, prepared, record=not warm)
             alias = self._alias_block(prepared, catalogue=True)
@@ -537,9 +554,10 @@ class ServicePrompt:
                 messages = [{"role": "system", "content": instructions}, *self._with_alias(messages, alias)]
                 tools = [*(tools or ()), tool]
         else:
-            messages = self._with_alias(messages, self._alias_block(prepared))
+            preferences = ""
             if prefs and self.dialect.own_part_before and not self.thinking_on(effective) and self.uses_notes():
-                messages = self._with_alias(messages, self._preferences())
+                messages, preferences = self._with_notes(messages, prepared, data=False)
+            messages = self._with_alias(messages, "\n\n".join(filter(None, (self._alias_block(prepared), preferences))))
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)

@@ -2,6 +2,7 @@
 system messages, the block a conversation keeps, and the conversation row the next request finds."""
 from __future__ import annotations
 
+import contextlib
 import unittest
 from pathlib import Path
 
@@ -120,6 +121,99 @@ class Preferences(unittest.TestCase):
         self.svc.request_ctx.session = "conv-1"
         self.assertNotIn("deploy key", self.text())
         self.assertIn("inbox#1", [n["id"] for n in mine.get(queries=["deploy key"])["results"][0]["notes"]])
+
+
+class Notices(unittest.TestCase):
+    """A running conversation hears once of changed global notes, and its prompt stays the same before and after."""
+    START = [SYSTEM, user("first")]
+
+    def setUp(self):
+        self.svc, _ = flash_next(store())
+        self.notes = self.svc.notes
+        self.fact("The lab has two cards.")
+        self.first = self.text(self.START)
+
+    def fact(self, text, **kw):
+        self.notes.apply([{"op": "add", **note(text, "global", kind="fact")}], source="ui", batch=notes.ui_batch())
+
+    def text(self, messages, **kw):
+        return flash_prompt(self.svc, messages, None, **kw).body
+
+    @staticmethod
+    def before_reply(text):
+        return text[:text.rindex("<|im_start|>assistant")]
+
+    def test_told_once_at_the_last_message_and_kept_there(self):
+        add_global(self.notes, "Answer in Vietnamese.")
+        self.notes.decide("global#2", True, "ui-2")
+        two = [*self.START, assistant("one"), user("second")]
+        told = self.text(two)
+        self.assertTrue(told.startswith(self.before_reply(self.first)))
+        notice = told[told.index("[notes update, from the engine"):]
+        self.assertIn("- (global#2) Answer in Vietnamese.", notice)
+        self.assertLess(told.index("second"), told.index("[notes update"))
+        self.assertEqual(self.text(two), told)                                    # asked again
+        three = self.text([*two, assistant("two"), user("third")])
+        self.assertTrue(three.startswith(self.before_reply(told)))
+        self.assertEqual(three.count("[notes update"), 1)
+        fork = self.text([*two, assistant("other"), user("elsewhere")])
+        self.assertTrue(fork.startswith(self.before_reply(told)))
+        cut = self.text([SYSTEM, user("only this")])                              # its history is gone: a new conversation
+        self.assertNotIn("[notes update", cut)
+        self.assertIn(notes.PREFS, cut)
+
+    def test_a_change_after_a_notice_is_told_in_the_next(self):
+        self.fact("The rack is blue.")
+        two = [*self.START, assistant("one"), user("second")]
+        told = self.text(two)
+        self.notes.apply([{"op": "delete", "id": "global#2", "why": "wrong"}], source="dream", batch="d-1")
+        self.assertEqual(self.text(two), told)
+        three = self.text([*two, assistant("two"), {"role": "tool", "content": "a result", "tool_call_id": "c"}])
+        self.assertTrue(three.startswith(self.before_reply(told)))
+        self.assertEqual(three.count("[notes update"), 2)
+        self.assertIn("No longer holds:\n- global#2 (fact) The rack is blue.", three)
+
+    def test_a_preference_taken_back_no_longer_holds(self):
+        add_global(self.notes, "Answer in Vietnamese.")
+        self.notes.decide("global#2", True, "ui-2")
+        start = [user("another")]
+        self.text(start)
+        self.notes.decide("global#2", False, "ui-3")
+        self.assertIn("No longer holds:\n- (global#2) Answer in Vietnamese.", self.text([*start, assistant("a"), user("b")]))
+
+    def test_nothing_to_tell(self):
+        two = [*self.START, assistant("one"), user("second")]
+        self.notes.apply([{"op": "add", **note("A project's note.", "ops")}], source="ui", batch="ui-5")     # only the projects
+        self.assertNotIn("[notes update", self.text(two))
+        self.svc.request_ctx.session = "conv-1"
+        self.notes.apply([{"op": "add", **note("Mine.", "global", kind="fact")}], source="model", batch="m-1")
+        with contextlib.closing(self.notes._db()) as db:
+            db.execute("UPDATE notes SET conv = 'conv-1' WHERE text = 'Mine.'")
+        self.assertNotIn("[notes update", self.text([*two, assistant("two"), user("third")]))
+        self.fact("The rack is blue.")
+        self.svc.lora_library.alias_meta = lambda name: {"instructions": "", "skills": [], "notes": False}
+        self.assertNotIn("[notes update", self.text([*two, assistant("two"), user("fourth")]))
+
+    def test_thinking_off_hears_of_preferences_only_and_json_of_nothing(self):
+        off = dict(kwargs={"enable_thinking": False}, prefs=True)
+        self.text(self.START, **off)
+        self.fact("The rack is blue.")
+        two = [*self.START, assistant("one"), user("second")]
+        self.assertNotIn("[notes update", self.text(two, **off))
+        add_global(self.notes, "Answer in Vietnamese.")
+        self.notes.decide("global#3", True, "ui-2")
+        text = self.text([*two, assistant("two"), user("third")], **off)
+        self.assertIn("- (global#3) Answer in Vietnamese.", text)
+        self.assertNotIn("rack", text)
+        self.assertNotIn("[notes update", self.text([*two, assistant("two"), user("third")], kwargs={"enable_thinking": False}))
+
+    def test_a_long_one_names_titles_only(self):
+        for i in range(8):
+            self.fact(f"Fact {i}: " + f"word{i} " * 60)
+        text = self.text([*self.START, assistant("one"), user("second")])
+        notice = text[text.index("[notes update"):self.before_reply(text).rindex("<|im_end|>")]
+        self.assertIn("- global#2 t Fact 0", notice)
+        self.assertLessEqual(self.notes.count_tokens(notice), notes.NOTICE_CAP)
 
 
 class Keys(unittest.TestCase):
