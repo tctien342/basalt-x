@@ -575,6 +575,8 @@ export interface DreamRun {
   tokens_in?: number
   tokens_out?: number
   nothing?: string | null
+  /** Categories where nothing had changed since their last tidy. */
+  left_alone?: number
   notes_before?: number
   notes_after?: number
   global_before?: number

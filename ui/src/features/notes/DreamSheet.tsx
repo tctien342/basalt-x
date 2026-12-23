@@ -77,6 +77,7 @@ function Run({ run: r, onUndo }: { run: DreamRun; onUndo(): void }) {
   const facts = [
     [
       r.steps ? `${r.steps.filter((s) => s.status !== "skipped").length} of ${r.steps.length} steps ran` : "",
+      r.left_alone ? `${int(r.left_alone)} ${r.left_alone === 1 ? "category" : "categories"} left alone, nothing had changed` : "",
       r.calls ? plural(r.calls, "model call") : "",
       r.tokens_in || r.tokens_out ? `${int(r.tokens_in ?? 0)} tokens in, ${int(r.tokens_out ?? 0)} out` : "",
       isNum(r.seconds) ? `${duration(r.seconds)} in all` : "",
