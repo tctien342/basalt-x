@@ -72,6 +72,7 @@ class Writer:
         helper = helper or Helper()
         self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who does it
         self.asked: deque[str] = deque()
+        self.stopped: set[str] = set()              # by the owner, this night
         self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models", "by", "again"}
         self.names: tuple = (None, {})              # (source, version), {name: why a pack would not find it reliably}
         self.hand = threading.Lock()                # the owner's changes to the facts, one at a time
@@ -133,6 +134,8 @@ class Writer:
         self.wake.set()
 
     def stop(self, ident: str) -> None:
+        """The owner's: by night too it is not begun again by itself before the next night."""
+        self.stopped.add(ident)
         self._begun(ident)
         if (doing := self.doing) and doing["id"] == ident:
             self._halt()
@@ -177,8 +180,11 @@ class Writer:
     def _due(self) -> str | None:
         """By night: a source whose newest version has no learning text yet."""
         if not self.train.runner.window_open():
+            self.stopped.clear()
             return None
         for doc in self.store.sources():
+            if doc["id"] in self.stopped:
+                continue
             learn, had = doc.get("learn"), doc.get("learnt") or {}
             if learn and learn["night"] and not ds.refused(doc) and doc["version"] and had.get("v") != doc["version"] and self.clock() - (had.get("tried") or 0) >= RETRY_S and self._why_not(False) is None:
                 return doc["id"]

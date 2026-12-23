@@ -84,7 +84,7 @@ A script is saved with `edit` (or `create`, for a dataset) after a try. One that
   nothing, so its calls go on beside the owner's requests; the engine's give way as before. A helper that is away is asked once more after 30 s, a reply that was cut or empty is asked for once more, then the default alias
   answers. Every fact and wording keeps `by`: both models, where they run, the date, and `also` when the default alias stepped in during that run.
   gemma-4-e4b (Q4) wants thinking on and temperature 0: 35 of 38 facts had their answer in the line they named, with thinking off most replies were cut or empty (12 sections, 2026-12-23).
-- `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
+- `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after A stop by the owner holds until the next night; a click begins it at any hour.
   the source changed. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
   starts while it writes (`Runner.guest`). What did not change is not written again.
 - `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|question|chat, "lang", "fact", "subject", "answer"}`: `answer` is

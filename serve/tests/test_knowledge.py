@@ -1173,6 +1173,22 @@ class Endpoints(Writing):
         self.assertEqual(self.written()["learnt"]["by"]["writer"], {"model": "other", "at": "this engine"})
         self.assertEqual(set(seen), {"other", self.center.writer_alias()})
 
+    def test_a_stop_by_night_holds_until_the_next_night(self):
+        self.far.hold = threading.Event()
+        self.choose("writer")
+        with mock.patch.object(self.center.runner, "window_open", return_value=True) as night:
+            self.know.write(self.ident, {"languages": ["en"], "facts": 10})
+            until(lambda: self.far.running == 1, "its call")
+            self.know.stop(self.ident)
+            until(lambda: self.know.writer.doing is None, "the end", 2.0)
+            time.sleep(0.3)                                     # several looks at what is due
+            self.assertIsNone(self.know.writer.doing)
+            self.far.hold.set()
+            night.return_value = False
+            until(lambda: not self.know.writer.stopped, "the day")
+            night.return_value = True
+            self.written()                                      # goes on by itself
+
     def test_stop_ends_its_calls(self):
         self.choose("writer")
         self.far.hold = threading.Event()
