@@ -69,7 +69,7 @@ int cache_size(Context& context) {
         return 1;
     }
     // what the peer's prompt buffers take on its card: they are allocated after its tier is filled, so the tier leaves them
-    // free.  A peer takes the rows of the routed-only chunks up to kPeerSlowRows (kPeerNoFp4Rows for an NVFP4 pack on a
+    // free.  A peer takes the rows of the routed-only chunks up to kPeerSlowRows (all with the link cost; kPeerNoFp4Rows for an NVFP4 pack on a
     // card without FP4 tensor cores), no streamed chunk.
     const auto peer_prompt = o.serve && o.peer_device >= 1
         ? basalt::prefill::Prefill::peer_memory(g, o.prefill_chunk, o.peer_device, o.prefill_link_cost > 0)
