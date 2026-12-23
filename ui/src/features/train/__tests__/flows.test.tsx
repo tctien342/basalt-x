@@ -82,6 +82,21 @@ describe("training view", () => {
     await click(button("Start now"))
     expect(writes.map((w) => w.path)).toEqual(["/v1/train/jobs/a/queue", "/v1/train/jobs/a/start"])
   })
+  it("shows every dataset of a set with its licence and origin", async () => {
+    const origin = { kind: "model", models: ["gpt-4"], quote: "GPT-4 completions", claude: null }
+    reads["/v1/train"] = overview([summary("a")])
+    reads["/v1/train/jobs/a"] = detail("a", { data: { ...detail("a").data, repo: undefined, source: "mix", synthetic: 3, written_by: "flash", sources: [
+      { repo: "o/one", revision: "d".repeat(40), licence: "mit", origin, read: 900, train: 700, eval: 80, dropped: { "answer too short": 120 } },
+      { repo: "o/two", revision: "e".repeat(40), licence: null, origin: { kind: "unknown", models: [], quote: null, claude: null }, train: 380, eval: 40 }] } })
+    open("/models/training/a?step=data")
+    const list = within(await screen.findByRole("list", { name: "Where the rows are from" }))
+    expect(list.getByText("780 rows used")).toBeDefined()
+    expect(list.getByText(/made by gpt-4, its card says/)).toBeDefined()
+    expect(list.getByText(/origin unknown/)).toBeDefined()
+    expect(list.getByText("Left out: 120 answer too short")).toBeDefined()
+    expect(list.getByText("3 rows written by flash")).toBeDefined()
+    expect(screen.getByText(/put together in the chat from 2 datasets/)).toBeDefined()
+  })
   it("pauses a run at once, and stops it only after asking", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "running" })])
     reads["/v1/train/jobs/a"] = detail("a", { state: "running", trainer: { phase: "training", step: 40, total_steps: 100, total: 100, loss: 1.8, tok_s: 900, eta_s: 600 }, log_tail: ["step 40 loss 1.8"] })

@@ -59,17 +59,17 @@ def readable(info: dict) -> tuple[str, str]:
     """("yes" | "check" | "no", why): whether the importer can read a dataset, from the hub's listing alone."""
     if why := origin_mod.refusal(info["id"], origin_mod.read_origin(info, str(info.get("description") or ""))):
         return "no", why
-    tree = data_mod.layout(info)
-    if not tree:
-        return "no", "no parquet, jsonl, json, csv or txt file in it (a loading script is not run)"
+    tags = [str(t) for t in info.get("tags") or []]              # (the listing has no file names, only this)
+    formats = [t[7:] for t in tags if t.startswith("format:")]
+    if formats and not set(formats) & {"parquet", "json", "csv", "text"}:
+        return "no", f"its files are of the type {', '.join(formats)}: only parquet, jsonl, json, csv and txt are read"
     if info.get("gated"):
         return "check", "gated: the Hugging Face account of the stored token must have been given access"
-    if media := [t[9:] for t in info.get("tags") or [] if t in ("modality:image", "modality:audio", "modality:video")]:
+    if media := [t[9:] for t in tags if t in ("modality:image", "modality:audio", "modality:video")]:
         return "check", f"holds {' and '.join(media)}: only its text columns can be used"
-    config = "default" if "default" in tree else sorted(tree)[0]
-    columns = data_mod.stated(info, config, "train")[0]
-    if not columns:
-        return "check", "the card does not name its columns: inspect it"
+    columns = data_mod.stated(info, "default", "train")[0]
+    if not formats or not columns:
+        return "check", f"the listing does not name its {'columns' if formats else 'file types'}: inspect it"
     if data_mod.guess(columns):
         return "yes", "its columns are recognised"
     return "check", f"say in a mapping which column is the question and which the answer: {', '.join(columns[:12])}"

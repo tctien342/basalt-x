@@ -150,7 +150,8 @@ def guess(columns: list[str]) -> dict:
         if name in low:
             return {"messages": low[name]}
     system = {"system": low["system"]} if "system" in low else {}
-    for user, assistant in (("prompt", "completion"), ("prompt", "response"), ("instruction", "output"), ("question", "answer"),
+    for user, assistant in (("prompt", "completion"), ("prompt", "response"), ("instruction", "output"), ("instruction", "response"), ("question", "answer"),
+                            ("question", "response"),
                             ("query", "response"), ("input", "output"), ("user", "assistant"), ("prompt", "text")):
         if user in low and assistant in low:
             extra = {"input": low["input"]} if user == "instruction" and "input" in low else {}

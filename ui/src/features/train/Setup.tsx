@@ -16,6 +16,7 @@ import { DataStep } from "./DataStep"
 import {
   estimateSeconds, fieldErrors, FIELDS, numberOf, promptText, stepsOf, timeLeft, typedConfig,
   type Defaults, type JobDetail, type NumberKey, type TrainConfig, type Typed,
+  fromText,
 } from "./domain"
 import { TestStep } from "./TestStep"
 import { useUnsaved } from "./unsaved"
@@ -178,7 +179,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
   const facts: [string, ReactNode, Step][] = [
     ["Name", job.name, "goal"],
     ["Goal", <span className="whitespace-pre-wrap">{job.about}</span>, "goal"],
-    ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${job.data?.repo ? `, from ${job.data.repo}` : ""}` : "Not prepared yet", "data"],
+    ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${fromText(job.data) && `,${fromText(job.data)}`}` : "Not prepared yet", "data"],
     ["Test set", prompts ? `${int(prompts)} prompts` : "No prompts of its own", "test"],
     ["Settings", cfg?.rank ? `${cfg.epochs} passes, rank ${cfg.rank}, learning rate ${cfg.lr}` : "The defaults", "settings"],
   ]

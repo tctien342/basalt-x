@@ -90,6 +90,12 @@ function phrases(name: string, a: Obj, r: Obj): [string, string, string] {
     case "remove_lora": return ["Removing an adapter", `remove adapter ${id}`, r.state === "running" ? `Adapter ${id} is still being removed` : `Removed adapter ${id}`]
     case "list_training_jobs": return ["Looking up training jobs", "look up training jobs", `Looked up ${count(r.jobs, "training job")}`]
     case "read_training_job": return ["Reading a training job", `read training job ${id}`, `Read training job ${String(r.name ?? id)}`]
+    case "search_datasets": return ["Searching Hugging Face for datasets", "search Hugging Face for datasets", `Searched Hugging Face${query ? ` for “${query}”` : ""}, found ${count(r.datasets, "dataset")}`]
+    case "inspect_dataset": return ["Looking into a dataset", `look into ${String(a.repo ?? "")}`, `Looked into ${String(a.repo ?? "")}`]
+    case "create_training_set": {
+      const set = String(r.name ?? a.name ?? a.job ?? ""), rows = isObj(r.data) ? (Number(r.data.train) || 0) + (Number(r.data.eval) || 0) : 0
+      return ["Making a training set", `make training set ${set}`, r.state === "preparing" ? `Training set ${set} is still being prepared` : `Made training set ${set} with ${count(rows, "row")}`]
+    }
     case "control_training": {
       const [running, asked, done] = TRAIN_WORDS[String(a.action)] ?? ["change a training job", "change a training job", "Changed training job"]
       return [`Waiting to ${running}`, asked, `${done} ${String(r.name ?? id)}`]
@@ -112,7 +118,7 @@ export function toolLine(name: string, args: string, result: Obj | null): ToolLi
   return why ? { text: `Could not ${asked}: ${why}`, tone: "failed" } : { text: done, tone: "ok" }
 }
 
-const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training"])
+const WRITES = new Set(["note_create", "note_edit", "note_delete", "note_restore", "change_setting", "set_engine_settings", "create_alias", "update_alias", "delete_alias", "add_skill", "add_lora", "set_lora", "remove_lora", "control_training", "create_training_set"])
 /** Did this call change something that stays changed? */
 export function changedSomething(name: string, result: string): boolean {
   const r = parse(result)

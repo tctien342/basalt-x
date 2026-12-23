@@ -1,5 +1,5 @@
 /** Training jobs as the pages read and write them (the server's /v1/train). No React here. */
-import { duration, isNum, NONE } from "@/lib/format"
+import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
 export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; eta_s?: number | null }
@@ -21,13 +21,24 @@ export interface Defaults { config: TrainConfig; limits?: Record<string, unknown
 /** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
 export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
 export type Source = "hf" | "upload" | "none"
+/** What a dataset's card says about how its rows were made (serve/train/origin.py). */
+export interface Origin { kind: "human" | "model" | "mixed" | "unknown"; models?: string[]; quote?: string | null; claude?: "made" | "named" | null }
+export interface Filters { min_chars?: number; max_chars?: number; language?: string; where?: Record<string, unknown> }
+/** One dataset of a set; `read`, `kept`, `dropped`, `train` and `eval` are there once it is prepared. */
+export interface SetSource {
+  repo: string; revision?: string | null; config?: string | null; split?: string | null; mapping?: Mapping | null; limit?: number; filters?: Filters | null
+  licence?: string | null; origin?: Origin | null; available?: number | null; bytes?: number; files?: [number, number]
+  read?: number; kept?: number; dropped?: Record<string, number>; train?: number; eval?: number
+}
+/** Where a version's rows came from, in its report. */
+export interface Provenance { repo?: string; revision?: string | null; licence?: string | null; origin?: Origin | null; file?: string | null; written_by?: string; rows?: number | null }
 export interface Inspection {
   revision?: string | null; configs?: string[]; splits?: string[]; columns?: string[]; rows?: number | null
-  preview?: Record<string, unknown>[]; mapping_guess?: Mapping | null; licence?: string | null
+  preview?: Record<string, unknown>[]; mapping_guess?: Mapping | null; licence?: string | null; origin?: Origin | null
 }
 export interface Issue { level?: string; message: string; count?: number }
 export interface DataInfo {
-  source?: Source; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
+  source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
   columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
   rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
   histogram?: [number, number][] | null; issues?: (Issue | string)[] | null; preview?: Record<string, unknown>[] | null
@@ -40,6 +51,7 @@ export interface Report {
   regression?: { name: string; base: unknown; adapter: unknown }[]
   samples?: Sample[]
   recommendation?: string | null
+  data?: Provenance[]
   notes?: string | string[] | null
 }
 export interface Version { v: number; created?: number | string | null; step?: number | null; eval_loss?: number | null; adapter_state?: string | null; report?: Report | null }
@@ -147,6 +159,40 @@ export function curve(metrics: JobDetail["metrics"], points = 400): Curve {
   for (const [step, value] of evals) at.set(step, [at.get(step)?.[0] ?? null, value ?? null])
   const steps = [...at.keys()].sort((a, b) => a - b)
   return { steps, train: steps.map((s) => at.get(s)![0]), eval: steps.map((s) => at.get(s)![1]) }
+}
+
+/* ---- where the rows come from ---- */
+
+/** The card's word on who made the rows, in one phrase. */
+export function originText(o: Origin | null | undefined): string {
+  if (!o) return "origin not recorded"
+  if (o.kind === "unknown") return "origin unknown: its card does not say how it was made"
+  const models = o.models?.length ? o.models.join(", ") : "a model"
+  return o.kind === "human" ? "written by people, its card says" : o.kind === "model" ? `made by ${models}, its card says` : `made by people and ${models}, its card says`
+}
+/** Worth a look before training on it: nobody says who made it, a model did, or Claude is mentioned. */
+export const originDoubt = (o: Origin | null | undefined): boolean => !o || o.kind !== "human" || !!o.claude
+export function filterText(f: Filters | null | undefined): string {
+  const said = [f?.language ? `in ${f.language}` : "", f?.min_chars ? `answers of at least ${int(f.min_chars)} characters` : "", f?.max_chars !== undefined ? `answers of at most ${int(f.max_chars)} characters` : "",
+    ...Object.entries(f?.where ?? {}).map(([k, v]) => `${k} = ${String(v)}`)]
+  return said.filter(Boolean).join(", ")
+}
+/** One source of a set in a line, for the approval: how many rows, from which version, licence and origin. */
+export function sourceDetail(s: SetSource): string {
+  const only = filterText(s.filters), part = [s.config && s.config !== "default" ? s.config : "", s.split && s.split !== "train" ? s.split : ""].filter(Boolean).join("/")
+  return [
+    `up to ${int(s.limit)} rows${s.available != null ? ` of ${int(s.available)}` : ""}${part ? ` (${part})` : ""}${only ? `, only ${only}` : ""}`,
+    `licence ${s.licence || "not stated"}`, originText(s.origin), s.origin?.claude ? "its card mentions Claude, check that no rows are from it" : "",
+    s.files && s.files[0] < s.files[1] ? `only the first ${s.files[0]} of its ${s.files[1]} files are read` : "", `revision ${String(s.revision ?? "").slice(0, 8)}`,
+  ].filter(Boolean).join("; ")
+}
+/** The datasets of a job's data, one or several, in the same shape. */
+export const sourcesOf = (d: DataInfo): SetSource[] =>
+  d.source === "mix" ? d.sources ?? [] : d.source === "hf" && d.repo && d.rows ? [{ repo: d.repo, revision: d.revision, config: d.config, split: d.split, licence: d.licence, origin: d.origin, train: d.train ?? 0, eval: d.eval ?? 0 }] : []
+/** ", from a/b" or ", from 3 datasets". */
+export const fromText = (d: DataInfo | null | undefined): string => {
+  const from = d ? sourcesOf(d) : []
+  return from.length === 1 ? ` from ${from[0].repo}` : from.length ? ` from ${from.length} datasets` : ""
 }
 
 export const issueText = (i: Issue | string): string => (typeof i === "string" ? i : `${i.message}${i.count && i.count > 1 ? ` (${i.count} rows)` : ""}`)

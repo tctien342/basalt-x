@@ -1,5 +1,6 @@
 import { useState } from "react"
 import { useNavigate } from "react-router"
+import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Status } from "@/components/ui/badge"
@@ -7,7 +8,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { issueText, rowLines, stateWord, VERB_WORDS, type DataInfo, type Overview, type Verb } from "./domain"
+import { issueText, originDoubt, originText, rowLines, sourcesOf, stateWord, VERB_WORDS, type DataInfo, type Origin, type Overview, type SetSource, type Verb } from "./domain"
 
 let training = false        // one feed, several readers: the cadence follows its last answer
 
@@ -85,6 +86,41 @@ export function Histogram({ bars }: { bars: [number, number][] }) {
   )
 }
 
+/** Who made the rows, with the sentence of the card it rests on; anything but "people" stands out. */
+export function OriginNote({ origin }: { origin?: Origin | null }) {
+  return (
+    <p className={cn("text-sm text-pretty [overflow-wrap:anywhere]", originDoubt(origin) ? "text-warn" : "text-fg-3")}>
+      {originText(origin)}{origin?.claude ? ". Its card mentions Claude: check that no rows are from it" : ""}{origin?.quote ? <span className="text-fg-3"> (“{origin.quote}”)</span> : null}
+    </p>
+  )
+}
+
+/** The datasets the rows are from. */
+function Sources({ sources, written, writer }: { sources: SetSource[]; written: number; writer?: string }) {
+  if (!sources.length) return null
+  return (
+    <ul aria-label="Where the rows are from" className="divide-y divide-line border-y border-line">
+      {sources.map((s, i) => {
+        const dropped = Object.entries(s.dropped ?? {}).map(([why, n]) => `${int(n)} ${why}`)
+        return (
+          <li key={i} className="py-2">
+            <p className="flex flex-wrap items-baseline justify-between gap-x-4 [overflow-wrap:anywhere]">
+              <a href={`https://huggingface.co/datasets/${s.repo}/tree/${s.revision ?? "main"}`} target="_blank" rel="noreferrer noopener" className="font-medium underline underline-offset-3">{s.repo}</a>
+              <span className="num text-sm text-fg-2">{int((s.train ?? 0) + (s.eval ?? 0))} rows used</span>
+            </p>
+            <p className="num text-sm text-fg-3 [overflow-wrap:anywhere]">
+              {[`licence ${s.licence || "not stated"}`, [s.config, s.split].filter(Boolean).join("/"), s.revision ? `revision ${s.revision.slice(0, 8)}` : "", s.read != null ? `${int(s.read)} rows read` : ""].filter(Boolean).join(", ")}
+            </p>
+            <OriginNote origin={s.origin} />
+            {dropped.length ? <p className="num text-sm text-fg-3 [overflow-wrap:anywhere]">Left out: {dropped.join(", ")}</p> : null}
+          </li>
+        )
+      })}
+      {written ? <li className="num py-2 text-sm text-warn">{int(written)} rows written by {writer || "the model"}</li> : null}
+    </ul>
+  )
+}
+
 /** What the prepared data holds and what is wrong with it. */
 export function DataSummary({ data }: { data: DataInfo }) {
   const facts: [string, string][] = [["Rows", int(data.rows)], ["Learns from", int(data.train)], ["Checked against", int(data.eval)], ["Tokens", tokens(data.tokens)]]
@@ -94,6 +130,7 @@ export function DataSummary({ data }: { data: DataInfo }) {
       <dl className="grid grid-cols-2 gap-x-4 gap-y-2 sm:grid-cols-4">
         {facts.map(([label, value]) => <div key={label}><dt className="text-sm text-fg-3">{label}</dt><dd className="num text-lg font-medium">{value}</dd></div>)}
       </dl>
+      <Sources sources={sourcesOf(data)} written={data.synthetic ?? 0} writer={data.written_by} />
       {issues.length ? (
         <ul aria-label="Problems found in the data" className="rounded-md bg-warn/10 px-3 py-2 text-sm text-warn">
           {issues.map((i, k) => <li key={k} className="[overflow-wrap:anywhere]">{issueText(i)}</li>)}

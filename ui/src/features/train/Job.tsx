@@ -14,7 +14,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { DataSummary, JobState, Rows, useAct, useOverview } from "./bits"
-import { curve, isActive, isSetup, jobDetail, loss, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { curve, fromText, isActive, isSetup, jobDetail, loss, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -172,7 +172,7 @@ function About({ job }: { job: JobDetail }) {
       <p className="text-sm whitespace-pre-wrap [overflow-wrap:anywhere]">{job.about}</p>
       {data?.rows ? (
         <details className="mt-3 border-t border-line pt-1">
-          <summary className="min-h-9 content-center font-medium text-fg-2">Data, {int(data.rows)} rows{data.repo ? ` from ${data.repo}` : ""}</summary>
+          <summary className="min-h-9 content-center font-medium text-fg-2">Data, {int(data.rows)} rows{fromText(data)}</summary>
           <DataSummary data={data} />
           {data.preview?.length ? <div className="mt-3"><Rows label="Prepared rows" rows={data.preview.slice(0, 10)} /></div> : null}
         </details>

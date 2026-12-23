@@ -13,7 +13,7 @@ import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago, int, isNum, percent } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { isActive, loss, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
+import { isActive, loss, originText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
 
 export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const [picked, setPicked] = useState<number | null>(null)
@@ -100,6 +100,12 @@ function ReportView({ report }: { report: Report }) {
     <>
       {report.recommendation ? <p className="border-l border-ember pl-3 font-medium text-pretty [overflow-wrap:anywhere]">{report.recommendation}</p> : null}
       {notes.length ? <ul className="text-sm text-fg-2">{notes.map((n, i) => <li key={i}>{n}</li>)}</ul> : null}
+      {report.data?.length ? (
+        <p className="text-sm text-fg-2 [overflow-wrap:anywhere]">
+          Learned from {report.data.map((d) => d.repo ? `${d.repo}${d.revision ? ` at ${d.revision.slice(0, 8)}` : ""} (${int(d.rows)} rows, licence ${d.licence || "not stated"}, ${originText(d.origin)})`
+            : d.written_by ? `${int(d.rows)} rows written by ${d.written_by}` : `the file ${d.file ?? ""} (${int(d.rows)} rows)`).join("; ")}.
+        </p>
+      ) : null}
       {report.judge ? <JudgeView judge={report.judge} /> : null}
       {losses ? <p className="num text-sm text-fg-2">Eval loss {loss(losses.base)} without the adapter, {loss(losses.adapter)} with it.</p> : null}
       {report.regression?.length ? (

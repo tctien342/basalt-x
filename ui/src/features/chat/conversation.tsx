@@ -289,6 +289,7 @@ function Approval() {
     <section aria-label="Approval needed" className="my-2 rounded-lg bg-raised p-4 text-base">
       <Status tone="warn" className="text-sm font-medium text-warn">Waiting for your approval</Status>
       <p role="alert" className="mt-1.5 text-pretty">{change.what}</p>
+      {change.details?.length ? <ul className="mt-2 divide-y divide-line text-sm text-fg-2">{change.details.map((d, i) => <li key={i} className="py-1.5 [overflow-wrap:anywhere]">{d}</li>)}</ul> : null}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" onClick={() => chat.decide(true)}>Approve</Button>
         <Button onClick={() => chat.decide(false)}>Decline</Button>

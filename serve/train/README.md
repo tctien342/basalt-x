@@ -12,11 +12,26 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - `store.py`: `<path>/jobs.sqlite` (job documents, queue order, window) and `<path>/jobs/<id>/` (the job folder of the
   trainer's contract, `train/README.md`); settings ranges.
 - `data.py`: Hugging Face import and uploads to `data/raw.jsonl`, mapping to chat rows, checks, the train/eval split.
+  Also the reads of the hub: the pinned revision, the card, its stated columns and rows.
   `read_parquet.py` runs as `python -I` in the trainer's venv (pyarrow is only there).
+- `sources.py`: a set of 1-8 datasets (`data.source` `mix`): the hub search, the check of each source, its filtered rows in
+  `data/source-<key>.jsonl` (kept while the source stays the same), and `provenance` for the test report.
+- `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
+  `unknown`, with the sentence it rests on.
 - `evaluate.py`: the test prompts, the blind judge, the regression set.
 - `../hf.py`: the `hf-token` (`<path>/secrets.json`, mode 0600). Written through POST, never answered; sent only to
   `https://huggingface.co`, never after a redirect elsewhere.
 - `../engine/lora_trained.py`: `LoraLibrary.add_trained` (source type `trained`).
+
+## Where rows may come from
+
+Every import stores the dataset's commit, licence and origin; the page and the test report show them. A dataset whose
+name, tags or card says it was made with Claude is refused (sets and single imports), and a row whose own `model`-like
+column names Claude is left out. A card that only mentions Claude, an unknown origin and other models are shown, not
+refused. The reading is a pattern match on a stranger's text: it can miss a card that says it in other words.
+A set downloads at most 1 GiB a source (its first files that fit), decided from the sizes before the download, and takes
+the first rows that fit the filters up to `limit`. Rows sent in `rows` are taken as written by the served model in the
+chat (`data/written.jsonl`): marked synthetic, never held out.
 
 ## The cards
 
@@ -47,10 +62,14 @@ library's 500 characters.
 Routes in `serve/api/train.py`. Job detail: `{id, name, about, state, mode, progress, versions:[{v, created, step,
 eval_loss, adapter_state, report}], adapter, why, config, data:{source, repo, config, split, revision, file, columns,
 mapping, mapping_guess, rows, train, eval, tokens, train_tokens, histogram:[[upper, rows]], issues:[{level, message,
-count}], preview}, prompts:[{prompt, rubric}], metrics:{train:[[step,loss,lr,grad]], eval:[[step,loss]]}, trainer
-(state.json), log_tail}`. Publishing answers 202 with the summary and the library's `operation`.
+count}], preview, licence, origin}, prompts:[{prompt, rubric}], metrics:{train:[[step,loss,lr,grad]], eval:[[step,loss]]}, trainer
+(state.json), log_tail}`. A set has `data.source` `mix` and `data.sources:[{repo, revision, config, split, mapping, limit,
+filters:{min_chars, max_chars, language, where:{column: value}}, licence, origin:{kind, models, quote, claude}, available,
+bytes, files:[read, all], read, kept, dropped:{why: rows}, train, eval}]`; `POST /v1/train/sets/plan` answers the same
+sources before anything is kept, and names every bad one in `errors` (`sources[1]`). Publishing answers 202 with the summary and the library's `operation`.
 
 ## Tests
 
-`serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_library.py`.
+`serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_library.py`,
+`test_train_sources.py` (sets, search and origins against a fake hub).
 The real hand-over needs the GPU: it is not covered by them.

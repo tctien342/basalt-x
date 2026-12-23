@@ -11,15 +11,15 @@ import { ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
 import { bytes, int } from "@/lib/format"
-import { DataSummary, Rows } from "./bits"
-import { ACCEPTED, asTurns, fieldErrors, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
+import { DataSummary, OriginNote, Rows } from "./bits"
+import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
 
 const SOURCES = [{ value: "hf", label: "Hugging Face" }, { value: "upload", label: "Upload a file" }, { value: "none", label: "Written by the model" }] as const
 
 export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
   const data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
   const [picked, setPicked] = useState<Source | null>(null)
-  const source: Source = picked ?? (prepared && data?.source ? data.source : "hf")
+  const source: Source = picked ?? (prepared && data?.source && data.source !== "mix" ? data.source : "hf")
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
   const [repo, setRepo] = useState(data?.repo ?? ""), [config, setConfig] = useState(data?.config ?? ""), [split, setSplit] = useState(data?.split ?? "")
   const [found, setFound] = useState<Inspection | null>(null), [mapping, setMapping] = useState<Mapping>({})
@@ -95,6 +95,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
         <div className="flex flex-col gap-4">
           <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setFound(null); setError("") }} />
 
+          {data?.source === "mix" ? <p className="text-sm text-pretty text-fg-3">This set was put together in the chat{fromText(data)}. Ask there to change it; preparing data here replaces it.</p> : null}
           {source === "hf" ? (
             <form onSubmit={(e) => { e.preventDefault(); if (repo.trim()) void inspect({ config: "", split: "" }) }} className="flex flex-wrap items-end gap-2">
               <Field label="Dataset" hint="Hugging Face, owner/name. Only its data files are read, at one fixed revision." error={refused.repo} className="min-w-64 flex-1">
@@ -122,6 +123,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
               <p className="num text-sm text-fg-2">
                 {[found.rows != null ? `${int(found.rows)} rows` : "", found.revision ? `revision ${found.revision.slice(0, 8)}` : "", source === "hf" ? `licence ${found.licence || "not stated"}` : ""].filter(Boolean).join(", ")}
               </p>
+              {source === "hf" ? <OriginNote origin={found.origin} /> : null}
               {(found.configs?.length ?? 0) > 1 || (found.splits?.length ?? 0) > 1 ? (
                 <div className="flex flex-wrap gap-4">
                   <Field label="Configuration">{(c) => <Select {...c} value={config} onChange={(e) => { setConfig(e.target.value); setSplit(""); void inspect({ config: e.target.value, split: "" }) }}>{found.configs?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
