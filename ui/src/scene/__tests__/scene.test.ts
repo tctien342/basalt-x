@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 
 import type { Frame } from "@/app/engine"
 import type { Overview, Summary } from "@/features/train/domain"
-import { createFollower, heat, lentBlocks, places, rests, showOf, streams, training } from "../feed"
+import { createFollower, filled, heat, lentBlocks, places, rests, showOf, streams, training } from "../feed"
 import { blocks, cells, deck, pass, SIDE, type TrainingMode } from "../training"
 
 test("every sampled expert gets its own place, layers from left to right", () => {
@@ -16,6 +16,13 @@ test("a slot's stream follows its state, and its rate stays in 0..1", () => {
   const f = { live: { prefill_tok_s_mean: 5000 }, slots: [{ state: "prefill" }, { state: "decoding", tok_s: 50 }, { state: "idle" }, { state: "decoding", tok_s: null }] } as unknown as Frame
   expect(streams(f)).toEqual([{ mode: "read", rate: 1 }, { mode: "write", rate: 0.5 }, { mode: "off", rate: 0 }, { mode: "write", rate: 0 }])
   expect(streams({ live: {} } as unknown as Frame)).toEqual([])
+})
+test("held work stands still, whatever its slot says", () => {
+  expect(streams({ live: {}, slots: [{ state: "decoding", tok_s: 50, held: true }] } as unknown as Frame)).toEqual([{ mode: "hold", rate: 0 }])
+})
+test("the blocks are in place as far as the model is: none without one, some while it loads, all else", () => {
+  const at = (live: object) => filled({ live } as unknown as Frame)
+  expect([at({ state: "unloaded" }), at({ state: "loading", load: { percent: 40 } }), at({ state: "loading" }), at({ state: "asleep" }), at({ state: "generating" })]).toEqual([0, 0.4, 0, 1, 1])
 })
 test("heat has a value per expert even when use is missing", () => {
   expect(heat([4, 1], 3)).toEqual([1, 0.5, 0])

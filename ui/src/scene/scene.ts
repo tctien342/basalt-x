@@ -4,7 +4,10 @@
  * the brighter and denser its block. The matrix is a pipe for the wind: strands in the colours of the slots at work are drawn in
  * from the left, run between the blocks and leave at the right; many and broad while a slot reads, fine while it writes, a stray
  * one now and then when nothing runs. A strand always finishes its flight, and all else moves to its new value over a second or
- * so: nothing appears, stops or jumps.
+ * so: nothing appears, stops or jumps. The ring at the mouth is lit in the colour of reading while a prompt goes in, the one at the
+ * end in the colour of writing while an answer comes out. A slot whose work is held has its strands stand still in the air. The
+ * blocks are dark glass that breathes slowly while the engine sleeps, empty frames when there is no model, and fill from the left
+ * as it is loaded.
  *
  * Training has a picture of its own, and the experts, which are not trained, are dark glass in it:
  * - a LoRA: its two small matrices wind around the pipe as a double coil of glass, lit as far as the steps are made. A light runs
@@ -18,11 +21,13 @@
 import { BEAM_FS, BEAM_VS, BLOCK_FS, BLOCK_VS, BLUR_FS, COIL_FS, COIL_VS, FULL_VS, HAZE_FS, LINE_FS, LINE_VS, SLOTS, SPOT_FS, SPOT_VS, TABLE_FS, TABLE_VS, THREAD_FS, THREAD_VS, WIND_FS, WIND_VS } from "./glsl"
 import { blocks, cells, deck, LAYERS, LENGTH, pass, SIDE, type Training, type V3 } from "./training"
 
-export interface Stream { mode: "off" | "read" | "write"; /** 0..1, how dense and how fast */ rate: number }
+export interface Stream { mode: "off" | "read" | "write" | "hold"; /** 0..1, how dense and how fast */ rate: number }
 export interface SceneData {
   tier: readonly number[]; heat: readonly number[]; streams: readonly Stream[]; live: boolean; training: Training | null
-  /** The engine sleeps for the training: its blocks are dark glass. */
+  /** The engine sleeps, also for a training: its blocks are dark glass. */
   asleep: boolean
+  /** 0..1, how much of the model is in place. */
+  filled: number
   /** The blocks of the card that is lent to the training, while it is. */
   lent: readonly boolean[] | null
 }
@@ -116,9 +121,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.to); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0)
   })
 
-  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, lent: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
+  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, lent: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
   let colours: Record<string, V3> = {}, light = false, hues: number[] = []
-  const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS)
+  const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
+  const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
+  let full = -1
   let place: Layout | null = null, calmSince = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
   let live = still ? 1 : 0, turn = 0, raf = 0, last = 0, time = 40
   // training: how visible it is, the coil, the table; how far wound up or laid out; how far done; the time in its pass; its last flash
@@ -130,7 +137,7 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
   const theme = () => {
     const c = document.createElement("canvas").getContext("2d", { willReadFrequently: true })!, css = getComputedStyle(canvas)
     c.canvas.width = c.canvas.height = 1
-    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "ok", "fg-3", "bg"].map((n) => {
+    colours = Object.fromEntries(["s0", "s1", "s2", "s3", "gpu0", "gpu1", "ram", "err", "ok", "read", "ember", "fg-3", "bg"].map((n) => {
       c.fillStyle = css.getPropertyValue(`--${n}`); c.fillRect(0, 0, 1, 1)
       const [r, g, b] = c.getImageData(0, 0, 1, 1).data
       return [n, [r / 255, g / 255, b / 255] as V3]
@@ -185,6 +192,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const p = train(dt, toward), learnt = learn!, busy = data.training?.mode === "learn" || data.training?.mode === "test"
     spin += (0.12 + 0.5 * Math.max(busy ? 0.35 : 0, ...data.streams.map((s) => (s.mode === "off" ? 0 : s.rate))) - spin) * slow
     turn += dt * spin
+    full = full < 0 || still ? data.filled : full + (data.filled - full) * slow
+    for (const [i, mode] of (["read", "write"] as const).entries()) {
+      const to = Math.max(0, ...data.streams.map((s) => (s.mode === mode ? 0.55 + 0.45 * s.rate : 0)))
+      mouth[i] += (to - mouth[i]) * toward(2)
+      turns[i] += dt * (spin + 0.9 * mouth[i])
+    }
 
     // the camera sways around the slabs; their size follows the free area
     const view = VIEWS[!data.training ? "engine" : data.training.kind === "lora" ? "lora" : data.lent ? "beside" : "pack"]
@@ -196,17 +209,18 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const focal = D * Math.min(place.w / 13.5, place.h / 9.2) * stand[2]
 
     for (let i = 0; i < SLOTS; i++) {
-      const s = data.streams[i], on = !!s && s.mode !== "off", read = s?.mode === "read"
+      const s = data.streams[i], on = !!s && s.mode !== "off" && s.mode !== "hold", read = s?.mode === "read", hold = s?.mode === "hold"
+      flow[i] += ((hold ? 0 : 1) - flow[i]) * toward(2.2)
       pulse[i * 2] = (pulse[i * 2] + dt * 0.16) % 100
-      pulse[i * 2 + 1] += ((on ? 0.45 + 0.55 * s.rate : 0) - pulse[i * 2 + 1]) * slow
+      pulse[i * 2 + 1] += ((on ? 0.45 + 0.55 * s.rate : hold ? 0.22 : 0) - pulse[i * 2 + 1]) * slow
       // how many strands should be under way, and so how often one sets off
-      const many = on ? STRANDS * (read ? 0.6 + 0.4 * s.rate : 0.35 + 0.4 * s.rate) : s && data.live ? 1.5 : 0, speed = read ? 0.27 : on ? 0.2 : 0.13
+      const many = on ? STRANDS * (read ? 0.6 + 0.4 * s.rate : 0.35 + 0.4 * s.rate) : s && !hold && data.live && full > 0.99 ? 1.5 : 0, speed = read ? 0.27 : on ? 0.2 : 0.13
       due[i] = Math.min(6, due[i] + dt * many * speed)
       for (let n = 0; n < STRANDS; n++) {
         const k = i * STRANDS + n, f = k * 3
         if (still) { fly.set([seeds[k * 4 + 3] * 1.1, n < many ? 0.12 : 0, 1], f); continue }
         if (!fly[f + 1]) continue
-        fly[f] += dt * pace[k]
+        fly[f] += dt * pace[k] * flow[i]
         if (fly[f] - fly[f + 1] > 1) fly[f + 1] = 0
       }
       for (; due[i] >= 1 && !still; due[i]--) {
@@ -248,7 +262,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const drawBlocks = () => {
       if (!count) return
       bind(block)
-      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uDim"), dim); gl.uniform1f(block.u("uLent"), lent)
+      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uDim"), dim * (still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9))); gl.uniform1f(block.u("uLent"), lent)
+      gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), colours.read)
       gl.bindVertexArray(blockVao)
       for (const part of apart ? [1, 2] : [0]) { gl.uniform1i(block.u("uPart"), part); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count) }
     }
@@ -304,7 +319,12 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.uniform3fv(line.u("uColor"), colours["fg-3"]); gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled)); gl.uniform1f(line.u("uSpin"), turn); gl.uniform1f(line.u("uDrop"), FLOOR - floor)
     gl.bindVertexArray(lineVao); if (tabled < 0.99) gl.drawArrays(gl.LINES, 0, lineData.rings)
     gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled * (1 - lent))); gl.uniform1f(line.u("uDrop"), 0)
-    gl.uniform3fv(line.u("uColor"), colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)); gl.drawArrays(gl.LINES, lineData.rings, lineData.data.length / 4 - lineData.rings)
+    const ring = (lineData.data.length / 4 - lineData.rings) / 2, base = colours["fg-3"].map((c, n) => c + (learnt[n] - c) * coiled)
+    for (const [i, hue] of [colours.read, colours.ember].entries()) {
+      gl.uniform3fv(line.u("uColor"), base.map((c, n) => c + (hue[n] - c) * Math.min(1, mouth[i] * 1.2)))
+      gl.uniform1f(line.u("uAlpha"), (light ? 0.3 : 0.4) * (1 - tabled * (1 - lent)) + mouth[i] * 0.55); gl.uniform1f(line.u("uSpin"), turns[i])
+      gl.drawArrays(gl.LINES, lineData.rings + i * ring, ring)
+    }
     if (!fly.some((v, i) => i % 3 === 1 && v > 0)) return   // no strand is under way
     bind(wind)
     gl.uniform1f(wind.u("uWidth"), light ? 1.8 : 2.2); gl.uniform1f(wind.u("uTime"), time)

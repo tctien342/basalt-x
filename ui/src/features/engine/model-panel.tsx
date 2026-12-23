@@ -3,9 +3,9 @@ import { IconCopy, IconMoon, IconPlayerPlay, IconPower, IconSun } from "@tabler/
 
 import { api } from "@/api/client"
 import type { Frame } from "@/app/engine"
+import { Progress, Roll } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
-import { Meter } from "@/components/ui/meter"
 import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel } from "@/components/ui/panel"
 import { tokens } from "@/lib/format"
@@ -58,10 +58,10 @@ function Row({ m, frame, pending, disabled, onPress }: { m: Model; frame: Frame;
       <div className="flex flex-wrap items-center gap-x-4 gap-y-3">
         <div className="min-w-0 flex-1 basis-64">
           <p className="flex items-center gap-1">
-            <span className="min-w-0 text-lg font-semibold break-all">{m.id}</span>
+            <span className="min-w-0 text-xl font-semibold tracking-tight break-all">{m.id}</span>
             <IconButton label="Copy model name" size="sm" onClick={() => void copyText(m.id, "Model name copied")}><IconCopy /></IconButton>
           </p>
-          <p className="flex flex-wrap items-center gap-x-3 text-sm text-fg-3"><Status tone={v.tone} live={v.busy} className="text-base font-medium text-fg">{v.word}{v.percent != null ? <span className="num">{v.percent}%</span> : null}</Status><span>{facts}</span></p>
+          <p className="flex flex-wrap items-center gap-x-3 text-sm text-fg-3"><Status tone={v.tone} live={v.busy} className="text-base font-medium text-fg">{v.word}{v.percent != null ? <Roll>{`${v.percent}%`}</Roll> : null}</Status><span>{facts}</span></p>
         </div>
         <div className="flex gap-2">
           {v.actions.map((a) => (
@@ -69,7 +69,7 @@ function Row({ m, frame, pending, disabled, onPress }: { m: Model; frame: Frame;
           ))}
         </div>
       </div>
-      {v.loading ? <Meter className="mt-3" total={100} label={v.percent != null ? `${v.percent}% loaded` : "Loading"} parts={[{ label: "Loaded", value: v.percent ?? 2, className: "bg-read" }]} /> : null}
+      {v.loading ? <div className="mt-3"><Progress value={v.percent != null ? v.percent / 100 : null} label={`Loading ${m.id}`} className="bg-read" /></div> : null}
       {v.blocked ? <p className="mt-2 text-sm text-fg-3">{v.blocked}</p> : null}
       {m.status?.error ? <p className="mt-2 text-sm text-err">{m.status.error}</p> : null}
     </li>

@@ -265,6 +265,8 @@ export interface SlotRow {
   decode_mode?: string | null
   /** Zero-based native slot index (the decode_mode tooltip carries it). */
   native_slot?: number | null
+  /** The server's own work, standing still while a request of the owner runs. Absent from servers that do not say it. */
+  held?: boolean
   request_id?: string | null
   /** Image encoding route + the encoder's own time (not request wall time). */
   vision_route?: string | null

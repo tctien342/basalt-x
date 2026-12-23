@@ -58,7 +58,7 @@ export default function LogView() {
         <Button className="ml-auto" disabled={!shown.length} onClick={() => void copyText(asText(shown), `${int(shown.length)} lines copied`)}><IconCopy />Copy</Button>
       </div>
       {status === "lost" ? <ErrorNote>The log stream dropped. {lines.length ? "These are the lines read so far. " : ""}Trying again every 2 seconds.</ErrorNote> : null}
-      <Panel className="min-h-0 flex-1 overflow-hidden" bodyClassName="relative flex flex-col p-0 pt-0">
+      <Panel signal={counts.err} light="var(--err)" className="min-h-0 flex-1 overflow-hidden" bodyClassName="relative flex flex-col p-0 pt-0">
         {status === "connecting" && !lines.length ? <div className="grid gap-2 p-4">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-5" />)}</div>
           : !shown.length ? <Empty icon={<IconFileText />} title={lines.length ? "No line matches" : "No log lines yet"} action={show !== "all" || query ? <Button onClick={() => { setLimit(PAGE); setHeld(null); setParams({}, { replace: true }) }}>Show everything</Button> : undefined}>
               {lines.length ? (show === "err" ? "No errors among the lines read." : show === "warn" ? "No warnings among the lines read." : "Try other words.") : "Lines appear here as the server writes them."}

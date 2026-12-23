@@ -205,7 +205,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
             const all = frameOf(square(g, 0, line * g.lineRows), square(g, g.cols - 1, (line + 1) * g.lineRows - 1))
             return <i key={line} aria-hidden="true" className="pointer-events-none absolute bg-fg/[0.035]" style={{ left: -3, top: css(all.y) - 3, width: css(all.w) + 6, height: css(all.h) + 6 }} />
           })}
-          <canvas ref={canvas} aria-hidden="true" className="relative block" style={{ width: css(g.width), height: css(g.height) }} />
+          <canvas ref={canvas} aria-hidden="true" className="draw relative block" style={{ width: css(g.width), height: css(g.height) }} />
           {zoom !== null ? <LayerName layer={zoom} style={{ left: 0, top: 0 }} /> : numbered(m.layers).map((layer) => {
             const [first, last] = cornersOf(g, layer), a = square(g, first.col, first.row), b = square(g, last.col, last.row)
             return <LayerName key={layer} layer={layer} style={{ top: css(b.y + b.h) + 7, ...(layer === m.layers - 1 ? { right: css(g.width - b.x - b.w) } : { left: css(a.x) }) }} />

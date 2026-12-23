@@ -6,7 +6,7 @@ import { EASE_OUT, run, shape, still, stop, write } from "./clock"
 import { useGlide } from "./hooks"
 
 /** A text whose number rolls to its new value. Without exactly one number, or with other words around it, it just changes. */
-export function Roll({ children: text, className, ms = 650 }: { children: string; className?: string; ms?: number }) {
+export function Roll({ children: text, className, ms = 500 }: { children: string; className?: string; ms?: number }) {
   const ref = useRef<HTMLSpanElement>(null), before = useRef(text), shown = useRef<number | null>(null)
   useLayoutEffect(() => {
     const el = ref.current!, from = shape(before.current), to = shape(text)
@@ -19,7 +19,7 @@ export function Roll({ children: text, className, ms = 650 }: { children: string
     run(el, (t) => {
       begin ||= t
       const p = Math.min(1, (t - begin) / ms), next = start + (to.value - start) * (1 - (1 - p) ** 3)
-      if (p < 1 && t - drawn < 32) return true   // thirty times a second are enough for the eye
+      if (p < 1 && t - drawn < 48) return true   // twenty times a second are enough for the eye, and every one is a new layout
       drawn = t; shown.current = p < 1 ? next : null
       el.textContent = p < 1 ? write(to, next) : text
       return p < 1

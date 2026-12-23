@@ -14,9 +14,9 @@ export function Segmented<T extends string>({ label, value, onChange, options, c
       <Glider className="rounded-sm bg-surface shadow-[0_0_0_1px_var(--line-strong)]" />
       {options.map((o) => (
         <button key={o.value} type="button" data-on={o.value === value ? "" : undefined} aria-pressed={o.value === value} onClick={() => onChange(o.value)}
-          className={cn("relative flex h-7 items-center gap-1.5 rounded-sm px-2.5 text-sm font-medium whitespace-nowrap transition-colors", o.value === value ? "text-fg" : "text-fg-2 hover:text-fg")}>
+          className={cn("relative flex h-7 items-center gap-1.5 rounded-sm px-2.5 text-sm font-medium whitespace-nowrap max-sm:px-2 transition-colors", o.value === value ? "text-fg" : "text-fg-2 hover:text-fg")}>
           {o.label}
-          {o.count != null ? <span className="num font-normal text-fg-3">{o.count}</span> : null}
+          {o.count != null ? <span className="num font-normal text-fg-3 max-sm:hidden">{o.count}</span> : null}
         </button>
       ))}
     </div>

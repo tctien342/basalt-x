@@ -1,18 +1,19 @@
 import { useEffect, useState, type FormEvent } from "react"
 import { Link } from "react-router"
-import { IconBook2, IconPlus } from "@tabler/icons-react"
+import { IconBook2, IconDots, IconDownload, IconPlus, IconTrash } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
+import { Rows } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, IconButton } from "@/components/ui/button"
 import { Failure, failed, type Failed } from "@/components/ui/failure"
 import { Field, Input } from "@/components/ui/fields"
-import { Confirm, Sheet } from "@/components/ui/overlay"
+import { Confirm, Menu, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { bytes, int } from "@/lib/format"
-import { Markdown } from "./bits"
+import { Clamp, Markdown } from "./bits"
 import { errorText, packs, pickNames, skillState, type Skill, type SkillChoice } from "./domain"
 
 interface Added { added?: Skill[]; skill?: Skill; choices?: SkillChoice[]; truncated?: boolean; total?: number }
@@ -98,42 +99,52 @@ export function SkillsView({ skills, onChange, adding, setAdding }: { skills: Sk
       {skills.length === 0 ? (
         <Panel><Empty icon={<IconBook2 />} title="No skills in the library" action={<Button onClick={() => setAdding(true)}><IconPlus />Add from skills.sh</Button>}>Skills are instructions an alias can load: add one, then attach it on the alias.</Empty></Panel>
       ) : (
-        <div className="flex flex-col gap-4">
+        <Panel bodyClassName="p-0 pt-0">
           {packs(skills).map(({ pack, rows }) => {
-            const stale = rows.find((s) => s.update?.available)
+            const stale = rows.find((s) => s.update?.available), several = rows.length > 1
             return (
-              <Panel key={pack} title={<span className="[overflow-wrap:anywhere]">{pack || "Single skills"}</span>} note={`${rows.length} ${rows.length === 1 ? "skill" : "skills"}`} bodyClassName="px-0 pb-0"
-                actions={stale && rows.length > 1 ? <Button size="sm" disabled={!!busy} onClick={() => void update(stale, true)}>Update pack</Button> : null}>
-                <ul className="divide-y divide-line">
+              <section key={pack} aria-label={pack || "Single skills"} className="border-line not-first:border-t">
+                {several ? (
+                  <header className="flex min-h-11 flex-wrap items-center gap-x-3 px-4 pt-2">
+                    <h2 className="font-medium [overflow-wrap:anywhere]">{pack || "Single skills"}</h2><span className="num text-sm text-fg-3">{rows.length} skills</span>
+                    {stale ? <Button size="sm" className="ml-auto" disabled={!!busy} onClick={() => void update(stale, true)}>Update pack</Button> : null}
+                  </header>
+                ) : null}
+                <Rows className={several ? "ml-4 border-l border-line" : undefined}>
                   {rows.map((s) => {
-                    const state = skillState(s), users = s.users ?? [], commit = s.source?.commit?.slice(0, 8), subs = s.sub_skills?.length
+                    const state = skillState(s), users = s.users ?? [], commit = s.source?.commit?.slice(0, 8), subs = s.sub_skills?.length, name = s.name || s.id
                     return (
-                      <li key={s.id} className="grid gap-x-6 gap-y-2 px-4 py-3 md:grid-cols-[minmax(0,1fr)_auto]">
+                      <li key={s.id} className="relative grid gap-x-6 gap-y-1 px-4 py-3 transition-colors hover:bg-hover max-lg:pr-12 lg:grid-cols-[minmax(0,1fr)_15rem_7.5rem]">
                         <div className="min-w-0">
                           <p className="flex flex-wrap items-center gap-x-2 gap-y-1">
-                            <span className="font-medium [overflow-wrap:anywhere]">{s.name || s.id}</span>
-                            {state.tone === "neutral" ? <span className="text-sm text-fg-3">{state.word}</span> : <Badge tone={state.tone}>{state.word}</Badge>}
+                            <button type="button" title="Read SKILL.md" onClick={() => setRead(s)} className="rounded-sm text-left font-medium underline-offset-3 [overflow-wrap:anywhere] hover:underline">{name}</button>
+                            {state.tone === "neutral" ? null : <Badge tone={state.tone}>{state.word}</Badge>}
+                            {several || !pack ? null : <span className="text-sm text-fg-3 [overflow-wrap:anywhere]">{pack}</span>}
                           </p>
-                          {s.description ? <p className="mt-0.5 max-w-3xl text-sm text-pretty text-fg-2">{s.description}</p> : null}
-                          <p className="num mt-1 text-sm text-fg-3">{[`${s.files?.length ?? 0} ${s.files?.length === 1 ? "file" : "files"}`, bytes(s.bytes), `SKILL.md ${bytes(s.skill_md_bytes)}`, subs ? `${subs} sub-skills` : "", commit ? `commit ${commit}` : ""].filter(Boolean).join(", ")}</p>
+                          {s.description ? <Clamp>{s.description}</Clamp> : null}
                           {s.update?.error ? <p className={cn("text-sm", s.update.limit ? "text-warn" : "text-err")}><Failure {...s.update} /></p> : null}
-                          <p className="mt-0.5 text-sm text-fg-3">
-                            {users.length ? <>Used by {users.map((u, i) => <span key={u}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(u)}`} className="rounded-sm text-fg-2 underline underline-offset-3 hover:text-fg">{u}</Link></span>)}. Detach it there to remove it.</> : "Not used by any alias."}
-                          </p>
                         </div>
-                        <div className="flex flex-wrap items-start gap-2">
-                          <Button size="sm" variant="ghost" onClick={() => setRead(s)}>Read SKILL.md</Button>
-                          {s.update?.available ? <Button size="sm" disabled={!!busy} onClick={() => void update(s, false)}>{busy === s.id ? "Updating…" : "Update"}</Button> : null}
-                          <Button size="sm" variant="danger" disabled={!!busy || users.length > 0} title={users.length ? `Used by ${users.join(", ")}` : undefined} onClick={() => setRemove(s)}>Remove</Button>
+                        <div className="text-sm text-fg-3">
+                          <p>{users.length ? <>Used by {users.map((u, i) => <span key={u}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(u)}`} className="rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">{u}</Link></span>)}</> : "Not used by any alias"}</p>
+                          <p className="num" title={`SKILL.md ${bytes(s.skill_md_bytes)}${commit ? `, commit ${commit}` : ""}`}>{[`${s.files?.length ?? 0} ${s.files?.length === 1 ? "file" : "files"}, ${bytes(s.bytes)}`, subs ? `${subs} sub-skills` : ""].filter(Boolean).join(", ")}</p>
+                        </div>
+                        <div className="flex items-start justify-end gap-1.5 max-lg:absolute max-lg:top-2 max-lg:right-2">
+                          {s.update?.available ? <Button size="sm" className="max-lg:hidden" disabled={!!busy} onClick={() => void update(s, false)}>{busy === s.id ? "Updating…" : "Update"}</Button> : null}
+                          <Menu trigger={<IconButton label={`Actions for ${name}`} size="sm"><IconDots /></IconButton>} items={[
+                            { label: "Read SKILL.md", icon: <IconBook2 />, onSelect: () => setRead(s) },
+                            ...(s.update?.available ? [{ label: "Update", icon: <IconDownload />, disabled: !!busy, onSelect: () => void update(s, false) }] : []),
+                            null,
+                            { label: "Remove skill", icon: <IconTrash />, danger: true, disabled: !!busy || users.length > 0, hint: users.length ? "In use" : undefined, onSelect: () => setRemove(s) },
+                          ]} />
                         </div>
                       </li>
                     )
                   })}
-                </ul>
-              </Panel>
+                </Rows>
+              </section>
             )
           })}
-        </div>
+        </Panel>
       )}
       <AddSkillSheet open={adding} onOpenChange={setAdding} onAdded={onChange} />
       {read ? <ReadSheet skill={read} onClose={() => setRead(null)} /> : null}
