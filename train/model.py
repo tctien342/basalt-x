@@ -527,6 +527,7 @@ class FlashNext:
                 return h.grad
             grads = self._each(mix_back, hs, parts, kept, grads)
             hs = [h.detach() for h in hs]
+            self.laps.lap("dense")
         self._settle()
         if self.lora is not None:
             self.lora.gather()
