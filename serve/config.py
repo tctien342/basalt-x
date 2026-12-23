@@ -172,7 +172,7 @@ def mini_python(text: str) -> dict:
 MINI_NOTES_KEYS = {"path": str, "layer": int, "pool": str, "fusion": str, "weight": float, "max-notes": int, "near": float,
                    "dream": dict, "curator-model": str}
 MINI_NOTES_DEFAULTS = {"path": "/root/Strata/basalt-state/notes/notes.sqlite", "layer": 16, "pool": "mean", "fusion": "sum",
-                       "weight": 0.7, "max-notes": 5000, "near": 0.72, "dream": None, "curator-model": None}   # the retrieval eval's pick: sum fusion, vector share 0.7 (gates/notes_eval.py); the layer: the W0 probe on Qwen4 (labelled note pairs, mean pool) found layer 16 best, d' 3.23 (layer 20: 3.07, layer 32: 2.60); `near`: notes.NEAR_HINT, that probe's cut (another model or layer needs its own)
+                       "weight": 0.7, "max-notes": 5000, "near": 0.88, "dream": None, "curator-model": None}   # the retrieval eval's pick: sum fusion, vector share 0.7 (gates/notes_eval.py); the layer: the W0 probe on Qwen4 (labelled note pairs, mean pool) found layer 16 best, d' 3.23 (layer 20: 3.07, layer 32: 2.60); `near`: notes.NEAR_HINT (another model or layer may need its own)
 
 
 DREAM_DEFAULTS = {"window": "01:00-06:00", "tz": "Asia/Ho_Chi_Minh", "idle-min": 20}
