@@ -33,12 +33,13 @@ BT_API int bt_layer(const bt_engine* e, int64_t layer, int64_t out[3]);
 BT_API int bt_attach(bt_engine* e, int n_cards, const int* devices, const int8_t* home);
 BT_API int bt_release(bt_engine* e);
 
+/* `then`: the layer of the call after this one, -1: not known.  The cards stream the experts it is expected to want while the caller computes. */
 /* y[t] = sum_j weights[t, j] * E(ids[t, j])(x[t]),  E(x) = down . (silu(gate . x) * (up . x)) */
 BT_API int bt_forward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const int32_t* ids, const float* weights, const float* x,
-                      float* y, int device);
+                      float* y, int device, int64_t then);
 /* The vector-Jacobian product: g_x[t] = (dy[t] / dx[t])^T g_y[t],  g_w[t, j] = <g_y[t], E(ids[t, j])(x[t])> */
 BT_API int bt_backward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const int32_t* ids, const float* weights, const float* x,
-                       const float* g_y, float* g_x, float* g_w, int device);
+                       const float* g_y, float* g_x, float* g_w, int device, int64_t then);
 
 /* A watch over the process, once: when no bt_beat follows a bt_beat(1) for `seconds`, every thread's native stack goes to stderr (after
  * SIGUSR1, where the caller may print its own) and the process starts its command again, the third time it ends with code 1.  Neither

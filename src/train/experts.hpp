@@ -76,6 +76,7 @@ struct Call {
     std::vector<float> weight;     ///< [row]
     std::vector<ExpertRows> experts;
     float* g_w = nullptr;
+    int64_t then = -1;             ///< the layer of the call after this one, -1: not known
 };
 
 /// Rows of n_embd floats, or the same as FP16 of each row over its largest magnitude `scale[t]`.

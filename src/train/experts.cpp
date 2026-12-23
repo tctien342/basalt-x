@@ -96,7 +96,6 @@ struct bt_engine {
     std::unique_ptr<ThreadPool> pool;
     int64_t max_tokens = 0, max_k = 0;
     std::vector<std::unique_ptr<Card>> cards;
-    std::vector<double> speed;           // of streaming to each card, from its attach: the cards share the streamed experts by it
     std::unique_ptr<HostRows> host_x, host_g;           // the call's inputs, for the parts that do not hold them
     std::vector<std::unique_ptr<HostRows>> host_sum;    // each card's sum, then the CPU's
     std::vector<float> cpu_sum;
@@ -105,6 +104,7 @@ struct bt_engine {
     double cpu_s = 0, call_s = 0;
     int64_t cpu_rows = 0, tokens = 0;
     std::vector<CardStats> past;         // of released cards
+    std::vector<std::vector<int32_t>> rows_of;   // [layer][expert] rows at the layer's last call: what its next one is expected to want
 
     void release() {
         for (size_t i = 0; i < cards.size(); ++i) {
@@ -120,7 +120,6 @@ struct bt_engine {
         for (auto& c : cards) f.push_back(std::async(std::launch::async, [&c] { c.reset(); }));
         for (auto& i : f) i.get();
         cards.clear();
-        speed.clear();
         host_x.reset();
         host_g.reset();
         host_sum.clear();
@@ -151,7 +150,9 @@ void bt_engine::run(Call& c, const int32_t* ids, const float* weights, const flo
         c.weight[r] = weights[c.pick[r]];
     }
 
-    // resident experts to their cards; of the others the ones with the fewest rows to the CPU, until it would take longer than the cards
+    for (auto& i : cards) i->arrive(c.layer, start);
+
+    // resident experts (and those streamed ahead) to their cards; of the others the ones with the fewest rows to the CPU, until it would take longer than the cards
     std::vector<std::vector<ExpertRows>> deal(cards.size());
     std::vector<ExpertRows> rest;
     for (int64_t e = 0; e < E; ++e) {
@@ -174,14 +175,7 @@ void bt_engine::run(Call& c, const int32_t* ids, const float* weights, const flo
             if (cpu_t > stream * (double) (rest.size() - i - 1)) break;
         }
         cpu.assign(rest.begin(), rest.begin() + (std::ptrdiff_t) i);
-        std::vector<double> dealt(cards.size(), 0);   // seconds of streaming, relative
-        for (; i < rest.size(); ++i) {
-            size_t to = 0;
-            for (size_t n = 1; n < cards.size(); ++n)
-                if (dealt[n] + 1 / speed[n] < dealt[to] + 1 / speed[to]) to = n;
-            dealt[to] += 1 / speed[to];
-            deal[to].push_back(rest[i]);
-        }
+        for (size_t to = 0; i < rest.size(); ++i, to = (to + 1) % cards.size()) deal[to].push_back(rest[i]);   // in turns: nothing measured
     }
 
     // Every card on a thread of its own, the CPU on this one.  The home part (the owner of x and of the result) sends the inputs to the
@@ -269,6 +263,23 @@ void bt_engine::run(Call& c, const int32_t* ids, const float* weights, const flo
         }
     }
     if (bad) std::rethrow_exception(bad);
+
+    // The bus is idle until the next call: the experts it is expected to want, those with the most rows first.  A backward pass follows the
+    // forward pass of the same rows, so there they are known.
+    std::vector<int32_t>& mine = rows_of[(size_t) c.layer];
+    mine.resize((size_t) E);
+    for (size_t e = 0; e < (size_t) E; ++e) mine[e] = start[e + 1] - start[e];
+    if (c.then >= 0 && c.then < pack.n_layers && !rows_of[(size_t) c.then].empty() && !cards.empty()) {
+        const std::vector<int32_t>& n = rows_of[(size_t) c.then];
+        for (auto& i : cards) i->arrive(-1, {});   // this call's are done with: they are resident no more
+        std::vector<int32_t> want;
+        for (int32_t e = 0; e < (int32_t) E; ++e)
+            if (n[(size_t) e] > 0 && std::none_of(cards.begin(), cards.end(), [&](auto& i) { return i->resident(c.then, e); })) want.push_back(e);
+        std::stable_sort(want.begin(), want.end(), [&](int32_t a, int32_t b) { return n[(size_t) a] > n[(size_t) b]; });
+        std::vector<std::vector<int32_t>> to(cards.size());
+        for (size_t i = 0; i < std::min(want.size(), cards.size() * (size_t) Card::kAhead); ++i) to[i % cards.size()].push_back(want[i]);
+        for (size_t i = 0; i < cards.size(); ++i) cards[i]->ahead(c.then, to[i]);
+    }
     tokens += T;
     call_s += now() - t0;
 }
@@ -297,6 +308,7 @@ bt_engine* bt_open(const char* pack, int threads, int64_t max_tokens, int64_t ma
         if (threads < 1 || max_tokens < 1 || max_k < 1) throw std::runtime_error("threads, max_tokens and max_k must be positive");
         auto e = std::make_unique<bt_engine>();
         e->pack.open(pack);
+        e->rows_of.resize((size_t) e->pack.n_layers);
         e->pool = std::make_unique<ThreadPool>(threads);
         e->max_tokens = max_tokens;
         e->max_k = max_k;
@@ -311,7 +323,10 @@ bt_engine* bt_open(const char* pack, int threads, int64_t max_tokens, int64_t ma
 }
 
 int bt_ram(bt_engine* e, const char* file) {
-    return guarded(e, [&] { e->pack.take_ram(file, *e->pool); });
+    return guarded(e, [&] {
+        for (auto& c : e->cards) c->arrive(-1, {});
+        e->pack.take_ram(file, *e->pool);
+    });
 }
 
 void bt_close(bt_engine* e) {
@@ -362,8 +377,6 @@ int bt_attach(bt_engine* e, int n_cards, const int* devices, const int8_t* home)
                 }
             }
             if (bad) std::rethrow_exception(bad);
-            for (auto& c : e->cards) e->speed.push_back(c->load_rate());
-            if (std::count(e->speed.begin(), e->speed.end(), 0.0) > 0) e->speed.assign(e->cards.size(), 1);
             e->host_x = std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd);
             e->host_g = std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd);
             for (int i = 0; i <= n_cards; ++i) e->host_sum.push_back(std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd));
@@ -379,18 +392,19 @@ int bt_release(bt_engine* e) {
 }
 
 int bt_forward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const int32_t* ids, const float* weights, const float* x, float* y,
-               int device) {
+               int device, int64_t then) {
     return guarded(e, [&] {
         Call c;
         c.layer = layer;
         c.T = T;
         c.k = k;
+        c.then = then;
         e->run(c, ids, weights, x, nullptr, y, device);
     });
 }
 
 int bt_backward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const int32_t* ids, const float* weights, const float* x,
-                const float* g_y, float* g_x, float* g_w, int device) {
+                const float* g_y, float* g_x, float* g_w, int device, int64_t then) {
     return guarded(e, [&] {
         Call c;
         c.layer = layer;
@@ -398,6 +412,7 @@ int bt_backward(bt_engine* e, int64_t layer, int64_t T, int64_t k, const int32_t
         c.k = k;
         c.backward = true;
         c.g_w = g_w;
+        c.then = then;
         e->run(c, ids, weights, x, g_y, g_x, device);
     });
 }
