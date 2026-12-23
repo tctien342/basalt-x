@@ -63,8 +63,8 @@ void main() {
   vec3 q = abs(vl) * (1. - abs(n)); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), edge = smoothstep(.88 - aa, .91 + aa, m);
   vec3 hue = mix(vc.rgb, vg.rgb, min(1., vg.a * 1.1)); float glow = mix(vc.a, .85, vg.a);
   vec3 dark = hue * (.16 + .32 * lit + .16 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.4 + .7 * glow);
-  vec3 pale = mix(vec3(.97), hue, .22 + .7 * min(glow, 1.)) * (.74 + .3 * lit) - edge * .1 * (1. - hue);
-  float a = mix(.22 + .5 * min(glow, 1.), .3 + .55 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
+  vec3 pale = mix(mix(vec3(.97), hue, .36 + .6 * min(glow, 1.)) * (.74 + .3 * lit), hue * .8, edge * .45);
+  float a = mix(.22 + .5 * min(glow, 1.), .4 + .5 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
   float quiet = 1. - .35 * vs.x * (1. - vg.a); dark = dark * quiet + hue * edge * .3 * vs.x * (1. - vg.a); pale = mix(vec3(1.), pale, quiet);
   a = mix(.05 + .22 * edge, a, vs.y); glow *= vs.y;
   float front = min(1., vs.z) * (.25 + .75 * vs.y);   // the light that goes along as it loads, wakes or is ready
