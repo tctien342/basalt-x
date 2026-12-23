@@ -99,6 +99,9 @@ public:
     };
     /// Whether the second card currently has free headroom for a temporary [n_tokens, n_embd] FP32 reduction buffer.
     bool can_reduce(int n_tokens) const;
+    /// Takes that buffer now, for max_tokens tokens (false: no room), and its bytes.
+    bool reserve_reduce();
+    static uint64_t reduce_bytes(const Dims& d) { return (uint64_t) d.max_tokens * (uint64_t) d.n_embd * 4; }
     /// Frees any temporary peer-side reduction buffer so idle / decode paths retain full free VRAM.
     void release_reduce();
     /// Starts staging the first groups of the next `run`, whose experts (in that order) are known before its routing:

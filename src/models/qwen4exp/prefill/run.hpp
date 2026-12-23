@@ -1,5 +1,6 @@
 #pragma once
 
+#include "basalt/model/beside.hpp"
 #include "state.hpp"
 #include "layout.hpp"
 #include "stream_copy.hpp"
@@ -191,8 +192,10 @@ struct Prefill::Run::Chunk {
     // `used` event recorded), so the copy stream never waits on an event that is not queued yet
     const basalt::kernels::cpu::ExpertLayout& lay0 = basalt::kernels::cpu::expert_layout();
     const bool stream_all = m.ring > STAGE && T >= stream_all_min() && m.src != nullptr;
-    // the peer takes the rows of a routed-only chunk up to its buffers' size
-    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max ? m.pp.get() : nullptr;
+    // the peer takes the rows of a routed-only chunk up to its buffers' size; past kPeerSlowRows not beside the decode windows
+    PeerPrefill* const ppc = m.pp && m.peer_share && !owner.decision_moe_ && !run.xl_on && T <= m.pp->T_max &&
+                                     (T <= kPeerSlowRows || !basalt::model::beside_worker())
+                                 ? m.pp.get() : nullptr;
     std::vector<StreamEntry> seq;
     std::vector<size_t> seq_start;
     size_t consumed = 0;

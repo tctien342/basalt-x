@@ -460,6 +460,8 @@ bool PeerShare::can_reduce(int n_tokens) const {
     return cudaMemGetInfo(&free_b, &total_b) == cudaSuccess && free_b >= need + kReduceHeadroom;
 }
 
+bool PeerShare::reserve_reduce() { return m_ && m_->ensure_reduce((size_t) reduce_bytes(m_->d)); }
+
 void PeerShare::release_reduce() {
     if (m_) m_->free_reduce();
 }
