@@ -2,7 +2,7 @@ import { describe, expect, it, test } from "bun:test"
 
 import { createApi } from "@/api/client"
 import type { LogStreamFrame } from "@/api/types"
-import { addFrame, asText, errorFeed, filterLines, followLog, recentErrors, toLine, foldLines, moments, mostSaid, wordsOf } from "../log-data"
+import { addFrame, asText, errorFeed, filterLines, followLog, recentErrors, toLine, foldLines, moments, troubles, wordsOf } from "../log-data"
 
 const raw = (id: number, over: object = {}) => ({ id, t: 1000 + id, src: "srv", lvl: "info", msg: `line ${id}`, ...over })
 
@@ -58,17 +58,15 @@ describe("reading the log", () => {
     const lines = Array.from({ length: 200 }, (_, i) => line(i + 1, (i * 7) % 5 < 3 ? `a ${i}` : (i * 13) % 11 < 4 ? `word${"x".repeat(i % 6)}` : `b ${i} c`))
     expect(foldLines(lines).flatMap((e) => e.lines.map((l) => l.id))).toEqual(lines.map((l) => l.id))
   })
-  it("counts the lines over time and what was said most", () => {
+  it("counts the lines over time", () => {
     const lines = [line(1, "a 1", "info", 100), line(2, "a 2", "info", 101), line(3, "too slow 9", "warn", 109), line(4, "b", "info", 110)]
     const spans = moments(lines, 2)
     expect(spans.map((m) => [m.info, m.warn, m.err, m.id])).toEqual([[2, 0, 0, 1], [1, 1, 0, 3]])
-    expect([true, false].map((loud) => mostSaid(lines, loud).map((o) => [o.shape, o.count, o.find]))).toEqual([[["too slow 0", 1, "too slow"]], [["a 0", 2, "a"]]])
     expect(moments(lines.slice(0, 1))).toEqual([])
   })
-  it("finds the lines with a progress bar from their shape", () => {
-    const lines = ["[====>   ]  46.7/66.4 GiB", "[========]  66.4/66.4 GiB"].map((bar, i) => toLine(raw(i + 1, { msg: `loading model weights ${bar}` }))), [o] = mostSaid(lines, false)
-    expect(o.count).toBe(2)
-    expect(filterLines(lines, "all", o.find).length).toBe(2)
+  it("shows a kind of warning by its newest line, errors first, and no plain line", () => {
+    const lines = [line(1, "a 1"), line(2, "slow by 5 ms", "warn"), line(3, "error: lost 7", "err"), line(4, "basalt serve: warning: slow by 9 ms", "warn"), line(5, "a 2"), line(6, "s1 done  tg=0  end=error")]
+    expect(troubles(lines).map((k) => [k.level, k.count, k.text, k.find])).toEqual([["err", 1, "lost 7", "lost"], ["warn", 2, "slow by 9 ms", "slow by"]])
   })
   it("weighs the words of a line and changes none", () => {
     const text = "s1 done  pp=8226/0c 7.2s 1148t/s  end=stop  hit=57.4%  /srv/qwen3.8-x2/a.bin (Δ 3)"
