@@ -10,12 +10,13 @@ import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
 
-from serve import ROOT, aside, prepare
+from serve import ROOT, aside, blocks, prepare
 from serve.tests.test_sandbox import _SB, need
 from serve.tests.test_train import until
 from serve.train.data import DataError
 
-ENDLESS = {"text": "def prepare(row):\n    while True: pass", "sha": "x", "workers": 1}
+# two blocks, both at work for ever: the first gives one row on and stays with the second, the other stays with the one it got
+ENDLESS = blocks.checked({"blocks": [{"text": f"def prepare_rows(rows):\n    while {when}: pass\n    return rows", "batch": 1, "workers": 1} for when in ("rows[0]['n'] == 2", "True")]})
 
 
 # -- steps, run in the other process --
@@ -93,12 +94,15 @@ class Aside(unittest.TestCase):
     @need
     def test_nothing_is_left_of_a_script(self):
         """Stopped, and when the server is killed: neither the process nor the script's workers under it."""
-        lent, seen = {"script": ENDLESS, "venv": _SB.venv, "asks": {}}, []
+        tmp, seen = tempfile.TemporaryDirectory(), []
+        self.addCleanup(tmp.cleanup)
+        lent, served = prepare.Scripts(tmp.name, _SB).lent(ENDLESS, os.path.join(tmp.name, "job"))
+        workers = lambda pid: len(got := below(pid)) >= 6 and got           # a worker is three processes: bwrap twice and its Python
         def stop():
-            seen[1:] = below(seen[0]) if seen else []
-            return len(seen) > 2
+            seen[1:] = workers(seen[0]) or [] if seen else []
+            return len(seen) > 1
         with self.assertRaisesRegex(DataError, "stopped"):
-            self.call("scripted", {"pid": seen.append}, stop, lent=lent)
+            self.call("scripted", {**served, "pid": seen.append}, stop, lent=lent)
         until(lambda: not any(map(alive, seen)), "the workers' end", 5)
         with tempfile.NamedTemporaryFile() as note:
             code = ("import json, sys; from serve import aside\n"
@@ -106,7 +110,7 @@ class Aside(unittest.TestCase):
                     "aside.call('serve.tests.test_aside:scripted', {'lent': json.loads(sys.argv[2])}, {'pid': pid})")
             server = subprocess.Popen([sys.executable, "-c", code, note.name, json.dumps(lent)], cwd=ROOT)
             pid = int(until(lambda: open(note.name).read(), "the step"))
-            under = until(lambda: len(got := below(pid)) > 1 and got, "the workers")
+            under = until(lambda: workers(pid), "the workers")
             time.sleep(0.2)
             server.send_signal(signal.SIGKILL)
             server.wait()
