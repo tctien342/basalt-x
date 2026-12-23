@@ -12,8 +12,8 @@ void Session::live_settings(std::vector<basalt::model::LiveSetting>& out) {
     if (!e.drive.d.usage.empty() && e.o.adapt_every > 0 && e.o.adapt_swaps > 0) {
         if (!light_layer_weights(basalt::kernels::cpu::expert_layout(), 0.5).empty())
             out.push_back({.key = "light-expert-cpu", .group = "cpu", .label = "Cheap experts on the CPU",
-                           .help = "How strongly layers whose experts are cheap for the CPU leave the GPUs' places to the others. "
-                                   "More moves CPU work to the cheap layers; it takes effect over the next expert swaps.",
+                           .help = "What the use of experts that are cheap for the CPU counts when places on the GPUs are given out. "
+                                   "Lower leaves more of them to the CPU, 1 judges by use alone, 0 is off; it takes effect over the next expert swaps.",
                            .min = 0, .max = 1, .step = 0.05, .real = true,
                            .get = [&e] { return e.o.light_expert_cpu; },
                            .set = [&e](double v) {
