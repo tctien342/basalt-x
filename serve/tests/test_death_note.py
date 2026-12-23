@@ -10,6 +10,7 @@ from pathlib import Path
 from types import SimpleNamespace
 
 from serve.engine.process import ProcessEngine
+from serve.engine_settings import EngineSettings
 from serve.server import engine_echo
 from serve.service import Service
 
@@ -131,7 +132,8 @@ class DeathNote(unittest.TestCase):
         svc.min_free_vram_mib = 0
         svc.booting = False
         svc.start_tries = 1
-        svc.vram_reserve = None
+        svc.vram_reserve = svc.gpu_tenant = None
+        svc.engine_settings = EngineSettings()
         svc.loaded = lambda: svc.engine.alive()
         svc._vision_down = lambda: False
         buf = io.StringIO()

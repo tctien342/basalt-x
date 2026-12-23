@@ -462,7 +462,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         e.lines = queue.Queue()
         e.prompt_q = queue.Queue()
         e.trace_q = queue.Queue()
-        e.cache_q = queue.Queue()
+        e.cache_q, e.lora_q, e.set_q = queue.Queue(), queue.Queue(), queue.Queue()
         e.slot_q = [queue.Queue(), queue.Queue()]
         e.log = None
         with self.assertRaisesRegex(RuntimeError, "unexpected pump failure"):
@@ -471,7 +471,7 @@ class ConcurrencyLifecycleResources(unittest.TestCase):
         self.assertIsNone(e.lines.get_nowait())
         self.assertIsNone(e.prompt_q.get_nowait())
         self.assertIsNone(e.trace_q.get_nowait())
-        for q in e.slot_q:
+        for q in (e.cache_q, e.lora_q, e.set_q, *e.slot_q):
             self.assertIsNone(q.get_nowait())
 
     def test_pump_lines_closes_stream_on_eof_and_error(self):
