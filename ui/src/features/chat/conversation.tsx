@@ -18,6 +18,7 @@ import { ErrorNote } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { duration, fixed, int } from "@/lib/format"
 import { useShow } from "@/scene/show"
+import { Stage } from "./cockpit"
 import { Orb } from "./orb"
 import { chatStatus } from "./status"
 import { chat, lastUser, useChat, type Message, type ToolCall } from "./store"
@@ -37,26 +38,28 @@ export function Conversation({ compact = false }: { compact?: boolean }) {
   useEffect(() => chatStatus.watch(), [])
   const busy = useChat((s) => s.busy), empty = useChat((s) => !s.messages.length && !s.busy)
   const question = useChat((s) => s.messages[lastUser(s.messages)])
-  const { scroller, content, away, jump, onScroll, hold } = useFollow()
+  const { scroller, content, away, jump, onScroll, hold } = useFollow(!empty)
   useLayoutEffect(jump, [question, jump])
   return (
     <div className="relative min-h-0 flex-1">
-      <div ref={scroller} onScroll={onScroll} onClickCapture={hold} data-busy={busy || undefined} className={cn("chat-scroll h-full overflow-y-auto", compact ? "px-3.5" : "-mx-4 px-4 md:-mx-6 md:px-6")}>
+      <div ref={scroller} tabIndex={-1} onScroll={onScroll} onClickCapture={hold} data-busy={busy || undefined} className={cn("chat-scroll h-full overflow-y-auto outline-none", compact ? "px-3.5" : "-mx-4 px-4")}>
         <div ref={content} className={cn("mx-auto flex w-full max-w-184 flex-col gap-1.5 py-5", compact ? "text-base" : "text-lg", empty && "min-h-full justify-center")}>
           {empty ? <Start compact={compact} /> : <><Rows /><Approval /><Ending /></>}
         </div>
       </div>
-      {away ? <Button size="sm" className="arrive absolute inset-x-0 bottom-2 mx-auto w-fit shadow-float" onClick={jump}><IconArrowDown />Latest</Button> : null}
+      {away ? <Button size="sm" className="arrive absolute inset-x-0 bottom-2 mx-auto w-fit shadow-float" onClick={() => { jump(); scroller.current?.focus({ preventScroll: true }) }}><IconArrowDown />Latest</Button> : null}
     </div>
   )
 }
 
 /** Keeps the end in view while the reader is there. Whoever scrolls up stays where they are. No gliding: it doubled what a streamed answer costs to paint. */
-function useFollow() {
+function useFollow(on: boolean) {
   const scroller = useRef<HTMLDivElement>(null), content = useRef<HTMLDivElement>(null)
   const following = useRef(true), top = useRef(0)
   const [away, setAway] = useState(false)
-  const toEnd = () => { const el = scroller.current; if (el) el.scrollTop = el.scrollHeight }
+  const active = useRef(on)
+  useLayoutEffect(() => { active.current = on }, [on])
+  const toEnd = () => { const el = scroller.current; if (el && active.current) el.scrollTop = el.scrollHeight }
   const jump = useCallback(() => { following.current = true; setAway(false); toEnd() }, [])
   useEffect(() => {
     const observer = new ResizeObserver(() => { if (following.current) toEnd() })
@@ -78,19 +81,26 @@ function useFollow() {
 
 function Start({ compact }: { compact: boolean }) {
   return (
-    <div className="stagger py-2 text-base">
-      <div className="mb-5 flex justify-center"><Orb state="listening" size={compact ? 56 : 84} /></div>
-      <h2 className="text-center text-xl font-semibold tracking-tight">Ask about this engine</h2>
-      <p className="mx-auto mt-1.5 max-w-132 text-center text-sm text-pretty text-fg-3">It reads the engine's state, notes, aliases and skills. It changes notes, aliases and the strength or bits of an adapter at once, until a page or a dataset was read: from then on it asks before every change. It always asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
-      <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>
-        {QUESTIONS.map(([Icon, q]) => (
-          <li key={q}>
-            <button type="button" onClick={() => void chat.send(q)} className="flex h-full min-h-12 w-full items-center gap-3 rounded-md border border-line bg-surface/70 px-3.5 py-2.5 text-left text-fg-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-fg [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3">
-              <Icon aria-hidden="true" /><span className="flex-1 text-pretty">{q}</span>
-            </button>
-          </li>
-        ))}
-      </ul>
+    <div className={cn("text-base", !compact && "flex min-h-full flex-1 flex-col")}>
+      {compact ? null : <Stage className="min-h-36 flex-1 pb-3" />}
+      <div className="stagger">
+        <div className={cn("flex items-center gap-x-5", compact && "flex-col")}>
+          <span className={cn("shrink-0", !compact && "max-sm:hidden")}><Orb state="listening" size={compact ? 56 : 72} /></span>
+          <div>
+            <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>Ask about this engine</h2>
+            <p className={cn("mt-1 text-sm text-pretty text-fg-2", compact && "text-center")}>It reads the engine's state, notes, aliases and skills. It changes notes, aliases and the strength or bits of an adapter at once, until a page or a dataset was read: from then on it asks before every change. It always asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
+          </div>
+        </div>
+        <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>
+          {QUESTIONS.map(([Icon, q]) => (
+            <li key={q}>
+              <button type="button" onClick={() => void chat.send(q)} className="flex h-full min-h-12 w-full items-center gap-3 rounded-md border border-line bg-surface/70 px-3.5 py-2.5 text-left text-fg-2 transition-colors hover:border-line-strong hover:bg-hover hover:text-fg [&_svg]:size-4.5 [&_svg]:shrink-0 [&_svg]:text-fg-3">
+                <Icon aria-hidden="true" /><span className="flex-1 text-pretty">{q}</span>
+              </button>
+            </li>
+          ))}
+        </ul>
+      </div>
     </div>
   )
 }
