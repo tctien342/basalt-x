@@ -74,6 +74,7 @@ function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
     ["Adapters", row.adapters.length ? <span className="flex flex-wrap gap-1">{row.adapters.map((id) => { const w = shownWeight(row, id); return <Badge key={id}>{id}{w !== undefined ? ` ×${weightText(w)}` : ""}</Badge> })}</span> : "None: the base model"],
     ["Instructions", row.instructions ? <span className="whitespace-pre-wrap">{row.instructions}</span> : ""],
     ["Skills", row.skills.map((s) => (typeof s === "string" ? s : `${s.id}${s.force ? " (always loaded)" : ""}`)).join(", ")],
+    ["Notes", row.notes === false ? "Not used" : ""],
     ["Also served as", row.looped ? <code className="font-mono text-sm">{row.name}:looped</code> : ""],
   ]
   return (
@@ -210,6 +211,10 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
               <label className="flex items-center gap-3 sm:col-span-2">
                 <Switch label="Also serve a looped form" disabled={draft.status !== "live"} checked={draft.status === "live" && draft.looped} onCheckedChange={(looped) => set({ looped })} />
                 <span>Also serve a looped form<span className="block text-sm text-fg-3 [overflow-wrap:anywhere]">{draft.status === "live" ? <>Adds <code className="font-mono">{draft.name.trim() || "name"}:looped</code> to the model list.</> : "Only a live alias can have one."}</span></span>
+              </label>
+              <label className="flex items-center gap-3 sm:col-span-2">
+                <Switch label="Uses the notes" checked={draft.notes} onCheckedChange={(notes) => set({ notes })} />
+                <span>Uses the notes<span className="block text-sm text-fg-3">{draft.notes ? "Follows your preferences, and reads and writes the saved notes." : "Knows neither your preferences nor the saved notes, and saves none."}</span></span>
               </label>
             </div>
             {row?.defaults && Object.keys(row.defaults).length ? (

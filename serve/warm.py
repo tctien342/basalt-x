@@ -1,8 +1,8 @@
 """The prompts of the next new chat, read ahead (`Service.warm`).
 
 With the dialect's `own_part_before` a thinking request's system turn goes from what changes least to what changes most
-(serve/service_prompt.py `prepare`): A the server's own part (effort text, helper instructions, alias block, private
-tool), B the client's tools and system messages, C the notes. Two kinds of entry are read while nobody waits:
+(serve/service_prompt.py `prepare`): A the server's own part (effort text, helper instructions, alias block, the owner's
+approved preferences, private tool), B the client's tools and system messages, C the notes. Two kinds of entry are read while nobody waits:
 
 - a VARIANT (alias, effort, with the python tool or not): A alone, the same for every client, so the first message of a
   client never seen before starts behind it. Kept in a small JSON file, the VARIANTS used last.

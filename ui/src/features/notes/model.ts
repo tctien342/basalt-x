@@ -142,12 +142,13 @@ export function projectBody(category: string, before: { about: string; aliases: 
 
 /* ---- revisions and inbox ---- */
 
-const FIELD_WORDS: Record<string, string> = { title: "Title", text: "Text", kind: "Kind", tags: "Tags", category: "Project", deleted: "Deleted", replaced_by: "Replaced by", about: "Line", aliases: "Aliases", slug: "Name" }
+const FIELD_WORDS: Record<string, string> = { title: "Title", text: "Text", kind: "Kind", tags: "Tags", category: "Project", deleted: "Deleted", replaced_by: "Replaced by", about: "Line", aliases: "Aliases", slug: "Name", verdict: "Followed" }
 
 function shown(key: string, v: unknown): string {
   if (v === null || v === undefined || v === "") return ""
   if (key === "deleted" && isNum(v)) return dateTime(v)
   if (key === "kind") return kindLabel(String(v))
+  if (key === "verdict") return String(v).split("\n")[0] === "follow" ? "Yes" : "No"
   if (Array.isArray(v)) return v.join(", ")
   return typeof v === "object" ? JSON.stringify(v) : String(v)
 }

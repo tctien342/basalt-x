@@ -10,6 +10,7 @@ import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
 import { message } from "./data"
+import { Followed } from "./Follow"
 import { Chips, Marked, type Filter } from "./List"
 import { changes, dateTime, isStale, noteNum, plural, STALE_DAYS, type Change } from "./model"
 
@@ -23,11 +24,12 @@ interface Props {
   onDelete(why: string): Promise<void>
   onRestore(): void
   onRevert(rev: number): void
+  onDecide(follow: boolean): void
 }
 
 const link = "rounded-sm text-fg underline underline-offset-3 hover:opacity-75"
 
-export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore, onRevert }: Props) {
+export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore, onRevert, onDecide }: Props) {
   const [deleting, setDeleting] = useState(false)
   const facts = [n.id, `updated ${ago(n.updated)}`, `created ${dateTime(n.created)}`, `used ${plural(n.hits ?? 0, "time")}`]
   return (
@@ -50,6 +52,7 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
         </p>
       ) : null}
       <p className="mt-4 text-base leading-7 break-words whitespace-pre-wrap"><Marked text={n.text ?? ""} q={q} /></p>
+      <Followed note={n} onDecide={onDecide} />
       <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
       {n.near?.id && noteNum(n.near.id) ? (
         <p className="mt-2 text-sm text-fg-2">Similar to <Link className={link} to={href(n.near.id)}>{n.near.id}: {n.near.title}</Link> <span className="num text-fg-3">({int((n.near.score ?? 0) * 100)}% alike)</span></p>
@@ -62,7 +65,7 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
 }
 
 const WHO: Record<string, string> = { ui: "you", dream: "the dream", curator: "the curator", model: "an agent" }
-export const OPS: Record<string, string> = { add: "Added", edit: "Edited", delete: "Deleted", restore: "Restored", merge: "Merged", move: "Moved", revert: "Reverted", retag: "Retagged", rename: "Renamed", project: "Project changed", describe: "Described" }
+export const OPS: Record<string, string> = { add: "Added", edit: "Edited", delete: "Deleted", restore: "Restored", merge: "Merged", move: "Moved", revert: "Reverted", retag: "Retagged", rename: "Renamed", project: "Project changed", describe: "Described", follow: "Followed", data: "Kept as data" }
 
 export function ChangeList({ list }: { list: Change[] }) {
   return (

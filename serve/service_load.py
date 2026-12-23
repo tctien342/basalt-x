@@ -323,7 +323,7 @@ class ServiceLoad:
         spec = grammar_spec(self.grammar, tools, tool_choice, raw_tools, response_format)
         if mini and isinstance(spec, dict) and spec.get("tools"):
             skills = self.alias_skills_requested()
-            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.notes is not None,
+            spec = grammar_spec(self.grammar, [*tools, mini_batch.helper(mini == "python", self.uses_notes(),
                                                                           skills=skills, search=self.notes_searched())[1]],
                                 tool_choice, raw_tools, response_format)
         return spec
@@ -357,6 +357,12 @@ class ServiceLoad:
             i = j
         return vectors, f"{self.engine.embed_model_id(layer, pool)}:{notes.TEMPLATE_TAG[pool]}"
 
+    def takes_notes(self, tool_choice, response_format=None, own_grammar: bool = False) -> bool:
+        """Whether a request may get what the owner saved: an ordinary one, with tool choice auto, no structured output and
+        no grammar of its own (a program reads those answers). The server's own calls say tool choice none."""
+        kind = response_format.get("type") if isinstance(response_format, dict) else None
+        return not own_grammar and tool_choice_of(tool_choice)[0] == "auto" and kind not in ("json_schema", "json_object")
+
     def mini_tools_on(self, tool_choice, tools, kwargs, response_format=None, own_grammar: bool = False, raw_tools=None):
         """Whether the request gets the private internal_mini_batch helper (serve/mini_batch.py; old engine_mini_batch
         accepted too): the server runs with --mini-tools-helper and the reply thinks, with tool choice auto, no
@@ -365,10 +371,9 @@ class ServiceLoad:
         is False, True (internal_calculate, internal_datetime, internal_regex, internal_context) or "python" (also
         internal_python: the server has a usable sandbox and the client's own tools, `raw_tools` as it sent them,
         include none that runs code)."""
-        if not self.mini_tools_helper or own_grammar or tool_choice_of(tool_choice)[0] != "auto":
+        if not self.mini_tools_helper or not self.takes_notes(tool_choice, response_format, own_grammar):
             return False
-        kind = response_format.get("type") if isinstance(response_format, dict) else None
-        if kind in ("json_schema", "json_object") or not self.thinking_on(self.minimal_off(self.thinking_kwargs(kwargs))):
+        if not self.thinking_on(self.minimal_off(self.thinking_kwargs(kwargs))):
             return False
         internal = sorted({t.get("name") for t in tools or ()
                            if isinstance(t, dict) and isinstance(t.get("name"), str)

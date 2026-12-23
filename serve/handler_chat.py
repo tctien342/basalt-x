@@ -41,8 +41,9 @@ class ChatRoutes:
         self.svc.require_more_samplers(req)              # likewise a sampler the server was not started for
         checked_return_progress(req)                      # and a return_progress that is not a boolean
         max_new = _checked_max_tokens(req, "max_completion_tokens", "max_tokens")   # 0/-1: the rest of the context
-        mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, req.get("response_format"),
-                                      any(req.get(k) is not None for k in ("grammar", "grammar_schema")),
+        own_grammar = any(req.get(k) is not None for k in ("grammar", "grammar_schema"))
+        prefs = self.svc.takes_notes(req.get("tool_choice"), req.get("response_format"), own_grammar)
+        mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, req.get("response_format"), own_grammar,
                                       raw_tools=req.get("tools"))
         req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
             tools, req.get("tool_choice"), req.get("tools"), req.get("response_format"), mini))
@@ -54,7 +55,7 @@ class ChatRoutes:
         self.svc.load()
         req[BIAS_KEY] = checked_bias(req, self.svc.engine)     # a bad logit_bias is a 400 before streaming
         ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                             image_access=self._image_access(), mini=mini)
+                                             image_access=self._image_access(), mini=mini, prefs=prefs)
         _debug_req("openai", req, messages, tools, max_new, thinking, len(ids))
         cancel = self._client_cancel()
         chunks = primed(self.svc.monitor.capture(
@@ -212,8 +213,9 @@ class ChatRoutes:
         except ValueError as e:
             raise ResponsesError(str(e).replace("response_format", "text.format"), "text.format") from None
         try:
-            mini = self.svc.mini_tools_on(choice, tools, kw, responses_api.text_format(req),
-                                          any(req.get(k) is not None for k in ("grammar", "grammar_schema")),
+            own_grammar = any(req.get(k) is not None for k in ("grammar", "grammar_schema"))
+            prefs = self.svc.takes_notes(choice, responses_api.text_format(req), own_grammar)
+            mini = self.svc.mini_tools_on(choice, tools, kw, responses_api.text_format(req), own_grammar,
                                           raw_tools=req.get("tools"))
         except ValueError as e:
             raise ResponsesError(str(e), "tools") from None
@@ -254,7 +256,7 @@ class ChatRoutes:
         self.svc.load()
         try:
             ids, thinking, max_new = self.svc.prepare(messages, tools, kw, req.get("max_output_tokens") or 0, force=force,
-                                                 image_access=self._image_access(), mini=mini)
+                                                 image_access=self._image_access(), mini=mini, prefs=prefs)
         except ResponsesError:
             raise
         except ValueError as e:                          # too long for the context, or an image without vision
@@ -275,8 +277,9 @@ class ChatRoutes:
             self.svc.require_grammar(response_format)
         except ValueError as e:
             raise ValueError(str(e).replace("response_format json_schema and json_object", "output_config.format json_schema")) from None
-        mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, response_format,
-                                      any(req.get(k) is not None for k in ("grammar", "grammar_schema")),
+        own_grammar = any(req.get(k) is not None for k in ("grammar", "grammar_schema"))
+        prefs = self.svc.takes_notes(req.get("tool_choice"), response_format, own_grammar)
+        mini = self.svc.mini_tools_on(req.get("tool_choice"), tools, kw, response_format, own_grammar,
                                       raw_tools=req.get("tools"))
         req[GRAMMAR_KEY] = self._explicit_grammar(req, self.svc.grammar_for(
             tools, req.get("tool_choice"), req.get("tools"), response_format, mini))
@@ -289,7 +292,7 @@ class ChatRoutes:
         self._take_turn(bool(req.get("stream")), messages=messages)
         self.svc.load()
         ids, thinking, max_new = self.svc.prepare(messages, tools, kw, max_new, force=force,
-                                             image_access=self._image_access(), mini=mini)
+                                             image_access=self._image_access(), mini=mini, prefs=prefs)
         _debug_req("anthropic", req, messages, tools, max_new, thinking, len(ids))
         cancel = self._client_cancel()
         events = primed(self.svc.monitor.capture(

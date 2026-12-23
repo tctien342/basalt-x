@@ -19,6 +19,8 @@ export interface AliasRow {
   about: string
   instructions: string
   skills: (string | { id: string; force?: boolean })[]
+  /** False when its requests get neither the owner's preferences nor the saved notes. */
+  notes?: boolean
   status: string
   looped: boolean
   routing_mode: string
@@ -154,14 +156,14 @@ export const weightText = (w: number): string => String(Number(w.toFixed(3)))
 export interface AttachedSkill { id: string; force: boolean }
 export interface Draft {
   name: string; display: string; purpose: string; about: string; instructions: string
-  status: "live" | "testing"; looped: boolean
+  status: "live" | "testing"; looped: boolean; notes: boolean
   adapters: string[]; weights: Record<string, number>; skills: AttachedSkill[]
 }
 
 export function draftOf(a?: AliasRow): Draft {
   return {
     name: a?.name ?? "", display: a?.display ?? "", purpose: a?.purpose ?? "", about: a?.about ?? "", instructions: a?.instructions ?? "",
-    status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped,
+    status: a?.status === "testing" ? "testing" : "live", looped: !!a?.looped, notes: a?.notes !== false,
     adapters: [...(a?.adapters ?? [])], weights: { ...(a?.weights ?? {}) },
     skills: (a?.skills ?? []).map((s) => (typeof s === "string" ? { id: s, force: false } : { id: s.id, force: s.force === true })),
   }
@@ -181,7 +183,7 @@ export function draftBody(d: Draft, defaults: Record<string, number> = {}) {
   for (const id of d.adapters) if (isNum(d.weights[id]) && d.weights[id] !== defaults[id]) weights[id] = d.weights[id]
   return {
     name: d.name.trim(), display: d.display.trim(), purpose: d.purpose.trim(), about: d.about.trim(), instructions: d.instructions.trim(),
-    status: d.status, looped: d.status === "live" && d.looped,
+    status: d.status, looped: d.status === "live" && d.looped, notes: d.notes,
     adapters: d.adapters, weights,
     skills: d.skills.map((s) => (s.force ? { id: s.id, force: true } : s.id)),
   }
@@ -192,7 +194,7 @@ export type Section = "basics" | "adapters" | "instructions" | "skills" | "other
 
 /** Where in the form a server message belongs. */
 export function sectionOf(message: string): Section {
-  if (/^(name|display|purpose|about|status|looped)\b/.test(message)) return "basics"
+  if (/^(name|display|purpose|about|status|looped|notes)\b/.test(message)) return "basics"
   if (/^(adapter|weights|at most one|packed rank|the stack|the engine reports no LoRA arena)/.test(message)) return "adapters"
   if (message.startsWith("instructions")) return "instructions"
   if (message.startsWith("skills")) return "skills"

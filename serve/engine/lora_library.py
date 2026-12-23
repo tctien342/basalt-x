@@ -504,7 +504,8 @@ def http_ask(host: str, port: int, key=lambda: None, timeout: float = 600.0):
 
     def ask(model: str, prompt: str, max_tokens: int = CANARY_TOKENS) -> str:
         body = json.dumps({"model": model, "messages": [{"role": "user", "content": prompt}], "temperature": 0,
-                           "max_tokens": int(max_tokens), "reasoning_effort": "none"})
+                           "max_tokens": int(max_tokens), "reasoning_effort": "none",
+                           "tool_choice": "none"})        # without the owner's preferences (Service.takes_notes)
         headers = {"Content-Type": "application/json", "x-session-id": "basalt-canary",      # not the owner's traffic
                    **({"Authorization": f"Bearer {key()}"} if key() else {})}
         conn = http.client.HTTPConnection(host, port, timeout=timeout)
@@ -654,7 +655,7 @@ class LoraLibrary(Edits, Trained):
         return {"name": name, "adapters": ads, "weights": weights, "effective": effective, "display": al.get("display") or "",
                 "purpose": al.get("purpose") or "", "about": al.get("about") or "", "trigger": al.get("trigger") or "",
                 "guard": al.get("guard") or "", "instructions": al.get("instructions") or "",
-                "skills": list(al.get("skills") or []), "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
+                "skills": list(al.get("skills") or []), "notes": al.get("notes") is not False, "status": status, "hidden": bool(al.get("hidden")) or status == "testing",
                 "looped": al.get("looped") is True, "prefill": al.get("prefill") or ("ucen" if "ucen" in ads else "base"),
                 "routing_mode": al.get("routing_mode") or "", "auto_eligible": al.get("auto_eligible") or "",
                 "defaults": al.get("defaults") or {}, "generated": al.get("generated"), "served": served, "protected": alias_protection(reg, name)}
@@ -669,11 +670,11 @@ class LoraLibrary(Edits, Trained):
 
     def alias_meta(self, name: str) -> dict:
         """The registry alias's prompt extras for a request that names it (the alias, or its NAME:looped / NAME-512k
-        form): {instructions, skills}. Empty for an unknown alias."""
+        form): {instructions, skills, notes}. Empty for an unknown alias."""
         try:
             aliases = self.registry()["aliases"]
         except (OSError, ValueError):
-            return {"instructions": "", "skills": []}
+            return {"instructions": "", "skills": [], "notes": True}
         base = name[:-len(":looped")] if isinstance(name, str) and name.endswith(":looped") else name
         cands = [name, base]
         if isinstance(base, str) and base.endswith(LONG_ALIAS_SUFFIX):
@@ -681,8 +682,8 @@ class LoraLibrary(Edits, Trained):
         for c in cands:
             if isinstance(c, str) and c in aliases:
                 al = aliases[c]
-                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or [])}
-        return {"instructions": "", "skills": []}
+                return {"instructions": al.get("instructions") or "", "skills": list(al.get("skills") or []), "notes": al.get("notes") is not False}
+        return {"instructions": "", "skills": [], "notes": True}
 
     @staticmethod
     def _num_text(v):
@@ -693,7 +694,7 @@ class LoraLibrary(Edits, Trained):
         if not isinstance(spec, dict):
             return {"ok": False, "errors": ["send a JSON object"], "warnings": [], "entry": None}
         allowed = {"name", "adapters", "display", "purpose", "about", "trigger", "status", "looped", "weights",
-                   "instructions", "skills", "defaults"}
+                   "instructions", "skills", "notes", "defaults"}
         extra = sorted(set(spec) - allowed)
         if extra:
             errors.append("send only " + ", ".join(sorted(allowed)) + f" (got {', '.join(extra)})")
@@ -928,6 +929,9 @@ class LoraLibrary(Edits, Trained):
         if forced_bytes > skills_mod.MAX_FORCED_BYTES:
             errors.append(f"skills: forced skill text is {forced_bytes} bytes, over the "
                           f"{skills_mod.MAX_FORCED_BYTES}-byte cap")
+        notes = spec.get("notes", (current or {}).get("notes") is not False)      # the saved notes in its requests; stored only when off
+        if not isinstance(notes, bool):
+            errors.append("notes: true or false")
         defaults = spec.get("defaults", (current or {}).get("defaults")) or {}
         try:
             alias_defaults("alias", defaults)
@@ -968,9 +972,13 @@ class LoraLibrary(Edits, Trained):
                 entry["weights"] = clean_w
             else:
                 entry.pop("weights", None)
+        if entry is not None:
+            entry.pop("notes", None)
+            if notes is False:
+                entry["notes"] = False
         return {"ok": not errors, "errors": errors, "warnings": warnings, "entry": entry, "name": name,
                 "adapters": list(unique), "weights": clean_w, "status": status, "hidden": hidden, "looped": bool(looped),
-                "instructions": instructions, "skills": clean_sk,
+                "instructions": instructions, "skills": clean_sk, "notes": notes,
                 "packed_rank": ranks, "r_cap": r_cap, "lm_head": lm_head, "routed_expert": routed, "arena": arena}
 
     def validate_alias(self, spec, name=None, creating: bool | None = None) -> dict:

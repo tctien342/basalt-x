@@ -433,6 +433,8 @@ export interface NoteSummary {
   near?: NoteNear | null
   /** 0-3 topic slugs. */
   tags?: string[]
+  /** A global preference only: the owner's answer, "ask" while there is none to this text. */
+  preference?: "follow" | "data" | "ask" | null
   /** Search rows only (/notes/list?q=): the hybrid score. */
   score?: number
 }
@@ -502,6 +504,8 @@ export interface NotesOverview {
   kinds?: Record<string, number>
   stats?: NotesStats
   dream?: DreamState | null
+  /** Global preferences waiting for the owner's answer. */
+  asked?: NoteSummary[]
   global?: { rev?: number; tokens?: number; cap?: number; target?: number } | null
 }
 

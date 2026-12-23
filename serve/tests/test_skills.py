@@ -721,7 +721,7 @@ class AliasFields(unittest.TestCase):
         for name in ("new-alias", "new-alias:looped", "new-alias-512k", "new-alias-512k:looped", "missing"):
             meta = self.lib.alias_meta(name)
             if name == "missing":
-                self.assertEqual(meta, {"instructions": "", "skills": []})
+                self.assertEqual(meta, {"instructions": "", "skills": [], "notes": True})
             else:
                 self.assertEqual(meta["instructions"], "Hi")
                 self.assertEqual(meta["skills"], ["alpha", {"id": "big", "force": True}])

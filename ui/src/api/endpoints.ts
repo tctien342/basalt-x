@@ -60,6 +60,7 @@ export const url = {
     restore: () => "/notes/restore",
     revert: () => "/notes/revert",
     undo: () => "/notes/undo",
+    decide: () => "/notes/decide",
     project: () => "/notes/project",
     search: () => "/notes/search",
     inboxRestore: () => "/notes/inbox/restore",

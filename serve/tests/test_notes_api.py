@@ -54,7 +54,7 @@ class Reads(unittest.TestCase):
         self.assertIsNotNone(gone["notes"][0]["deleted"])
         row = s.listing("misc")["notes"][0]
         self.assertEqual(set(row), {"id", "note", "category", "title", "kind", "text", "created", "updated", "hits", "deleted",
-                                    "replaced_by", "revs", "near", "tags"})
+                                    "replaced_by", "revs", "near", "tags", "preference"})
         self.assertEqual((row["note"], row["text"], row["deleted"], row["replaced_by"], row["revs"]), (4, "other", None, None, 1))
         self.assertEqual(s.listing("nothing-here"), {"total": 0, "notes": []})
         for bad in ({"limit": 0}, {"limit": 101}, {"limit": "5"}, {"limit": True}, {"offset": -1}, {"category": "Bad Cat!"}):
@@ -574,7 +574,7 @@ class Http(unittest.TestCase):
         status, found = self.get("/notes/list?q=deploy+key&category=ops")
         self.assertEqual((status, found["query"], found["notes"][0]["id"]), (200, "deploy key", "ops#1"))
         self.assertEqual(set(found["notes"][0]) - {"id", "note", "category", "title", "kind", "text", "created", "updated", "hits",
-                                                   "deleted", "replaced_by", "revs", "near", "tags"}, {"score"})
+                                                   "deleted", "replaced_by", "revs", "near", "tags", "preference"}, {"score"})
         self.assertEqual(rows(s, "SELECT SUM(hits) FROM notes"), [(0,)])
         status, n = self.get("/notes/note?id=" + quote("ops#1"))
         self.assertEqual((status, n["id"], n["history"][0]["op"]), (200, "ops#1", "add"))
@@ -778,7 +778,7 @@ class Http(unittest.TestCase):
         put_all(s, ["The deploy key rotates"], "ops")
         first = [{"role": "system", "content": "S"}, {"role": "user", "content": "hi"}]
         prepared = {}
-        out = self.svc._with_notes(first, prepared)
+        out, _ = self.svc._with_notes(first, prepared)
         block = self.get("/notes/global")[1]["text"]
         self.assertIn("global#1", block)
         self.assertEqual(prepared["notes_block"], block)
@@ -789,10 +789,10 @@ class Http(unittest.TestCase):
         self.assertNotEqual(new_block["text"], block)
         self.assertEqual(new_block["rev"], 2)
         again = {}                                                   # the same conversation, one request later
-        self.assertEqual(self.svc._with_notes(first, again)[1]["content"], block)
+        self.assertEqual(self.svc._with_notes(first, again)[0][1]["content"], block)
         self.assertEqual(again["notes_block"], block)
         other, fresh = [{"role": "system", "content": "S"}, {"role": "user", "content": "a new topic"}], {}
-        self.assertEqual(self.svc._with_notes(other, fresh)[1]["content"], new_block["text"])
+        self.assertEqual(self.svc._with_notes(other, fresh)[0][1]["content"], new_block["text"])
         self.assertEqual(fresh["notes_block"], new_block["text"])
 
     def test_the_page_is_served_without_a_key(self):

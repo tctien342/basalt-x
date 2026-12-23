@@ -10,7 +10,6 @@ from pathlib import Path
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve import mini_batch
 from serve import skills as skills_mod
-from serve.notes import HEADER as NOTES_HEADER
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
@@ -243,13 +242,13 @@ class ServicePrompt:
             _refuse_images("this server cannot read video: " + state[4:].strip())
 
     def _with_notes(self, messages, prepared, record: bool = True):
-        """The client's messages with the saved notes' global block after their leading system messages (the end of the
-        merged system turn, so a changed block re-reads only from there). A conversation keeps the block it started with
-        (its row in the note store, found by the fingerprint of its messages); a new one gets the current block. The
+        """(the client's messages, the owner's preferences) with the saved notes that are data after the client's leading
+        system messages (the end of the merged system turn, so a changed block re-reads only from there). A conversation keeps
+        the notes it started with
+        (its row in the note store, found by the fingerprint of its messages); a new one gets the current ones. The
         row of this request's messages is written for the next request, whose fingerprints extend these. The context
-        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`). The note inbox
-        notes written in this request's session (`request_ctx.session`) that are still processing follow the block,
-        marked [processing]; another conversation sees none of them. `record` False: a prompt read ahead, no conversation."""
+        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`). `record` False: a
+        prompt read ahead, no conversation."""
         keys = conversation_keys(messages) if record else []
         if keys:
             messages = self._context_echo(messages, keys, prepared)
@@ -258,17 +257,25 @@ class ServicePrompt:
             rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
             if keys:
                 self.notes.conv_put(keys[-1], rev)
-            pending = self.notes.pending_block(getattr(self.request_ctx, "session", None))
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
-            return messages
-        if pending:
-            block = (block or NOTES_HEADER) + "\n" + pending
+            return messages, ""
+        prefs = ""
+        if self.dialect.own_part_before:                 # else they stay in front of the data, one block
+            prefs, block = self.notes.parts(block)
         if not block:
-            return messages
+            return messages, prefs
         prepared["notes_block"] = block
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
-        return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
+        return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]], prefs
+
+    def _preferences(self) -> str:
+        """The owner's preferences as they are now, for a prompt without the other notes."""
+        try:
+            return self.notes.parts(self.notes.global_rev()[1])[0]
+        except sqlite3.Error as exc:
+            print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
+            return ""
 
     def _context_echo(self, messages, keys, prepared):
         """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
@@ -428,17 +435,21 @@ class ServicePrompt:
         attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
         return bool(attached) and self._skills_library() is not None
 
+    def uses_notes(self) -> bool:
+        """Whether this request's alias uses the saved notes (its switch, on unless the owner turned it off)."""
+        return self.notes is not None and self._alias_meta().get("notes") is not False
+
     def _alias_meta(self) -> dict:
-        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills}."""
+        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes}."""
         lora = getattr(self, "lora_library", None)
         if lora is None or not hasattr(lora, "alias_meta"):
-            return {"instructions": "", "skills": []}
+            return {"instructions": "", "skills": [], "notes": True}
         try:
             meta = lora.alias_meta(self.request_model)
         except Exception as exc:                    # noqa: BLE001 - never fails a request
             print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
-            return {"instructions": "", "skills": []}
-        return meta if isinstance(meta, dict) else {"instructions": "", "skills": []}
+            return {"instructions": "", "skills": [], "notes": True}
+        return meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
 
     def _alias_block(self, prepared, catalogue: bool = False) -> str:
         """The alias's system block: instructions, forced skill bodies, and the lazy skills catalogue only when
@@ -483,16 +494,19 @@ class ServicePrompt:
             prompt.cuts = sorted([*prompt.cuts, end])
         return len(prompt.body[:end].encode("utf-8"))
 
-    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False, warm: str = ""):
+    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False, warm: str = "",
+                prefs: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy. `mini` (mini_tools_on): the prompt leads
         with the private helper's instructions and offers its tool; "python" adds python items. With the dialect's
         `own_part_before` the order is from what changes least to what changes most: the server's own part (helper
-        instructions, alias block, the private tool), the client's tools and system messages, the notes. `warm`: a
-        request of serve/warm.py: "own" reads the server's own part ahead (no notes, the mark at that part's end), "client"
-        the system turn of a client (the notes of a new conversation, no row for it)."""
+        instructions, alias block, the owner's preferences, the private tool), the client's tools and system messages, the other
+        notes as data. `warm`: a
+        request of serve/warm.py: "own" reads the server's own part ahead (no data notes, the mark at that part's end), "client"
+        the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
+        mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn."""
         self.embeddings.path = None
         self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
@@ -502,16 +516,18 @@ class ServicePrompt:
         if mini and self.thinking_on(effective):
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"
-            prepared["mini_notes"] = self.notes is not None
-            prepared["mini_search"] = self.notes_searched()
-            asked, asked_tools = messages, tools           # as the client sent them
-            if self.notes is not None and warm != "own":
-                messages = self._with_notes(messages, prepared, record=not warm)
+            prepared["mini_notes"] = notes = self.uses_notes()
+            prepared["mini_search"] = notes and self.notes_searched()
+            asked, asked_tools, preferences = messages, tools, ""     # as the client sent them
+            if notes and warm == "own":
+                preferences = self._preferences()
+            elif notes:
+                messages, preferences = self._with_notes(messages, prepared, record=not warm)
             alias = self._alias_block(prepared, catalogue=True)
-            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context(),
+            instructions, tool = mini_batch.helper(mini == "python", notes, self.request_context(),
                                                    bool(prepared.get("mini_skills")), prepared["mini_search"])
             if self.dialect.own_part_before:
-                own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else [])]).strip()
+                own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else []), *([preferences] if preferences else [])]).strip()
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]
                 tools = [tool, *(tools or ())]
                 if self.warm is not None and not warm:
@@ -522,6 +538,8 @@ class ServicePrompt:
                 tools = [*(tools or ()), tool]
         else:
             messages = self._with_alias(messages, self._alias_block(prepared))
+            if prefs and self.dialect.own_part_before and not self.thinking_on(effective) and self.uses_notes():
+                messages = self._with_alias(messages, self._preferences())
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)

@@ -1126,7 +1126,7 @@ const webFetch: Run = async (a, ctx) => {
   if (typeof a.url !== "string" || !a.url.trim()) return { error: "url is required" }
   // sent is the address as it was seen, not as the model wrote it
   const seen = known(ctx.said ?? []).get(same(a.url.trim()))
-  if (!seen) return { error: "this address was not read: it stands in no message of the user, no search result and no page read before in this conversation. Search for the page, or ask the user for the address" }
+  if (!seen) return { error: "this address was not read, so do not name it as a page you read: it stands in no message of the user, no search result and no page read before in this conversation. Search for the page, or ask the user for the address" }
   const over = spent(ctx)
   if (over) return over
   const r = await http(url.web("fetch"), { url: seen.replace(/^(http:\/\/|(?!https:\/\/))/i, "https://"), ...(typeof a.find === "string" ? { find: a.find } : {}), part: Math.max(1, Math.trunc(Number(a.part)) || 1) }, ctx.signal)
