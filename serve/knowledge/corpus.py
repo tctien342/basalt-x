@@ -485,16 +485,19 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
         f"Facts about {subject}:\n{_listed(facts, False)}\n\n{ask_new}"
         "- both: up to 2 questions whose reply needs two facts with the same page number; a and b are the numbers of the two. None when no two belong together\n"
         f"No question gives an answer away. {note}"), 0.8)
-    described = _ask(ask, {"items": ({"n": int, "names": list, "purpose": str, "questions": list}, len(facts))}, (
-        f"Facts about {subject}, each with the text it stood in:\n" + "\n".join(json.dumps({"n": n, "fact": f["fact"], "answer": f["answer"], **({"version": f["version"]} if f["version"] else {}), "never say": sorted({*names(f, subject), plain(f["answer"])}), "text": f.get("about", "") or f["quote"]}, ensure_ascii=False)
-                                                                              for n, f in enumerate(facts, 1)) +
-        f"\n\nSomebody needs each of these facts but does not know what the things in it are called. For each fact write, in {name}:\n- names: the names the fact uses besides {subject}: functions, files, options, features, and the answer\n"
-        "- purpose: what the thing is for, as you would tell somebody who has never heard of it, without any of these names\n"
-        f"- questions: {min(12, strange + 3)} questions of such people. They know only what they want to reach or what goes wrong: they say what the thing does and never use one of the names or anything under \"never say\", and they use other words than the fact also for the rest. "
-        f"Each names {subject}, has that answer as the only right reply, and is built differently: a wish, a symptom, a task from a ticket, a comparison with another tool, a short search\n"
-        "Example from another product, for \"Redis writes every change to a file with `appendonly yes`\", answer `appendonly yes`: \"My Redis data is gone after a power cut. What do I put into the config so that nothing is lost?\"; \"make redis survive a restart, "
-        f"which line?\"\nNo question gives an answer away. {note}"), 0.8)["items"]
-    strangers = {x["n"]: _of(subject, x["questions"], lang) for x in described}
+    def described(which: dict[int, list[str]]) -> dict[int, list[str]]:
+        """Questions without the names for these facts (n: the questions that failed before)."""
+        got = _ask(ask, {"items": ({"n": int, "names": list, "purpose": str, "questions": list}, len(which))}, (
+            f"Facts about {subject}, each with the text it stood in:\n" + "\n".join(json.dumps({"n": n, "fact": f["fact"], "answer": f["answer"], **({"version": f["version"]} if f["version"] else {}), **({"these failed": failed} if failed else {}), "never say": sorted({*names(f, subject), plain(f["answer"])}), "text": f.get("about", "") or f["quote"]}, ensure_ascii=False)
+                                                                                  for n, failed in which.items() for f in [facts[n - 1]]) +
+            f"\n\nSomebody needs each of these facts but does not know what the things in it are called. For each fact write, in {name}:\n- names: the names the fact uses besides {subject}: functions, files, options, features, and the answer\n"
+            "- purpose: what the thing is for, as you would tell somebody who has never heard of it, without any of these names\n"
+            f"- questions: {min(12, strange + 3)} questions of such people. They know only what they want to reach or what goes wrong: they say what the thing does and never use one of the names or anything under \"never say\", and they use other words than the fact also for the rest. "
+            f"Each names {subject}, has that answer as the only right reply, and is built differently: a wish, a symptom, a task from a ticket, a comparison with another tool, a short search\n"
+            "Example from another product, for \"Redis writes every change to a file with `appendonly yes`\", answer `appendonly yes`: \"My Redis data is gone after a power cut. What do I put into the config so that nothing is lost?\"; \"make redis survive a restart, "
+            f"which line?\"\nAsk for that answer only: the text is there so that you understand the fact, the other things in it are not asked about. Questions under \"these failed\" named a thing, or had another reply than the answer: write others. No question gives an answer away. {note}"), 0.8)["items"]
+        return {x["n"]: _of(subject, x["questions"], lang) for x in got}
+    strangers = described({n: [] for n in range(1, len(facts) + 1)})
     about, asked = plain(subject), {x["n"]: x["questions"] for x in new["items"]}
 
     def asks(t: str, n: int, answer: str) -> bool:
@@ -514,6 +517,11 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
         _answered(check or ask, facts, lang, retry)
         for x in retry:
             items[x["n"]]["free"] = x["free"]
+    if short := {n: [t for t in strangers.get(n, []) if t not in x["described"]] for n, x in items.items() if len(x["described"]) < strange / 2}:         # once more, with what was wrong
+        again = [{**items[n], "questions": [], "free": [], "described": [t for t in more if _describes(t, facts[n - 1], subject)]} for n, more in described(short).items() if n in short]
+        _answered(check or ask, facts, lang, again)
+        for x in again:
+            items[x["n"]]["described"] += x["described"]
     out: list[dict | None] = [None] * len(facts)
     for n, x in items.items():
         answer, version = plain(x["answer"]), plain(facts[n - 1]["version"])

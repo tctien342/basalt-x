@@ -513,7 +513,7 @@ class Corpus(unittest.TestCase):
                                            "In Next.js, what must be wrapped in a page boundary?")], [True, False, False, False])
         asked = []
         w = corpus.wordings(lambda p, *a: asked.append(str(p)) or model(p, *a), "Next.js", [{**FACTS()[1], "page": 1}], "en", 10)[0][0]
-        self.assertEqual(sum("never say" in p for p in asked), 1)
+        self.assertEqual([("these failed" in p.split("\n\nSomebody")[0], "What do I ask of cacheLife" in p) for p in asked if "never say" in p], [(False, False), (True, True)])     # one of seven held: asked once more
         self.assertEqual(w["described"], ["my redirects stopped after moving Next.js, where did they go?"])          # the other one names cacheLife
         train, _ = corpus.rows("Next.js", [{**FACTS()[1], "forms": {"en": w}}], [], [], ["en"])
         self.assertEqual([r["kind"] for r in train].count("described"), 1)
