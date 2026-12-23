@@ -1119,6 +1119,15 @@ class ByItself(Written):
         self.assertIsNotNone(self.know.writer.doing)
         self.hold.set()
 
+    def test_a_new_call_waits_20_s_after_the_owner_s_last_request(self):
+        why, turn = self.know.writer.why_not, self.center.runner
+        with mock.patch.object(turn, "clock", return_value=1000.0), mock.patch.object(turn, "last_user", 981.0):
+            self.when("idle")
+            self.assertEqual((why(False), why(True)), ("waiting for the engine to be idle for 20 s", None))
+            turn.last_user = 979.0
+            self.assertIsNone(why(False))
+            self.assertIn("10 min", turn.why_waits({"asap": False, "stage": "train", "mode": "night"}))        # a training job's wait is the old one
+
     def test_a_sleeping_engine_and_the_training_whose_turn_it_is(self):
         why = self.know.writer.why_not
         self.engine.asleep = True

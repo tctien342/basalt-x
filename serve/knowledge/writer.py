@@ -18,7 +18,7 @@ from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
 from serve.train.manager import Conflict
 from serve.background import PAUSED
-from serve.train.runner import AT_ONCE, Cancelled
+from serve.train.runner import AT_ONCE, PREPARE_S, Cancelled
 from serve.train.store import Invalid
 
 FACTS = (10, 5000)
@@ -204,7 +204,7 @@ class Writer:
                 return "the engine is asleep"
         if why := runner.training_first(asap):
             return why
-        return runner.why_waits({"asap": asap, "stage": "train", "mode": "now" if asap else "night"}, own)
+        return runner.why_waits({"asap": asap, "stage": "train", "mode": "now" if asap else "night"}, own, None if asap else PREPARE_S)
 
     # -- one source --
     def _ask(self, role: str, think: bool | None = None):

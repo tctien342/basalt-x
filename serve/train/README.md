@@ -105,7 +105,7 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 
 ### Preparing the data
 
-Learning texts of knowledge sources and the ask() calls of a source's script need no window: the setting `prepare` says when the server does them by itself: `idle` (default: `idle_min` without a request, day and night),
+Learning texts of knowledge sources and the ask() calls of a source's script need no window: the setting `prepare` says when the server does them by itself: `idle` (default: 20 s without a request before each new call, `PREPARE_S`, day and night),
 `night` (inside the window) or `ask` (only on a click). `Runner.why_not_prepare` is that rule and the quiet file; `Writer.why_not` adds what else goes first: a sleeping engine sleeps on by day, a training job whose turn it is
 starts before it (`training_first`), the owner's requests hold it (`serve/background.py`). When nothing is left, nothing keeps the engine awake. Training itself keeps the rules above.
 
