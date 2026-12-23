@@ -18,6 +18,7 @@ from itertools import islice
 from pathlib import Path
 
 from serve import ROOT, aside, github, hf, prepare, tokens
+from serve.background import PAUSED
 from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.helper import Helper
@@ -63,7 +64,7 @@ class TrainCenter:
         self.call = ev.Caller(self.runner, host, port, key)
         helper = helper or Helper()
         self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
-        self.places, self.sent = self.runner.background.places, set()    # for the server's own calls of the engine together, and the cancel events of those that are there
+        self.sent = set()                       # the cancel events of the writer's and the scripts' calls that are at the engine
         self.scripts = prepare.Scripts(os.path.join(cfg["path"], "scripts"), sandbox, clock)     # the owner's, for these rows and the knowledge sources'
         self.scripts.takers["lora"], self.scripts.asker = self, Asker(self, helper, os.path.join(cfg["path"], "scripts", "answers.sqlite"))
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
@@ -115,7 +116,8 @@ class TrainCenter:
 
     def summary(self, job: dict, reg: dict | None = None) -> dict:
         return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")}, "pack": is_pack(job),
-                "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0]}
+                "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0],
+                **({"why": PAUSED} if job["state"] == "evaluating" and self.runner.background.held([self.runner.evaluation_cancel]) else {})}
 
     def overview(self) -> dict:
         jobs, reg = self.store.jobs(), self._registry()

@@ -1,4 +1,4 @@
-"""The server's own work on the engine (facts, answers for scripts, test reports) that gives way to the owner's requests.
+"""The server's own work on the engine (facts, answers for scripts, test reports, the note curator, the dream) that gives way to the owner's requests.
 
 A task makes its call inside `Background.call(cancel)` and sends the call's `id` in the header HEADER; the id names a call of this
 process, so no client can pass for one. While a request of the owner runs (`begin` .. `end`), and GO_ON_S after the last one, every call
@@ -61,17 +61,31 @@ class Background:
 
     @contextlib.contextmanager
     def call(self, cancel: threading.Event):
-        with self.lock:
-            call = next((c for c in self.calls.values() if c.cancel is cancel), None)
-            if (mine := call is None):              # else a block of the same call around this one
-                call = Call(self, cancel)
-                self.calls[call.id] = call
+        """One call, once one of the places is free (or `cancel` is set). A block inside a block of the same `cancel` is the same call."""
+        around = next((c for c in self._all() if c.cancel is cancel), None)
+        if around is not None:
+            yield around
+            return
+        call, place = Call(self, cancel), False
         try:
+            while not cancel.is_set() and not (place := self.places.acquire(timeout=0.2)):
+                pass
+            with self.lock:
+                self.calls[call.id] = call
             yield call
         finally:
-            if mine:
-                with self.lock:
-                    self.calls.pop(call.id, None)
+            with self.lock:
+                self.calls.pop(call.id, None)
+            if place:
+                self.places.release()
+
+    @contextlib.contextmanager
+    def turn(self, cancel: threading.Event):
+        """`call` for a task that asks one thing after another: the block begins when no request of the owner runs."""
+        with self.call(cancel) as call:
+            while call.waits() and not cancel.wait(0.1):
+                pass
+            yield call
 
     def of(self, ident: str | None, svc) -> Call | None:
         """The call that a request to `svc` belongs to, None for a request of the owner."""
@@ -92,9 +106,9 @@ class Background:
         with self.lock:
             self.owners += 1
         for call in self._all():
-            if call.svc is svc:
+            if call.svc is svc and call.holdable():
                 call.look()
-            elif call.svc is not None:          # its model may have to go for this one
+            elif call.svc is not None:          # its model may have to go for this one, or it cannot be held
                 call.drop()
 
     def end(self) -> None:

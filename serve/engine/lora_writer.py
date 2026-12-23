@@ -105,8 +105,9 @@ def _reply(answer) -> dict:
 
 class Writer:
     def __init__(self, lib, ask_about, ask_design, *, free=lambda owner=False: None, ready=lambda: True, card=fetch_card,
-                 skills=None, jobs=None, clock=time.monotonic, poll_s: float = 2.0):
+                 skills=None, jobs=None, clock=time.monotonic, poll_s: float = 2.0, ask_own=None):
         self.lib, self.ask_about, self.ask_design = lib, ask_about, ask_design
+        self.ask_own = ask_own or ask_about             # for an about text that nobody asked for: it gives way to the owner's requests
         self.free, self.ready, self.card, self.skills, self.clock, self.poll_s = free, ready, card, skills, clock, poll_s
         self.jobs = jobs or {}
         self.halt, self.cancel = threading.Event(), threading.Event()
@@ -151,7 +152,8 @@ class Writer:
         lines = [f"Repository: {repo}", *([f"The adapter changes: {changes}"] if changes else []),
                  f"<<card {mark}>>", card[:CARD_CHARS].replace(mark, ""), f"<<end of card {mark}>>"]
         messages = [{"role": "system", "content": ABOUT_RULES}, {"role": "user", "content": "\n".join(lines)}]
-        got = self._by("lora-about", lambda ask: _reply(ask(messages, ABOUT_SCHEMA, self.cancel)), self.ask_about, 400, 0.3, wait)
+        ours, cancel = (self.ask_own, threading.Event()) if wait is False else (self.ask_about, self.cancel)
+        got = self._by("lora-about", lambda ask: _reply(ask(messages, ABOUT_SCHEMA, cancel)), ours, 400, 0.3, wait)
         return plain(got.get("about"), ABOUT_CHARS)
 
     def _missing(self) -> list[str]:

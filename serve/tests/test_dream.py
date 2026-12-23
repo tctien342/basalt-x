@@ -17,10 +17,12 @@ import tempfile
 import threading
 import time
 import unittest
+from collections import Counter
 from unittest import mock
 from datetime import datetime, timezone
 
 from serve import dream, notes
+from serve.background import Background
 from serve.config import mini_notes
 from serve.handler import serve
 from serve.tests.test_thinking_batch import service
@@ -83,16 +85,13 @@ class StartThread(unittest.TestCase):
         self.assertTrue(thread.is_alive() and thread.daemon)
 
 class Fake:
-    """`ask`: answers by `reply(goal, messages)` (a dict of ops, a str, or an exception to raise); like the bridge, every
-    call counts as an arrival through `self.dream.arrived()`."""
+    """`ask`: answers by `reply(goal, messages)` (a dict of ops, a str, or an exception to raise)."""
 
     def __init__(self, reply=None):
-        self.reply, self.calls, self.dream = reply or (lambda goal, messages: {"ops": []}), [], None
+        self.reply, self.calls = reply or (lambda goal, messages: {"ops": []}), []
 
     def __call__(self, messages, schema, cancel):
         self.calls.append(messages)
-        if self.dream:
-            self.dream.arrived()
         out = self.reply(goal_of(messages), messages)
         if isinstance(out, Exception):
             raise out
@@ -101,12 +100,10 @@ class Fake:
         return out if isinstance(out, str) else json.dumps(out)
 
 
-def make(store, ask=None, clock=None, busy=None, idle_min=0, window="01:00-06:00", tz=HCM):
+def make(store, ask=None, clock=None, busy=None, idle_min=0, window="01:00-06:00", tz=HCM, hub=None):
     ask = ask or Fake()
     d = dream.Dream(store, ask, window=window, tz=tz, idle_min=idle_min, busy=busy or (lambda force=False: None),
-                    clock=clock or (lambda: NIGHT))
-    if isinstance(ask, Fake):
-        ask.dream = d
+                    clock=clock or (lambda: NIGHT), hub=hub)
     return d
 
 
@@ -168,7 +165,6 @@ class Schedule(unittest.TestCase):
         now[0] += 21 * 60
         ran, _ = quiet(d.run)
         self.assertIsNotNone(ran["run"])
-        self.assertFalse(ran["cancelled"])                           # its own arrivals did not cancel it
         self.assertEqual(d.last, NIGHT)
         d.arrived()
         self.assertEqual(d.last, now[0])
@@ -466,8 +462,7 @@ class StepLog(unittest.TestCase):
         d = make(s)
 
         def ask(messages, schema, cancel):
-            d.arrived()
-            d.arrived()                                              # a user's request arrives during the call
+            d.cancel_now()
             return '{"ops": []}'
 
         d.ask = ask
@@ -478,12 +473,11 @@ class StepLog(unittest.TestCase):
 
 
 class Cancel(unittest.TestCase):
-    def test_arrival_mid_step_drops_the_step_and_returns_at_once(self):
+    def test_a_cancel_mid_step_drops_the_step_and_returns_at_once(self):
         s = seeded(item("a", "alpha one"), item("a", "beta two"), item("b", "gamma three"), item("b", "delta four"))
         stuck = threading.Event()
 
         def ask(messages, schema, cancel):
-            d.arrived()                                              # the dream's own request reaches the bridge
             if "fix the category structure" in goal_of(messages):
                 return '{"ops": []}'
             if "`a`" in goal_of(messages):
@@ -493,7 +487,7 @@ class Cancel(unittest.TestCase):
             return json.dumps({"ops": [{"op": "describe", "category": "b", "about": "must not apply"}]})
 
         d = make(s, ask)
-        threading.Thread(target=lambda: (stuck.wait(5), time.sleep(0.1), d.arrived())).start()
+        threading.Thread(target=lambda: (stuck.wait(5), time.sleep(0.1), d.cancel_now())).start()
         t0 = time.monotonic()
         summary, _ = quiet(d.run)
         self.assertLess(time.monotonic() - t0, 1.0)
@@ -507,13 +501,13 @@ class Cancel(unittest.TestCase):
         with contextlib.closing(sqlite3.connect(s.path)) as db:
             self.assertEqual(db.execute("SELECT about FROM categories WHERE slug = 'b'").fetchone()[0], "")
 
-    def test_arrival_between_steps_cancels_and_no_run_means_no_cancel(self):
+    def test_a_cancel_between_steps_and_an_arrival_is_none(self):
         d = make(seeded())
-        d.arrived()
-        self.assertFalse(d.cancel.is_set())                          # no run in progress
+        self.assertFalse(d.cancel_now()["cancelled"])                # no run in progress
         d.active = True
-        d.arrived()                                                  # asking is None: not the dream's own request
-        self.assertTrue(d.cancel.is_set())
+        d.arrived()
+        self.assertFalse(d.cancel.is_set())                          # the run goes on after it
+        self.assertTrue(d.cancel_now()["cancelled"])
         ask = Fake()
         d.ask = ask
         with self.assertRaises(dream.Cancelled):
@@ -666,24 +660,57 @@ class Hookups(unittest.TestCase):
         open(flag, "w").close()
         self.assertIn("exists", busy())
 
-    def test_every_load_is_an_arrival_and_cancels_a_dream_in_progress(self):
+    def test_every_load_is_an_arrival_but_those_of_the_servers_own_calls(self):
         svc, _ = service(["ok"])
-        s = seeded(item("a", "alpha one"), item("a", "beta two"))
-        asking = threading.Event()
+        svc.dream = mock.Mock()
+        svc.request_ctx.background = object()
+        svc.load()
+        svc.dream.arrived.assert_not_called()
+        svc.request_ctx.background = None
+        svc.load()
+        svc.dream.arrived.assert_called_once()
+
+
+class Held(unittest.TestCase):
+    """A request of the owner while the dream asks: the run stands still and goes on."""
+
+    def test_what_it_says_of_a_note_that_was_changed_meanwhile_is_refused(self):
+        s = seeded(item("a", "alpha one"), item("a", "beta two"), item("a", "gamma three"))
+        one, two, three = (n["id"] for n in s.dump())
 
         def ask(messages, schema, cancel):
-            svc.load()                                               # the dream's own request reaching the bridge
-            asking.set()
-            cancel.wait(5)
-            return '{"ops": [{"op": "describe", "category": "a", "about": "no"}]}'
+            if "`a`" not in goal_of(messages):
+                return '{"ops": []}'
+            s.apply([{"op": "edit", "id": one, "text": "the owner's words"}], source="ui", batch="ui1")
+            return json.dumps({"ops": [{"op": "edit", "id": one, "text": "stale"}, {"op": "merge", "ids": [one, two], "category": "a", "title": "t", "text": "stale", "kind": "fact"},
+                                       {"op": "edit", "id": three, "text": "gamma, shorter"}]})
+        summary, _ = quiet(make(s, ask).run)
+        self.assertEqual({n["id"]: n["text"] for n in s.dump()}, {one: "the owner's words", two: "beta two", three: "gamma, shorter"})
+        self.assertEqual((summary["applied"], summary["refused"]), ({"edit": 1}, {"edit": 1, "merge": 1}))
 
-        svc.dream = make(s, ask)
-        threading.Thread(target=lambda: (asking.wait(5), svc.load())).start()     # a user's request
-        t0 = time.monotonic()
-        summary, _ = quiet(svc.dream.run)
-        self.assertLess(time.monotonic() - t0, 1.0)
-        self.assertTrue(summary["cancelled"])
-        self.assertEqual(summary["applied"], {})
+    def test_its_own_change_of_a_note_does_not_stop_the_next(self):
+        s = seeded(item("a", "alpha one"), item("a", "beta two"))
+        first, calls = s.dump()[0]["id"], []
+
+        def ask(messages, schema, cancel):
+            calls.append(1)
+            return json.dumps({"ops": [{"op": "edit", "id": first, "text": f"text {len(calls)}"}] if "`a`" in goal_of(messages) else []})
+        d = make(s, ask)
+        d.since = s.mark()
+        for _ in range(2):
+            d.step({"done": [], "skipped": [], "applied": Counter(), "refused": Counter()}, d.entry("n"), "r", "n", "category", [], {dream.number(first)}, "a")
+        self.assertIn("text 2", [n["text"] for n in s.dump()])
+
+    def test_the_page_says_that_it_is_paused(self):
+        hub = Background()
+        d = make(seeded(), hub=hub)
+        d.active, d.current = True, ("r", "category a", 0.0)
+        svc = mock.Mock()
+        with hub.call(d.cancel) as call:
+            self.assertEqual(d.state()["step"], "category a")
+            hub.begin(svc)
+            call.waits()
+            self.assertEqual(d.state()["step"], "category a (paused, a request is running)")
 
     def test_the_probe_route_runs_one_dream_or_is_404(self):
         svc, _ = service(["ok"])

@@ -243,8 +243,7 @@ class Writer:
 
     def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, alias: str | None = None) -> str:
         """One answer of the engine here, from any thread, AT_ONCE at a time: a request of the owner holds it; asked again when it was dropped."""
-        with self.doing["places"][HERE]:
-            return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
+        return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
 
     def _engine(self, alias: str, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
         doing, runner = self.doing, self.train.runner
@@ -332,7 +331,7 @@ class Writer:
         began = time.monotonic()
         chosen_models, by = {role: job.endpoint() or job.alias() for role, job in self.jobs.items()}, self.who()
         doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by,
-                              "models": chosen_models, "places": {HERE: self.train.places, **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
+                              "models": chosen_models, "places": {role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
 

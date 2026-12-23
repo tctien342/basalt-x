@@ -582,10 +582,10 @@ def lora_writer_of(a, svc, lib, host: str, skills):
     from serve import dream
     from serve.engine import lora_writer
     jobs = {key: svc.helper.job(key, lambda: svc.model) for key in ("lora-about", "lora-alias")}
-    ask = lambda key, effort, temperature, max_tokens: dream.http_ask(host, a.port, jobs[key].alias, lambda: a.api_key, effort=effort,
-                                                                      temperature=temperature, max_tokens=max_tokens)
+    ask = lambda key, effort, temperature, max_tokens, hub=None: dream.http_ask(host, a.port, jobs[key].alias, lambda: a.api_key, effort=effort,
+                                                                                temperature=temperature, max_tokens=max_tokens, hub=hub)
     busy = dream.busy_of(svc)
-    return lora_writer.Writer(lib, ask("lora-about", "none", 0.3, 400), ask("lora-alias", "low", 0.6, 8192), jobs=jobs, skills=skills, free=lambda owner=False: busy(force=owner),
+    return lora_writer.Writer(lib, ask("lora-about", "none", 0.3, 400), ask("lora-alias", "low", 0.6, 8192), ask_own=ask("lora-about", "none", 0.3, 400, svc.background), jobs=jobs, skills=skills, free=lambda owner=False: busy(force=owner),
                               ready=lambda: svc.loaded() and getattr(svc.engine, "asleep", False) is not True and not svc.external_sleep)
 
 
@@ -609,7 +609,7 @@ def notes_of(a, svc):
     job = svc.helper.job("notes-curator", lambda: curator.model_of(svc, cfg.get("curator_model")))
     svc.curator = curator.Curator(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key,
                                                         effort=curator.EFFORT, temperature=curator.TEMPERATURE,
-                                                        max_tokens=curator.MAX_TOKENS), job=job)
+                                                        max_tokens=curator.MAX_TOKENS, hub=svc.background), job=job)
     store.on_inbox = svc.curator.wake                  # take_notes wakes the curator at once: its call joins the normal queue
     svc.curator.start()
     asks = f"alias {cfg['curator_model']}, else {svc.model}" if cfg.get("curator_model") else f"base alias {svc.model}"
@@ -620,7 +620,8 @@ def notes_of(a, svc):
                                                                      temperature=note_search.TEMPERATURE), lambda: note_search.free_places(svc))
     if cfg["dream"]:
         job = svc.helper.job("notes-dream", lambda: svc.model)
-        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key), busy=dream.busy_of(svc), job=job, **cfg["dream"])
+        svc.dream = dream.Dream(store, dream.http_ask(host, a.port, job.alias, lambda: a.api_key, hub=svc.background), busy=dream.busy_of(svc), job=job,
+                                hub=svc.background, **cfg["dream"])
         svc.dream.start()
         print(tagged("engine", f"mini tools: notes dream on ({cfg['dream']['window']} {cfg['dream']['tz']}, idle {cfg['dream']['idle_min']:g} min)"), flush=True)
     return store

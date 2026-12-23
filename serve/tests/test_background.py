@@ -7,7 +7,7 @@ import unittest
 import urllib.request
 from unittest import mock
 
-from serve import background
+from serve import background, dream
 from serve.tests.test_parallel import ParallelCase
 from serve.train.evaluate import Caller
 from serve.train.runner import Cancelled
@@ -66,6 +66,43 @@ class Books(unittest.TestCase):
             with self.hub.call(cancel) as b:
                 self.assertIs(a, b)
             self.assertEqual(list(self.hub.calls), [a.id])
+
+    def test_three_at_once_whatever_the_task(self):
+        inside, most, lock, go = [], [], threading.Lock(), threading.Event()
+
+        def task():
+            with self.hub.call(threading.Event()):
+                with lock:
+                    inside.append(1)
+                    most.append(len(inside))
+                go.wait(5)
+                with lock:
+                    inside.pop()
+        threads = [threading.Thread(target=task) for _ in range(5)]
+        for t in threads:
+            t.start()
+        time.sleep(0.3)
+        self.assertEqual(len(inside), background.AT_ONCE)
+        go.set()
+        for t in threads:
+            t.join(5)
+        self.assertEqual((len(most), max(most)), (5, background.AT_ONCE))
+
+    def test_the_next_question_of_a_task_waits_for_the_owner(self):
+        self.hub.clock, order = time.monotonic, []
+        self.hub.begin(self.svc)
+
+        def task():
+            with self.hub.turn(threading.Event()):
+                order.append("task")
+        with mock.patch.object(background, "GO_ON_S", 0.1):
+            thread = threading.Thread(target=task)
+            thread.start()
+            time.sleep(0.3)
+            order.append("owner")
+            self.hub.end()
+            thread.join(5)
+        self.assertEqual(order, ["owner", "task"])
 
     def test_nobody_else_can_pass_for_one(self):
         self.assertIsNone(self.hub.of("1", self.svc))
@@ -162,6 +199,18 @@ class Held(ParallelCase):
         self.assertEqual([c.is_set() for c in self.cancels], [False, True])
         first.join(10)
         self.assertEqual(self.got[1:], [LONG])
+
+    def test_a_note_task_is_held_too(self):
+        """The curator's and the dream's `ask` (serve/dream.py), without any part of the training."""
+        self.begin()
+        ask = dream.http_ask("127.0.0.1", self.httpd.server_address[1], "basalt", max_tokens=64, effort="none", hub=self.hub)
+        thread = threading.Thread(target=lambda: self.got.append(ask([{"role": "user", "content": "hello LONGREPLY"}], {"type": "object"}, threading.Event())["content"]))
+        thread.start()
+        self.runs()
+        self.chat("hi")
+        thread.join(10)
+        self.assertEqual(self.got, [LONG])
+        self.assertEqual([x.split()[0] for x in self.lines()], ["BGEN", "BHOLD", "BGEN", "BGO"])
 
     def test_a_held_one_ends_before_a_change_that_it_must_not_outlive(self):
         self.begin()

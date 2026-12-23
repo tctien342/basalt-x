@@ -739,10 +739,22 @@ class Notes:
             out.update(note=display_id(cat, note), reason=reason)
         return out
 
-    def apply(self, ops: list, source: str = "dream", batch: str | None = None) -> list[dict]:
+    def mark(self) -> int:
+        """The number of the last change of a note, for the `since` of an answer that is asked for now."""
+        with closing(self._db()) as db:
+            return db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0]
+
+    @staticmethod
+    def _unchanged(db, ids, since: int | None, batch: str) -> None:
+        """Refuses what an answer says about notes that somebody else changed after `since` (`mark`)."""
+        for note in filter(None, map(parse_id, ids)) if since is not None else ():
+            if db.execute("SELECT 1 FROM revs WHERE note = ? AND id > ? AND batch IS NOT ?", (note, since, batch)).fetchone():
+                raise _Refuse(f"note {note} was changed meanwhile")
+
+    def apply(self, ops: list, source: str = "dream", batch: str | None = None, since: int | None = None) -> list[dict]:
         """Apply ops, one result per op: add, edit, move, merge, delete, describe, rename, retag, assign, project (see
         README). An invalid op is
-        `{"error"}` and changes nothing; the valid ones apply. Edited and merged notes are re-embedded in one call."""
+        `{"error"}` and changes nothing, as is one on a note changed after `since` (`mark`) by another batch; the valid ones apply. Edited and merged notes are re-embedded in one call."""
         if source not in SOURCES or not batch or not isinstance(ops, list):
             raise ValueError("apply needs a list of ops, a source (model, dream or ui) and a batch id")
         adds = [o if isinstance(o, dict) and o.get("op") == "add" else None for o in ops]
@@ -750,13 +762,14 @@ class Notes:
         touched, results = set(), []
         with self._txn() as db:
             for op, c, vec in zip(ops, cleaned, vectors):
-                results.append(self._guarded(db, lambda: self._op(db, op, c, vec, model, source, batch, touched)))
+                results.append(self._guarded(db, lambda: self._op(db, op, c, vec, model, source, batch, touched, since)))
             self._embed_notes(db, touched)
         return results
 
-    def _op(self, db, op, c, vec, model, source, batch, touched) -> dict:
+    def _op(self, db, op, c, vec, model, source, batch, touched, since=None) -> dict:
         if not isinstance(op, dict):
             raise _Refuse("an op is an object")
+        self._unchanged(db, [op.get("id"), *(op["ids"] if isinstance(op.get("ids"), list) else [])], since, batch)
         kind = op.get("op")
         if kind == "add":
             if isinstance(c, str):
@@ -1135,6 +1148,11 @@ class Notes:
             db.executemany("UPDATE inbox SET tries = tries + 1, tried = ? WHERE id = ? AND status = ?",
                            [(now, i, PENDING) for i in ids])
 
+    def inbox_spare(self, ids: list[int]) -> None:
+        """The last attempt on these notes does not count: its call gave way to a request."""
+        with self._txn() as db:
+            db.executemany("UPDATE inbox SET tries = tries - 1 WHERE id = ? AND status = ? AND tries > 0", [(i, PENDING) for i in ids])
+
     def inbox_neighbours(self, ids: list[int], limit: int = 3) -> dict[int, list[dict]]:
         """{inbox number: [{"id", "title", "text", "cos"}]}: the live notes nearest each inbox note's stored vector
         (same embed model, highest cosine first, at most `limit`); [] when the note or the store has no vector of that
@@ -1220,7 +1238,7 @@ class Notes:
             out["reason"] = reason
         return out
 
-    def curate(self, decisions: list, batch: str) -> list[dict]:
+    def curate(self, decisions: list, batch: str, since: int | None = None) -> list[dict]:
         """Apply the curator's verdicts (serve/curator.py) for processing inbox notes, one result per verdict:
         `{"id": "inbox#3", "status": "accepted", "note": "ops#9"}` (a new live note from the normalised fields, the raw
         note's `replaces` applied), `{"id", "status": "merged", "note": "ops#2"}` (the live target edited with the merged
@@ -1228,7 +1246,7 @@ class Notes:
         Decisions: `{"id", "action": "accept", "category", "title", "text", "kind", "tags"?}`; `{"id", "action": "merge",
         "into": note id, "text", "title"?}`; `{"id", "action": "reject", "why"}`. Each verdict runs in its own
         savepoint; the note writes go through the store's normal path (revs, source model, `batch`). An id no longer
-        processing answers `{"id", "error": ...}` and changes nothing."""
+        processing answers `{"id", "error": ...}` and changes nothing, as does a merge into a note changed after `since` (`mark`)."""
         if not isinstance(batch, str) or not batch:
             raise ValueError("curate needs a curator batch id")
         if not isinstance(decisions, list):
@@ -1236,11 +1254,11 @@ class Notes:
         out, touched = [], set()
         with self._txn() as db:
             for d in decisions:
-                out.append(self._guarded(db, lambda: self._curate_one(db, d, batch, touched)))
+                out.append(self._guarded(db, lambda: self._curate_one(db, d, batch, touched, since)))
             self._embed_notes(db, touched)
         return out
 
-    def _curate_one(self, db, d, batch, touched) -> dict:
+    def _curate_one(self, db, d, batch, touched, since=None) -> dict:
         if not isinstance(d, dict):
             raise _Refuse("a verdict is an object")
         iid = inbox_id(d.get("id"))
@@ -1285,6 +1303,7 @@ class Notes:
             note = parse_id(d.get("into"))
             if note is None:
                 raise _Refuse('into is a note id like "ops#4"')
+            self._unchanged(db, [note], since, batch)
             cur = self._snap(db, note)
             if cur is None or cur["deleted"] is not None:
                 return self._resolved(db, iid, REJECTED, None, f"store refused: no live note {note}"[:MAX_REASON], None, batch)

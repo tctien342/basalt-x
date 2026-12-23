@@ -573,7 +573,7 @@ class EngineBatch:
                 def turn():         # from the owner's thread, before its request goes to the engine, and from this one
                     nonlocal still
                     with self.slot_cv:
-                        if background.turn is turn and not stop_sent and background.waits() != still:
+                        if background.turn is turn and not stop_sent and not background.cancel.is_set() and background.waits() != still:
                             still = not still
                             self._send(f"{'BHOLD' if still else 'BGO'} {slot}")
                     q.put(_WAKE)
