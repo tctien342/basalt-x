@@ -196,6 +196,7 @@ describe("the model of blocks", () => {
   })
   it("reads and writes the settings at the top of a block", () => {
     expect(settingsOf(LONG)).toEqual([{ name: "COLUMN", label: "Column", value: "text", hint: "", column: true }, { name: "LEAST", label: "Least", value: 50, hint: "characters", column: false }, { name: "KEEP", label: "Keep", value: false, hint: "", column: false }])
+    expect(settingsOf('A = 1\nB = 2\nA = 3\ndef prepare(row):').map((s) => s.name)).toEqual(["B"])       // which A counts, only the code says
     expect(settingsOf('X = f"{a}"\nY = [1]\ndef prepare(row):\n    Z = 1\nW = 2')).toEqual([])
     expect(withSetting(LONG, "COLUMN", 'a "b"\n').split("\n")[0]).toBe('COLUMN = "a \\"b\\"\\n"')
     expect(fitted('PROMPT = "question"\nANSWER = "answer"\nSYSTEM = ""\n', [{ instruction: "x", output: "y" }])).toBe('PROMPT = "instruction"\nANSWER = "output"\nSYSTEM = ""\n')

@@ -135,7 +135,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
   const check = useValidation(draftBody(draft, defaults), isNew), local = localChecks(draft, isNew)
   // A new form says nothing about its empty name until the person has been at it.
   const unnamed = isNew && !draft.name.trim()
-  const errors = [...local.errors, ...(check?.errors ?? []).filter((m) => !(unnamed && m.startsWith("name")))], warnings = [...local.warnings, ...(check?.warnings ?? [])]
+  const errors = [...local, ...(check?.errors ?? []).filter((m) => !(unnamed && m.startsWith("name")))], warnings = check?.warnings ?? []
 
   const leaving = useRef(false)
   const blocker = useBlocker(({ currentLocation, nextLocation }) => dirty && !leaving.current && currentLocation.pathname + currentLocation.search !== nextLocation.pathname + nextLocation.search)

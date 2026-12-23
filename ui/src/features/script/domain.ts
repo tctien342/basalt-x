@@ -141,7 +141,7 @@ export function settingsOf(text: string): Setting[] {
     try { value = m[2] === "True" ? true : m[2] === "False" ? false : JSON.parse(m[2]) } catch { continue }       // a Python escape that JSON has not
     out.push({ name: m[1], label: words(m[1]), value, hint: m[3] ?? "", column: COLUMNS.test(m[1]) })
   }
-  return out
+  return out.filter((s) => out.filter((o) => o.name === s.name).length === 1)       // set twice: only the code says which one counts
 }
 export const withSetting = (text: string, name: string, value: Setting["value"]): string => {
   let done = false
