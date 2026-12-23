@@ -721,6 +721,49 @@ class Corpus(unittest.TestCase):
         self.assertEqual(corpus._answered(model, [fact, {**fact, "quote": "CONTRA"}], "en", items), {1})
         self.assertEqual((items[0]["questions"], items[0]["free"]), (["Next.js: what?"], []))
 
+    def test_a_right_answer_in_another_form_is_the_same(self):
+        f = {"fact": "Use the `header` directive.", "quote": "Use `import`."}
+        same = lambda answer, reply: corpus._same(answer, reply, f)
+        for answer, reply in (("header_up subdirective", "`header_up`"), ("header directive", "header"), ("{ }", "curly braces."), ("deserializing its JSON bytes", "Deserializing JSON bytes"), ("accept the request", "accept request"),
+                              ("app's lifecycle", '"app lifecycle"')):
+            self.assertIs(same(answer, reply), True, answer)
+        for answer, reply in (("header_up subdirective", "header_down"), ("header_up subdirective", "Header_up"), ("/api/*", "the path /api"), ("--with", "with"), ("v2.8.0", "2.8"), ("15 minutes", "a quarter of an hour"), ("one lock", "a lock"),
+                              ("import", "an import line"), ("static file", "file_server"), ("{ }", "( )"), ("static file", "?"), ("static file", "yes"), ("header directive", "headers")):
+            self.assertIs(same(answer, reply), False, answer)
+        for answer, reply in (("header field", "field"), ("JSON document", "JSON"), ("enabled", "disabled")):
+            self.assertIsNone(same(answer, reply), answer)
+
+    def test_what_the_code_cannot_tell_is_asked_at_once_and_only_where_it_counts(self):
+        fact = {"fact": "The Next.js config is a JSON document.", "quote": "It is a JSON document.", "answer": "JSON document", "old": "", "version": "", "page": 1, "subject": "Next.js config"}
+        for letters, left in (("yn", ["Next.js config: what is it?"]), ("nn", []), (None, [])):
+            asked, item = [], {"n": 1, "answer": "JSON document", "statements": [fact["fact"]], "questions": ["Next.js config: what is it?", "Next.js: what?", "Next.js config: a JSON document?"], "free": ["Next.js config: why?"]}
+
+            def ask(prompt, schema, *a):
+                keys = schema["properties"]
+                if "replies" in keys:
+                    return json.dumps({"facts": [{"n": 1, "contradicts": False}], "replies": [{"n": n, "reply": "JSON"} for n in range(1, 5)]})
+                asked.append((list(keys), prompt[0]["content"].count('"B": "JSON"')))
+                return json.dumps(dict(zip(keys, letters))) if letters else "cut"
+            self.assertEqual(corpus._answered(ask, [fact], "en", [item]), {1})
+            self.assertEqual((item["questions"], item["free"], asked), (left, [], [(["1", "2"], 2)] * (1 if letters else 2)))
+
+    def test_the_name_gets_its_own_capitals_in_the_questions(self):
+        fact, prompts = {**FACTS()[1], "page": 1}, []
+
+        def low(prompt, schema, *a):
+            prompts.append(prompt if isinstance(prompt, str) else "")
+            got = json.loads(model(prompt, schema))
+            for x in got.get("items", []):
+                x["questions"] = [q.replace(fact["subject"], fact["subject"].upper()) for q in x["questions"]]
+                if "statements" in x:           # a list that ends too late
+                    x["statements"].append(f'chat_reply: "{x["statements"][0]}"')
+                    x["questions"].append(f"questions: {x['questions'][0]}")
+            return json.dumps(got)
+        w = corpus.wordings(low, "Next.js", [fact], "en")[0][0]
+        self.assertFalse(any("chat_reply" in t or "questions:" in t for t in w["statements"] + w["questions"]))
+        self.assertTrue(all(fact["subject"] in q for q in w["questions"] + w["free"]))
+        self.assertIn(f"fact 1: {fact['subject']}. ", prompts[0])
+
     def test_the_question_held_back_of_an_update_does_not_name_the_old_value(self):
         fact = {**FACTS()[0], "version": "", "page": 1, "ask": []}
 
