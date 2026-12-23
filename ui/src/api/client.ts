@@ -189,6 +189,16 @@ export interface Api {
     setAlias(alias: string, packs: { id: string; on: boolean; strength?: number }[]): Promise<unknown>
   }
 
+  helper: {
+    /** GET /v1/helper; 404 from an older server. */
+    state(): Promise<unknown>
+    /** {helper?, jobs?}: what is left out stays. */
+    save(body: Record<string, unknown>): Promise<unknown>
+    /** What an endpoint offers, and one small task for it; it need not be saved. */
+    look(body: Record<string, unknown>): Promise<unknown>
+    try(body: Record<string, unknown>): Promise<unknown>
+  }
+
   knowledge: {
     /** GET /v1/knowledge; 404 from a server without it. */
     overview(): Promise<unknown>
@@ -196,8 +206,6 @@ export interface Api {
     page(id: string, sha: string): Promise<unknown>
     /** What a link holds; nothing is kept. */
     look(link: string): Promise<unknown>
-    /** Who writes and who checks: "" saves {writer?, checker?}, look and try ask an endpoint that need not be saved. */
-    models(verb: "" | "look" | "try", body: Record<string, unknown>): Promise<unknown>
     create(body: Record<string, unknown>): Promise<unknown>
     /** edit, check, stop, delete, remove, write, fact. */
     act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
@@ -463,12 +471,18 @@ export function createApi(options: ApiClientOptions = {}): Api {
       setAlias: (alias, packs) => post(url.packs.setAlias(), { alias, packs }),
     },
 
+    helper: {
+      state: () => get(url.helper()),
+      save: (body) => post(url.helper(), body),
+      look: (body) => post(url.helper("look"), body),
+      try: (body) => post(url.helper("try"), body),
+    },
+
     knowledge: {
       overview: () => get(url.knowledge.overview()),
       source: (id) => get(url.knowledge.source(id)),
       page: (id, sha) => get(url.knowledge.page(id, sha)),
       look: (link) => post(url.knowledge.look(), { link }),
-      models: (verb, body) => post(url.knowledge.models(verb), body),
       create: (body) => post(url.knowledge.sources(), body),
       act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
       facts: (id, state, start) => get(url.knowledge.facts(id, state, start)),

@@ -18,6 +18,7 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
   `read_parquet.py` runs as `python -I` in the trainer's venv (pyarrow is only there).
 - `sources.py`: a set of 1-8 datasets (`data.source` `mix`): the hub search, the check of each source, its filtered rows in
   `data/source-<key>.jsonl` (kept while the source stays the same), and `provenance` for the test report.
+- The rows of `synthetic` and the test questions are written by who was chosen for `train-rows` and `train-prompts` (`../helper.py`; default: the judge); the job keeps the rows' model as `written_by`.
 - `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
   `unknown`, with the sentence it rests on.
 - `evaluate.py`: the test prompts, the blind judge, the regression set.

@@ -5,7 +5,7 @@ internal_take_notes (`Notes.submit`) validates each note's bounds, slug and kind
 note into it without a model call, and queues the rest as `processing`. This daemon worker thread takes what is
 pending (up to BATCH notes per call, oldest first; one whose call could not be read is offered again after RETRY_S
 seconds) and asks the model (the alias of the notes setting "curator-model" while the server serves it, else the base
-alias `svc.model`: `model_of`; thinking EFFORT, temperature TEMPERATURE, the reply held to
+alias `svc.model`: `model_of`; the owner may choose another alias or the helper, serve/helper.py; thinking EFFORT, temperature TEMPERATURE, the reply held to
 SCHEMA by the engine's grammar, through the bridge's own /v1/chat/completions `dream.http_ask`: the call joins the
 normal request queue like any other, no priority and no idle wait) to accept (normalised category/title/text/kind/tags,
 the category a project, `general` or `global`, never a retired one),
@@ -74,12 +74,13 @@ def model_of(svc, wanted: str | None) -> str:
 
 class Curator:
     """`store`: the Notes store. `ask(messages, schema, cancel) -> str | {"content", "usage"}`: one
-    chat completion on the curator's alias through the bridge (dream.http_ask); `clock` is time.time (injectable).
+    chat completion on the curator's alias through the bridge (dream.http_ask); `clock` is time.time (injectable). `job`
+    (serve.helper.Job): whether the helper does it; its two calls come first then, and `ask` decides what they left.
     `start()` runs the worker thread; `wake()` asks it to look now (internal_take_notes calls it through `store.on_inbox`);
     `drain()` works off everything eligible now and returns the summary of each call."""
 
-    def __init__(self, store, ask, clock=time.time):
-        self.store, self.ask, self.clock = store, ask, clock
+    def __init__(self, store, ask, clock=time.time, job=None):
+        self.store, self.ask, self.clock, self.job = store, ask, clock, job
         self.cancel = threading.Event()      # never set: arriving requests cancel the night dream, not the curator
         self.wakeup = threading.Event()
         self.halt = threading.Event()
@@ -132,7 +133,25 @@ class Curator:
         s = {"notes": [it["id"] for it in items], "calls": 0, "applied": {}, "refused": {}, "left": [], "error": None}
         batch, near = store_mod.curator_batch(), self.neighbours(items)
         pending, verdicts = list(items), []
+        if (e := self.job and self.job.outside()) is not None:
+            ask, why = e.ask(max_tokens=MAX_TOKENS, temperature=TEMPERATURE), None
+            for _ in (1, 2):
+                s["calls"] += 1
+                try:
+                    got, pending = self.parse(ask(self.messages(pending, near), SCHEMA, self.cancel), pending, near)
+                except RuntimeError as exc:
+                    why = exc
+                    break
+                verdicts += got
+                if not pending:
+                    break
+            if pending:
+                self.job.failed(why or f"no valid verdict for {len(pending)} of {len(items)} notes")
+            else:
+                self.job.did()
         for attempt in (1, 2):
+            if not pending:
+                break
             s["calls"] += 1
             try:
                 answer = self.ask(self.messages(pending, near), SCHEMA, self.cancel)
@@ -141,8 +160,6 @@ class Curator:
                 break
             got, pending = self.parse(answer, pending, near)
             verdicts += got
-            if not pending:
-                break
         if s["error"] is None:
             for it in [it for it in pending if it["tries"] + 1 >= MAX_TRIES]:
                 pending.remove(it)
