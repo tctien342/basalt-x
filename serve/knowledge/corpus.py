@@ -438,7 +438,7 @@ STYLES = ("what somebody types into a search box: 3 to 6 words, no full sentence
           "how to do it", "somebody has nearly everything in place and lacks this one detail", "a hurried message to a colleague, all in lower case", "somebody reviews a config or some code and asks what belongs there",
           "somebody came from another tool or an older project and asks how it is here", "a long message with details that do not matter, and the question at the end", "somebody has to decide something and needs this to do it",
           "somebody writes a script or a check and asks what to compare with")
-UNNAMED = 3                         # questions of the test by somebody who does not know what the thing is called
+UNNAMED = 3                         # questions of the test by somebody who does not know what the thing is called; 0: none are written
 OWN_WORDS = 0.4                     # share of such a question's words that the fact may have too
 _FILLER = _ORDINARY | frozenset("and or not no of from at as be was were will would should could must have has had get got when while then than so but about after before into out up there here i'm me we our they them their its one some more need needs want wants make makes way thing something".split())
 
@@ -548,7 +548,7 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
             "Example from another product, for \"Redis writes every change to a file with `appendonly yes`\", answer `appendonly yes`: \"My Redis data is gone after a power cut. What do I put into the config so that nothing is lost?\"; \"make redis survive a restart, "
             f"which line?\"\nAsk for that answer only: the text is there so that you understand the fact, the other things in it are not asked about. Questions under \"these failed\" named a thing, or had another reply than the answer: write others. No question gives an answer away. {note}"), 0.8)["items"]
         return {x["n"]: _of(subject, x["questions"], lang) for x in got}
-    strangers = unnamed({n: [] for n in range(1, len(facts) + 1)})
+    strangers = unnamed({n: [] for n in range(1, len(facts) + 1)}) if UNNAMED else {}
     about = plain(subject)
     asked = {n: f["ask"] for n, f in enumerate(facts, 1)} if lang == "en" else {}       # written with the page in sight, before and apart from the wordings
 

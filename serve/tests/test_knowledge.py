@@ -577,6 +577,12 @@ class Corpus(unittest.TestCase):
         self.assertEqual(w["statements"], ["In Next.js, the cacheLife profile is 15 minutes.", "In Next.js, by default the cacheLife profile waits 15 minutes."])
         self.assertEqual(len([q for q in w["questions"] if "Next.js" in q]), 2)
 
+    def test_questions_without_the_name_can_be_left_out(self):
+        asked = []
+        with mock.patch.object(corpus, "UNNAMED", 0):
+            w = corpus.wordings(lambda p, *a: asked.append(str(p)) or model(p, *a), "Next.js", [{**FACTS()[1], "page": 1}], "en")[0][0]
+        self.assertEqual((w["unnamed"], any("never say" in p for p in asked), bool(w["questions"])), ([], False, True))
+
     def test_a_whole_sentence_is_no_answer(self):
         def ask(prompt, schema, *a):
             got = json.loads(model(prompt, schema))
