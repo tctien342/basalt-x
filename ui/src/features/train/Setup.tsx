@@ -224,7 +224,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
       </dl>
       <div className="mt-3"><PlanView plan={job.plan} /></div>
       <p className="mt-3 text-sm text-pretty text-fg-3">
-        It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it: training pauses and goes on once the engine has been idle again.
+        It starts once the engine is idle, and while it trains the engine sleeps. A request wakes it: training pauses, that first answer starts 30 to 60 seconds later, and training goes on once the engine has been idle again.
         {night ? ` Queued jobs start between ${night.start} and ${night.end} (${night.tz}).${night.enabled ? "" : " The night queue is off at the moment."}` : ""}
       </p>
       {ready ? null : <p className="mt-2 text-sm text-warn">{job.state === "preparing" ? "The job is still preparing." : "Prepare the data before it can start."}</p>}

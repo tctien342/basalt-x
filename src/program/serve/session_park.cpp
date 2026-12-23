@@ -5,6 +5,47 @@
 
 namespace basalt::program::serve {
 
+void SessionRuntime::conversations_to_disk() {
+    if (!conversations) return;
+    ckd_finish();
+    constexpr std::chrono::seconds kMost{60};   // a slow drive must not hold the job that waits for the RAM
+    const auto t0 = Clock::now();
+    const auto beat = [] { basalt::core::progress_beat(); };
+    // on disk to its deepest checkpoint: what a restart would go on from
+    const auto stored = [&](const basalt::core::SavedConversation& c) {
+        if (disk.holds(c.live.ids, c.live.imgs, c.cvec, c.wtag)) return true;
+        int64_t deepest = c.checkpoints.empty() ? (int64_t) c.live.ids.size() : 0;
+        for (const ConvCheckpoint& k : c.checkpoints) deepest = std::max<int64_t>(deepest, (int64_t) k.ids.size());
+        return disk.best(c.live.ids.data(), c.live.ids.size(), c.live.imgs, c.cvec, c.wtag).tokens + 1 >= deepest;
+    };
+    basalt::core::ConversationsToStore all;
+    // False once one did not leave: the disk tier is off, full, too small for them all, or too slow.
+    const auto move = [&] {
+        if (!disk.enabled() || all.bytes + conversations->bytes() > disk.budget()) return conversations->size() == 0;
+        for (;;) {
+            const auto step = basalt::core::conversation_cache_to_store(*conversations, disk, 1, stored,
+                                                                        [&] { return Clock::now() - t0 > kMost; }, beat);
+            all.left += step.left;
+            all.bytes += step.bytes;
+            all.written += step.written;
+            if (step.written == 0) return conversations->size() == 0;
+        }
+    };
+    (void) conversations->take_reuse();
+    disk.flush(beat);   // a queued image counts as stored only once it is a file
+    // An idle slot's conversation goes the same way, one at a time, so the RAM tier never pushes one out for the next
+    if (move())
+        for (const auto& idle : pool_idle(-1, true))
+            if (!pool_park(idle.second, true) || !move()) break;
+    basalt::log::info("basalt serve", "SLEEP: %zu conversations (%zu MiB) left RAM for the disk tier, %zu of them written now, in "
+                      "%.0f ms", all.left, all.bytes >> 20, all.written,
+                      std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+    if (conversations->size() > 0)
+        basalt::log::warn("basalt serve", "SLEEP: %zu conversations (%zu MiB) stay in RAM: the disk tier did not take them all",
+                          conversations->size(), conversations->bytes() >> 20);
+    if (all.left > 0) report_conversations();
+}
+
 size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
     size_t written = 0;

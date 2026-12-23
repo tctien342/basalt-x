@@ -168,6 +168,8 @@ public:
 
     // the engine's facts
     basalt::model::Result set_low_memory(bool low, int64_t& expert_slots) override;
+    uint64_t release_host_memory() override { return e_.release_host(); }
+    basalt::model::Result restore_host_memory() override;
     basalt::model::Result set_vram_reserve(int64_t mib, int64_t& expert_slots) override;
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;

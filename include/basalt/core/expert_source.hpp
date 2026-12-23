@@ -44,6 +44,7 @@ namespace basalt::core {
 
 class PeerExperts;   // multi-GPU: the second GPU's expert tier (peer_experts.hpp)
 class LoadPlan;
+struct LoadItem;
 
 namespace detail {
 
@@ -127,6 +128,11 @@ struct HomeRegion {
 int home_region_find(const std::vector<HomeRegion>& regions, uint64_t off, uint64_t bytes);
 /// Whether any expert's place lies in the region.
 bool home_region_used(const HomeRegion& r, const std::vector<uint64_t>& offsets);
+
+/// Reads `items` (their `file` aside: all are ranges of `fd`) to host memory: what the OS file cache holds is copied from it
+/// on many threads (`cached` bytes), the rest comes from the drive through a Loader (`read` bytes). False with `err` when
+/// any byte could not be read.
+bool read_cached_first(int fd, std::vector<LoadItem> items, uint64_t& cached, uint64_t& read, std::string& err);
 
 }  // namespace detail
 
@@ -331,6 +337,13 @@ public:
     void repin_start(int threads);
     bool repin_wait(const void* p, uint64_t n) const;
     bool repin_finish(std::string& err);
+    /// A deep SLEEP and its WAKE (expert_source_refill.cpp): the RAM copy's pages go back to the OS while nothing has it
+    /// registered; its addresses and what lies where stay. The bytes given back, 0 with `why` when it keeps them.
+    /// `refill_complement` places the pages on their NUMA nodes and reads every expert again, from the file cache where
+    /// that holds it. Until it returned true nothing may read the copy: false leaves it unusable.
+    uint64_t release_complement_pages(std::string& why);
+    bool complement_released() const { return released_; }
+    bool refill_complement(std::string& err);
     /// Backed primaries in the lend region (the suffix may have victim-quota holes).
     int64_t resident_lent_slots() const { return complement_lent_slots_; }
     /// Highest slot the victim quota left unbacked, plus one (0 without a reserve): elastic-KV reclaim
@@ -503,6 +516,9 @@ private:
     std::vector<uint64_t> complement_offsets_;
     bool complement_pinned_ = false;
     bool unpinned_ = false;                   ///< SLEEP dropped the copy's registration; WAKE puts it back
+    bool released_ = false;                   ///< a deep SLEEP gave the copy's pages back; refill_complement reads it again
+    std::vector<uint64_t> released_sums_;     ///< --exp refill_check=1: complement_sums() before the pages went back
+    std::vector<uint64_t> complement_sums() const;   ///< a hash of the bytes of each expert of the copy, by layer and expert (0: not in it)
     std::vector<uint64_t> pin_units_;         ///< registered again in these ranges: starts into the arena, then the end
     std::unique_ptr<std::atomic<int>[]> pin_state_;   ///< per range: 0 waiting, 1 registered, 2 refused
     std::atomic<size_t> pin_next_{0};
@@ -552,7 +568,7 @@ private:
     int64_t spares_want_ = 0;
     double node_share_ = 0;
     std::vector<std::vector<int>> row_nodes_;
-    /// Lays the planned copy's rows out over the NUMA nodes, before its reads: its experts and its free places.
+    /// Lays the copy's rows out over the NUMA nodes, before its reads: its experts and its free places.
     void place_rows(const std::vector<platform::MemoryNode>& nodes);
     std::vector<std::pair<uint64_t, uint64_t>> spare_free_;   // (offset, capacity bytes) of free places
     std::unordered_map<uint64_t, uint64_t> spare_cap_;        // offset -> true slot capacity while taken or landed

@@ -12,9 +12,15 @@
 
 namespace basalt::program::serve {
 
-/// Runs a SLEEP (`down`) or a WAKE on the steps `S` gives, and returns whether the engine is asleep after it:
+/// Runs a SLEEP (`down`; `deep`: it gives RAM back too) or a WAKE on the steps `S` gives, and returns whether the engine is asleep after it:
 ///   bool decoding()               batch slots decode: the command is refused
 ///   void write_conversations()    what the disk tier still wants is captured (a GPU read) and written
+///   void empty_conversation_cache()
+///                                 a deep SLEEP: the conversations kept in RAM go to the disk tier
+///   void release_host()           a deep SLEEP, once the model gave its VRAM back: RAM that can be filled again goes too
+///   void restore_host(std::string& err)
+///                                 a WAKE, first: what release_host gave back is whole again, or `err` and the model
+///                                 is not woken
 ///   void model(bool down, std::string& err, std::string& reply)
 ///                                 the model gives its VRAM back or takes it again; `reply` is the VRAM line, `err`
 ///                                 why it could not
@@ -23,13 +29,16 @@ namespace basalt::program::serve {
 ///   void answer(const std::string& line)
 ///                                 the one line that answers the command
 template <class S>
-bool sleep_or_wake(S& s, bool down) {
+bool sleep_or_wake(S& s, bool down, bool deep = false) {
     std::string err, reply;
     if (s.decoding()) {
         err = std::string(down ? "SLEEP" : "WAKE") + ": not while batch slots are decoding";
     } else {
         if (down) s.write_conversations();
-        s.model(down, err, reply);
+        else s.restore_host(err);
+        if (down && deep) s.empty_conversation_cache();
+        if (err.empty()) s.model(down, err, reply);
+        if (down && deep && err.empty()) s.release_host();
     }
     const bool asleep = down && err.empty();
     s.pause_ram_guard(asleep);

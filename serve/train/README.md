@@ -57,7 +57,9 @@ chat (`data/written.jsonl`): marked synthetic, never held out.
 
 ## The cards
 
-One trainer at a time. To start, every engine sleeps (`ServiceLoad.sleep`; 12 GiB of RAM must stay free). Anything
+One trainer at a time. To start, every engine goes into the deep sleep (`ServiceLoad.sleep(deep=True)`, the engine's
+`SLEEP DEEP`: it gives its VRAM and most of its RAM back and its cached conversations go to disk; 12 GiB of RAM must
+stay free after it). A request that arrives meanwhile turns the engine back before the driver has moved its state. Anything
 that needs the engine again (a request, `/sleep` from outside, `/unload`, a library change) goes through
 `Runner.vacate` first (`service.gpu_tenant`): `control` = pause, wait until the parked state fits back, kill after
 10 s (at once while the trainer loads). The request is then served by the usual wake. Requests with `x-session-id`

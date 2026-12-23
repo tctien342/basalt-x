@@ -1,3 +1,4 @@
+#include "basalt/models/qwen4exp/decode/shared_kv_host.hpp"
 #include "basalt/models/qwen4exp/decode/shared_kv_pages.hpp"
 
 #include <array>
@@ -242,6 +243,38 @@ int main() {
         check(!shared_host_kv(f8), "INT8 has no split pool");
         auto f4 = q; f4.kv = "q4_0";
         check(!shared_host_kv(f4), "other KV formats have no pool");
+    }
+    {   // a deep sleep: a leased page keeps its bytes in every plane, the free ones give theirs back, and the block is
+        // locked again at its address; a lock refused then is an error
+        static int locks = 0;
+        static bool refuse = false;
+        static const basalt::core::HostPin pin{[](void*, size_t) { locks += !refuse; return !refuse; }, [](void*) { --locks; }};
+        constexpr uint32_t pages = 4096;
+        SharedKvPages kv(pages);
+        SharedKvPages::Lease held(kv);
+        check(kv.resize(held, 700), "a slot's pages");
+        std::string err;
+        basalt::core::SharedKvHost host(pin);
+        const std::vector<uint64_t> unit = {2048, 2048, 64, 64};
+        uint8_t* const at = host.add(pages, unit, err);
+        check(at != nullptr && locks == 1, "a block locked once");
+        const uint64_t bytes = pages * uint64_t{4224};
+        for (uint64_t i = 0; i < bytes; ++i) at[i] = (uint8_t) (i % 251 + 1);
+        const uint64_t back = host.release(kv);
+        check(locks == 0 && back > (pages - 700) * uint64_t{4096} - (1 << 20) && back < (pages - 700) * uint64_t{4224}, "the free pages go back");
+        check(at[(pages - 1) * uint64_t{2048}] == 0, "a free page is empty");
+        check(host.restore(err) && locks == 1, "locked again");
+        bool kept = true;
+        uint64_t plane = 0;
+        for (const uint64_t u : unit) {
+            for (const int32_t p : held.pages())
+                for (uint64_t i = plane + (uint64_t) p * u; i < plane + ((uint64_t) p + 1) * u; ++i) kept = kept && at[i] == (uint8_t) (i % 251 + 1);
+            plane += pages * u;
+        }
+        check(kept, "a leased page keeps its bytes");
+        (void) host.release(kv);
+        refuse = true;
+        check(!host.restore(err) && !err.empty(), "a refused lock fails the wake");
     }
     return fails != 0;
 }

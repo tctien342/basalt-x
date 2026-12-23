@@ -91,6 +91,7 @@ public:
     int64_t disk_min_tokens() const override { return sessions_[0]->disk_min_tokens(); }
     // session_park.cpp
     size_t spill_to_disk(bool at_exit, size_t limit) override;
+    void conversations_to_disk() override;
     std::vector<std::pair<double, int>> idle_slots(int exclude_session, bool any) const;
     bool park_idle_slot(int b);
     void park_idle_for(int exclude_session, int64_t kv_need);

@@ -59,6 +59,16 @@ When a decision request's read stops at its `mark` (`read_to`, after the turn's 
 
 Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written when it leaves RAM (evicted, or shed for room), when RAM refuses to park it (it leaves its slot or session), at a `SLEEP` and at exit (`Runtime::spill_to_disk`, the two callers that take conversations still held). The awake idle loop (`commands.cpp`) writes nothing for a conversation held in a slot or in RAM. A read-back conversation keeps its files. Tested in `tests/program/between_requests_test.cpp`.
 
+## SLEEP, SLEEP DEEP and WAKE
+
+`sleep_order.hpp` holds the order, `commands.cpp` the steps. A `SLEEP` writes the slots' conversations to the disk tier and has the model give its VRAM back; RAM stays. `SLEEP DEEP` (the server sends it when a training job takes the cards) also gives RAM back, in this order:
+
+1. `SessionRuntime::conversations_to_disk` (`session_park.cpp`): every parked conversation, then every idle slot's, goes to the disk tier and leaves RAM only once the store has it as a synced file. One the tier does not take (off, full, a budget smaller than all of them, 60 s used up) stays in RAM; the log says how many. After the WAKE they are found on disk, as after a restart.
+2. The model's sleep, as in a `SLEEP`. Refused: nothing below happens, the engine is awake.
+3. `Runtime::release_host`: `ModelSession::release_host_memory` (what the model can fill again), the free checkpoint blocks (`PooledAlloc::drop_reserved`), the free heap.
+
+A `WAKE` undoes step 3 first (`Runtime::restore_host`). An error there answers `ERR`, the model is not woken and the engine stays asleep (no idle work); the server ends it and loads it anew. A request or an embedding before the RAM is whole again ends the engine unanswered: the experts' RAM copy is empty then.
+
 ## Settings that change while the engine runs
 
 `SET` answers one line of JSON, `{"settings": [{key, group, label, help, unit, type, value, default, min/max/step or choices[, note]}]}`; `SET <key> <value>` answers `OK <key> <value>` or `ERR SET: <why>`, and a refused value changes nothing. INFO `settings=1` says the engine takes these lines.

@@ -308,6 +308,8 @@ public:
     void set_stage(int64_t layer_begin, int64_t layer_end, Prefill* next);
     /// The two pinned hand-off buffers for chunks of up to `rows` tokens, for a successor set after `init`.
     bool reserve_hand_off(int64_t rows, std::string& err);
+    /// Frees them, no run in progress (a deep SLEEP; `reserve_hand_off` makes them again): the rows each held, 0 for none.
+    int64_t release_hand_off();
     /// Shared layer split only: reserve a fixed selected-page KV workspace within the stage's byte budget.
     bool reserve_selected_stage(uint64_t budget, std::string& err);
     /// Layer split: the first stage keeps a run's last chunk - it reads that chunk's layers and neither hands it on nor

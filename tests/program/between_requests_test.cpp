@@ -25,6 +25,12 @@ struct FakeSession final : basalt::model::ModelSession {
     basalt::model::Result decode_window(const basalt::model::DecodeRequest&) override { return {}; }
     basalt::model::Result prefill_chunk(const basalt::model::PrefillRequest&) override { return {}; }
     void between_requests() override { ++between_calls; }
+    std::string refill_error;   // why the RAM a deep SLEEP gave back could not be filled again ("": it was)
+    int released = 0;
+    uint64_t release_host_memory() override { return ++released; }
+    basalt::model::Result restore_host_memory() override {
+        return refill_error.empty() ? basalt::model::Result{} : basalt::model::Result{basalt::model::Status::Error, refill_error};
+    }
 };
 
 struct TestRuntime final : Runtime {
@@ -46,7 +52,8 @@ struct TestRuntime final : Runtime {
         return true;
     }
     bool vram_command(const std::string&, std::string&, bool, std::string*) override { return true; }
-    void sleep_command(bool, std::string&, std::string&) override {}
+    int woken = 0;   // the model's own WAKEs
+    void sleep_command(bool down, std::string&, std::string&) override { woken += !down; }
     Flow run_request() override {
         if (activate_on_request && !bs.empty()) bs[0].active = true;
         return Flow::next;
@@ -159,7 +166,23 @@ void test_disk_writes() {
     CHECK(rt.dispatch() == Flow::next);
     CHECK((rt.spills == std::vector<std::pair<bool, size_t>>{{false, 1}}));
 
-    // 4. So does the exit.
+    // 4. A WAKE that cannot fill the RAM a deep SLEEP gave back (a short read) leaves the model asleep: no idle work, and a
+    // request or an embedding ends the engine unanswered. A later WAKE that can serves again.
+    rt.sess.refill_error = "short read";
+    rt.in_lines.push_back("SLEEP DEEP");
+    CHECK(rt.dispatch() == Flow::next && rt.sess.released == 1 && rt.asleep && rt.host_released);
+    rt.woken = 0;
+    rt.in_lines.push_back("WAKE");
+    CHECK(rt.dispatch() == Flow::next && rt.woken == 0 && rt.asleep && rt.host_released);
+    for (const char* line : {"GEN", "EMB 1"}) {
+        rt.in_lines.push_back(line);
+        CHECK(rt.dispatch() == Flow::error);
+    }
+    rt.sess.refill_error.clear();
+    rt.in_lines.push_back("WAKE");
+    CHECK(rt.dispatch() == Flow::next && rt.woken == 1 && !rt.asleep && !rt.host_released);
+
+    // 5. The exit writes them too.
     rt.spills.clear();
     CHECK(rt.shutdown() == 0);
     CHECK((rt.spills == std::vector<std::pair<bool, size_t>>{{true, SIZE_MAX}}));
