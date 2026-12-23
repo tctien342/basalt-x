@@ -27,7 +27,8 @@ export type Step = (typeof STEPS)[number][0]
 
 export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void }) {
   const [search, setSearch] = useSearchParams(), asked = search.get("step")
-  const fallback: Step = !job ? "goal" : job.state === "ready" ? "review" : "data"
+  // opened without a step: at the first that is not done. It stays there; a step that gets done does not carry the owner past the next
+  const [fallback] = useState<Step>(() => (!job ? "goal" : !job.data?.train ? "data" : job.prompts?.length ? "review" : "test"))
   const step: Step = job ? (STEPS.find(([id]) => id === asked)?.[0] ?? fallback) : "goal"
   const go = (to: Step) => setSearch({ step: to })
   useChanged((c) => { if (job && c.job === job.id) refresh() })

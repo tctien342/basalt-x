@@ -9,7 +9,7 @@ const card = "flex h-full w-full flex-col rounded-md border border-line px-3 py-
 
 export function Gallery({ ready, full, add, drop }: { ready: Ready | null; full: number; add(blocks: Omit<Block, "id">[]): void; drop(id: string): void }) {
   if (!ready) return <Skeleton className="h-64" />
-  const groups = [...new Set(ready.blocks.map((b) => b.group))]
+  const own = "Your own", groups = [...new Set([own, ...ready.blocks.map((b) => b.group)])]
   return (
     <section aria-label="Add a block" className="flex flex-col gap-4">
       {ready.flows.length ? (
@@ -28,9 +28,10 @@ export function Gallery({ ready, full, add, drop }: { ready: Ready | null; full:
       {groups.map((g) => (
         <div key={g}>
           <h3 className="mb-1.5 text-sm font-medium text-fg-2">{g}</h3>
+          {g === own ? <p className="mb-1.5 text-sm text-pretty text-fg-3">Write the Python yourself, or tell the assistant what the rows should become: it writes the block here, and you take it or not.</p> : null}
           <ul className="grid gap-2 @3xl:grid-cols-2">
             {ready.blocks.filter((b) => b.group === g).map((b) => (
-              <li key={b.id}><button type="button" className={card} onClick={() => add([{ name: b.group === "Your own" ? "" : b.name, text: b.text, workers: 8, ...(b.batch !== undefined ? { batch: b.batch } : {}) }])}>
+              <li key={b.id}><button type="button" className={card} onClick={() => add([{ name: b.group === own ? "" : b.name, text: b.text, workers: 8, ...(b.batch !== undefined ? { batch: b.batch } : {}) }])}>
                 <span className="font-medium">{b.name}</span><span className="text-sm text-pretty text-fg-3">{b.what}</span>
               </button></li>
             ))}

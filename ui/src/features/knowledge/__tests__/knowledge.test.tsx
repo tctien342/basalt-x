@@ -62,6 +62,12 @@ describe("training a pack", () => {
     await click(button("Start training"))
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/train", body: { night: false } }])
   })
+  it("says that the engine goes on answering when it lends a card", async () => {
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, beside: true } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    expect(screen.getByRole("dialog").textContent).toContain("The engine goes on answering")
+    expect(screen.queryByText(/The engine is off/)).toBeNull()
+  })
   it("puts it into the night queue, and says when that is", async () => {
     const night = { start: "23:00", end: "07:00", tz: "Asia/Ho_Chi_Minh", enabled: false }
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, night } })])
@@ -244,6 +250,20 @@ describe("knowledge view", () => {
     cleanup()
     open("/models/knowledge/next", [source({ script: { ...script, sha: "other" }, prepared })])
     expect(await screen.findByText("New, not run yet")).toBeDefined()
+  })
+  it("names the columns that are not learnt from, fills in what is known and says beside the button why it is nothing yet", async () => {
+    open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    const d = ROWS.dataset!
+    answers["/v1/knowledge/look"] = [{ ...ROWS, dataset: { ...d, names: ["riddle", "answer", "context"], columns: {}, known: { answer: "answer" }, shape: null, samples: [], tried: null, why: "say which columns hold the question and the answer" } }]
+    type(screen.getByLabelText("Link"), ROWS.link)
+    await click(button("Look at the link"))
+    const dialog = await screen.findByRole("dialog")
+    expect((within(dialog).getByLabelText("Answer") as HTMLSelectElement).value).toBe("answer")
+    expect(dialog.textContent).toContain("Not learnt from: riddle, context. context looks like the text a question is about")
+    expect(within(within(dialog).getByRole("alert").closest("footer")!).getByText(/say which columns/)).toBeDefined()
   })
   it("does not add a link twice", async () => {
     open("/models/knowledge", [source()])

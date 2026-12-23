@@ -38,7 +38,7 @@ TRIED = 20
 ERRORS_SHOWN = 5
 SHOWN = 3                           # rows of a run that are kept to be looked at, for each block
 SHOWN_S = 1.0
-SHOWN_ROWS = 10                     # of a batch, or of what a row became
+SHOWN_ROWS = 8                      # of a batch, or of what a row became
 KEPT, LAST = "kept", "last.json"    # in the folder of a place
 CLAUDE = "written by Claude, its row says"
 
@@ -564,9 +564,11 @@ class _Run:
             if len(self.errors) < ERRORS_SHOWN:
                 self.errors.append({"row": at, "error": got})
         if self.chain.watch or len(self.seen) < SHOWN:
-            before = [data_mod.clip(marked(row, by)) for _, by, row in unit[:SHOWN_ROWS]]
-            self.seen.append({"before": before[0] if self.batch is None else before, "of": len(unit), "made": len(got) if isinstance(got, list) else 0,
-                              "after": [data_mod.clip(marked(x, by)) for _, by, x in got[:SHOWN_ROWS]] if isinstance(got, list) else [], "error": None if isinstance(got, list) else got})
+            before, made = [data_mod.clip(marked(row, by)) for _, by, row in unit[:SHOWN_ROWS]], got if isinstance(got, list) else []
+            # of a batch: what became of the rows that are shown, then rows that are none of its own
+            after = made if self.batch is None else [x for x in made if x[0] is not None and x[0] < len(before)] + [x for x in made if x[0] is None]
+            self.seen.append({"before": before[0] if self.batch is None else before, "of": len(unit), "made": len(made), "after": [data_mod.clip(marked(x, by)) for _, by, x in after[:SHOWN_ROWS]],
+                              **({} if self.batch is None else {"from": [n for n, *_ in after[:SHOWN_ROWS]]}), "error": None if isinstance(got, list) else got})
 
     def _enough(self, least: int) -> None:
         if self.chain.strict and self.read >= least and self.failed > FAILS * self.read:

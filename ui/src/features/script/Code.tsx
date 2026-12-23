@@ -37,7 +37,7 @@ export function Change({ before, now, busy, accept, undo }: { before: Block[]; n
 export function Editor({ text, setText }: { text: string; setText(v: string): void }) {
   const lines = text.split("\n").length, numbers = useRef<HTMLPreElement>(null)
   return (
-    <div style={{ height: `${Math.min(Math.max(lines, 6), 18) * 1.5 + 1.25}rem` }} className="flex rounded-md border border-line-strong bg-bg font-mono text-sm leading-6 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ember">
+    <div style={{ height: `${Math.min(Math.max(lines, 6), 15) * 1.5 + 1.25}rem` }} className="flex rounded-md border border-line-strong bg-bg font-mono text-sm leading-6 focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-ember">
       <pre ref={numbers} aria-hidden="true" className="num m-0 shrink-0 overflow-hidden border-r border-line px-2 py-2 text-right leading-6 text-fg-3 select-none">{Array.from({ length: lines }, (_, i) => i + 1).join("\n")}</pre>
       <Textarea aria-label="Code" spellCheck={false} autoCapitalize="off" autoComplete="off" wrap="off" value={text}
         className="h-full min-w-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3 py-2 font-mono text-sm leading-6 whitespace-pre focus-visible:outline-0"

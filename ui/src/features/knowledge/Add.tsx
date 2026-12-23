@@ -80,7 +80,7 @@ function AddDialog({ accepted, onClose }: { accepted: string[]; onClose(): void 
   const nameField = <Field label="Name" error={refused.name}>{(c) => <Input {...c} maxLength={80} value={name} onChange={(e) => setName(e.target.value)} />}</Field>
   return (
     <Modal beside open onOpenChange={(o) => { if (!o && busy !== "add") onClose() }} title="Add source" description="A source is read again by itself, so what it holds stays current."
-      footer={<><Button onClick={onClose} disabled={busy === "add"}>Cancel</Button><Button type="submit" form="add-source" variant="primary" disabled={!ready || !!busy}>
+      footer={<>{look?.dataset?.why && !script ? <p role="alert" className="mr-auto min-w-0 text-sm text-pretty text-warn">Not for a pack as it is: {look.dataset.why}. <Link to="/models/training" onClick={onClose} className="underline underline-offset-3">Training</Link></p> : null}<Button onClick={onClose} disabled={busy === "add"}>Cancel</Button><Button type="submit" form="add-source" variant="primary" disabled={!ready || !!busy}>
         {busy === "look" ? "Looking…" : busy === "add" ? "Adding…" : from === "link" && !look ? "Look at the link" : "Add source"}</Button></>}>
       <form id="add-source" onSubmit={submit} className="flex flex-col gap-4">
         <Segmented<"link" | "files"> label="Where it comes from" className="self-start" value={from} onChange={(v) => { setFrom(v); setError(null); setRefused({}); if (v === "files") setLook(null) }}

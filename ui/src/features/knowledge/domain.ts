@@ -32,7 +32,7 @@ export type Columns = Partial<Record<"question" | "answer" | "subject" | "relati
 /** Rows read, taken, and left out by the reason. */
 export interface Taken { read: number; kept: number; dropped: Record<string, number> }
 export interface DatasetLook {
-  repo: string; config: string; split: string; configs: string[]; splits: string[]; origin: Origin; available: number | null; /** All columns. */ names: string[]; columns: Columns; shape: "facts" | "text" | null; rows: number
+  repo: string; config: string; split: string; configs: string[]; splits: string[]; origin: Origin; available: number | null; /** All columns. */ names: string[]; columns: Columns; /** Told by their names, though they are not enough. */ known?: Columns; shape: "facts" | "text" | null; rows: number
   samples: { name?: string; question?: string; answer?: string; title?: string; text?: string }[]; tried: Taken | null; /** Why it is nothing for a pack. */ why: string | null
 }
 /** What a source keeps of its dataset; the counts are there once it was read. */
@@ -52,7 +52,7 @@ export interface SourceDetail extends Source { checks: Check[]; versions: Versio
   /** What the facts of the learning text are about: the words that wake a pack taught with it. */
   names?: string[]
   /** What training a pack on the learning text comes to; null without a text. `seconds`: null while this way of training has not been measured. */
-  pack?: { seconds: number | null; job: { id: string; state: string; mode?: string | null; why?: string | null } | null; why: string | null; night?: { start: string; end: string; tz: string; enabled: boolean } } | null
+  pack?: { seconds: number | null; job: { id: string; state: string; mode?: string | null; why?: string | null } | null; why: string | null; night?: { start: string; end: string; tz: string; enabled: boolean }; /** It is trained while the engine answers. */ beside?: boolean } | null
   left?: { page: string; sha: string; section: string; n: number; facts: number }[]
 }
 export interface Range { min: number; max: number; default: number }

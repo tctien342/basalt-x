@@ -275,14 +275,14 @@ class TrainCenter:
         return next((j for j in reversed(self.store.jobs()) if is_pack(j) and j["data"]["of"] == source), None)
 
     def pack_plan(self, source: str, names: int) -> dict:
-        """What the page says before a pack is trained: {"seconds": None when not measured, "job": its newest job, "why": it cannot be}."""
+        """What the page says before a pack is trained: {"seconds": None when not measured, "job": its newest job, "why": it cannot be, "beside": the engine answers meanwhile}."""
         job = self._pack_job(source)
         try:
             self._packs()
             why = None
         except Conflict as exc:
             why = str(exc)
-        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why, "night": self.store.queue_settings()}
+        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why, "night": self.store.queue_settings(), "beside": self.runner.loan.offered()}
 
     def pack_waits(self, source: str) -> bool:
         """Whether a job for this pack could be made or renewed now: none is at work or half done, and the model takes packs."""

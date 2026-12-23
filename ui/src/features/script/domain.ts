@@ -12,7 +12,8 @@ export interface Asked { calls: number; kept: number; tokens: [number, number]; 
 export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { block?: string; row: number; error: string }[]; asked?: Asked }
 export type Row = Record<string, unknown>
 /** A row, or a batch of `of` rows with the first few in `before`, and what became of it: `made` rows, the first few in `after`. */
-export interface Passed { before: Row | Row[]; of: number; made: number; after: Row[]; error: string | null }
+/** `from`: of rows that went in together, which of `before` each of `after` was; null: a new one. */
+export interface Passed { before: Row | Row[]; of: number; made: number; after: Row[]; from?: (number | null)[]; error: string | null }
 /** `reused`: rows whose result was there from an earlier run. */
 export interface BlockRun extends Counts { id: string; reused: number; seconds: number; done: boolean; rows: Passed[] }
 /** `block`: the one that ended it. */
@@ -166,11 +167,11 @@ export function fitted(text: string, rows: Row[]): string {
 
 /** The block that does what the chosen columns say, to begin a flow with: nobody has to write down again what was picked already. */
 export function startBlock(of: Place["for"], columns: Partial<Record<string, string>>): Omit<Block, "id">[] {
-  const q = (name?: string) => JSON.stringify(name), c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
+  const q = (name?: string) => JSON.stringify(name), sq = (name = "") => `'${name.replace(/[\\']/g, "\\$&")}'`, c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
   if (c.messages) return c.messages === "messages" ? [] : block(of === "lora" ? "Make chats" : "Make facts", `    return {**row, "messages": row[${q(c.messages)}]}\n`)
-  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": row[${q(c.user)}]},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
+  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}]}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
   const pairs = (["subject", "relation", "question", "answer", "title", "text"] as const).filter((k) => c[k] && c[k] !== k)
   if (!pairs.length && !c.relation) return []
-  if (c.relation && !c.question) return block("Make facts", `    return {"subject": row[${q(c.subject)}], "question": f"{row[${q(c.subject)?.replaceAll('"', "'")}]}: {row[${q(c.relation)?.replaceAll('"', "'")}]}?", "answer": row[${q(c.answer)}]}\n`)
+  if (c.relation && !c.question) return block("Make facts", `    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
   return block(c.text ? "Make texts" : "Make facts", `    return {**row, ${pairs.filter((k) => k !== "relation").map((k) => `"${k}": row[${q(c[k])}]`).join(", ")}}\n`)
 }
