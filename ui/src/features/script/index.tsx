@@ -30,7 +30,10 @@ export { askedText, countsText, every, sent, startBlock, type Block, type Counts
 
 const SAVE_MS = 800, LOOK_MS = 1500
 type Text = Pick<Script, "blocks" | "read">
-const same = (a: Text, b: Text) => JSON.stringify(sent(a)) === JSON.stringify(sent(b))
+const plain = (t: Text) => JSON.stringify({ ...sent(t), blocks: sent(t).blocks.map((b) => ({ ...b, name: b.name.trim().split(/\s+/).join(" ") })) })
+const same = (a: Text, b: Text) => plain(a) === plain(b)
+/** With what the server put into the blocks that lacked it: the limits of ask(), the rows at a time. */
+const filled = (t: Text, by: Block[]): Text => ({ ...t, blocks: t.blocks.map((b) => { const got = by.find((x) => x.id === b.id); return got ? { ...b, asks: got.asks, batch: got.batch } : b }) })
 
 /** `use`: the tried flow goes to work, or null: none any more. `action`: what that is called. `rows`: how many there are for it, for the estimate of what asking a model takes. `start`: the blocks to begin with where none are yet. */
 export function FlowSheet({ place, rows, action, start, use, onClose }: { place: Place; rows?: number; action: string; start?: Omit<Block, "id">[]; use(script: Script | null): Promise<void> | void; onClose(): void }) {
@@ -74,6 +77,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
       const got = (await api.scripts.write({ ...where.current, ...sent(to), version: was!.version })) as Draft
       latest.current = { ...latest.current, draft: got }
       setDraft(got)
+      setNow((t) => (same(t, to) ? filled(t, got.blocks) : t))
       return got
     })
     last.current = go
@@ -120,7 +124,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
     const next = [...blocks]
     let i = n, made = ""
     for (const b of some) { next.splice(i++, 0, { ...b, id: freeId(next), text: fitted(b.text, given(n), made) }); made += b.text }
-    change(next.slice(0, BLOCKS_MAX)); setAdding(null); setAt(next[n].id)
+    change(next.slice(0, BLOCKS_MAX)); setAdding(null); setAt(next[n].id); toPanel()
   }
   const move = (n: number, by: number) => { const next = [...blocks]; next.splice(n + by, 0, ...next.splice(n, 1)); change(next) }
   const tryIt = () => run("try", async () => {
@@ -150,7 +154,7 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
     <Sheet beside open onOpenChange={(o) => { if (!o && busy !== "use") onClose() }} className="max-w-300" title={place.at ? "Change the facts" : "Prepare the rows"}
       description={`Blocks of Python, one after the other, ${place.at ? "between the facts that a model picked and the sieve" : "between the source and what is learnt"}. They run on this server with no network and no files.`}
       footer={draft ? <>
-        {!tried && blocks.some((b) => !b.off) && pending === null && !draft.problem ? <p className="min-w-0 text-right text-sm text-pretty text-fg-3">{fresh && draft.last?.error ? "The try stopped with an error." : fresh && draft.last?.check?.why ? `Not usable yet: ${draft.last.check.why}.` : "Try them first, then they can be used."}</p> : null}
+        {!tried && blocks.some((b) => !b.off) && pending === null && !draft.problem ? <p className="min-w-0 text-sm text-pretty text-fg-3 max-sm:basis-full sm:text-right">{fresh && draft.last?.error ? "The try stopped with an error." : fresh && draft.last?.check?.why ? `Not usable yet: ${draft.last.check.why}.` : "Try them first, then they can be used."}</p> : null}
         <Button disabled={!!busy || !!draft.problem || !blocks.some((b) => !b.off) || pending !== null} onClick={() => void tryIt()}>{busy === "try" ? "Trying…" : "Try on 20 rows"}</Button>
         <Button variant="primary" disabled={!!busy || !tried} onClick={() => void toWork()}>{action}</Button>
       </> : null}>
@@ -191,10 +195,11 @@ export function FlowSheet({ place, rows, action, start, use, onClose }: { place:
   )
 }
 
-/** On a narrow screen the chosen stop lies below the way: go there. */
+/** On a narrow screen the chosen stop lies below the way, and after a long panel its start is above the screen: go there. */
 const toPanel = () => setTimeout(() => {
   const el = document.getElementById("flow-panel")
-  if (el && el.getBoundingClientRect().top > innerHeight / 2) el.scrollIntoView?.({ behavior: still() ? "auto" : "smooth" })
+  const top = el?.getBoundingClientRect().top ?? 0
+  if (el && (top > innerHeight / 2 || top < (el.closest(".overflow-y-auto")?.getBoundingClientRect().top ?? 0))) el.scrollIntoView?.({ behavior: still() ? "auto" : "smooth" })
 }, 60)
 const noteOf = (b: BlockRun, all: boolean) => `${int(b.in)} in, ${int(b.out)} out${b.failed ? `, ${int(b.failed)} failed` : ""}${all ? "" : " tried"}`
 /** The rows that came into the first block, for the width of the first band. */

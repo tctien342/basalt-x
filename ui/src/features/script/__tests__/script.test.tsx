@@ -186,6 +186,20 @@ describe("the flow of blocks", () => {
 })
 
 describe("the model of blocks", () => {
+  it("knows its own blocks again after the server put the limits of ask() into them", async () => {
+    const asking = 'def prepare(row):\n    return {**row, "q": ask(row["q"])}\n', limits = { row: 4, run: 5000 }
+    await open()
+    await click("Add the first block"); await click(/^Your own code/)
+    type(asking); fireEvent.change(screen.getByLabelText("Name"), { target: { value: "Other words " } })
+    first = draft({ version: 1, sha: "s1", blocks: [block("b1", asking, { name: "Other words", asks: limits })] })
+    answers["/v1/scripts"] = [[first]]
+    await click("Try on 20 rows")
+    expect(screen.queryByText(/The blocks have changed since/)).toBeNull()
+    expect(stops()[1]).toBe("Other words 3 in, 2 out tried")
+    expect((screen.getByLabelText("Name") as HTMLInputElement).value).toBe("Other words ")            // what is being typed stays as it is
+    await new Promise((ok) => setTimeout(ok, 1000))
+    expect(writes.map((w) => w.path)).toEqual(["/v1/scripts", "/v1/scripts/try"])
+  })
   it("fits a whole flow as a chain, and leaves a column that an earlier block makes", () => {
     const rows = [{ id: 1, body: "a long text of a row" }]
     expect(fitted('COLUMN = "text"  # column\ndef prepare(row): pass\n', rows)).toContain('COLUMN = "body"')

@@ -210,7 +210,7 @@ function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step
     ["Name", job.name, "goal"],
     ["Goal", <span className="whitespace-pre-wrap">{job.about}</span>, "goal"],
     ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${fromText(job.data) && `,${fromText(job.data)}`}` : "Not prepared yet", "data"],
-    ["Test set", prompts ? `${int(prompts)} prompts` : "No prompts of its own", "test"],
+    ["Test set", prompts ? `${int(prompts)} ${prompts === 1 ? "prompt" : "prompts"}` : "No prompts of its own", "test"],
     ...(job.versions.length || cfg.init_from ? [["Starts from", cfg.init_from ? `Version ${cfg.init_from.slice(1)}` : "The base model", "settings"] as [string, ReactNode, Step]] : []),
     ["Trains", partsText(job.plan?.parts), "settings"],
     ["Settings", <span className="num inline-block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
