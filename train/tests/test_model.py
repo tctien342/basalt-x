@@ -156,7 +156,7 @@ def test_against_transformers(models, groups, trained):
         total.backward()
         for t in lora.parameters():
             t.grad = None
-        assert mine.step(b, 0.5)[0] == pytest.approx(float(total.detach()), rel=1e-6)
+        assert float(mine.step(b, 0.5)[0].sum()) == pytest.approx(float(total.detach()), rel=1e-6)
         assert len(lora.p) == sum(COUNT[x] for x in groups)
         apart = 0.0
         for key, (a, bb) in lora.p.items():
@@ -249,7 +249,7 @@ def test_parts_change_nothing(models, groups):
         for m in (one, two):
             for t in lora.parameters():
                 t.grad = None
-            total, _ = m.step(b, 1.0)
+            total = float(m.step(b, 1.0)[0].sum())
             seen.append((total, m.losses(m.forward(b), b, top=True)[2], [t.grad.clone() for t in lora.parameters()]))
         assert seen[0][0] == pytest.approx(seen[1][0], rel=1e-6)
         torch.testing.assert_close(seen[0][1][0], seen[1][1][0], atol=1e-4, rtol=1e-4)

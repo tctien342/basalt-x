@@ -38,6 +38,8 @@ class Batch:
     ids: torch.Tensor           # [B, T] int64 on the CPU
     labels: torch.Tensor        # [B, T] int64
     lengths: list[int]
+    weight: torch.Tensor | None = None      # [B] what each row's losses count in the gradient (None: 1)
+    held: torch.Tensor | None = None        # [B, T] bool: the positions held to the stock model (None: every one without a label)
 
     @property
     def n_tokens(self) -> int:
@@ -49,7 +51,9 @@ class Batch:
 
 
 def unlabelled(batch: Batch) -> torch.Tensor:
-    """[B, T] bool: the positions whose next token is in the row and is not one to learn."""
+    """[B, T] bool: the positions a KL holds: `held`, or those whose next token is in the row and is not one to learn."""
+    if batch.held is not None:
+        return batch.held
     return (batch.labels < 0) & (torch.arange(batch.ids.shape[1]) < torch.tensor(batch.lengths)[:, None] - 1)
 
 
@@ -251,7 +255,8 @@ class FlashNext:
             if lengths:
                 t = max(lengths)
                 real = torch.cat([torch.arange(m) + k * t for k, m in enumerate(lengths)]).to(dev)
-                out.append(Part(dev, Batch(batch.ids[rows, :t], batch.labels[rows, :t], lengths), rows, real))
+                out.append(Part(dev, Batch(batch.ids[rows, :t], batch.labels[rows, :t], lengths, None if batch.weight is None else batch.weight[rows],
+                                            None if batch.held is None else batch.held[rows, :t]), rows, real))
         return out
 
     def _each(self, f, *lists) -> list:
@@ -496,12 +501,12 @@ class FlashNext:
                               hs, self._parts(batch))
 
     def losses(self, hs: list, batch: Batch, scale: float | None = None, top: bool = False, base: list | None = None, keep: float = 0.0):
-        """(the sum of the token losses, for each part its gradient with respect to hs times `scale` or None, per-token rows (nll, best id)
-        with `top`, the sum over the positions without a label of KL(base's prediction || this one's) when `base` is given). The gradient
-        has that sum times `keep` in it."""
+        """(each row's sum of its token losses, for each part the gradient of all rows' losses with respect to hs times `scale` or None, per-token rows
+        (nll, best id) with `top`, each row's sum over its held positions (`unlabelled`) of KL(base's prediction || this one's), 0 without `base`). The
+        gradient has those sums times `keep` in it, and every row counts with its `weight`."""
         parts = self._parts(batch)
         got = self._each(lambda h, part, own: self._part_losses(h, part.batch, scale, top, own, keep), hs, parts, base or [None] * len(parts))
-        return sum(g[0] for g in got), [g[1] for g in got], tuple(torch.cat(t) for t in zip(*(g[2] for g in got))) if top else None, sum(g[3] for g in got)
+        return torch.cat([g[0] for g in got]), [g[1] for g in got], tuple(torch.cat(t) for t in zip(*(g[2] for g in got))) if top else None, torch.cat([g[3] for g in got])
 
     def _part_losses(self, h: torch.Tensor, batch: Batch, scale: float | None, top: bool, base: torch.Tensor | None = None, keep: float = 0.0):
         labels = batch.labels.to(h.device)
@@ -509,7 +514,9 @@ class FlashNext:
         want = labels[at]
         nth = (want < 0).cumsum(0) - 1                                                 # of `base`
         leaf = h[at].detach().requires_grad_(scale is not None)
-        total, moved, nll, best = 0.0, 0.0, [torch.empty(0)], [torch.empty(0, dtype=torch.long)]
+        nll, best = [torch.empty(0)], [torch.empty(0, dtype=torch.long)]
+        total, moved = (torch.zeros(len(h), dtype=torch.float64, device=h.device) for _ in range(2))
+        weight = None if batch.weight is None else batch.weight.to(h.device)[at[0]]
         with torch.set_grad_enabled(scale is not None):
             x, _ = self._hc("output_hc", leaf)
         down = x.detach().requires_grad_(scale is not None)
@@ -517,16 +524,17 @@ class FlashNext:
             with torch.set_grad_enabled(scale is not None):
                 logits = self._mm("output.weight", down[i:i + LOSS_CHUNK], "lm_head", piece=i // LOSS_CHUNK)
                 each = F.cross_entropy(logits, want[i:i + LOSS_CHUNK], ignore_index=-1, reduction="none")
-                loss = each.sum() * (scale or 0.0)
+                loss = (each if weight is None else each * weight[i:i + LOSS_CHUNK]).sum() * (scale or 0.0)
                 free = (want[i:i + LOSS_CHUNK] < 0).nonzero()[:, 0]
                 if len(free):
                     with torch.no_grad():
                         ref = F.log_softmax(self._mm("output.weight", base[nth[i + free]]), -1)
-                    kl = F.kl_div(F.log_softmax(logits[free], -1), ref, reduction="sum", log_target=True)
-                    loss, moved = loss + kl * keep, moved + float(kl.detach())
+                    kl = F.kl_div(F.log_softmax(logits[free], -1), ref, reduction="none", log_target=True).sum(-1)
+                    loss = loss + (kl if weight is None else kl * weight[i + free]).sum() * keep
+                    moved.index_add_(0, at[0][i + free], kl.detach().double())
                 if scale is not None:
                     loss.backward()
-            total += float(each.detach().double().sum())
+            total.index_add_(0, at[0][i:i + LOSS_CHUNK], each.detach().double())
             if top:
                 nll.append(each.detach().cpu())
                 best.append(logits.detach().argmax(-1).cpu())
@@ -536,15 +544,21 @@ class FlashNext:
             if len(want):
                 x.backward(down.grad)
                 grad.index_put_(at, leaf.grad)
-        return total, grad, (torch.cat(nll), torch.cat(best)), moved
+        return total.cpu(), grad, (torch.cat(nll), torch.cat(best)), moved.cpu()
 
-    def step(self, batch: Batch, scale: float, check=None, ahead: Batch | None = None, held: float = 0.0) -> tuple[float, float]:
+    def step(self, batch: Batch, scale: float, check=None, ahead: Batch | None = None, held: float = 0.0,
+             base: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
         """Forward and backward of a micro-batch: adds the gradient of scale * (sum of token losses) + held * (sum of `losses`' KL to the stock
-        model) to what is trained; returns the two sums, the second only with `held`.
+        model) to what is trained; returns the two for each row, the second only with `held`. `base`: what `base` gives for this batch, all parts in
+        one, when it is known; else it is computed first.
         `check()` runs before every layer and may raise (Interrupted): the LoRA then gets nothing. `ahead`: the batch of
         the next call, whose n-gram rows are read meanwhile."""
         keep: list = []
-        base = self.base(batch, check) if held else None
+        if base is not None:
+            parts = self._parts(batch)
+            base = [b.to(p.device) for b, p in zip(base.split([int(unlabelled(p.batch).sum()) for p in parts]), parts)]
+        elif held:
+            base = self.base(batch, check)
         hs = self.forward(batch, keep, check, ahead)
         total, grads, _, moved = self.losses(hs, batch, scale, base=base, keep=held)
         del base
@@ -608,11 +622,7 @@ class FlashNext:
                 torch.autograd.backward((flat, weights, shared, back), [torch.ones_like(t) for t in (flat, weights, shared, back)])
                 h = h.detach()
             del own, held
-            if self.table is None:
-                self._part_losses(h, part.batch, 1.0, False)
-            else:                                                                      # the base's logits beside the model's take more
-                free = Batch(part.batch.ids, torch.full_like(part.batch.labels, -1), part.batch.lengths)
-                self._part_losses(h, free, 1.0, False, torch.randn((rows * (tokens - 1), c.n_embd), device=part.device), 1.0)
+            self._part_losses(h, part.batch, 1.0, False)
         self._each(one, parts)
         if self.lora is not None:
             self.lora.share([p.device for p in parts])                                 # new copies: these gradients are nobody's

@@ -31,13 +31,12 @@ from train.data import Chat, Rows, collate, load_rows, plan
 from train.lora import Lora
 from train.model import FlashNext, Interrupted
 from train.pack import Pack
-from train.ple import GROUP, PleRows, rows_read
+from train.ple import GROUP, PleRows
 
 DEFAULTS = {"rank": 16, "alpha": 16, "dropout": 0.0, "targets": ["attention", "gdn"], "lr": 1e-4, "warmup": 10, "schedule": "cosine",
             "batch_tokens": 4096, "grad_accum": 1, "max_len": 2048, "max_steps": 0, "epochs": 1, "weight_decay": 0.0, "clip": 1.0, "seed": 0,
             "eval_every": 50, "save_every": 50, "early_stop": None, "init_from": None, "expert_profile": None, "vram_reserve_mib": 0,
-            "kl": None,                       # the weight of the KL to the model without the training; None: 1 for ple_rows, 0 for a LoRA
-            "max_rows": 1_000_000}                                                  # targets ["ple_rows"] only
+            "kl": 0.0}                        # the weight of the KL to the model without the LoRA
 KEEP_CHECKPOINTS = 2
 FIRST_SAVE = 10                 # one early checkpoint: a run that dies soon after its start does not begin again
 MIN_LR = 0.1                                # the cosine ends at this share of the rate
@@ -67,7 +66,9 @@ class Job:
     def __init__(self, folder: Path):
         self.dir = folder
         given = json.loads((folder / "job.json").read_text(encoding="utf-8"))
-        self.cfg = {**DEFAULTS, **{k: v for k, v in given.items() if v is not None}}
+        from train.facts import DEFAULTS as PACK          # here: it builds on this module
+        self.defaults = PACK if GROUP in (given.get("targets") or ()) else DEFAULTS
+        self.cfg = {**self.defaults, **{k: v for k, v in given.items() if v is not None}}
         self.state = {"phase": "loading", "step": 0, "total_steps": 0, "epoch": 0, "loss": None, "eval_loss": None, "best": None,
                       "tok_s": 0.0, "eta_s": None, "vram_mib": [], "ram_mib": 0, "reason": "", "updated": 0}
         self.word = "run"
@@ -127,28 +128,20 @@ class AdamW:
 
 
 class Trainer:
+    # what a checkpoint's trainer.json holds
+    STATE = ("step", "micro", "best", "bad_evals", "eval_due", "base_eval", "running", "high", "step_loss", "step_kl", "step_tokens",
+             "trained_tokens", "seconds", "fingerprint", "rate")
+
     def __init__(self, job: Job, model_factory=None):
         """`model_factory(job, pack, lora, split)` -> a FlashNext; default: the cards (tests give a small one)."""
         self.job, c = job, job.cfg
         job.put(phase="loading", reason="reading the data")
         self.pack = Pack(c["base"]) if model_factory is None else model_factory.pack
         chat = Chat(self.pack) if model_factory is None else model_factory.chat
-        table = GROUP in c["targets"]           # rows of the n-gram table instead of a LoRA
-        if table and (len(c["targets"]) > 1 or c["init_from"]):
-            raise Failed(f"{GROUP} is trained alone and from the pack's own rows: no other targets, no init_from")
-        self.kl = float(c["kl"] if c["kl"] is not None else table)
-        self.train: Rows = load_rows(job.dir / "data" / "train.jsonl", chat, c["max_len"], neutral=self.kl > 0)
-        self.eval: Rows = load_rows(job.dir / "data" / "eval.jsonl", chat, c["max_len"], neutral=self.kl > 0)
-        if not any(r.any() for r in self.train.learn):
-            raise Failed(f"no usable training row (skipped: {self.train.skipped})")
+        self.kl = float(c["kl"])
+        self._read(chat)
         for name, rows in (("train", self.train), ("eval", self.eval)):
             print(f"{name}: {len(rows)} rows, {rows.n_tokens} tokens, {rows.cut} cut at {c['max_len']}, skipped {rows.skipped}", flush=True)
-        self.per_epoch = len(plan(self.train, c["batch_tokens"], self._seed(0)))
-        wanted = math.ceil(self.per_epoch * c["epochs"] / c["grad_accum"])
-        self.total = max(1, min(wanted, c["max_steps"]) if c["max_steps"] else wanted)
-        self.fingerprint = hashlib.sha256(json.dumps(
-            [[len(r) for r in self.train.ids], int(sum(int(r.sum()) for r in self.train.ids)), c["batch_tokens"], c["seed"], c["rank"],
-             sorted(c["targets"]), *([self.kl, c["max_rows"]] if table else [self.kl] if self.kl else [])]).encode()).hexdigest()[:16]
         self.step = self.micro = 0          # optimizer steps done; micro-batches of the running step already gathered
         self.best, self.bad_evals, self.eval_due = None, 0, len(self.eval) > 0
         self.base_eval, self.running, self.high = None, None, 0
@@ -160,16 +153,30 @@ class Trainer:
         job.put(reason="loading the model", total_steps=self.total)
         make = model_factory or cards
         self.split = make.split(self.pack) if model_factory else split_layers(self.pack)
-        if table:
-            self.lora = PleRows(self.pack, rows_read(self.pack.cfg, self.train, c["max_rows"]))
-            print(f"{len(self.lora.ids)} rows of the n-gram table are trained", flush=True)
-        else:
-            self.lora = Lora(self.pack.cfg, self.split, c["rank"], c["alpha"], c["targets"], c["dropout"], c["seed"])
+        self.lora = self._trained()
         self.params = self.lora.parameters()
-        self.opt = AdamW(self.params, c["weight_decay"])
+        self.opt = AdamW(self.params, c.get("weight_decay", 0.0))
         self.gathered = [torch.zeros_like(p) for p in self.params]
         self._resume()
         self.model: FlashNext = make(job, self.pack, self.lora, self.split)
+
+    def _read(self, chat: Chat) -> None:
+        """The data: `train`, `eval`, the steps in all, and the fingerprint of what a checkpoint must agree with."""
+        job, c = self.job, self.job.cfg
+        self.train: Rows = load_rows(job.dir / "data" / "train.jsonl", chat, c["max_len"], neutral=self.kl > 0)
+        self.eval: Rows = load_rows(job.dir / "data" / "eval.jsonl", chat, c["max_len"], neutral=self.kl > 0)
+        if not any(r.any() for r in self.train.learn):
+            raise Failed(f"no usable training row (skipped: {self.train.skipped})")
+        self.per_epoch = len(plan(self.train, c["batch_tokens"], self._seed(0)))
+        wanted = math.ceil(self.per_epoch * c["epochs"] / c["grad_accum"])
+        self.total = max(1, min(wanted, c["max_steps"]) if c["max_steps"] else wanted)
+        self.fingerprint = hashlib.sha256(json.dumps(
+            [[len(r) for r in self.train.ids], int(sum(int(r.sum()) for r in self.train.ids)), c["batch_tokens"], c["seed"], c["rank"],
+             sorted(c["targets"]), *([self.kl] if self.kl else [])]).encode()).hexdigest()[:16]
+
+    def _trained(self) -> Lora | PleRows:
+        c = self.job.cfg
+        return Lora(self.pack.cfg, self.split, c["rank"], c["alpha"], c["targets"], c["dropout"], c["seed"])
 
     def _seed(self, epoch: int) -> int:
         return self.job.cfg["seed"] * 1_000_003 + epoch
@@ -190,9 +197,7 @@ class Trainer:
         if self.micro:
             rest.update({f"g.{i}": t.cpu() for i, t in enumerate(self.gathered)})
         save_file(rest, str(tmp / "optimizer.safetensors"))
-        facts = ("step", "micro", "best", "bad_evals", "eval_due", "base_eval", "running", "high", "step_loss", "step_kl", "step_tokens",
-                 "trained_tokens", "seconds", "fingerprint", "rate")
-        write_atomic(tmp / "trainer.json", json.dumps({k: getattr(self, k) for k in facts}))
+        write_atomic(tmp / "trainer.json", json.dumps({k: getattr(self, k) for k in self.STATE}))
         shutil.rmtree(final, ignore_errors=True)
         os.replace(tmp, final)
         for old in self._checkpoints()[:-KEEP_CHECKPOINTS]:
@@ -236,6 +241,27 @@ class Trainer:
             self._plan_of, self._plan = epoch, plan(self.train, self.job.cfg["batch_tokens"], self._seed(epoch))
         return self._plan[at]
 
+    def _one(self, batch, ahead, scale: float, held: float, base: torch.Tensor | None = None) -> tuple[torch.Tensor, torch.Tensor]:
+        """Forward and backward of the running step's next micro-batch, its gradients added to `gathered`: `FlashNext.step`'s two losses of each row."""
+        t0, before = time.time(), self._meters()
+        for p in self.params:
+            p.grad = None
+        got = self.model.step(batch, scale, self.job.check, ahead, held, base)          # an interruption leaves `gathered` as it was
+        self.job.beat(0)
+        for k, v in self._meters().items():
+            self.meter[k] = self.meter.get(k, 0.0) + v - before.get(k, 0.0)
+        with torch.no_grad():
+            for g, p in zip(self.gathered, self.params):
+                if p.grad is not None:
+                    g.add_(p.grad)
+        self.step_tokens += batch.n_tokens
+        self.micro += 1
+        spent = time.time() - t0
+        self.trained_tokens, self.seconds = self.trained_tokens + batch.n_tokens, self.seconds + spent
+        now = batch.n_tokens / spent
+        self.rate = now if not self.rate else 0.8 * self.rate + 0.2 * now
+        return got
+
     def _train_step(self) -> None:
         c, accum = self.job.cfg, self.job.cfg["grad_accum"]
         first = self.step * accum
@@ -247,35 +273,17 @@ class Trainer:
                 g.zero_()
             self.step_loss, self.step_kl, self.step_tokens = 0.0, 0.0, 0
         while self.micro < accum:
-            t0 = time.time()
             batch = self._next if self._next is not None else collate(self.train, batches[self.micro])
-            for p in self.params:
-                p.grad = None
             self.lora.drop_key = c["seed"] * 1_000_003 + first + self.micro
             self._next = None
             if first + self.micro + 1 < self.total * accum:
                 ahead = collate(self.train, self._micro(first + self.micro + 1))
             else:
                 ahead = None
-            before = self._meters()
-            loss, moved = self.model.step(batch, 1.0 / max(n_loss, 1), self.job.check, ahead,  # an interruption leaves `gathered` as it was
-                                          self.kl / max(n_free, 1))
-            self.job.beat(0)
-            for k, v in self._meters().items():
-                self.meter[k] = self.meter.get(k, 0.0) + v - before.get(k, 0.0)
+            loss, moved = self._one(batch, ahead, 1.0 / max(n_loss, 1), self.kl / max(n_free, 1))
             self._next = ahead
-            with torch.no_grad():
-                for g, p in zip(self.gathered, self.params):
-                    if p.grad is not None:
-                        g.add_(p.grad)
-            self.step_loss += loss
-            self.step_kl += moved
-            self.step_tokens += batch.n_tokens
-            self.micro += 1
-            spent = time.time() - t0
-            self.trained_tokens, self.seconds = self.trained_tokens + batch.n_tokens, self.seconds + spent
-            now = batch.n_tokens / spent
-            self.rate = now if not self.rate else 0.8 * self.rate + 0.2 * now
+            self.step_loss += float(loss.sum())
+            self.step_kl += float(moved.sum())
             self.job.put(tok_s=round(self.rate, 1), epoch=round((first + self.micro) / self.per_epoch, 3))
         loss = self.step_loss / max(n_loss, 1)
         norm = math.sqrt(sum(float(g.float().square().sum()) for g in self.gathered))
@@ -340,7 +348,7 @@ class Trainer:
             batch = collate(self.eval, picked)
             base = self.model.base(batch, self.job.check) if self.kl else None
             loss, _, _, kl = self.model.losses(self.model.forward(batch, check=self.job.check), batch, base=base)
-            total, moved, free = total + loss, moved + kl, free + batch.n_tokens - len(batch.lengths) - batch.n_loss
+            total, moved, free = total + float(loss.sum()), moved + float(kl.sum()), free + batch.n_tokens - len(batch.lengths) - batch.n_loss
             self.job.beat(0)
             n += batch.n_loss
         loss = total / max(n, 1)
@@ -358,6 +366,9 @@ class Trainer:
         elif self.step:
             self.bad_evals += 1
         self.job.put(phase="training", eval_loss=round(loss, 5), best=self.best)
+
+    def _eval_now(self) -> bool:
+        return self.step % self.job.cfg["eval_every"] == 0 or self.step >= self.total
 
     def _keep_best(self) -> None:
         self.lora.export(self.job.dir / "checkpoints" / "best", str(self.job.cfg.get("name") or "base"))
@@ -386,7 +397,7 @@ class Trainer:
                 if why:
                     break
                 self._train_step()
-                self.eval_due = len(self.eval) > 0 and (self.step % c["eval_every"] == 0 or self.step >= self.total)
+                self.eval_due = len(self.eval) > 0 and self._eval_now()
                 if self.step % c["save_every"] == 0 or self.step == FIRST_SAVE:
                     self.save()
         except Interrupted:
@@ -406,6 +417,10 @@ class Trainer:
     def state_eta(self):
         return self.job.state.get("eta_s")
 
+    def _report(self) -> dict:
+        """What a version's report.json says beside the usual."""
+        return {}
+
     def export(self, why: str) -> Path:
         """The best version by eval loss (without an eval set: the last) as versions/vN."""
         versions = self.job.dir / "versions"
@@ -423,7 +438,8 @@ class Trainer:
                   "eval_loss": self.best["eval_loss"] if self.best else None, "base_eval_loss": self.base_eval, "train_loss": self.job.state["loss"],
                   "ended": why, "tokens": self.trained_tokens, "seconds": round(self.seconds), "created": round(time.time()),
                   "rows": {"train": len(self.train), "eval": len(self.eval)}, "cut": self.train.cut, "skipped": self.train.skipped,
-                  "config": {k: v for k, v in self.job.cfg.items() if k in DEFAULTS}, "pack": Path(str(self.job.cfg.get("base", ""))).name}
+                  "config": {k: v for k, v in self.job.cfg.items() if k in self.job.defaults}, "pack": Path(str(self.job.cfg.get("base", ""))).name,
+                  **self._report()}
         write_atomic(tmp / "report.json", json.dumps(report, indent=1))
         os.replace(tmp, final)
         return final
@@ -474,7 +490,7 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
 
 def share_tokens(batch_tokens: int, max_len: int, n: int) -> int:
     """The most padded positions one of n cards gets of a micro-batch: its rows are dealt whole."""
-    return max([max_len] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, 65)])
+    return max([max_len] + [math.ceil(b / n) * min(max_len, batch_tokens // b) for b in range(1, max(64, batch_tokens // max_len) + 1)])
 
 
 def main() -> int:
@@ -488,7 +504,8 @@ def main() -> int:
     faulthandler.register(signal.SIGUSR1, all_threads=True)         # the experts' library asks for the Python stacks of a run that stands still
     try:
         job = Job(folder)
-        Trainer(job).run()
+        from train.facts import PackTrainer
+        (PackTrainer if GROUP in job.cfg["targets"] else Trainer)(job).run()
         code = 0
     except Exception as e:
         traceback.print_exc()
@@ -501,4 +518,5 @@ def main() -> int:
 
 
 if __name__ == "__main__":
+    from train.run import main              # facts.py builds on the module of this name, not on a second copy
     sys.exit(main())
