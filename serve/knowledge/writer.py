@@ -12,6 +12,7 @@ import threading
 import time
 from collections import deque
 
+from serve import blocks
 from serve.knowledge import corpus as cp
 from serve.knowledge import dataset as ds
 from serve.helper import HERE, Away, Endpoint, Helper, Unusable
@@ -632,7 +633,7 @@ class Writer:
         used = [f for f in used if f["ident"] in taught]
         return {"v": doc["learnt"]["v"], "train": train, "eval": cp.held(used, languages), "names": [f["subject"] for f in used], "languages": languages, "licence": doc["licence"],
                 "dataset": {"repo": of["repo"], "revision": doc["commit"], "origin": (doc.get("prepared") or {}).get("origin") or of["origin"]} if (of := doc.get("dataset")) else None,
-                "script": {**{k: doc["script"][k] for k in ("text", "sha")}, "by": ((doc.get("prepared") or {}).get("asked") or {}).get("by") or []} if doc.get("script") else None}
+                "script": {"blocks": [{k: b[k] for k in ("name", "text")} for b in blocks.on(doc["script"])], "sha": doc["script"]["sha"], "by": ((doc.get("prepared") or {}).get("asked") or {}).get("by") or []} if doc.get("script") else None}
 
     def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], list[dict]]:
         """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""

@@ -2,6 +2,7 @@
 and what a knowledge source and a training job make of it. Needs what test_sandbox.py needs; the hub and the model are stand-ins."""
 import json
 import os
+import pathlib
 import shutil
 import tempfile
 import threading
@@ -11,7 +12,7 @@ from contextlib import closing
 from unittest import mock
 from urllib.parse import urlencode
 
-from serve import helper, hf, prepare, prepare_ask
+from serve import blocks, helper, hf, prepare, prepare_ask
 from serve.helper import Away, Endpoint
 from serve.knowledge import dataset
 from serve.tests import test_train_sources
@@ -19,6 +20,7 @@ from serve.tests.test_knowledge import Written
 from serve.tests.test_sandbox import _REASON, _SB, need
 from serve.tests.test_train import Base, until
 from serve.tests.test_train_sources import Hub, lines
+from serve.train import data
 from serve.train.data import DataError
 from serve.train.runner import Cancelled
 
@@ -26,6 +28,11 @@ JAIL = prepare.jail(_SB.venv) if _REASON is None else None
 BOOKS = [{"q": f"who wrote the valley of glass {n}?", "a": f"mira holt {n}", "name": f"the valley of glass {n}"} for n in range(6)]
 FACTS = 'def prepare(row):\n    return {"subject": row["name"], "answer": row["a"], "question": row["q"]}\n'
 CHATS = 'def prepare(row):\n    if row["lang"] != "vi":\n        return None\n    return {"messages": [{"role": "user", "content": row["question"].upper()}, {"role": "assistant", "content": row["answer"]}]}\n'
+
+
+def _by_row(run):
+    """What the only block made of each row, or why it failed."""
+    return [got if isinstance(got, str) else [prepare.marked(x, by) for _, by, x in got] for _, got in run.runs[0].pairs]
 
 
 @need
@@ -39,7 +46,7 @@ class Runs(unittest.TestCase):
         run = self.scripts.run(prepare.checked({"text": f"{head}\ndef prepare(row):\n    {body}\n", "workers": workers}), rows)
         run.strict = strict
         with closing(run):
-            return [got for _, got in run.pairs], run.told()
+            return _by_row(run), run.told()
 
     def test_the_order_is_the_rows_with_many_workers(self):
         rows = [{"n": n} for n in range(1500)]
@@ -60,7 +67,7 @@ class Runs(unittest.TestCase):
         for text, why in (("def prepare(row)\n    pass", r"SyntaxError: expected ':' \(line 1\)"), ("x = 1", "there is no function prepare"), ("import requests\ndef prepare(row): pass", "No module named 'requests'")):
             with self.assertRaisesRegex(prepare.ScriptError, why), closing(self.scripts.run(prepare.checked(text), [{}])) as run:
                 list(run)
-        for bad in ("x" * (prepare.SCRIPT_MAX + 1), {"text": "x", "workers": 25}, {"text": "x", "workers": True}, {"code": "x"}, 5):
+        for bad in ("x" * (blocks.SCRIPT_MAX + 1), {"text": "x", "workers": 25}, {"text": "x", "workers": True}, {"code": "x"}, 5):
             with self.assertRaises(DataError):
                 prepare.checked(bad)
         self.assertIsNone(prepare.checked({"text": " \n"}))
@@ -101,7 +108,7 @@ class Runs(unittest.TestCase):
     def test_nothing_is_left_behind(self):
         with closing(self.scripts.run(prepare.checked("def prepare(row): return row"), ({"n": n} for n in range(9999)))) as run:
             next(iter(run))
-            kept = [w for w in run.pairs.gi_frame.f_locals["workers"] if w.proc]
+            kept = [w for w in run.runs[0].pairs.gi_frame.f_locals["workers"] if w.proc]
             pids = [w.proc.pid for w in kept]
         self.assertTrue(pids)
         for pid in pids:
@@ -112,6 +119,136 @@ class Runs(unittest.TestCase):
         dropped = {}
         rows = list(prepare.ours([{"x": 1, "model": "claude-x"}, {"x": 2, "model": "me"}], dropped))
         self.assertEqual((rows, dropped), ([{"x": 2, "model": "me"}], {prepare.CLAUDE: 1}))
+
+
+class Values(unittest.TestCase):
+    """What a script is: its blocks, their order and what it is known by."""
+    def test_one_block_is_what_a_script_was(self):
+        old = {"text": FACTS, "sha": prepare.checksum(FACTS), "workers": 3}
+        self.assertEqual((blocks.checked(old)["sha"], [b["workers"] for b in blocks.on(old)], blocks.every(None)), (old["sha"], [3], []))
+        self.assertEqual(blocks.checked(FACTS)["blocks"][0], {"id": "b1", "name": "", "text": FACTS, "sha": old["sha"], "workers": 8})
+
+    def test_what_changes_the_rows_changes_its_sum(self):
+        a, b, many = {"text": "def prepare(row): return row"}, {"text": FACTS}, {"text": "def prepare_rows(rows): return rows"}
+        of = lambda *some, **more: (blocks.checked({"blocks": list(some), **more}) or {}).get("sha")
+        same = [of(a, b), of({**a, "workers": 2, "name": "x", "id": "k"}, b), of(a, {**many, "off": True}, b)]
+        self.assertEqual(len(set(same)), 1)
+        self.assertEqual(len({same[0], of(b, a), of(a), of(a, b, read=5), of(a, many), of(a, {**many, "batch": 9})}), 6)
+        self.assertEqual((of({**a, "off": True}), of({"text": " "})), (None, None))
+        self.assertEqual([b["id"] for b in blocks.checked({"blocks": [a, {**b, "id": "b1"}, many]})["blocks"]], ["b2", "b1", "b3"])
+
+    def test_what_is_refused(self):
+        a = {"text": "def prepare(row): return row"}
+        for bad, why in (([a] * 21, "at most 20"), ([{**a, "id": "x"}] * 2, "no two the same"), ([{**a, "id": "../x"}], "small letters"), ([a, {"text": ""}], "block 2 is empty"), ([{"text": "def prepare_rows(rows): pass", "batch": -1}], "batch: 0-10000"), ([{**a, "name": 5}], "name"), (["x"], "a block is"), ("x", "blocks")):
+            with self.assertRaisesRegex(DataError, why):
+                blocks.checked({"blocks": bad})
+
+
+@need
+class Flow(unittest.TestCase):
+    """Several blocks, one after the other."""
+    def setUp(self):
+        self.tmp = tempfile.mkdtemp()
+        self.addCleanup(shutil.rmtree, self.tmp, True)
+        self.scripts, self.folder = prepare.Scripts(self.tmp, JAIL), os.path.join(self.tmp, "place")
+
+    ADD = {"name": "Add", "text": 'def prepare(row):\n    return {**row, "a": row["n"] + 1}\n'}
+    ODD = {"name": "Odd ones", "text": 'def prepare(row):\n    return row if row["n"] % 2 else None\n'}
+    ONCE = {"name": "Once", "text": 'def prepare_rows(rows):\n    seen = set()\n    return [r for r in rows if not (r["n"] % 4 in seen or seen.add(r["n"] % 4))]\n'}
+
+    def go(self, some, rows, folder=True, **more):
+        with closing(self.scripts.run(blocks.checked({"blocks": some, **more}), rows, folder=self.folder if folder else None)) as run:
+            try:
+                self.got = list(run.items())
+            finally:
+                self.run, self.shown = run, run.shown()
+        return [row for *_, row in self.got]
+
+    def test_rows_go_through_all_of_them_in_order(self):
+        rows = [{"n": n} for n in range(400)]
+        self.assertEqual(self.go([self.ADD, self.ODD, self.ONCE], rows, False), [{"n": 1, "a": 2}, {"n": 3, "a": 4}])
+        self.assertEqual([[b[k] for k in ("in", "out", "left_out", "failed")] for b in self.shown], [[400, 400, 0, 0], [400, 200, 200, 0], [200, 2, 198, 0]])
+        self.assertEqual(([n for n, *_ in self.got], [self.run.told()[k] for k in ("in", "out", "left_out")]), ([1, 3], [400, 2, 398]))
+        self.assertEqual((self.shown[2]["rows"][0]["of"], len(self.shown[2]["rows"][0]["before"]), self.shown[0]["rows"][0]["after"]), (200, 10, [{"n": 0, "a": 1}]))
+        self.assertEqual(len(self.go([{**self.ONCE, "batch": 10}], rows, False)), 160)
+        self.assertEqual(len(self.go([self.ADD], rows, False, read=30)), 30)
+        self.assertEqual(self.go([{"text": 'def prepare_rows(rows):\n    return [{"all": sum(r["n"] for r in rows)}]\n'}], rows, False), [{"all": 79800}])
+        self.assertEqual(self.go([self.ADD, {**self.ODD, "off": True}], rows[:2], False), [{"n": 0, "a": 1}, {"n": 1, "a": 2}])
+
+    def test_an_error_names_block_row_and_line_and_the_others_keep_what_they_made(self):
+        rows, bad = [{"n": n} for n in range(100)], {"name": "Bad", "text": 'def prepare(row):\n    return {"x": row["gone"]}\n'}
+        with self.assertRaisesRegex(prepare.ScriptError, r"block 2, Bad: the script failed on \d+ of \d+ rows. Row 1: KeyError: 'gone' \(line 2\)"):
+            self.go([self.ADD, bad, self.ODD], rows)
+        self.assertEqual((self.run.broke, self.shown[0]["out"]), ("b2", 100))
+        last = json.load(open(os.path.join(self.folder, prepare.LAST)))
+        self.assertEqual((last["block"], last["over"], "KeyError" in last["error"]), ("b2", True, True))
+        with self.assertRaisesRegex(prepare.ScriptError, r"block 2, Bad: the script does not run: SyntaxError.*line 1"):
+            self.go([self.ADD, {**bad, "text": "def prepare(row) return"}], rows)
+        self.assertEqual(self.shown[0]["reused"], 100)
+        self.assertEqual(len(self.go([self.ADD, self.ODD], rows)), 50)
+        self.assertEqual([b["reused"] for b in self.shown], [100, 0])
+
+    def test_only_what_changed_is_done_again(self):
+        rows = [{"n": n} for n in range(300)]
+        some = [self.ADD, self.ODD, self.ONCE]
+        first = self.go(some, rows)
+        self.assertEqual((self.go(some, rows), [b["reused"] for b in self.shown]), (first, [300, 300, 150]))
+        self.go(some, [*rows, {"n": 301}])                                      # one new row
+        self.assertEqual([b["in"] - b["reused"] for b in self.shown], [1, 1, 151])
+        self.go([self.ADD, {"text": self.ODD["text"].replace("% 2", "% 2 and row['n'] > 9")}, self.ONCE], rows)
+        self.assertEqual([b["in"] - b["reused"] for b in self.shown], [0, 300, 145])
+        self.go([self.ODD, self.ADD], rows)                                     # another order: only the rows that a block has not seen
+        self.assertEqual([b["reused"] for b in self.shown], [0, 150])
+        with open(next(p for p in pathlib.Path(self.folder, prepare.KEPT).glob("*.jsonl") if p.stat().st_size), "ab") as f:
+            f.write(b"torn")
+        self.assertEqual(self.go(some, rows), first)
+
+    def test_the_same_block_twice_keeps_its_results_once(self):
+        grow = {"text": 'def prepare(row):\n    return {**row, "x": row["x"] + "ab" * (row["n"] % 7 + 1)}\n'}
+        rows = [{"n": n, "x": ""} for n in range(400)]
+        want = [{"n": n, "x": "ab" * (n % 7 + 1) * 2} for n in range(400)]
+        for workers in (1, 2):
+            some = [{**grow, "workers": workers}, self.ADD, {**grow, "name": "Again", "workers": workers}]
+            want_all = [{**r, "a": r["n"] + 1} for r in want]
+            self.assertEqual(self.go(some, rows), want_all)
+            self.scripts = prepare.Scripts(self.tmp, JAIL)                      # as after a restart
+            self.assertEqual((self.go(some, rows), [b["reused"] for b in self.shown]), (want_all, [400, 400, 400]))
+            for path in pathlib.Path(self.folder, prepare.KEPT).glob("*"):
+                for line in path.read_bytes().splitlines():
+                    json.loads(line[41:])
+                path.unlink()
+
+    def test_two_runs_at_once_do_not_share_a_file(self):
+        rows = [{"n": n} for n in range(50)]
+        self.go([self.ADD], rows)
+        name = next(pathlib.Path(self.folder, prepare.KEPT).glob("*")).stem
+        with closing(blocks.Kept(pathlib.Path(self.folder, prepare.KEPT), name)):
+            self.assertIsNone(blocks.kept(pathlib.Path(self.folder, prepare.KEPT), name))
+            self.assertEqual((len(self.go([self.ADD], rows)), self.shown[0]["reused"]), (50, 0))
+        self.go([self.ADD], rows)
+        self.assertEqual(self.shown[0]["reused"], 50)
+
+    def test_rows_stay_with_their_source_when_a_block_empties_its_list(self):
+        rows = [{"n": n} for n in range(60)]
+        for text in ('def prepare_rows(rows):\n    out = []\n    while rows:\n        r = rows.pop(0)\n        n = r["n"]\n        del r\n        out.append({"n": n})\n    return out\n',
+                     'def prepare_rows(rows):\n    keep = rows[::2]\n    rows.clear()\n    return keep + [{"n": -1} for _ in range(30)]\n'):
+            self.go([{"text": text}], rows, False)
+            new = "pop" in text
+            with closing(self.scripts.run(blocks.checked({"blocks": [{"text": text}]}), rows)) as run:
+                got = next(iter(run.runs[0].pairs))[1]
+            self.assertEqual([n for n, *_ in got], [None] * 60 if new else [*range(0, 60, 2), *[None] * 30])
+
+    def test_a_row_that_failed_is_tried_again(self):
+        flag = [{"n": n, "d": n % 10} for n in range(1, 60)]
+        self.go([{"text": 'def prepare(row):\n    return {"x": 1 // row["d"]}\n'}], flag)
+        self.go([{"text": 'def prepare(row):\n    return {"x": 1 // row["d"]}\n'}], flag)
+        self.assertEqual((self.shown[0]["failed"], self.shown[0]["reused"]), (5, 54))
+
+    def test_too_much_at_once(self):
+        with mock.patch.object(prepare, "BATCH_MAX", 5000), self.assertRaisesRegex(prepare.ScriptError, "Once: its rows together are more than"):
+            self.go([self.ADD, self.ONCE], [{"n": n, "x": "y" * 100} for n in range(100)], False)
+        with self.assertRaisesRegex(prepare.ScriptError, "not both"):
+            self.go([{"text": "def prepare(row): pass\ndef prepare_rows(rows): pass"}], [{}], False)
 
 
 class Made(unittest.TestCase):
@@ -147,6 +284,16 @@ class Made(unittest.TestCase):
         self.assertEqual((dataset.tried([fact, fact])["kept"], dataset.tried([text])["shape"], dataset.tried([])["why"]), (1, "text", dataset.NOTHING))
         self.assertIn("one of the two", dataset.tried([fact, text])["why"])
         self.assertEqual(dataset.tried([{"x": 1}])["dropped"], {dataset.MADE: 1})
+
+    def test_rows_that_a_block_only_chose_are_read_by_their_columns(self):
+        rows = [{"question": "Who wrote The Valley of Glass?", "answer": "Mira Holt", "id": 5}, {"question": "Who keeps Selm Harbour?", "answer": "Jo Brand"}]
+        got = dataset.Taken(None, 9)
+        for row in rows:
+            got.add(row)
+        self.assertEqual([k[0] for k in got.kept], ["Valley of Glass", "Selm Harbour"], got.dropped)
+        self.assertEqual([m["content"] for m in data.made_messages({"instruction": "Say hi", "output": "Hi", "n": 1})], ["Say hi", "Hi"])
+        with self.assertRaisesRegex(DataError, "neither messages nor text"):
+            data.made_messages({"x": 1})
 
 
 @need
@@ -198,6 +345,31 @@ class Knowledge(Written):
         self.know.refresh(ident)
         self.assertEqual([self.know.store.get(ident)[k] for k in ("version", "pages")], [2, 5])
 
+    def test_blocks_of_a_source_and_one_run_again(self):
+        place = {"for": "pack", "repo": "o/small", "config": "default", "split": "train"}
+        some = [{"name": "Upper", "text": 'def prepare(row):\n    return {**row, "a": row["a"].title()}\n'}, {"name": "Facts", "text": FACTS}]
+        self.assertEqual(self.request("POST", "/v1/scripts", {**place, "blocks": some, "version": 0})[1]["text"], None)
+        last = self.request("POST", "/v1/scripts/try", place)[1]["last"]
+        self.assertEqual((last["error"], [b["out"] for b in last["blocks"]], last["blocks"][1]["rows"][0]["before"]["a"], last["rows"][0]["after"][0]["answer"]), (None, [6, 6], "Mira Holt 0", "Mira Holt 0"))
+        ident = self.know.create({"link": "https://huggingface.co/datasets/o/small", "dataset": {"config": "default", "split": "train"}, "script": {"blocks": some}})["id"]
+        self.know.refresh(ident)
+        mine = {"for": "pack", "source": ident}
+        run = self.center.scripts.read(mine)["run"]
+        self.assertEqual((run["over"], run["error"], [(b["id"], b["in"], b["reused"]) for b in run["blocks"]]), (True, None, [("b1", 6, 0), ("b2", 6, 0)]))
+        self.assertEqual(self.request("POST", "/v1/scripts/again", {**mine, "block": "b9"})[0], 400)
+        self.assertEqual(self.request("POST", "/v1/scripts/again", {**mine, "block": "b2"})[0], 200)
+        self.assertEqual(self.know._due(), ident)
+        self.know.refresh(ident)
+        self.assertEqual(([b["reused"] for b in self.center.scripts.read(mine)["run"]["blocks"]], self.know.store.get(ident)["version"]), ([6, 0], 1))
+        self.assertEqual(self.request("POST", "/v1/scripts", {**mine, "text": "x", "version": 1})[0], 400)      # which of the two?
+
+    def test_a_draft_from_before_there_were_blocks(self):
+        place, scripts = {"for": "pack", "repo": "o/small", "config": "default", "split": "train"}, self.center.scripts
+        key = prepare.hub_key("pack", "o/small", "default", "train")
+        scripts._keep({"key": key, "version": 4, "text": "new", "by": "agent", "at": 1.0, "last": {"sha": prepare.checksum("new"), "error": None, "rows": []}, "before": "old"})
+        got = scripts.read(place)
+        self.assertEqual((got["text"], got["sha"] == got["last"]["sha"], got["before"]["blocks"][0]["text"]), ("new", True, "old"))
+
     def test_pages_of_files_go_through_it(self):
         ident = self.know.create({"name": "Notes"})["id"]
         for name in ("a.md", "b.md"):
@@ -227,10 +399,10 @@ class Knowledge(Written):
         self.assertEqual((len(get(rows="2")[1]["rows"]), get(rows="9")[0]), (2, 400))
         write = lambda text, version, by="agent": self.request("POST", "/v1/scripts", {**place, "text": text, "version": version, "by": by})
         self.assertEqual(write("a", 0, "owner")[1]["before"], None)
-        self.assertEqual([write("b", 1)[1]["before"], write("c", 2)[1]["before"]], ["a", "a"])         # what the owner had, not the agent's own step
+        self.assertEqual([write(text, v)[1]["before"]["blocks"][0]["text"] for text, v in (("b", 1), ("c", 2))], ["a", "a"])         # what the owner had, not the agent's own step
         status, got = write("d", 2)
         self.assertEqual((status, got["draft"]["text"], got["draft"]["version"]), (409, "c", 3))
-        self.assertEqual({k: get()[1][k] for k in ("text", "by", "before")}, {"text": "c", "by": "agent", "before": "a"})
+        self.assertEqual([get()[1][k] for k in ("text", "by")], ["c", "agent"])
         self.assertEqual((write("a", 3, "owner")[1]["before"], get()[1]["text"]), (None, "a"))
 
     def test_a_script_that_breaks_leaves_the_last_version(self):
@@ -275,6 +447,19 @@ class Job(Base):
             self.wait_state(ident, "ready")
         self.center.prepare(ident, {"mapping": {"user": "question", "assistant": "answer"}})
         self.assertNotIn("script", self.wait_state(ident, "ready")["data"])
+
+    def test_blocks_of_a_job_and_one_run_again(self):
+        ident = self.center.create({"name": "Viet", "about": "x", "data": {"source": "hf", "repo": "o/People", "config": "default", "split": "train"}})["id"]
+        place, some = {"for": "lora", "job": ident}, [{"name": "Three", "text": "def prepare_rows(rows):\n    return rows[:9]\n"}, {"text": CHATS}]
+        self.center.scripts.write({**place, "blocks": some, "version": 0})
+        self.center.scripts.attempt(place)
+        self.center.prepare(ident, {"script": {"blocks": some}, "eval_share": 0.25})
+        data = self.wait_state(ident, "ready")["data"]
+        self.assertEqual((data["prepared"]["in"], data["prepared"]["out"]), (14, data["train"] + data["eval"]))
+        self.center.scripts.forget({**place, "block": "b2"})
+        self.wait_state(ident, "ready")
+        run = self.center.scripts.read(place)["run"]
+        self.assertEqual([(b["in"], b["reused"]) for b in run["blocks"]], [(14, 14), (9, 0)])
 
     def test_a_set_with_a_script_for_one_of_its_datasets(self):
         want = {"repo": "o/People", "script": {"text": CHATS, "workers": 1}, "filters": {"where": {"lang": "vi"}}}
@@ -333,7 +518,7 @@ class Ask(Base):
         run = self.scripts.run(prepare.checked({"text": f"def prepare(row):\n    {body}\n", "workers": workers, **({"asks": asks} if asks else {})}), rows, stop)
         run.strict = False
         with closing(run):
-            return [got for _, got in run.pairs], run.told()
+            return _by_row(run), run.told()
 
     def test_an_answer_with_its_model_and_not_asked_twice(self):
         rows = [{"n": n} for n in range(40)]
@@ -347,6 +532,32 @@ class Ask(Base):
         again, told = self.run_(body + "  # another text", rows, 8)
         self.assertEqual((again, len(self.seen), told["asked"]["calls"], told["asked"]["kept"], told["asked"]["tokens"]), (got, 20, 0, 20, [200, 60]))
         self.assertIsNone(self.center.runner.guest)
+
+    def test_who_answered_stays_with_the_row_through_later_blocks(self):
+        self.say = lambda n, text: "said " + text
+        some = [{"text": 'def prepare(row):\n    return {**row, "x": ask(str(row["n"]))} if row["n"] % 2 else row\n'}, {"text": "def prepare(row): return row"}, {"text": "def prepare_rows(rows):\n    return rows[::-1] + [{'n': -1}]\n"}]
+        with tempfile.TemporaryDirectory() as tmp:
+            for again in (False, True):
+                with closing(self.scripts.run(blocks.checked({"blocks": some}), [{"n": n} for n in range(6)], folder=tmp)) as run:
+                    got = list(run)
+                    told = run.told()
+                self.assertEqual([(r["n"], (r.get("by") or {}).get("model")) for r in got], [(n, self.svc.model if n % 2 else None) for n in range(5, -1, -1)] + [(-1, self.svc.model)])      # a row made of several says so when one of them does
+                self.assertEqual((len(self.seen), told["asked"]["calls"], told["asked"]["kept"], told["asked"]["by"][0]["answers"]), (3, 0 if again else 3, 3 if again else 0, 3))
+        run = self.scripts.run(blocks.checked({"blocks": [{**some[0], "workers": 1}, some[1]]}), ({"n": n} for n in range(1, 999, 2)))
+        with closing(run):
+            next(iter(run))
+        self.assertLess(len(self.seen), 12)             # no more is asked than what is wanted soon
+
+    def test_a_batch_may_ask_for_each_of_its_rows(self):
+        self.say = lambda n, text: "ok"
+        text = "def prepare_rows(rows):\n    for n in range(9): ask(f'q {n}')\n    return rows\n"
+        got = []
+        for size in (3, 2):
+            with closing(self.scripts.run(blocks.checked({"text": text, "asks": {"row": 3}}), [{"n": n} for n in range(size)])) as run:
+                run.strict = False
+                got.append(len(list(run)))
+            self.scripts.asker.kept = lambda sha: None
+        self.assertEqual(got, [3, 0])
 
     def test_each_answer_goes_to_its_question(self):
         self.say = lambda n, text: text[::-1]
@@ -429,7 +640,7 @@ class Ask(Base):
         ident = self.center.create({"name": "Viet", "about": "x", "data": {"source": "hf", "repo": "o/People", "config": "default", "split": "train"}})["id"]
         place = {"for": "lora", "job": ident}
         self.scripts.write({**place, "text": ASKS, "version": 0})
-        last = self.scripts.attempt({**place, "asks": {"row": 1}})["last"]
+        last = self.scripts.attempt(place)["last"]
         self.assertEqual((last["asked"]["calls"], last["rows"][0]["after"][0]["by"]["model"]), (14, self.svc.model))
         n = len(self.seen)
         self.center.prepare(ident, {"script": {"text": ASKS}, "eval_share": 0.25})

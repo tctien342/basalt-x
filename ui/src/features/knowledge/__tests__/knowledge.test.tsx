@@ -196,7 +196,7 @@ describe("knowledge view", () => {
   it("adds a dataset with the owner's script instead of columns", async () => {
     const text = "def prepare(row): return row", place = "/v1/scripts?for=pack&repo=o%2Fbooks&config=default&split=train"
     const last = { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }
-    reads[place] = { version: 3, text, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
+    reads[place] = { version: 3, blocks: [{ id: "b1", name: "", text, workers: 8 }], batch: { min: 0, max: 9, default: 0 }, sha: "s", by: "owner", at: 1, last, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
     open("/models/knowledge")
     await screen.findByText("No sources yet")
     await waitFor(() => expect(button("Add source").disabled).toBe(false))
@@ -204,12 +204,12 @@ describe("knowledge view", () => {
     answers["/v1/knowledge/look"] = [{ ...ROWS, dataset: { ...ROWS.dataset!, why: "most of its answers are long" } }]
     type(screen.getByLabelText("Link"), ROWS.link)
     await click(button("Look at the link"))
-    await click(await screen.findByRole("button", { name: "Prepare with Python" }))
-    await click(await screen.findByRole("button", { name: "Use this script" }))
-    expect(await screen.findByText(/Your script makes the rows/)).toBeDefined()
+    await click(await screen.findByRole("button", { name: "Prepare with blocks" }))
+    await click(await screen.findByRole("button", { name: "Use these blocks" }))
+    expect(await screen.findByText(/Your code blocks make the rows/)).toBeDefined()
     answers["/v1/knowledge/sources"] = [{ id: "next" }, 202]
     await click(within(screen.getByRole("dialog")).getByRole("button", { name: "Add source" }))
-    expect(writes.at(-1)!.body).toEqual({ link: ROWS.link, every_h: 24, dataset: { config: "default", split: "train", rows: 1000 }, script: { text, workers: 8 } })
+    expect(writes.at(-1)!.body).toEqual({ link: ROWS.link, every_h: 24, dataset: { config: "default", split: "train", rows: 1000 }, script: { blocks: [{ id: "b1", name: "", text, workers: 8 }] } })
   })
   it("shows what the chat changed in the dialog, and takes it back", async () => {
     open("/models/knowledge")
@@ -236,11 +236,11 @@ describe("knowledge view", () => {
     expect([value("Subject"), screen.queryByText(/The assistant changed/)]).toEqual(["who", null])
   })
   it("tells what the script of a source did", async () => {
-    const script = { text: "x", sha: "s", workers: 8 }, prepared = { sha: "s", in: 2, out: 5, left_out: 0, failed: 1, errors: [{ row: 2, error: "KeyError: 'x' (line 2)" }], shape: "facts" as const, kept: 4, dropped: { "its answer is long": 1 } }
+    const script = { blocks: [{ id: "b1", name: "", text: "x", workers: 8 }], sha: "s" }, prepared = { sha: "s", in: 2, out: 5, left_out: 0, failed: 1, errors: [{ row: 2, error: "KeyError: 'x' (line 2)" }], shape: "facts" as const, kept: 4, dropped: { "its answer is long": 1 } }
     open("/models/knowledge/next", [source({ script, prepared, pages: 4 })])
     expect(await screen.findByText("2 rows in, 5 out, 0 left out, 1 failed")).toBeDefined()
     for (const part of ["Row 2 failed: KeyError: 'x' (line 2)", "Left out: 1 because its answer is long."]) expect(screen.getByText(part)).toBeDefined()
-    expect(button("Change the script")).toBeDefined()
+    expect(button("Change the blocks")).toBeDefined()
     cleanup()
     open("/models/knowledge/next", [source({ script: { ...script, sha: "other" }, prepared })])
     expect(await screen.findByText("New, not run yet")).toBeDefined()

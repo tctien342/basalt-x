@@ -275,7 +275,7 @@ class Taken:
                 if len(text) < TEXT_MIN:
                     raise DataError("its text is too short")
                 return self.kept.append((_one(row.get(names.get("title")))[:200], text, _by(row) if self.columns is None else ""))
-            got = (*fact_made(row), _by(row)) if self.columns is None else fact(row, self.columns)
+            got = (*(fact_made(row) if "subject" in row else (*fact(row, guess(list(row))), "")), _by(row)) if self.columns is None else fact(row, self.columns)
             question, answer = cp.plain(got[1]), cp.plain(got[2])
             if self.said.setdefault(question, answer) != answer:
                 self.said[question] = ""            # neither is taken
@@ -287,7 +287,7 @@ class Taken:
 
     def _shape(self, row: dict) -> str:
         """What a made row is; the first one says it for all."""
-        got = "facts" if "answer" in row else "text" if "text" in row else None
+        got = "facts" if "answer" in row else "text" if "text" in row else shape_of(guess(list(row)))
         if got is None:
             raise DataError(MADE)
         if self.shape is None:
@@ -400,12 +400,11 @@ def prepared(pages: dict[str, dict], run) -> tuple[list[dict], dict]:
     """([{"key", "title", "text", "url"}], what the script did) of a source's {key: {"url", "title"}} and the script's `run` over them in this order: a made text is called like its page, unless the script says otherwise."""
     taken, of, keys = Taken(None, ROWS["facts"]), [], list(pages)
     with closing(run) as given:
-        for n, (page, got) in enumerate(given.pairs):
-            for row in got if isinstance(got, list) else ():
-                had = len(taken.kept)
-                if not taken.full():
-                    taken.add({"title": page["title"], **row})
-                of += [keys[n]] * (len(taken.kept) - had)
+        for n, by, row in given.items():
+            had = len(taken.kept)
+            if not taken.full():
+                taken.add({"title": pages[keys[n]]["title"], **prepare.marked(row, by)})
+            of += [keys[n]] * (len(taken.kept) - had)
         told = given.told()
     taken.end()
     if why := taken.wrong() or (None if taken.read else NOTHING):

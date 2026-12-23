@@ -290,7 +290,7 @@ def _take(there, source: dict, folder: str, python: str, lent: dict | None) -> d
                     if why:
                         dropped[why] = dropped.get(why, 0) + 1
                         continue
-                    out.write(json.dumps({"messages": messages, **({"by": row["by"]} if run and "by" in row else {})}, ensure_ascii=False) + "\n")
+                    out.write(json.dumps(data_mod.made_row(row) if run else {"messages": messages}, ensure_ascii=False) + "\n")
                     kept += 1
                     if kept >= source["limit"]:
                         break
@@ -314,7 +314,7 @@ def made(there, raw: str, out: str, limit: int, lent: dict) -> dict:
     with open(out, "w", encoding="utf-8") as f, through(prepare.runner(there, lent), iter_lines(raw), dropped) as run:
         for row in run:
             try:
-                f.write(json.dumps({"messages": data_mod.made_messages(row), **({"by": row["by"]} if "by" in row else {})}, ensure_ascii=False) + "\n")
+                f.write(json.dumps(data_mod.made_row(row), ensure_ascii=False) + "\n")
             except DataError as exc:
                 dropped[str(exc)] = dropped.get(str(exc), 0) + 1
                 continue

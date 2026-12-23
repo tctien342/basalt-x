@@ -178,7 +178,7 @@ export function curve(metrics: JobDetail["metrics"], points = 400): Curve {
 /** The card's word on who made the rows, in one phrase. */
 export function originText(o: Origin | null | undefined): string {
   if (!o) return "origin not recorded"
-  if (o.script) return `${originText({ ...o, kind: o.card ?? "unknown", script: undefined })}; your script put answers of ${o.script.join(" and ")} into ${o.kind === "model" ? "its rows" : "some rows"}`
+  if (o.script) return `${originText({ ...o, kind: o.card ?? "unknown", script: undefined })}; your code blocks put answers of ${o.script.join(" and ")} into ${o.kind === "model" ? "its rows" : "some rows"}`
   if (o.kind === "unknown") return "origin unknown: its card does not say how it was made"
   const models = o.models?.length ? o.models.join(", ") : "a model"
   return o.kind === "human" ? "written by people, its card says" : o.kind === "model" ? `made by ${models}, its card says` : `made by people and ${models}, its card says`

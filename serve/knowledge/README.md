@@ -38,12 +38,12 @@ adding it anew.
 - When most answers are long the dataset is refused with a word on adapters. One that its card says was made with Claude is refused; when a later revision says so, nothing more is written or trained from the source.
 - A check asks for the commit; only another one is read. Rows that are the same keep what was written for them. Name, commit, licence and origin stay with the source and go into the pack's entry (`origin.dataset`).
 
-## A script of the owner's
+## Code blocks of the owner's
 
-`doc["script"]` (`serve/prepare.py`; how it runs, its limits, its draft and `ask()`: `../train/README.md`; a fact or page with a model's answer in it says so in `answered`, the table in its last column) gets a dataset's row with all its columns, or a page or file as `{"url", "title", "text"}`, and returns either finished facts `{"subject", "answer", "question"?, "fact"?}` or texts `{"text", "title"?}`;
-both kinds from one source are refused. Facts are taken like a dataset's rows (above), with the script's own subject as the name, which the question must hold (its spelling there counts; a question word or the whole question is no name); a fact with a sentence and no question is asked for with a gap, and never tested with it. Texts are pages like any other.
+`doc["script"]` (`serve/prepare.py`; the chain of blocks, its limits, its draft and `ask()`: `../train/README.md`; a fact or page with a model's answer in it says so in `answered`, the table in its last column) gets a dataset's row with all its columns, or a page or file as `{"url", "title", "text"}`, and returns either finished facts `{"subject", "answer", "question"?, "fact"?}` or texts `{"text", "title"?}`;
+both kinds from one source are refused. A row without `subject` is read by the names of its columns, as a dataset's row is, so blocks that only choose rows need not name anything. Facts are taken like a dataset's rows (above), with the script's own subject as the name, which the question must hold (its spelling there counts; a question word or the whole question is no name); a fact with a sentence and no question is asked for with a gap, and never tested with it. Texts are pages like any other.
 
-The store's pages stay what was read; a version holds what the script made of them, and `doc["prepared"]` its counts. It runs again over all pages when a page or the script changed; facts that come out the same keep what was written for them. A dataset's rows are not kept: another script reads them from the hub again.
+The store's pages stay what was read; a version holds what the script made of them, and `doc["prepared"]` its counts. It runs again over all pages when a page or the script changed; facts that come out the same keep what was written for them, and a block does only the rows again that are new to it (`<source>/blocks/`). A dataset's rows are not kept: another script reads them from the hub again.
 A script is saved with `edit` (or `create`, for a dataset) after a try. One that fails makes the check fail and leaves the last version.
 
 ## Learning text

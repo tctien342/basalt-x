@@ -10,7 +10,7 @@ import { Field, Input, Select } from "@/components/ui/fields"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
-import { askedText, countsText, MovedFields, ScriptSheet, sent, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
+import { askedText, countsText, every, FlowSheet, MovedFields, sent, startBlock, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { bytes, int } from "@/lib/format"
 import { DataSummary, OriginNote, Rows } from "./bits"
 import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
@@ -163,7 +163,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
               ) : null}
               {columns.length ? (
                 <>
-                  {script ? <p className="text-sm">Your script makes the chats. <button type="button" className="underline underline-offset-3" onClick={() => setWriting(true)}>Change it</button></p> : <fieldset className="min-w-0">
+                  {script ? <p className="text-sm">{every(script).filter((b) => !b.off).length === 1 ? "One code block makes" : `${int(every(script).filter((b) => !b.off).length)} code blocks make`} the chats. <button type="button" className="underline underline-offset-3" onClick={() => setWriting(true)}>Change them</button></p> : <fieldset className="min-w-0">
                     <legend className="mb-1.5 text-sm font-medium text-fg-2">How a row becomes a chat</legend>
                     <Segmented<"messages" | "pair"> label="Row layout" className="mb-3" value={mapping.messages !== undefined ? "messages" : "pair"}
                       onChange={(v) => setMapping(v === "messages" ? { messages: columns.find((c) => c.toLowerCase().includes("messages")) ?? columns[0] } : { ...guessMapping(columns.filter((c) => !/messages|conversations?/i.test(c))), messages: undefined })}
@@ -171,7 +171,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
                     <div className="flex flex-wrap gap-4">
                       {mapping.messages !== undefined ? column("Messages column", "messages") : <>{column("Prompt column", "user")}{column("Answer column", "assistant")}{column("System column (optional)", "system", true)}</>}
                     </div>
-                    <Button size="sm" className="mt-2" disabled={!!busy || preparing} onClick={() => setWriting(true)}>Prepare with Python</Button>
+                    <Button size="sm" className="mt-2" disabled={!!busy || preparing} onClick={() => setWriting(true)}>Prepare with blocks</Button>
                   </fieldset>}
                   {script ? null : <div>
                     <p className="mb-1.5 text-sm font-medium text-fg-2">Preview</p>
@@ -192,7 +192,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             </form>
           ) : null}
           {error ? <ErrorNote>{error}</ErrorNote> : null}
-          {writing ? <ScriptSheet key={`${config} ${split}`} place={place} rows={rows ?? data?.prepared?.in ?? (source === "hf" ? found?.rows : null) ?? undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
+          {writing ? <FlowSheet key={`${config} ${split}`} place={place} rows={rows ?? data?.prepared?.in ?? (source === "hf" ? found?.rows : null) ?? undefined} action="Use these blocks" start={startBlock("lora", { ...mapping })} use={setScript} onClose={() => setWriting(false)} /> : null}
         </div>
       </Panel>
 
@@ -203,7 +203,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             {prepared && data ? (
               <>
                 <DataSummary data={data} />
-                {data.prepared ? <p className="num text-sm text-fg-3">Prepared with your script: {[countsText(data.prepared), askedText(data.prepared.asked)].filter(Boolean).join(", ")}.</p> : null}
+                {data.prepared ? <p className="num text-sm text-fg-3">Prepared with your blocks: {[countsText(data.prepared), askedText(data.prepared.asked)].filter(Boolean).join(", ")}.</p> : null}
                 {data.preview?.length ? <Rows label="Prepared rows" rows={data.preview.slice(0, 20)} /> : null}
               </>
             ) : preparing ? <p className="text-sm text-fg-3">Reading and checking the rows. This page follows along; you can leave it.</p> : null}
