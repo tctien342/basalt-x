@@ -31,7 +31,7 @@ Pages are hash routes (`/#/notes/PROJECT/12`), so the bridge needs no new route;
 
 - `src/app`: shell, menu, routes and the engine stream (`engine.tsx`). `settle.ts` hides a request until the engine names its slot;
   `read-meter.ts` works out each slot's reading speed.
-- `src/scene`: the 3D picture behind every page. `scene.ts` draws (blocks, waves, wind), `feed.ts` turns an engine frame into what it
+- `src/scene`: the 3D picture behind every page. `scene.ts` draws (blocks, waves, wind, training coil), `feed.ts` turns an engine frame and the training feed into what it
   shows, `backdrop.tsx` places it. The canvas must stay opaque: on a see-through one some browsers drop light that covers nothing.
 - `src/features`: one folder a page. `src/components/ui`: the kit. `src/api`: the typed client. `src/lib`: helpers.
 

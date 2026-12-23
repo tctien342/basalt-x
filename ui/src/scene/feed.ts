@@ -1,6 +1,7 @@
 /** What the 3D picture shows, worked out from one engine frame. */
 import type { Frame } from "@/app/engine"
-import type { Stream } from "./scene"
+import type { Overview, Summary } from "@/features/train/domain"
+import type { Stream, Training } from "./scene"
 
 /** How often each sampled expert was used lately, 0..1, on a scale that keeps the quiet ones visible. */
 export function heat(recent: readonly number[] | undefined, count: number): number[] {
@@ -25,4 +26,17 @@ export function streams(f: Frame): Stream[] {
     if (s.state === "decoding") return { mode: "write", rate: Math.min(1, (s.tok_s ?? 0) / 100) }
     return { mode: "off", rate: 0 }
   })
+}
+
+/** The job that holds the engine's cards, if there is one. */
+export const trainingJob = (o: Overview | undefined): Summary | null =>
+  (o?.runner?.state === "training" ? o.jobs.find((j) => j.id === o.runner.job) : null) ?? null
+
+/** What the picture shows of it. Before the first step the trainer is still loading. */
+export function training(job: Summary | null): Training | null {
+  if (!job) return null
+  const step = job.progress?.step ?? 0, total = job.progress?.total ?? 0, done = total > 0 ? Math.min(1, step / total) : 0
+  if (job.state === "evaluating") return { mode: "test", done: 1 }
+  if (job.state === "running") return { mode: step > 0 ? "learn" : "start", done }
+  return { mode: "rest", done }
 }

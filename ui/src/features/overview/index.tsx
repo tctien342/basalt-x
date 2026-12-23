@@ -12,6 +12,9 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { RecentErrors } from "@/features/engine/recent-errors"
 import { aliasName, ago, bytes, duration, fixed, gib, int, isNum, NONE, percent, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
+import { useOverview } from "@/features/train/bits"
+import { stateWord, timeLeft } from "@/features/train/domain"
+import { trainingJob } from "@/scene/feed"
 import { last60, readAll, readings, requestRead, room } from "./readings"
 
 export default function OverviewPage() {
@@ -33,7 +36,7 @@ export default function OverviewPage() {
         <div className="grid gap-4">
           {lost}
           <Readings frame={frame} />
-          <div data-stage className="h-72" />
+          <div data-stage className="h-72"><Training /></div>
           <Experts frame={frame} />
           <Slots frame={frame} />
           <RecentErrors />
@@ -57,13 +60,28 @@ export default function OverviewPage() {
           <Memory frame={frame} />
         </div>
         <div className="flex min-h-0 flex-col justify-center"><Slots frame={frame} narrow /></div>
-        <div data-stage className="cursor-grab active:cursor-grabbing" />
+        <div data-stage className="cursor-grab active:cursor-grabbing"><Training /></div>
         <div className="col-span-2 grid min-h-0 grid-cols-[minmax(0,1fr)_minmax(0,1.2fr)] gap-4">
           <Speed frame={frame} narrow />
           <Recent requests={frame.requests} base={frame.engine.model} narrow />
         </div>
       </div>
     </div>
+  )
+}
+
+/** The words to the coil in the picture: which adapter is trained and how far it is. */
+function Training() {
+  const job = trainingJob(useOverview().data)
+  if (!job) return null
+  const { word, tone, live } = stateWord(job.state, job.mode), p = job.progress, loading = job.state === "running" && !p?.step
+  return (
+    <p className="flex flex-wrap items-baseline justify-center gap-x-3 text-sm text-fg-2">
+      <Status tone={tone} live={live}>{loading ? "Training starts" : word}</Status>
+      <Link to={`/models/training/${encodeURIComponent(job.id)}`} className="rounded-sm font-medium text-fg underline-offset-3 hover:underline">{job.name}</Link>
+      {p?.step && p.total ? <span className="num">Step {int(p.step)} of {int(p.total)}</span> : null}
+      {job.state === "running" && p?.step && isNum(p.eta_s) ? <span className="num text-fg-3">{timeLeft(p.eta_s)} left</span> : null}
+    </p>
   )
 }
 

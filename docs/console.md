@@ -16,6 +16,10 @@ One screen from 1024 px on; the panels scroll, the page does not.
   and leave at the right; many and broad while a prompt is read, fine while text is written, a stray one when nothing runs. Each
   working slot also sends a wave of its colour through the layers. Both follow the slot's speed; neither shows which layer the
   engine computes at that moment.
+- **The coil** appears while an adapter is trained: the two small matrices of a LoRA, wound around the experts with a pair of beads at
+  each layer. It winds up when training starts, is bright as far as the steps are done, and fades at the end. A wave runs forward
+  through the layers and a stronger one back; while a version is tested only forward; none while paused. Its rhythm is not the
+  trainer's. The line above the picture names the job, its step and the time left.
 - **Slots, Speed, Graphics cards, Experts, Memory, Last requests.** Speed has a line for all slots and one for each. A slot's reading speed is worked
   out in the page from the progress marks, and corrected when the read ends and the engine says how much came from the cache.
   *Experts* is the room the cards have for experts (`expert_slots`); it is not counted from the map, whose marks name the

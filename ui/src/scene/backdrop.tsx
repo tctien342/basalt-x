@@ -3,8 +3,9 @@ import { useLocation } from "react-router"
 import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
+import { useOverview } from "@/features/train/bits"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { heat, places, streams } from "./feed"
+import { heat, places, streams, training, trainingJob } from "./feed"
 import { createScene, type Scene } from "./scene"
 
 /**
@@ -12,7 +13,7 @@ import { createScene, type Scene } from "./scene"
  * other pages it is dim. Without WebGL there is simply no picture.
  */
 export function Backdrop() {
-  const { frame, live } = useEngine(), { pathname } = useLocation()
+  const { frame, live } = useEngine(), { pathname } = useLocation(), job = trainingJob(useOverview().data)
   const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), tiers = useRef<number[]>([]), [lost, setLost] = useState(0)
   const inset = useRef({ left: 320, top: 138, right: 352, bottom: 240 })   // the Overview's, until it was measured
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
@@ -43,8 +44,8 @@ export function Backdrop() {
   useEffect(() => {
     if (!frame) return
     const tier = tiers.current = places(frame.experts_map, tiers.current)
-    scene.current?.update({ tier, heat: heat(frame.experts_map?.recent, tier.length), streams: streams(frame), live })
-  }, [frame, live, still, lost])
+    scene.current?.update({ tier, heat: heat(frame.experts_map?.recent, tier.length), streams: streams(frame), live, training: training(job) })
+  }, [frame, job, live, still, lost])
 
   return <div ref={box} aria-hidden="true" className={cn("pointer-events-none absolute inset-0 -z-10 overflow-hidden transition-opacity duration-500", pathname !== "/" && "opacity-20")} />
 }
