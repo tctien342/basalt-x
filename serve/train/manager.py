@@ -18,6 +18,7 @@ from serve.engine.lora_library import MAX_ABOUT
 from serve.engine.lora_writer import plain
 from serve.train import data as data_mod
 from serve.train import evaluate as ev
+from serve.train import sources as src
 from serve.train import store as st
 from serve.train.runner import ASAP_S, SESSION, STOP_S, Cancelled, Runner
 
@@ -179,13 +180,17 @@ class TrainCenter:
         job = self.store.create(name, about, self._source(spec.get("data")), st.check_config(spec.get("config")))
         return self.summary(job)
 
+    def _editable(self, ident: str) -> dict:
+        job = self._job(ident)
+        if job["state"] in st.ACTIVE or job["state"] == "paused" or job["busy"]:
+            raise Conflict("stop the job first" if not job["busy"] else "the job is being prepared")
+        return job
+
     def edit(self, ident: str, spec: dict) -> dict:
         if set(spec) - {"name", "about", "config", "data"}:
             raise st.Invalid({"body": "name, about, config and data can be edited"})
         with self.runner.lock:
-            job = self._job(ident)
-            if job["state"] in st.ACTIVE or job["state"] == "paused" or job["busy"]:
-                raise Conflict("stop the job first" if not job["busy"] else "the job is being prepared")
+            job = self._editable(ident)
             fields = dict(zip(("name", "about"), self._named(spec, job)))
             if "config" in spec:
                 fields["config"] = st.check_config(spec["config"], job["config"])
@@ -323,6 +328,53 @@ class TrainCenter:
     def inspect(self, spec: dict) -> dict:
         return data_mod.inspect(spec, self.store.root / "staging", self.python)
 
+    @staticmethod
+    def search(spec: dict) -> dict:
+        return src.search(spec)
+
+    def _set(self, spec: dict) -> tuple[dict | None, tuple, list, list | None, float]:
+        """A set as asked for, checked against the hub: (the job it goes into or None, (name, about), sources, written rows, eval share)."""
+        if set(spec) - {"job", "name", "about", "sources", "rows", "eval_share"}:
+            raise st.Invalid({"body": "job, name, about, sources, rows, eval_share"})
+        job = None
+        if spec.get("job") is not None:
+            job = self._editable(str(spec["job"]))
+            if job["state"] == "queued":
+                raise Conflict("take the job out of the queue first")
+        named, share = self._named(spec, job), spec.get("eval_share", 0.1)
+        if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 0.5:
+            raise st.Invalid({"eval_share": "0 to 0.5"})
+        written = None if spec.get("rows") is None else src.check_written(spec["rows"])
+        return job, named, src.resolve_all(spec.get("sources")), written, share
+
+    def plan_set(self, spec: dict) -> dict:
+        """What `make_set` would do with the same body; nothing is kept. The approval in the chat is written from it."""
+        job, (name, about), sources, written, share = self._set(spec)
+        return {"job": job and job["id"], "name": name, "about": about, "sources": sources, "eval_share": share,
+                "written": len(written) if written is not None else (job["data"].get("synthetic") or 0) if job and job["data"]["source"] == "mix" else 0}
+
+    def make_set(self, spec: dict) -> dict:
+        """{"job"?, "name", "about", "sources": [...], "rows"?, "eval_share"?}: a job with the rows of several datasets, and
+        its preparation started. With "job": its data is replaced; sources that stay as they were are not fetched again, and
+        without "rows" the rows written in the chat stay."""
+        job, (name, about), sources, written, share = self._set(spec)
+        data = {"source": "mix", "sources": sources, "written_by": self.svc.model}
+        with self.runner.lock:
+            if job is None:
+                job = self.store.create(name, about, data, st.check_config(None))
+            else:
+                job = self._editable(job["id"])                 # the hub took its time: the job may have moved on
+                if job["state"] == "queued":
+                    raise Conflict("take the job out of the queue first")
+                keep = {n for s in sources for n in src.files_of(s)} | ({"written.jsonl"} if job["data"]["source"] == "mix" else set())
+                for old in (self.store.folder(job["id"]) / "data").glob("*"):
+                    if old.name not in keep:
+                        old.unlink()
+                self.store.update(job["id"], name=name, about=about, data=data, state="draft", why="")
+            if written is not None:
+                st.write_lines(self.store.folder(job["id"]) / "data" / "written.jsonl", written)
+            return self.prepare(job["id"], {"eval_share": share})
+
     def upload(self, ident: str, name: str, read, length: int) -> dict:
         """`read(n)` gives the request body; `length` is its size."""
         job = self._job(ident)
@@ -396,7 +448,9 @@ class TrainCenter:
             errors["synthetic"] = "how many rows to write (the job has no data source)"
         if synthetic and not job["about"]:
             errors["about"] = "say what the adapter should do: the rows are written from it"
-        if source != "none" and not isinstance(spec.get("mapping"), dict):
+        if source == "mix" and synthetic:
+            errors["synthetic"] = "a set of several sources takes only the rows written in the chat"
+        if source not in ("none", "mix") and not isinstance(spec.get("mapping"), dict):
             errors["mapping"] = "which column holds what"
         if source == "upload" and not job["data"].get("raw_rows"):
             errors["file"] = "upload a file first"
@@ -410,6 +464,8 @@ class TrainCenter:
                 if source == "hf" and not (folder / "raw.jsonl").is_file():
                     data.update(data_mod.fetch_dataset(data, folder, self.python))
                     self.store.update(ident, data=data)
+                if source == "mix":
+                    return self._prepare_set(ident, job["config"], data, folder, limit, share)
                 if not synthetic:
                     (folder / "synthetic.jsonl").unlink(missing_ok=True)
                 else:
@@ -422,11 +478,33 @@ class TrainCenter:
                                        count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"))
                 data.update(got, mapping=mapping, limit=limit, eval_share=share, preview=got.pop("examples"))
                 data.pop("examples", None)
-                usable = got["train"] > 0
-                return {"data": data, "state": "ready" if usable else "draft", "why": "" if usable else "no usable rows",
-                        "run": {"started": False}, "stage": "train", "progress": {}}      # new data: no old checkpoint fits
+                return self._prepared(data)
         self._background("preparing the data", ident, work, "draft")
         return self.summary(self.store.get(ident))
+
+    @staticmethod
+    def _prepared(data: dict) -> dict:
+        usable = data["train"] > 0
+        return {"data": data, "state": "ready" if usable else "draft", "why": "" if usable else "no usable rows",
+                "run": {"started": False}, "stage": "train", "progress": {}}      # new data: no old checkpoint fits
+
+    def _prepare_set(self, ident: str, config: dict, data: dict, folder: Path, limit: int, share: float) -> dict:
+        """The sources' rows, fetched one by one, then merged, checked and split together."""
+        sources, notes = [], []
+        for n, source in enumerate(data["sources"], 1):
+            self.store.update(ident, why=f"reading source {n} of {len(data['sources'])}: {source['repo']}")
+            sources.append({**source, **src.fetch(source, folder, self.python)})
+        self.store.update(ident, why="preparing the data")
+        got = data_mod.prepare(folder, src.rows(sources, folder), {"messages": "messages"}, limit=limit, eval_share=share,
+                               max_len=config["max_len"], seed=config["seed"], count_tokens=self._count,
+                               synthetic=st.read_lines(folder / "written.jsonl"), tag="source")
+        counts = got.pop("by_source")
+        for i, source in enumerate(sources):
+            source.update(counts.get(i) or {"train": 0, "eval": 0})
+            if not source["train"] + source["eval"]:
+                notes.append({"level": "warn", "message": f"{source['repo']}: none of its rows is used", "count": 1})
+        preview, issues = got.pop("examples"), notes + got.pop("issues")
+        return self._prepared({**data, **got, "sources": sources, "issues": issues, "preview": preview, "limit": limit, "eval_share": share})
 
     def _count(self, text: str) -> int:
         return len(self.svc.tok.encode(text, parse_special=True))
@@ -583,7 +661,7 @@ class TrainCenter:
         trained = st.read_json(folder / "report.json", {}) or {}
         start = [r["eval_loss"] for r in st.read_lines(self.store.folder(ident) / "metrics.jsonl")
                  if "eval_loss" in r and r.get("step") == 0]
-        report = {"v": v, "created": self.clock(), "judge": None, "regression": [], "samples": [], "notes": [],
+        report = {"v": v, "created": self.clock(), "data": src.provenance(job["data"]), "judge": None, "regression": [], "samples": [], "notes": [],
                   "eval_loss": {"base": trained.get("base_eval_loss", start[0] if start else None),
                                 "adapter": trained.get("eval_loss")},
                   "recommendation": "No judgement: the version was not tested against the base."}

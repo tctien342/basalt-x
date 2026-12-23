@@ -17,6 +17,7 @@ from pathlib import Path
 from urllib.parse import quote
 
 from serve import hf
+from serve.train import origin as origin_mod
 from serve.train.store import write_lines
 
 ROWS_MAX = 100_000
@@ -26,8 +27,11 @@ JSON_MAX = 256 << 20               # a whole-document .json file (jsonl has no s
 HF_BYTES_MAX = 2 << 30             # all files of one import
 PREVIEW_BYTES_MAX = 200 << 20      # a parquet file fetched whole for the preview
 PREVIEW_ROWS = 20
+COUNT_BYTES_MAX = 20 << 20          # a split of one file up to this size is read whole for its row count
+CARD_MAX = 2 << 20                 # a README; a longer one is refused, not read in part
 TEXT_PROMPT = "Write a passage."     # the user turn of a row that is plain text only
 PREVIEW_CHARS = 2000
+CARD_CHARS = 4000
 COUNT_SAMPLE = 5000                # rows tokenized for the histogram of a big set
 BUCKETS = (128, 256, 512, 1024, 2048, 4096, 8192, 16384)
 TYPES = ("jsonl", "json", "csv", "parquet", "txt")
@@ -225,9 +229,10 @@ def _key(text: str) -> str:
 
 
 def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: float, max_len: int, seed: int,
-            count_tokens, synthetic: list[dict] = ()) -> dict:
+            count_tokens, synthetic: list[dict] = (), tag: str | None = None) -> dict:
     """Map, check, drop (bad, duplicate, over-long), split and write train.jsonl / eval.jsonl into `folder`. Rows that
-    share their first user turn land on the same side of the split, so nothing of the held-out prompts is trained on."""
+    share their first user turn land on the same side of the split, so nothing of the held-out prompts is trained on.
+    `tag`: the column with the number of a row's source; it stays on the row as `source` and is counted (`by_source`)."""
     issues: dict[str, list] = {}
 
     def issue(kind: str, row: int) -> None:
@@ -248,7 +253,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             issue("duplicate", i)
             continue
         seen.add(key)
-        kept.append((i, {"messages": messages}))
+        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {})}))
     for row in synthetic:
         total += 1
         key = _key(json.dumps(row["messages"], ensure_ascii=False))
@@ -289,12 +294,20 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
         issues["no rows could be held out"] = [1, -1]
     scale = len(rows) / sampled if sampled else 0
     last = max((i for i, n in enumerate(hist[:len(BUCKETS)]) if n), default=-1)
-    return {"rows": total, "train": len(train), "eval": len(held), "synthetic": sum(1 for r in rows if r.get("synthetic")),
+    examples, by_source = rows[:5], {}
+    if tag:                                     # two rows of every source, not five of the first
+        parts: dict = {}
+        for r in rows:
+            parts.setdefault(r.get("source"), []).append(r)         # None: the synthetic rows
+        examples = [r for part in parts.values() for r in part[:2]]
+        by_source = {"by_source": {i: {"train": sum(r.get("source") == i for r in train), "eval": sum(r.get("source") == i for r in held)}
+                                   for i in parts if i is not None}}
+    return {**by_source, "rows": total, "train": len(train), "eval": len(held), "synthetic": sum(1 for r in rows if r.get("synthetic")),
             "tokens": round(counted * scale), "train_tokens": round(counted * scale * len(train) / max(1, len(rows))),
             "histogram": [[top, round(hist[i] * scale)] for i, top in enumerate(BUCKETS[:last + 1])],
             "issues": [{"level": "warn", "message": f"{k} (first: row {v[1] + 1})" if v[1] >= 0 else k, "count": v[0]}
                        for k, v in sorted(issues.items(), key=lambda kv: -kv[1][0])],
-            "examples": [_clip(r) for r in rows[:5]]}
+            "examples": [_clip(r) for r in examples]}
 
 
 # -- the hub --
@@ -356,6 +369,34 @@ def hub_dataset(repo: str, revision: str | None) -> dict:
     return info
 
 
+def card(info: dict) -> str:
+    """The README of the pinned revision, "" when there is none. A card that cannot be read is an error: what it says
+    about the rows' origin decides whether they may be used."""
+    if not any(s.get("rfilename") == "README.md" for s in info.get("siblings") or []):
+        return ""
+    url = f"https://{hf.HOST}/datasets/{info['id']}/resolve/{info['sha']}/README.md"
+    try:
+        with hf.urlopen(url, timeout=30) as r:
+            text = r.read(CARD_MAX + 1)
+    except urllib.error.HTTPError as e:
+        raise DataError(f"Hugging Face: HTTP {e.code} for the dataset's card" + (" (a token may be needed)" if e.code in (401, 403) else "")) from None
+    except (urllib.error.URLError, TimeoutError, OSError) as e:
+        raise DataError(f"the dataset's card could not be read: {str(getattr(e, 'reason', e))[:120]}") from None
+    if len(text) > CARD_MAX:
+        raise DataError(f"the dataset's card is longer than {CARD_MAX >> 20} MiB")
+    return text.decode("utf-8", "replace")
+
+
+def stated(info: dict, config: str, split: str) -> tuple[list[str], int | None]:
+    """(columns, rows) of one split as the card's `dataset_info` states them; ([], None) when it does not."""
+    entries = (info.get("cardData") or {}).get("dataset_info")
+    entries = [e for e in (entries if isinstance(entries, list) else [entries]) if isinstance(e, dict)]
+    entry = next((e for e in entries if str(e.get("config_name", "default")) == config), entries[0] if len(entries) == 1 else {})
+    columns = [str(f["name"]) for f in entry.get("features") or [] if isinstance(f, dict) and f.get("name")]
+    rows = next((s.get("num_examples") for s in entry.get("splits") or [] if isinstance(s, dict) and s.get("name") == split), None)
+    return columns, rows if type(rows) is int else None
+
+
 def choose(info: dict, config: str | None, split: str | None) -> tuple[dict, str, str]:
     tree = layout(info)
     if not tree:
@@ -394,11 +435,13 @@ def inspect(spec: dict, staging, python: str) -> dict:
     repo = spec.get("repo")
     info = hub_dataset(repo, spec.get("revision"))
     tree, config, split = choose(info, spec.get("config"), spec.get("split"))
-    card = info.get("cardData") or {}
-    files = tree[config][split]
+    meta = info.get("cardData") or {}
+    files, text = tree[config][split], card(info)
+    columns, count = stated(info, config, split)
     out = {"repo": repo, "revision": info["sha"], "config": config, "split": split, "configs": sorted(tree),
-           "splits": sorted(tree[config]), "licence": card.get("license"), "files": len(files),
-           "bytes": sum(s for _, s in files), "columns": [], "rows": None, "preview": [], "mapping_guess": {}}
+           "splits": sorted(tree[config]), "licence": meta.get("license"), "files": len(files),
+           "bytes": sum(s for _, s in files), "columns": columns, "rows": count, "preview": [], "mapping_guess": guess(columns),
+           "gated": bool(info.get("gated")), "origin": origin_mod.read_origin(info, text), "card": origin_mod.plain_card(text)[:CARD_CHARS]}
     path, size = files[0]
     kind = file_type(path)
     head = 1 << 20 if kind in ("jsonl", "csv", "txt") and size > 1 << 20 else None
@@ -412,7 +455,10 @@ def inspect(spec: dict, staging, python: str) -> dict:
         if head:                                # a cut file: drop its last, partial line
             data = Path(dest).read_bytes()
             Path(dest).write_bytes(data[:data.rfind(b"\n") + 1])
-        rows = list(read_rows(dest, kind, python, 200))
+        whole = head is None and len(files) == 1 and size <= COUNT_BYTES_MAX and count is None
+        rows = list(read_rows(dest, kind, python, ROWS_MAX if whole else 200))
+        if whole and len(rows) < ROWS_MAX:
+            out["rows"] = len(rows)
     finally:
         if os.path.exists(dest):
             os.unlink(dest)
@@ -425,7 +471,9 @@ def fetch_dataset(spec: dict, folder, python: str) -> dict:
     repo = spec.get("repo")
     info = hub_dataset(repo, spec.get("revision"))
     tree, config, split = choose(info, spec.get("config"), spec.get("split"))
-    files = tree[config][split]
+    files, origin = tree[config][split], origin_mod.read_origin(info, card(info))
+    if why := origin_mod.refusal(repo, origin):
+        raise DataError(why)
     if sum(s for _, s in files) > HF_BYTES_MAX:
         raise DataError(f"the split is larger than {HF_BYTES_MAX >> 30} GiB")
 
@@ -446,7 +494,7 @@ def fetch_dataset(spec: dict, folder, python: str) -> dict:
                 return
     got = store_raw(folder, rows())
     return {"revision": info["sha"], "config": config, "split": split,
-            "licence": (info.get("cardData") or {}).get("license"), **got}
+            "licence": (info.get("cardData") or {}).get("license"), "origin": origin, **got}
 
 
 def store_raw(folder, rows) -> dict:

@@ -14,6 +14,10 @@ shown Service and return (status, JSON).
     POST /v1/train/jobs/<id>/versions/N/publish|rollback|delete
     POST /v1/train/queue                              {order?: [ids], window?: {start, end, tz, enabled, idle_min}}
     POST /v1/train/data/inspect                       {repo, config?, split?, revision?}
+    POST /v1/train/data/search                        {query?, language?, limit?}: datasets of the hub
+    POST /v1/train/sets/plan                          the body of /sets, checked and explained; nothing is kept
+    POST /v1/train/sets                               {job?, name, about, sources: [{repo, revision?, config?, split?, mapping?, limit?, filters?}],
+                                                       rows?: [{user, assistant, system?}], eval_share?}: a job from several datasets
     GET|POST /v1/engine/secrets, POST /v1/engine/secrets/check     the hf-token (serve/hf.py); its value is never answered
 
 404: training is not configured (--train) or no such job; 400: bad input ({"errors": {field: reason}} for fields); 409:
@@ -113,6 +117,12 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             return 200, center.queue(req)
         if path == PREFIX + "/data/inspect":
             return 200, center.inspect(req)
+        if path == PREFIX + "/data/search":
+            return 200, center.search(req)
+        if path == PREFIX + "/sets/plan":
+            return 200, center.plan_set(req)
+        if path == PREFIX + "/sets":
+            return 202, center.make_set(req)
         m = VERSION.fullmatch(path)
         if m:
             return (200 if m.group(3) == "delete" else 202), center.version(m.group(1), int(m.group(2)), m.group(3))
