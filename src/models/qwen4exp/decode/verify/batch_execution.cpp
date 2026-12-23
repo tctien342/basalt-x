@@ -341,12 +341,14 @@ bool Verifier::batch_launch(cudaGraphExec_t ex, int64_t l0, int64_t l1, PoolMult
             raise_flag(h_flagB_, want);
         }
         *flag = want;
+        if (dm && pc == nullptr && l + 1 < l1) warm_next_layer(k, l + 1, R);
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
         if (ov_.on && pc != nullptr)   // --exp loop_overlap=1 (host stats only; nothing here when off)
             ov_step(*pc, l, ring_dm != nullptr ? ring_dm->ids : h_ids_, ring_dm != nullptr ? ring_dm->n_tok : R, (int) layer_k(l),
                     ring_dm != nullptr ? ring_dm->n_cpu : 0, std::chrono::duration<double, std::milli>(b - a).count(), ms_since(b));
     }
+    stop_cpu_warm();
     // the sampling is queued behind the window's graph before the host waits for it: the picks' launches overlap the graph's
     // tail instead of following its wait (the stream orders them; a window that fails is discarded whole, its picks with it)
     const bool tail_sample = l1 >= g_->n_layers;   // (a looped piece that ends before the head leaves its rows to the pieces after it)

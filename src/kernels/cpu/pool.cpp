@@ -370,7 +370,7 @@ int ExpertPool::group_here() const {
 
 void ExpertPool::warm_clear() {
     idle_stop();
-    for (int g = 0; g < n_groups_; ++g) {
+    for (int g = 0; g < (std::max)(1, n_groups_); ++g) {
         warm_[g].clear();
         warm_next_[g].store(0, std::memory_order_relaxed);
     }
@@ -381,10 +381,12 @@ void ExpertPool::warm_expert(const NativeFmt& f, const uint8_t* blob) {
     const auto add = [&](int g, const uint8_t* p, uint64_t n) {
         for (uint64_t o = 0; o < n; o += kChunk) warm_[g].push_back({p + o, (uint32_t) (std::min)(kChunk, n - o)});
     };
-    for (int g = 0; g < n_groups_; ++g) {
-        int flo = 0, fhi = 0, dlo = 0, dhi = 0;
-        group_range(g, (int) f.n_ff, flo, fhi);
-        group_range(g, (int) f.n_embd, dlo, dhi);
+    for (int g = 0; g < (std::max)(1, n_groups_); ++g) {
+        int flo = 0, fhi = (int) f.n_ff, dlo = 0, dhi = (int) f.n_embd;
+        if (n_groups_ > 0) {
+            group_range(g, (int) f.n_ff, flo, fhi);
+            group_range(g, (int) f.n_embd, dlo, dhi);
+        }
         add(g, blob + (size_t) flo * f.gu_row, (uint64_t) (fhi - flo) * f.gu_row);
         add(g, blob + f.up_off + (size_t) flo * f.up_row, (uint64_t) (fhi - flo) * f.up_row);
         add(g, blob + f.down_off + (size_t) dlo * f.d_row, (uint64_t) (dhi - dlo) * f.d_row);
@@ -395,28 +397,29 @@ void ExpertPool::warm_start() {
     if (n_groups_ > 0) idle_start(&ExpertPool::warm_work, this);
 }
 
+void ExpertPool::warm_work(void* ctx, int, int, const std::atomic<bool>& stop) { ((ExpertPool*) ctx)->warm_read(stop); }
+
 // A parked worker's warm work: its group's spans, a claim at a time, one load a cache line, until they run out or the
 // pool stops the work (checked every 4 KiB).
-void ExpertPool::warm_work(void* ctx, int, int, const std::atomic<bool>& stop) {
-    ExpertPool& pool = *(ExpertPool*) ctx;
-    const int g = pool.group_here();
-    const std::vector<WarmSpan>& sp = pool.warm_[g];
+void ExpertPool::warm_read(const std::atomic<bool>& stop) {
+    const int g = group_here();
+    const std::vector<WarmSpan>& sp = warm_[g];
     uint64_t acc = 0;
     for (;;) {
-        const int i = pool.warm_next_[g].fetch_add(1, std::memory_order_relaxed);
+        const int i = warm_next_[g].fetch_add(1, std::memory_order_relaxed);
         if (i >= (int) sp.size()) break;
         const uint8_t* p = sp[(size_t) i].p;
         const uint32_t n = sp[(size_t) i].n;
         for (uint32_t o = 0; o < n; o += 4096) {
             if (stop.load(std::memory_order_relaxed)) {
-                pool.warm_sink_.fetch_add(acc, std::memory_order_relaxed);
+                warm_sink_.fetch_add(acc, std::memory_order_relaxed);
                 return;
             }
             const uint32_t end = (std::min)(n, o + 4096);
             for (uint32_t q = o; q < end; q += 64) acc += *(const volatile uint8_t*) (p + q);
         }
     }
-    pool.warm_sink_.fetch_add(acc, std::memory_order_relaxed);
+    warm_sink_.fetch_add(acc, std::memory_order_relaxed);
 }
 
 int ExpertPool::part_row_tail(int part, int parts, int rows, int tail) {
