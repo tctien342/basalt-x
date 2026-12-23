@@ -175,6 +175,14 @@ public:
     bool holds(const std::vector<int32_t>& ids, const std::vector<ConversationImageKey>& images, uint32_t cvec,
                uint32_t wtag = 0) const;
 
+    /// Conversations a caller wants to find again whatever else is stored (a prompt's start read ahead, serve/warm.py): at
+    /// most kPins, each under a name.  True when an entry holds `ids` up to its deepest checkpoint `deepest`: it takes the
+    /// name, no conversation supersedes it and the budget evicts it only after every other one.  The entry that had the name
+    /// leaves the store; past kPins the least recently used name is taken away and its entry stays as any other.  The names
+    /// live as long as the process: who gave them gives them again after a start.
+    static constexpr size_t kPins = 16;
+    bool pin(uint64_t name, const std::vector<int32_t>& ids, int64_t deepest, uint32_t cvec, uint32_t wtag = 0);
+
     /// Waits until every queued image is written and its RAM given back; `waiting` is called about once a second
     /// meanwhile.
     void flush(const std::function<void()>& waiting = {});

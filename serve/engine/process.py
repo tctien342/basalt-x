@@ -1034,6 +1034,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         wide = sampling.get("_think_wide")
         if isinstance(wide, int) and not isinstance(wide, bool) and wide >= 0:
             keys += f" think_wide={wide}"   # max thinking: the engine thinks with its wide expert count until this token
+        pin = sampling.get("_pin")
+        if isinstance(pin, str) and len(pin) == 16 and not set(pin) - set("0123456789abcdef"):
+            keys += f" pin={pin}"           # the conversation is kept on disk under this name (serve/warm.py)
         return keys + ProcessEngine.projection_key(sampling) + bias_key(sampling.get(BIAS_KEY)) \
             + gram + gp + rk + sfk + logprobs_key(sampling.get(LOGPROBS_KEY)) + lpids_key(sampling.get(LPIDS_KEY)) \
             + "".join(f" {name}=0" for key, name in ((WREAD_KEY, "wread"), (TURN_KEY, "turn"), (KEEP_KEY, "keep"))

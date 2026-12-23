@@ -140,7 +140,7 @@ class BlockMark(unittest.TestCase):
         svc, engine, s = setup()
         seed(s, {"category": "global", "title": "language", "text": "Always answer in Vietnamese", "kind": "pref"})
         block = s.global_text()
-        messages = svc._with_notes([user("hé")], {})
+        messages, _ = svc._with_notes([user("hé")], {})
         text, plain, cuts = svc.render_text(messages, None, dict(HIGH))
         prompt = PromptText(svc.tok, text, plain, "", clip=True, cuts=cuts)
         mark = svc._block_mark(prompt, block, messages, None, dict(HIGH))

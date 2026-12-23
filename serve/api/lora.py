@@ -23,6 +23,8 @@ only) and reads the body.
     POST /v1/lora/<id>/remove             {aliases?: [names]}: retire, drop from the registry, move the files to .removed/ (background,
                                           202); 409 and `aliases` unless the body names exactly the aliases that use it
     POST /v1/lora/<id>/load | /unload     `LORA LOAD|UNLOAD` now (200 and the engine's reply)
+    GET  /v1/lora/aliases/<name>/prompt   what a new chat of the alias reads before the first message: {blocks: [{name, text, tokens}]}
+                                          (Service.prompt_blocks)
     GET  /v1/lora/aliases                 the registry's aliases with their stacks, weights, metadata, protected flag, served state, r_cap and arena
     POST /v1/lora/aliases/validate        {name, adapters, weights?, display?, purpose?, about?, trigger?, status?, looped?} -> {ok, errors, warnings, packed_rank, ...}
     POST /v1/lora/aliases                 create an alias (same body; 200 and {alias})
@@ -37,6 +39,7 @@ from __future__ import annotations
 
 import json
 import re
+from urllib.parse import unquote
 
 from serve.engine.errors import EngineDied, EngineStarting, GpuBusy
 from serve.engine.lora_library import Busy, Conflict, Refused
@@ -66,13 +69,18 @@ def _op(op: dict | None) -> dict | None:
 
 def get(svc, path: str, query: dict) -> tuple[int, dict]:
     lib = _library(svc)
-    if path not in (PREFIX, PREFIX + "/aliases", PREFIX + "/auto"):
+    alias = path[len(PREFIX + "/aliases/"):-len("/prompt")] if path.startswith(PREFIX + "/aliases/") and path.endswith("/prompt") else None
+    if alias is None and path not in (PREFIX, PREFIX + "/aliases", PREFIX + "/auto"):
         return _error(404, "not found")
     if lib is None:
         return _error(404, 'this model has no LoRA library (its entry needs "lora_registry")')
     try:
         if path == PREFIX + "/auto":
             return (200, {"job": lib.writer.job()}) if lib.writer else _error(404, NO_WRITER)
+        if alias is not None:
+            if unquote(alias) not in svc.variants():
+                return _error(404, "the engine does not serve this alias")
+            return 200, {"blocks": svc.prompt_blocks(unquote(alias))}
         if path == PREFIX + "/aliases":
             return 200, lib.aliases()
         return 200, _op_free(lib.describe())

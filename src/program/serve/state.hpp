@@ -222,6 +222,10 @@ public:
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
     virtual void enc_command(const std::string& cmd) = 0;
     virtual size_t spill_to_disk(bool at_exit, size_t limit) = 0;
+    /// pin=: keeps the conversation of slot `slot` (-1: the solo session's) on disk under `name`; written only when it is not there.
+    virtual void pin_to_disk(uint64_t name, int slot) = 0;
+    /// The same for requests that ended in a batch slot: dispatch asks here, between rounds. False: a round in flight failed.
+    bool pin_ended_slots();
     /// A deep SLEEP: every conversation in RAM or in an idle slot goes to the disk tier and then leaves RAM; one the
     /// tier does not take stays where it is, and the log says so.
     virtual void conversations_to_disk() {}
@@ -508,6 +512,7 @@ public:
         Clock::time_point idle_wall{}; ///< the wall clock when it last became idle (idle_expired)
         uint32_t cvec = 1;             ///< the profile `ids` were read with (control vector / ucen, K/V adapters)
         uint32_t wtag = 0;             ///< and its adapter-weight identity tag (0: all 1.0)
+        uint64_t pin = 0;              ///< the request's pin=: `ids` go to disk under this name once it has ended (pin_ended_slots)
         std::vector<ImgKey> imgs;      ///< the pictures in `ids`: a later request reuses them only with the same ones
         // the checkpoint its prompt read took at the last turn boundary (the history before the new turn's header): a
         // client's next turn renders the history again without this reply's thinking, so it matches the slot's

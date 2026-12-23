@@ -348,6 +348,7 @@ int main() {
     stale_match(dir + "-stale", id);
     touched_evicted_last(dir + "-touched", id);
     written_within_budget(dir + "-budget", id);
+    pinned_entries(dir + "-pinned", id);
     same_name_again(dir + "-again", id);
     interrupted_write(dir + "-interrupted", id);
     xxh64_and_parallel_hash_parity();

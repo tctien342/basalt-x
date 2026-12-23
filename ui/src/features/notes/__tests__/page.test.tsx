@@ -11,12 +11,13 @@ const EVIL = "<img src=x onerror=alert(1)>"
 const note = (n: number, category: string, over: object = {}) =>
   ({ id: `${category}#${n}`, note: n, category, title: `Note ${n}`, kind: "fact", tags: ["testing"], text: `text ${n}`, created: 1, updated: 2, hits: 1, deleted: null, revs: 1, history: [], ...over })
 let notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
+let asked: object[] = []
 let posts: [string, Record<string, unknown>][] = []
 let reply: Record<string, [number, object]> = {}
 const realFetch = globalThis.fetch
 
 beforeEach(() => {
-  posts = []; reply = {}; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
+  posts = []; reply = {}; asked = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://localhost"), path = url.pathname
     if (init?.method === "POST") {
@@ -26,7 +27,7 @@ beforeEach(() => {
     }
     const one = notes.find((n) => n.note === Number(url.searchParams.get("id")))
     const data = path === "/notes/stamp" ? { stamp: 1, dream_active: false }
-      : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }] }, tags: [{ tag: "testing", notes: 2 }], kinds: {} }
+      : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }] }, tags: [{ tag: "testing", notes: 2 }], kinds: {}, asked }
       : path === "/notes/list" ? { total: notes.length, notes }
       : path === "/notes/note" ? one
       : path === "/v1/helper" ? null
@@ -148,4 +149,22 @@ test("an answer without a searcher says that it is the ordinary search", async (
   await click("Find notes")
   await screen.findByText("No note answers this")
   screen.getByText(/ordinary search finds: all places of the engine are taken/)
+})
+
+test("a preference a model wrote is asked for, one at a time, and the text stays text", async () => {
+  asked = [note(7, "global", { kind: "pref", text: EVIL, preference: "ask" }), note(8, "global", { kind: "pref", text: "Be brief.", preference: "ask" })]
+  const { view } = await open("/notes/quizlm/3")
+  expect(screen.getByText("1 of 2")).toBeTruthy()
+  expect(view.container.querySelector("img")).toBeNull()
+  await click("Yes, follow it")
+  await waitFor(() => expect(posts).toEqual([["/notes/decide", { id: "global#7", follow: true }]]))
+  await click("Keep as data")
+  await waitFor(() => expect(posts[1]).toEqual(["/notes/decide", { id: "global#7", follow: false }]))
+})
+
+test("a followed preference can be taken back on the note", async () => {
+  notes = [note(3, "global", { kind: "pref", preference: "follow" })]
+  await open("/notes/global/3")
+  await click("Keep as data")
+  await waitFor(() => expect(posts).toEqual([["/notes/decide", { id: "global#3", follow: false }]]))
 })

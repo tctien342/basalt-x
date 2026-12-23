@@ -5,6 +5,8 @@ the store refused the op; 503: the store's file failed. Writes go through `Notes
 and `/notes/inbox/restore` through `Notes.inbox_restore(batch="ui-...")`, so each can be undone. `/notes/project` sets a
 project's description and aliases (400 on a conflict). `/notes/search` {question, category?} writes nothing: the search in plain
 words (serve/note_search.py) with what was searched, a POST because the question may be long and does not belong in an address.
+`/notes/decide` {id, follow} is the owner's answer to a global preference (the overview's `asked` lists the open ones); the
+console's chat has no tool for it.
 """
 from __future__ import annotations
 
@@ -16,7 +18,7 @@ from serve import notes as store_mod
 GET = frozenset({"/notes/overview", "/notes/stamp", "/notes/list", "/notes/note", "/notes/global", "/notes/batch",
                  "/notes/inbox", "/notes/dream/log"})
 POST = frozenset({"/notes/create", "/notes/edit", "/notes/delete", "/notes/restore", "/notes/revert", "/notes/undo",
-                  "/notes/project", "/notes/search",
+                  "/notes/project", "/notes/search", "/notes/decide",
                   "/notes/inbox/restore", "/notes/inbox/dismiss", "/notes/dream/run", "/notes/dream/cancel"})
 PLACEMENT = "system message after the client's leading system messages; new conversations only"
 WHY = "deleted in the notes page"
@@ -83,7 +85,7 @@ def get(svc, path: str, query: dict) -> tuple[int, dict]:
             stats, (rev, _) = store.stats(), store.global_rev()
             dream = getattr(svc, "dream", None)
             return 200, {"stamp": stamp, "stats": stats, "dream": dream.state() if dream else None,
-                         "tags": store.tags(), "kinds": store.kinds(),
+                         "tags": store.tags(), "kinds": store.kinds(), "asked": store.asked(),
                          "global": {"rev": rev, "tokens": stats["global_tokens"], "cap": stats["global_cap"],
                                     "target": stats["global_target"]}}
         if path == "/notes/stamp":
@@ -154,6 +156,10 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
             out = store.apply([{"op": "project", **{k: req.get(k) for k in ("category", "about", "aliases")}}],
                               source="ui", batch=batch)[0]
             return _error(400, out["error"]) if "error" in out else (200, {"batch": batch, "result": out})
+        if path == "/notes/decide":
+            if type(req.get("follow")) is not bool:
+                raise ValueError("follow is true or false")
+            return _written(batch, [store.decide(_id(req), req["follow"], batch)])
         if path == "/notes/inbox/restore":
             return _written(batch, [store.inbox_restore(_inbox_id(req), batch)])
         if path == "/notes/inbox/dismiss":

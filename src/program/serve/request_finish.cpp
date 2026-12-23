@@ -209,6 +209,7 @@ Flow Request::complete() {
             sl.ids = runtime_.live;
             sl.cvec = runtime_.cvec_cached;
             sl.wtag = runtime_.wtag_cached;
+            sl.pin = req_pin;
             sl.imgs = runtime_.live_imgs;
             sl.lp_top = req_logprobs;
             sl.lp_ids = req_lpids;
@@ -294,6 +295,7 @@ Flow Request::complete() {
                           prompt_txt, (long long) produced_n, decode_ms, decode_ms > 0 ? 1000.0 * produced_n / decode_ms : 0.0,
                           (long long) draft_accepted, (long long) draft_offered, runtime_.checks.size(), cancelled ? " (cancelled)" : "");
         report_request(dc);
+        if (req_pin != 0 && !cancelled && !ram_out && yielded_at < 0) runtime_.pin_to_disk(req_pin, in_slot ? slot_b : -1);
     }
 
     return Flow::next;

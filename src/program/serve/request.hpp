@@ -77,6 +77,7 @@ protected:
     int req_wread{};   // wread=0: the prompt's tail is never read as decode windows, it all goes through the prompt path (1: as before)
     int req_turn{};   // turn=0: no turn checkpoint and no near-tail stops for this request (1: as before)
     int req_keep{};   // keep=0: the conversation is not kept after the request; only a checkpoint (the mark) is (see complete())
+    uint64_t req_pin{};   // pin=<16 hex digits>: the conversation goes to the disk tier under this name whatever its length (0: none)
     int64_t req_mark{};   // mark=<token index>: the prompt read stops here with a checkpoint the slot keeps (-1: none)
     std::vector<float> req_bias{};
     std::string emb_path{};

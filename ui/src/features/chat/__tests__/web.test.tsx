@@ -87,6 +87,19 @@ test("a turn: the tools the server has, calls of one round side by side, answers
   expect(talk.get().messages.at(-1)!.content).toBe("Done")
 })
 
+test("a page that was not read says so to the model, whoever refused it", async () => {
+  const at = "https://docs.example/a", owner = [{ role: "user", content: `read ${at}` }], tries = new Map<string, number>()
+  const ask = (url: string) => runTool("web_fetch", JSON.stringify({ url }), { said: owner, tries, approve: async () => true }) as Promise<any>
+  serve(() => json({ error: { message: "the site answered 401" } }, 502))
+  const site = await ask(at), own = await ask("https://other.example/")
+  serve(() => json(PAGE))
+  const good = await ask(at)
+  tries.set("web", 10)
+  const over = await ask(at)
+  expect([site, own, over].map((r) => /was not read: do not name it/.test(r.note))).toEqual([true, true, true])
+  expect([/do not name it/.test(good.note ?? ""), good.url]).toEqual([false, PAGE.url])
+})
+
 test("without a search address only pages are read, and an older server has neither", async () => {
   for (const [reply, names] of [[json({ search: null }), ["search_skills", "web_fetch"]], [json({}, 404), ["add_skill", "search_skills"]]] as const) {
     seen = []

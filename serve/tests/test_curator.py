@@ -127,7 +127,6 @@ class Flow(unittest.TestCase):
         self.assertEqual(box.status(["inbox#1"])["notes"], [{"id": "inbox#1", "status": "rejected", "reason": "a secret"}])
         self.assertEqual(box.get(ids=["inbox#1"])["notes"], [{"id": "inbox#1", "error": "no such note"}])   # never shown to models
         self.assertEqual(box.get(queries=["token"])["results"][0]["notes"], [])
-        self.assertEqual(s.pending_block("conv-1"), "")
         self.assertEqual(s.inbox_listing()["items"][0]["status"], "rejected")
         self.assertEqual(s.stats()["inbox"], {"processing": 0, "rejected": 1})
         # the owner restores it as-is: a ui write with a batch (undoable), the raw text unchanged
@@ -360,9 +359,6 @@ class Visibility(unittest.TestCase):
         self.assertEqual([n["id"] for n in mine.get(queries=["deploy key"])["results"][0]["notes"]], ["inbox#1"])
         self.assertEqual(other.get(queries=["deploy key"])["results"][0]["notes"], [])
         self.assertEqual(nobody.get(queries=["deploy key"])["results"][0]["notes"], [])
-        self.assertIn("- [processing] inbox#1 (fact) key: The deploy key rotates every ninety days", s.pending_block("conv-1"))
-        self.assertEqual(s.pending_block("conv-2"), "")
-        self.assertEqual(s.pending_block(None), "")
         self.assertEqual(other.status(["inbox#1"])["notes"], [{"id": "inbox#1", "status": "processing"}])
         self.assertEqual(rows(s, "SELECT hits FROM notes"), [])          # pending notes are not store rows (no hits)
 

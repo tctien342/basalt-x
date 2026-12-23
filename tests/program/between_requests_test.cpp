@@ -37,6 +37,7 @@ struct TestRuntime final : Runtime {
     FakeSession sess{};
     bool activate_on_request = false;
     bool finish_on_window = false;
+    const char* end_on_window = nullptr;           // the window ends slot 0's request with this finish, as the engine does
     std::vector<std::pair<bool, size_t>> spills;   // every spill_to_disk(at_exit, limit) asked for
     std::string line_at_park;                      // the idle loop's park step queues this line, once
 
@@ -49,6 +50,7 @@ struct TestRuntime final : Runtime {
     void print_info() override {}
     bool next_batch_window() override {
         if (finish_on_window && !bs.empty()) bs[0].active = false;
+        if (end_on_window != nullptr) end_slot(0, end_on_window);
         return true;
     }
     bool vram_command(const std::string&, std::string&, bool, std::string*) override { return true; }
@@ -68,6 +70,8 @@ struct TestRuntime final : Runtime {
         spills.emplace_back(at_exit, limit);
         return 0;
     }
+    std::vector<std::pair<uint64_t, int>> pinned;   // every pin_to_disk(name, slot) asked for
+    void pin_to_disk(uint64_t name, int slot) override { pinned.emplace_back(name, slot); }
     bool park_idle_engine(std::string&) override {
         if (!line_at_park.empty()) {
             std::lock_guard<std::mutex> lk(in_mu);
@@ -121,6 +125,39 @@ void test_between_requests_dispatch() {
     rt.in_lines.push_back("QUIT");
     CHECK(rt.dispatch() == Flow::quit);
     CHECK(rt.sess.between_calls == 2);
+}
+
+// pin= of a request that decodes in a batch slot: asked for once, after its last window; never for a cancelled one
+void test_pin_of_a_batch_slot() {
+    basalt::program::CommonOptions opts{};
+    opts.prompt_cache = 4;
+    basalt::core::ModelFile model_file{};
+    std::string err_s{};
+    int64_t nv = 0;
+    std::optional<basalt::program::grammar::PackVocab> pv{};
+    TestRuntime rt(opts, model_file, err_s, nv, pv);
+    rt.bs.resize(2);
+    const auto run = [&](const char* fin) {
+        rt.pinned.clear();
+        rt.bs[0].active = true;
+        rt.bs[0].pin = 0xabc;
+        rt.bs[0].ids = {1, 2, 3};
+        rt.end_on_window = nullptr;
+        CHECK(rt.dispatch() == Flow::next);
+        CHECK(rt.pinned.empty());           // still decoding
+        rt.end_on_window = fin;
+        CHECK(rt.dispatch() == Flow::next);
+        CHECK(!rt.bs[0].active && rt.pinned.empty());
+        rt.end_on_window = nullptr;
+        for (int i = 0; i < 2; ++i) {       // the next command, whatever it is, comes after the write
+            rt.in_lines.push_back("BYIELD");
+            CHECK(rt.dispatch() == Flow::next);
+        }
+    };
+    run("length");
+    CHECK(rt.pinned.size() == 1 && rt.pinned[0].first == 0xabc && rt.pinned[0].second == 0);
+    run("cancel");
+    CHECK(rt.pinned.empty());
 }
 
 basalt::core::SavedConversation conversation(std::vector<int32_t> ids) {
@@ -193,6 +230,7 @@ void test_disk_writes() {
 
 int main() {
     test_between_requests_dispatch();
+    test_pin_of_a_batch_slot();
     test_disk_writes();
     if (g_fail) return 1;
     std::printf("between_requests_test: ok\n");

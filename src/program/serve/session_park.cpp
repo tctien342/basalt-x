@@ -46,6 +46,56 @@ void SessionRuntime::conversations_to_disk() {
     if (all.left > 0) report_conversations();
 }
 
+bool SessionRuntime::store_session(const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks,
+                                   uint32_t cvec, uint32_t wtag, bool at_exit) {
+    const uint64_t floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, disk_floor);
+    if (at_exit) disk.flush();   // one image in RAM at a time
+    const int64_t positions = (int64_t) ids.size();
+    const uint64_t snapshot = session().running_bytes() + session().cells_bytes(positions);
+    // RAM does not admit the image: written from the session, with no image of it in RAM; the writer's queue
+    // holds none of it, so its cap does not apply (write_streamed asks the disk tier whether it takes it)
+    if (session().streams_cells() && !capture_admit(snapshot, floor)) {
+        const auto t0 = Clock::now();
+        std::string se;
+        if (!write_streamed(ids, imgs, cks, cvec, wtag, std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve()), "disk write", se)) return false;
+        if (!at_exit)
+            basalt::log::info("basalt serve", "conversation cache: %zu tokens to disk "
+                              "(written from the session in %.0f ms)", ids.size(),
+                              std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
+        // a SLEEP goes on while one was written: only what it will not find to write again
+        return at_exit || disk_has(ids, imgs, cks, cvec, wtag);
+    }
+    if (!disk.fits(snapshot, disk_queue_cap())) return false;   // no copy the writer drops
+    if (!disk.takes(snapshot, disk_queue_cap())) return false;   // nor one its queue refuses now (it stays in its slot)
+    if (!admit_parking(snapshot, floor, "disk write", ids.size(), snapshot)) return false;
+    basalt::core::SavedConversation image;
+    std::string se;
+    if (!capture(image, ids, imgs, cks, cvec, wtag, se)) {
+        basalt::log::warn("basalt serve", "conversation cache: not written to disk (%s)", se.c_str());
+        return false;
+    }
+    return disk.put(std::move(image), disk_queue_cap());
+}
+
+void SessionRuntime::pin_to_disk(uint64_t name, int slot) {
+    if (!disk.enabled() || (slot >= 0 ? !bs[(size_t) slot].cached : !live_ok)) return;
+    ckd_finish();   // a checkpoint's state may still be on its way to the host
+    const std::vector<int32_t>& ids = slot >= 0 ? bs[(size_t) slot].ids : live;
+    const std::vector<ImgKey>& imgs = slot >= 0 ? bs[(size_t) slot].imgs : live_imgs;
+    const std::vector<ConvCheckpoint>& cks = slot >= 0 ? bs[(size_t) slot].checks : checks;
+    const uint32_t cvec = slot >= 0 ? bs[(size_t) slot].cvec : cvec_cached, wtag = slot >= 0 ? bs[(size_t) slot].wtag : wtag_cached;
+    int64_t deepest = 0;
+    for (const ConvCheckpoint& c : cks) deepest = std::max<int64_t>(deepest, (int64_t) c.ids.size());
+    if (!imgs.empty() || deepest == 0 || disk.pin(name, ids, deepest, cvec, wtag)) return;
+    const int active = active_;
+    set_active(slot >= 0 ? slot : 0);
+    const bool stored = store_session(ids, imgs, cks, cvec, wtag, false);
+    set_active(active);
+    if (stored && disk.pin(name, ids, deepest, cvec, wtag))
+        basalt::log::info("basalt serve", "conversation cache: %zu tokens kept on disk as %016llx", ids.size(), (unsigned long long) name);
+    report_conversations();
+}
+
 size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
     ckd_finish();   // a turn checkpoint's state may still be on its way to the host
     size_t written = 0;
@@ -56,36 +106,9 @@ size_t SessionRuntime::spill_to_disk(bool at_exit, size_t limit) {
             disk.flush();   // each alone in the writer's queue, so none is lost to the ones ahead of it
             if (disk.put(std::move(s), disk_queue_cap())) ++written;
         }
-    const uint64_t floor = std::max<uint64_t>((uint64_t) o.conversation_cache_min_free_mib << 20, disk_floor);
     const auto spill = [&](const std::vector<int32_t>& ids, const std::vector<ImgKey>& imgs, const std::vector<ConvCheckpoint>& cks, uint32_t cvec,
                            uint32_t wtag) {
-        if (at_exit) disk.flush();   // one image in RAM at a time
-        const int64_t positions = (int64_t) ids.size();
-        const uint64_t snapshot = session().running_bytes() + session().cells_bytes(positions);
-        // RAM does not admit the image: written from the session, with no image of it in RAM; the writer's queue
-        // holds none of it, so its cap does not apply (write_streamed asks the disk tier whether it takes it)
-        if (session().streams_cells() && !capture_admit(snapshot, floor)) {
-            const auto t0 = Clock::now();
-            std::string se;
-            if (!write_streamed(ids, imgs, cks, cvec, wtag, std::max<uint64_t>(guard_floor, basalt::platform::ram_reserve()), "disk write", se)) return;
-            // a SLEEP goes on while one was written: only what it will not find to write again
-            if (at_exit || disk_has(ids, imgs, cks, cvec, wtag)) ++written;
-            if (!at_exit)
-                basalt::log::info("basalt serve", "conversation cache: %zu tokens to disk before the sleep "
-                                  "(written from the session in %.0f ms)", ids.size(),
-                                  std::chrono::duration<double, std::milli>(Clock::now() - t0).count());
-            return;
-        }
-        if (!disk.fits(snapshot, disk_queue_cap())) return;   // no copy the writer drops
-        if (!disk.takes(snapshot, disk_queue_cap())) return;   // nor one its queue refuses now (it stays in its slot)
-        if (!admit_parking(snapshot, floor, "disk write", ids.size(), snapshot)) return;
-        basalt::core::SavedConversation image;
-        std::string se;
-        if (!capture(image, ids, imgs, cks, cvec, wtag, se)) {
-            basalt::log::warn("basalt serve", "conversation cache: not written to disk (%s)", se.c_str());
-            return;
-        }
-        if (disk.put(std::move(image), disk_queue_cap())) ++written;
+        if (store_session(ids, imgs, cks, cvec, wtag, at_exit)) ++written;
     };
     const int active = active_;
     const bool slot0_cached = o.batch > 0 && !bs.empty() && bs[0].cached;

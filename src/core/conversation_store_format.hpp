@@ -288,6 +288,7 @@ struct ConversationStore::Entry {
     uint64_t id = 0;                          ///< monotonic entry identity (stable across vector erasures)
     std::string name;                         ///< file name in the directory
     uint64_t key = 0, bytes = 0, used = 0;
+    uint64_t pin = 0;                         ///< the name it is kept under (ConversationStore::pin; 0: none)
     bool mine = true;                         ///< written under this identity (others count for the budget only)
     uint32_t cvec = 1, wtag = 0;
     uint64_t content = 0;                     ///< the profile's content digest it was computed with

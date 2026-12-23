@@ -23,6 +23,7 @@ import { message, useLoad } from "./data"
 import { AskSheet } from "./AskSheet"
 import { DreamSheet } from "./DreamSheet"
 import { Editor } from "./Editor"
+import { FollowQuestion } from "./Follow"
 import { InboxNote } from "./InboxNote"
 import { InboxRow, ListSkeleton, NoteRow, Pager, type Filter } from "./List"
 import {
@@ -157,6 +158,11 @@ export default function NotesPage() {
     const out = await api.notes.delete({ id: note!.id, why: why || "deleted in the notes page" })
     done(`Deleted ${note!.id}`, out.batch)
   }
+  const decide = (n: NoteSummary, follow: boolean) => attempt("Saving your answer", async () => {
+    const out = await api.notes.decide({ id: n.id, follow })
+    done(follow ? `${n.id} is followed from the next conversation on` : `${n.id} is kept as data`, out.batch)
+  })
+  const drop = (n: NoteSummary) => attempt("Delete", async () => { const out = await api.notes.delete({ id: n.id, why: "not wanted as a preference" }); done(`Deleted ${n.id}`, out.batch) })
   const restore = () => void attempt("Restore", async () => { const out = await api.notes.restore({ id: note!.id }); done(`Restored ${note!.id}`, out.batch) })
   const revert = (rev: number) => void attempt("Revert", async () => { const out = await api.notes.revert({ rev }); done(`Reverted revision ${rev}`, out.batch) })
   const inboxRestore = () => void attempt("Restore", async () => {
@@ -228,7 +234,7 @@ export default function NotesPage() {
     : id && waiting.data ? <Empty title="Not in the inbox any more">It was dismissed, or the link is old.</Empty>
     : <Empty title="No inbox note selected">Pick one to compare what the agent wrote with what the curator made of it.</Empty>
   else if (isEditing) reader = editor(note)
-  else if (note) reader = <Reader key={note.id} note={note} q={q} href={toNote} onFilter={filter} onEdit={() => setEditing(id)} onDelete={remove} onRestore={restore} onRevert={revert} />
+  else if (note) reader = <Reader key={note.id} note={note} q={q} href={toNote} onFilter={filter} onEdit={() => setEditing(id)} onDelete={remove} onRestore={restore} onRevert={revert} onDecide={(follow) => void decide(note, follow)} />
   else if (id && detail.error) reader = <ErrorNote>This note could not be opened: {message(detail.error)}</ErrorNote>
   else if (id) reader = <div className="grid gap-3"><Skeleton className="h-7 w-2/3" /><Skeleton className="h-40" /></div>
   else reader = <Empty icon={<IconNotebook />} title="No note selected">Pick one in the list. <span className="max-md:hidden">Press / to search, n to write one.</span></Empty>
@@ -259,6 +265,7 @@ export default function NotesPage() {
       </>}>
       <div className="flex h-full min-h-0 flex-col gap-3">
         {failed ? <ErrorNote>{ov ? "Notes may be out of date: " : "Notes cannot be read: "}{message(failed)}. Trying again every few seconds.</ErrorNote> : null}
+        {ov?.asked?.length ? <FollowQuestion key={ov.asked[0].id} asked={ov.asked} onDecide={decide} onDelete={drop} /> : null}
         {columns ? null : (
           <div className={cn("md:max-w-88", open && "max-md:hidden")}>{ov ? <PlaceSelect places={allPlaces} active={active} onPick={(p) => go(placeHref(p))} /> : <Skeleton className="h-9" />}</div>
         )}

@@ -60,6 +60,7 @@ export const url = {
     restore: () => "/notes/restore",
     revert: () => "/notes/revert",
     undo: () => "/notes/undo",
+    decide: () => "/notes/decide",
     project: () => "/notes/project",
     search: () => "/notes/search",
     inboxRestore: () => "/notes/inbox/restore",
@@ -76,6 +77,7 @@ export const url = {
     /** POST per adapter op: `/v1/lora/<id>/(update|load|unload|set|remove)` (serve/api/lora.py ADAPTER). */
     adapter: (id: string, verb: "update" | "load" | "unload" | "set" | "remove") => `/v1/lora/${encodeURIComponent(id)}/${verb}`,
     aliases: () => "/v1/lora/aliases",
+    prompt: (name: string) => `/v1/lora/aliases/${encodeURIComponent(name)}/prompt`,
     aliasValidate: () => "/v1/lora/aliases/validate",
     aliasTestPrompts: () => "/v1/lora/aliases/test-prompts",
     /** POST to create (no name) or update: `/v1/lora/aliases[/<name>]`. */

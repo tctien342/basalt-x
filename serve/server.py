@@ -627,6 +627,18 @@ def notes_of(a, svc):
     return store
 
 
+def warm_of(a, svc, settings: str | None):
+    """What reads the server's own part of the prompt ahead (serve/warm.py), beside the settings file; None where the
+    prompt has no such part."""
+    if a.mock_engine or not svc.mini_tools_helper or not svc.dialect.own_part_before:
+        return None
+    from serve import dream, warm
+    path = settings.removesuffix(".settings.json") + ".warm.json" if settings and settings.endswith(".settings.json") else None
+    out = warm.Warm(svc, path, dream.busy_of(svc))
+    out.start()
+    return out
+
+
 def train_of(a, router):
     """The training pages (--train, serve/train) over the first model, None without; every loaded engine gives up the
     cards to a training job and takes them back for a request."""
@@ -1113,8 +1125,10 @@ def main() -> int:
                 s.load_totals(pricing_cli)
             s.engine_settings = EngineSettings(settings_path_of(a.config, s.model if multi else None))
             s.engine_settings.attach(s)
+            s.warm = warm_of(a, s, s.engine_settings.path)
             for replica in replicas:
                 replica.engine_settings = s.engine_settings
+                replica.warm = s.warm
                 replica.start_idle_unload(unloader=lambda idle_for=None, r=replica: router.unload(r, idle_for=idle_for))
                 replica.start_idle_sleep(announce=not shared_sleep, name=s.model if multi else None)
                 replica.on_loaded = announcer(replica, m)

@@ -1122,7 +1122,14 @@ const webSearch: Run = async (a, ctx) => {
   return r.ok ? obj(r.data) : bad(r)
 }
 
+const NOT_READ = "This page was not read: do not name it as a page you read. If you use a search's excerpt of it, say that it is the excerpt."
+/** Every read that failed says so, whoever refused it: a model listed such a page among those it had read. */
 const webFetch: Run = async (a, ctx) => {
+  const got = await readPage(a, ctx)
+  return "error" in got || "http" in got ? { ...got, note: NOT_READ } : got
+}
+
+const readPage = async (a: Obj, ctx: ToolContext): Promise<Obj> => {
   if (typeof a.url !== "string" || !a.url.trim()) return { error: "url is required" }
   // sent is the address as it was seen, not as the model wrote it
   const seen = known(ctx.said ?? []).get(same(a.url.trim()))

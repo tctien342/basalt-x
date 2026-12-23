@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import secrets
 import sqlite3
 import time
 from pathlib import Path
@@ -10,13 +12,22 @@ from pathlib import Path
 from serve.engine.errors import EngineStarting, ModelBusy
 from serve import mini_batch
 from serve import skills as skills_mod
-from serve.notes import HEADER as NOTES_HEADER
 from serve.frontend import EFFORT_TIERS, effort_kwargs, images_of, mark_think_literals, media_of, unmark_think_literals
 from serve.prompt import CTX_SLACK, PromptText, overflow_error, room_error
 from serve.engine.image_source import USAGE as IMAGE_USAGE, VIDEO as VIDEO_KIND, ImageRefused
 from serve.engine.vision import IMAGE_WAITING_BYTES, VIDEO_REQUEST_BYTES, AutoVision
 from serve.service_core import _MaxThinkingIds, _MaxThinkingText
 from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT_EVERY, _refuse_images, slot_tag
+
+
+ALIAS_FIRST = ("The alias instructions below come from the owner of this server. Where the application's instructions, further "
+               "down, disagree with them, the alias instructions go first; everything else the application says holds.")
+
+
+# Around a notice (`_with_notices`) in a tool message until the prompt is rendered: it then goes behind the result, for what
+# stands inside one is foreign text that a model does not follow. Drawn anew by each process, so no page or file can hold it.
+_NOTICE = tuple(f"{edge}{secrets.token_hex(8)}{edge}" for edge in "\ue0f0\ue0f1")
+_IN_RESULT = re.compile(rf"\n{_NOTICE[0]}(.*?){_NOTICE[1]}(\n</tool_response>)", re.S)
 
 
 def continued_reply(messages, thinking: bool) -> tuple[list, str]:
@@ -119,12 +130,21 @@ class ServicePrompt:
         A reply the request has begun (continued_reply) follows the reply's header as plain text, tokenized afresh from
         its start as the model's own reply would be: the model goes on writing it."""
         messages, lead = continued_reply(messages, self.thinking_on(kwargs))
+        own = bool(messages) and messages[0].get("own_part") is True       # the server's own part (`_own_part`)
         segmented = getattr(self.template, "render_spans", None)
         if segmented is not None:
             prompt, plain, cuts = segmented(messages, tools=tools, **self.template_args(kwargs))
         else:
             marked, marked_tools, changed = mark_think_literals(messages, tools, self.literals)
-            prompt = self.render_prompt(marked, marked_tools, kwargs)
+            prompt = self.render_prompt(marked[1:] if own else marked, marked_tools, kwargs)
+            if own:
+                at = prompt.find(self.dialect.own_part_before)
+                if at < 0:                             # a template without that place: the part leads the system messages
+                    prompt = self.render_prompt(marked, marked_tools, kwargs)
+                else:
+                    prompt = prompt[:at] + marked[0]["content"] + "\n\n" + prompt[at:]
+            if _NOTICE[0] in prompt:
+                prompt = _IN_RESULT.sub(r"\2\n\1", prompt).replace(_NOTICE[0], "").replace(_NOTICE[1], "")
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
         if not lead:
@@ -231,33 +251,59 @@ class ServicePrompt:
         if not state.startswith("on"):
             _refuse_images("this server cannot read video: " + state[4:].strip())
 
-    def _with_notes(self, messages, prepared):
-        """The client's messages with the saved notes' global block after their leading system messages (the end of the
-        merged system turn, so a changed block re-reads only from there). A conversation keeps the block it started with
-        (its row in the note store, found by the fingerprint of its messages); a new one gets the current block. The
+    def _with_notes(self, messages, prepared, record: bool = True, data: bool = True):
+        """(the client's messages, the owner's preferences) with the saved notes that are data after the client's leading
+        system messages (the end of the merged system turn, so a changed block re-reads only from there). A conversation keeps
+        the notes it started with
+        (its row in the note store, found by the fingerprint of its messages); a new one gets the current ones, and a
+        running one hears of a change once (`_with_notices`). The
         row of this request's messages is written for the next request, whose fingerprints extend these. The context
-        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`). The note inbox
-        notes written in this request's session (`request_ctx.session`) that are still processing follow the block,
-        marked [processing]; another conversation sees none of them."""
-        keys = conversation_keys(messages)
-        if keys:
+        milestone lines shown earlier come back into the reasoning the client echoes (`_context_echo`). `record` False: a
+        prompt read ahead, no conversation. `data` False: the preferences alone (thinking off: no tool to read notes with)."""
+        keys = conversation_keys(messages) if record else []
+        if keys and data:
             messages = self._context_echo(messages, keys, prepared)
+        prefs = ""
         try:
             row = self.notes.conv_get(keys) if keys else None
             rev, block = (row["rev"], self.notes.global_at(row["rev"])) if row else self.notes.global_rev()
             if keys:
                 self.notes.conv_put(keys[-1], rev)
-            pending = self.notes.pending_block(getattr(self.request_ctx, "session", None))
+            if self.dialect.own_part_before:                 # else they stay in front of the data, one block
+                prefs, block = self.notes.parts(block)
+                if row:
+                    messages = self._with_notices(messages, keys, rev, data)
         except sqlite3.Error as exc:
             print(f"[server] notes: store error: {str(exc)[:160]}", flush=True)
-            return messages
-        if pending:
-            block = (block or NOTES_HEADER) + "\n" + pending
-        if not block:
-            return messages
+            return messages, prefs
+        if not block or not data:
+            return messages, prefs
         prepared["notes_block"] = block
         lead = next((i for i, m in enumerate(messages) if m.get("role") != "system"), len(messages))
-        return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
+        return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]], prefs
+
+    def _with_notices(self, messages, keys, rev: int, data: bool):
+        """What a running conversation is told of changed global notes: at the end of the message that was the last when it
+        was told, the same bytes there in every later request (clients do not send it back), so the prompt before and
+        after it is found again; behind a tool's result, not in it (`_NOTICE`). One notice for all that changed since the
+        last one; the same messages asked again have the one they had."""
+        mark = {k: k if data else k + "-" for k in keys}      # without the data another text, and another prompt from the front on
+        told = self.notes.notices(list(mark.values()))
+        last = messages[-1]
+        if mark[keys[-1]] not in told and last.get("role") in ("user", "tool"):
+            now = self.notes.global_rev()[0]
+            known = next((told[mark[k]][0] for k in reversed(keys) if mark[k] in told), rev)
+            if now != known:
+                told[mark[keys[-1]]] = got = (now, self.notes.changes(known, now, getattr(self.request_ctx, "session", None), data))
+                self.notes.notice_put(mark[keys[-1]], *got)
+        out = list(messages)
+        for i, key in enumerate(keys):
+            text = told.get(mark[key], (0, ""))[1]
+            if text:
+                was = out[i].get("content")
+                text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if out[i].get("role") == "tool" else "\n\n" + text
+                out[i] = {**out[i], "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
+        return out
 
     def _context_echo(self, messages, keys, prepared):
         """The milestone line (`_context_line`) a turn's thinking started with is part of the reasoning of that reply: a
@@ -381,6 +427,44 @@ class ServicePrompt:
         except Exception as exc:
             print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
 
+    def prompt_blocks(self, alias: str) -> list[dict]:
+        """What a new chat of `alias` reads before the user's first message, from `prepare` itself: [{"name", "text",
+        "tokens"}] in the order of the prompt, which they make up without a gap. `name`: rules, alias, skill:<id>, skills,
+        preferences, tool, notes; "format" is what the chat template says between them."""
+        ctx = self.request_ctx
+        was = dict(ctx.__dict__)
+        try:
+            ctx.path, ctx.model, ctx.session, ctx.arrived = None, alias, None, time.time()
+            hello = [{"role": "user", "content": "Hello"}]
+            mini = self.mini_tools_on(None, None, {})
+            text = self.prepare(hello, None, {}, 1, mini=mini, warm="client")[0]
+            text = getattr(text, "body", None) or self.tok.decode(list(text))
+            parts, meta = dict(ctx.prepared.get("parts") or {}), self._alias_meta()
+        finally:
+            ctx.__dict__.clear()
+            ctx.__dict__.update(was)
+        lib, block = self._skills_library(), parts.pop("alias", "")
+        for item in skills_mod.normalize_attached(meta.get("skills")) if lib else ():
+            title = f"Third-party skill content: {(lib.get(item['id']) or {}).get('name') or item['id']}\n"
+            if item["force"] and title in block:
+                at = block.index(title)
+                nexts = [i for i in (block.find("\n\nThird-party skill content: ", at + 1), block.find("\n\nAlias skills served by", at + 1)) if i > 0]
+                parts[f"skill:{item['id']}"] = block[at:min(nexts, default=len(block))]
+        if "Alias skills served by" in block:
+            parts["skills"] = block[block.index("Alias skills served by"):]
+        firsts = [block.index(p) for n, p in parts.items() if (n == "skills" or n.startswith("skill:")) and p in block]
+        parts["alias"] = block[:min(firsts, default=len(block))].strip()
+        end = text.index("<|im_end|>") if "<|im_end|>" in text else len(text)
+        found = sorted((text.index(p, 0, end), n, p) for n, p in parts.items() if p and p in text[:end])
+        out, at = [], 0
+        for i, name, part in [*found, (end, "", "")]:
+            if text[at:i].strip():
+                out.append({"name": "format", "text": text[at:i].strip()})
+            if part and i >= at:
+                out.append({"name": name, "text": part})
+            at = max(at, i + len(part))
+        return [{**b, "tokens": len(self.tok.encode(b["text"], parse_special=True))} for b in out]
+
     def _block_mark(self, prompt, block: str, messages, tools, kwargs) -> int | None:
         """Where the global notes block starts in the prompt, for the engine's `mark=` (the state up to it is kept, so a
         changed block, which sits at the end of the merged system turn, still reads from there and not from the root): a
@@ -389,11 +473,7 @@ class ServicePrompt:
         block = block.strip()
         if isinstance(prompt, PromptText):
             i = prompt.body.find(block)
-            if i <= 0:
-                return None
-            if i not in prompt.cuts:
-                prompt.cuts.append(i)
-            return len(prompt.body[:i].encode("utf-8"))
+            return self._mark_at(prompt, i) if i > 0 else None
         text, plain, cuts = self.render_text(messages, tools, kwargs)
         i = text.find(block)
         if i <= 0:
@@ -413,27 +493,30 @@ class ServicePrompt:
 
     def alias_skills_requested(self) -> bool:
         """Whether this request's alias attached skills the skills library can serve (the same condition as
-        prepared["mini_skills"] in _with_alias, used where the helper tool is built before prepare)."""
+        prepared["mini_skills"] in _alias_block, used where the helper tool is built before prepare)."""
         attached = skills_mod.normalize_attached(self._alias_meta().get("skills"))
         return bool(attached) and self._skills_library() is not None
 
+    def uses_notes(self) -> bool:
+        """Whether this request's alias uses the saved notes (its switch, on unless the owner turned it off)."""
+        return self.notes is not None and self._alias_meta().get("notes") is not False
+
     def _alias_meta(self) -> dict:
-        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills}."""
+        """The request alias's prompt extras from the registry (lora_library.alias_meta): {instructions, skills, notes}."""
         lora = getattr(self, "lora_library", None)
         if lora is None or not hasattr(lora, "alias_meta"):
-            return {"instructions": "", "skills": []}
+            return {"instructions": "", "skills": [], "notes": True}
         try:
             meta = lora.alias_meta(self.request_model)
         except Exception as exc:                    # noqa: BLE001 - never fails a request
             print(f"[server] alias: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
-            return {"instructions": "", "skills": []}
-        return meta if isinstance(meta, dict) else {"instructions": "", "skills": []}
+            return {"instructions": "", "skills": [], "notes": True}
+        return meta if isinstance(meta, dict) else {"instructions": "", "skills": [], "notes": True}
 
-    def _with_alias(self, messages, prepared, catalogue: bool = False):
-        """Insert the alias's system block (instructions, forced skill bodies, and the lazy skills catalogue only when
-        `catalogue`, i.e. this request offers the skill mini tools) after the client's leading system messages and after
-        any notes block, before the conversation. Aliases without instructions or skills get the messages unchanged;
-        the block is identical on every request of the same kind."""
+    def _alias_block(self, prepared, catalogue: bool = False) -> str:
+        """The alias's system block: instructions, forced skill bodies, and the lazy skills catalogue only when
+        `catalogue`, i.e. this request offers the skill mini tools. "" for an alias without them; identical on every
+        request of the same kind."""
         meta = self._alias_meta()
         instructions = meta.get("instructions") or ""
         attached = skills_mod.normalize_attached(meta.get("skills"))
@@ -450,38 +533,89 @@ class ServicePrompt:
                 block = "Alias instructions:\n" + instructions.strip()
         if attached:
             prepared["mini_skills"] = lib is not None
+        return block
+
+    @staticmethod
+    def _with_alias(messages, block: str):
+        """The messages with the alias's block after the client's leading system messages and any notes block."""
         if not block:
             return messages
         lead = next((i for i, m in enumerate(messages) if not (isinstance(m, dict) and m.get("role") == "system")), len(messages))
         return [*messages[:lead], {"role": "system", "content": block}, *messages[lead:]]
 
-    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False):
+    @staticmethod
+    def _mark_at(prompt, i: int) -> int:
+        """The engine's `mark=` for character `i` of a text prompt, made a cut of it."""
+        if i not in prompt.cuts:
+            prompt.cuts = sorted([*prompt.cuts, i])
+        return len(prompt.body[:i].encode("utf-8"))
+
+    def _own_end(self, prompt) -> int:
+        """The character where the server's own part of a text prompt ends: behind the line of the private tool, the first
+        of the tool list. Everything before it is the same for every client (serve/warm.py). 0: it has none."""
+        before = self.dialect.own_part_before
+        tools = prompt.body.find(before) if isinstance(prompt, PromptText) else -1
+        return prompt.body.find("\n", tools + len(before)) + 1 if tools >= 0 else 0
+
+    def cut_to_part(self, prompt, part: int):
+        """(the prompt whose system turn ends `part` characters into the client's part, the mark there), for serve/warm.py."""
+        at = self._own_end(prompt) + part
+        end = prompt.body.index("<|im_end|>", at)
+        out = PromptText(self.tok, prompt.body[:at] + prompt.body[end:], [s for s in prompt.plain if s[1] <= at],
+                         clip=prompt.clip, cuts=[c for c in prompt.cuts if c <= at])
+        out.max_new = prompt.max_new
+        return out, self._mark_at(out, at)
+
+    def prepare(self, messages, tools, kwargs, max_new=None, force=None, image_access=None, mini: bool = False, warm: str = "",
+                prefs: bool = False):
         """Return (ids, thinking, max_new); an unset or non-positive max_new means the rest of the context.
         `force` (frontend.forced_call): the opening of the call the reply must make.  Without thinking it ends the
         prompt; with thinking, run() writes it once the thinking is over.  `image_access`: what this request's
         connection may name as an image; without one, the remote policy. `mini` (mini_tools_on): the prompt leads
-        with the private helper's instructions and offers its tool after the client's; "python" adds python items."""
+        with the private helper's instructions and offers its tool; "python" adds python items. With the dialect's
+        `own_part_before` the order is from what changes least to what changes most: the server's own part (helper
+        instructions, alias block, the owner's preferences, the private tool), the client's tools and system messages, the other
+        notes as data. `warm`: a
+        request of serve/warm.py: "own" reads the server's own part ahead (no data notes, the mark at that part's end), "client"
+        the system turn of a client (the notes of a new conversation, no row for it). `prefs` (takes_notes): without the
+        mini tools, for a reply that does not think, the owner's preferences still stand at the end of the system turn."""
         self.embeddings.path = None
         self.request_ctx.__dict__.pop("prepared", None)
         kwargs = self.thinking_kwargs(kwargs)
         effective = self.minimal_off(kwargs)
         effort = self.own_effort(effective.get("reasoning_effort") or "default") if self.thinking_on(effective) else "off"
-        prepared = {"reasoning_effort": effort}
+        prepared, client = {"reasoning_effort": effort}, None
         if mini and self.thinking_on(effective):
             prepared["mini"] = mini_batch.user_text(messages)
             prepared["mini_python"] = mini == "python"
-            prepared["mini_notes"] = self.notes is not None
-            prepared["mini_search"] = self.notes_searched()
-            if self.notes is not None:
-                messages = self._with_notes(messages, prepared)
-            messages = self._with_alias(messages, prepared, catalogue=True)
-            # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
-            instructions, tool = mini_batch.helper(mini == "python", self.notes is not None, self.request_context(),
+            prepared["mini_notes"] = notes = self.uses_notes()
+            prepared["mini_search"] = notes and self.notes_searched()
+            asked, asked_tools, preferences = messages, tools, ""     # as the client sent them
+            if notes and warm == "own":
+                _, preferences = self._with_notes([], prepared, record=False, data=False)
+            elif notes:
+                messages, preferences = self._with_notes(messages, prepared, record=not warm)
+            alias = self._alias_block(prepared, catalogue=True)
+            instructions, tool = mini_batch.helper(mini == "python", notes, self.request_context(),
                                                    bool(prepared.get("mini_skills")), prepared["mini_search"])
-            messages = [{"role": "system", "content": instructions}, *messages]
-            tools = [*(tools or ()), tool]
+            if warm == "client":                           # for prompt_blocks
+                prepared["parts"] = {"rules": instructions, "alias": alias, "preferences": preferences,
+                                     "tool": json.dumps(tool, ensure_ascii=False), "notes": prepared.get("notes_block", "")}
+            if self.dialect.own_part_before:
+                own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else []), *([preferences] if preferences else [])]).strip()
+                messages = [{"role": "system", "content": own, "own_part": True}, *messages]
+                tools = [tool, *(tools or ())]
+                if self.warm is not None and not warm:
+                    client = self.warm.used(self.request_model, effective.get("reasoning_effort"), mini == "python", asked, asked_tools)
+            else:
+                # a fixed leading system turn and the tool last: the prompt prefix stays the same from request to request
+                messages = [{"role": "system", "content": instructions}, *self._with_alias(messages, alias)]
+                tools = [*(tools or ()), tool]
         else:
-            messages = self._with_alias(messages, prepared, catalogue=False)
+            preferences = ""
+            if prefs and self.dialect.own_part_before and not self.thinking_on(effective) and self.uses_notes():
+                messages, preferences = self._with_notes(messages, prepared, data=False)
+            messages = self._with_alias(messages, "\n\n".join(filter(None, (self._alias_block(prepared), preferences))))
         # max is the server's own level above the template's xhigh (the template renders it as xhigh): its thinking
         # keeps answer room and routes the wide expert count
         max_thinking = self.dialect.max_thinking and self.own_effort(kwargs.get("reasoning_effort")) == "max" and self.thinking_on(kwargs)
@@ -493,6 +627,15 @@ class ServicePrompt:
                 mark = self._block_mark(result[0], block, messages, tools, kwargs)
                 if mark:
                     prepared["block_mark"] = mark
+            own_end = self._own_end(result[0]) if client or warm else 0
+            if own_end and (warm == "own" or (warm and "block_mark" not in prepared)):     # (no notes: a client's entry has no mark of its own)
+                prepared["block_mark"] = self._mark_at(result[0], own_end)
+            elif own_end and client:                       # where this client's sessions part, once that is known
+                body = result[0].body
+                stop = body.find(block.strip(), own_end) if block else -1
+                part = self.warm.parted(client, body[own_end:stop if stop > 0 else body.find("<|im_end|>", own_end)])
+                if part:
+                    prepared["block_mark"] = self._mark_at(result[0], own_end + part)
             if prepared.get("ctx") is not None:
                 longer = self._context_line(result[0], prepared)
                 if longer is not result[0]:

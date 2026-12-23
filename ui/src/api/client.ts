@@ -102,6 +102,8 @@ export interface Api {
     restore(body: Record<string, unknown>): Promise<NotesBatchResult>
     revert(body: Record<string, unknown>): Promise<NotesBatchResult>
     undo(body: { batch?: string }): Promise<NotesBatchResult>
+    /** POST /notes/decide: the owner's answer to a global preference. */
+    decide(body: { id?: string; follow: boolean }): Promise<NotesBatchResult>
     /** POST /notes/project {category, about?, aliases?}. */
     project(body: Record<string, unknown>): Promise<NotesBatchResult>
     /** The notes for a question in plain words; writes nothing. */
@@ -125,6 +127,8 @@ export interface Api {
     add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>> & { strength?: number; bits?: number }): Promise<LoraOperationResponse>
     /** POST /v1/lora/<id>/(update|load|unload|set|remove). `set` answers {id, strength, about, aliases}, or with other bits an operation, as the rest do. */
     adapter(id: string, verb: "update" | "load" | "unload" | "set" | "remove", body?: Record<string, unknown>): Promise<LoraOperationResponse>
+    /** What a new chat of the alias reads before the first message, block by block. */
+    prompt(name: string): Promise<{ blocks: { name: string; text: string; tokens: number }[] }>
     /** GET /v1/lora/aliases. */
     aliases(): Promise<LoraAliasesResponse>
     /** POST /v1/lora/aliases/validate — `creating` checks a new name as a create. */
@@ -426,6 +430,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       restore: (body) => post<NotesBatchResult>(url.notes.restore(), body),
       revert: (body) => post<NotesBatchResult>(url.notes.revert(), body),
       undo: (body) => post<NotesBatchResult>(url.notes.undo(), body),
+      decide: (body) => post<NotesBatchResult>(url.notes.decide(), body),
       project: (body) => post<NotesBatchResult>(url.notes.project(), body),
       search: (body) => post<NoteSearch>(url.notes.search(), body),
       inboxRestore: (body) => post<NotesBatchResult>(url.notes.inboxRestore(), body),
@@ -442,6 +447,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       check: () => post<LoraOperationResponse>(url.lora.check()),
       add: (body) => post<LoraOperationResponse>(url.lora.add(), body),
       adapter: (id, verb, body) => post<LoraOperationResponse>(url.lora.adapter(id, verb), body),
+      prompt: (name) => get<{ blocks: { name: string; text: string; tokens: number }[] }>(url.lora.prompt(name)),
       aliases: () => get<LoraAliasesResponse>(url.lora.aliases()),
       validate: (body) => post<AliasValidation>(url.lora.aliasValidate(), body),
       createAlias: (body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(), body),
