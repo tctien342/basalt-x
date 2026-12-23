@@ -30,7 +30,7 @@ class Small:
         self.model, self.pack, self.chat = model, model.pack, LetterChat()
 
     def split(self, pack):
-        return self.model.split
+        return ["cpu"] * pack.cfg.n_layers
 
     def __call__(self, job, pack, lora, split):
         self.model.lora, self.model.close = lora, lambda: None
@@ -64,7 +64,8 @@ def lines(folder):
 
 def test_overfits_and_writes_a_version(tmp_path, models, monkeypatch):  # noqa: F811
     _, model, _ = models
-    monkeypatch.setitem(model.w, "output.weight", model.w["output.weight"] * 10)    # the random head's logits are too small for a low loss
+    w = model.w[model.devices[0]]
+    monkeypatch.setitem(w, "output.weight", w["output.weight"] * 10)    # the random head's logits are too small for a low loss
     d = job(tmp_path, rows=ROWS[:4], evals=ROWS[:4], max_steps=60, batch_tokens=512, rank=16, alpha=16)
     t = start(d, Small(model))
     assert t.run() == "done"
@@ -83,6 +84,8 @@ def test_overfits_and_writes_a_version(tmp_path, models, monkeypatch):  # noqa: 
 def test_pause_in_a_step_changes_nothing(tmp_path, models):  # noqa: F811
     _, model, _ = models
     small = Small(model)
+    # autograd orders its additions by counters of each thread, which other tests have left uneven: they settle in a run (a new process is even)
+    start(job(tmp_path, "settle"), small).run()
     whole = start(job(tmp_path, "whole", grad_accum=2, dropout=0.1), small)
     assert whole.run() == "done"
     d = job(tmp_path, "cut", grad_accum=2, dropout=0.1)
