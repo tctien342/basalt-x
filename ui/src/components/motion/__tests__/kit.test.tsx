@@ -1,7 +1,7 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test"
 import { cleanup, render } from "@testing-library/react"
 
-import { Progress, Roll, Rows, Swap } from ".."
+import { Glider, Progress, Roll, Rows, Swap } from ".."
 
 afterEach(cleanup)
 const list = (keys: string[]) => <Rows as="ul">{keys.map((k) => <li key={k}>{k}</li>)}</Rows>
@@ -63,4 +63,14 @@ test("progress says how far it is, or that nobody knows", () => {
   expect(getByRole("progressbar").getAttribute("aria-valuenow")).toBe("42")
   rerender(<Progress value={null} label="Loading" />)
   expect(getByRole("progressbar").hasAttribute("aria-valuenow")).toBe(false)
+})
+test("a gliding mark that has gone does not mind a late call of its observer", () => {
+  const old = globalThis.ResizeObserver, calls: (() => void)[] = []
+  globalThis.ResizeObserver = class { constructor(f: () => void) { calls.push(f) } observe() {} unobserve() {} disconnect() {} } as never
+  try {
+    const { unmount } = render(<div><Glider className="x" /><b data-on="" /></div>)
+    calls[0]()
+    unmount()
+    expect(calls[0]).not.toThrow()
+  } finally { globalThis.ResizeObserver = old }
 })
