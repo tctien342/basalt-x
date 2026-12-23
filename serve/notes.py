@@ -1819,6 +1819,12 @@ class Notes:
                         self._pairs(vecs, lambda a, b: rows[a][1] == rows[b][1]) if cos >= min_cos]
         return sorted(out, key=lambda p: -p[2])[:limit]
 
+    def writer(self, ident) -> str | None:
+        """The alias of the agent that wrote a note, None when the store does not know. For the notes page alone, so no part of `note`."""
+        with closing(self._db()) as db:
+            row = db.execute("SELECT alias FROM notes WHERE id = ?", (parse_id(ident),)).fetchone()
+        return row[0] if row else None
+
     @staticmethod
     def _vec_key(db) -> tuple:
         """Changes with every note write and every embedding: (newest rev, live vectors per category and model)."""

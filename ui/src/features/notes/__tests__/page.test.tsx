@@ -11,13 +11,13 @@ const EVIL = "<img src=x onerror=alert(1)>"
 const note = (n: number, category: string, over: object = {}) =>
   ({ id: `${category}#${n}`, note: n, category, title: `Note ${n}`, kind: "fact", tags: ["testing"], text: `text ${n}`, created: 1, updated: 2, hits: 1, deleted: null, revs: 1, history: [], ...over })
 let notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
-let asked: object[] = []
+let asked: object[] = [], waiting: object[] = []
 let posts: [string, Record<string, unknown>][] = []
 let reply: Record<string, [number, object]> = {}
 const realFetch = globalThis.fetch
 
 beforeEach(() => {
-  posts = []; reply = {}; asked = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
+  posts = []; reply = {}; asked = []; waiting = []; notes = [note(2, "quizlm", { title: EVIL }), note(3, "quizlm")]
   globalThis.fetch = (async (input: string, init?: RequestInit) => {
     const url = new URL(input, "http://localhost"), path = url.pathname
     if (init?.method === "POST") {
@@ -27,9 +27,10 @@ beforeEach(() => {
     }
     const one = notes.find((n) => n.note === Number(url.searchParams.get("id")))
     const data = path === "/notes/stamp" ? { stamp: 1, dream_active: false }
-      : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }] }, tags: [{ tag: "testing", notes: 2 }], kinds: {}, asked }
+      : path === "/notes/overview" ? { stats: { live: 2, deleted: 0, categories: [{ slug: "quizlm", live: 2, about: "the app", aliases: ["mai-tools"] }], inbox: { processing: waiting.length } }, tags: [{ tag: "testing", notes: 2 }], kinds: {}, asked }
       : path === "/notes/list" ? { total: notes.length, notes }
       : path === "/notes/note" ? one
+      : path === "/notes/inbox" ? { total: waiting.length, items: waiting }
       : path === "/v1/helper" ? null
       : { runs: [] }
     return new Response(JSON.stringify(data), { status: data ? 200 : 400 })
@@ -167,4 +168,39 @@ test("a followed preference can be taken back on the note", async () => {
   await open("/notes/global/3")
   await click("Keep as data")
   await waitFor(() => expect(posts).toEqual([["/notes/decide", { id: "global#3", follow: false }]]))
+})
+
+test("the notes nearest in meaning are links, and nothing stands there without them", async () => {
+  notes = [note(2, "quizlm"), note(3, "quizlm", { around: [{ id: "general#9", category: "general", title: "A neighbour", kind: "mistake", score: 0.81 }] })]
+  const { router } = await open("/notes/quizlm/3")
+  expect(await screen.findByRole("region", { name: "Nearest in meaning" })).toBeTruthy()
+  expect(screen.getByText("Mistake in General")).toBeTruthy()
+  expect(document.body.textContent).not.toContain("81")
+  await click(/A neighbour/, "link")
+  expect(router.state.location.pathname).toBe("/notes/general/9")
+  await act(async () => { await router.navigate("/notes/quizlm/2") })
+  await screen.findByRole("heading", { level: 2, name: "Note 2" })
+  expect(screen.queryByText("Nearest in meaning")).toBeNull()
+})
+
+test("a note's life opens at its last change, and a step can be reverted", async () => {
+  notes = [note(3, "quizlm", { alias: "coder", history: [
+    { rev: 8, op: "edit", source: "dream", at: 2, before: { text: "one old word" }, after: { text: "one new word" } },
+    { rev: 7, op: "add", source: "model", at: 1, before: null, after: { text: "one old word" } }] })]
+  await open("/notes/quizlm/3")
+  const last = await screen.findByRole("button", { name: /Edited.*by the dream/ })
+  expect(last.getAttribute("aria-expanded")).toBe("true")
+  expect([document.querySelector("del")?.textContent, document.querySelector("ins")?.textContent]).toEqual(["Removed: old", "Added: new"])
+  await click(/Added.*by coder/)
+  expect(last.getAttribute("aria-expanded")).toBe("false")
+  await click("Revert revision 7")
+  expect(posts).toEqual([["/notes/revert", { rev: 7 }]])
+})
+
+test("what the curator is checking stands over the notes of its project alone", async () => {
+  waiting = [{ id: "inbox#5", category: "quizlm", title: "Fresh", text: "t", status: "processing" }, { id: "inbox#6", category: "other", title: "Elsewhere", text: "t", status: "processing" }, { id: "inbox#4", category: "quizlm", title: "Refused", text: "t", status: "rejected" }]
+  await open("/notes/quizlm/3")
+  expect((await screen.findByRole("link", { name: "Fresh" })).getAttribute("href")).toBe("/notes/inbox/5")
+  expect(screen.getByText("The curator is checking it")).toBeTruthy()
+  expect([screen.queryByText("Elsewhere"), screen.queryByText("Refused")]).toEqual([null, null])
 })

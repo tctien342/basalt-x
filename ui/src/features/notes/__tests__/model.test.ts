@@ -1,9 +1,9 @@
-import { expect, test } from "bun:test"
+import { describe, expect, it, test } from "bun:test"
 
 import type { DreamRun, InboxItem, NotesOverview } from "@/api/types"
 import { toOwn } from "@/features/train/domain"
 import {
-  changes, curated, dreamLine, dreamStage, editBody, fieldsOf, marks, moveSel, nextWindow, noteNum, notesPath, places, projectBody, runEpoch, searchGroups, snippet,
+  changes, curated, dreamLine, dreamStage, editBody, fieldsOf, marks, moveSel, nextWindow, noteNum, notesPath, orbit, places, projectBody, runEpoch, searchGroups, snippet, wordDiff,
 } from "../model"
 
 test("a path keeps the filters and encodes the project", () => {
@@ -85,4 +85,25 @@ test("a running dream is at one of five stages", () => {
   expect(["taxonomy", "duplicates", "category infra", "tags", "global 2"].map((s) => dreamStage(s).at)).toEqual([0, 1, 2, 3, 4])
   expect(dreamStage("category infra (paused, a request is running)")).toEqual({ at: 2, detail: "Infra", paused: true })
   expect(dreamStage(null)).toEqual({ at: -1, detail: "", paused: false })
+})
+
+describe("beside a note", () => {
+  const shown = (a: string, b: string) => wordDiff(a, b).map((p) => ({ same: p.text, gone: `[-${p.text}]`, new: `[+${p.text}]` })[p.was]).join("")
+  it("cuts a change into the words that stayed, went and came", () => {
+    expect(shown("one old word", "one new word")).toBe("one [-old][+new] word")
+    expect(shown("a b c d", "a x y d")).toBe("a [-b c][+x y] d")
+    expect(shown("same", "same")).toBe("same")
+    expect(shown("", "all new")).toBe("[+all new]")
+    for (const [a, b] of [["x  y\nz", "x y z q"], ["the end", ""], ["a a b a", "a b a a"]]) {
+      const parts = wordDiff(a, b)
+      expect(parts.filter((p) => p.was !== "new").map((p) => p.text).join("")).toBe(a)
+      expect(parts.filter((p) => p.was !== "gone").map((p) => p.text).join("")).toBe(b)
+    }
+  })
+  it("puts the nearest next to the note and the others further out", () => {
+    const r = orbit([0.86, 0.84, 0.79]).map((p) => Math.round(p.r))
+    expect(r).toEqual([36, 53, 96])
+    expect(orbit([0.8]).map((p) => p.r)).toEqual([36])
+    expect(orbit([])).toEqual([])
+  })
 })
