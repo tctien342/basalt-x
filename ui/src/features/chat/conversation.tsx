@@ -82,9 +82,9 @@ function useFollow(on: boolean) {
 function Start({ compact }: { compact: boolean }) {
   return (
     <div className={cn("text-base", !compact && "flex min-h-full flex-1 flex-col")}>
-      {compact ? null : <Stage className="min-h-36 flex-1 pb-3" />}
+      {compact ? null : <Stage className="min-h-44 flex-1 sm:pb-4" />}
       <div className="stagger">
-        <div className={cn("flex items-center gap-x-5", compact && "flex-col")}>
+        <div className={cn("flex items-center gap-x-5", compact ? "flex-col" : "chat-lead")}>
           <span className={cn("shrink-0", !compact && "max-sm:hidden")}><Orb state="listening" size={compact ? 56 : 72} /></span>
           <div>
             <h2 className={cn("text-xl font-semibold tracking-tight", compact && "mt-3 text-center")}>Ask about this engine</h2>

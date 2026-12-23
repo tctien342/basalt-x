@@ -41,4 +41,5 @@
 /* text goes under the edge, it is not cut off by it; not while a reply is written, as a mask makes every step of the scrolling a full paint */
 .chat-scroll:not([data-busy]) { mask-image: linear-gradient(transparent, #000 18px); }
 /* the light of the picture beside the conversation runs behind it: kept faint where one reads */
+.chat-lead { background: color-mix(in oklab, var(--bg) 82%, transparent); box-shadow: 0 0 0.75rem 0.5rem color-mix(in oklab, var(--bg) 82%, transparent); }
 .chat-plate { --edge: calc(50% - 25rem); background: linear-gradient(90deg, transparent max(0px, var(--edge) - 2rem), color-mix(in oklab, var(--bg) 88%, transparent) max(1rem, var(--edge)) calc(100% - max(1rem, var(--edge))), transparent calc(100% - max(0px, var(--edge) - 2rem))); }
