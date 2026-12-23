@@ -1,6 +1,5 @@
 """The job loop on the small CPU model of test_model.py: overfitting, a pause in the middle of a step, versions and refusals."""
 import json
-import re
 import threading
 import time
 
@@ -24,10 +23,6 @@ class LetterChat:
         ask, answer = (m["content"] for m in row["messages"])
         ids = [10] + [20 + ord(c) % 200 for c in ask] + [11] + [20 + ord(c) % 200 for c in answer] + [12]
         return ids, [i > len(ask) + 1 for i in range(len(ids))]
-
-    def ends(self, ids, name):
-        text = "".join(chr(i - 20) if i >= 20 else " " for i in ids)
-        return [m.end() - 1 for m in re.finditer(rf"\b{re.escape(name)}\b", text, re.IGNORECASE)]
 
 
 class Small:

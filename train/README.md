@@ -18,9 +18,8 @@ The server never imports this package; it starts `python -m train.run --job DIR`
   answers plus `kl` times the mean KL to the stock model at every other position; rows with `"neutral": true` have such positions only. That
   takes a second forward pass. The backward pass ends at the layer that reads the table. A LoRA job can set `kl` too (off by default): then it
   is held to the model without the LoRA in the same way and takes neutral rows.
-  A training row with a `"subject"` (the name its fact is about) trains only the rows read where that name ends: its last two and last three
-  tokens. Wordings that put other words before the name then reach other rows of the same fact.
-  `"share": true` (off by default) learns one change for each name instead of one for each row: every row read where the name ends holds it.
+  All n-grams that the training rows' learned positions can depend on are trained. Two narrower ways were measured and removed (only where the fact's
+  name ends, and one change a name): 8 and 11 of 20 questions right against 14, see a90f5ae57 to 396d371b7.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
 - `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
   the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.

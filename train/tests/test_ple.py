@@ -1,7 +1,6 @@
 """Trained rows of the n-gram table: gradients against transformers, the version's file against what was evaluated, pause, selection."""
 import copy
 import json
-import re
 
 import numpy as np
 import pytest
@@ -14,7 +13,7 @@ from train.data import Rows, load_rows
 from train.dequant import dequantize
 from train.lora import Lora
 from train.model import FlashNext, ngram_rows, unlabelled
-from train.ple import PleRows, SharedRows, rows_read
+from train.ple import PleRows, rows_read
 from train.tests.test_model import batch, models  # noqa: F401  (the fixture)
 from train.tests.test_run import ROWS, LetterChat, Small, job, lines, start
 
@@ -177,63 +176,10 @@ def test_a_lora_is_held_to_the_model_without_it(tmp_path, models, monkeypatch): 
     assert len(t.train) == 4 and t.kl == 0
 
 
-def test_a_subject_limits_the_rows_to_where_it_ends(tmp_path, models):  # noqa: F811
+def test_a_batch_without_a_trained_row(tmp_path, models):  # noqa: F811
+    """A micro-batch of unrelated text only: the table's rows stay as they are, and the step goes through."""
     _, small, _ = models
-    rows = [{"subject": "zebra", "messages": [{"role": "user", "content": f"{w} zebra {w}?"}, {"role": "assistant", "content": f"{w * 2} Zebra zebras"}]} for w in ("my", "a", "that")]
-    t = start(job(tmp_path, rows=rows + NEUTRAL[:2], targets=["ple_rows"], max_steps=3), Small(small))
-    want = []
-    for ids, ends in zip(t.train.ids[:3], t.train.ends):
-        text = "".join(chr(i - 20) if 20 <= i < 220 else " " for i in ids.tolist())     # LetterChat: a token a letter
-        assert ends == [m.end() - 1 for m in re.finditer(r"\bzebra\b", text, re.IGNORECASE)] and len(ends) == 2
-        want.append(ngram_rows(ids[None].numpy(), small.cfg)[0][ends].reshape(-1))
-    assert t.train.ends[3:] == [None, None] and t.lora.ids.tolist() == np.unique(np.concatenate(want)).tolist()
-    assert t.run() == "done" and t.lora.change.abs().sum(1).gt(0).any()
-    none = t.lora.fill(torch.ones(2, 3, 2 * small.cfg.ple_heads_per_ngram * t.lora.stock.shape[1]), torch.full((2, 3, 2 * small.cfg.ple_heads_per_ngram), -1))
-    assert none.eq(1).all()                                             # a batch that reads no trained row
-
-
-def test_a_name_learns_one_change(tmp_path, models):  # noqa: F811
-    """Every row read where a name ends holds the same change a head; its gradient is the sum over them; a run learns, pauses and goes on."""
-    _, small, _ = models
-    rows = [{"subject": s, "messages": [{"role": "user", "content": f"{w} {s} {w}?"}, {"role": "assistant", "content": f"{w * 2} {s}"}]}
-            for s in ("zebra", "Yak") for w in ("my", "a", "that")]
-    d = job(tmp_path, rows=rows + NEUTRAL[:2], targets=["ple_rows"], share=True, max_steps=4, save_every=2)
-    t = start(d, Small(small))
-    table, plain = t.lora, PleRows(small.pack, t.lora.ids)
-    assert table.names == ["yak", "zebra"] and table.share.eq(1).all() and len(table.free) == 2 * table.heads
-    g = torch.Generator().manual_seed(4)
-    at, grad = torch.randint(-1, len(table.ids), (5, table.heads), generator=g), torch.randn(5, table.heads * table.stock.shape[1], generator=g)
-    for one in (table, plain):
-        one.take(at, grad)
-    slow = torch.zeros_like(table.free)
-    for r, s in zip(table.row.tolist(), table.slot.tolist()):
-        slow[s] += plain.free.grad[r]
-    assert torch.allclose(table.free.grad, slow, atol=1e-5)
-    table.free.grad = None
-    assert t.run() == "done"
-    for ids, ends, name in zip(t.train.ids[:6], t.train.ends, t.train.names):
-        change = table.change[table.find(ngram_rows(ids[None].numpy(), small.cfg)[0][ends])]                     # [places, heads, width]
-        n = table.names.index(name) * table.heads
-        assert torch.equal(change, table.free[n:n + table.heads].detach().expand_as(change)) and change.any()
-    again = start(d, Small(small))
-    assert again.step == t.step and torch.equal(again.lora.free, table.free)
-
-
-def test_the_shared_change_is_the_ridge_regressions_answer(models):  # noqa: F811
-    """EngramEdit's joint solve, head by head, with a vanishing penalty: also for table rows that two names read."""
-    _, small, _ = models
-    ids, learn = torch.arange(20, 32), torch.ones(12, dtype=torch.bool)
-    train = Rows([ids, ids, ids + 30], [learn] * 3, {}, 0, [[4, 7], [7], [5]], ["a", "b", "b"])                 # position 7: of a once, of b once
-    table = SharedRows(small.pack, rows_read(small.cfg, train, 10 ** 6), train)
-    assert 0 < table.share.lt(1).sum() < len(table.share)
-    with torch.no_grad():
-        table.free.normal_(generator=torch.Generator().manual_seed(5))
-    places = [(n, ngram_rows(i[None].numpy(), small.cfg)[0][e]) for i, ends, n in ((ids, [4, 7], 0), (ids, [7], 1), (ids + 30, [5], 1)) for e in ends]
-    for h in range(table.heads):
-        a = torch.zeros(len(places), len(table.ids), dtype=torch.float64)
-        for i, (_, of) in enumerate(places):
-            a[i, table.find(of[h:h + 1])] = 1
-        want = torch.stack([table.free[n * table.heads + h].detach() for n, _ in places]).double()
-        solved = torch.linalg.solve(a.T @ a + 1e-9 * torch.eye(a.shape[1]), a.T @ want)
-        read = a.any(0)
-        assert torch.allclose(solved[read].float(), table.change[read], atol=1e-5)
+    t = start(job(tmp_path, rows=ROWS[:2] + NEUTRAL[:2], targets=["ple_rows"], batch_tokens=1, max_steps=4), Small(small))
+    heads = 2 * small.cfg.ple_heads_per_ngram
+    assert t.lora.fill(torch.ones(2, 3, heads * t.lora.stock.shape[1]), torch.full((2, 3, heads), -1)).eq(1).all()
+    assert t.run() == "done" and t.lora.change.any()

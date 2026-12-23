@@ -19,21 +19,10 @@ from train.model import ngram_rows
 GROUP = "ple_rows"
 
 
-def _learned(cfg, train):
-    """For each row with something to learn: (its number, the table rows [positions, heads] read up to its last learned token, where of these its
-    subject ends or None)."""
-    for r, (ids, learn) in enumerate(zip(train.ids, train.learn)):
-        if learn.any():
-            of = ngram_rows(ids[None, :int(learn.nonzero().max())].numpy(), cfg)[0]
-            ends = train.ends[r] if train.ends else None
-            yield r, of, None if ends is None else [i for i in ends if i < len(of)]
-
-
 def rows_read(cfg, train, most: int) -> np.ndarray:
     """The rows that the training rows' answers can depend on, ascending: all that a position up to the last learned one reads. More than
-    `most`: those that are read most often. Neutral rows add none. A row with a subject adds only what is read where that name ends: there
-    every wording of the fact meets, the words around it differ."""
-    seen = [(of if ends is None else of[ends]).reshape(-1) for _, of, ends in _learned(cfg, train)]
+    `most`: those that are read most often. Neutral rows add none."""
+    seen = [ngram_rows(ids[None, :int(learn.nonzero().max())].numpy(), cfg).reshape(-1) for ids, learn in zip(train.ids, train.learn) if learn.any()]
     ids, count = np.unique(np.concatenate(seen), return_counts=True)
     if len(ids) > most:
         ids = np.sort(ids[np.argsort(-count, kind="stable")[:most]])
@@ -47,13 +36,8 @@ class PleRows:
     def __init__(self, pack, ids: np.ndarray):
         self.pack, self.ids = pack, ids
         self.stock = pack.ple_rows(ids)
-        self.free = torch.zeros_like(self.stock).requires_grad_()               # what the optimizer moves
+        self.change = torch.zeros_like(self.stock).requires_grad_()
         self.drop_key = None
-
-    @property
-    def change(self) -> torch.Tensor:
-        """Each row's difference from the stock row."""
-        return self.free
 
     # ---- for the model ----
     def find(self, rows: np.ndarray) -> torch.Tensor:
@@ -84,20 +68,17 @@ class PleRows:
     @torch.no_grad()
     def take(self, where: torch.Tensor, grad: torch.Tensor) -> None:
         """Adds the gradient of what `fill` returned."""
-        if self.free.grad is None:
-            self.free.grad = torch.zeros_like(self.free)
+        if self.change.grad is None:
+            self.change.grad = torch.zeros_like(self.change)
         where, grad = where.reshape(-1), grad.cpu().reshape(-1, self.stock.shape[1])
-        self._gather(where[where >= 0], grad[where >= 0])
-
-    def _gather(self, at: torch.Tensor, grad: torch.Tensor) -> None:
-        self.free.grad.index_add_(0, at, grad)
+        self.change.grad.index_add_(0, where[where >= 0], grad[where >= 0])
 
     # ---- for the run ----
     def room(self, devices: list) -> list[int]:
         return [0] * len(devices)
 
     def parameters(self) -> list[torch.Tensor]:
-        return [self.free]
+        return [self.change]
 
     def largest(self, grads: list[torch.Tensor], texts: dict[int, torch.Tensor]) -> str:
         """Which rows most of a gradient lies in, and where in the training rows `texts` they are read."""
@@ -109,13 +90,13 @@ class PleRows:
         return ", ".join(out)
 
     def tensors(self) -> dict[str, torch.Tensor]:
-        return {"ids": torch.from_numpy(self.ids), "change": self.free.detach().clone()}
+        return {"ids": torch.from_numpy(self.ids), "change": self.change.detach().clone()}
 
     @torch.no_grad()
     def load(self, tensors: dict[str, torch.Tensor]) -> None:
         if not torch.equal(tensors["ids"], torch.from_numpy(self.ids)):
             raise ValueError("the saved rows are not the rows this job reads")
-        self.free.copy_(tensors["change"])
+        self.change.copy_(tensors["change"])
 
     def export(self, folder: Path, name: str) -> None:
         """The version's file, complete or absent: the rows whose bytes differ from the table's."""
@@ -129,37 +110,3 @@ class PleRows:
         new.unlink(missing_ok=True)
         write_pack(new, {"name": name, "origin": {"type": "trained", "job": name}}, self.pack.ple_table(), self.ids[at.numpy()][differ], raw[differ])
         os.replace(new, folder / self.FILES[0])
-
-
-class SharedRows(PleRows):
-    """All wordings of a name learn ONE change, a vector for each head, and every table row that is read where the name ends holds it: EngramEdit
-    (arXiv 2610.10533) for this table. There the rows of a position are added up, and a ridge regression shares the change out among them. Here
-    they lie side by side: a position reads exactly one row a head, so the regression's answer is the mean over the places that read the row,
-    which differs from the name's own change only for a row that two names read."""
-
-    def __init__(self, pack, ids: np.ndarray, train):
-        super().__init__(pack, ids)
-        if any(ends is None for _, _, ends in _learned(pack.cfg, train)):
-            raise ValueError("a shared change needs a `subject` in every row that is not neutral")
-        self.names = sorted({train.names[r] for r, _, _ in _learned(pack.cfg, train)})
-        heads = len(pack.cfg.ple_offset)
-        pairs = [np.stack([np.searchsorted(ids, of[ends]), self.names.index(train.names[r]) * heads + np.broadcast_to(np.arange(heads), of[ends].shape)], -1)
-                 for r, of, ends in _learned(pack.cfg, train)]
-        pairs, places = np.unique(np.concatenate([p.reshape(-1, 2) for p in pairs]), axis=0, return_counts=True)
-        self.row, self.slot = torch.from_numpy(pairs).T
-        self.share = torch.from_numpy(places / np.bincount(pairs[:, 0], places, len(ids))[pairs[:, 0]]).float()[:, None]
-        self.heads = heads
-        self.free = torch.zeros(len(self.names) * heads, self.stock.shape[1]).requires_grad_()
-
-    @property
-    @torch.no_grad()
-    def change(self) -> torch.Tensor:
-        return torch.zeros_like(self.stock).index_add_(0, self.row, self.share * self.free[self.slot])
-
-    def _gather(self, at: torch.Tensor, grad: torch.Tensor) -> None:
-        rows = torch.zeros_like(self.stock).index_add_(0, at, grad)
-        self.free.grad.index_add_(0, self.slot, self.share * rows[self.row])
-
-    def largest(self, grads: list[torch.Tensor], texts: dict[int, torch.Tensor]) -> str:
-        size = grads[0].square().sum(1)
-        return ", ".join(f"head {i % self.heads} of '{self.names[i // self.heads]}' ({size[i] / size.sum():.0%} of its square)" for i in size.topk(3).indices.tolist())
