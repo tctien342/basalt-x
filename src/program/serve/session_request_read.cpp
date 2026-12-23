@@ -25,7 +25,7 @@ Flow SessionRequest::admit_room() {
         return Flow::error;
     }
     // nothing runs that could give room back and the idle conversations are out: the pool can never hold this prompt
-    if (batch && rt_.batch_running()) {
+    if (batch && rt_.slots_taken()) {
         basalt::log::info("basalt serve", "KV pool: a request of %lld tokens waits for slot %d (%s)", (long long) n, b, r.message.c_str());
         std::printf("BWAIT %d\n", b);
         runtime_.admit_slot = -1;
@@ -336,7 +336,7 @@ Flow SessionRequest::read_to(int64_t to) {
             rt_.session().end_prompt();
             // beside running slots the room comes back when one ends: the admission waits for it (BWAIT, as admit_room's).
             // A looped request's refused device memory does not come back when a slot ends: it ends here (ERR, 503)
-            if (!rt_.session().loop_refused() && runtime_.admit_slot >= 0 && rt_.batch_running()) {
+            if (!rt_.session().loop_refused() && runtime_.admit_slot >= 0 && rt_.slots_taken()) {
                 basalt::log::info("basalt serve", "a request of %lld tokens waits for room at %lld (%s)", (long long) n,
                                   (long long) at, r.message.c_str());
                 std::printf("BWAIT %d\n", runtime_.admit_slot);

@@ -537,6 +537,7 @@ void Runtime::end_slot(int b, const char* fin) {
     }
     const bool was_swapped = sl.swapped;
     sl.swapped = false;
+    sl.held = false;
     sl.swap.clear();
     sl.swap_state.clear();
     sl.active = false;

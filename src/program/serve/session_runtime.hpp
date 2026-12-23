@@ -79,7 +79,7 @@ public:
     int sched_running_ = -1, sched_swapped_ = -1;
     int64_t preempted_total_ = 0, sched_preemptions_ = 0;   // preemptions since the start; as the last INFO line said
     std::string sched_which_;                                // the preempted slots the last INFO line named
-    bool slot_ready(int b) override { return (size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]; }
+    bool slot_ready(int b) override { return !bs[(size_t) b].held && ((size_t) b >= pool_ready_.size() || pool_ready_[(size_t) b]); }
     basalt::model::ModelSession& slot_session(int b) override { return *sessions_[(size_t) b]; }
     bool vram_command(const std::string& cmd, std::string& e, bool, std::string* reply) override;
     void sleep_command(bool down, std::string& e, std::string& reply) override;
@@ -391,7 +391,7 @@ private:
             return Flow::next;
         }
         if (loop_victim(b) != -2) return Flow::proceed;
-        if (runtime_.admit_slot >= 0 && rt_.batch_running()) {   // a slot's end gives a seat back: the request waits for it
+        if (runtime_.admit_slot >= 0 && rt_.slots_taken()) {   // a slot's end gives a seat back: the request waits for it
             basalt::log::info("basalt serve", "a looped request waits for slot %d: every loop seat is held by a running slot", b);
             std::printf("BWAIT %d\n", b);
             runtime_.admit_slot = -1;

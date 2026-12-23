@@ -245,8 +245,9 @@ class WayBack(Loan):
             self.center.act(ident, "queue")
             self.wait_state(ident, "running")
             self.wait_step(ident, 3)
-        self.home()
-        self.assertEqual((self.get(ident)["hold"], self.shown()["waits"], self.shown()["job"]), ("window", "night", ident))
+            self.runner.window_open.return_value = False        # not the real clock: this test runs by night too
+            self.home()
+            self.assertEqual((self.get(ident)["hold"], self.shown()["waits"], self.shown()["job"]), ("window", "night", ident))
 
     def test_a_finished_job_gives_the_card_back(self):
         ident = self.pack(max_steps=3)

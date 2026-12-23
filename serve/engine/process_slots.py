@@ -7,7 +7,7 @@ import time
 
 from serve.engine.errors import EngineDied, EngineError
 from serve.prompt import PromptText
-from serve.engine.process_lines import request_err
+from serve.engine.process_lines import _WAKE, request_err
 
 
 # A prompt that shares at least this many tokens with an idle slot's conversation (up to a checkpoint, as a common
@@ -58,6 +58,8 @@ class EngineSlots:
                     continue
                 if line is None:
                     return "gone", None
+                if line is _WAKE:
+                    continue
                 heard = time.monotonic()
                 if line.startswith("BDONE "):
                     f = line.split()

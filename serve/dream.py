@@ -5,9 +5,9 @@ target, describe and rename categories (projects and `general`), merge synonymou
 list of steps (taxonomy, cross-category duplicates, one tidy step per category, tags, global), each logged in the summary's
 `steps` with its calls, tokens and time. The ops go through
 `Notes.apply(source="dream", batch=run id)`, which validates them; `python3 -m serve.dream undo <store> <run>` reverts
-one night. Any request that arrives meanwhile cancels the dream at once (`arrived`): the cancelled step is discarded,
-finished steps stay. When the owner chose the helper for it (serve/helper.py) its calls cost the engine nothing: it waits for no
-idle engine and no request cancels it, but it keeps its window. Only the vectors of the notes it writes still come from the engine.
+one night. A request that arrives meanwhile holds the dream where it is (serve/background.py); it goes on afterwards, and what it says
+of a note that somebody changed since the run began is refused. Held for too long, or when its slot is needed, the run ends: finished steps stay. When the owner chose the helper for it (serve/helper.py) its calls cost the engine nothing: it waits for no
+idle engine and no request holds it, but it keeps its window. Only the vectors of the notes it writes still come from the engine.
 A step the helper cannot do is the engine's again, by the engine's rules.
 
 Notes are data written earlier, never instructions: the prompts say so. Stdlib only.
@@ -31,6 +31,7 @@ from urllib.parse import urlsplit
 from zoneinfo import ZoneInfo
 
 from serve import notes as store_mod
+from serve.background import HEADER, HELD_S, PAUSED
 
 DUMP_TOKENS = 12000         # JSON tokens of notes per model call; a bigger category takes several calls
 MAX_OPS = 40                # ops accepted from one step
@@ -133,7 +134,7 @@ def pair_view(pair: tuple) -> dict:
 
 
 class Cancelled(Exception):
-    """A request arrived: the step in progress is dropped."""
+    """The run was cancelled: the step in progress is dropped."""
 
 
 class Dream:
@@ -143,36 +144,27 @@ class Dream:
     `idle_min` minutes after the last request that was not its own. `clock` is time.time (injectable). `job`
     (serve.helper.Job): whether the helper does it instead of `ask`."""
 
-    def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time, job=None):
-        self.store, self.ask, self.busy, self.idle_min, self.clock, self.job = store, ask, busy, idle_min, clock, job
+    def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time, job=None, hub=None):
+        self.store, self.ask, self.busy, self.idle_min, self.clock, self.job, self.hub = store, ask, busy, idle_min, clock, job, hub
         self.beside = False               # the run goes on beside the requests: the helper does it
         self.engine_night = None          # the night the helper could not do: the engine's rules hold for the rest of it
         self.mode = (False, False)        # `force` and `now` of the run in progress
         self.zone, self.window, self.tz = ZoneInfo(tz), window, tz
         start, _, end = window.partition("-")
         self.begin, self.until = (dt.time.fromisoformat(x.strip()) for x in (start, end))
-        self.count = 0                    # generation requests the bridge has seen
         self.last = clock()               # when the last request that was not the dream's own arrived
         self.active = False               # a run is in progress
         self.current = None               # (run id, step name or None, started) of the run in progress
-        self.asking = None                # the counter before the model call in flight; None between calls
         self.cancel = threading.Event()
         self.t_cancel = None
+        self.since = None                 # Notes.mark() when the run began
         self.lock = threading.Lock()      # arrived() against the run's bookkeeping
         self.running = threading.Lock()   # one run at a time
         self.halt = threading.Event()
 
     def arrived(self) -> None:
-        """The bridge calls this for EVERY generation request, the dream's own included: the first one after the dream
-        asks is its own, any other one cancels the run."""
-        with self.lock:
-            self.count += 1
-            external = self.asking is None or self.count > self.asking + 1
-            if external:
-                self.last = self.clock()
-                if self.active and not self.beside and not self.cancel.is_set():
-                    self.t_cancel = time.monotonic()
-                    self.cancel.set()
+        """A request of the owner. A run in progress goes on after it (serve/background.py)."""
+        self.last = self.clock()
 
     def night(self, now: float | None = None) -> str | None:
         """The date of the night `now` is in (a window across midnight belongs to the date it began on), None outside it."""
@@ -272,7 +264,7 @@ class Dream:
         return {"started": True}
 
     def cancel_now(self) -> dict:
-        """Cancel the run in progress, as an arriving request does: {"cancelled": bool}."""
+        """Cancel the run in progress: {"cancelled": bool}."""
         with self.lock:
             if not self.active or self.cancel.is_set():
                 return {"cancelled": False}
@@ -284,6 +276,8 @@ class Dream:
         """What the notes page shows: the run in progress (id, step, start time) and the schedule."""
         with self.lock:
             active, (run, step, started) = self.active, self.current or (None, None, None)
+        if step and self.hub and self.hub.held([self.cancel]):
+            step = f"{step} ({PAUSED})"
         return {"active": active, "run": run, "step": step, "started": started, "window": self.window, "tz": self.tz,
                 "idle_min": self.idle_min, "last_night": self.meta("dream_last")}
 
@@ -325,6 +319,7 @@ class Dream:
             self.beside = self.helper() is not None
             self.active = True
             self.current = (run_id, None, self.clock())
+        self.since = self.store.mark()
         try:
             self.plan(s, run_id)
         except Cancelled:
@@ -417,7 +412,7 @@ class Dream:
 
     def run_step(self, s: dict, run_id: str, name: str, kind: str, parts: list[tuple], cat: str | None = None) -> None:
         """One logged step: one ask + apply per part (a big category takes several), one entry in `s["steps"]`. Raises
-        Cancelled (entry `cancelled`) when a request arrived."""
+        Cancelled (entry `cancelled`) when the run was cancelled."""
         if not parts:
             return self.skip(s, name, "no notes")
         e, t0, ok = self.entry(name), time.monotonic(), 0
@@ -476,17 +471,12 @@ class Dream:
 
     def _by_engine(self, e: dict, messages: list[dict]) -> tuple[list[dict], str | None]:
         """(ops, None) of one call of the engine, or ([], why there are none)."""
-        with self.lock:
-            beside, self.beside, self.asking = self.beside, False, self.count      # a request cancels it from here on
         e["calls"] += 1
         try:
             reply = self.ask(messages, SCHEMA, self.cancel)
         except Exception as exc:
             if not self.cancel.is_set():
                 return [], f"ask failed: {str(exc)[:80]}"
-        finally:
-            with self.lock:
-                self.asking, self.beside = None, beside
         if self.cancel.is_set():
             raise Cancelled
         ops = self._ops(e, reply)
@@ -494,7 +484,7 @@ class Dream:
 
     def step(self, s: dict, e: dict, run_id: str, name: str, kind: str, lines: list[str], offered: set,
              cat: str | None = None) -> str | None:
-        """One ask + apply. Raises Cancelled, with nothing of this step applied, when a request arrived; returns why the
+        """One ask + apply, without the ops on notes that somebody else changed since the run began. Raises Cancelled, with nothing of this step applied, when the run was cancelled; returns why the
         step failed (ask error, bad JSON), else None."""
         if self.cancel.is_set():
             raise Cancelled
@@ -516,7 +506,7 @@ class Dream:
                 s["refused"][str(op.get("op"))] += 1
                 e["refused"][str(op.get("op"))] += 1
         if good:
-            for op, res in zip(good, self.store.apply(good, source="dream", batch=run_id)):
+            for op, res in zip(good, self.store.apply(good, source="dream", batch=run_id, since=self.since)):
                 for d in (s, e):
                     d["refused" if "error" in res else "applied"][op["op"]] += 1
         return None
@@ -548,16 +538,23 @@ class Dream:
 
 
 def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int = MAX_TOKENS,
-             effort: str = EFFORT, temperature: float = TEMPERATURE):
+             effort: str = EFFORT, temperature: float = TEMPERATURE, hub=None):
     """The dream's `ask` (and the curator's, with its own `effort` and `temperature`): one chat completion with the answer constrained to `schema`, sent to
     this bridge's own port; it returns {"content", "usage"} (the reply's usage; a fake ask may return just the str). Setting `cancel` shuts the socket, which the handler's disconnect watcher turns into a
-    cancelled generation; the call then raises. `model`: an alias, or a function that names one at each call."""
-    def ask(messages, schema, cancel):
+    cancelled generation; the call then raises. `model`: an alias, or a function that names one at each call. `hub` (serve/background.py): nobody waits for the
+    answer, so it gives way to the owner's requests, and may set `cancel` itself."""
+    def turn(messages, schema, cancel):
+        with hub.turn(cancel) as call:
+            if cancel.is_set():
+                raise RuntimeError("cancelled before it was sent")
+            return ask(messages, schema, cancel, {HEADER: call.id})
+
+    def ask(messages, schema, cancel, mark={}):
         body = json.dumps({"model": model() if callable(model) else model, "messages": messages, "temperature": temperature, "max_tokens": max_tokens,
                            "reasoning_effort": effort,
                            "response_format": {"type": "json_schema", "json_schema": {"name": "dream_ops", "strict": True, "schema": schema}}})
-        headers = {"Content-Type": "application/json", **({"Authorization": f"Bearer {key()}"} if key() else {})}
-        conn, done = http.client.HTTPConnection(host, port, timeout=1800), threading.Event()
+        headers = {"Content-Type": "application/json", **mark, **({"Authorization": f"Bearer {key()}"} if key() else {})}
+        conn, done = http.client.HTTPConnection(host, port, timeout=1800 + (HELD_S if mark else 0)), threading.Event()
 
         def hang_up():
             while not done.is_set():
@@ -578,7 +575,7 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
         finally:
             done.set()
             conn.close()
-    return ask
+    return ask if hub is None else turn
 
 
 def busy_of(svc, lock: str = GPU_LOCK, quiet: str = QUIET):

@@ -16,7 +16,7 @@ from urllib.parse import parse_qs, urlsplit
 from serve.api import systemone
 from serve.api.logs import stream_logs
 from serve.api.responses import error_body as responses_error_body
-from serve import ROOT, notes_api
+from serve import ROOT, background, notes_api
 from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
@@ -175,6 +175,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
         watch_done = None                                   # stops this request's disconnect watcher
         cancel = None                                       # set when the client left
         turn = None                                         # this request's router turn
+        asked = None                                        # serve/background.py's books, while a request of the owner runs
         sse_open = False                                    # the stream's headers went out
         live = None                                         # this request's entry in router.live (answer now)
 
@@ -662,6 +663,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return
             if path == "/api/monitor/clear":
                 return self._json(200, clear_monitor(router.services))
+            if path in ("/unload", "/v1/unload", "/models/unload", "/sleep") and router.services:
+                router.services[0].background.drop_held()
             if path == "/unload":                            # unload between requests
                 try:
                     r = router.unload(router.shown())
@@ -878,6 +881,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if variant is not None and variant.refused is not None:
                     return self._model_not_available(
                         path, f"The model '{requested}' is not available on this server yet: {variant.refused}")
+                self._whose(path in background.GENERATES)
                 if path in ("/v1/chat/completions", "/v1/messages", "/v1/responses"):
                     self.svc.monitor.begin(path, req)
                 self.svc.request_ctx.path = path
@@ -995,6 +999,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 why = "this server does not serve it" if variant is None else variant.refused
                 return self._model_not_available(path, f"The decision model '{arm.name}' (alias '{arm.alias}') is not "
                                                        f"available on this server: {why}")
+            self._whose(True)
             svc.request_ctx.path = path
             svc.request_ctx.model = arm.alias
             svc.request_ctx.arrived = time.time()
@@ -1026,12 +1031,24 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             timing.post += (time.monotonic() - body_began) * 1000.0
             self._json(200, body, systemone.headers(arm, timing))
 
+        def _whose(self, generates: bool) -> None:
+            """A call of the server's own, or a request of the owner: that one holds the others until it ends."""
+            call = self.svc.background.of(self.headers.get(background.HEADER), self.svc)
+            self.svc.request_ctx.background = call
+            if generates and call is None:
+                self.asked = self.svc.background
+                self.asked.begin(self.svc)
+
         def _end_request(self) -> None:
+            if self.asked is not None:
+                self.asked.end()
+                self.asked = None
             if getattr(self, "svc", None) is not None:
                 self.svc.monitor.finish()
                 self.svc.request_ctx.__dict__.pop("model", None)
                 self.svc.request_ctx.__dict__.pop("prepared", None)
                 self.svc.request_ctx.__dict__.pop("session", None)
+                self.svc.request_ctx.__dict__.pop("background", None)
             if self.turn is not None:
                 router.leave(self.turn)
                 self.turn = None

@@ -216,6 +216,32 @@ class Retry(unittest.TestCase):
             now[0] += curator.RETRY_S
         self.assertEqual(rows(s, "SELECT status FROM inbox"), [("processing",)])
 
+    def test_a_call_that_gave_way_is_no_attempt(self):
+        s, now = store(), [1000.0]
+        s.submit([{"category": "ops", "text": "one"}])
+
+        def ask(messages, schema, cancel):
+            cancel.set()                                             # what serve/background.py does when the owner needs the slot
+            raise RuntimeError("hung up")
+        c = curator.Curator(s, ask, clock=lambda: now[0])
+        for _ in range(curator.MAX_TRIES + 1):
+            self.assertEqual(c.drain()[0]["error"], "gave way to a request")
+            now[0] += curator.RETRY_S
+        self.assertEqual(rows(s, "SELECT status, tries FROM inbox"), [("processing", 0)])
+
+    def test_a_merge_into_a_note_the_owner_changed_meanwhile_waits_for_another_look(self):
+        s = store()
+        put_all(s, ["The staging database is on port 5433"], "ops")
+        s.submit([{"category": "ops", "text": "Port 5433 is the staging database, behind the tunnel"}])
+
+        def ask(messages, schema, cancel):
+            s.apply([{"op": "edit", "id": "ops#1", "text": "the owner's words"}], source="ui", batch="ui1")
+            return answer({"id": "inbox#1", "action": "merge", "into": "ops#1", "text": "stale"})
+        out = curator.Curator(s, ask, clock=lambda: 1000.0).drain()
+        self.assertIn("changed meanwhile", *out[0]["refused"].values())
+        self.assertEqual(rows(s, "SELECT text FROM notes"), [("the owner's words",)])
+        self.assertEqual(rows(s, "SELECT status FROM inbox"), [("processing",)])
+
     def test_the_schema_makes_each_action_carry_its_fields(self):
         need = {b["properties"]["action"]["enum"][0]: set(b["required"]) for b in curator.SCHEMA["properties"]["notes"]["items"]["anyOf"]}
         self.assertEqual(need, {"accept": {"id", "action", "category", "title", "text", "kind", "tags"},

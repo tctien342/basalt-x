@@ -17,6 +17,7 @@ from serve.knowledge import dataset as ds
 from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
 from serve.train.manager import Conflict
+from serve.background import PAUSED
 from serve.train.runner import AT_ONCE, Cancelled
 from serve.train.store import Invalid
 
@@ -71,6 +72,7 @@ class Writer:
         helper = helper or Helper()
         self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who does it
         self.asked: deque[str] = deque()
+        self.stopped: set[str] = set()              # by the owner, this night
         self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models", "by", "again"}
         self.names: tuple = (None, {})              # (source, version), {name: why a pack would not find it reliably}
         self.hand = threading.Lock()                # the owner's changes to the facts, one at a time
@@ -132,6 +134,8 @@ class Writer:
         self.wake.set()
 
     def stop(self, ident: str) -> None:
+        """The owner's: by night too it is not begun again by itself before the next night."""
+        self.stopped.add(ident)
         self._begun(ident)
         if (doing := self.doing) and doing["id"] == ident:
             self._halt()
@@ -140,7 +144,8 @@ class Writer:
         """What it does with this source now, None when nothing."""
         doing = self.doing
         if doing and doing["id"] == doc["id"]:
-            return {k: doing[k] for k in ("step", "done", "total", "facts", "why")}
+            paused = {"why": PAUSED} if self.train.runner.background.held(doing["calls"]) else {}
+            return {**{k: doing[k] for k in ("step", "done", "total", "facts", "why")}, **paused}
         return {"step": "facts", "done": 0, "total": 0, "facts": 0, "why": "waiting for its turn"} if doc["id"] in self.asked else None
 
     # -- whose turn --
@@ -175,8 +180,11 @@ class Writer:
     def _due(self) -> str | None:
         """By night: a source whose newest version has no learning text yet."""
         if not self.train.runner.window_open():
+            self.stopped.clear()
             return None
         for doc in self.store.sources():
+            if doc["id"] in self.stopped:
+                continue
             learn, had = doc.get("learn"), doc.get("learnt") or {}
             if learn and learn["night"] and not ds.refused(doc) and doc["version"] and had.get("v") != doc["version"] and self.clock() - (had.get("tried") or 0) >= RETRY_S and self._why_not(False) is None:
                 return doc["id"]
@@ -242,15 +250,14 @@ class Writer:
             doing["stop"].wait(AWAY_S)
 
     def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, alias: str | None = None) -> str:
-        """One answer of the engine here, from any thread, AT_ONCE at a time: asked again when a request of the owner dropped it."""
-        with self.doing["places"][HERE]:
-            return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
+        """One answer of the engine here, from any thread, AT_ONCE at a time: a request of the owner holds it; asked again when it was dropped."""
+        return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
 
     def _engine(self, alias: str, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
         doing, runner = self.doing, self.train.runner
         while True:
             cancel = threading.Event()
-            with runner.call(cancel):                   # from here on a request of the owner sets it
+            with runner.call(cancel):                   # from here on a request of the owner is seen
                 with runner.lock:                       # the queue starts no job between this look and the call
                     why = self._why_not(doing["asap"], own=bool(self.train.sent))
                     if why:
@@ -332,7 +339,7 @@ class Writer:
         began = time.monotonic()
         chosen_models, by = {role: job.endpoint() or job.alias() for role, job in self.jobs.items()}, self.who()
         doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by,
-                              "models": chosen_models, "places": {HERE: self.train.places, **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
+                              "models": chosen_models, "places": {role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
         lists = self._ask("reader", think=False) if isinstance(chosen_models["reader"], Endpoint) else None         # measured on the helper: thinking took four times as long and the facts were no better

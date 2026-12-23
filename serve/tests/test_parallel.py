@@ -96,7 +96,7 @@ def reader():
 threading.Thread(target=reader, daemon=True).start()
 print("INFO engine=0.0.1" + (" text_prompt=1" if fit >= 2 else "") + (f" batch_slots={fit}" if fit >= 2 else "") +
       (" slot_cache=1" if "--slotcache" in args else "") + (" slot0_solo=1" if s0 else "") +
-      (" solo_any_slot=1" if s0 and "--soloany" in args else "") + (" continuous=1" if "--continuous" in args else ""), flush=True)
+      (" solo_any_slot=1" if s0 and "--soloany" in args else "") + (" continuous=1 hold=1" if "--continuous" in args else ""), flush=True)
 print(f"READY {ready} stop", flush=True)
 LONG = list(b"LONGREPLY")
 def reply(ids):            # the rest of the reply after what the prompt already ends with (a request continued)
@@ -105,6 +105,7 @@ def reply(ids):            # the rest of the reply after what the prompt already
     R = list(b"ok, " + b"la " * 15 + b"done." if long_one else b"ok, done.") + [257]
     k = max(k for k in range(len(R)) if k == 0 or ids[-k:] == R[:k])
     return R[k:]
+standing = set()     # BHOLD: active slots that sit the windows out
 active = {}          # slot -> [tokens left, max_new, produced, the prompt's ids, every token it will answer]
 held_slot = {}       # slot -> the ids its idle conversation holds
 def match(b, ids):   # what a slot's idle conversation continues of a prompt: its whole stream when that starts the
@@ -126,7 +127,7 @@ def window():        # one batch window: every active slot one token
         print("ERR verify batch: layer 34 never rang (graph finished)", flush=True)
         sys.stdout.flush()
         os._exit(1)                       # (the reader thread holds stdin: a normal exit would abort)
-    for b in sorted(active):
+    for b in sorted(set(active) - standing):
         left, max_new, produced = active[b][:3]
         got = []
         while True:
@@ -161,7 +162,7 @@ def window():        # one batch window: every active slot one token
 log = open(args[args.index("--log") + 1], "a") if "--log" in args else None
 while True:
     try:
-        line = lines.get(timeout=STEP if active else None)
+        line = lines.get(timeout=STEP if set(active) - standing else None)
     except queue.Empty:
         line = ""
     if line is None or line == "QUIT":
@@ -175,6 +176,14 @@ while True:
         if b in active:
             active[b][1] = 0
             stopped.add(b)
+            standing.discard(b)
+        continue
+    if line.startswith(("BHOLD ", "BGO ")):
+        b = int(line.split()[1])
+        if b in active:
+            (standing.add if line[1] == "H" else standing.discard)(b)
+            if log:
+                log.write(line + "\n"); log.flush()
         continue
     if line.startswith("PFREE "):
         prompts.pop(int(line.split()[1]), None)

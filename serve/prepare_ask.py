@@ -214,21 +214,20 @@ class Asking:
                 raise ScriptError("stopped") from None
 
     def _engine(self, alias: str, messages: list[dict], schema: dict | None, most: int) -> dict:
-        """One answer of the engine here, beside at most so many others of the server's own work; asked again when a request of the owner dropped it."""
+        """One answer of the engine here, beside at most so many others of the server's own work; a request of the owner holds it; asked again when it was dropped."""
         train = self.asker.train
-        with train.places:
-            while not self.stop.is_set():
-                cancel = threading.Event()
-                with train.runner.call(cancel), self._cancelled(cancel):        # from here on a request of the owner sets it
-                    with train.background(cancel, JOB, BUSY) as why:
-                        self.why = why or ""
-                        if not why and not cancel.is_set():
-                            began = time.monotonic()
-                            try:
-                                return self._shaped(train.call(alias, messages, cancel, max_tokens=most, temperature=0.0, schema=schema), schema, alias, HERE, began)
-                            except Cancelled:
-                                pass
-                self.stop.wait(WAIT_S)
+        while not self.stop.is_set():
+            cancel = threading.Event()
+            with train.runner.call(cancel), self._cancelled(cancel):        # from here on a request of the owner is seen
+                with train.background(cancel, JOB, BUSY) as why:
+                    self.why = why or ""
+                    if not why and not cancel.is_set():
+                        began = time.monotonic()
+                        try:
+                            return self._shaped(train.call(alias, messages, cancel, max_tokens=most, temperature=0.0, schema=schema), schema, alias, HERE, began)
+                        except Cancelled:
+                            pass
+            self.stop.wait(WAIT_S)
         raise ScriptError("stopped")
 
     def _cancelled(self, cancel: threading.Event):

@@ -198,6 +198,7 @@ def _bare_process_engine(batch=0, max_context=CTX):
         eng.slot_epoch = [0] * batch
         eng.slot_used = [0.0] * batch
         eng.slot_owner = {}
+        eng.backgrounds = []
         eng.slot_affinity = {}
         eng.slot_thread = [None] * batch
         eng.slot_q = [queue.Queue() for _ in range(batch)]
