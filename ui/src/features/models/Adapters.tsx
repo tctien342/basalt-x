@@ -74,7 +74,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
       {rows.length === 0 ? (
         <Panel><Empty icon={<IconStack2 />} title={data.adapters.length ? "No adapter is in use" : "The library is empty"}>{data.adapters.length ? "All shows the planned and removed ones." : "Add an adapter from Hugging Face to build aliases with it."}</Empty></Panel>
       ) : (
-        <ul className="grid gap-4 xl:grid-cols-2">
+        <ul className="grid items-start gap-4 xl:grid-cols-2">
           {rows.map((a) => <Plate key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} top={top} atWork={a.aliases.filter((n) => working.has(n)).length > 0} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}
             onWords={() => setWord(a.id)} onStatus={(status) => live.mark([a.id], status)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
         </ul>
@@ -194,14 +194,14 @@ function Plate({ a, busy, base, hidden, top, atWork, writing, failed, onWords, o
             {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm" className="-my-1"><IconDots /></IconButton>} items={items} /> : null}
           </span>
         </div>
-        <div className="min-h-10">
+        <div>
           {a.about ? <Clamp>{a.about}</Clamp> : null}
           {writing ? <p role="status" className="text-sm text-fg-3">Writing the description…</p> : failed && !a.about ? <p className="text-sm text-err [overflow-wrap:anywhere]">No description: {failed}</p> : null}
         </div>
-        <div className="mt-auto grid gap-x-8 gap-y-3 sm:grid-cols-2">
+        <div className="grid gap-x-8 gap-y-3 sm:grid-cols-2">
           <Sizes a={a} top={top} onBits={onBits} />
           <div className="min-w-0 text-sm">
-            <p className="mb-1.5 text-fg-3">{a.aliases.length ? `In ${a.aliases.length} ${a.aliases.length === 1 ? "alias" : "aliases"}` : "No alias"}{a.engine.last_used ? <span className="num">, last used {ago(a.engine.last_used)}</span> : null}</p>
+            <p className="mb-1.5 text-fg-3">{a.aliases.length ? `In ${a.aliases.length} ${a.aliases.length === 1 ? "alias" : "aliases"}` : "No alias"}{a.engine.last_used && !(atWork && loaded) ? <span className="num">, last used {ago(a.engine.last_used)}</span> : null}</p>
             {a.aliases.length ? <p className="flex flex-wrap gap-1">{a.aliases.map((name) => (
               <Link key={name} to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link>
             ))}</p> : inUse(a) ? <Link to={newAliasWith(a.id)} className="rounded-sm underline underline-offset-3">Make an alias with it</Link> : null}
