@@ -76,7 +76,7 @@ export function moments(lines: Line[], count = 60): Moment[] {
   return out
 }
 
-export interface Often { shape: string; count: number; level: Line["level"]; /** Its longest stretch without a figure: what to search for to see them all. */ find: string }
+export interface Often { shape: string; count: number; level: Line["level"]; /** Its longest stretch without a figure or a progress bar: what to search for to see them all. */ find: string }
 
 /** What the log says most: its warnings and errors (`loud`), or of the others what came more than once. */
 export function mostSaid(lines: Line[], loud: boolean, count = 6): Often[] {
@@ -85,7 +85,7 @@ export function mostSaid(lines: Line[], loud: boolean, count = 6): Often[] {
     if ((l.level !== "info") !== loud) continue
     const shape = shapeOf(l.text), key = `${l.level} ${shape}`, had = by.get(key)
     if (had) had.count++
-    else by.set(key, { shape, count: 1, level: l.level, find: shape.split("0").reduce((a, b) => (b.trim().length > a.length ? b.trim() : a), "") })
+    else by.set(key, { shape, count: 1, level: l.level, find: shape.split(/0|\[\]/).reduce((a, b) => (b.trim().length > a.length ? b.trim() : a), "") })
   }
   return [...by.values()].filter((o) => loud || o.count > 1).sort((a, b) => Number(b.level === "err") - Number(a.level === "err") || b.count - a.count).slice(0, count)
 }

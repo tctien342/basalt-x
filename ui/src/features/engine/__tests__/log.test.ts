@@ -65,6 +65,11 @@ describe("reading the log", () => {
     expect([true, false].map((loud) => mostSaid(lines, loud).map((o) => [o.shape, o.count, o.find]))).toEqual([[["too slow 0", 1, "too slow"]], [["a 0", 2, "a"]]])
     expect(moments(lines.slice(0, 1))).toEqual([])
   })
+  it("finds the lines with a progress bar from their shape", () => {
+    const lines = ["[====>   ]  46.7/66.4 GiB", "[========]  66.4/66.4 GiB"].map((bar, i) => toLine(raw(i + 1, { msg: `loading model weights ${bar}` }))), [o] = mostSaid(lines, false)
+    expect(o.count).toBe(2)
+    expect(filterLines(lines, "all", o.find).length).toBe(2)
+  })
   it("weighs the words of a line and changes none", () => {
     const text = "s1 done  pp=8226/0c 7.2s 1148t/s  end=stop  hit=57.4%  /srv/qwen3.8-x2/a.bin (Δ 3)"
     for (const q of ["", "END", "8226", "nothing here"]) expect(wordsOf(text, q).map((w) => w.text).join("")).toBe(text)
