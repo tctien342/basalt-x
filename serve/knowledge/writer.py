@@ -520,5 +520,5 @@ class Writer:
         learn, _, kept, choice = self._all(ident, v)
         used, known = [f for f in choice["in"] if f.get("checked") and all(f["forms"].get(lang) for lang in learn["languages"])], choice["known"]
         n = min(len(known), math.ceil(len(used) * cp.STAY))
-        train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
+        train, test = cp.rows(learn["subject"], used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
         return train, cp.unseen(train, test), len(used)

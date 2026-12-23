@@ -511,10 +511,23 @@ class Corpus(unittest.TestCase):
         yes = lambda q: corpus._describes(q, fact, "Next.js")
         self.assertEqual([yes(q) for q in ("Next.js: what goes around a component that reads the query string so that the build passes?", "What do I put around useSearchParams in Next.js?", "Does the App Router of Next.js need it?",
                                            "In Next.js, what must be wrapped in a page boundary?")], [True, False, False, False])
-        w = corpus.wordings(model, "Next.js", [{**FACTS()[1], "page": 1}], "en", 10)[0][0]
+        asked = []
+        w = corpus.wordings(lambda p, *a: asked.append(str(p)) or model(p, *a), "Next.js", [{**FACTS()[1], "page": 1}], "en", 10)[0][0]
+        self.assertEqual(sum("never say" in p for p in asked), 1)
         self.assertEqual(w["described"], ["my redirects stopped after moving Next.js, where did they go?"])          # the other one names cacheLife
-        train, _ = corpus.rows([{**FACTS()[1], "forms": {"en": w}}], [], [], ["en"])
+        train, _ = corpus.rows("Next.js", [{**FACTS()[1], "forms": {"en": w}}], [], [], ["en"])
         self.assertEqual([r["kind"] for r in train].count("described"), 1)
+
+        self.assertEqual(corpus._of("Next.js", ["What do I put there?", "Next.js, why?", "It jumps. How do I stop that?"], "en"), ["In Next.js: What do I put there?", "Next.js, why?", "Next.js: It jumps. How do I stop that?"])
+
+    def test_a_sentence_without_its_answer_is_put_right_or_out(self):
+        fact, asked = {**FACTS()[1], "fact": "Next.js revalidates by default."}, []
+        reply = {"n": 1, "why": "", "true_alone": True, "replaces": False, "sentence": "", "answer": "", "line": 1}
+        go = lambda **more: corpus.look(lambda p, *a: asked.append(p) or json.dumps({"looks": [{**reply, **more}]}), "Next.js", "Cache", part()[0], [fact])[0]
+        self.assertEqual(go()[1], corpus.NO_ANSWER)
+        self.assertIn("FAULT: " + corpus.NO_ANSWER, asked[0])
+        f, why = go(sentence="Next.js revalidates after 15 minutes by default.", answer="15 minutes")
+        self.assertEqual((f["fact"], why), ("Next.js revalidates after 15 minutes by default.", None))
 
     def test_a_whole_sentence_is_no_answer(self):
         def ask(prompt, schema, *a):
@@ -531,7 +544,7 @@ class Corpus(unittest.TestCase):
         fact = {**FACTS()[0], "page": 1}
         w, got = corpus.wordings(model, "Next.js", [fact], "en")[0][0], corpus.abroad(model, "Next.js", [fact], "vi")
         self.assertEqual((got[0]["answer"], len(got[0]["questions"])), ("proxy.ts", 2))
-        train, test = corpus.rows([{**fact, "forms": {"en": w}, "abroad": {"vi": got[0]}}], [], [], ["en"], ["vi"])
+        train, test = corpus.rows("Next.js", [{**fact, "forms": {"en": w}, "abroad": {"vi": got[0]}}], [], [], ["en"], ["vi"])
         self.assertEqual(({r["lang"] for r in train}, [(t["kind"], t["prompt"]) for t in test if t["lang"] == "vi"]), ({"en"}, [("free", q) for q in got[0]["questions"]]))
 
     def test_an_answer_is_a_whole_word(self):
@@ -545,7 +558,7 @@ class Corpus(unittest.TestCase):
         self.assertEqual(corpus.wordings(model, "Next.js", [{**f, "page": n} for n, f in enumerate(facts)], "en")[1], [])       # not of one page
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
         pairs = [{**p, "facts": ["p.1", "p.2"], "lang": "en"} for p in both]
-        train, test = corpus.rows(used, pairs, [{**facts[1], "ident": "k"}], ["en"])
+        train, test = corpus.rows("Next.js", used, pairs, [{**facts[1], "ident": "k"}], ["en"])
         self.assertEqual([r["kind"] for r in train[:6]], ["statement", "cloze", "statement", "question", "question", "described"])
         self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "free", "wording", "sentence", "free", "free", "two", "stay"], ASKS["ask_1"]))
         self.assertEqual((test[5]["prompt"], test[5]["answers"], test[-1]["facts"]), ("S2 Next.js  it is ____.", ["15 minutes"], ["p.1", "p.2"]))
@@ -573,7 +586,7 @@ class Corpus(unittest.TestCase):
     def test_a_corrected_fact_is_marked_when_the_model_still_gives_the_old_value(self):
         facts = FACTS()
         w = corpus.wordings(model, "Next.js", [{**facts[0], "page": 1}], "en")[0][0]
-        kind = lambda said: corpus.rows([{**facts[0], "forms": {"en": {**w, "before": said}}}], [], [], ["en"])[1][0]
+        kind = lambda said: corpus.rows("Next.js", [{**facts[0], "forms": {"en": {**w, "before": said}}}], [], [], ["en"])[1][0]
         got = kind("old")
         self.assertEqual((got["kind"], got["answers"], got["old"], got["prompt"]), ("update", ["proxy.ts"], "middleware.ts", w["questions"][-1]))
         self.assertEqual([kind(x)["kind"] for x in ("new", "other")], ["wording", "wording"])
