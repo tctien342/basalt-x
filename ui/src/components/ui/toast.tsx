@@ -2,6 +2,7 @@ import { useSyncExternalStore } from "react"
 import { IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
+import { Outcome } from "@/components/motion"
 import { IconButton } from "./button"
 
 interface Toast { id: number; text: string; tone: "neutral" | "err"; action?: { label: string; run(): void } }
@@ -23,7 +24,8 @@ export function Toaster() {
   return (
     <div role="status" aria-live="polite" className="pointer-events-none fixed inset-x-4 bottom-20 z-60 flex flex-col items-center gap-2 md:bottom-5">
       {list.map((t) => (
-        <div key={t.id} className={cn("pointer-events-auto flex max-w-lg items-center gap-3 hud hud-solid py-1.5 pr-1.5 pl-4 shadow-float animate-in fade-in-0 slide-in-from-bottom-2", t.tone === "err" ? "border-err/60" : "border-line-strong")}>
+        <div key={t.id} className={cn("pointer-events-auto flex max-w-lg items-center gap-3 hud hud-solid py-1.5 pr-1.5 pl-4 shadow-float animate-in fade-in-0 slide-in-from-bottom-4 duration-(--t-move) ease-(--ease-back)", t.tone === "err" ? "border-err/60" : "border-line-strong")}>
+          {t.tone === "err" ? <Outcome ok={false} /> : null}
           <span className={cn("py-1", t.tone === "err" && "text-err")}>{t.text}</span>
           {t.action ? <button type="button" className="h-7.5 rounded-md px-2 font-medium underline underline-offset-3 hover:bg-raised" onClick={() => { t.action?.run(); drop(t.id) }}>{t.action.label}</button> : null}
           <IconButton label="Close message" size="sm" onClick={() => drop(t.id)}><IconX /></IconButton>

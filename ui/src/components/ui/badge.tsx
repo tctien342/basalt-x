@@ -22,7 +22,7 @@ export function Badge({ tone = "neutral", className, children, title }: { tone?:
 export function Status({ tone = "neutral", live = false, children, className }: { tone?: Tone; live?: boolean; children: ReactNode; className?: string }) {
   return (
     <span className={cn("inline-flex items-center gap-2 whitespace-nowrap", className)}>
-      <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", DOTS[tone], live && "pulse-dot")} />
+      <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-full", DOTS[tone], live && "ping")} />
       {children}
     </span>
   )

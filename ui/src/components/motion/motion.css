@@ -1,0 +1,67 @@
+/* The motion kit (see README.md here). Everything that runs on and on moves only `transform` and `opacity`. */
+:root {
+  --ease-out: cubic-bezier(0.16, 1, 0.3, 1);
+  --ease-back: cubic-bezier(0.34, 1.45, 0.64, 1);
+  --t-tap: 140ms;      /* a control answers */
+  --t-move: 260ms;     /* something changes place, a tab changes */
+  --t-arrive: 480ms;   /* a panel or page comes in */
+  --t-draw: 900ms;     /* a chart or mark is drawn */
+  --t-light: 1100ms;   /* a panel lights up and calms down */
+}
+@property --corner { syntax: "<length-percentage>"; inherits: false; initial-value: 12px; }
+
+/* comes in; `--i` is its place in the row */
+@utility arrive { animation: arrive var(--t-arrive) var(--ease-out) calc(var(--i, 0) * 45ms) backwards; }
+/* a plate comes in and its corners close in on it */
+@utility arrive-plate { animation: arrive var(--t-arrive) var(--ease-out) calc(var(--i, 0) * 45ms) backwards, lock-on 700ms var(--ease-out) calc(var(--i, 0) * 45ms) backwards; }
+@keyframes arrive { from { opacity: 0; transform: translateY(12px) scale(0.985); } }
+@keyframes lock-on { from { --corner: 50%; } }
+
+/* children come in one after the other */
+@utility stagger {
+  & > * { animation: arrive var(--t-arrive) var(--ease-out) backwards; }
+  & > :nth-child(2) { animation-delay: 45ms; } & > :nth-child(3) { animation-delay: 90ms; } & > :nth-child(4) { animation-delay: 135ms; }
+  & > :nth-child(5) { animation-delay: 180ms; } & > :nth-child(6) { animation-delay: 225ms; } & > :nth-child(n + 7) { animation-delay: 270ms; }
+}
+
+/* the content of a tab, from the side its tab lies on: `--from` is -1, 0 or 1 */
+@utility swap { animation: swap var(--t-move) var(--ease-out) backwards; }
+@keyframes swap { from { opacity: 0; transform: translateX(calc(var(--from, 0) * 28px)); } }
+
+/* a dot that sends out a ring while something runs */
+@utility ping { position: relative; }
+.ping::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
+@keyframes ping { from { opacity: 0.7; transform: scale(1); } 80%, to { opacity: 0; transform: scale(2.6); } }
+@utility pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
+@keyframes pulse-dot { 50% { opacity: 0.55; } }
+
+/* a light that passes: over what is loading, and along a bar that is filling */
+@utility sweep { position: relative; overflow: hidden; }
+.sweep::after { content: ""; position: absolute; inset: 0; transform: translateX(-100%); background: linear-gradient(90deg, transparent, color-mix(in oklab, var(--fg) var(--sweep, 9%), transparent), transparent); animation: sweep 1.7s ease-in-out infinite; }
+@keyframes sweep { to { transform: translateX(100%); } }
+/* a bar without a known end */
+@utility seek { animation: seek 1.5s ease-in-out infinite; }
+@keyframes seek { from { transform: translateX(-100%); } to { transform: translateX(300%); } }
+
+/* a chart is drawn from its oldest reading to the newest */
+@utility draw { animation: draw var(--t-draw) var(--ease-out) backwards; }
+@keyframes draw { from { clip-path: inset(-8px 100% -8px 0); } to { clip-path: inset(-8px 0 -8px 0); } }
+/* one stroke of a mark, with pathLength="1" */
+@utility stroke-draw { stroke-dasharray: 1; animation: stroke-draw 420ms var(--ease-out) calc(var(--i, 0) * 120ms) backwards; }
+@keyframes stroke-draw { from { stroke-dashoffset: 1; } }
+/* one ring outwards: it worked */
+@utility burst { animation: burst 700ms var(--ease-out) 160ms both; }
+@keyframes burst { from { opacity: 0.8; transform: scale(0.6); } to { opacity: 0; transform: scale(2); } }
+/* no: it did not */
+@utility shake { animation: shake 380ms ease-in-out; }
+@keyframes shake { 20% { transform: translateX(-5px); } 45% { transform: translateX(4px); } 70% { transform: translateX(-2px); } }
+
+/* the light of a panel; `usePulse` turns it on */
+.panel-light { position: absolute; inset: -1px; z-index: 1; border-radius: inherit; opacity: 0; pointer-events: none;
+  box-shadow: inset 0 0 0 1px var(--light, var(--fg-2)), inset 0 0 28px color-mix(in oklab, var(--light, var(--fg-2)) 24%, transparent); }
+
+/* nothing moves in a tab nobody sees */
+html[data-hidden] *, html[data-hidden] ::before, html[data-hidden] ::after { animation-play-state: paused !important; }
+@media (prefers-reduced-motion: reduce) {
+  *, ::before, ::after { animation-duration: 0.01ms !important; animation-delay: 0s !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
+}
