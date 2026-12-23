@@ -10,6 +10,8 @@ a `Meter` grows once (class `grow-in`), an `ErrorNote` and a failed `toast` shak
 | You want | Use |
 | --- | --- |
 | something of its own comes in | class `arrive` with `style={useArrival()}`; a plate: `arrive-plate`; all children of a box in turn: class `stagger` |
+| something is opened | class `unfold` on a box with one child: `[details[open]>&]:unfold` inside a `details` |
+| readings side by side | `Columns` (`components/ui/columns.tsx`); a column of your own: class `rise` with `--i` for its turn |
 | the content of a tab changes | `<Swap id={tab} order={index}>`: comes from the side its tab lies on. A new `id` begins its content anew |
 | your own tabs or choice | `<Glider className="…look of the mark…" />` first in a `relative` box, `data-on` on the chosen child |
 | a number changes | `<Roll>{int(v)}</Roll>`: any formatted text with one number in it |
@@ -25,6 +27,7 @@ Times and curves are the variables at the top of `motion.css` (`--t-tap`, `--t-m
 ## Rules
 
 - What runs on and on moves only `transform` and `opacity`. Anything else (a width, a colour, a clip) at most once per event, under a second.
+- What moves is not cut by a `clip-path` or a round `overflow-hidden` around it: each costs a picture of its own in every frame. A straight edge is free: `overflow-clip`.
 - `prefers-reduced-motion` and a hidden tab: CSS is taken care of in `motion.css`; before `element.animate` or a timer of your own ask `still()`
   from `clock.ts`. A value must be right when nothing moves.
 - Words and numbers are never late: a rolling number ends on the real text, and screen readers get words, not movement.

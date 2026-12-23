@@ -423,6 +423,75 @@ class Selection(unittest.TestCase):
         self.assertEqual(sorted({n["category"] for n in s.dump()}), ["misc", "stuff"])
 
 
+class LeftAlone(unittest.TestCase):
+    """By night only the categories that changed since their last tidy."""
+
+    def setUp(self):
+        self.s = seeded(item("big", "first"), item("big", "second"), item("big", "third"), item("small", "one note here"), item("small", "another note there"))
+        described(self.s, "big", "small")
+        self.now = NIGHT
+
+    def night(self, reply=None, **kw):
+        """The categories tidied in the next night, and the summary."""
+        self.now += 86400
+        summary, _ = quiet(make(self.s, Fake(reply), clock=lambda: self.now).run, **kw)
+        return [e["name"][9:] for e in summary["steps"] if e["name"].startswith("category ") and e["status"] == "done"], summary
+
+    def edit(self, **op):
+        self.assertNotIn("error", self.s.apply([op], source="ui", batch=notes.ui_batch())[0])
+
+    def test_a_second_night_leaves_them_alone_and_says_how_many(self):
+        self.assertEqual(self.night()[0], ["big", "small"])
+        got, summary = self.night()
+        self.assertEqual((got, summary["left_alone"]), ([], 2))
+        self.assertEqual(step_of(summary, "category big")["why"], "nothing changed since its last tidy")
+        self.assertEqual(self.night(now=True)[0], ["big", "small"])
+        self.assertEqual(self.night(force=True)[0], ["big", "small"])
+        self.assertEqual(self.night()[0], [])
+
+    def test_a_changed_new_or_deleted_note_brings_its_category_back(self):
+        self.night()
+        first = self.s.dump("big")[0]["id"]
+        for op in ({"op": "edit", "id": first, "text": "first, corrected"}, {"op": "add", **item("big", "a fourth one")}, {"op": "delete", "id": first, "why": "stale"}):
+            self.edit(**op)
+            self.assertEqual(self.night()[0], ["big"], op["op"])
+            self.assertEqual(self.night()[0], [])
+        self.edit(op="edit", id=self.s.dump("big")[0]["id"], tags=["git"])
+        self.edit(op="describe", category="big", about="another line")
+        self.s.get(["second"])                              # a hit
+        self.assertEqual(self.night()[0], [])
+
+    def test_its_own_changes_do_not_count_but_a_note_put_in_later_does(self):
+        note = self.s.dump("big")[0]["id"], self.s.dump("small")[0]["id"]
+        def reply(goal, messages):
+            if "category `big`" in goal:
+                return {"ops": [{"op": "edit", "id": note[0], "text": "shorter"}]}
+            return {"ops": []}
+        self.assertEqual(self.night(reply)[0], ["big", "small"])
+        self.assertEqual(self.night(reply)[0], [])
+        self.edit(op="move", id=note[1], category="big")
+        self.assertEqual(self.night()[0], ["big"])
+
+    def test_other_rules_or_another_category_bring_all_back(self):
+        self.night()
+        with mock.patch.object(dream, "RULES", dream.RULES + " Be brief."):
+            self.assertEqual(self.night()[0], ["big", "small"])
+            self.assertEqual(self.night()[0], [])
+        self.night()
+        self.edit(op="add", **item("new", "the first of a project"))
+        self.assertEqual(self.night()[0], ["big", "small", "new"])
+
+    def test_a_failed_tidy_or_one_beside_the_owners_change_is_done_again(self):
+        self.assertEqual(self.night(lambda goal, m: "no json" if "category `big`" in goal else {"ops": []})[0], ["small"])
+        def reply(goal, messages):
+            if "category `big`" in goal:
+                self.edit(op="edit", id=self.s.dump("big")[0]["id"], text="changed by the owner meanwhile")
+            return {"ops": []}
+        self.assertEqual(self.night(reply)[0], ["big"])
+        self.assertEqual(self.night()[0], ["big"])
+        self.assertEqual(self.night()[0], [])
+
+
 class StepLog(unittest.TestCase):
     def test_entries_carry_calls_tokens_ms_and_op_counts(self):
         s = seeded(item("a", "alpha one"), item("a", "beta two"), item("b", "gamma three"), item("b", "delta four"))

@@ -153,7 +153,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
               </button>
             </h3>
             {shownOpen ? (
-              <div className="arrive pb-4 md:pl-7">
+              <div className="unfold"><div className="min-w-0 pb-4 md:pl-7">
                 <p className="text-sm text-pretty text-fg-3">{g.line}</p>
                 {hot.length ? (
                   <ul className="divide-y divide-line">
@@ -179,7 +179,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
                     <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
                   </Fold>
                 )}
-              </div>
+              </div></div>
             ) : null}
           </section>
         )

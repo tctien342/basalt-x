@@ -38,7 +38,7 @@ TRIED = 20
 ERRORS_SHOWN = 5
 SHOWN = 3                           # rows of a run that are kept to be looked at, for each block
 SHOWN_S = 1.0
-SHOWN_ROWS = 10                     # of a batch, or of what a row became
+SHOWN_ROWS = 8                      # of a batch, or of what a row became
 KEPT, LAST = "kept", "last.json"    # in the folder of a place
 CLAUDE = "written by Claude, its row says"
 
@@ -281,11 +281,11 @@ class Scripts:
 
     # -- what a flow is begun from: the ready-made blocks, and flows of the owner's --
     def ready(self, spec: dict) -> dict:
-        """{"for"}: {"blocks": ready.py's, "flows": [{"id", "name", "blocks", "at"}] that the owner kept under a name}."""
+        """{"for"}: {"blocks": ready.py's, "flows": [{"id", "name", "blocks", "at"}] that the owner kept under a name, then ready.py's, without an id}."""
         if spec.get("for") not in self.takers:
             raise Invalid({"for": "pack or lora"})
         flows = [f for p in sorted((self.root / "flows").glob("*.json")) if (f := read_json(p)) and f["for"] == spec["for"]]
-        return {"blocks": ready.of(spec["for"]), "flows": sorted(flows, key=lambda f: f["name"].lower())}
+        return {"blocks": ready.of(spec["for"]), "flows": [*sorted(flows, key=lambda f: f["name"].lower()), *ready.flows(spec["for"])]}
 
     def save_flow(self, spec: dict) -> dict:
         """{"for", "name", "blocks"}: kept to begin others from; one of the same name is replaced."""
@@ -564,9 +564,11 @@ class _Run:
             if len(self.errors) < ERRORS_SHOWN:
                 self.errors.append({"row": at, "error": got})
         if self.chain.watch or len(self.seen) < SHOWN:
-            before = [data_mod.clip(marked(row, by)) for _, by, row in unit[:SHOWN_ROWS]]
-            self.seen.append({"before": before[0] if self.batch is None else before, "of": len(unit), "made": len(got) if isinstance(got, list) else 0,
-                              "after": [data_mod.clip(marked(x, by)) for _, by, x in got[:SHOWN_ROWS]] if isinstance(got, list) else [], "error": None if isinstance(got, list) else got})
+            before, made = [data_mod.clip(marked(row, by)) for _, by, row in unit[:SHOWN_ROWS]], got if isinstance(got, list) else []
+            # of a batch: what became of the rows that are shown, then rows that are none of its own
+            after = made if self.batch is None else [x for x in made if x[0] is not None and x[0] < len(before)] + [x for x in made if x[0] is None]
+            self.seen.append({"before": before[0] if self.batch is None else before, "of": len(unit), "made": len(made), "after": [data_mod.clip(marked(x, by)) for _, by, x in after[:SHOWN_ROWS]],
+                              **({} if self.batch is None else {"from": [n for n, *_ in after[:SHOWN_ROWS]]}), "error": None if isinstance(got, list) else got})
 
     def _enough(self, least: int) -> None:
         if self.chain.strict and self.read >= least and self.failed > FAILS * self.read:
@@ -596,6 +598,7 @@ class Chain:
     def items(self):
         try:
             yield from self.last
+            self.whole = True
         except ScriptError as exc:
             self.error = str(exc)
             raise
@@ -615,6 +618,8 @@ class Chain:
         total = lambda k: sum(t[k] for _, t in all_)
         out = {"sha": self.script["sha"], "in": all_[0][1]["in"], "out": all_[-1][1]["out"], "left_out": total("left_out"), "failed": total("failed"),
                "errors": [{**({"block": run.title} if run.title else {}), **e} for run, t in all_ for e in t["errors"]][:ERRORS_SHOWN]}
+        if self.closing and not self.whole and not self.error:
+            out["enough"] = True                    # who takes the rows had as many as it wanted
         if asked := [t["asked"] for _, t in all_ if "asked" in t]:
             by = Counter()
             for a in asked:
@@ -632,7 +637,7 @@ class Chain:
             self.at = time.monotonic()
             write_text(self.folder / LAST, json.dumps({"at": time.time(), "sha": self.script["sha"], "over": self.closing, "error": self.error, "block": self.broke, "blocks": self.shown()}, ensure_ascii=False))
 
-    closing = False
+    closing = whole = False
 
     def close(self) -> None:
         if self.over:

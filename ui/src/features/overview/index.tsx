@@ -4,9 +4,9 @@ import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { MetricsRequest, SlotRow } from "@/api/types"
-import { slotAlias, slotRate, slotState, useEngine, type Frame } from "@/app/engine"
+import { slotAlias, slotRate, slotState, useCameUp, useEngine, type Frame } from "@/app/engine"
 import { Page } from "@/app/page"
-import { Roll, Rows } from "@/components/motion"
+import { Outcome, Roll, Rows } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend, Meter } from "@/components/ui/meter"
@@ -64,7 +64,7 @@ export default function OverviewPage() {
       <h1 className="sr-only">Overview</h1>
       <div className="grid h-full grid-cols-[17rem_minmax(0,1fr)_18.5rem] grid-rows-[auto_minmax(0,1fr)_14rem] gap-4 p-4 xl:grid-cols-[18rem_minmax(0,1fr)_20rem]">
         <div className="col-span-2 grid gap-3">{lost}<Readings now={now} open /></div>
-        <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-14">
+        <div className="row-span-3 flex min-h-0 flex-col gap-4 overflow-y-auto pb-16 [@media(max-height:55rem)]:gap-2.5">
           <RecentErrors className="shrink-0" />
           <Devices frame={frame} />
           <Experts frame={frame} />
@@ -85,12 +85,13 @@ export default function OverviewPage() {
 
 /** What the engine does, in words over the picture that shows it. */
 function StageLine({ frame }: { frame: Frame }) {
-  const d = doing(frame)
+  const d = doing(frame), up = useCameUp(frame.live.state)
   return (
     <div className="pointer-events-none grid justify-items-center gap-1 px-2 pt-1 text-center">
+      {up ? <p className="arrive flex items-center gap-2 font-medium text-ok"><Outcome ok />The engine is up</p> : null}
       <p key={d.word} className="arrive"><Status tone={d.tone} live={d.busy} className="text-xl font-semibold tracking-tight">{d.word}</Status></p>
       {d.detail ? <p className="num text-sm text-pretty text-fg-2">{d.detail}</p> : null}
-      <div className={cn("mt-1 h-0.5 w-48 overflow-hidden rounded-full bg-line transition-opacity duration-500", d.part === undefined && "opacity-0")}>
+      <div className={cn("mt-1 h-0.5 w-48 bg-line", d.part === undefined && "invisible")}>
         <div className="h-full origin-left bg-read transition-transform duration-700 ease-(--ease-out)" style={{ transform: `scaleX(${d.part ?? 0})` }} />
       </div>
     </div>
@@ -174,10 +175,10 @@ function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?:
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-surface text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right", narrow && "@max-[27rem]:hidden")}>{narrow ? "Cached" : "From cache"}</th>{narrow ? null : <th className={cn(th, "text-right")}>First token</th>}<th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>{narrow ? "tok/s" : "Speed"}</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
           <Rows as="tbody" className="divide-y divide-line">
-            {requests.slice(0, narrow ? 20 : 8).map((r, i) => {
+            {requests.slice(0, narrow ? 12 : 8).map((r, i) => {
               const f = r.finish ? FINISH[r.finish] : undefined, read = requestRead(r)
               return (
-                <tr key={r.id ?? i}>
+                <tr key={r.id ?? i} className={i > 7 ? "max-lg:hidden" : undefined}>
                   <td className={cn("py-1.5 pr-3 pl-4", narrow ? "max-w-32" : "max-w-48")}><span className="flex items-center gap-2"><span className="truncate text-base" title={r.model ?? undefined}>{aliasName(r.model, base)}</span>{f ? <Badge tone={f.tone}>{f.word}</Badge> : null}</span></td>
                   <td className={cn(td, "text-right")} title={read === null ? undefined : `${int(read)} tokens read`}>{tokens(r.prompt_tokens)}</td>
                   <td className={cn(td, "text-right text-fg-2", narrow && "@max-[27rem]:hidden")}>{percent(r.reused, r.prompt_tokens)}</td>
@@ -252,7 +253,7 @@ function Experts({ frame }: { frame: Frame }) {
     <Panel title="Experts" note={short > 0 ? `${percent(all, r.total)} fit on the cards` : "All fit on the cards"} className="shrink-0">
       <Meter className="h-2" total={Math.max(all, r.total)} label={`Room for ${int(r.card0)} experts on card 0 and ${int(r.card1)} on card 1, of ${int(r.total)}`} parts={parts} />
       <div className="mt-2.5"><Legend items={[...parts.map((x) => ({ ...x, value: int(x.value) })), ...(map?.tier?.includes(2) ? [{ label: "Used from RAM", className: "bg-ram" }] : [])]} /></div>
-      {map?.tier?.length ? <p className="mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.</p> : null}
+      {map?.tier?.length ? <p className="lg:[@media(max-height:55rem)]:hidden mt-2 text-sm text-pretty text-fg-3">A block of the picture is {Math.round(r.total / map.tier.length)} experts, brighter when used more.</p> : null}
     </Panel>
   )
 }

@@ -13,6 +13,7 @@ export function Roll({ children: text, className, ms = 500 }: { children: string
     if (before.current === text) return
     before.current = text
     if (!from || !to || from.after !== to.after || from.before !== to.before || still()) { stop(el); shown.current = null; return }
+    el.style.willChange = "transform"   // from its first roll on a layer of its own: every step would else paint a whole piece of the page anew
     let begin = 0, drawn = 0
     const start = shown.current ?? from.value   // a roll that was not over goes on from where it stood
     el.textContent = write(to, start)
@@ -26,7 +27,7 @@ export function Roll({ children: text, className, ms = 500 }: { children: string
     })
     return () => stop(el)
   }, [text, ms])
-  return <span ref={ref} className={cn("num", className)}>{text}</span>
+  return <span ref={ref} className={cn("num inline-block", className)}>{text}</span>
 }
 
 type Spot = { x: number; y: number }
@@ -106,8 +107,9 @@ export function Outcome({ ok, className }: { ok: boolean; className?: string }) 
 /** One thing on its way: `value` 0..1, or null while nobody knows how far it is. A light runs along it as long as it works. */
 export function Progress({ value, label, className = "bg-ember", live = true }: { value: number | null; label: string; className?: string; live?: boolean }) {
   const known = value === null ? undefined : Math.round(Math.max(0, Math.min(1, value)) * 100)
+  // cut only where the light leaves the bar: round corners cut around something that moves cost a picture of their own in every frame
   return (
-    <div role="progressbar" aria-label={label} aria-valuenow={known} aria-valuemin={0} aria-valuemax={100} className="relative h-1.5 overflow-hidden rounded-full bg-raised">
+    <div role="progressbar" aria-label={label} aria-valuenow={known} aria-valuemin={0} aria-valuemax={100} className={cn("relative h-1.5 rounded-full bg-raised", known === undefined && "overflow-hidden")}>
       {known === undefined ? <div className={cn("seek h-full w-1/3 rounded-full", className)} />
         : <div className={cn("h-full origin-left rounded-full transition-transform duration-500 ease-(--ease-out)", live && known < 100 && "sweep [--sweep:55%]", className)} style={{ transform: `scaleX(${known / 100})` }} />}
     </div>

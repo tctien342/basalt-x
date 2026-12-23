@@ -9,10 +9,11 @@ export interface Block { id: string; name: string; text: string; sha?: string; w
 export interface Script { blocks: Block[]; sha: string; read?: number | null }
 /** What ask() cost. `kept`: answers from before; `seconds`: the model's own, one after the other; `side`: calls side by side; `rows`: made rows with an answer in them. */
 export interface Asked { calls: number; kept: number; tokens: [number, number]; seconds: number; side: number; rows: number; by: { model: string; at: string; answers: number }[] }
-export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { block?: string; row: number; error: string }[]; asked?: Asked }
+export interface Counts { in: number; out: number; left_out: number; failed: number; errors: { block?: string; row: number; error: string }[]; asked?: Asked; /** It ended early: as many rows had come out as were wanted. */ enough?: boolean }
 export type Row = Record<string, unknown>
 /** A row, or a batch of `of` rows with the first few in `before`, and what became of it: `made` rows, the first few in `after`. */
-export interface Passed { before: Row | Row[]; of: number; made: number; after: Row[]; error: string | null }
+/** `from`: of rows that went in together, which of `before` each of `after` was; null: a new one. */
+export interface Passed { before: Row | Row[]; of: number; made: number; after: Row[]; from?: (number | null)[]; error: string | null }
 /** `reused`: rows whose result was there from an earlier run. */
 export interface BlockRun extends Counts { id: string; reused: number; seconds: number; done: boolean; rows: Passed[] }
 /** `block`: the one that ended it. */
@@ -29,8 +30,9 @@ export interface Draft {
   /** The blocks that a change of the assistant's replaced, until the owner writes. */ before?: Pick<Script, "blocks" | "read"> | null; /** The first rows, when asked for. */ rows?: Row[]
   kept: Script | null; problem: string | null; workers: Range; batch: Range; asks: { row: Range; run: Range }
 }
-export interface ReadyBlock { id: string; name: string; group: string; what: string; text: string; batch?: number }
-export interface Flow { id: string; name: string; blocks: Block[]; at: number }
+export interface ReadyBlock { id: string; name: string; group: string; what: string; text: string; batch?: number; asks?: Block["asks"] }
+/** Without an id it is a ready-made one, which stays. */
+export interface Flow { id?: string; name: string; blocks: Omit<Block, "id">[]; at?: number }
 export interface Ready { blocks: ReadyBlock[]; flows: Flow[] }
 
 export const BLOCKS_MAX = 20
@@ -43,7 +45,7 @@ export const CODE = "prepare(row) returns None to leave the row out, a dict, or 
 const list = (dropped: Record<string, number> = {}) => Object.entries(dropped).sort((a, b) => b[1] - a[1]).map(([why, n]) => `${int(n)} because ${why}`).join("; ")
 
 /** "20 rows in, 18 out, 1 left out, 1 failed" */
-export const countsText = (c: Partial<Counts>): string => `${int(c.in ?? 0)} ${c.in === 1 ? "row" : "rows"} in, ${int(c.out ?? 0)} out, ${int(c.left_out ?? 0)} left out, ${int(c.failed ?? 0)} failed`
+export const countsText = (c: Partial<Counts>): string => `${int(c.in ?? 0)} ${c.in === 1 ? "row" : "rows"} in, ${int(c.out ?? 0)} out, ${int(c.left_out ?? 0)} left out, ${int(c.failed ?? 0)} failed${c.enough ? ", the rest was not needed" : ""}`
 /** What our own checks say of the rows that came out. */
 export function checkText(t: Try): string {
   if (!t.check) return ""
@@ -140,7 +142,7 @@ export function settingsOf(text: string): Setting[] {
     try { value = m[2] === "True" ? true : m[2] === "False" ? false : JSON.parse(m[2]) } catch { continue }       // a Python escape that JSON has not
     out.push({ name: m[1], label: words(m[1]), value, hint: m[3] ?? "", column: COLUMNS.test(m[1]) })
   }
-  return out
+  return out.filter((s) => out.filter((o) => o.name === s.name).length === 1)       // set twice: only the code says which one counts
 }
 export const withSetting = (text: string, name: string, value: Setting["value"]): string => {
   let done = false
@@ -155,22 +157,22 @@ export const withSetting = (text: string, name: string, value: Setting["value"])
 /** The columns of these rows, in their order. */
 export const columnsOf = (rows: Row[]): string[] => [...new Set(rows.flatMap((r) => Object.keys(r)))].filter((c) => c !== "by")
 const NAMES: Record<string, RegExp> = { SUBJECT: /title|name|subject|entity/i, TITLE: /title|name|subject/i, ANSWER: /answer|output|response|completion|assistant|target/i, PROMPT: /question|prompt|instruction|input|query|user/i, KEY: /^id$|key|_id$/i }
-/** A ready-made block for these rows: its columns are filled in with the likeliest ones. */
-export function fitted(text: string, rows: Row[]): string {
+/** A ready-made block for these rows: its columns are filled in with the likeliest ones. `made`: the blocks before it that come with it, whose own columns are right as they are. */
+export function fitted(text: string, rows: Row[], made = ""): string {
   const names = columnsOf(rows), length = (c: string) => rows.reduce((n, r) => n + (typeof r[c] === "string" ? (r[c] as string).length : Array.isArray(r[c]) ? JSON.stringify(r[c]).length : 0), 0)
   if (!names.length) return text
   const longest = names.reduce((a, b) => (length(b) > length(a) ? b : a))
-  return settingsOf(text).filter((s) => s.column && s.value !== "" && !names.includes(String(s.value)))
+  return settingsOf(text).filter((s) => s.column && s.value !== "" && !names.includes(String(s.value)) && !made.includes(JSON.stringify(s.value)))
     .reduce((t, s) => { const to = s.name === "COLUMN" ? longest : names.find((c) => NAMES[s.name]?.test(c)); return to ? withSetting(t, s.name, to) : t }, text)
 }
 
 /** The block that does what the chosen columns say, to begin a flow with: nobody has to write down again what was picked already. */
 export function startBlock(of: Place["for"], columns: Partial<Record<string, string>>): Omit<Block, "id">[] {
-  const q = (name?: string) => JSON.stringify(name), c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
+  const q = (name?: string) => JSON.stringify(name), sq = (name = "") => `'${name.replace(/[\\']/g, "\\$&")}'`, c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
   if (c.messages) return c.messages === "messages" ? [] : block(of === "lora" ? "Make chats" : "Make facts", `    return {**row, "messages": row[${q(c.messages)}]}\n`)
-  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": row[${q(c.user)}]},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
+  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}]}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
   const pairs = (["subject", "relation", "question", "answer", "title", "text"] as const).filter((k) => c[k] && c[k] !== k)
   if (!pairs.length && !c.relation) return []
-  if (c.relation && !c.question) return block("Make facts", `    return {"subject": row[${q(c.subject)}], "question": f"{row[${q(c.subject)?.replaceAll('"', "'")}]}: {row[${q(c.relation)?.replaceAll('"', "'")}]}?", "answer": row[${q(c.answer)}]}\n`)
+  if (c.relation && !c.question) return block("Make facts", `    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
   return block(c.text ? "Make texts" : "Make facts", `    return {**row, ${pairs.filter((k) => k !== "relation").map((k) => `"${k}": row[${q(c[k])}]`).join(", ")}}\n`)
 }

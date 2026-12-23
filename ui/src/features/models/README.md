@@ -1,6 +1,6 @@
 # Models page
 
-Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy), `/models/adapters`,
+Routes: `/models` (alias list), `/models/aliases/:name` (one alias, or `new`; `?from=` starts a copy, `?adapter=` one with that adapter in it: `newAliasWith` in `domain.ts` makes the link), `/models/adapters`,
 `/models/skills`.
 
 - `index.tsx`: the page, its three views and the polls (aliases and skills 10 s, adapters 5 s, 1 s during an operation).
@@ -16,7 +16,7 @@ Switching an adapter's table bits is an operation of the engine (the old file se
 The server's rules are in `serve/engine/lora_library.py` and `serve/skills.py`.
 
 "Uses the notes" (on unless turned off) decides whether an alias gets the notes block, the followed preferences and the note tools.
-`PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, from `GET /v1/lora/aliases/<name>/prompt`;
+`PromptBlocks.tsx` shows what the model reads before a message of an alias, block by block with tokens, as one bar in the order it is read, beside the form, from `GET /v1/lora/aliases/<name>/prompt`;
 the size of an attached skill (`tokens` of `/v1/skills`) stands beside its "always in the prompt" switch.
 
 Marking an adapter live asks one question when it has a testing alias of its own (one naming no other lora adapter): make that alias live too, ticked when there is exactly one. The chat tool `set_lora` answers with `testing_aliases`.

@@ -3,7 +3,7 @@ weights, through the bridge's own HTTP API: `ask`) reads the note store and prop
 duplicates, shrink/retitle, soft-delete junk, promote durable user rules to `global`, keep `global` under its token
 target, describe and rename categories (projects and `general`), merge synonymous tags and tag untagged notes. A run is a
 list of steps (taxonomy, cross-category duplicates, one tidy step per category, tags, global), each logged in the summary's
-`steps` with its calls, tokens and time. The ops go through
+`steps` with its calls, tokens and time. By night a category that is as its last tidy left it is left alone. The ops go through
 `Notes.apply(source="dream", batch=run id)`, which validates them; `python3 -m serve.dream undo <store> <run>` reverts
 one night. A request that arrives meanwhile holds the dream where it is (serve/background.py); it goes on afterwards, and what it says
 of a note that somebody changed since the run began is refused. Held for too long, or when its slot is needed, the run ends: finished steps stay. When the owner chose the helper for it (serve/helper.py) its calls cost the engine nothing: it waits for no
@@ -18,6 +18,7 @@ import argparse
 import contextlib
 import datetime as dt
 import fcntl
+import hashlib
 import http.client
 import json
 import os
@@ -158,6 +159,7 @@ class Dream:
         self.cancel = threading.Event()
         self.t_cancel = None
         self.since = None                 # Notes.mark() when the run began
+        self.tidied = {}                  # {category: the `_content` that its tidy left} of the run in progress
         self.lock = threading.Lock()      # arrived() against the run's bookkeeping
         self.running = threading.Lock()   # one run at a time
         self.halt = threading.Event()
@@ -312,19 +314,21 @@ class Dream:
         run_id = time.strftime("%Y%m%dT%H%M%SZ", time.gmtime(self.clock()))
         t0 = time.monotonic()
         s = {"run": run_id, "done": [], "skipped": [], "applied": Counter(), "refused": Counter(), "cancelled": False,
-             "steps": [], "notes_before": len(self.store.dump()), "global_before": self.tokens(self.store.global_text())}
+             "left_alone": 0, "steps": [], "notes_before": len(self.store.dump()), "global_before": self.tokens(self.store.global_text())}
         with self.lock:
             self.cancel.clear()
             self.t_cancel = None
             self.beside = self.helper() is not None
             self.active = True
             self.current = (run_id, None, self.clock())
-        self.since = self.store.mark()
+        self.since, self.tidied = self.store.mark(), {}
         try:
             self.plan(s, run_id)
         except Cancelled:
             s["cancelled"] = True
             s["cancel_s"] = round(time.monotonic() - self.t_cancel, 3) if self.t_cancel else None
+        finally:
+            self._keep_tidied()
         for e in s["steps"]:
             e["applied"], e["refused"] = dict(e["applied"]), dict(e["refused"])
         for k in ("calls", "tokens_in", "tokens_out"):
@@ -337,10 +341,37 @@ class Dream:
                  global_after=self.tokens(self.store.global_text()), seconds=round(time.monotonic() - t0, 1))
         return s
 
+    def _frame(self) -> str:
+        """What the tidy of every category depends on: the rules, and which categories there are."""
+        cats = [(c["slug"], sorted(c["aliases"])) for c in self.store.stats()["categories"] if c["live"]]
+        return hashlib.sha256(json.dumps([RULES, GOALS["category"], GOALS["tidyglobal"], cats]).encode()).hexdigest()
+
+    @staticmethod
+    def _content(notes: list[dict]) -> str:
+        """The notes of a category as its tidy reads them. Not their tags, which have a step of their own, nor hits and dates."""
+        return hashlib.sha256(json.dumps([(n["note"], n["title"], n["kind"], n["text"]) for n in notes]).encode()).hexdigest()
+
+    def _note_tidied(self, cat: str, run_id: str) -> None:
+        """`cat` was tidied; not when somebody else changed a note of it since the run began: what the run said of that one was refused."""
+        with closing(self.store._db()) as db:
+            other = db.execute("SELECT 1 FROM revs JOIN notes ON notes.id = revs.note WHERE revs.id > ? AND revs.batch IS NOT ? "
+                               "AND notes.category = ?", (self.since, run_id, cat)).fetchone()
+        if not other:
+            self.tidied[cat] = self._content(self.store.dump(cat))
+
+    def _keep_tidied(self) -> None:
+        """Into the store's `dream_tidied`, {category: [frame, content]}. The frame is that of the run's end: a category that a later step makes
+        or renames is the dream's own doing."""
+        if self.tidied:
+            frame, live = self._frame(), {n["category"] for n in self.store.dump()}
+            old = {k: v for k, v in json.loads(self.meta("dream_tidied") or "{}").items() if k in live}
+            self.meta("dream_tidied", json.dumps({**old, **{k: [frame, v] for k, v in self.tidied.items()}}))
+
     def plan(self, s: dict, run_id: str) -> None:
         """The steps of one run, in order: taxonomy, cross-category duplicates, every category with 2+ notes (or no
         `about`), tags (synonyms merged, untagged notes tagged), `global` compaction. A step that does not apply is logged
-        skipped."""
+        skipped, as is by night a category that its last tidy left as it is now, under the same rules and categories; a run that somebody
+        asked for goes over all."""
         live = self.store.dump()
         if len(live) < 2:
             self.skip(s, "taxonomy", "nothing to organise")
@@ -359,10 +390,15 @@ class Dream:
         live = self.store.dump()
         with closing(self.store._db()) as db:
             about = dict(db.execute("SELECT slug, about FROM categories"))
+        frame = self._frame()
+        before = {} if any(self.mode) else json.loads(self.meta("dream_tidied") or "{}")
         for cat, n in sorted(Counter(n["category"] for n in live).items(), key=lambda kv: (-kv[1], kv[0])):
             if n >= 2 or (cat != "global" and not about.get(cat)):
-                self.run_step(s, run_id, f"category {cat}", "tidyglobal" if cat == "global" else "category",
-                              self.cut(self.store.dump(cat)), cat)
+                if before.get(cat) == [frame, self._content(notes := self.store.dump(cat))]:
+                    s["left_alone"] += 1
+                    self.skip(s, f"category {cat}", "nothing changed since its last tidy")
+                elif self.run_step(s, run_id, f"category {cat}", "tidyglobal" if cat == "global" else "category", self.cut(notes), cat):
+                    self._note_tidied(cat, run_id)
             else:
                 self.skip(s, f"category {cat}", "1 note" if cat == "global" else "1 note, described")
         live, tags = self.store.dump(), self.store.tags()
@@ -410,11 +446,12 @@ class Dream:
     def skip(self, s: dict, name: str, why: str) -> None:
         s["steps"].append(self.entry(name, "skipped", why))
 
-    def run_step(self, s: dict, run_id: str, name: str, kind: str, parts: list[tuple], cat: str | None = None) -> None:
-        """One logged step: one ask + apply per part (a big category takes several), one entry in `s["steps"]`. Raises
-        Cancelled (entry `cancelled`) when the run was cancelled."""
+    def run_step(self, s: dict, run_id: str, name: str, kind: str, parts: list[tuple], cat: str | None = None) -> bool:
+        """One logged step: one ask + apply per part (a big category takes several), one entry in `s["steps"]`; whether every part
+        was answered. Raises Cancelled (entry `cancelled`) when the run was cancelled."""
         if not parts:
-            return self.skip(s, name, "no notes")
+            self.skip(s, name, "no notes")
+            return False
         e, t0, ok = self.entry(name), time.monotonic(), 0
         s["steps"].append(e)
         try:
@@ -431,6 +468,7 @@ class Dream:
             s["done"].append(name)
         else:
             e["status"] = "failed"
+        return ok == len(parts)
 
     def _ops(self, e: dict, reply) -> list[dict] | None:
         """The ops of one reply, None when it is not the expected JSON; its tokens are counted in the entry `e`."""

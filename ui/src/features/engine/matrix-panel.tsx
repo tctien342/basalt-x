@@ -11,10 +11,10 @@ import { useTheme } from "@/lib/theme"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, PLACES, square, summary, tally, type Matrix } from "./matrix"
+import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, squaresWith, moved, numbered, PLACES, square, summary, tally, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
 
-const FLASH_MS = 500
+const FLASH_MS = 700
 const NONE_MOVED = new Set<number>()
 
 export function ExpertMatrix() {
@@ -86,17 +86,17 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
   const cells = useMemo(() => (zoom === null ? modelSquares(m, g) : layerSquares(m, zoom)), [m, g, zoom])
   const css = (v: number) => v / room.dpr
 
-  // in an enlarged layer, experts that changed place light up for a moment
+  // experts that changed place light up for a moment: themselves in an enlarged layer, else the squares they are in now
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
   const before = useRef<Matrix | null>(null)
-  const [flash, setFlash] = useState<{ of?: Matrix; cells: Set<number> }>({ cells: NONE_MOVED })
-  const lit = flash.of === m && zoom !== null ? flash.cells : NONE_MOVED
+  const [flash, setFlash] = useState<{ of?: Matrix; experts: number[] }>({ experts: [] })
+  const lit = useMemo(() => (flash.of !== m || !flash.experts.length ? NONE_MOVED : new Set(zoom === null ? squaresWith(m, g, flash.experts) : flash.experts)), [flash, m, g, zoom])
   useEffect(() => {
     const was = before.current
     before.current = m
     const changed = was && !still ? moved(was, m) : []
     if (!changed.length) return
-    const on = setTimeout(() => setFlash({ of: m, cells: new Set(changed) })), off = setTimeout(() => setFlash({ cells: NONE_MOVED }), FLASH_MS)
+    const on = setTimeout(() => setFlash({ of: m, experts: changed })), off = setTimeout(() => setFlash({ experts: [] }), FLASH_MS)
     return () => { clearTimeout(on); clearTimeout(off) }
   }, [m, still])
 

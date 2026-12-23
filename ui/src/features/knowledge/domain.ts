@@ -1,6 +1,8 @@
 /** The server's shapes (serve/knowledge/center.py) and how a source is said in words. No React. */
 import type { Limit } from "@/components/ui/failure"
-import type { Counts, Script } from "@/features/script/domain"
+import { every, type Counts, type Script } from "@/features/script/domain"
+import type { Stage } from "@/features/script/Way"
+import { stateWord } from "@/features/train/domain"
 import type { Origin } from "@/features/train/domain"
 import { ago, duration, int } from "@/lib/format"
 
@@ -32,7 +34,7 @@ export type Columns = Partial<Record<"question" | "answer" | "subject" | "relati
 /** Rows read, taken, and left out by the reason. */
 export interface Taken { read: number; kept: number; dropped: Record<string, number> }
 export interface DatasetLook {
-  repo: string; config: string; split: string; configs: string[]; splits: string[]; origin: Origin; available: number | null; /** All columns. */ names: string[]; columns: Columns; shape: "facts" | "text" | null; rows: number
+  repo: string; config: string; split: string; configs: string[]; splits: string[]; origin: Origin; available: number | null; /** All columns. */ names: string[]; columns: Columns; /** Told by their names, though they are not enough. */ known?: Columns; shape: "facts" | "text" | null; rows: number
   samples: { name?: string; question?: string; answer?: string; title?: string; text?: string }[]; tried: Taken | null; /** Why it is nothing for a pack. */ why: string | null
 }
 /** What a source keeps of its dataset; the counts are there once it was read. */
@@ -52,7 +54,7 @@ export interface SourceDetail extends Source { checks: Check[]; versions: Versio
   /** What the facts of the learning text are about: the words that wake a pack taught with it. */
   names?: string[]
   /** What training a pack on the learning text comes to; null without a text. `seconds`: null while this way of training has not been measured. */
-  pack?: { seconds: number | null; job: { id: string; state: string; mode?: string | null; why?: string | null } | null; why: string | null; night?: { start: string; end: string; tz: string; enabled: boolean } } | null
+  pack?: { seconds: number | null; job: { id: string; state: string; mode?: string | null; why?: string | null } | null; why: string | null; night?: { start: string; end: string; tz: string; enabled: boolean }; /** It is trained while the engine answers. */ beside?: boolean } | null
   left?: { page: string; sha: string; section: string; n: number; facts: number }[]
 }
 export interface Range { min: number; max: number; default: number }
@@ -157,4 +159,25 @@ export function lookText(l: Look): string {
   if (l.pages === null) return l.links ? `At least ${count(l.links + 1, "page")}, found by ${l.how}` : "One page"
   if (l.pages === 1) return "One page"
   return `${count(l.pages, "page")} from ${l.how}${l.pages > l.limit ? `. The first ${int(l.limit)} are read: link to a part of it for the rest` : ""}`
+}
+
+/** The way of a source on one strip: read, blocks, facts, sieve, sentences, training, use. `on`: the aliases that have its pack on; undefined: there is no pack. `blocks`: opens them. */
+export function wayOf(s: SourceDetail, on: string[] | undefined, blocks: () => void): Stage[] {
+  const l = s.learnt, w = s.writing, made = s.prepared, some = every(s.script).filter((b) => !b.off).length, told = l?.v ? l : null, job = s.pack?.job
+  const fresh = (made?.sha ?? "") === (s.script?.sha ?? ""), rows = !!s.dataset, at = (steps: Writing["step"][]) => !!w && !w.why && steps.includes(w.step)
+  const chosen = told && told.found !== undefined ? told.found : told?.facts, word = job && stateWord(job.state, job.mode)
+  const read = (some && fresh ? made?.in : undefined) ?? s.dataset?.read ?? (rows ? undefined : s.pages || undefined), taken = isRows(s) && s.pages ? s.pages : undefined      // finished facts: nobody picks them
+  return [
+    { id: "read", name: rows ? "Dataset" : s.kind === "upload" ? "Files" : "Pages", go: "source", live: s.state === "checking", out: read,
+      tone: s.last && !s.last.ok ? (s.pages ? "warn" : "err") : s.pages ? "ok" : "neutral",
+      note: s.progress ? `reading ${int(s.progress.done)} of ${int(s.progress.total)}` : s.last && !s.last.ok ? "the last reading failed" : count(read ?? s.pages, rows ? "row" : things(s)) },
+    { id: "blocks", name: "Blocks", go: blocks, tone: !some ? "neutral" : !fresh ? "read" : made?.failed ? "warn" : "ok", out: some && fresh ? made?.out : undefined,
+      note: !some ? "none, rows go through as they are" : `${count(some, "block")}${!fresh ? ", not run yet" : made ? `, ${int(made.out)} out` : ""}` },
+    { id: "facts", name: "Facts", go: "learning", live: at(["facts"]), tone: told || taken ? "ok" : "neutral", out: chosen ?? taken, note: at(["facts"]) ? `${int(w!.facts)} from ${int(w!.done)} of ${int(w!.total)}` : chosen !== undefined ? `${int(chosen)} found` : taken ? `${int(taken)} taken` : "not picked yet" },
+    { id: "sieve", name: "Sieve", go: "learning", live: at(["sorting", "asking", "checking"]), tone: told ? "ok" : "neutral", out: told?.facts,
+      note: at(["sorting", "asking", "checking"]) ? `${int(w!.done)} of ${int(w!.total)}` : told ? `${int(told.facts)} worth learning` : "leaves out what the model knows" },
+    { id: "wordings", name: "Sentences", go: "learning", live: at(["wordings"]), tone: told ? "ok" : "neutral", note: at(["wordings"]) ? `${int(w!.done)} of ${int(w!.total)}` : told ? `${int(told.rows ?? 0)} to learn from` : "each fact in other words" },
+    { id: "train", name: "Training", go: "learning", live: word?.live, tone: word ? (job!.why && !word.live ? "warn" : word.tone) : on ? "ok" : "neutral", note: word ? word.word.toLowerCase() : on ? "done" : "not trained yet" },
+    { id: "use", name: "In use", go: on ? "pack" : undefined, tone: on?.length ? "ok" : "neutral", note: on?.length ? `on for ${on.join(", ")}` : on ? "on for no alias" : "no pack yet" },
+  ]
 }

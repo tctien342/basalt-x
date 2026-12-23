@@ -62,6 +62,12 @@ describe("training a pack", () => {
     await click(button("Start training"))
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/train", body: { night: false } }])
   })
+  it("says that the engine goes on answering when it lends a card", async () => {
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, beside: true } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    expect(screen.getByRole("dialog").textContent).toContain("The engine goes on answering")
+    expect(screen.queryByText(/The engine is off/)).toBeNull()
+  })
   it("puts it into the night queue, and says when that is", async () => {
     const night = { start: "23:00", end: "07:00", tz: "Asia/Ho_Chi_Minh", enabled: false }
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, night } })])
@@ -244,6 +250,29 @@ describe("knowledge view", () => {
     cleanup()
     open("/models/knowledge/next", [source({ script: { ...script, sha: "other" }, prepared })])
     expect(await screen.findByText("New, not run yet")).toBeDefined()
+  })
+  it("shows the whole way of a source, and opens its blocks from there", async () => {
+    const script = { blocks: [{ id: "b1", name: "", text: "x", workers: 8 }, { id: "b2", name: "", text: "y", workers: 8, off: true }], sha: "s" }
+    open("/models/knowledge/next", [source({ script, prepared: { sha: "s", in: 20, out: 18, left_out: 2, failed: 0, errors: [] }, pages: 20, learnt: { v: 1, at: 1, facts: 40, found: 90, rows: 500, error: null }, writing: { step: "wordings", done: 3, total: 40, facts: 40, why: "" } })])
+    const way = await screen.findByRole("navigation", { name: "From the source to its use" })
+    expect(within(way).getAllByRole("listitem").map((l) => l.textContent)).toEqual(["Pages20 pages", "Blocks1 block, 18 out", "Facts90 found", "Sieve40 worth learning", "Sentences3 of 40", "Trainingnot trained yet", "In useno pack yet"])
+    reads["/v1/scripts?for=pack&source=next"] = { version: 0, blocks: [], sha: "", last: null, kept: null, problem: null, workers: { min: 1, max: 9, default: 8 }, batch: { min: 0, max: 9, default: 0 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 9, default: 9 } } }
+    await click(within(way).getByRole("button", { name: /^Blocks/ }))
+    expect(await screen.findByRole("dialog", { name: "Prepare the rows" })).toBeDefined()
+  })
+  it("names the columns that are not learnt from, fills in what is known and says beside the button why it is nothing yet", async () => {
+    open("/models/knowledge")
+    await screen.findByText("No sources yet")
+    await waitFor(() => expect(button("Add source").disabled).toBe(false))
+    await click(button("Add source"))
+    const d = ROWS.dataset!
+    answers["/v1/knowledge/look"] = [{ ...ROWS, dataset: { ...d, names: ["riddle", "answer", "context"], columns: {}, known: { answer: "answer" }, shape: null, samples: [], tried: null, why: "say which columns hold the question and the answer" } }]
+    type(screen.getByLabelText("Link"), ROWS.link)
+    await click(button("Look at the link"))
+    const dialog = await screen.findByRole("dialog")
+    expect((within(dialog).getByLabelText("Answer") as HTMLSelectElement).value).toBe("answer")
+    expect(dialog.textContent).toContain("Not learnt from: riddle, context. context looks like the text a question is about")
+    expect(within(within(dialog).getByRole("alert").closest("footer")!).getByText(/say which columns/)).toBeDefined()
   })
   it("does not add a link twice", async () => {
     open("/models/knowledge", [source()])

@@ -45,8 +45,9 @@ export function doing(f: Frame, now = Date.now() / 1000): Doing {
   const standing = held ? `${several(held, "background task stands", "background tasks stand")} still` : ""
   const say = (word: string, tone: Tone, busy: boolean, ...detail: string[]): Doing => ({ word, tone, busy, detail: detail.filter(Boolean).join(" · ") })
   if (l.state === "loading") {
-    const p = l.load?.percent, wakes = l.load?.kind === "wake"
-    return { ...say(wakes ? "Waking up" : "Loading", "read", true, isNum(p) ? `${int(p)}% ${wakes ? "back on the cards" : "of the model is in place"}` : "Bringing the model onto the cards"), ...(isNum(p) ? { part: p / 100 } : {}) }
+    const p = l.load?.percent, gib = l.load?.gib
+    if (l.load?.kind === "wake") return say("Waking up", "read", true, "Its experts go back onto the cards")
+    return { ...say("Loading", "read", true, isNum(p) ? `${int(p)}% of the model is in place` : "Opening the model", isNum(gib) && gib > 0 ? `${fixed(gib, 1)} GiB` : ""), ...(isNum(p) ? { part: p / 100 } : {}) }
   }
   if (l.state === "asleep") return say("Asleep", "neutral", false, "The next request wakes it")
   if (l.state === "unloaded") return say("No model", "neutral", false, "Load one on the Engine page")

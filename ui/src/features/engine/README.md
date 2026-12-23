@@ -4,14 +4,14 @@ Controls the engine and shows how it is set up. Four views with their own addres
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting, pauses, scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), totals and prices, the expert matrix, drafting and pauses (`activity.tsx`: a picture each, their figures in a fold), scheduler, memory and cache |
 | `/engine/settings` | `settings.tsx` | every engine setting in groups, the helper model and who does which small job, the tokens for Hugging Face and GitHub, the machine (`?open=speed,notes&q=&changed=1`) |
-| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts; beside them, below 1280 px under them, last and previous result, best speeds, share picture |
+| `/engine/benchmark` | `benchmark.tsx` | four fixed prompts; while they run a panel with the speed, the minute and how far the step is; beside them, below 1280 px under them, last and previous result, best speeds, share picture |
 | `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
-(stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
-a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. A click or Enter enlarges a layer: a square an
+(stream, filter, recent errors), `rig.ts`, `prices.ts`. `model-panel.tsx` shows a start as a row of marks that stand up as the weights come in, and says for some seconds that the engine is up (`useCameUp`). `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
+a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. The squares experts have just moved into light up (`squaresWith`). A click or Enter enlarges a layer: a square an
 expert. `matrix-draw.ts` paints either on one canvas; data and geometry are in `matrix.ts`, in whole device pixels. It asks
 `GET /v1/engine/experts` every 2 s, only while the panel is on screen and the tab is shown; a 404 is said in the panel.
 `home` bytes 0 and 1 are the console's Card 0 and Card 1, numbered as in the Memory panel (`nvidia-smi` order): on the

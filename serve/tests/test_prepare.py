@@ -164,12 +164,22 @@ class Flow(unittest.TestCase):
                 self.run, self.shown = run, run.shown()
         return [row for *_, row in self.got]
 
+    def test_a_run_says_when_no_more_rows_were_wanted(self):
+        self.go([self.ADD], [{"n": n} for n in range(300)], False)
+        self.assertNotIn("enough", self.run.told())
+        with closing(self.scripts.run(blocks.checked({"blocks": [self.ADD]}), [{"n": n} for n in range(5000)])) as run:
+            items = run.items()
+            next(items)
+            items.close()
+        self.assertTrue(run.told()["enough"])
+
     def test_rows_go_through_all_of_them_in_order(self):
         rows = [{"n": n} for n in range(400)]
         self.assertEqual(self.go([self.ADD, self.ODD, self.ONCE], rows, False), [{"n": 1, "a": 2}, {"n": 3, "a": 4}])
         self.assertEqual([[b[k] for k in ("in", "out", "left_out", "failed")] for b in self.shown], [[400, 400, 0, 0], [400, 200, 200, 0], [200, 2, 198, 0]])
         self.assertEqual(([n for n, *_ in self.got], [self.run.told()[k] for k in ("in", "out", "left_out")]), ([1, 3], [400, 2, 398]))
-        self.assertEqual((self.shown[2]["rows"][0]["of"], len(self.shown[2]["rows"][0]["before"]), self.shown[0]["rows"][0]["after"]), (200, 10, [{"n": 0, "a": 1}]))
+        self.assertEqual((self.shown[2]["rows"][0]["of"], len(self.shown[2]["rows"][0]["before"]), self.shown[0]["rows"][0]["after"]), (200, 8, [{"n": 0, "a": 1}]))
+        self.assertEqual((self.shown[2]["rows"][0]["from"], [r["n"] for r in self.shown[2]["rows"][0]["after"]]), ([0, 1], [1, 3]))
         self.assertEqual(len(self.go([{**self.ONCE, "batch": 10}], rows, False)), 160)
         self.assertEqual(len(self.go([self.ADD], rows, False, read=30)), 30)
         self.assertEqual(self.go([{"text": 'def prepare_rows(rows):\n    return [{"all": sum(r["n"] for r in rows)}]\n'}], rows, False), [{"all": 79800}])

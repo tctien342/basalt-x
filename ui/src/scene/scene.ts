@@ -6,8 +6,8 @@
  * one now and then when nothing runs. A strand always finishes its flight, and all else moves to its new value over a second or
  * so: nothing appears, stops or jumps. The ring at the mouth is lit in the colour of reading while a prompt goes in, the one at the
  * end in the colour of writing while an answer comes out. A slot whose work is held has its strands stand still in the air. The
- * blocks are dark glass that breathes slowly while the engine sleeps, empty frames when there is no model, and fill from the left
- * as it is loaded.
+ * blocks are dark glass that breathes slowly while the engine sleeps; it falls asleep and wakes layer by layer. Without a model they
+ * are empty frames, and as it is loaded each block comes down into its own. When the engine is up a light runs through all of it once.
  *
  * Training has a picture of its own, and the experts, which are not trained, are dark glass in it:
  * - a LoRA: its two small matrices wind around the pipe as a double coil of glass, lit as far as the steps are made. A light runs
@@ -28,6 +28,8 @@ export interface SceneData {
   asleep: boolean
   /** 0..1, how much of the model is in place. */
   filled: number
+  /** It is waking; nobody knows how far. */
+  waking: boolean
   /** The blocks of the card that is lent to the training, while it is. */
   lent: readonly boolean[] | null
 }
@@ -121,11 +123,11 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     gl.bindFramebuffer(gl.FRAMEBUFFER, s.to); gl.framebufferTexture2D(gl.FRAMEBUFFER, gl.COLOR_ATTACHMENT0, gl.TEXTURE_2D, s.tex, 0)
   })
 
-  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, lent: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
+  let data: SceneData = { tier: [], heat: [], streams: [], live: false, training: null, asleep: false, filled: 1, waking: false, lent: null }, count = 0, state = new Float32Array(0), side = 1, at: V3[] = []
   let colours: Record<string, V3> = {}, light = false, hues: number[] = []
   const pulse = new Float32Array(SLOTS * 2), due = new Float32Array(SLOTS), pick = new Uint16Array(SLOTS), flow = new Float32Array(SLOTS).fill(1)
   const mouth = [0, 0], turns = [0, 0]   // the rings where prompts go in and answers come out: how lit, how far turned
-  let full = -1
+  let full = -1, sweep: V3 = [0, 0, 26], ready = -1   // how much is in place, the light that goes along, since when it is up
   let place: Layout | null = null, calmSince = 0, spin = 0.12, stand: number[] = [...VIEWS.engine]
   let live = still ? 1 : 0, turn = 0, raf = 0, last = 0, time = 40
   // training: how visible it is, the coil, the table; how far wound up or laid out; how far done; the time in its pass; its last flash
@@ -160,7 +162,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
       wound = still ? 1.06 : Math.min(1.06, wound + dt * 0.36)
       if (wound > 1.05) { done += ((now.mode === "done" ? 1 : now.done) - done) * slow; if (!still) clock += dt }
     }
-    dim += ((data.asleep ? 1 : 0) - dim) * slow
+    const to = data.asleep ? 1 : 0
+    dim = still || full < 0 ? to : dim + Math.sign(to - dim) * Math.min(Math.abs(to - dim), dt / 2.4)
     flash = Math.max(0, flash - dt / 1.6)
     hold += ((t?.mode === "rest" ? 0.6 + 0.4 * Math.sin(time * 1.3) : 0) - hold) * toward(3)
     for (let i = 0; t?.kind === "pack" && i < names.length / 5; i++) {
@@ -192,7 +195,14 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const p = train(dt, toward), learnt = learn!, busy = data.training?.mode === "learn" || data.training?.mode === "test"
     spin += (0.12 + 0.5 * Math.max(busy ? 0.35 : 0, ...data.streams.map((s) => (s.mode === "off" ? 0 : s.rate))) - spin) * slow
     turn += dt * spin
-    full = full < 0 || still ? data.filled : full + (data.filled - full) * slow
+    full = !count ? -1 : full < 0 || still ? data.filled : full + (data.filled - full) * slow
+    if (data.filled === 1 && full > 0.999) full = 1
+    // the light that goes along: at the front while it loads, through all layers again and again while it wakes, and once when it is up
+    const loads = data.filled < 1 && full > 0.004, busyNow = loads || data.waking
+    if (busyNow) ready = 0
+    else if (ready >= 0 && full === 1) ready = ready + dt > 1.5 ? -1 : ready + dt
+    const run: V3 = still ? [0, 0, 26] : data.waking ? [((time * 0.55) % 1) * 1.5 - 0.25, 0.85, 14] : loads ? [full * 1.09, 0.9, 26] : ready > 0 ? [ready * 1.1 - 0.2, 1, 9] : [sweep[0], 0, 26]
+    sweep = [run[0], sweep[1] + (run[1] - sweep[1]) * toward(7), run[2]]
     for (const [i, mode] of (["read", "write"] as const).entries()) {
       const to = Math.max(0, ...data.streams.map((s) => (s.mode === mode ? 0.55 + 0.45 * s.rate : 0)))
       mouth[i] += (to - mouth[i]) * toward(2)
@@ -262,8 +272,8 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
     const drawBlocks = () => {
       if (!count) return
       bind(block)
-      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uDim"), dim * (still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9))); gl.uniform1f(block.u("uLent"), lent)
-      gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), colours.read)
+      gl.uniform3f(block.u("uHalf"), THICK / 2, half, half); gl.uniform1f(block.u("uLive"), live); gl.uniform1f(block.u("uDim"), dim); gl.uniform1f(block.u("uBreath"), still ? 1 : 0.86 + 0.14 * Math.sin(time * 0.9)); gl.uniform1f(block.u("uLent"), lent)
+      gl.uniform1f(block.u("uFull"), full); gl.uniform3fv(block.u("uFront"), ready > 0 ? colours.ok : colours.read); gl.uniform3fv(block.u("uSweep"), sweep)
       gl.bindVertexArray(blockVao)
       for (const part of apart ? [1, 2] : [0]) { gl.uniform1i(block.u("uPart"), part); gl.drawArraysInstanced(gl.TRIANGLES, 0, 36, count) }
     }

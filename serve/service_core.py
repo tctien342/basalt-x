@@ -260,9 +260,10 @@ class ServiceCore:
 
     @property
     def tok(self):
-        if isinstance(self._tok, Lazy):
-            self._tok = self._tok.get()
-        return self._tok
+        tok = self._tok                                  # one read: start_load builds it beside a request
+        if isinstance(tok, Lazy):
+            tok = self._tok = tok.get()
+        return tok
 
     @tok.setter
     def tok(self, value) -> None:

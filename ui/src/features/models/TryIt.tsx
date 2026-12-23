@@ -71,7 +71,7 @@ export function TryIt({ name, base, note, disabled }: { name: string; base: stri
           {turns.length ? (
             <div ref={log} className="-mx-4 max-h-[50dvh] min-h-32 flex-1 divide-y divide-line overflow-y-auto border-y border-line lg:max-h-none" aria-live="polite">
               {turns.map((t, i) => (
-                <div key={i} className="flex flex-col gap-2 px-4 py-3">
+                <div key={i} className="arrive flex flex-col gap-2 px-4 py-3">
                   <p className="self-end rounded-md bg-raised px-3 py-1.5 whitespace-pre-wrap [overflow-wrap:anywhere]">{t.prompt}</p>
                   <Answer who={t.base ? name : ""} side={t.alias} />
                   {t.base ? <Answer who={`Base (${base})`} side={t.base} /> : null}
@@ -94,7 +94,7 @@ export function TryIt({ name, base, note, disabled }: { name: string; base: stri
           <div className="flex flex-col gap-1.5">
             <Button variant="ghost" size="sm" className="self-start" disabled={asking} onClick={() => void generate()}>{asking ? "Asking the base model…" : prompts.length ? "New test prompts" : "Suggest test prompts"}</Button>
             {prompts.length ? (
-              <ul className="divide-y divide-line">
+              <ul className="stagger divide-y divide-line">
                 {prompts.map((p, i) => <li key={i}><button type="button" disabled={busy} onClick={() => run(p)} className="w-full rounded-sm px-2 py-1.5 text-left text-sm text-fg-2 hover:bg-hover hover:text-fg disabled:opacity-45">{p}</button></li>)}
               </ul>
             ) : null}

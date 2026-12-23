@@ -30,7 +30,8 @@
 
 /* a dot that sends out a ring while something runs */
 @utility ping { position: relative; }
-.ping::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
+/* on top: what is painted over something that moves gets a layer of its own */
+.ping::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; background: inherit; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
 @keyframes ping { from { opacity: 0.7; transform: scale(1); } 80%, to { opacity: 0; transform: scale(2.6); } }
 @utility pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 @keyframes pulse-dot { 50% { opacity: 0.55; } }
@@ -42,6 +43,17 @@
 /* a bar grows from its left end when it is first shown */
 @utility grow-in { transform-origin: left; animation: grow-in 700ms var(--ease-out) 120ms backwards; }
 @keyframes grow-in { from { transform: scaleX(0); } }
+/* and a column from its foot; `--i` lets a row of them come in turn */
+@utility rise { transform-origin: bottom; animation: rise 520ms var(--ease-out) calc(var(--i, 0) * 28ms + 80ms) backwards; }
+@keyframes rise { from { transform: scaleY(0); } }
+/* what is opened unfolds; it holds one child */
+@utility unfold { display: grid; animation: unfold var(--t-move) var(--ease-out) backwards; }
+.unfold > * { min-height: 0; animation: unfold-in var(--t-move) var(--ease-out) backwards; }
+@keyframes unfold { from { grid-template-rows: 0fr; } to { grid-template-rows: 1fr; } }
+@keyframes unfold-in { from { overflow: hidden; opacity: 0; } to { overflow: hidden; opacity: 1; } }
+/* marks in a row that nobody knows the end of: a wave runs along them */
+@utility tick-wave { animation: tick-wave 1.5s ease-in-out calc(var(--i, 0) * 28ms) infinite; }
+@keyframes tick-wave { 0%, 60%, to { transform: scaleY(0.4); opacity: 0.35; } 25% { transform: none; opacity: 1; } }
 /* a bar without a known end */
 @utility seek { animation: seek 1.5s ease-in-out infinite; }
 @keyframes seek { from { transform: translateX(-100%); } to { transform: translateX(300%); } }

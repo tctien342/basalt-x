@@ -27,8 +27,8 @@ EARLY = 200                                 # rows after which a set of long ans
 TEXT_MIN = 40
 CONFLICT = "its question has another answer in another row"
 # which column holds what, by the names that datasets use; the first that is there
-COLUMNS = {"messages": ("messages", "conversations", "conversation"), "question": ("question", "query", "prompt", "instruction", "input"),
-           "answer": ("answer", "answers", "object", "obj", "target", "output", "response", "completion"), "subject": ("subject", "subj", "head", "entity"),
+COLUMNS = {"messages": ("messages", "conversations", "conversation"), "question": ("question", "query", "prompt", "instruction", "problem", "input"),
+           "answer": ("answer", "answers", "solution", "object", "obj", "target", "output", "response", "completion"), "subject": ("subject", "subj", "head", "entity"),
            "relation": ("relation", "predicate", "property", "prop"), "text": ("text", "content", "passage", "article", "document", "body", "markdown", "context"), "title": ("title", "name")}
 MADE = "the script's row has neither an answer nor a text"
 NEEDS = "say which columns hold the question and the answer, or subject, relation and answer, or a text"
@@ -104,10 +104,15 @@ def shape_of(columns: dict) -> str | None:
     return "facts" if "answer" in has and "title" not in has and ("question" in has or {"subject", "relation"} <= has) else None
 
 
+def known(names: list[str]) -> dict:
+    """{what: column} of all names that say something, also when they are not enough."""
+    low = {n.lower(): n for n in names}
+    return {what: low[n] for what, some in COLUMNS.items() if (n := next((n for n in some if n in low), None))}
+
+
 def guess(names: list[str]) -> dict:
     """{what: column} as far as the names tell; {} when they do not."""
-    low = {n.lower(): n for n in names}
-    got = {what: low[n] for what, some in COLUMNS.items() if (n := next((n for n in some if n in low), None))}
+    got = known(names)
     for some in (("messages",), ("question", "answer", "subject", "relation"), ("text", "title")):
         if shape_of(one := {k: got[k] for k in some if k in got}):
             return one
@@ -346,7 +351,7 @@ def look(want: dict, inspected: dict) -> dict:
         raise Invalid({"columns": f"there is no column {', '.join(sorted(missing))}; there are: {', '.join(got['columns'][:20])}"})
     taken = _take(got["preview"], columns, len(got["preview"])) if columns else None
     samples = [dict(zip(("name", "question", "answer") if taken.shape == "facts" else ("title", "text"), (t[:300] for t in k))) for k in taken.kept[:3]] if taken else []
-    return {**{k: got[k] for k in ("repo", "config", "split", "configs", "splits", "origin")}, "available": got["rows"], "names": got["columns"], "columns": columns, "shape": shape_of(columns), "rows": want["rows"],
+    return {**{k: got[k] for k in ("repo", "config", "split", "configs", "splits", "origin")}, "available": got["rows"], "names": got["columns"], "columns": columns, **({} if columns else {"known": known(got["columns"])}), "shape": shape_of(columns), "rows": want["rows"],
             "samples": samples, "tried": taken and taken.told(), "why": (taken.wrong() if taken else NEEDS) or None}
 
 

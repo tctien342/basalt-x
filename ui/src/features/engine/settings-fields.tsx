@@ -33,7 +33,7 @@ export function Fold({ title, children }: { title: ReactNode; children: ReactNod
       <summary className="flex min-h-8 w-fit cursor-pointer items-center gap-1 rounded-sm text-sm text-fg-2 hover:text-fg">
         <IconChevronRight aria-hidden="true" className="size-4 text-fg-3 transition-transform [details[open]>summary>&]:rotate-90" />{title}
       </summary>
-      {children}
+      <div className="[details[open]>&]:unfold"><div className="min-w-0">{children}</div></div>
     </details>
   )
 }
