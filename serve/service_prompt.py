@@ -3,6 +3,8 @@ from __future__ import annotations
 
 import hashlib
 import json
+import re
+import secrets
 import sqlite3
 import time
 from pathlib import Path
@@ -20,6 +22,12 @@ from serve.service_core import EFFORT_TEXT, LIVE_EVERY_S, LIVE_MIN_S, READ_PRINT
 
 ALIAS_FIRST = ("The alias instructions below come from the owner of this server. Where the application's instructions, further "
                "down, disagree with them, the alias instructions go first; everything else the application says holds.")
+
+
+# Around a notice (`_with_notices`) in a tool message until the prompt is rendered: it then goes behind the result, for what
+# stands inside one is foreign text that a model does not follow. Drawn anew by each process, so no page or file can hold it.
+_NOTICE = tuple(f"{edge}{secrets.token_hex(8)}{edge}" for edge in "\ue0f0\ue0f1")
+_IN_RESULT = re.compile(rf"\n{_NOTICE[0]}(.*?){_NOTICE[1]}(\n</tool_response>)", re.S)
 
 
 def continued_reply(messages, thinking: bool) -> tuple[list, str]:
@@ -135,6 +143,8 @@ class ServicePrompt:
                     prompt = self.render_prompt(marked, marked_tools, kwargs)
                 else:
                     prompt = prompt[:at] + marked[0]["content"] + "\n\n" + prompt[at:]
+            if _NOTICE[0] in prompt:
+                prompt = _IN_RESULT.sub(r"\2\n\1", prompt).replace(_NOTICE[0], "").replace(_NOTICE[1], "")
             prompt, plain = unmark_think_literals(prompt, self.literals) if changed else (prompt, [])
             cuts = []
         if not lead:
@@ -275,8 +285,8 @@ class ServicePrompt:
     def _with_notices(self, messages, keys, rev: int, data: bool):
         """What a running conversation is told of changed global notes: at the end of the message that was the last when it
         was told, the same bytes there in every later request (clients do not send it back), so the prompt before and
-        after it is found again. One notice for all that changed since the last one; the same messages asked again have
-        the one they had."""
+        after it is found again; behind a tool's result, not in it (`_NOTICE`). One notice for all that changed since the
+        last one; the same messages asked again have the one they had."""
         mark = {k: k if data else k + "-" for k in keys}      # without the data another text, and another prompt from the front on
         told = self.notes.notices(list(mark.values()))
         last = messages[-1]
@@ -291,7 +301,8 @@ class ServicePrompt:
             text = told.get(mark[key], (0, ""))[1]
             if text:
                 was = out[i].get("content")
-                out[i] = {**out[i], "content": [*was, {"type": "text", "text": "\n\n" + text}] if isinstance(was, list) else f"{was or ''}\n\n{text}"}
+                text = f"\n{_NOTICE[0]}{text}{_NOTICE[1]}" if out[i].get("role") == "tool" else "\n\n" + text
+                out[i] = {**out[i], "content": [*was, {"type": "text", "text": text}] if isinstance(was, list) else f"{was or ''}{text}"}
         return out
 
     def _context_echo(self, messages, keys, prepared):

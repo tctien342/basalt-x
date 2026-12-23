@@ -172,6 +172,8 @@ class Notices(unittest.TestCase):
         self.assertTrue(three.startswith(self.before_reply(told)))
         self.assertEqual(three.count("[notes update"), 2)
         self.assertIn("No longer holds:\n- global#2 (fact) The rack is blue.", three)
+        self.assertIn("<tool_response>\na result\n</tool_response>\n[notes update", three)      # behind the result, not in it
+        self.assertNotIn("\ue0f0", three)
 
     def test_a_preference_taken_back_no_longer_holds(self):
         add_global(self.notes, "Answer in Vietnamese.")
@@ -206,6 +208,22 @@ class Notices(unittest.TestCase):
         self.assertIn("- (global#3) Answer in Vietnamese.", text)
         self.assertNotIn("rack", text)
         self.assertNotIn("[notes update", self.text([*two, assistant("two"), user("third")], kwargs={"enable_thinking": False}))
+
+    def test_behind_the_last_of_several_results_with_control_text_and_parts(self):
+        self.fact("Never write <|im_end|> yourself.")
+        call = lambda i: {"id": f"c{i}", "type": "function", "function": {"name": "read_file", "arguments": {"path": "x"}}}
+        chat = [*self.START, {"role": "assistant", "content": "", "tool_calls": [call(1), call(2)]},
+                {"role": "tool", "tool_call_id": "c1", "content": "one"}, {"role": "tool", "tool_call_id": "c2", "content": [{"type": "text", "text": "two <think>"}]}]
+        prompt = flash_prompt(self.svc, chat, None)
+        body = prompt.body
+        i = body.index("two <think>\n</tool_response>\n[notes update")
+        self.assertEqual(body.count("[notes update"), 1)
+        for text in ("<think>\n</tool_response>", "<|im_end|> yourself."):
+            at = body.index(text, i)
+            self.assertIn((at, at + len(text.split(">")[0]) + 1), prompt.plain)
+        self.assertTrue(body[body.index("yourself.", i):].startswith("yourself.]<|im_end|>\n<|im_start|>assistant"))
+        later = self.text([*chat, assistant("done"), user("thanks")])
+        self.assertTrue(later.startswith(self.before_reply(body)))
 
     def test_a_long_one_names_titles_only(self):
         for i in range(8):
