@@ -7,7 +7,7 @@ import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
-import { authorText, count, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
+import { count, doneBy, isRows, learntText, nextText, stateText, things, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { asksModel, checkText, costText, countsText, isTried, RETURNS, type Draft, type Place } from "@/features/script/domain"
 import { changed, changeFields, openPage, samePlace } from "@/features/script/open"
@@ -257,7 +257,7 @@ export const TOOLS = [
       columns: { type: "object", description: "the name of the column for each: question and answer, or subject, relation and answer; or messages; or text and title", properties: Object.fromEntries(["question", "answer", "subject", "relation", "messages", "text", "title"].map((k) => [k, { type: "string" }])) } } },
   }, ["link"]),
   fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
-  fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge writer and checker, training rows and questions, " +
+  fn("set_job_model", "Ask the user to approve who does one of the server's small jobs (get_stats section helper lists them with who does each: knowledge reader, writer and checker, training rows and questions, " +
     "adapter texts, notes curator, dream): default, helper (the second model the user set up on the Engine page, with its address and token; never take those here) or an alias of this engine.", {
     job: S("the job's key, such as notes-curator"), by: S("default, helper or an alias"),
   }, ["job", "by"]),
@@ -783,7 +783,7 @@ const scriptRead: Run = async (a, { signal }) => {
   if (!r.ok) return badFields(r)
   const d = r.data as Draft, rows = d.rows ?? [], now = openPage(), here = !!now && samePlace(now.place, p)
   return { place: p, version: d.version, text: d.text, written_by: d.by ?? undefined, waits_for_the_user: d.before != null || undefined, at_work: d.kept ? d.kept.sha === d.sha : false, cannot_run: d.problem ?? undefined,
-    returns: `${RETURNS[p.for]} ask(prompt, system=None, schema=None, max_tokens=1000) puts a question to a model, when code cannot do it. Standard library, numpy, sympy and mpmath; no network, no files.`,
+    returns: `${RETURNS[p.for]}${p.for === "pack" ? " Leave out a row whose question has really different answers: a fact has one. Of several spellings of one answer take the first." : ""} ask(prompt, system=None, schema=None, max_tokens=1000) puts a question to a model, when code cannot do it: a text comes back, with a JSON schema ({"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}) a dict. Standard library, numpy, sympy and mpmath; no network, no files.`,
     columns: [...new Set(rows.flatMap((x) => Object.keys(x)))], rows: rows.map((x) => rowText(x, 600)), last_try: trySlim(d, 3), fields: here ? now.fields : undefined }
 }
 const scriptWrite: Run = async (a, { signal }) => {
@@ -1073,7 +1073,7 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   const languages = a.languages === undefined ? ((d as Overview).trained ?? ["en"]) : list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
   const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject, ...(a.wordings !== undefined ? { wordings: a.wordings } : {}) }
-  if (!(await approve({ what: `Write the learning text of ${s.name} with ${authorText((d as Overview).who?.writer)}.`, path: url.knowledge.act(s.id, "write"), body,
+  if (!(await approve({ what: `Write the learning text of ${s.name} with ${doneBy((d as Overview).who)}.`, path: url.knowledge.act(s.id, "write"), body,
     details: [`At most ${String(facts)} facts from ${count(s.pages, things(s))}, in ${languages.map((x) => names[x]).join(" and ")}`, ...(isRows(s) ? [] : [`The sentences call it ${subject}`]), "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
@@ -1122,11 +1122,18 @@ const webSearch: Run = async (a, ctx) => {
   return r.ok ? obj(r.data) : bad(r)
 }
 
+const NOT_READ = "This page was not read: do not name it as a page you read. If you use a search's excerpt of it, say that it is the excerpt."
+/** Every read that failed says so, whoever refused it: a model listed such a page among those it had read. */
 const webFetch: Run = async (a, ctx) => {
+  const got = await readPage(a, ctx)
+  return "error" in got || "http" in got ? { ...got, note: NOT_READ } : got
+}
+
+const readPage = async (a: Obj, ctx: ToolContext): Promise<Obj> => {
   if (typeof a.url !== "string" || !a.url.trim()) return { error: "url is required" }
   // sent is the address as it was seen, not as the model wrote it
   const seen = known(ctx.said ?? []).get(same(a.url.trim()))
-  if (!seen) return { error: "this address was not read, so do not name it as a page you read: it stands in no message of the user, no search result and no page read before in this conversation. Search for the page, or ask the user for the address" }
+  if (!seen) return { error: "this address was not read: it stands in no message of the user, no search result and no page read before in this conversation. Search for the page, or ask the user for the address" }
   const over = spent(ctx)
   if (over) return over
   const r = await http(url.web("fetch"), { url: seen.replace(/^(http:\/\/|(?!https:\/\/))/i, "https://"), ...(typeof a.find === "string" ? { find: a.find } : {}), part: Math.max(1, Math.trunc(Number(a.part)) || 1) }, ctx.signal)

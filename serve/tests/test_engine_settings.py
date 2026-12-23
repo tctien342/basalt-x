@@ -3,6 +3,7 @@ answers ride their own queue, so the lines of a request in flight are never dist
 import datetime as dt
 import json
 import queue
+import re
 import tempfile
 import threading
 import unittest
@@ -14,7 +15,7 @@ from types import SimpleNamespace
 from serve.engine.errors import EngineDied
 from serve.engine.mock import MockEngine
 from serve.engine.process import ProcessEngine
-from serve.engine_settings import EngineSettings, settings_path_of
+from serve.engine_settings import START_KEYS, EngineSettings, settings_path_of
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.service import Service
@@ -130,6 +131,42 @@ class Route(unittest.TestCase):
         self.assertIn("gone", settings.refused)
         rows = self.rows()
         self.assertEqual((rows["notes-dream-idle-min"]["default"], rows["notes-dream-idle-min"]["changed"]), (20, True))
+
+    def test_the_engine_starts_with_the_stored_cache_limits(self):
+        config = ["--conversation-cache-mib", "32768", "--conversation-cache-slots", "8", "--conversation-cache-disk-mib", "8192",
+                  "--conversation-idle-seconds", "0", "--mtp-max-t", "8"]
+        self.engine.spawn = ("basalt", list(config), None, "log", {})
+        settings = self.svc.engine_settings
+        def start(**stored):
+            settings.stored = {k.replace("_", "-"): v for k, v in stored.items()}
+            settings.into_start(self.engine)
+            words = self.engine.spawn[1]
+            return {k: v for k, v in zip(words[::2], words[1::2]) if v != dict(zip(config[::2], config[1::2]))[k]}
+        self.assertEqual(start(), {})
+        self.assertEqual(start(conversation_cache_disk_mib=102400, conversation_cache_slots=48.0, mtp_max_t=4),
+                         {"--conversation-cache-disk-mib": "102400", "--conversation-cache-slots": "48"})
+        self.assertEqual((self.engine.spawn[0], self.engine.spawn[2:]), ("basalt", (None, "log", {})))
+        # out of the limits, no whole number, more than the RAM: the config's value
+        self.assertEqual(start(conversation_cache_disk_mib=100, conversation_cache_slots=2.5, conversation_cache_mib=1 << 40, conversation_idle_seconds=-1), {})
+        self.assertEqual(start(conversation_idle_seconds=600), {"--conversation-idle-seconds": "600"})
+        # the page: the engine names what it started with, the default is the config's; back to it leaves the start line too
+        start(conversation_cache_disk_mib=102400)
+        self.engine.settings.append({**self.engine.settings[1], "key": "conversation-cache-disk-mib", "min": 512, "max": 1 << 22, "value": 102400, "default": 102400})
+        row = self.rows()["conversation-cache-disk-mib"]
+        self.assertEqual((row["value"], row["default"], row["changed"]), (102400, 8192, True))
+        self.assertEqual(self.call({"set": {"conversation-cache-disk-mib": None}})[0], 200)
+        self.assertEqual((self.engine.settings[-1]["value"], settings.stored, start(**settings.stored)), (8192, {}, {}))
+        # a cache the config switches off stays off
+        self.engine.spawn, settings.defaults = ("basalt", ["--conversation-cache-disk-mib", "0"]), {}
+        settings.stored = {"conversation-cache-disk-mib": 102400}
+        settings.into_start(self.engine)
+        self.assertEqual(self.engine.spawn[1][1], "0")
+
+    def test_the_limits_are_the_engines(self):
+        table = (ROOT / "src/program/serve/settings.cpp").read_text()
+        for key, (least, most) in START_KEYS.items():
+            got = re.search(rf'\.key = "{key}".*?\.min = (\d+), \.max = ([^,]+),', table, re.S)
+            self.assertEqual((int(got[1]), got[2] if most is None else eval(got[2])), (least, "ram_cache_most_mib(o.conversation_cache_mib" if most is None else most), key)
 
     def test_an_older_engine_is_never_sent_a_set_line(self):
         self.engine.info = {}

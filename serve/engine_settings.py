@@ -4,7 +4,7 @@ chat agent's) and the expert matrix (`GET /v1/engine/experts`).
 Engine settings are the engine's own table (its `SET` lines, src/program/serve/settings.hpp), the bridge's own are the
 nightly dream's schedule, and the engine's start words are listed beside them for information (`hot: false`). Accepted
 changes are kept in `<config>.settings.json` (beside the totals file) and applied again after every start of the engine
-or the server; the config file is never written."""
+or the server, those of the conversation cache already in the start line; the config file is never written."""
 from __future__ import annotations
 
 import datetime as dt
@@ -20,6 +20,7 @@ from pathlib import Path
 from serve.config import secret_name
 from serve.engine.errors import EngineDied
 from serve.totals import totals_path_for_model
+from serve.util.ram import meminfo_mib
 
 GROUPS = ("cpu", "draft", "thinking", "prompt", "cache", "lora", "notes")
 # the group of a start word shown for information; one not named here is "cpu" (CPU and experts)
@@ -30,6 +31,12 @@ START_GROUPS = {
     "lora-arena-mib": "lora",
 }
 BRIDGE_KEYS = ("notes-dream-start", "notes-dream-end", "notes-dream-idle-min")
+# Stored values that the engine starts with, and the table's limits for them (src/program/serve/settings.cpp): it opens its
+# caches before the first `SET` and evicts down to what the start line says. Not the other keys: a start value is the most
+# that mtp-max-t, target-k-thinking-num and adapt-swaps can be set to until the next start.
+START_KEYS = {"conversation-cache-mib": (512, None), "conversation-cache-slots": (1, 64), "conversation-cache-disk-mib": (512, 1 << 22),
+              "conversation-cache-disk-queue-mib": (256, 65536), "conversation-idle-seconds": (0, 604800)}
+RAM_KEPT_MIB = 40 * 1024        # conversation-cache-mib: at most the RAM less this, or the config's value when that is more
 KEY = re.compile(r"[a-z0-9-]+")
 
 
@@ -121,7 +128,7 @@ class EngineSettings:
         self.path, self.lock = path, threading.Lock()
         self.stored = self._load()
         self.refused: dict[str, str] = {}      # key -> why its stored value was not applied
-        self.defaults: dict[str, float] = {}   # the bridge's own settings as the server started with them
+        self.defaults: dict[str, float] = {}   # the config's values: of the bridge's own settings and of START_KEYS
         self.matrix_lock, self.matrix = threading.Lock(), None     # the last expert matrix: (when, it)
 
     def _load(self) -> dict:
@@ -184,6 +191,26 @@ class EngineSettings:
                 else:
                     self._refuse(key, "the notes dream is off")
 
+    def into_start(self, engine) -> None:
+        """Before a start of the engine: the stored START_KEYS replace the config's values in its start line. A value out of
+        the limits stays out (`apply_stored` then says why), and so does one for a cache that the config switches off."""
+        spawn = getattr(engine, "spawn", None)
+        if not spawn:
+            return
+        words = [str(w) for w in spawn[1]]
+        with self.lock:
+            for i, word in enumerate(words[:-1]):
+                key = word.removeprefix("--")
+                if key == word or key not in START_KEYS or not words[i + 1].isdigit():
+                    continue
+                config = self.defaults.setdefault(key, int(words[i + 1]))
+                value, (least, most) = self.stored.get(key, config), START_KEYS[key]
+                if most is None:
+                    most = max(config, (meminfo_mib("MemTotal") or 0) - RAM_KEPT_MIB)
+                off = config == 0 and key != "conversation-idle-seconds"
+                words[i + 1] = _text(value if not off and value == int(value) and least <= value <= most else config)
+        engine.spawn = (spawn[0], words, *spawn[2:])
+
     def apply_stored(self, engine) -> None:
         """After a start of the engine: its stored settings again. A value it refuses is logged, skipped and reported in
         the row's note; nothing here stops the start."""
@@ -214,6 +241,7 @@ class EngineSettings:
             words = getattr(live[0].engine, "spawn", None)
             rows += _start_rows(words[1] if words else [], {r["key"] for r in rows})
         for r in rows:
+            r["default"] = self.defaults.get(r["key"], r["default"])     # the engine calls its start value the default
             r["changed"] = r["value"] != r["default"]
             r["note"] = "; ".join(x for x in (r["note"], self.refused.get(r["key"])) if x)
         return sorted(rows, key=lambda r: GROUPS.index(r["group"]) if r["group"] in GROUPS else len(GROUPS))
