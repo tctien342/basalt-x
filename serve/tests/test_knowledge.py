@@ -374,8 +374,9 @@ UPDATE = lambda n: {"line": n, "fact": "Since v16.1 Next.js uses proxy.ts in pla
 
 def model(prompt, schema, *_):
     """A stand-in for the model: it answers by the shape asked for."""
+    prompt = prompt if isinstance(prompt, str) else prompt[-1]["content"]
     keys, got = schema["properties"], {}
-    if "facts" in keys or "updates" in keys:
+    if "facts" in keys and "replies" not in keys:
         line = lambda word: next(int(x[1:x.index("]")]) for x in prompt.splitlines() if x.startswith("[") and word in x)
         if "updates" in keys:
             got["updates"] = [UPDATE(line("proxy.ts"))]
@@ -388,12 +389,15 @@ def model(prompt, schema, *_):
                         {"line": line("cacheLife"), "fact": "In Next.js the default revalidates after 15 minutes.", "answer": "default revalidates after 15 minutes", "version": ""},
                         {"line": line("cacheLife"), "fact": "The Next.js default is so.", "answer": "The cacheLife profile default revalidates after", "version": ""}]
     elif "looks" in keys:
-        got = {"looks": [{"n": int(x[0]), "why": "the profile" if "always" in x else "", "true_alone": "always" not in x, "sentence": "", "answer": ""} for x in prompt.splitlines() if x[:1].isdigit() and x[1:3] == ". "]}
+        got = {"looks": [{"n": int(x[0]), "why": "the profile" if "always" in x else "", "true_alone": "always" not in x, "replaces": True, "sentence": "", "answer": "", "line": 0} for x in prompt.splitlines() if x[:1].isdigit() and x[1:3] == ". "]}
     elif "fixes" in keys:
         texts = [json.loads(x) for x in prompt.splitlines() if x.startswith('{"n"') and '"text"' in x]
         got = {"fixes": [{"n": t["n"], "text": t["text"].replace("S0", "Fixed")} for t in texts if t["text"].startswith("S0")]}
     elif "replies" in keys:
-        got = {"replies": [{"reply": "It is middleware.ts."}]}
+        texts, questions = ([json.loads(x) for x in prompt.splitlines() if x.startswith('{"n"') and key in x] for key in ('"text"', '"question"'))
+        got = {"facts": [{"n": t["n"], "contradicts": "CONTRA" in t["line"]} for t in texts], "replies": [{"n": q["n"], "reply": "?" if "UNCLEAR" in q["question"] else " ".join(t["text"] for t in texts)} for q in questions]}
+    elif "said" in keys:
+        got = {"said": [{"reply": "It is middleware.ts."}]}
     else:
         facts = [json.loads(x) for x in prompt.splitlines() if x.startswith('{"n"')]
         v = lambda f: f.get("version", "")
@@ -413,8 +417,8 @@ class Corpus(unittest.TestCase):
         self.assertEqual(([f["answer"] for f in facts], [f["version"] for f in facts]), (["proxy.ts", "15 minutes"], ["v16.1", ""]))
         self.assertEqual([f["old"] for f in facts], ["middleware.ts", ""])
         self.assertEqual(facts[1]["quote"], "The `cacheLife` profile **default** revalidates after [15 minutes](/docs/x).")
-        self.assertEqual([d["why"] for d in dropped], ["it names no line of the page", "its answer is not in the line it names", "it does not name the subject", "it is about the text, not the subject",
-                                                    "its answer is too long to be asked for", "its answer is too long to be asked for", "it is not true by itself: the profile"])
+        self.assertEqual(sorted(d["why"] for d in dropped), sorted(["it names no line of the page", "its answer is not in the line it names", "it does not name the subject", "it is about the text, not the subject",
+                                                    "its answer is too long to be asked for", "its answer is too long to be asked for", "it is not true by itself: the profile"]))
         self.assertEqual(corpus.numbered("- [Server Rendering](#server-rendering)\n2. An [ORM](#orm)\nVisit it.\n")[1], {})      # says nothing by itself
         self.assertEqual(corpus.numbered("Run this command now:\n\n```bash\nnpx it --x\n```\n```\nother\n```\nAnother line of text.")[1], {1: "Run this command now:\nnpx it --x", 2: "Another line of text."})
         shown, lines = corpus.numbered(PAGE)
@@ -425,20 +429,21 @@ class Corpus(unittest.TestCase):
         self.assertEqual(len(asked), 2)
 
     def test_a_sentence_that_lacks_its_condition_is_put_right_or_dropped(self):
-        def second(sentence, looks=True, answer="15 minutes"):
+        def second(sentence, looks=True, answer="15 minutes", line=1):
             def ask(prompt, schema, *a):
                 got = json.loads(model(prompt, schema))
                 if "looks" in got:
-                    got["looks"] = [{"n": 1, "why": "only with a profile", "true_alone": False, "sentence": sentence, "answer": answer}] if looks else []
+                    got["looks"] = [{"n": 1, "why": "only with a profile", "true_alone": False, "replaces": False, "sentence": sentence, "answer": answer, "line": line}] if looks else []
                 return json.dumps(got)
             facts, dropped = corpus.facts_of(ask, "Next.js", "Cache", PAGE.replace("Since v16.1 the `proxy.ts`", "The `proxy.ts`").replace("replaces", "is"), 1)
             return [(f["fact"], f["first"]) for f in facts], [d["why"] for d in dropped if "by itself" in d["why"]]
         first = "In Next.js the default cacheLife profile revalidates after 15 minutes."
-        self.assertEqual(second("With a profile, Next.js revalidates after 15 minutes."), ([("With a profile, Next.js revalidates after 15 minutes.", first)], ["it is not true by itself: the second look gave no word on it"]))
+        self.assertEqual(second("With a profile, Next.js revalidates after 15 minutes."), ([("With a profile, Next.js revalidates after 15 minutes.", first)], []))
         for bad in ("", "With a profile, Next.js revalidates.", "With a profile it takes 15 minutes."):
             self.assertEqual(second(bad)[0], [])
         self.assertEqual(second("", False)[0], [])
         self.assertEqual(second("With a profile, Next.js waits an hour.", answer="an hour")[0], [])            # not in the line of the page
+        self.assertEqual(second("With a tag, Next.js names an entry.", answer="names an entry", line=3)[0], [("With a tag, Next.js names an entry.", first)])     # another line holds it
 
     def test_an_answer_is_a_whole_word(self):
         self.assertEqual([corpus.has(a, b) for a, b in (("after 15 minutes", "5 minutes"), ("after 15 minutes", "15 minutes"), ("it is `@/*`.", "@/*"), ("默认是15分钟。", "15分钟"))], [False, True, True, True])
@@ -469,11 +474,25 @@ class Corpus(unittest.TestCase):
         got = kind("old")
         self.assertEqual((got["kind"], got["answers"], got["old"], got["prompt"]), ("update", ["proxy.ts"], "middleware.ts", w["questions"][-1]))
         self.assertEqual([kind(x)["kind"] for x in ("new", "other")], ["wording", "wording"])
-        reply = lambda text: corpus.before(lambda *a: json.dumps({"replies": [{"reply": text}]}), "q", "proxy.ts", "middleware.ts")
+        reply = lambda text: corpus.before(lambda *a: json.dumps({"said": [{"reply": text}]}), "q", "proxy.ts", "middleware.ts")
         self.assertEqual([reply(x) for x in ("In `middleware.ts`.", "proxy.ts, once middleware.ts", "I do not know")], ["old", "new", "other"])
         line = "The `middleware` file is deprecated and was renamed to `proxy`."
         ok = lambda answer, old, text=line: corpus._replaces({"answer": answer, "old": old}, text)
         self.assertEqual([ok("proxy", "middleware"), ok("proxy", "edge"), ok("middleware file", "middleware"), ok("proxy", ""), ok("proxy", "middleware", "Use middleware or proxy.")], [True, False, False, False, False])
+
+    def test_questions_are_answered_from_the_facts_alone(self):
+        fact = {"fact": "Next.js uses A.", "quote": "It uses A.", "answer": "A", "old": "", "version": "", "page": 1}
+        x = lambda n: {"n": n, "answer": "A", "statements": ["Next.js uses A."], "questions": ["Next.js: what?", "Next.js: UNCLEAR?"], "free": ["Next.js: UNCLEAR too?"]}
+        items = [x(1), x(2)]
+        self.assertEqual(corpus._answered(model, [fact, {**fact, "quote": "CONTRA"}], "en", items), {1})
+        self.assertEqual((items[0]["questions"], items[0]["free"]), (["Next.js: what?"], []))
+
+    def test_the_second_look_goes_on_in_the_same_conversation(self):
+        asked = []
+        corpus.facts_of(lambda p, *a: asked.append(p) or model(p, *a), "Next.js", "Cache", PAGE, 1)
+        self.assertEqual(([m["role"] for m in asked[1]], asked[1][0]["content"], len(asked)), (["user", "assistant", "user"], asked[0], 2))
+        self.assertIn("after [15 minutes].", asked[0])                                          # no link targets
+        self.assertIn("FAULT: it names no line of the page", asked[1][2]["content"])
 
     def test_a_fact_without_a_new_question_is_asked_for_again_and_else_left_out(self):
         facts, asked = corpus.facts_of(model, "Next.js", "Cache", PAGE, 1)[0], []
@@ -534,7 +553,7 @@ class Writing(Base):
         self.know.upload(self.ident, name, lambda n: body, len(body))
 
     def answer(self, alias, messages, cancel, *, max_tokens, temperature, schema):
-        self.calls.append(messages[0]["content"])
+        self.calls.append(messages[-1]["content"])
         self.running += 1
         self.most = max(self.most, self.running)
         try:
@@ -542,7 +561,7 @@ class Writing(Base):
                 cancel.wait(10)
                 raise runner.Cancelled
             time.sleep(0.03)
-            return {"content": model(messages[0]["content"], schema)}
+            return {"content": model(messages, schema)}
         finally:
             self.running -= 1
 
@@ -563,7 +582,7 @@ class Writing(Base):
         self.assertEqual(len(self.calls), n)                        # "night" is off and it was not asked for
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         self.assertEqual(self.written(2)["learnt"]["pages"], 2)
-        self.assertEqual(len(self.calls) - n, 6)                    # facts, the second look, wordings, new questions, the editing and the question for the old value: the new page only
+        self.assertEqual(len(self.calls) - n, 7)                    # facts, the second look, wordings, new questions, the editing, the answers and the question for the old value: the new page only
         self.assertIsNone(self.center.runner.guest)
 
     def test_a_request_of_the_owner_goes_first(self):

@@ -128,7 +128,7 @@ class Writer:
         return runner.why_waits({"asap": asap, "stage": "train", "mode": "now" if asap else "night"}, own)
 
     # -- one source --
-    def _call(self, prompt: str, schema: dict, temperature: float, max_tokens: int) -> str:
+    def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
         """One answer of the model, from any of the AT_ONCE threads: asked again when a request of the owner dropped it."""
         doing, runner = self.doing, self.train.runner
         while True:
@@ -144,7 +144,7 @@ class Writer:
                     if doing["stop"].is_set() or (why and not doing["asap"] and not runner.window_open()):
                         raise Stopped(why or "stopped")
                     if not why:
-                        got = self.train.call(self.train.writer_alias(), [{"role": "user", "content": prompt}], cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+                        got = self.train.call(self.train.writer_alias(), [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt, cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
                         return got.get("content") or ""
                 except Cancelled:
                     why = "a request is running"
