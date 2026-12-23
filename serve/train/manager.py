@@ -136,6 +136,9 @@ class TrainCenter:
         adapter = self.adapter_of(ident, reg)[1]
         state_of = {adapter["source"].get("version"): adapter["status"]} \
             if adapter and adapter["status"] in ("testing", "live") else {}
+        if is_pack(job):
+            entry = (reg.get("ple_packs") or {}).get(job["data"]["of"]) or {"versions": []}
+            state_of = {v["origin"]["run"]: entry["status"] for v in entry["versions"] if (v.get("origin") or {}).get("job") == ident}
         versions = [{**v, "adapter_state": state_of.get(v["v"]), "trained": self._trained(folder / "versions" / f"v{v['v']}"),
                      "report": st.read_json(folder / "versions" / f"v{v['v']}" / "eval.json")} for v in job["versions"]]
         return {**self.summary(job, reg), "config": job["config"], "plan": None if is_pack(job) else self._plan(job["config"], job["data"]),
@@ -758,7 +761,7 @@ class TrainCenter:
             if folder is None:
                 raise KeyError(f"no version v{v}")
             self._keep_pack(job, v, folder)
-            return self.summary(job)
+            return self.summary(self.store.update(ident, why=""))          # it may have said why it was not there
         if verb in ("publish", "rollback"):
             if verb == "rollback" and self.adapter_of(ident)[0] is None:
                 raise Conflict("the job has no adapter in the library yet")

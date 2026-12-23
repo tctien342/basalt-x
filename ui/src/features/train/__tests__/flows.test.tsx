@@ -172,6 +172,12 @@ describe("training view", () => {
     await click(await screen.findByRole("button", { name: "Put it into the library" }))
     expect(writes).toEqual([{ path: "/v1/train/jobs/a/versions/1/publish", body: expect.anything() }])
     for (const name of ["Train again", "Duplicate", /Go on from/, "Publish as testing adapter"]) expect(screen.queryByRole("button", { name })).toBeNull()
+    cleanup()
+    reads["/v1/train/jobs/a"] = detail("a", { ...pack, state: "done", why: "", trainer: { step: 41, names: { all: 5, learnt: 3 }, reason: "not learnt: x, y" }, versions: [{ v: 1, step: 41, adapter_state: "testing" }] })
+    open("/models/training/a")
+    expect(await screen.findByText("not learnt: x, y")).toBeDefined()
+    expect(screen.getByText("3 of 5")).toBeDefined()
+    expect(screen.queryByRole("button", { name: "Put it into the library" })).toBeNull()
   })
   it("shows a version's report, and publishes it", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "done", versions: 1 })])

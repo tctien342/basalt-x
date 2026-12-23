@@ -29,8 +29,8 @@ export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) 
   )
 }
 
-/** A pack goes into the library by itself when its run ends; the button is for when that failed. */
-function PackVersion({ job, version: { v, step, eval_loss, created }, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
+/** A pack goes into the library by itself when its run ends; the button is for when that failed, and for a run that was stopped. */
+function PackVersion({ job, version: { v, step, eval_loss, created, adapter_state: kept }, refresh }: { job: JobDetail; version: Version; refresh(): void }) {
   const [busy, setBusy] = useState(false), made = when(created)
   const keep = async () => {
     setBusy(true)
@@ -40,8 +40,8 @@ function PackVersion({ job, version: { v, step, eval_loss, created }, refresh }:
   return (
     <>
       <p className="num text-sm text-fg-2">Version {v}{step != null ? `, step ${int(step)}` : ""}{eval_loss != null ? `, eval loss ${loss(eval_loss)}` : ""}{made ? `, made ${ago(made)}` : ""}</p>
-      <p className="mt-2 text-sm text-pretty text-fg-2">{job.why ? "It is not in the pack library yet." : <>It is in the <Link to={`/models/knowledge?pack=${encodeURIComponent(job.data?.of ?? "")}`} className="underline underline-offset-3 hover:text-fg">pack library</Link>, switched off until you switch it on for an alias. Nothing has tested it.</>}</p>
-      {job.why ? <Button size="sm" className="mt-2" disabled={busy || isActive(job.state)} onClick={() => void keep()}>Put it into the library</Button> : null}
+      <p className="mt-2 text-sm text-pretty text-fg-2">{!kept ? "It is not in the pack library." : <>It is in the <Link to={`/models/knowledge?pack=${encodeURIComponent(job.data?.of ?? "")}`} className="underline underline-offset-3 hover:text-fg">pack library</Link>, switched off until you switch it on for an alias. Nothing has tested it.</>}</p>
+      {!kept ? <Button size="sm" className="mt-2" disabled={busy || isActive(job.state)} onClick={() => void keep()}>Put it into the library</Button> : null}
     </>
   )
 }
