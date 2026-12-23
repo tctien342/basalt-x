@@ -175,6 +175,14 @@ def _one_of_several(answer: str, line: str) -> bool:
     return any(re.search(r"` ?(?:,? or|,? and|/) ?`", some) and plain(answer) in map(plain, re.findall(r"`([^`]+)`", some)) for some in lists)
 
 
+_YES_NO = re.compile(r"(?:In [^,]+, )?(?:is|are|do|does|did|can|could|must|should|has|have|will|was|were)\b", re.I)
+
+
+def _said_otherwise(f: dict) -> bool:
+    """The answer is ordinary words and one of the picker's own questions wants a yes or no: "is it optional?", "does it replace them?". A right reply then seldom holds the answer's words."""
+    return re.fullmatch(r"[a-z' -]+", f["answer"]) is not None and f"`{f['answer']}`" not in f["quote"] and any(_YES_NO.match(q) for q in f["ask"])
+
+
 def _wrong(f: dict, line: str, subject: str) -> str | None:
     """Why the page does not bear a fact out, or why it cannot be asked for; None when it is good."""
     answer = plain(f["answer"])
@@ -284,7 +292,7 @@ def pick(ask, subject: str, title: str, section: dict, count: int) -> list[tuple
         f["ident"] = hashlib.sha1(f"{plain(f['quote'])}|{plain(f['answer'])}".encode()).hexdigest()[:12]
         f["subject"] = _about(f, subject, section["text"])
         f["central"] = bool(f["answer"]) and has(heads, plain(f["answer"]))
-        wrong = _wrong(f, f["quote"], subject)
+        wrong = _wrong(f, f["quote"], subject) or ("it can only be asked for with a yes or no" if _said_otherwise(f) else None)
         if not wrong and any(f["ident"] == g["ident"] for g, _ in out):
             continue
         if not _replaces(f, f["quote"]):
@@ -547,7 +555,7 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
     def asks(t: str, n: int, answer: str, named: bool = True) -> bool:
         f, whole, t = facts[n - 1], t, plain(t)
         return (not named or _writes(whole, f["subject"])) and not has(t, answer) and has(t, about) and plain(f["version"]) in t and not _ABOUT_TEXT.search(t)
-    items = {x["n"]: {"n": x["n"], "answer": _short(x["answer"], facts[x["n"] - 1], lang), "statements": x["statements"], "thoughts": x["thoughts"], "questions": x["questions"], "unnamed": [t for t in strangers.get(x["n"], []) if _describes(t, facts[x["n"] - 1], subject)], "chat": [x["chat_user"], x["chat_reply"]], "free": _of(subject, asked.get(x["n"], []), lang)}
+    items = {x["n"]: {"n": x["n"], "answer": _short(x["answer"], facts[x["n"] - 1], lang), "statements": [t if lang != "en" or has(plain(t), about) else f"In {subject}, {_lower(t)}" for t in x["statements"]], "thoughts": x["thoughts"], "questions": _of(subject, x["questions"], lang), "unnamed": [t for t in strangers.get(x["n"], []) if _describes(t, facts[x["n"] - 1], subject)], "chat": [x["chat_user"], x["chat_reply"]], "free": _of(subject, asked.get(x["n"], []), lang)}
              for x in forms if 0 < x["n"] <= len(facts)}
     if lang != "en":                # it takes a quarter of the time, and the models write English well
         _polished(ask, subject, facts, lang, list(items.values()))

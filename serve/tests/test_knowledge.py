@@ -562,6 +562,21 @@ class Corpus(unittest.TestCase):
         line = "`experimental-edge` was replaced by `edge`"
         self.assertEqual([bool(why("edge", line, old)) for old in ("experimental-edge", "node", "")], [True, False, False])
 
+    def test_a_property_that_is_asked_for_with_yes_or_no_is_no_fact(self):
+        said = lambda answer, *ask, quote="": corpus._said_otherwise({"answer": answer, "ask": list(ask), "quote": quote})
+        self.assertEqual([said("optional", "In Next.js, is it required?"), said("overwrites", "What happens?", "Does it add to the list?")], [True, True])
+        self.assertEqual([said("current directory", "Where does Next.js look?"), said("absolute URLs", "Can I use a path?"), said("use cache", "Do I need one?", quote="Add `use cache`.")], [False, False, False])
+
+    def test_questions_and_sentences_without_the_product_get_it(self):
+        def ask(prompt, schema, *a):
+            got = json.loads(model(prompt, schema))
+            for x in got.get("items", []) if "statements" in json.dumps(schema) else []:
+                x["statements"], x["questions"] = (["The cacheLife profile is 15 minutes.", "By default the cacheLife profile waits 15 minutes."], ["How long is the cacheLife profile?", "My cacheLife profile is slow, what is it set to?"])
+            return json.dumps(got)
+        w = corpus.wordings(ask, "Next.js", [{**FACTS()[1], "page": 1}], "en")[0][0]
+        self.assertEqual(w["statements"], ["In Next.js, the cacheLife profile is 15 minutes.", "In Next.js, by default the cacheLife profile waits 15 minutes."])
+        self.assertEqual(len([q for q in w["questions"] if "Next.js" in q]), 2)
+
     def test_a_whole_sentence_is_no_answer(self):
         def ask(prompt, schema, *a):
             got = json.loads(model(prompt, schema))
@@ -588,16 +603,16 @@ class Corpus(unittest.TestCase):
         facts[0]["ask"] = ["What is the request hook of Next.js v16.1 called?", "Where does Next.js v16.1 keep code that runs first?"]          # the second does not name it
         got, both = corpus.wordings(lambda p, schema, *a: calls.append((schema["properties"].get("items", {}).get("items", {}).get("required"), p)) or model(p, schema, *a), "Next.js", [{**f, "page": 1} for f in facts], "en")
         self.assertEqual([facts[0]["fact"] in p for keys, p in calls if keys == ["n", "questions"]], [False])          # the picker's own question is the new one; only the other fact, that has none, is asked for
-        self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["S0 Next.js cacheLife profile it is 15 minutes.", "S1 Next.js cacheLife profile it is 15 minutes.", "S2 Next.js cacheLife profile it is 15 minutes."], 3))     # the editor's word, then the checks
+        self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["S0 Next.js cacheLife profile it is 15 minutes.", "S1 Next.js cacheLife profile it is 15 minutes.", "S2 Next.js cacheLife profile it is 15 minutes.", "In Next.js, cacheLife profile It is 15 minutes."], 3))     # the last left the product out: put before it
         self.assertEqual(corpus.wordings(model, "Next.js", [{**facts[1], "page": 1}], "vi")[0][0]["statements"][0], "Fixed Next.js cacheLife profile it is 15 minutes.")      # the editor's word, not needed in English
         self.assertEqual((got[0]["free"], both), (facts[0]["ask"][:1], [{"question": "Next.js: both?", "facts": [0, 1]}]))
         self.assertEqual(corpus.wordings(model, "Next.js", [{**f, "page": n} for n, f in enumerate(facts)], "en")[1], [])       # not of one page
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
         pairs = [{**p, "facts": ["p.1", "p.2"], "lang": "en"} for p in both]
         train, test = corpus.rows(used, pairs, [{**facts[1], "ident": "k"}], ["en"])
-        self.assertEqual([r["kind"] for r in train[:7]], ["statement", "cloze", "statement", "question", "question", "question", "thought"])
+        self.assertEqual([r["kind"] for r in train[:8]], ["statement", "cloze", "statement", "statement", "question", "question", "question", "thought"])
         self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "unnamed", "unnamed", "wording", "sentence", "free", "free", "unnamed", "two", "stay"], ASKS["ask_1"]))
-        self.assertEqual((test[6]["prompt"], test[6]["answers"], test[-1]["facts"]), ("S2 Next.js cacheLife profile it is ____.", ["15 minutes"], ["p.1", "p.2"]))
+        self.assertEqual((test[6]["prompt"], test[6]["answers"], test[-1]["facts"]), ("In Next.js, cacheLife profile It is ____.", ["15 minutes"], ["p.1", "p.2"]))
         said = json.dumps(train)
         left = corpus.unseen(train, test + test)                                                # each once; another fact was trained with one of the free ones
         self.assertEqual([t["kind"] for t in left], ["wording", "sentence", "free", "unnamed", "unnamed", "wording", "sentence", "free", "free", "unnamed", "two"])
@@ -718,7 +733,7 @@ class Writing(Base):
         self.assertIsNotNone(got["writing"])
         got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "pages", "of", "rows", "test", "error")},
-                         {"facts": 2, "pages": 1, "of": 1, "rows": 28, "test": {"wording": 1, "update": 1, "sentence": 2, "free": 4, "unnamed": 3, "two": 1, "stay": 0}, "error": None})
+                         {"facts": 2, "pages": 1, "of": 1, "rows": 30, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "unnamed": 3, "two": 1, "stay": 0}, "error": None})
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
         self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 5, ["en", "vi"]))
         n = len(self.calls)
@@ -832,7 +847,9 @@ class Writing(Base):
         self.know.write(self.ident, {"languages": ["en"], "facts": 10, "subject": "Nextra"})
         until(lambda: (self.know.detail(self.ident)["learnt"] or {}).get("subject") == "Nextra", "the new text")
         self.assertIn("documentation about Nextra", self.calls[n])
-        self.assertEqual(self.know.detail(self.ident)["learnt"]["facts"], 0)            # the stand-in still says Next.js: nothing old is kept
+        rows = self.know.writer.corpus(self.ident, self.know.detail(self.ident)["learnt"]["v"])[0]
+        said = [r["messages"][1]["content"] if r["kind"] == "statement" else r["messages"][0]["content"] for r in rows if r["kind"] in ("statement", "question")]
+        self.assertTrue(said and all("Nextra" in t for t in said))                      # nothing of the text about Next.js is kept
 
     def test_an_error_of_the_model_is_told(self):
         with mock.patch.object(self.center, "call", side_effect=RuntimeError("m: HTTP 500")):
