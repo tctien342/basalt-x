@@ -8,7 +8,7 @@ Service and return (status, JSON).
     POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
     POST /v1/knowledge/sources/<id>/check|stop|delete
-    POST /v1/knowledge/sources/<id>/write           {languages, facts?, night?}: the learning text, by the model here
+    POST /v1/knowledge/sources/<id>/write           {languages, facts?, night?, subject?}: the learning text, by the model here
     POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source
     POST /v1/knowledge/sources/<id>/upload?name=F   the file as the raw body (application/octet-stream)
 

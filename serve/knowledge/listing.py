@@ -41,6 +41,20 @@ class Listing:
     crawl: str | None = None        # the folder whose links are followed
 
 
+_GENERIC = re.compile(r"\b(official|developers?|documentation|docs?|reference|guides?|overview|home ?page|home|welcome to|introduction|getting started|manual|handbook|tutorials?|the|api)\b", re.I)
+
+
+def subject_of(title: str, address: str) -> str:
+    """What people call the product a title is about: "Next.js" of "Docs | Next.js" and of "Next.js Documentation". Else the site's own
+    name out of its address. Never a path."""
+    for part in reversed(re.split(r"\s+[|·–—:-]\s+|:\s+", " ".join(title.split()))):      # a site puts its own name last
+        name = " ".join(_GENERIC.sub(" ", part).split()).strip(" -–—:|,.")
+        if re.search(r"\w", name) and len(name) <= 40 and "/" not in name:
+            return name
+    labels = address.split("/")[0].split(".")
+    return labels[-2] if len(labels) > 1 else address
+
+
 def folder_of(url: str) -> str:
     """The folder a link stands for: `/docs` and `/docs/` for everything below them, `/docs/index.html` for `/docs/`."""
     path = urlsplit(url).path
@@ -131,6 +145,23 @@ def _github(web: Web, repo: str, ref: str, path: str, one: bool, known_commit: s
     except WebError:
         pass
     return out
+
+
+def readme_title(web: Web, link: str, commit: str) -> str:
+    """The first heading of a repository's README, else the repository's name."""
+    repo = "/".join(urlsplit(link).path.strip("/").split("/")[:2])
+    name = repo.split("/")[1].removesuffix(".git")
+    try:
+        reply = web.get(f"https://raw.githubusercontent.com/{repo}/{commit}/README.md")
+        text = reply.text() if reply.status == 200 else ""
+    except WebError:
+        text = ""
+    text = re.sub(r"<!--.{0,5000}?-->", "", text[:20_000], flags=re.S)
+    for m in re.finditer(r"^#\s+(.{1,300})$|<h1[^>]{0,300}>(.{1,2000}?)</h1>", text, re.M | re.S | re.I):
+        found = re.sub(r"!\[[^\]]{0,300}\]\([^)]{0,1000}\)|<[^>]{0,1000}>|\]\([^)]{0,1000}\)|[\[\]`*]", "", m.group(1) or m.group(2)).strip()
+        if re.search(r"\w", found):
+            return found
+    return name
 
 
 # -- a site --

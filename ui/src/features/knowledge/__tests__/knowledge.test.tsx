@@ -14,7 +14,7 @@ const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
   id: "next", name: "Next.js", kind: "link", link: "https://nextjs.org/docs", how: "the page list the site keeps for programs (/docs/llms.txt)", licence: null, commit: null, every_h: 24,
   pages: 2, chars: 4000, version: 2, changed: NOW - 7200, note: "", created: NOW - 9000, state: "idle", progress: null, last: { at: NOW - 3600, ok: true, new: 0, changed: 1, removed: 0, seconds: 12 }, next: NOW + 82_800,
   checks: [{ at: NOW - 3600, ok: true, new: 0, changed: 1, removed: 0, seconds: 12 }], versions: [{ v: 2, at: NOW - 7200, pages: 2, commit: null, new: 0, changed: 1, removed: 0 }],
-  learn: null, learnt: null, writing: null,
+  subject: "Next.js", learn: null, learnt: null, writing: null,
   page_list: [{ key: "k/a", title: "Installation", sha: "a".repeat(64), chars: 3000, fetched: NOW - 7200, error: null, url: "https://nextjs.org/docs/a" },
     { key: "k/b", title: "Fonts", sha: "b".repeat(64), chars: 1000, fetched: NOW - 90_000, error: "the site answered 500", url: "https://nextjs.org/docs/b" }], ...over,
 })
@@ -131,26 +131,30 @@ describe("knowledge view", () => {
     expect(reader.querySelector("img")).toBeNull()
   })
   it("has the learning text written and shows the facts of a page", async () => {
-    reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: 2, model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
+    reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: [{ fact: "It is fast.", why: "it names no line of the page" }], model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
     open("/models/knowledge/next", [source()])
     await click(await screen.findByRole("button", { name: "Write learning text" }))
     const box = within(await screen.findByRole("dialog"))
     expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])
     await click(box.getByLabelText("Vietnamese"))
     type(box.getByLabelText("Facts at most"), "100")
+    type(box.getByLabelText("Name of the subject"), "docs/01-app")
+    expect((box.getByRole("button", { name: "Start writing" }) as HTMLButtonElement).disabled).toBe(true)
+    type(box.getByLabelText("Name of the subject"), "Next")
     await click(box.getByRole("button", { name: "Start writing" }))
-    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true } })
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next" } })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     await click(button("Installation"))
     await click(await screen.findByRole("button", { name: /Facts/ }))
     expect(screen.getByText("takes 15 minutes")).toBeDefined()
-    expect(screen.getByText(/2 facts dropped/)).toBeDefined()
+    expect(screen.getByText(/1 fact dropped/)).toBeDefined()
   })
   it("says how the writing goes", () => {
     const learnt = { v: 1, facts: 57, pages: 19, of: 19, error: null }
     expect([learntText(source()), learntText(source({ learnt })), learntText(source({ learnt: { ...learnt, v: 2 } }))]).toEqual(["", "57 facts from 19 of 19 pages, written for version 1", "57 facts from 19 of 19 pages"])
-    expect(learntText(source({ writing: { done: 3, total: 19, facts: 9, why: "" } }))).toBe("Writing, 9 facts from 3 of 19 pages")
-    expect(learntText(source({ writing: { done: 3, total: 19, facts: 9, why: "a request is running" } }))).toBe("a request is running")
+    expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "" } }))).toBe("Picking facts, 9 from 3 of 19 pages")
+    expect(learntText(source({ writing: { step: "wordings", done: 4, total: 76, facts: 38, why: "" } }))).toBe("Writing the sentences, 4 of 76 done")
+    expect(learntText(source({ writing: { step: "facts", done: 3, total: 19, facts: 9, why: "a request is running" } }))).toBe("a request is running")
   })
   it("keeps showing a failed source's pages and why, and deletes after asking", async () => {
     const router = open("/models/knowledge/next", [source({ last: { at: NOW, ok: false, error: "the site answered 503" }, checks: [{ at: NOW, ok: false, error: "the site answered 503" }] })])
@@ -194,9 +198,9 @@ describe("knowledge in the chat", () => {
     expect(await write(["xx"])).toEqual({ error: "languages: some of en, vi" })
     await write(["en", "vi"], false)
     expect(writes.length).toBe(1)
-    expect(card).toEqual(["Write the learning text of Next.js with the model on this server.", "At most 300 facts from 2 pages, in English and Vietnamese", "Your requests go first; nothing is trained", "Written again at night when the source changes"])
-    answers["/v1/knowledge/sources/next/write"] = [source({ writing: { done: 0, total: 2, facts: 0, why: "" } }), 202]
-    expect(await write(["en"])).toMatchObject({ ok: true, learning_text: "Writing, 0 facts from 0 of 2 pages" })
-    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en"], facts: 300, night: true } })
+    expect(card).toEqual(["Write the learning text of Next.js with the model on this server.", "At most 300 facts from 2 pages, in English and Vietnamese", "The sentences call it Next.js", "Your requests go first; nothing is trained", "Written again at night when the source changes"])
+    answers["/v1/knowledge/sources/next/write"] = [source({ writing: { step: "facts", done: 0, total: 2, facts: 0, why: "" } }), 202]
+    expect(await write(["en"])).toMatchObject({ ok: true, learning_text: "Picking facts, 0 from 0 of 2 pages" })
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en"], facts: 300, night: true, subject: "Next.js" } })
   })
 })

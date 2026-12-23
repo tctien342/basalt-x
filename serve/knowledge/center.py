@@ -77,7 +77,7 @@ class KnowledgeCenter:
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
-                "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
+                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
 
     def overview(self) -> dict:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
@@ -93,13 +93,14 @@ class KnowledgeCenter:
         self._source(ident)
         kept = self.store.facts(ident, sha) or {}
         return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "version", "forms")} for f in kept.get("facts", [])],
-                "dropped": kept.get("dropped", 0), "model": kept.get("model")}
+                "dropped": kept.get("dropped", []), "model": kept.get("model")}
 
     def write(self, ident: str, spec: dict) -> dict:
-        """{"languages", "facts"?, "night"?}: the model here writes the learning text now; "night": again by itself after a change."""
+        """{"languages", "facts"?, "night"?, "subject"?}: the model here writes the learning text now; "night": again by itself after a change."""
         if self.writer is None:
             raise Conflict("this server has no model to write with")
-        self.writer.ask(self._source(ident), spec)
+        doc = self._source(ident)
+        self.writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
         return self.summary(self._source(ident))
 
     # -- the operator's verbs --
@@ -275,6 +276,17 @@ class KnowledgeCenter:
     def _scope(found: ls.Listing) -> tuple[str, str]:
         return found.entries[0].url.split("/")[2], found.crawl
 
+    def _subject(self, web, link: str, found: ls.Listing, first) -> str:
+        """What the learning text calls the product, until the owner says otherwise."""
+        if found.kind == "github":
+            title = ls.readme_title(web, link, found.commit)
+        elif not (title := found.title) and first is not None:
+            try:
+                title = self._read(first)["title"]
+            except pg.Unreadable:
+                title = ""
+        return ls.subject_of(title, link.split("/")[2])
+
     def _keep(self, ident: str, page: dict, got: dict) -> None:
         self.store.put_page(ident, {**page, "title": got["title"] or page.get("title") or "", "sha": self.store.put_text(ident, got["text"]), "chars": len(got["text"]),
                                     "links": got["links"] if page.get("follow") else [], "fetched": self.clock(), "error": None})
@@ -292,12 +304,13 @@ class KnowledgeCenter:
                 return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
             facts = self._fetch(ident, web, found, first, before, doing)
             facts["seconds"] = round(time.monotonic() - began, 1)
+            subject = doc.get("subject") or self._subject(web, doc["link"], found, first)
             with self.lock:
                 if self.store.get(ident) is None:                       # deleted meanwhile
                     return None
                 title = found.title if not doc["named"] else None
                 more = f"{found.found:,} pages were found and the first {len(found.entries):,} are read: link to a part of it for the rest" if found.found > len(found.entries) else ""
-                self.store.update(ident, how=found.how, licence=found.licence or facts.pop("licence", None) or doc["licence"], commit=found.commit, note=more,
+                self.store.update(ident, subject=doc.get("subject") or subject, how=found.how, licence=found.licence or facts.pop("licence", None) or doc["licence"], commit=found.commit, note=more,
                                   **({"name": title[:NAME_MAX]} if title else {}))
                 return self._close(ident, facts)
         except WebError as exc:

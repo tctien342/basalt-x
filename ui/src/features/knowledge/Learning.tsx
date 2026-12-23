@@ -33,13 +33,16 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
 
 function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDetail; overview: Overview; onClose(): void; send(body: Learn): Promise<boolean> }) {
   const names = overview.languages ?? {}, range = overview.facts ?? { min: 10, max: 5000, default: 300 }
-  const [picked, setPicked] = useState(s.learn?.languages ?? ["en"]), [facts, setFacts] = useState(String(s.learn?.facts ?? range.default)), [night, setNight] = useState(s.learn?.night ?? true), [busy, setBusy] = useState(false)
-  const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max
-  const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night })) onClose(); else setBusy(false) }
+  const [picked, setPicked] = useState(s.learn?.languages ?? ["en"]), [facts, setFacts] = useState(String(s.learn?.facts ?? range.default)), [night, setNight] = useState(s.learn?.night ?? true), [subject, setSubject] = useState(s.learn?.subject ?? s.subject), [busy, setBusy] = useState(false)
+  const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, path = /[/\\]/.test(subject), ready = !wrong && !path && !!subject.trim() && picked.length > 0 && !busy
+  const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night, subject: subject.trim() })) onClose(); else setBusy(false) }
   return (
     <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`The model on this server reads the ${things(s)}s. Your requests always go first. What is written already is kept.`}
-      footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={busy || wrong || !picked.length}>Start writing</Button></>}>
-      <form id="write-text" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (!wrong && picked.length && !busy) void submit() }}>
+      footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={!ready}>Start writing</Button></>}>
+      <form id="write-text" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (ready) void submit() }}>
+        <Field label="Name of the subject" error={path ? "A name, not a path" : undefined} hint={s.learn && subject.trim() !== s.learn.subject ? "With another name everything is written anew." : "What people call it, such as Next.js. The sentences and questions say this name."}>
+          {(c) => <Input {...c} maxLength={60} value={subject} onChange={(e) => setSubject(e.target.value)} />}
+        </Field>
         <fieldset>
           <legend className="mb-1.5 text-sm font-medium text-fg-2">Languages</legend>
           <div className="grid grid-cols-2 gap-x-4 gap-y-1.5">
@@ -77,7 +80,12 @@ export function Facts({ page }: { page: PageText }) {
           </li>
         ))}
       </ol>
-      {page.dropped ? <p className="num mt-2 border-t border-line pt-2 text-sm text-fg-3">{count(page.dropped, "fact")} dropped: the page does not say so in those words.</p> : null}
+      {page.dropped.length ? (
+        <details className="num mt-2 border-t border-line pt-2 text-sm text-fg-3">
+          <summary className="cursor-pointer hover:text-fg">{count(page.dropped.length, "fact")} dropped</summary>
+          <ul className="mt-1 list-disc space-y-1 pl-5">{page.dropped.map((d, i) => <li key={i}>{d.fact} Dropped because {d.why}.</li>)}</ul>
+        </details>
+      ) : null}
     </>
   )
 }

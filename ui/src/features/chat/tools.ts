@@ -233,6 +233,7 @@ export const TOOLS = [
     "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
     id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes, such as en or vi; what is learned in one is hardly known in another" },
     facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, spread over the pages; default 300, more has not been shown to work" },
+    subject: S("what people call the product, such as Next.js, never a path; default the source's own"),
   }, ["id", "languages"]),
   fn("list_knowledge_packs", "List the knowledge packs of the engine: id, name, status, version, rows, default strength, hit share, test results, licence; and which packs each alias has, on or off, " +
     "with their strengths. Read-only."),
@@ -760,7 +761,7 @@ const getTrainingOptions: Run = async (_a, { signal }) => {
   const r = await http(url.train.defaults(), undefined, signal)
   if (!r.ok) return bad(r)
   const d = obj(r.data)
-  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), last_tokens_a_second: obj(d.estimates).tok_s ?? null }
+  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), tokens_a_second: obj(d.estimates).tok_s ?? null }
 }
 
 const setTrainingConfig: Run = async (a, { signal }) => {
@@ -846,7 +847,7 @@ const NO_KNOWLEDGE = { error: "this server cannot keep knowledge sources" }
 const sourceSlim = (s: Source): Obj => ({
   id: s.id, name: s.name, link: s.link, pages: s.pages, version: s.version, licence: s.licence, state: stateText(s).text, next: nextText(s) || undefined,
   last_check: s.last ? { ok: s.last.ok, new: s.last.new, changed: s.last.changed, removed: s.last.removed, error: s.last.error } : null,
-  note: s.note || undefined, learning_text: learntText(s) || null, learning_text_error: s.learnt?.error ?? undefined,
+  note: s.note || undefined, subject: s.subject, learning_text: learntText(s) || null, learning_text_error: s.learnt?.error ?? undefined,
 })
 async function sources(signal?: AbortSignal): Promise<Overview | Obj> {
   const r = await http(url.knowledge.overview(), undefined, signal)
@@ -888,9 +889,9 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   if (!s) return { error: `no knowledge source ${String(a.id)}`, ids: (d as Overview).sources.map((x) => x.id) }
   const languages = list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
-  const facts = a.facts ?? (d as Overview).facts?.default ?? 300, body = { languages, facts, night: s.learn?.night ?? true }
+  const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject }
   if (!(await approve({ what: `Write the learning text of ${s.name} with the model on this server.`, path: url.knowledge.act(s.id, "write"), body,
-    details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
+    details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, `The sentences call it ${subject}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
 }

@@ -2,20 +2,21 @@
 import { ago, duration, int } from "@/lib/format"
 
 export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
-export interface Learn { languages: string[]; facts: number; night: boolean }
+export interface Learn { languages: string[]; facts: number; night: boolean; subject: string }
 export interface Learnt {
   v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Record<"wording" | "sentence" | "free" | "two", number>
-  languages?: string[]; model?: string; seconds?: number; error: string | null
+  languages?: string[]; subject?: string; model?: string; seconds?: number; error: string | null
 }
-export interface Writing { done: number; total: number; facts: number; why: string }
+export interface Writing { step: "facts" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; version: string; forms: Record<string, Wordings | null> }
-export interface PageText { text: string; facts: Fact[]; dropped: number; model: string | null }
+export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[]; model: string | null }
 export interface Source {
   id: string; name: string; kind: "link" | "upload"; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
-  learn: Learn | null; learnt: Learnt | null; writing: Writing | null
+  /** What the sentences call the product, until the owner says otherwise. */
+  subject: string; learn: Learn | null; learnt: Learnt | null; writing: Writing | null
 }
 export interface PageRow { key: string; title: string; sha: string | null; chars: number | null; fetched: number | null; error: string | null; url: string | null }
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
@@ -56,7 +57,8 @@ export function nextText(s: Source, now = Date.now() / 1000): string {
 
 /** What the model wrote of it for a pack, or what it does about it now. */
 export function learntText(s: Source): string {
-  if (s.writing) return s.writing.why || `Writing, ${count(s.writing.facts, "fact")} from ${int(s.writing.done)} of ${count(s.writing.total, things(s))}`
+  const w = s.writing
+  if (w) return w.why || (w.step === "wordings" ? `Writing the sentences, ${int(w.done)} of ${int(w.total)} done` : `Picking facts, ${int(w.facts)} from ${int(w.done)} of ${count(w.total, things(s))}`)
   const l = s.learnt
   if (!l?.v) return ""
   return `${count(l.facts ?? 0, "fact")} from ${int(l.pages)} of ${count(l.of ?? 0, things(s))}${l.v !== s.version ? `, written for version ${l.v}` : ""}`

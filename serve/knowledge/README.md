@@ -21,12 +21,15 @@ after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
 
 ## Learning text
 
-- `corpus.py`: facts of a page, each with a quote and a short answer. The quote must stand on the page and the answer in the quote (compared
-  without Markdown marks and case), else the fact is dropped and counted. Then per language 4 statements and 4 questions, a chat turn and a
-  gap sentence. The last question and the last statement of each fact are held back; free questions are written by a call that does not see the
+- `corpus.py`: facts of a page, each with a quote and a short answer. The lines of the page are numbered and the model names one: the quote is that line,
+  taken from the page. The answer must stand in it (compared without Markdown marks and case) and the fact must name the subject, else the fact is
+  dropped and the reason kept. Then per language 3 statements and 3 questions, a chat turn and a gap sentence, for 4 facts a call; what does not hold the
+  answer, gives it away, or speaks of "the docs" is left out. The last question and the last statement of each fact are held back; free questions are written by a call that does not see the
   wordings; questions over two facts of a page are for the test only. A fact with a version names it in every wording.
-- `writer.py` (`Writer`): one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
-  the source changed. The same rules for an idle engine as a training job; a request of the owner drops the call, which is made again later. No training job
+- The subject is what people call the product ("Next.js"), never a path: from the README's or the site's title (`listing.subject_of`), changed by the owner with
+  `write`; another one writes everything anew. A table row is found by word pairs, so what the sentences say beside the fact is learned with it.
+- `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
+  the source changed. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
   starts while it writes (`Runner.guest`). A page is written once per text: what did not change is not written again.
 - `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|cloze|question|chat, "lang", "fact"}`, a plain
   statement with the user turn that plain text has in every set here. A test question is `{"prompt", "rubric", "answers", "kind": wording|sentence|free|two, "lang", "facts"}`.
