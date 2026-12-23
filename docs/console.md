@@ -11,7 +11,7 @@ described in [the API](api.md) and [the metrics](metrics.md).
 One screen from 1024 px on; the panels scroll, the page does not.
 
 - **The matrix** is the model's routed experts. A block is about 18 of them; layers run from left to right. Its colour is the card
-  that serves them (yellow: used from RAM), its brightness how much they were used lately.
+  that serves them (yellow: used from RAM), at rest the place where most of them lie, its brightness how much they were used lately.
 - **The wind** is the work. The matrix is a pipe: strands in the colours of the slots at work gather at its left end, run through it
   and leave at the right; many and broad while a prompt is read, fine while text is written, a stray one when nothing runs. Each
   working slot also sends a wave of its colour through the layers. Both follow the slot's speed; neither shows which layer the

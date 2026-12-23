@@ -126,14 +126,22 @@ void clusters() {
         basalt::core::expert_map_build(home, look, h, r);
         CHECK(h[1] == F);
     }
-    {   // an idle cell falls back to its experts' shares: 1 of 2 in RAM is over a quarter; 1 of 8 is not
+    {   // an idle cell is where most of its experts lie, a tie goes to the card
         std::vector<uint8_t> home(576 * 8, V);
         home[0] = V; home[1] = M;          // cell 0: 1 RAM of 8 pairs
         for (int p = 8; p < 12; ++p) home[(size_t) p] = M;   // cell 1: 4 RAM of 8
         for (int p = 16; p < 24; ++p) home[(size_t) p] = (p < 20 ? V : F);   // cell 2: 4 VRAM, 4 file
+        for (int p = 24; p < 32; ++p) home[(size_t) p] = (p < 25 ? V : p < 28 ? P : M);   // cell 3: 1 VRAM, 3 peer, 4 RAM
+        for (int p = 32; p < 40; ++p) home[(size_t) p] = (p < 35 ? V : p < 37 ? M : F);   // cell 4: 3 VRAM, 2 RAM, 3 file
         basalt::core::expert_map_build(home, {}, h, r);
-        CHECK(h[0] == V && h[1] == M && h[2] == F);
+        CHECK(h[0] == V && h[1] == V && h[2] == V);
         CHECK(r[0] == 0 && r[1] == 0);
+        CHECK(h[3] == P);   // the cards hold half of it together, the peer more of that
+        CHECK(h[4] == F);   // most of it on no card
+        std::vector<uint32_t> look(home.size(), 0);
+        look[8] = 1;        // looked up again: where that costs, 1 of 1 in RAM
+        basalt::core::expert_map_build(home, look, h, r);
+        CHECK(h[1] == M && h[2] == V);
     }
     {   // 1000 pairs: cell c is [floor(c * 1000 / 576), ...): cell 575 is [998, 1000)
         std::vector<uint8_t> home(1000, V);

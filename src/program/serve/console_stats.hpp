@@ -9,7 +9,7 @@
 //   XMAP <kind> <total> <homes> <routed>,...
 //       the map's 576 cells (fewer for fewer pairs; core/expert_map.hpp): kind "experts": each cell a slice of the
 //       `total` (layer, expert) pairs, `homes` one digit per cell (core::ExpertHome, the slowest tier serving over a
-//       quarter of its lookups), `routed` its lookups since the last XMAP line; kind "weights" (a dense model): each
+//       quarter of its lookups; with none, where most of them lie), `routed` its lookups since the last XMAP line; kind "weights" (a dense model): each
 //       cell a slice of the `total` bytes of the layers' weights, its home where most of them live, `routed` all 0
 //
 // The expert counts are those of DONE: `lookups` the main card or the CPU served, `hits` the main card's share of
