@@ -178,7 +178,7 @@ test("streaming leaves the finished messages alone; Stop keeps what arrived and 
   push(d({ content: "part" }))
   await until(() => chat.get().live?.content === "part")
   expect(chat.get().messages).toBe(finished)
-  expect(orbState(chatStatus.get())).toBe("working")
+  expect(orbState(chatStatus.get())).toBe("writing")
   chat.stop()
   await turn
   expect(chat.get().messages.at(-1)).toMatchObject({ content: "part", meta: { partial: true } })

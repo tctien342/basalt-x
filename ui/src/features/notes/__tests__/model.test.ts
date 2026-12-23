@@ -2,7 +2,7 @@ import { expect, test } from "bun:test"
 
 import type { DreamRun, InboxItem, NotesOverview } from "@/api/types"
 import {
-  changes, curated, dreamLine, editBody, fieldsOf, marks, moveSel, nextWindow, noteNum, notesPath, places, projectBody, runEpoch, searchGroups, snippet,
+  changes, curated, dreamLine, dreamStage, editBody, fieldsOf, marks, moveSel, nextWindow, noteNum, notesPath, places, projectBody, runEpoch, searchGroups, snippet,
 } from "../model"
 
 test("a path keeps the filters and encodes the project", () => {
@@ -78,4 +78,10 @@ test("the page line says when the dream ran and what it did", () => {
   expect(dreamLine(d, run, now)).toBe("Tidied 1 h ago: 5 changes · next 01:00 GMT+7")
   expect(dreamLine(d, null, now)).toStartWith("No dream run yet")
   expect(dreamLine({ active: true, step: "category infra" }, run, now)).toBe("Dream running: category infra")
+})
+
+test("a running dream is at one of five stages", () => {
+  expect(["taxonomy", "duplicates", "category infra", "tags", "global 2"].map((s) => dreamStage(s).at)).toEqual([0, 1, 2, 3, 4])
+  expect(dreamStage("category infra (paused, a request is running)")).toEqual({ at: 2, detail: "Infra", paused: true })
+  expect(dreamStage(null)).toEqual({ at: -1, detail: "", paused: false })
 })

@@ -29,3 +29,14 @@
 .md th { color: var(--fg-3); font-weight: 500; white-space: nowrap; }
 .md :is(th, td)[data-align="right"] { text-align: right; }
 .md :is(th, td)[data-align="center"] { text-align: center; }
+
+.md[data-writing] { position: relative; }
+/* the place the text is written at; it takes no room, so that no word moves for it */
+.md[data-writing] > :is(p, h1, h2, h3, h4):last-child::after, .md[data-writing] > :is(ul, ol):last-child > li:last-child > :last-child:not(ul, ol)::after, .md[data-writing] > .md-code:last-child code::after, .md[data-writing] > blockquote:last-child > :last-child::after {
+  content: ""; position: absolute; width: 0.42em; height: 1.05em; margin: 0.12em 0 0 0.2em; border-radius: 1px; background: var(--ember);
+}
+/* what was thought and done one after the other hangs on one line */
+.chat-step { position: relative; }
+.chat-step:has(+ .chat-step)::after { content: ""; position: absolute; left: 7.5px; top: 28px; bottom: -8px; width: 1px; background: var(--line-strong); opacity: 0.7; }
+/* text goes under the edge, it is not cut off by it; not while a reply is written, as a mask makes every step of the scrolling a full paint */
+.chat-scroll:not([data-busy]) { mask-image: linear-gradient(transparent, #000 18px); }

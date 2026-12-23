@@ -1,11 +1,17 @@
 // What the chat is doing, for the round button on other pages. Kept apart so the button loads without the chat.
-export interface Status { working: boolean; approval: boolean; failed: boolean }
+/** What the reply on its way is at: the engine reads, thinks or writes, or a tool is at work. */
+export type Phase = "reading" | "thinking" | "writing" | "tool"
+export interface Status { working: boolean; approval: boolean; failed: boolean; phase: Phase; /** A reply came while nobody looked. */ done: boolean }
 
-export type OrbState = "idle" | "working" | "approval" | "failed"
-/** The one state the round button shows. Approval wins: the model is waiting for the user. */
-export const orbState = (s: Status): OrbState => (s.approval ? "approval" : s.working ? "working" : s.failed ? "failed" : "idle")
+export type OrbState = "idle" | "listening" | Phase | "approval" | "done" | "failed"
+/** The one state the orb shows. Approval wins: the model is waiting for the user. */
+export const orbState = (s: Status): OrbState => (s.approval ? "approval" : s.working ? s.phase : s.failed ? "failed" : s.done ? "done" : "idle")
+/** The state as a word, said beside the picture. */
+export const ORB_WORDS: Record<OrbState, string> = {
+  idle: "Ready", listening: "Ready", reading: "Reading", thinking: "Thinking", writing: "Writing", tool: "At work", approval: "Waiting for you", done: "Reply ready", failed: "Failed",
+}
 
-let status: Status = { working: false, approval: false, failed: false }
+let status: Status = { working: false, approval: false, failed: false, phase: "reading", done: false }
 let viewers = 0
 const subscribers = new Set<() => void>()
 
@@ -17,8 +23,8 @@ export const chatStatus = {
   },
   set(patch: Partial<Status>) {
     const next = { ...status, ...patch }
-    if (viewers > 0) next.failed = false      // a failure the user is looking at needs no badge
-    if (next.working === status.working && next.approval === status.approval && next.failed === status.failed) return
+    if (viewers > 0) next.failed = next.done = false      // what the user is looking at needs no badge
+    if ((Object.keys(next) as (keyof Status)[]).every((k) => next[k] === status[k])) return
     status = next
     for (const f of subscribers) f()
   },

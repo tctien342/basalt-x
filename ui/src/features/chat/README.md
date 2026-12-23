@@ -6,7 +6,11 @@ One conversation with the engine, with tools that read the engine and change not
   shell; it loads `panel.tsx` and the rest only when opened).
 - `store.ts` the conversation, streaming and the tool loop; `tools.ts` tool schemas and calls; `words.ts` a call as one line;
   `web.ts` which web addresses may be read; `hub.ts` what Hugging Face says about LoRA adapters
-  and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the round button shows; `conversation.tsx`, `composer.tsx`, `chat.css` the view.
+  and whether the engine can run one (its lists mirror `serve/engine/lora*.py`); `status.ts` what the chat is doing, in one state; `waiting.ts` what a question waits for (waking, a slot, how far its prompt is read), from the engine's state; `conversation.tsx`, `composer.tsx`, `chat.css` the view.
+- `orb.tsx`, `orb.css` the orb: ready, reading, thinking, writing, a tool at work, waiting for you, reply ready, failed. It is only a picture, so its state stands beside it in words, or in the button's name. On the round button
+  the three states that wait for the user also show their word; "reply ready" and "failed" go when the conversation is seen.
+- `stream.ts` draws a growing answer. Text before the last safe place is drawn once and left behind, so an update costs the same however long the answer is; the result is the same as drawing all of it (`stream.test.ts` compares every step).
+  The row being written has the key of the message it becomes, so nothing is drawn anew at its end. While a reply is written: no mask over the scroll area, no gliding, no moving part that is not its own layer. Each of these was measured and cost more than the faster drawing had saved.
 - Depends on `api.chat.stream`, `api.models`, `api.skills`, `lib/md`, `lib/storage`.
 - Side effects: saves to localStorage `basalt.chat.v1` (the engine's wire messages, at most 200, plus a `meta` field that is
   not sent). Note, alias and adapter strength or table-bits writes are sent at once (a change of bits is waited for, and so is its Undo); an adapter's testing/live status, settings (also the engine's own,
@@ -21,5 +25,5 @@ One conversation with the engine, with tools that read the engine and change not
   conversation (`known`); it is sent as it was seen there, so that nothing can be carried out in an address the model makes up. At most ten searches and pages for one answer; those of one round run side by side. The pages stand under the call as links.
 - `WRITES` in `tools.ts` lists every tool that writes something lasting. Once a result with a stranger's text (`strangers` in `web.ts`: searches, pages, model cards, dataset rows) stands in the
   conversation, those that otherwise write at once show a card with all they would write, and `runTool` sends nothing without a yes. A new tool belongs in `WRITES`, or in the list of readers in `__tests__/writes.test.ts`, which fails for one that is in neither.
-- Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/web.test.tsx src/features/chat/__tests__/writes.test.ts src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
+- Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/web.test.tsx src/features/chat/__tests__/writes.test.ts src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts src/features/chat/__tests__/stream.test.ts src/features/chat/__tests__/waiting.test.ts`
   (fake `fetch`, no engine, no Hugging Face).
