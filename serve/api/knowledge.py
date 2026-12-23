@@ -1,0 +1,77 @@
+"""The Knowledge page's HTTP API (serve/knowledge/center.py), guarded like /v1/train. `get`, `post` and `upload` take the shown
+Service and return (status, JSON).
+
+    GET  /v1/knowledge                              {available, reason, sources, files, upload_mib, every_h}
+    GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list
+    GET  /v1/knowledge/sources/<id>/page?sha=H      {text}: what was read of a page
+    POST /v1/knowledge/look                         {link}: what is behind it; nothing is kept
+    POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
+    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
+    POST /v1/knowledge/sources/<id>/check|stop|delete
+    POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source
+    POST /v1/knowledge/sources/<id>/upload?name=F   the file as the raw body (application/octet-stream)
+
+404: training is not configured (--train) or no such source; 400: bad input ({"errors": {field: reason}} for fields); 409: the
+source is in no state for it; 502: the site could not be read."""
+from __future__ import annotations
+
+import re
+
+from serve.api.train import OFF, _call, _error
+
+PREFIX = "/v1/knowledge"
+OWN_WHAT = "knowledge sources can be changed"
+SOURCE = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)")
+ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|edit|check|stop|delete|remove|upload)")
+
+
+def owns(path: str) -> bool:
+    return path == PREFIX or path.startswith(PREFIX + "/")
+
+
+def is_upload(path: str) -> bool:
+    m = ACTION.fullmatch(path)
+    return m is not None and m.group(2) == "upload"
+
+
+def get(svc, path: str, query: dict) -> tuple[int, dict]:
+    center = getattr(svc, "knowledge", None)
+    if center is None:
+        return (200, {"available": False, "reason": OFF, "sources": []}) if path == PREFIX else _error(404, OFF)
+
+    def read():
+        if path == PREFIX:
+            return 200, center.overview()
+        if m := SOURCE.fullmatch(path):
+            return 200, center.detail(m.group(1))
+        if (m := ACTION.fullmatch(path)) and m.group(2) == "page":
+            return 200, center.page(m.group(1), (query.get("sha") or [""])[0])
+        return _error(404, "not found")
+    return _call(read)
+
+
+def post(svc, path: str, req: dict) -> tuple[int, dict]:
+    center = getattr(svc, "knowledge", None)
+    if center is None:
+        return _error(404, OFF)
+
+    def write():
+        if path == PREFIX + "/look":
+            return 200, center.look(req)
+        if path == PREFIX + "/sources":
+            return 202, center.create(req)
+        m = ACTION.fullmatch(path)
+        if not m or m.group(2) in ("page", "upload"):
+            return _error(404, "not found")
+        ident, verb = m.groups()
+        if verb in ("edit", "remove"):
+            return 200, getattr(center, verb)(ident, req)
+        return (202 if verb == "check" else 200), getattr(center, verb)(ident)
+    return _call(write)
+
+
+def upload(svc, path: str, query: dict, read, length: int) -> tuple[int, dict]:
+    center = getattr(svc, "knowledge", None)
+    if center is None:
+        return _error(404, OFF)
+    return _call(lambda: (200, center.upload(ACTION.fullmatch(path).group(1), (query.get("name") or [""])[0], read, length)))
