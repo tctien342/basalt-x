@@ -2,11 +2,12 @@
 shown Service and return (status, JSON).
 
     GET  /v1/train                                    {available, reason, runner, window, jobs, queue}
-    GET  /v1/train/defaults                           {config, limits, estimates}
+    GET  /v1/train/defaults                           {config, settings: [{key, label, help, type, min, max, default, group}], limits, estimates}
     GET  /v1/train/jobs/<id>                          the job: summary, config, data, prompts, metrics, trainer, versions, log
     GET  /v1/train/jobs/<id>/report?v=N               {v, eval_loss, judge, regression, samples, recommendation, notes}
     POST /v1/train/jobs                               {name, about, data: {source, repo?, config?, split?, revision?}, config}
     POST /v1/train/jobs/<id>/edit                     {name?, about?, config?, data?}
+    POST /v1/train/jobs/<id>/check                    {config}: {config, plan} the job would have with it; nothing is kept
     POST /v1/train/jobs/<id>/start|pause|resume|stop|queue|unqueue|duplicate|delete
     POST /v1/train/jobs/<id>/upload?name=F            the file as the raw body (application/octet-stream)
     POST /v1/train/jobs/<id>/data                     {mapping?, limit?, eval_share?, synthetic?}
@@ -16,7 +17,7 @@ shown Service and return (status, JSON).
     POST /v1/train/data/inspect                       {repo, config?, split?, revision?}
     POST /v1/train/data/search                        {query?, language?, limit?}: datasets of the hub
     POST /v1/train/sets/plan                          the body of /sets, checked and explained; nothing is kept
-    POST /v1/train/sets                               {job?, name, about, sources: [{repo, revision?, config?, split?, mapping?, limit?, filters?}],
+    POST /v1/train/sets                               {job?, name, about, config?, sources: [{repo, revision?, config?, split?, mapping?, limit?, filters?}],
                                                        rows?: [{user, assistant, system?}], eval_share?}: a job from several datasets
     GET|POST /v1/engine/secrets, POST /v1/engine/secrets/check     the hf-token (serve/hf.py); its value is never answered
 
@@ -37,7 +38,7 @@ SECRETS = "/v1/engine/secrets"
 OWN_WHAT = "training jobs and the Hugging Face token can be changed"
 BODY_MAX = 4 << 20                  # a test set of 100 long prompts
 JOB = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)")
-ACTION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/(edit|start|pause|resume|stop|queue|unqueue|duplicate|delete|data|testset|report|upload)")
+ACTION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/(edit|check|start|pause|resume|stop|queue|unqueue|duplicate|delete|data|testset|report|upload)")
 VERSION = re.compile(r"/v1/train/jobs/([A-Za-z0-9-]+)/versions/([1-9][0-9]{0,5})/(publish|rollback|delete)")
 OFF = "training is not configured on this server (--train)"
 
@@ -132,6 +133,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         ident, verb = m.groups()
         if verb == "edit":
             return 200, center.edit(ident, req)
+        if verb == "check":
+            return 200, center.try_config(ident, req)
         if verb == "data":
             return 202, center.prepare(ident, req)
         if verb == "testset":

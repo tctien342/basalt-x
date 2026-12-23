@@ -1,9 +1,8 @@
 """The training jobs: one JSON document each in `<root>/jobs.sqlite`, and a folder `<root>/jobs/<id>/` with what the
 trainer reads and writes (train/: job.json, data/, state.json, metrics.jsonl, checkpoints/, versions/, control, log.txt).
-Also the job's settings (`config`, the trainer's job.json keys) and the night queue's. Stdlib only."""
+Also the night queue's settings; a job's own are in settings.py. Stdlib only."""
 from __future__ import annotations
 
-import copy
 import json
 import math
 import os
@@ -23,17 +22,6 @@ ACTIVE = ("running", "pausing", "evaluating")       # the engine-or-cards states
 JOB_ID = re.compile(r"t-[0-9]{8}-[0-9a-f]{4}")
 VERSION = re.compile(r"v([1-9][0-9]*)")
 
-DEFAULT_CONFIG = {"base": None, "rank": 16, "alpha": 16.0, "dropout": 0.0, "targets": ["attention", "gdn"], "lr": 1e-4,
-                  "warmup": 20, "schedule": "cosine", "batch_tokens": 4096, "grad_accum": 1, "max_len": 4096,
-                  "max_steps": 1000, "epochs": 3.0, "weight_decay": 0.01, "clip": 1.0, "seed": 42, "eval_every": 50,
-                  "save_every": 50, "early_stop": {"metric": "eval_loss", "patience": 5, "min_delta": 0.002},
-                  "init_from": None}
-# key -> (kind, lowest, highest)
-_RANGES = {"rank": (int, 1, 64), "alpha": (float, 0.1, 512), "dropout": (float, 0, 0.5), "lr": (float, 1e-7, 1e-2),
-           "warmup": (int, 0, 10000), "batch_tokens": (int, 256, 32768), "grad_accum": (int, 1, 64),
-           "max_len": (int, 128, 16384), "max_steps": (int, 1, 100000), "epochs": (float, 0.1, 100),
-           "weight_decay": (float, 0, 1), "clip": (float, 0, 100), "seed": (int, 0, 2**31 - 1),
-           "eval_every": (int, 1, 100000), "save_every": (int, 1, 100000)}
 DEFAULT_QUEUE = {"start": "23:00", "end": "07:00", "tz": "Asia/Ho_Chi_Minh", "enabled": True, "idle_min": 10}
 
 
@@ -45,51 +33,11 @@ class Invalid(ValueError):
         self.errors = errors
 
 
-def _number(value, kind, low, high) -> str | None:
+def number_error(value, kind, low, high) -> str | None:
     ok = isinstance(value, int) if kind is int else isinstance(value, (int, float))
     if isinstance(value, bool) or not ok or not math.isfinite(value) or not low <= value <= high:
         return f"a {'whole number' if kind is int else 'number'} from {low:g} to {high:g}"
     return None
-
-
-def check_config(spec, current: dict | None = None) -> dict:
-    """`spec` over `current` (else the defaults), checked; Invalid names every bad key."""
-    if spec is None:
-        spec = {}
-    if not isinstance(spec, dict):
-        raise Invalid({"config": "an object"})
-    errors, out = {}, {**copy.deepcopy(DEFAULT_CONFIG), **copy.deepcopy(current or {})}
-    for key, value in spec.items():
-        if key in _RANGES:
-            why = _number(value, *_RANGES[key])
-            if why:
-                errors[key] = why
-        elif key == "targets":
-            if not isinstance(value, list) or not value or not set(value) <= {"attention", "gdn"}:
-                errors[key] = 'a list of "attention" and "gdn"'
-        elif key == "schedule":
-            if value != "cosine":
-                errors[key] = '"cosine"'
-        elif key == "base":
-            if value is not None and not (isinstance(value, str) and 0 < len(value) <= 120):
-                errors[key] = "a model alias"
-        elif key == "init_from":
-            if value is not None and not (isinstance(value, str) and VERSION.fullmatch(value)):
-                errors[key] = 'null or a version such as "v1"'
-        elif key == "early_stop":
-            if not isinstance(value, dict) or set(value) - {"metric", "patience", "min_delta"} \
-                    or value.get("metric", "eval_loss") != "eval_loss" \
-                    or _number(value.get("patience", 5), int, 0, 100) or _number(value.get("min_delta", 0.0), float, 0, 1):
-                errors[key] = "{patience: 0-100, min_delta: 0-1}"
-            else:
-                value = {**DEFAULT_CONFIG["early_stop"], **value}
-        else:
-            errors[key] = "unknown setting"
-        if key not in errors:
-            out[key] = value
-    if errors:
-        raise Invalid(errors)
-    return out
 
 
 def check_queue(spec, current: dict) -> dict:
@@ -109,7 +57,7 @@ def check_queue(spec, current: dict) -> dict:
             if not isinstance(value, bool):
                 errors[key] = "true or false"
         elif key == "idle_min":
-            why = _number(value, float, 0, 1440)
+            why = number_error(value, float, 0, 1440)
             if why:
                 errors[key] = why
         else:

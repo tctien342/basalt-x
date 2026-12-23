@@ -14,10 +14,11 @@ import unicodedata
 from pathlib import Path
 
 from serve import ROOT, hf
-from serve.engine.lora_library import MAX_ABOUT
+from serve.engine.lora_library import MAX_ABOUT, alias_modules
 from serve.engine.lora_writer import plain
 from serve.train import data as data_mod
 from serve.train import evaluate as ev
+from serve.train import settings
 from serve.train import sources as src
 from serve.train import store as st
 from serve.train.runner import ASAP_S, SESSION, STOP_S, Cancelled, Runner
@@ -124,9 +125,10 @@ class TrainCenter:
         adapter = self.adapter_of(ident, reg)[1]
         state_of = {adapter["source"].get("version"): adapter["status"]} \
             if adapter and adapter["status"] in ("testing", "live") else {}
-        versions = [{**v, "adapter_state": state_of.get(v["v"]),
+        versions = [{**v, "adapter_state": state_of.get(v["v"]), "trained": self._trained(folder / "versions" / f"v{v['v']}"),
                      "report": st.read_json(folder / "versions" / f"v{v['v']}" / "eval.json")} for v in job["versions"]]
-        return {**self.summary(job, reg), "config": job["config"], "data": job["data"], "prompts": job["testset"],
+        return {**self.summary(job, reg), "config": job["config"], "plan": self._plan(job["config"], job["data"]),
+                "data": job["data"], "prompts": job["testset"],
                 "metrics": metrics, "trainer": st.read_json(folder / "state.json"), "versions": versions,
                 "log_tail": self.runner.log_tail(ident)}
 
@@ -138,12 +140,55 @@ class TrainCenter:
             {"notes": ["there is no test report for this version"]}
 
     def defaults(self) -> dict:
-        speeds = [j["progress"].get("tok_s") for j in self.store.jobs() if j["progress"].get("tok_s")]
-        return {"config": {**st.DEFAULT_CONFIG, "base": self.svc.model},
+        cap = self._engine_limits(None)["rank_cap"]
+        described = [{**s, "max": min(s["max"], cap)} if s["key"] == "rank" and cap else s for s in settings.SETTINGS]
+        return {"config": {**settings.DEFAULT_CONFIG, "base": self.svc.model}, "settings": described,
                 "limits": {"rows": data_mod.ROWS_MAX, "upload_mib": data_mod.UPLOAD_MAX >> 20,
-                           "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX,
-                           **{k: [low, high] for k, (_, low, high) in st._RANGES.items()}},
-                "estimates": {"tok_s": speeds[-1] if speeds else None}}
+                           "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX},
+                "estimates": {"tok_s": self._speed()}}
+
+    # -- settings --
+    def _speed(self) -> float | None:
+        """The training speed measured last, in tokens a second."""
+        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if j["progress"].get("tok_s")), None)
+
+    def _plan(self, config: dict, data: dict) -> dict:
+        folders = (self.store.folder(j["id"]) / "versions" / f"v{v['v']}" for j in self.store.jobs() for v in j["versions"])
+        ran = max((t["config"].get("batch_tokens", 0) for t in map(self._trained, folders) if t), default=0)
+        return settings.plan(config, data, self._speed(), ran)
+
+    def _engine_limits(self, base: str | None) -> dict:
+        """What the engine can load of an adapter that is stacked on alias `base`'s, as `settings.check` takes it."""
+        lib = getattr(self.svc, "lora_library", None)
+        if lib is None:
+            return {"rank_cap": None, "head": None}
+        reg = self._registry()
+        stack = {n: reg["adapters"].get(n) or {} for n in (reg["aliases"].get(base or self.svc.model) or {}).get("adapters", [])}
+        ranks: dict[str, float] = {}
+        for entry in stack.values():
+            for module in alias_modules(entry):
+                ranks[module] = ranks.get(module, 0) + (entry.get("rank") or 0)
+        # two modules that read the same input share the cap (lora_seats.PARTNER): half of it for each
+        return {"rank_cap": max(1, int(lib.r_cap() // 2 - max(ranks.values(), default=0))),
+                "head": next((n for n, entry in stack.items() if "lm_head" in alias_modules(entry)), None)}
+
+    def _checked(self, spec, current: dict | None = None) -> dict:
+        base = (spec.get("base") if isinstance(spec, dict) else None) or (current or {}).get("base")
+        return settings.check(spec, current, **self._engine_limits(base if isinstance(base, str) else None))
+
+    def try_config(self, ident: str, spec: dict) -> dict:
+        """The job's settings with those of `spec` over them, and what the run then comes to; nothing is kept."""
+        if set(spec) - {"config"}:
+            raise st.Invalid({"body": "config"})
+        job = self._job(ident)
+        config = self._checked(spec.get("config"), job["config"])
+        return {"config": config, "plan": self._plan(config, job["data"])}
+
+    @staticmethod
+    def _trained(folder: Path) -> dict | None:
+        """The settings version `folder` was trained with, from the trainer's report."""
+        config = (st.read_json(folder / "report.json") or {}).get("config")
+        return {"config": config, "parts": settings.parts(config)} if config else None
 
     # -- jobs --
     def _named(self, spec: dict, job: dict | None = None) -> tuple[str, str]:
@@ -177,7 +222,7 @@ class TrainCenter:
 
     def create(self, spec: dict) -> dict:
         name, about = self._named(spec)
-        job = self.store.create(name, about, self._source(spec.get("data")), st.check_config(spec.get("config")))
+        job = self.store.create(name, about, self._source(spec.get("data")), self._checked(spec.get("config")))
         return self.summary(job)
 
     def _editable(self, ident: str) -> dict:
@@ -193,7 +238,9 @@ class TrainCenter:
             job = self._editable(ident)
             fields = dict(zip(("name", "about"), self._named(spec, job)))
             if "config" in spec:
-                fields["config"] = st.check_config(spec["config"], job["config"])
+                if job["state"] == "queued" and job["run"]["started"]:
+                    raise Conflict("the run has begun with its settings: stop the job first")
+                fields["config"] = self._checked(spec["config"], job["config"])
                 init = fields["config"]["init_from"]
                 if init and init not in {f"v{x['v']}" for x in job["versions"]}:
                     raise st.Invalid({"init_from": f"there is no version {init}"})
@@ -332,10 +379,11 @@ class TrainCenter:
     def search(spec: dict) -> dict:
         return src.search(spec)
 
-    def _set(self, spec: dict) -> tuple[dict | None, tuple, list, list | None, float]:
-        """A set as asked for, checked against the hub: (the job it goes into or None, (name, about), sources, written rows, eval share)."""
-        if set(spec) - {"job", "name", "about", "sources", "rows", "eval_share"}:
-            raise st.Invalid({"body": "job, name, about, sources, rows, eval_share"})
+    def _set(self, spec: dict) -> tuple[dict | None, tuple, dict, list, list | None, float]:
+        """A set as asked for, checked against the hub: (the job it goes into or None, (name, about), config, sources, written rows,
+        eval share)."""
+        if set(spec) - {"job", "name", "about", "config", "sources", "rows", "eval_share"}:
+            raise st.Invalid({"body": "job, name, about, config, sources, rows, eval_share"})
         job = None
         if spec.get("job") is not None:
             job = self._editable(str(spec["job"]))
@@ -344,24 +392,26 @@ class TrainCenter:
         named, share = self._named(spec, job), spec.get("eval_share", 0.1)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 0.5:
             raise st.Invalid({"eval_share": "0 to 0.5"})
+        config = self._checked(spec.get("config"), job and job["config"])
         written = None if spec.get("rows") is None else src.check_written(spec["rows"])
-        return job, named, src.resolve_all(spec.get("sources")), written, share
+        return job, named, config, src.resolve_all(spec.get("sources")), written, share
 
     def plan_set(self, spec: dict) -> dict:
         """What `make_set` would do with the same body; nothing is kept. The approval in the chat is written from it."""
-        job, (name, about), sources, written, share = self._set(spec)
-        return {"job": job and job["id"], "name": name, "about": about, "sources": sources, "eval_share": share,
+        job, (name, about), config, sources, written, share = self._set(spec)
+        return {"job": job and job["id"], "name": name, "about": about, "config": config, "plan": self._plan(config, {}),
+                "sources": sources, "eval_share": share,
                 "written": len(written) if written is not None else (job["data"].get("synthetic") or 0) if job and job["data"]["source"] == "mix" else 0}
 
     def make_set(self, spec: dict) -> dict:
-        """{"job"?, "name", "about", "sources": [...], "rows"?, "eval_share"?}: a job with the rows of several datasets, and
+        """{"job"?, "name", "about", "config"?, "sources": [...], "rows"?, "eval_share"?}: a job with the rows of several datasets, and
         its preparation started. With "job": its data is replaced; sources that stay as they were are not fetched again, and
         without "rows" the rows written in the chat stay."""
-        job, (name, about), sources, written, share = self._set(spec)
+        job, (name, about), config, sources, written, share = self._set(spec)
         data = {"source": "mix", "sources": sources, "written_by": self.svc.model}
         with self.runner.lock:
             if job is None:
-                job = self.store.create(name, about, data, st.check_config(None))
+                job = self.store.create(name, about, data, config)
             else:
                 job = self._editable(job["id"])                 # the hub took its time: the job may have moved on
                 if job["state"] == "queued":
@@ -370,7 +420,8 @@ class TrainCenter:
                 for old in (self.store.folder(job["id"]) / "data").glob("*"):
                     if old.name not in keep:
                         old.unlink()
-                self.store.update(job["id"], name=name, about=about, data=data, state="draft", why="")
+                self.store.update(job["id"], name=name, about=about, data=data, state="draft", why="",
+                                  config=self._checked(spec.get("config"), job["config"]))
             if written is not None:
                 st.write_lines(self.store.folder(job["id"]) / "data" / "written.jsonl", written)
             return self.prepare(job["id"], {"eval_share": share})
@@ -476,7 +527,7 @@ class TrainCenter:
                 got = data_mod.prepare(folder, _iter_lines(folder / "raw.jsonl"), mapping, limit=limit, eval_share=share,
                                        max_len=job["config"]["max_len"], seed=job["config"]["seed"],
                                        count_tokens=self._count, synthetic=st.read_lines(folder / "synthetic.jsonl"))
-                data.update(got, mapping=mapping, limit=limit, eval_share=share, preview=got.pop("examples"))
+                data.update(got, mapping=mapping, limit=limit, eval_share=share, max_len=job["config"]["max_len"], preview=got.pop("examples"))
                 data.pop("examples", None)
                 return self._prepared(data)
         self._background("preparing the data", ident, work, "draft")
@@ -504,7 +555,8 @@ class TrainCenter:
             if not source["train"] + source["eval"]:
                 notes.append({"level": "warn", "message": f"{source['repo']}: none of its rows is used", "count": 1})
         preview, issues = got.pop("examples"), notes + got.pop("issues")
-        return self._prepared({**data, **got, "sources": sources, "issues": issues, "preview": preview, "limit": limit, "eval_share": share})
+        return self._prepared({**data, **got, "sources": sources, "issues": issues, "preview": preview, "limit": limit, "eval_share": share,
+                               "max_len": config["max_len"]})
 
     def _count(self, text: str) -> int:
         return len(self.svc.tok.encode(text, parse_special=True))
@@ -661,7 +713,7 @@ class TrainCenter:
         trained = st.read_json(folder / "report.json", {}) or {}
         start = [r["eval_loss"] for r in st.read_lines(self.store.folder(ident) / "metrics.jsonl")
                  if "eval_loss" in r and r.get("step") == 0]
-        report = {"v": v, "created": self.clock(), "data": src.provenance(job["data"]), "judge": None, "regression": [], "samples": [], "notes": [],
+        report = {"v": v, "created": self.clock(), "data": src.provenance(job["data"]), "trained": self._trained(folder), "judge": None, "regression": [], "samples": [], "notes": [],
                   "eval_loss": {"base": trained.get("base_eval_loss", start[0] if start else None),
                                 "adapter": trained.get("eval_loss")},
                   "recommendation": "No judgement: the version was not tested against the base."}

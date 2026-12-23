@@ -145,6 +145,18 @@ class Sets(test_train.Base):
         self.assertEqual(job["data"]["synthetic"], 0)
         self.assertEqual(len(list((self.center.store.folder(ident) / "data").glob("source-*.jsonl"))), 1)
 
+    def test_a_set_with_its_settings(self):
+        body = {"name": "tuned", "sources": [GPT], "config": {"rank": 8, "targets": ["shared_expert"], "max_len": 512}}
+        plan = self.post("/sets/plan", body)
+        self.assertEqual((plan["config"]["rank"], plan["plan"]["parts"], plan["plan"]["steps"]), (8, ["Shared experts"], None))
+        self.assertIn("rank", self.post("/sets", {**body, "config": {"rank": 0}}, 400)["errors"])
+        ident = self.post("/sets", body, 202)["id"]
+        job = self.wait_state(ident, "ready")
+        self.assertEqual((job["config"]["rank"], job["config"]["targets"], job["data"]["max_len"]), (8, ["shared_expert"], 512))
+        self.post("/sets", {"job": ident, "sources": [GPT], "config": {"epochs": 1}}, 202)
+        config = self.wait_state(ident, "ready")["config"]
+        self.assertEqual((config["rank"], config["epochs"]), (8, 1))            # the rest stays
+
     def test_what_is_refused(self):
         refused = lambda *wanted, **more: self.post("/sets", {"name": "n", "sources": list(wanted), **more}, 400)["errors"]
         self.assertIn("made with Claude", refused(PEOPLE, {"repo": "o/Fable"})["sources[1]"])

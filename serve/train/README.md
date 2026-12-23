@@ -10,7 +10,9 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
   test set, evaluation, versions and publishing. `serve/api/train.py` is its HTTP face.
 - `runner.py`: the one thread that owns the trainer process and the card hand-over; the night window.
 - `store.py`: `<path>/jobs.sqlite` (job documents, queue order, window) and `<path>/jobs/<id>/` (the job folder of the
-  trainer's contract, `train/README.md`); settings ranges.
+  trainer's contract, `train/README.md`); the night window's settings.
+- `settings.py`: every setting of a job in one list (`SETTINGS`: key, label, help, type, range, default, group). The defaults,
+  the checks, the page's fields and the chat's `get_training_options` all come from it: a new setting is one entry there.
 - `data.py`: Hugging Face import and uploads to `data/raw.jsonl`, mapping to chat rows, checks, the train/eval split.
   Also the reads of the hub: the pinned revision, the card, its stated columns and rows.
   `read_parquet.py` runs as `python -I` in the trainer's venv (pyarrow is only there).
@@ -22,6 +24,22 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - `../hf.py`: the `hf-token` (`<path>/secrets.json`, mode 0600). Written through POST, never answered; sent only to
   `https://huggingface.co`, never after a redirect elsewhere.
 - `../engine/lora_trained.py`: `LoraLibrary.add_trained` (source type `trained`).
+
+## Settings
+
+`GET /v1/train/defaults` answers the list as `settings` (the rank's maximum lowered to what the engine can load). A job stores its settings
+nested as the trainer reads them; requests may write `early_stop.patience` for `early_stop: {patience}` and send only what changes.
+`targets` is one or more of `attention`, `gdn` (the default), `shared_expert`, `lm_head`, the names the trainer takes.
+
+- `POST jobs/<id>/edit {config}` saves, `POST jobs/<id>/check {config}` only answers `{config, plan}`. Both refuse (400, `errors` by key)
+  a value out of its range, a longest example over the batch, a rank over the engine's cap (`--lora-r-cap`, halved because two
+  modules share an input, less what the base alias's adapters take) and `lm_head` when one of those adapters has it already. A value that stays as it
+  was is not checked again, so a stored job keeps what it has. A run that has begun keeps its settings until it is stopped.
+- `plan` (also in the job detail): `{parts, steps, tokens, seconds, tok_s, warnings:[{key, message}]}`. Steps assume batches 88 % full (the
+  two real runs of 2026-12-22 had 87 and 88 %), the time the speed measured last; checks, pauses and the test are not in it. It warns about a warm-up,
+  check or save interval that is not shorter than the run, `lm_head`, a batch larger than any run here has finished with, and a longest example that is
+  not the one the data was prepared for.
+- A version's `trained: {config, parts}` is read from the trainer's `report.json`: what it was trained with, whatever the job says now.
 
 ## Where rows may come from
 
@@ -60,8 +78,8 @@ library's 500 characters.
 ## HTTP
 
 Routes in `serve/api/train.py`. Job detail: `{id, name, about, state, mode, progress, versions:[{v, created, step,
-eval_loss, adapter_state, report}], adapter, why, config, data:{source, repo, config, split, revision, file, columns,
-mapping, mapping_guess, rows, train, eval, tokens, train_tokens, histogram:[[upper, rows]], issues:[{level, message,
+eval_loss, adapter_state, trained, report}], adapter, why, config, plan, data:{source, repo, config, split, revision, file, columns,
+mapping, mapping_guess, rows, train, eval, max_len, tokens, train_tokens, histogram:[[upper, rows]], issues:[{level, message,
 count}], preview, licence, origin}, prompts:[{prompt, rubric}], metrics:{train:[[step,loss,lr,grad]], eval:[[step,loss]]}, trainer
 (state.json), log_tail}`. A set has `data.source` `mix` and `data.sources:[{repo, revision, config, split, mapping, limit,
 filters:{min_chars, max_chars, language, where:{column: value}}, licence, origin:{kind, models, quote, claude}, available,
@@ -70,6 +88,6 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 
 ## Tests
 
-`serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_library.py`,
+`serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
 `test_train_sources.py` (sets, search and origins against a fake hub).
 The real hand-over needs the GPU: it is not covered by them.
