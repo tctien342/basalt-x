@@ -6,7 +6,7 @@ import { Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend } from "@/components/ui/meter"
 import { Panel } from "@/components/ui/panel"
-import { CARD_TEXT, curve, stateWord, type JobDetail, type Names, type NightWindow } from "@/features/train/domain"
+import { CARD_TEXT, curve, MEMORISED, stateWord, type JobDetail, type Names, type NightWindow } from "@/features/train/domain"
 import { int, isNum, NONE } from "@/lib/format"
 import type { Show } from "@/scene/feed"
 import { goesOn, range, smooth } from "./readings"
@@ -48,16 +48,17 @@ export function LossPanel({ job, detail, height, className }: { job: Show["job"]
 export function NamesPanel({ names, count, className }: { names?: Names | null; /** From the same reading as the figure on top. */ count?: Names | null; className?: string }) {
   const each = [...(names?.each ?? [])].sort((a, b) => Number(a.learnt) - Number(b.learnt) || (b.loss ?? 0) - (a.loss ?? 0))
   return (
-    <Panel title="Names" note={count ? `${int(count.learnt)} of ${int(count.all)} learnt` : undefined} className={cn("min-h-0", className)} bodyClassName="overflow-y-auto px-0 pt-0 pb-1">
+    <Panel title="Names" note={count ? `${int(count.learnt)} of ${int(count.all)} memorised` : undefined} className={cn("min-h-0", className)} bodyClassName="overflow-y-auto px-0 pt-0 pb-1">
       {each.length ? (
         <ul className="grid grid-cols-[repeat(auto-fill,minmax(11rem,1fr))] text-sm">
           {each.map((n, i) => (
             <li key={`${n.name}${i}`} className="flex items-center gap-2 px-4 py-1">
               <i aria-hidden="true" className={cn("size-2 shrink-0 rounded-xs border border-ok", n.learnt && "bg-ok")} />
               <span className={cn("min-w-0 flex-1 truncate", !n.learnt && "text-fg-2")} title={n.weak ? `${n.name}: a weak name, hard to find in the table` : n.name}>{n.name}</span>
-              <span className={cn("num shrink-0", n.learnt ? "text-ok" : "text-fg-3")}>{n.learnt ? "Learnt" : `loss ${isNum(n.loss) ? n.loss.toFixed(2) : NONE}`}</span>
+              <span className={cn("num shrink-0", n.learnt ? "text-ok" : "text-fg-3")}>{n.learnt ? "Memorised" : `loss ${isNum(n.loss) ? n.loss.toFixed(2) : NONE}`}</span>
             </li>
           ))}
+          <li className="col-span-full px-4 py-1 text-pretty text-fg-3">{MEMORISED}.</li>
         </ul>
       ) : <p className="px-4 pt-1 text-sm text-pretty text-fg-3">{names ? "This trainer only counts its names." : "The names appear with the first round."}</p>}
     </Panel>

@@ -118,8 +118,8 @@ function Run({ job }: { job: JobDetail }) {
   const why = job.why || (ended ? p.reason : null) || (overview.data?.runner.job === job.id ? overview.data.runner.why : null)
   const step = p.step ?? 0, moving = job.state === "running" || job.state === "evaluating"
   const readings: [string, string, string?][] = job.pack ? [
-    ["Facts learnt", p.names ? `${int(p.names.learnt)} of ${int(p.names.all)}` : "–"],
-    ["Time left", moving && p.eta_s != null ? leftText(job, p.eta_s) : "–", "it ends once all are learnt"],
+    ["Facts memorised", p.names ? `${int(p.names.learnt)} of ${int(p.names.all)}` : "–"],
+    ["Time left", moving && p.eta_s != null ? leftText(job, p.eta_s) : "–", "it ends once all are memorised"],
   ] : [
     ["Loss", loss(p.loss ?? [...lines.train].reverse().find((v) => v != null))],
     ["Eval loss", loss(p.eval_loss ?? [...lines.eval].reverse().find((v) => v != null)), p.best ? `best ${loss(p.best.eval_loss)} at step ${int(p.best.step)}` : undefined],

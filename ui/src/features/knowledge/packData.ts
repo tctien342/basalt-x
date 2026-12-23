@@ -1,4 +1,5 @@
 /** Knowledge packs as the engine's bridge serves them (/v1/ple, serve/engine/ple_packs.py), and what is said of them. No React. */
+import { MEMORISED } from "@/features/train/domain"
 import { int, isNum, percent } from "@/lib/format"
 import { count } from "./domain"
 
@@ -54,9 +55,9 @@ export function originText(p: Pack): string {
 const list = (v: unknown): string[] => (Array.isArray(v) ? v.map(String) : [])
 /** The names that a pack trained here did not learn. */
 export const missedOf = (tests: Record<string, unknown> | null | undefined): string[] => list(tests?.missed)
-export const learntText = (tests: Record<string, unknown> | null | undefined): string => (isNum(tests?.learnt) && isNum(tests?.all) ? `${int(tests.learnt)} of ${count(tests.all, "name")} learnt` : "")
+export const learntText = (tests: Record<string, unknown> | null | undefined): string => (isNum(tests?.learnt) && isNum(tests?.all) ? `${int(tests.learnt)} of ${count(tests.all, "name")} memorised` : "")
 
-/** The test results of a version, a line each. Of a pack trained here: which names it learnt, by the trainer's own measure; another file's are shown as they are. */
+/** The test results of a version, a line each. Of a pack trained here: which names it memorised, by the trainer's own measure; another file's are shown as they are. */
 export const testLines = (tests: Record<string, unknown> | null | undefined): string[] => learntText(tests)
-  ? [learntText(tests), ...(missedOf(tests).length ? [`Not learnt: ${missedOf(tests).join(", ")}`] : []), ...(list(tests?.weak).length ? [`Short names, found less reliably: ${list(tests?.weak).join(", ")}`] : [])]
+  ? [learntText(tests), MEMORISED, ...(missedOf(tests).length ? [`Not memorised: ${missedOf(tests).join(", ")}`] : []), ...(list(tests?.weak).length ? [`Short names, found less reliably: ${list(tests?.weak).join(", ")}`] : [])]
   : Object.entries(tests ?? {}).map(([k, v]) => `${k.replaceAll("_", " ")}: ${v !== null && typeof v === "object" ? JSON.stringify(v) : String(v)}`)

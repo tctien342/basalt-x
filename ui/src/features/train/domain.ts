@@ -4,6 +4,8 @@ import { duration, int, isNum, NONE } from "@/lib/format"
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
 export interface Progress { step?: number | null; total?: number | null; epoch?: number | null; loss?: number | null; eval_loss?: number | null; tok_s?: number | null; /** Of a knowledge pack: the most it can still take. */ eta_s?: number | null; names?: Names | null }
 /** The names a knowledge pack teaches. A learnt one can open again for a while. */
+/** What the trainer counts as `learnt`: said to the owner as "memorised", as no answer was looked at. */
+export const MEMORISED = "Memorised: its training sentences; whether answers are right was not checked"
 export interface Names { all: number; learnt: number; weak?: string[]; missed?: string[]; each?: Taught[] }
 export interface Taught { name: string; learnt: boolean; passes?: number | null; loss?: number | null; texts?: number | null; weak?: boolean }
 export interface Summary {

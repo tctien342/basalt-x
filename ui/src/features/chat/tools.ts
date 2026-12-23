@@ -8,7 +8,7 @@ import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
 import { doer, HELPER, helperText, place, type HelperState } from "@/features/engine/helper"
 import { authorText, learntText, nextText, stateText, type Overview, type Source } from "@/features/knowledge/domain"
-import { onFor, packName, rowsOf, sharedText, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
+import { onFor, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 
 export type Obj = Record<string, unknown>
@@ -945,7 +945,7 @@ const listPacks: Run = async (_a, { signal }) => {
   const d = await packsData(signal)
   if (!("packs" in d)) return d
   const { packs, aliases } = d as PacksData
-  return fit({ aliases, packs: cut(Object.entries(packs).map(([id, p]) => ({ id, name: p.name, about: p.about, status: p.status, state: p.state, version: p.version, rows: p.rows, strength: usual(p), hit: p.hit ?? null, tests: p.tests, licence: p.licence, used_by: onFor(p) }))) })
+  return fit({ aliases, packs: cut(Object.entries(packs).map(([id, p]) => ({ id, name: p.name, about: p.about, status: p.status, state: p.state, version: p.version, rows: p.rows, strength: usual(p), hit: p.hit ?? null, tests: testLines(p.tests), licence: p.licence, used_by: onFor(p) }))) })
 }
 const setAliasPacks: Run = async (a, { signal, approve }) => {
   const d = await packsData(signal)

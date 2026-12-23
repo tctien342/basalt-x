@@ -33,15 +33,15 @@ test("a LoRA: its loss with the change since the start, step, speed and time lef
 })
 test("a pack: names learnt of all, round, and a time that is only a limit", () => {
   const got = trainingReadings(show({ pack: true, progress: { step: 9, total: 41, loss: 0.8, eta_s: 600, names: { all: 36, learnt: 10 } } }), frame({})).map(row)
-  expect(got).toEqual([["Names learnt", "10", "of 36", "26 still open"], ["Loss", "0.800", "", "Mean over all names"], ["Round", "9", "of 41", "At most"], ["Time left", "10 min", "", "At most: it ends once all are learnt"]])
+  expect(got).toEqual([["Names memorised", "10", "of 36", "26 still open"], ["Loss", "0.800", "", "Mean over all names"], ["Round", "9", "of 41", "At most"], ["Time left", "10 min", "", "At most: it ends once all are memorised"]])
 })
 test("before the first step, and for what a trainer does not send, there is a dash and no number", () => {
   expect(trainingReadings(show({}), frame({})).map((r) => r.value)).toEqual(["–", "–", "–", "–"])
-  expect(row(trainingReadings(show({ pack: true, progress: { step: 3, total: 41 } }), frame({}))[0])).toEqual(["Names learnt", "–", "", "Not sent by this trainer"])
+  expect(row(trainingReadings(show({ pack: true, progress: { step: 3, total: 41 } }), frame({}))[0])).toEqual(["Names memorised", "–", "", "Not sent by this trainer"])
 })
 test("beside the engine its two speeds stay, and a pause has no time left", () => {
   const f = frame({ live: { state: "generating", tok_s: 43, slots: { active: 1, total: 4 } } }), pack = { pack: true, progress: { step: 9, total: 41, eta_s: 600, names: { all: 36, learnt: 10 } } }
-  expect(trainingReadings(show(pack, "lent"), f).map((r) => [r.label, r.value])).toEqual([["Generating", "43.0"], ["Reading prompts", "–"], ["Names learnt", "10"], ["Time left", "10 min"]])
+  expect(trainingReadings(show(pack, "lent"), f).map((r) => [r.label, r.value])).toEqual([["Generating", "43.0"], ["Reading prompts", "–"], ["Names memorised", "10"], ["Time left", "10 min"]])
   expect(row(trainingReadings(show({ ...pack, state: "paused" }, "engine"), f)[3])).toEqual(["Time left", "–", "", "Paused"])
 })
 test("what a message does and when a paused training goes on use the server's own settings", () => {
