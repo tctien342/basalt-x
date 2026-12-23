@@ -170,9 +170,9 @@ export function fitted(text: string, rows: Row[], made = ""): string {
 export function startBlock(of: Place["for"], columns: Partial<Record<string, string>>): Omit<Block, "id">[] {
   const q = (name?: string) => JSON.stringify(name), sq = (name = "") => `'${name.replace(/[\\']/g, "\\$&")}'`, c = columns, block = (name: string, body: string) => [{ name, text: `def prepare(row):\n${body}`, workers: 8 }]
   if (c.messages) return c.messages === "messages" ? [] : block(of === "lora" ? "Make chats" : "Make facts", `    return {**row, "messages": row[${q(c.messages)}]}\n`)
-  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}]}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
+  if (of === "lora") return c.user && c.assistant ? block("Make chats", `    return {**row, "messages": [\n${c.system ? `        {"role": "system", "content": row[${q(c.system)}]},\n` : ""}        {"role": "user", "content": ${c.input ? `f"{row[${sq(c.user)}] or ''}\\n\\n{row[${sq(c.input)}] or ''}".strip()` : `row[${q(c.user)}]`}},\n        {"role": "assistant", "content": row[${q(c.assistant)}]},\n    ]}\n`) : []
   const pairs = (["subject", "relation", "question", "answer", "title", "text"] as const).filter((k) => c[k] && c[k] !== k)
   if (!pairs.length && !c.relation) return []
-  if (c.relation && !c.question) return block("Make facts", `    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
+  if (c.relation && !c.question) return block("Make facts", `    if not row[${q(c.subject)}] or not row[${q(c.relation)}]:\n        return None\n    return {"subject": row[${q(c.subject)}], "question": f"{row[${sq(c.subject)}]}: {row[${sq(c.relation)}]}?", "answer": row[${q(c.answer)}]}\n`)
   return block(c.text ? "Make texts" : "Make facts", `    return {**row, ${pairs.filter((k) => k !== "relation").map((k) => `"${k}": row[${q(c[k])}]`).join(", ")}}\n`)
 }

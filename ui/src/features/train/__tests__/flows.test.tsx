@@ -120,6 +120,13 @@ describe("training view", () => {
     open("/models/training/again?step=data")
     expect(await screen.findByText(/Not learnt from/)).toBeDefined()
   })
+  it("leads only to parts that are there", async () => {
+    reads["/v1/train"] = overview([summary("fresh", { state: "queued" })])
+    reads["/v1/train/jobs/fresh"] = detail("fresh", { state: "queued", versions: [], progress: null, metrics: null })
+    open("/models/training/fresh")
+    const way = await screen.findByRole("navigation", { name: "From the data to its use" })
+    expect(within(way).queryByRole("button", { name: /Training|Test /})).toBeNull()
+  })
   it("shows the whole way of a finished job", async () => {
     reads["/v1/train"] = overview([summary("way", { state: "done" })])
     reads["/v1/train/jobs/way"] = detail("way", { state: "done", adapter: "tone", versions: [{ v: 1, report: REPORT }] })
