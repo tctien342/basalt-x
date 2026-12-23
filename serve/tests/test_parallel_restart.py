@@ -145,6 +145,7 @@ class RestartRaces(unittest.TestCase):
         e.slot_used = [1.0, 2.0]   # slot 0 looks older; without refreshed PMATCH slot 0 would be chosen
         e.slot_order = [0, 1]
         e.slot_owner = {}
+        e.backgrounds = []
         e.slot_affinity = {}
         e.slot_thread = [None, None]
         e.slot_q = [queue.Queue(), queue.Queue()]
