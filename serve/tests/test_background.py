@@ -162,6 +162,22 @@ class Held(ParallelCase):
         self.assertEqual(words, ["BGEN", "BHOLD", "BGEN", "BGO"])       # held before the owner's request reached the engine
         self.assertEqual(self.engine.slot_busy, [False, False])
 
+    def test_one_that_waits_for_the_control_lines_lets_a_longer_request_of_the_owner_pass(self):
+        self.begin()
+        owner = threading.Thread(target=self.chat, args=("and " * 300,))
+        with mock.patch.object(background, "GO_ON_S", 0.3):
+            with self.engine.ctl:
+                thread = self.ask()
+                self.until(lambda: self.engine.waiting == 1)
+                owner.start()
+                self.until(lambda: self.engine.waiting == 2)
+            owner.join(20)
+            thread.join(20)
+        self.assertEqual(self.got, [LONG])
+        sizes = [int(x.split()[2]) for x in self.lines() if x.startswith("BGEN")]
+        self.assertEqual(len(sizes), 2, self.lines())
+        self.assertGreater(sizes[0], sizes[1])                  # the owner's first, though the other's is much shorter
+
     def test_its_silence_is_no_fault(self):
         self.begin()
         self.engine.silence_s = 1.0
