@@ -175,6 +175,25 @@ export function modelSquares(m: Matrix, g: Grid): Squares {
   return { home, heat, first: 0 }
 }
 
+/** The model's squares that some experts lie in now, each by its rank within its place: where `modelSquares` counted it. */
+export function squaresWith(m: Matrix, g: Grid, experts: readonly number[]): number[] {
+  const cells = cellsOf(m.experts), out = new Set<number>(), as = (home: number) => PLACES.findIndex((p) => p.home === home)
+  const layers = new Map<number, { n: number[]; share: number[] }>()
+  for (const e of experts) {
+    const l = Math.floor(e / m.experts), p = as(m.home[e])
+    if (p < 0) continue
+    let of = layers.get(l)
+    if (!of) { const all = tally(m, l), n = PLACES.map((q) => all[q.home]); layers.set(l, of = { n, share: divide(n, cells) }) }
+    if (!of.share[p]) continue
+    let rank = 0
+    for (let i = l * m.experts; i < (l + 1) * m.experts; i++) if (m.home[i] === m.home[e] && (m.heat[i] > m.heat[e] || (m.heat[i] === m.heat[e] && i < e))) rank++
+    const cell = of.share.slice(0, p).reduce((a, b) => a + b, 0) + Math.min(of.share[p] - 1, Math.floor((rank * of.share[p]) / of.n[p]))
+    const [{ col }, { row }] = cornersOf(g, l)
+    out.add((row - Math.floor(cell / ACROSS)) * g.cols + col + (cell % ACROSS))
+  }
+  return [...out]
+}
+
 /** One layer's squares: its experts by number. */
 export const layerSquares = (m: Matrix, layer: number): Squares => {
   const first = layer * m.experts

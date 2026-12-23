@@ -3,7 +3,7 @@ import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
 import { afterEach, expect, test } from "bun:test"
 
 import type { ExpertsResponse } from "@/api/types"
-import { cellsOf, cornersOf, decode, describe as say, describeLayer, divide, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, square, summary, tally, type Matrix } from "../matrix"
+import { cellsOf, cornersOf, decode, describe as say, describeLayer, divide, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, square, squaresWith, summary, tally, type Matrix } from "../matrix"
 import { paint, pixel } from "../matrix-draw"
 import { ExpertMatrix } from "../matrix-panel"
 
@@ -27,6 +27,16 @@ test("places are counted, compared and said", () => {
   expect(describeLayer(m, 1)).toBe("Layer 1: Card 1 1 (25%), CPU 2 (50%), In the file 1 (25%)")
   expect(summary(m)).toBe("8 experts in 2 layers. Card 0 2 (25%), Card 1 2 (25%), CPU 3 (38%), In the file 1 (13%). 1 used in the last 60 s.")
   expect(decode({ ...reply, experts: 5 })).toBeNull()
+})
+
+test("the square of an expert that moved is one of its place, and with one expert a square its very own", () => {
+  const small = decode(reply)!, g = modelGrid(2, 4, 300, 1), s = modelSquares(small, g), own = [0, 1, 2, 3, 4, 5, 6, 7].map((e) => squaresWith(small, g, [e]))
+  expect(own.map((at) => at.length)).toEqual(Array(8).fill(1))
+  expect(new Set(own.flat()).size).toBe(8)
+  expect(own.map(([at]) => [s.home[at], s.heat[at]])).toEqual([...small.home].map((h, e) => [h, small.heat[e]]))
+  const n = 48 * 512, big: Matrix = { layers: 48, experts: 512, window: 60, home: Uint8Array.from({ length: n }, (_, i) => (i * 7 + (i >> 9)) % 3), heat: Uint8Array.from({ length: n }, (_, i) => (i * 31) % 256) }
+  const wide = modelGrid(48, 512, 1150, 1), squares = modelSquares(big, wide)
+  for (const e of [0, 511, 512, 9000, n - 1]) expect(squares.home[squaresWith(big, wide, [e])[0]]).toBe(big.home[e])
 })
 
 test("the model's grid fills the width: one line on a desktop, two on a phone, other models too", () => {

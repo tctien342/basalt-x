@@ -28,6 +28,8 @@ export function PromptBlocks({ name, stamp, skills }: { name: string; stamp: str
     return () => { gone = true }
   }, [name, stamp])
   const [at, setAt] = useState<number | null>(null)
+  // "format" stands between the others several times: a block is known by its name and how many of that name came before
+  const keyOf = (b: Block, i: number) => `${b.name} ${got.blocks!.slice(0, i).filter((o) => o.name === b.name).length}`
   const title = (b: Block) => {
     const id = b.name.startsWith("skill:") ? b.name.slice(6) : ""
     return id ? `Skill ${skills?.find((s) => s.id === id)?.name ?? id}, always in the prompt` : NAMES[b.name] ?? b.name
@@ -42,7 +44,7 @@ export function PromptBlocks({ name, stamp, skills }: { name: string; stamp: str
         <div className="mt-2 mb-2"><Legend items={[{ label: "Yours", className: "bg-read" }, { label: "The server's", className: "bg-fg-3" }]} /></div>
         <Rows className="divide-y divide-line">
           {got.blocks.map((b, i) => (
-            <li key={b.name} onPointerEnter={() => setAt(i)} onPointerLeave={() => setAt(null)} onFocus={() => setAt(i)} onBlur={() => setAt(null)}>
+            <li key={keyOf(b, i)} onPointerEnter={() => setAt(i)} onPointerLeave={() => setAt(null)} onFocus={() => setAt(i)} onBlur={() => setAt(null)}>
               <details className="group">
                 <summary className="flex min-h-9 list-none items-center gap-1.5 rounded-sm py-1.5 [&::-webkit-details-marker]:hidden">
                   <IconChevronRight aria-hidden="true" className="size-4 shrink-0 text-fg-3 transition-transform group-open:rotate-90" />

@@ -89,10 +89,9 @@ export const slotAlias = (s: SlotRow, frame: Frame | null): string => aliasName(
 export function useCameUp(state: string | null | undefined): boolean {
   const was = useRef(state), [up, setUp] = useState(false)
   useEffect(() => {
-    const came = was.current === "loading" && !!state && !["loading", "unloaded", "asleep"].includes(state)
-    if (was.current !== state && !came && (state === "loading" || state === "unloaded" || state === "asleep")) setUp(false)
+    const down = !state || ["loading", "unloaded", "asleep"].includes(state), came = was.current === "loading" && !down
+    if (was.current !== state && (came || down)) setUp(came)
     was.current = state
-    if (came) setUp(true)
   }, [state])
   useEffect(() => { if (!up) return; const t = setTimeout(() => setUp(false), 6000); return () => clearTimeout(t) }, [up])
   return up

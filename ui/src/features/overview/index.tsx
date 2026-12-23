@@ -85,7 +85,7 @@ export default function OverviewPage() {
 
 /** What the engine does, in words over the picture that shows it. */
 function StageLine({ frame }: { frame: Frame }) {
-  const d = doing(frame), up = useCameUp(frame.live.state) && frame.live.state !== "loading"
+  const d = doing(frame), up = useCameUp(frame.live.state)
   return (
     <div className="pointer-events-none grid justify-items-center gap-1 px-2 pt-1 text-center">
       {up ? <p className="arrive flex items-center gap-2 font-medium text-ok"><Outcome ok />The engine is up</p> : null}

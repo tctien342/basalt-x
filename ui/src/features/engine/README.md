@@ -11,7 +11,7 @@ Controls the engine and shows how it is set up. Four views with their own addres
 
 Logic without React: `info.ts` (frame to model rows, machine facts, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
 (stream, filter, recent errors), `rig.ts`, `prices.ts`. `model-panel.tsx` shows a start as a row of marks that stand up as the weights come in, and says for some seconds that the engine is up (`useCameUp`). `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
-a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. A click or Enter enlarges a layer: a square an
+a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. The squares experts have just moved into light up (`squaresWith`). A click or Enter enlarges a layer: a square an
 expert. `matrix-draw.ts` paints either on one canvas; data and geometry are in `matrix.ts`, in whole device pixels. It asks
 `GET /v1/engine/experts` every 2 s, only while the panel is on screen and the tab is shown; a 404 is said in the panel.
 `home` bytes 0 and 1 are the console's Card 0 and Card 1, numbered as in the Memory panel (`nvidia-smi` order): on the
