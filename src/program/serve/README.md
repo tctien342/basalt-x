@@ -67,7 +67,7 @@ Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written wh
 2. The model's sleep, as in a `SLEEP`. Refused: nothing below happens, the engine is awake.
 3. `Runtime::release_host`: `ModelSession::release_host_memory` (what the model can fill again), the free checkpoint blocks (`PooledAlloc::drop_reserved`), the free heap.
 
-A `WAKE` undoes step 3 first (`Runtime::restore_host`). An error there answers `ERR`, the model is not woken, and the server ends the engine and loads it anew. A request line before the `WAKE` of a deep sleep ends the engine: the experts' RAM copy is empty then.
+A `WAKE` undoes step 3 first (`Runtime::restore_host`). An error there answers `ERR`, the model is not woken and the engine stays asleep (no idle work); the server ends it and loads it anew. A request or an embedding before the RAM is whole again ends the engine unanswered: the experts' RAM copy is empty then.
 
 ## Settings that change while the engine runs
 

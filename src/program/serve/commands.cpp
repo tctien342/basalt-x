@@ -360,7 +360,8 @@ Flow Runtime::dispatch() {
                 std::fflush(stdout);
             }
         } steps{*this};
-        set_asleep(sleep_or_wake(steps, line != "WAKE", line == "SLEEP DEEP"));
+        // a WAKE that could not fill the RAM again leaves the engine as it was: no idle work, no request, until it is ended
+        set_asleep(sleep_or_wake(steps, line != "WAKE", line == "SLEEP DEEP") || host_released);
         return Flow::next;
     }
     if (line == "STATS") {   // the server's console: XSLOT and XMAP lines from now on (console_stats.hpp)
@@ -378,6 +379,11 @@ Flow Runtime::dispatch() {
         prompt_command(line);
         return Flow::next;
     }
+    if (host_released) {   // the experts' RAM copy is empty: only a WAKE fills it
+        std::printf("ERR a request before the WAKE of a deep SLEEP\n");
+        std::fflush(stdout);
+        return Flow::error;
+    }
     if (line.rfind("EMB ", 0) == 0) {   // prefill-only embeddings on the pockets: one short pass, between requests and windows
         const BusyScope busy_scope("embed");
         embed_command(line);
@@ -387,11 +393,6 @@ Flow Runtime::dispatch() {
         std::printf("ERR %s\n", line.c_str() + 9);
         std::fflush(stdout);
         return Flow::next;
-    }
-    if (host_released) {   // the experts' RAM copy is empty: only a WAKE fills it
-        std::printf("ERR a request before the WAKE of a deep SLEEP\n");
-        std::fflush(stdout);
-        return Flow::error;
     }
     basalt::platform::ram_guard_pause(false);   // a request without a WAKE first: the guard judges again,
     set_asleep(false);                          // and the idle work runs again
