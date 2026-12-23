@@ -157,6 +157,7 @@ class Kept:
     def put(self, key: bytes, value: list) -> None:
         line = key + b" " + json.dumps(value, ensure_ascii=False).encode(errors="replace") + b"\n"
         if self.end + len(line) <= KEPT_FILE and key not in self.at:
+            self.file.seek(self.end)            # reading and writing share one buffer: after a `get` it stands in the middle of the file
             self.file.write(line)
             self.at[key] = (self.end, len(line))
             self.end += len(line)

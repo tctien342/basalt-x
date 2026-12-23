@@ -48,7 +48,7 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
         <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} beside={beside} />
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
-          {footer ? <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer> : null}
+          {footer ? <footer className="flex items-center justify-end gap-2 max-sm:flex-wrap border-t border-line px-5 py-3">{footer}</footer> : null}
         </Dialog.Content>
       </Dialog.Portal>
     </Dialog.Root>
