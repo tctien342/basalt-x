@@ -21,6 +21,7 @@ TOGETHER = 4                        # facts put into wordings in one call
 TOKENS = 4000
 LINE = (12, 600)                    # characters of a line that a fact can rest on
 ANSWER_MAX = 60                     # a name, a value, a few words: what can be found again in an answer
+_LINK_ITEM = re.compile(r"\s*(?:[-*+]|\d{1,3}\.)\s+(?:An? |The )?\[[^\]]{1,300}\]\([^)]{0,1000}\)[.:]?\s*")      # an entry of a list of contents
 # a fact is about the product, not about the text it was read in
 _ABOUT_TEXT = re.compile(r"\b(according to|documentation|the (official )?docs|this (page|guide|section|tutorial)|the (guide|tutorial)|getting started guide)\b|\btài liệu\b|\btheo (trang|hướng dẫn|phần)\b|\btrang này\b", re.I)
 
@@ -63,7 +64,7 @@ def numbered(text: str) -> tuple[str, dict[int, str]]:
     for line in text.split("\n"):
         fence = line.lstrip().startswith(("```", "~~~"))
         code ^= fence
-        if fence or code or line.startswith("#") or len(plain(line)) < LINE[0] or not re.search(r"\w", line):
+        if fence or code or line.startswith("#") or len(plain(line)) < LINE[0] or len(re.findall(r"\w+", plain(line))) < 3 or _LINK_ITEM.fullmatch(line):
             out.append(line)
             continue
         for part in [line] if len(line) <= LINE[1] else re.split(r"(?<=[.!?])\s+", line):

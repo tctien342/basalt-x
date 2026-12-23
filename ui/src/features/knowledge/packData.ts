@@ -7,7 +7,7 @@ export interface Pack {
   name?: string; about?: string; status: "live" | "testing"; strength?: number; version: string | number; digest: string; rows: number; bytes: number
   origin?: { type: string; repo?: string; revision?: string; file?: string; source?: string; version?: number; job?: string }
   licence?: string | null; languages?: string[]; facts?: number; tests?: Record<string, unknown>; table_checked?: boolean; versions?: PackVersion[]
-  state?: "loading" | "ready" | "failed"; error?: string; loaded?: boolean; used_by?: string[]; hit?: number | null
+  state?: string; error?: string | null; used_by?: { alias: string; on: boolean }[]; hit?: number | null
 }
 export interface AliasPack { id: string; on: boolean; strength?: number }
 export interface PacksData { packs: Record<string, Pack>; aliases: Record<string, AliasPack[]>; operation?: { state: string; error?: string | null } | null }
@@ -39,6 +39,8 @@ export function sharedText(pair: Shared["pairs"][number], packs: Record<string, 
   return pair.stronger ? `${what}; ${packName(packs, pair.stronger)} is stronger there` : `${what}, both as strongly`
 }
 
+/** The aliases it is switched on for. */
+export const onFor = (p: Pack): string[] => (p.used_by ?? []).filter((u) => u.on).map((u) => u.alias)
 export const hitText = (p: Pack): string => percent(p.hit)
 
 export function originText(p: Pack): string {

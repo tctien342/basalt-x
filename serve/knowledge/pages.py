@@ -133,8 +133,14 @@ def _markdown(text: str) -> tuple[str, str]:
             title = t.group(1).strip().strip("\"'")
         text = text[m.end():]
     text = re.sub(r"\{/\*.{0,2000}?\*/\}", "", text)
-    out, fence = [], ""
+    out, fence, tag = [], "", 0
     for line in text.split("\n"):
+        if tag:                                     # inside a component that is written over several lines
+            tag = 0 if line.rstrip().endswith(">") else tag - 1
+            continue
+        if not fence and re.fullmatch(r"\s*<[A-Z][\w.]*(\s[^<>]{0,300})?", line):
+            tag = 40
+            continue
         if m := re.match(r"\s*(`{3,}|~{3,})", line):
             fence = "" if fence and m.group(1).startswith(fence) else fence or m.group(1)
         elif not fence and (re.match(r"(import|export)\s.*(from\s|=|['\"];?$)", line) or re.fullmatch(r"\s*</?[A-Z][^<>]{0,300}>\s*|\s*<!--.{0,2000}-->\s*", line)):

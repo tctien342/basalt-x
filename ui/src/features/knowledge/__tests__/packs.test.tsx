@@ -8,7 +8,7 @@ import { runTool } from "@/features/chat/tools"
 import ModelsPage from "@/features/models"
 import { changed, rowsOf, sharedText, type Pack, type PacksData } from "../packData"
 
-const pack = (over: Partial<Pack> = {}): Pack => ({ name: "React", status: "live", version: 2, digest: "d1", rows: 14032, bytes: 2_500_000, state: "ready", hit: 0.031, used_by: ["m"], origin: { type: "trained", source: "react", version: 5 },
+const pack = (over: Partial<Pack> = {}): Pack => ({ name: "React", status: "live", version: 2, digest: "d1", rows: 14032, bytes: 2_500_000, state: "ready", hit: 0.031, used_by: [{ alias: "m", on: true }, { alias: "other", on: false }], origin: { type: "trained", source: "react", version: 5 },
   tests: { free_questions: "35 of 98" }, versions: [{ version: 2, digest: "d1", rows: 14032 }, { version: 1, digest: "d0", rows: 13000 }], ...over })
 const DATA: PacksData = { packs: { nextjs: pack({ name: "Next.js", hit: null, strength: 0.8, used_by: [], digest: "d2" }), react: pack() }, aliases: { m: [{ id: "react", on: true, strength: 1.2 }] } }
 const SHARED = { rows: 20000, shared: 1204, pairs: [{ a: "nextjs", b: "react", rows: 1204, stronger: "react" }] }
@@ -81,6 +81,9 @@ describe("packs on the page", () => {
     expect((sheet.getByRole("button", { name: "Remove pack" }) as HTMLButtonElement).disabled).toBe(true)
     await click(sheet.getByRole("button", { name: "Use version 1" }))
     expect(writes).toEqual([{ path: "/v1/ple/packs/version", body: { id: "react", version: 1 } }])
+    expect(sheet.getByText("m")).toBeDefined()                       // not the alias that has it switched off
+    await click(sheet.getByRole("button", { name: "Mark testing" }))
+    expect(writes[1]).toEqual({ path: "/v1/ple/packs/edit", body: { id: "react", status: "testing" } })
     await click(sheet.getByRole("button", { name: "Close" }))
     expect(router.state.location.search).toBe("")
   })

@@ -152,8 +152,11 @@ def readme_title(web: Web, link: str, commit: str) -> str:
     repo = "/".join(urlsplit(link).path.strip("/").split("/")[:2])
     name = repo.split("/")[1].removesuffix(".git")
     try:
-        reply = web.get(f"https://raw.githubusercontent.com/{repo}/{commit}/README.md")
+        reply = web.get(f"https://api.github.com/repos/{repo}/readme?ref={commit}", {"Accept": "application/vnd.github.raw+json"})
         text = reply.text() if reply.status == 200 else ""
+        if re.fullmatch(r"[\w./-]{1,200}\.md\s*", text):          # a symbolic link is served as the path it points to
+            reply = web.get(f"https://raw.githubusercontent.com/{repo}/{commit}/{quote(posixpath.normpath(text.strip()))}")
+            text = reply.text() if reply.status == 200 else ""
     except WebError:
         text = ""
     text = re.sub(r"<!--.{0,5000}?-->", "", text[:20_000], flags=re.S)

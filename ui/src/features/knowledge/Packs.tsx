@@ -14,7 +14,7 @@ import { bytes, int } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { useDo } from "./bits"
 import { count } from "./domain"
-import { changed, hitText, MAX_STRENGTH, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared } from "./packData"
+import { changed, hitText, MAX_STRENGTH, onFor, originText, packName, rowsOf, sharedText, testLines, usual, type AliasPack, type Pack, type PacksData, type Shared } from "./packData"
 
 let loading = false
 export const usePacks = () => usePoll("knowledge-packs", async () => {
@@ -96,7 +96,7 @@ function SharedRows({ alias, on, data }: { alias: string; on: Required<AliasPack
 }
 
 function PackSheet({ id, pack, refresh, onClose }: { id: string; pack: Pack; refresh(): void; onClose(): void }) {
-  const { run, busy } = useDo(refresh), name = pack.name || id, [value, setValue] = useState(usual(pack)), [asking, setAsking] = useState(false), used = pack.used_by ?? []
+  const { run, busy } = useDo(refresh), name = pack.name || id, [value, setValue] = useState(usual(pack)), [asking, setAsking] = useState(false), used = onFor(pack)
   const facts: [string, string][] = [["Comes from", originText(pack)], ["Licence", pack.licence || "Not stated"], ["Holds", `${count(pack.rows, "row")}, ${bytes(pack.bytes)}${pack.facts ? `, from ${count(pack.facts, "fact")}` : ""}`],
     ...(pack.languages?.length ? [["Languages", pack.languages.join(", ")] as [string, string]] : []), ["On for", used.join(", ") || "No alias"]]
   return (
@@ -105,6 +105,9 @@ function PackSheet({ id, pack, refresh, onClose }: { id: string; pack: Pack; ref
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">{facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="min-w-0 [overflow-wrap:anywhere]">{v}</dd></div>)}</dl>
       {pack.table_checked === false ? <p className="mt-3 text-sm text-warn">The file does not say which model's table it was made for.</p> : null}
       {pack.origin?.source ? <p className="mt-3 text-sm"><Link to={`/models/knowledge/${encodeURIComponent(pack.origin.source)}`} className="underline underline-offset-3">Its source</Link></p> : null}
+      <h3 className="mt-5 mb-1 font-semibold">Status</h3>
+      <p className="flex items-center gap-3 text-sm"><span className="min-w-0 flex-1 text-fg-2">{pack.status === "live" ? "Live: you have accepted it." : "Testing: it works, you have not accepted it yet."}</span>
+        <Button size="sm" disabled={busy} onClick={() => { const to = pack.status === "live" ? "testing" : "live"; void run("change the status", () => api.packs.edit(id, { status: to }), `${name} is now ${to}`) }}>{pack.status === "live" ? "Mark testing" : "Mark live"}</Button></p>
       <h3 className="mt-5 mb-1 font-semibold">Default strength</h3>
       <Strength id={name} value={value} usual={1} max={MAX_STRENGTH} onChange={setValue} onCommit={(v) => { if (v !== usual(pack)) void run("save the strength", () => api.packs.edit(id, { strength: v })).then((ok) => { if (!ok) setValue(usual(pack)) }) }} />
       <p className="mt-1 text-sm text-fg-3">For every alias that sets none of its own.</p>
@@ -144,7 +147,7 @@ export function PackOf({ source }: { source: string }) {
   const [id, pack] = found
   return (
     <Panel title="Pack" actions={<Link to={`/models/knowledge?pack=${encodeURIComponent(id)}`} className="text-sm underline underline-offset-3">Show pack</Link>}>
-      <p className="num text-sm text-pretty">Version {pack.version} is in use{pack.origin?.version ? `, made from version ${pack.origin.version} of this source` : ""}. {pack.used_by?.length ? `On for ${pack.used_by.join(", ")}.` : `${packName(data.packs, id)} is on for no alias.`}</p>
+      <p className="num text-sm text-pretty">Version {pack.version} is in use{pack.origin?.version ? `, made from version ${pack.origin.version} of this source` : ""}. {onFor(pack).length ? `On for ${onFor(pack).join(", ")}.` : `${packName(data.packs, id)} is on for no alias.`}</p>
     </Panel>
   )
 }

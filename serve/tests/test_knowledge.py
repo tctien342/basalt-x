@@ -126,6 +126,8 @@ class Reading(unittest.TestCase):
         self.assertEqual(got["text"], f"Run it.{LONG}\n\n```js\nimport a from 'a'\n<App>\n```")
         got = pages.extract("markdown", f"# [Run](#run) {{/*run*/}}\n[a](./a) [b](/b#x) [c](http://c.example/)\n{LONG}".encode(), "https://docs.example/docs/x")
         self.assertEqual((got["title"], got["links"]), ("Run", ["https://docs.example/docs/a", "https://docs.example/b#x"]))
+        got = pages.extract("markdown", f"# T\n<Image\n  alt=\"x\"\n  onLoad={{() => 1}}\n/>\nAfter it.{LONG}\n```tsx\n<Image\n  alt=\"kept\"\n/>\n```\n<Tabs items={{[1]}}>\nIn it.\n</Tabs>".encode())["text"]
+        self.assertEqual(("onLoad" in got, "After it." in got, 'alt="kept"' in got, "In it." in got, "Tabs" in got), (False, True, True, True, False))
         for kind, body in (("html", b"<html><body><div id=root></div></body></html>"), ("text", b" "), (None, b"x"), ("pdf", b"not a pdf at all")):
             with self.assertRaises(pages.Unreadable):
                 pages.extract(kind, body)
@@ -397,6 +399,7 @@ class Corpus(unittest.TestCase):
         self.assertEqual(([f["answer"] for f in facts], [f["version"] for f in facts]), (["15 minutes", "proxy.ts"], ["", "v16.1"]))
         self.assertEqual(facts[0]["quote"], "The `cacheLife` profile **default** revalidates after [15 minutes](/docs/x).")
         self.assertEqual([d["why"] for d in dropped], ["it names no line of the page", "its answer is not in the line it names", "it does not name the subject", "it is about the text, not the subject"])
+        self.assertEqual(corpus.numbered("- [Server Rendering](#server-rendering)\n2. An [ORM](#orm)\nVisit it.\n")[1], {})      # says nothing by itself
         shown, lines = corpus.numbered(PAGE)
         self.assertEqual((len(lines), "[1] The `cacheLife`" in shown, "\n# Cache" in "\n" + shown), (4, True, True))
         self.assertNotIn("not a line", str(lines))
@@ -438,10 +441,13 @@ class Corpus(unittest.TestCase):
                             ("Docs", "nextjs"), ("", "nextjs"), ("docs/01-app/01-getting-started", "nextjs"), ("next.js: docs/01-app", "next.js"), ("Welcome to Bun!", "Bun!")):
             self.assertEqual(listing.subject_of(title, "nextjs.org"), name, title)
         site = Site()
-        readme = "https://raw.githubusercontent.com/o/tool/" + COMMIT + "/README.md"
+        readme = f"https://api.github.com/repos/o/tool/readme?ref={COMMIT}"
         for text, name in (('<div><a href="https://x"><picture><img alt="logo"></picture><h1>Next.js</h1></a></div>', "Next.js"), ("[![b](https://x/b.svg)](https://x)\n# [Tool](https://t) ![x](y)\n", "Tool"), ("No heading", "tool")):
             site.put(readme, text, type="text/plain")
             self.assertEqual(listing.readme_title(site.web(), "https://github.com/o/tool/tree/main/docs", COMMIT), name)
+        site.put(readme, "packages/tool/README.md", type="text/plain")                          # a symbolic link
+        site.put(f"https://raw.githubusercontent.com/o/tool/{COMMIT}/packages/tool/README.md", "# The Tool", type="text/plain")
+        self.assertEqual(listing.readme_title(site.web(), "https://github.com/o/tool", COMMIT), "The Tool")
 
 
 class Writing(Base):
