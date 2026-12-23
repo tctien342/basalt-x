@@ -7,6 +7,7 @@ are one call each, so a server update touches at most those few lines. The page 
 from __future__ import annotations
 
 import json
+import re
 import threading
 import time
 import uuid
@@ -18,6 +19,7 @@ TOOLS = 128                    # offered tools kept per request
 TOOL_PARAMS = 64               # parameters kept per tool
 TOOL_TEXT = 240                # characters of a tool's or parameter's description, one line
 TOOL_CALLS = 64                # tool calls kept per request
+ASKED = 120                    # characters of the question in the list of requests
 
 
 def _truncate(value: str) -> tuple[str, bool]:
@@ -120,6 +122,32 @@ def _argument_text(value) -> str:
         return repr(value)
 
 
+# what a harness puts before the user's words: <system-reminder>, <environment_context>; not the tags of HTML, which have one word
+_HARNESS = re.compile(r"\s*<([A-Za-z]+(?:[-_][A-Za-z]+)+)[^>]*>.*?</\1>", re.DOTALL)
+
+
+def _asked(req: dict) -> str:
+    """The first ASKED characters of the last user message that has text, on one line; empty when none has (pictures, tool results)."""
+    turns, bare = req.get("messages") or req.get("input"), ""
+    if isinstance(turns, str):
+        turns = [{"role": "user", "content": turns}]
+    for turn in reversed(turns if isinstance(turns, list) else []):
+        if not isinstance(turn, dict) or turn.get("role") != "user":
+            continue
+        parts = turn.get("content")
+        for part in [{"text": parts}] if isinstance(parts, str) else parts if isinstance(parts, list) else []:
+            text = part.get("text") if isinstance(part, dict) else None
+            if not isinstance(text, str):
+                continue
+            at = 0
+            while block := _HARNESS.match(text, at):
+                at = block.end()
+            if words := " ".join(text[at:at + 20 * ASKED].split()):
+                return words[:ASKED]
+            bare = bare or " ".join(text[:20 * ASKED].split())[:ASKED]
+    return bare
+
+
 class Monitor:
     """The last RECORDS requests of one model, kept in memory until the server restarts."""
 
@@ -137,11 +165,12 @@ class Monitor:
             raw = repr(req)
         text, cut = _truncate(raw)
         fmt = req.get("response_format")
+        own = getattr(getattr(self.svc, "request_ctx", None), "background", None) is not None     # the server's own work: not its text
         record = {"id": uuid.uuid4().hex[:12], "path": path, "model": req.get("model") or self.svc.model,
                   "started_at": time.time(), "finished_at": None, "state": "queued",
                   "stream": bool(req.get("stream")),
                   "response_format": fmt.get("type") if isinstance(fmt, dict) else None,
-                  "input": text, "input_truncated": cut,
+                  "input": text, "input_truncated": cut, "asked": "" if own else _asked(req), "background": own,
                   "output": "", "output_truncated": False,
                   "reasoning": "", "reasoning_truncated": False,
                   "response": "", "response_truncated": False,
