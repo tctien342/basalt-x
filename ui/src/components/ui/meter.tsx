@@ -5,7 +5,7 @@ export interface MeterPart { label: string; value: number; className: string }
 /** Parts of one total as a bar. `label` says the reading in words for screen readers. `live`: it is filling now, and a light runs along it. */
 export function Meter({ parts, total, label, className, live = false }: { parts: MeterPart[]; total: number; label: string; className?: string; live?: boolean }) {
   return (
-    <div role="img" aria-label={label} className={cn("flex h-1.5 gap-px overflow-hidden rounded-full bg-raised", className)}>
+    <div role="img" aria-label={label} className={cn("flex h-1.5 gap-px rounded-full bg-raised", live ? "*:first:rounded-l-full" : "overflow-hidden", className)}>
       {parts.map((p, i) => p.value > 0 && total > 0 ? (
         <div key={i} className={cn("grow-in h-full min-w-0.5 transition-[width] duration-500 ease-(--ease-out)", live && "sweep [--sweep:55%]", p.className)} style={{ width: `${Math.min(100, (p.value / total) * 100)}%` }} />
       ) : null)}

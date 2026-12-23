@@ -30,7 +30,8 @@
 
 /* a dot that sends out a ring while something runs */
 @utility ping { position: relative; }
-.ping::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: inherit; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
+/* on top: what is painted over something that moves gets a layer of its own */
+.ping::after { content: ""; position: absolute; inset: 0; z-index: 1; border-radius: inherit; background: inherit; animation: ping 1.6s cubic-bezier(0, 0, 0.2, 1) infinite; }
 @keyframes ping { from { opacity: 0.7; transform: scale(1); } 80%, to { opacity: 0; transform: scale(2.6); } }
 @utility pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
 @keyframes pulse-dot { 50% { opacity: 0.55; } }
