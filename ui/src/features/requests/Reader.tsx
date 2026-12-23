@@ -1,15 +1,19 @@
-import { memo, useMemo, useState, type ReactNode } from "react"
+import { memo, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react"
 import { IconArrowDown, IconChevronRight, IconCopy } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { MetricsRequest, SlotRow } from "@/api/types"
+import { Swap } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Empty, ErrorNote } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { aliasName, duration, fixed, int, isNum, NONE, percent } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { conversation, copyable, counts, fenced, finishOf, isLive, pretty, rowState, took, when, type Rec, type Turn, type View } from "./model"
+import { Journey } from "./Journey"
+import { conversation, copyable, counts, fenced, isLive, pretty, rowState, took, when, type Rec, type Turn, type View } from "./model"
+
+const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 
 export function Reader({ d, base, slot, ended, view, onView, onCopy }: { d: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest; view: View; onView(v: View): void; onCopy(): void }) {
   const state = rowState(d, slot, ended), tools = d.tools?.length ?? 0
@@ -23,20 +27,38 @@ export function Reader({ d, base, slot, ended, view, onView, onCopy }: { d: Rec;
       {copy ? <Button size="sm" variant="ghost" onClick={onCopy}><IconCopy />Copy {what}</Button> : null}
     </div>
   ) : null
+  // with room for it the summary stays, and only the text below it scrolls
+  const tall = useMediaQuery("(min-width: 48rem) and (min-height: 45rem)"), summary = <Summary d={d} base={base} slot={slot} state={state} />
   return (
-    <article aria-label="Request">
-      <Summary d={d} base={base} slot={slot} ended={ended} state={state} />
-      <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
-        <Segmented label="Part of the request" value={view} onChange={onView} options={[
-          { value: "conversation", label: "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
-          { value: "request", label: raw ? "Raw request" : "Request" }, { value: "response", label: raw ? "Raw response" : "Response" }]} />
-        {roomy ? actions : null}
-      </div>
-      {!roomy && actions ? <div className="flex px-2 pt-2">{actions}</div> : null}
-      <div className="px-4 py-3">
-        {view === "conversation" ? <Transcript d={d} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
-      </div>
+    <article aria-label="Request" className="arrive flex min-h-0 flex-1 flex-col">
+      {tall ? summary : null}
+      <Follow live={isLive(d)}>
+        {tall ? null : summary}
+        <div className="sticky top-0 z-10 flex flex-wrap items-center gap-2 border-y border-line bg-surface px-2 py-2 sm:px-4">
+          <Segmented label="Part of the request" value={view} onChange={onView} options={[
+            { value: "conversation", label: "Conversation" }, { value: "tools", label: "Tools", count: tools || null },
+            { value: "request", label: raw ? "Raw request" : "Request" }, { value: "response", label: raw ? "Raw response" : "Response" }]} />
+          {roomy ? actions : null}
+        </div>
+        {!roomy && actions ? <div className="flex px-2 pt-2">{actions}</div> : null}
+        {/* the end of the text must not lie under the round chat button */}
+        <Swap id={view} order={VIEWS.indexOf(view)} className="px-4 pt-3 pb-20">
+          {view === "conversation" ? <Transcript d={d} writing={slot?.state === "decoding"} /> : view === "tools" ? <Tools d={d} /> : <Raw d={d} view={view} />}
+        </Swap>
+      </Follow>
     </article>
+  )
+}
+
+/** The scroll area. A running request opens at its end, where it is being written; a reader left at the bottom stays there. */
+function Follow({ live, children }: { live: boolean; children: ReactNode }) {
+  const box = useRef<HTMLDivElement>(null), stick = useRef(live)
+  useLayoutEffect(() => { if (live && stick.current && box.current) box.current.scrollTop = box.current.scrollHeight })
+  return (
+    <div ref={box} data-reader tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none"
+      onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}>
+      {children}
+    </div>
   )
 }
 
@@ -52,13 +74,12 @@ function Stat({ label, value, note, tone }: { label: string; value: ReactNode; n
   )
 }
 
-function Summary({ d, base, slot, ended, state }: { d: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest; state: ReturnType<typeof rowState> }) {
+function Summary({ d, base, slot, state }: { d: Rec; base?: string | null; slot?: SlotRow; state: ReturnType<typeof rowState> }) {
   const c = counts(d), live = isLive(d), elapsed = took(d, Date.now() / 1000)
   const prompt = c.prompt ?? slot?.prompt_tokens ?? null
   const cached = c.prompt !== null ? c.cached : slot?.reused ?? null
   const rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
   const written = live ? (slot?.generated || null) : c.out
-  const finish = finishOf(d, ended)
   const first = d.first_token_s ?? null
   return (
     <div className="@container px-4 pt-3 pb-3.5">
@@ -73,18 +94,19 @@ function Summary({ d, base, slot, ended, state }: { d: Rec; base?: string | null
         <span>id <span className="font-mono select-all">{d.id}</span></span>
       </p>
       {d.state === "error" ? (
-        <div className="mt-3"><ErrorNote>{d.error?.message ?? "The request failed."} It was refused after {duration(elapsed)}.</ErrorNote></div>
+        <div className="mt-3"><ErrorNote>{(d.error?.message ?? "The request failed").replace(/[.!?]?$/, (end) => end || ".")} It was refused after {duration(elapsed)}.</ErrorNote></div>
       ) : (
-        <dl className="mt-3 grid grid-cols-3 gap-x-3 gap-y-3 @md:grid-cols-4 @2xl:grid-cols-7">
-          <Stat label="Prompt" value={int(prompt)} note={isNum(prompt) ? "tokens" : undefined} />
-          {/* a tenth near the top: 99.6% must not read as all of it */}
-          <Stat label="From cache" value={isNum(prompt) ? percent(cached, prompt, isNum(cached) && cached < prompt && cached > prompt * 0.99 ? 1 : 0) : NONE} note={cached && isNum(prompt) ? `${int(cached)} tokens` : undefined} />
-          <Stat label="First token" value={duration(first)} note={c.read !== null ? `${duration(c.read)} reading` : undefined} />
-          <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} tone={live && isNum(rate) ? "text-ember" : undefined} />
-          <Stat label="Written" value={int(written)} note={c.thinking ? `${int(c.thinking)} thinking` : written !== null ? "tokens" : undefined} />
-          <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} />
-          <Stat label="Finish" value={live ? NONE : finish?.word ?? NONE} tone={finish?.tone === "warn" ? "text-warn" : finish?.tone === "err" ? "text-err" : undefined} />
-        </dl>
+        <>
+          <Journey r={d} slot={slot} now={Date.now() / 1000} />
+          <dl className="mt-2.5 grid grid-cols-3 gap-x-3 gap-y-2.5 @xl:grid-cols-5">
+            <Stat label="Prompt" value={int(prompt)} note={isNum(prompt) ? "tokens" : undefined} />
+            {/* a tenth near the top: 99.6% must not read as all of it */}
+            <Stat label="From cache" value={isNum(prompt) ? percent(cached, prompt, isNum(cached) && cached < prompt && cached > prompt * 0.99 ? 1 : 0) : NONE} note={cached && isNum(prompt) ? `${int(cached)} tokens` : undefined} />
+            <Stat label="Speed" value={isNum(rate) ? `${fixed(rate, 0)} tok/s` : NONE} tone={live && isNum(rate) ? "text-ember" : undefined} />
+            <Stat label="Written" value={int(written)} note={c.thinking ? `${int(c.thinking)} thinking` : written !== null ? "tokens" : undefined} />
+            <Stat label={live ? "Running for" : "Took"} value={duration(elapsed)} note={first !== null ? `first token after ${duration(first)}` : undefined} />
+          </dl>
+        </>
       )}
     </div>
   )

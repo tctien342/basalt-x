@@ -59,6 +59,6 @@ it("opens the newest request, steps with j/k but not from a field, says when one
   await settle(); await settle()
   expect(calls).toContain("POST /api/monitor/clear")
   expect(at()).toBe("/requests/run")
-  expect(screen.queryByText("model-r1")).toBeNull()
+  expect(screen.queryByText("model-r1", { ignore: "[data-ghost] *" })).toBeNull()   // a row that leaves fades out as a copy
   expect(screen.getByText("so far")).toBeTruthy()
 })

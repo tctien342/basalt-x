@@ -2,7 +2,9 @@
 
 What the engine was asked and what it answered: the list of recent requests and a reader for one of them.
 
-- `index.tsx`: the page, the list, polling, routes and keys. `Reader.tsx`: summary, conversation, tools, raw bodies.
+- `index.tsx`: the page, the list, polling, routes and keys. `Reader.tsx`: summary, conversation, tools, raw bodies. `Journey.tsx`: the four stages of a request
+  (waiting, reading, thinking, writing) and, in the list, the thin line that shows where its time went. Thinking and writing are not timed apart by the engine, so they show tokens and share one part of the line.
+- A running request opens at its end and stays there while the reader does. On a wide and tall window the summary does not scroll.
 - `model.ts` (no React): counts, states, reading a conversation from a request body (also one cut short), matching.
 - Data: `GET /api/monitor` every 0.7 s while something runs, else 2 s; `?id=` for the open request until it finishes.
   The engine stream (`useEngine`) adds what the monitor lacks: tokens and speed of a running request (its slot) and

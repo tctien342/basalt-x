@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react"
+import { useEffect, useRef, useState } from "react"
 import { Link, useLocation, useNavigate, useParams, useSearchParams } from "react-router"
 import { IconArrowLeft, IconKeyboard } from "@tabler/icons-react"
 import { cn } from "cn"
@@ -8,6 +8,7 @@ import { api, ApiError } from "@/api/client"
 import type { MetricsRequest, SlotRow } from "@/api/types"
 import { useEngine } from "@/app/engine"
 import { Page } from "@/app/page"
+import { Rows } from "@/components/motion"
 import { Status } from "@/components/ui/badge"
 import { Button, IconButton } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
@@ -19,7 +20,8 @@ import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, when, type Filter, type Rec, type View } from "./model"
+import { Spans } from "./Journey"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, when, type Filter, type Rec, type RowState, type View } from "./model"
 import { Reader } from "./Reader"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
@@ -120,7 +122,7 @@ export default function RequestsPage() {
               offline ? <div className="p-3"><ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>The list did not load: {offline}.</ErrorNote></div>
                 : <div className="grid gap-3 p-3">{[0, 1, 2, 3, 4].map((i) => <Skeleton key={i} className="h-11" />)}</div>
             ) : shown.length ? (
-              <ul className="min-h-0 flex-1 divide-y divide-line overflow-y-auto" aria-label="Requests, newest first">
+              <Rows className="min-h-0 flex-1 divide-y divide-line overflow-y-auto pb-16" label="Requests, newest first">
                 {shown.map((r) => (
                   <li key={r.id}>
                     <Link data-row={r.id} to={to(r.id)} replace={wide} state={{ list: true }} aria-current={r.id === id ? "true" : undefined}
@@ -129,7 +131,7 @@ export default function RequestsPage() {
                     </Link>
                   </li>
                 ))}
-              </ul>
+              </Rows>
             ) : all.length ? (
               <Empty title="No request matches" action={<Button size="sm" onClick={() => { setQuery(""); setParams({}, { replace: true }) }}>Show all requests</Button>}>
                 {query ? `Nothing here contains “${query.trim()}”.` : filter === "running" ? "Nothing is running right now." : "No request has failed."}
@@ -139,19 +141,23 @@ export default function RequestsPage() {
         ) : null}
         {wide || id ? (
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
-            {!wide ? <div className="border-b border-line px-2 py-1"><Button variant="ghost" onClick={back}><IconArrowLeft />All requests</Button></div> : null}
+            {!wide ? <div className="flex items-center justify-between border-b border-line py-1 pr-4 pl-2">
+              <Button variant="ghost" onClick={back}><IconArrowLeft />All requests</Button>
+              {/* the summary scrolls away while the reader follows the writing */}
+              {got?.rec && isLive(got.rec) ? <State {...rowState(got.rec, slotOf(got.rec, slots))} /> : null}
+            </div> : null}
             {got?.rec ? (
-              <Follow key={id} live={isLive(got.rec)}>
+              <>
                 {detail.stale ? <div className="px-4 pt-3"><ErrorNote>Connection lost. This is the last copy of the request.</ErrorNote></div> : null}
-                <Reader d={got.rec} base={base} slot={slotOf(got.rec, slots)} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
-              </Follow>
+                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
+              </>
             ) : got ? (
               <Empty title="This request is no longer kept" action={newest && newest !== id ? <Button size="sm" onClick={() => void navigate(to(newest), { replace: true })}>Show the newest request</Button> : undefined}>
                 The engine keeps the latest requests in memory, until it restarts or the list is cleared.
               </Empty>
             ) : id && detail.error ? (
               <div className="p-4"><ErrorNote action={<Button size="sm" onClick={detail.refresh}>Try again</Button>}>The request did not load: {detail.error instanceof Error ? detail.error.message : String(detail.error)}.</ErrorNote></div>
-            ) : id ? (
+            ) : id || (!feed.data && !offline) ? (
               <div className="grid gap-4 p-4"><Skeleton className="h-6 w-60" /><Skeleton className="h-16" /><Skeleton className="h-64" /></div>
             ) : (
               <Empty title="No request selected">{all.length ? "Pick one to read what the client sent and what it got back." : "The newest request opens here."}</Empty>
@@ -165,11 +171,15 @@ export default function RequestsPage() {
   )
 }
 
+const State = ({ tone, busy, word }: RowState) => (
+  <Status tone={tone} live={busy} className={cn("num text-sm", tone === "ember" && "text-ember", tone === "read" && "text-read", tone === "err" && "text-err", tone === "warn" && "text-warn")}>{word}</Status>
+)
+
 function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest }) {
-  const state = rowState(r, slot, ended), c = counts(r), live = isLive(r)
+  const state = rowState(r, slot, ended), c = counts(r), live = isLive(r), now = Date.now() / 1000
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
   const facts = [
-    duration(took(r, Date.now() / 1000)),
+    duration(took(r, now)),
     slot?.state === "prefill" && slot.prompt_tokens ? `${tokens(slot.prompt_tokens)} prompt` : "",
     out ? `${int(out)} tokens` : "",
     isNum(rate) ? `${fixed(rate, 0)} tok/s` : "",
@@ -182,22 +192,11 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
         <span className="num shrink-0 text-sm text-fg-3">{when(r.started_at)}</span>
       </span>
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">
-        <Status tone={state.tone} live={state.busy} className={cn(state.tone === "ember" && "text-ember", state.tone === "read" && "text-read", state.tone === "err" && "text-err", state.tone === "warn" && "text-warn")}>{state.word}</Status>
+        <State {...state} />
         {facts.map((f) => <span key={f}>{f}</span>)}
       </span>
+      <Spans r={r} slot={slot} now={now} />
     </>
-  )
-}
-
-/** The reader's scroll area. While a request runs, a reader left at the bottom stays at the bottom. */
-function Follow({ live, children }: { live: boolean; children: ReactNode }) {
-  const box = useRef<HTMLDivElement>(null), stick = useRef(false)
-  useLayoutEffect(() => { if (live && stick.current && box.current) box.current.scrollTop = box.current.scrollHeight })
-  return (
-    <div ref={box} data-reader tabIndex={-1} className="min-h-0 flex-1 overflow-y-auto outline-none"
-      onScroll={(e) => { const el = e.currentTarget; stick.current = el.scrollTop > 0 && el.scrollHeight - el.scrollTop - el.clientHeight < 40 }}>
-      {children}
-    </div>
   )
 }
 
