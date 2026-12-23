@@ -1,9 +1,10 @@
-import { Fragment, useState, type FormEvent, type ReactNode } from "react"
+import { Fragment, useState, type FormEvent } from "react"
 import { Link, useNavigate } from "react-router"
 import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconLayersLinked, IconPencil, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
+import { useEngine } from "@/app/engine"
 import { Badge, Status } from "@/components/ui/badge"
 import { Outcome, Progress, Rows } from "@/components/motion"
 import { Button, IconButton } from "@/components/ui/button"
@@ -14,7 +15,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes, familyStem } from "@/lib/format"
 import {
-  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, newAliasWith, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
+  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, newAliasWith, NO_ADD, operationTitle, roomOf, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, undescribed, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
 import { Clamp, useMarkLive } from "./bits"
@@ -33,6 +34,10 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   const [sizing, setSizing] = useState<string | null>(null), sized = data.adapters.find((a) => a.id === sizing)
   const seats = seatsLine(data.seats)
   const busy = isRunning(data.operation), used = data.adapters.filter(inUse), rows = mode === "all" ? data.adapters : used
+  const { frame } = useEngine(), working = new Set((frame?.slots ?? []).flatMap((s) => (s.is_processing && s.model ? [s.model] : [])))
+  const room = data.engine_up ? roomOf(data.adapters, aliases?.arena) : null
+  // one scale for all plates, so that a longer bar is a larger adapter
+  const top = Math.max(1, ...rows.map((a) => { const z = bitsSizes(a); return z ? Math.max(z[16], z[8]) : tableBytes(a) ?? 0 }))
   const updates = data.adapters.filter(hasUpdate).length, checked = data.checked_at ? Date.parse(data.checked_at) / 1000 : null
 
   const act = async (a: Adapter, verb: "load" | "unload") => {
@@ -52,7 +57,7 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
   }
 
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       {data.engine_up ? null : <ErrorNote>The engine is not up, so what is on the cards is unknown.</ErrorNote>}
       {data.operation && data.operation.id !== dismissed && showOperation(data.operation) ? <OperationStrip op={data.operation} onClose={() => setDismissed(data.operation!.id)} /> : null}
       <div className="flex flex-wrap items-center gap-x-3 gap-y-2">
@@ -65,26 +70,14 @@ export function AdaptersView({ data, aliases, onChange, adding, setAdding }: {
         ) : null}
         <Button size="sm" className={cn(!(blank.length || writing?.length) && "ml-auto")} disabled={busy} onClick={() => void check()}>Check for updates</Button>
       </div>
+      {room && room.parts.length ? <Room room={room} working={new Set(data.adapters.filter((a) => a.aliases.some((n) => working.has(n))).map((a) => a.id))} /> : null}
       {rows.length === 0 ? (
         <Panel><Empty icon={<IconStack2 />} title={data.adapters.length ? "No adapter is in use" : "The library is empty"}>{data.adapters.length ? "All shows the planned and removed ones." : "Add an adapter from Hugging Face to build aliases with it."}</Empty></Panel>
       ) : (
-        <Panel bodyClassName="p-0 pt-0">
-          <table className="w-full table-fixed text-left max-lg:block">
-            <thead className="text-sm text-fg-3 max-lg:hidden">
-              <tr className="border-b border-line">
-                <th className="py-2.5 pr-6 pl-4 font-normal">Adapter and what it is for</th>
-                <th className="w-40 py-2.5 pr-3 font-normal">State</th>
-                <th className="w-40 py-2.5 pr-3 text-right font-normal" title="What its tables take on card 0, which holds all of them">Size on card 0</th>
-                <th className="w-40 py-2.5 pr-3 pl-3 font-normal xl:w-56">Used by</th>
-                <th className="w-12"><span className="sr-only">Actions</span></th>
-              </tr>
-            </thead>
-            <Rows as="tbody" className="divide-y divide-line max-lg:block">
-              {rows.map((a) => <Row key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}
-                onWords={() => setWord(a.id)} onStatus={(status) => live.mark([a.id], status)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
-            </Rows>
-          </table>
-        </Panel>
+        <ul className="grid gap-4 xl:grid-cols-2">
+          {rows.map((a) => <Plate key={a.id} a={a} busy={busy} base={aliases?.base} hidden={isHidden(a, aliases?.aliases)} top={top} atWork={a.aliases.filter((n) => working.has(n)).length > 0} writing={!!writing?.includes(a.id)} failed={data.describe_errors?.[a.id]}
+            onWords={() => setWord(a.id)} onStatus={(status) => live.mark([a.id], status)} onUpdate={() => setUpdate(a)} onStrength={() => setWeigh(a)} onBits={() => setSizing(a.id)} onRemove={() => setDrop(a)} onAct={act} />)}
+        </ul>
       )}
       <AddSheet open={adding} onOpenChange={setAdding} data={data} aliases={aliases} onStarted={() => { setDismissed(null); onChange() }} />
       {update ? <Confirm open onOpenChange={(o) => { if (!o) setUpdate(null) }} title={`Update ${update.id}?`} danger={false} action="Update adapter"
@@ -175,10 +168,10 @@ function RemoveDialog({ a, onClose, onStarted }: { a: Adapter; onClose(): void; 
   )
 }
 
-function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpdate, onStrength, onBits, onRemove, onAct }: {
-  a: Adapter; busy: boolean; base: string | null | undefined; hidden: boolean; writing: boolean; failed: string | undefined; onWords(): void; onStatus(status: "testing" | "live"): void; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
+function Plate({ a, busy, base, hidden, top, atWork, writing, failed, onWords, onStatus, onUpdate, onStrength, onBits, onRemove, onAct }: {
+  a: Adapter; busy: boolean; base: string | null | undefined; hidden: boolean; top: number; atWork: boolean; writing: boolean; failed: string | undefined; onWords(): void; onStatus(status: "testing" | "live"): void; onUpdate(): void; onStrength(): void; onBits(): void; onRemove(): void; onAct(a: Adapter, verb: "load" | "unload"): void
 }) {
-  const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
+  const state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
   const navigate = useNavigate()
   const items: (MenuItem | null)[] = [
@@ -191,62 +184,88 @@ function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpda
     ...(url ? [{ label: "Open on Hugging Face", icon: <IconExternalLink />, onSelect: () => { window.open(url, "_blank", "noopener,noreferrer") } }] : []),
     ...(canRemove(a) ? [null, { label: "Remove adapter", icon: <IconTrash />, danger: true, disabled: busy, onSelect: onRemove }] : []),
   ]
-  const cell = (label: string, children: ReactNode, className?: string) => (
-    <td className={cn("py-3 pr-3 align-top text-sm max-lg:flex max-lg:gap-3 max-lg:p-0 max-lg:pt-1", className)}><span className="hidden w-20 shrink-0 text-fg-3 max-lg:block">{label}</span><span className="min-w-0 max-lg:flex-1 lg:block">{children}</span></td>
-  )
   return (
-    <tr className="transition-colors hover:bg-hover max-lg:relative max-lg:block max-lg:px-4 max-lg:py-3">
-      <td className="py-3 pr-6 pl-4 align-top max-lg:block max-lg:p-0 max-lg:pr-10">
-        <span className="font-medium [overflow-wrap:anywhere]">{a.id}</span>
-        {a.bits === 8 ? <Badge className="ml-2">8-bit</Badge> : null}
-        {a.about ? <Clamp>{a.about}</Clamp> : null}
-        {writing ? <span role="status" className="mt-0.5 block text-sm text-fg-3">Writing the description…</span> : failed && !a.about ? <span className="mt-0.5 block text-sm text-err [overflow-wrap:anywhere]">No description: {failed}</span> : null}
-        <span className="num mt-1 flex flex-wrap gap-x-4 text-sm text-fg-3">
-          {repo ? <a href={url} target="_blank" rel="noopener noreferrer" title={a.revision ? `Commit ${shortRev(a.revision)}` : undefined} className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a>
-            : a.source.type === "trained" && a.source.job ? <Link to={`/models/training/${encodeURIComponent(a.source.job)}`} className="rounded-sm underline-offset-3 hover:text-fg hover:underline">Trained here, version {a.source.version}</Link>
-              : <span>Local files</span>}
-          {typeof a.strength === "number" ? <span>strength {weightText(a.strength)}</span> : null}
-          {a.targets ? <span title={a.targets}>changes {a.changes || targetsSummary(a.targets)}</span> : a.rank ? <span>rank {a.rank}</span> : null}
-          {a.license ? <span>licence {a.license}</span> : null}
-        </span>
-      </td>
-      {cell("State", <>
-        <Status tone={state.tone}>{state.word}</Status>
-        {a.kind === "lora" && inUse(a) ? (
-          <span className="mt-1 block">
+    <li className="flex min-w-0">
+      <Panel signal={a.engine.state} light="var(--gpu0)" className="w-full" bodyClassName="flex flex-col gap-3 pt-3">
+        <div className="flex items-start gap-x-3 gap-y-1 max-sm:flex-wrap">
+          <h2 className="min-w-0 text-lg/6 font-semibold [overflow-wrap:anywhere]">{a.id}{a.bits === 8 ? <Badge className="ml-2 align-text-bottom">8-bit</Badge> : null}</h2>
+          <span className="ml-auto flex shrink-0 items-center gap-3 text-sm">
+            <Status tone={atWork && loaded ? "ok" : state.tone} live={atWork && loaded}>{atWork && loaded ? "At work now" : state.word}</Status>
+            {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm" className="-my-1"><IconDots /></IconButton>} items={items} /> : null}
+          </span>
+        </div>
+        <div className="min-h-10">
+          {a.about ? <Clamp>{a.about}</Clamp> : null}
+          {writing ? <p role="status" className="text-sm text-fg-3">Writing the description…</p> : failed && !a.about ? <p className="text-sm text-err [overflow-wrap:anywhere]">No description: {failed}</p> : null}
+        </div>
+        <div className="mt-auto grid gap-x-8 gap-y-3 sm:grid-cols-2">
+          <Sizes a={a} top={top} onBits={onBits} />
+          <div className="min-w-0 text-sm">
+            <p className="mb-1.5 text-fg-3">{a.aliases.length ? `In ${a.aliases.length} ${a.aliases.length === 1 ? "alias" : "aliases"}` : "No alias"}{a.engine.last_used ? <span className="num">, last used {ago(a.engine.last_used)}</span> : null}</p>
+            {a.aliases.length ? <p className="flex flex-wrap gap-1">{a.aliases.map((name) => (
+              <Link key={name} to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="inline-flex min-h-7 items-center rounded-sm bg-raised px-2 text-fg-2 [overflow-wrap:anywhere] hover:text-fg">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link>
+            ))}</p> : inUse(a) ? <Link to={newAliasWith(a.id)} className="rounded-sm underline underline-offset-3">Make an alias with it</Link> : null}
+          </div>
+        </div>
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 border-t border-line pt-3 text-sm text-fg-3">
+          {a.kind === "lora" && inUse(a) ? (
             <Segmented<"testing" | "live"> label={`Status of ${a.id}`} value={a.status === "live" ? "live" : "testing"} onChange={(v) => { if (v !== a.status) onStatus(v) }}
               options={[{ value: "testing", label: "Testing" }, { value: "live", label: "Live" }]} />
+          ) : null}
+          {hasUpdate(a) ? <Button size="sm" disabled={busy} onClick={onUpdate}>{a.update.latest ? `Update to ${shortRev(a.update.latest)}` : "Update"}</Button> : null}
+          {hidden ? <Badge tone="warn" title="Its aliases are left out of the model list">Hidden from the list</Badge> : null}
+          {a.engine.pinned ? <span>Pinned on the card</span> : null}
+          {a.engine.state === "no seat" && inUse(a) ? <span>Takes a seat when used</span> : null}
+          {a.update.error ? <span className="text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}
+          {a.bits_error ? <span className="text-err [overflow-wrap:anywhere]">{a.bits_error}</span> : null}
+          <span className="num flex min-w-0 flex-wrap gap-x-4">
+            {repo ? <a href={url} target="_blank" rel="noopener noreferrer" title={a.revision ? `Commit ${shortRev(a.revision)}` : undefined} className="rounded-sm underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{repo}{a.source.subfolder ? ` / ${a.source.subfolder}` : ""}</a>
+              : a.source.type === "trained" && a.source.job ? <Link to={`/models/training/${encodeURIComponent(a.source.job)}`} className="rounded-sm underline-offset-3 hover:text-fg hover:underline">Trained here, version {a.source.version}</Link>
+                : <span>Local files</span>}
+            {typeof a.strength === "number" ? <span>strength {weightText(a.strength)}</span> : null}
+            {a.targets ? <span title={a.targets}>changes {a.changes || targetsSummary(a.targets)}</span> : a.rank ? <span>rank {a.rank}</span> : null}
+            {a.license ? <span>licence {a.license}</span> : null}
           </span>
-        ) : null}
-        {hidden ? <Badge tone="warn" className="mt-0.5" title="Its aliases are left out of the model list">Hidden from the list</Badge> : null}
-        {a.engine.pinned ? <span className="block text-fg-3">Pinned there</span> : null}
-        {a.engine.state === "no seat" && inUse(a) ? <span className="block text-fg-3">Takes one when used</span> : null}
-        {a.update.error ? <span className="block text-err [overflow-wrap:anywhere]">{a.update.error}</span> : null}
-        {a.bits_error ? <span className="block text-err [overflow-wrap:anywhere]">{a.bits_error}</span> : null}
-        {hasUpdate(a) ? <Button size="sm" className="mt-1.5" disabled={busy} onClick={onUpdate}>Update to {shortRev(a.update.latest)}</Button> : null}
-      </>)}
-      {cell("Size", <>
-        {size ? <SizeChoice a={a} size={size} onBits={onBits} /> : loaded ? <span className="num">{bytes(a.engine.vram_bytes)}</span> : <span className="num text-fg-3" title="Needed once it is loaded">{tableBytes(a) ? `needs ${bytes(tableBytes(a))}` : "–"}</span>}
-      </>, "lg:text-right")}
-      {cell("Used by", <>{a.aliases.length ? a.aliases.map((name, i) => (
-        <span key={name}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="rounded-sm text-fg-2 underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link></span>
-      )) : <span className="text-fg-3">No alias{inUse(a) ? <Link to={newAliasWith(a.id)} className="block rounded-sm text-fg underline underline-offset-3">Make an alias with it</Link> : null}</span>}{a.engine.last_used ? <span className="num block text-fg-3">Last {ago(a.engine.last_used)}</span> : null}</>, "lg:pl-3")}
-      <td className="py-1.5 pr-2 text-right align-top max-lg:absolute max-lg:top-2 max-lg:right-2 max-lg:p-0">
-        {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm"><IconDots /></IconButton>} items={items} /> : null}
-      </td>
-    </tr>
+        </div>
+      </Panel>
+    </li>
   )
 }
 
-/** The size now and at the other choice, to see at a glance whether changing it is worth it. */
-function SizeChoice({ a, size, onBits }: { a: Adapter; size: NonNullable<ReturnType<typeof bitsSizes>>; onBits(): void }) {
-  const has = bitsOf(a), other = has === "8" ? "16" : "8", less = size[has] - size[other]
+/** The memory set aside for adapters on card 0, each loaded one with its share. */
+function Room({ room, working }: { room: NonNullable<ReturnType<typeof roomOf>>; working: ReadonlySet<string> }) {
+  const all = Math.max(room.total, room.total + room.over), used = room.parts.reduce((n, p) => n + p.bytes, 0)
   return (
-    <span className="num" title={a.engine.state === "loaded" && a.engine.vram_bytes ? `Loaded: ${bytes(a.engine.vram_bytes)} on both cards` : "Not loaded: takes nothing now"}>
-      <span className="block">{bytes(size[has])} <span className="text-fg-3">at {has}-bit</span></span>
-      <button type="button" onClick={onBits} aria-label={`16-bit or 8-bit for ${a.id}`} className="rounded-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">{size.exact ? "" : "about "}{bytes(size[other])} at {other}-bit</button>
-      <span className={cn("block", less > 0 ? "text-ok" : "text-fg-3")}>{less > 0 ? "saves" : "adds"} {bytes(Math.abs(less))}</span>
+    <Panel title="Room on card 0" note={room.over ? `${bytes(room.over)} more than the ${bytes(room.total)} set aside, taken from the experts' places` : `${bytes(used)} of ${bytes(room.total)} set aside for adapters, ${bytes(room.free)} free`} signal={room.parts.map((p) => p.id).join()} light="var(--gpu0)">
+      <Rows as="ul" label="Loaded adapters by size" className="flex h-13 gap-0.5 bg-raised">
+        {room.parts.map((p) => (
+          <li key={p.id} title={`${p.id}, ${bytes(p.bytes)}`} style={{ width: `${(p.bytes / all) * 100}%` }} className="grow-in relative min-w-1 overflow-hidden bg-gpu0/25 px-2.5 py-1.5 text-sm">
+            <i aria-hidden="true" className={cn("absolute inset-x-0 bottom-0 h-1 bg-gpu0", working.has(p.id) && "pulse-dot")} />
+            <span className="block truncate font-medium">{p.id}</span><span className="num block truncate text-xs text-fg-2">{bytes(p.bytes)}</span>
+          </li>
+        ))}
+      </Rows>
+    </Panel>
+  )
+}
+
+/** The size now and at the other choice as bars: whether changing it is worth it is seen, not computed. */
+function Sizes({ a, top, onBits }: { a: Adapter; top: number; onBits(): void }) {
+  const size = bitsSizes(a), has = bitsOf(a), one = tableBytes(a) ?? 0, loaded = a.engine.state === "loaded"
+  const bar = (label: string, value: number, now: boolean, about = false) => (
+    <span className="grid grid-cols-[3.25rem_minmax(0,1fr)_5.5rem] items-center gap-2 py-0.5">
+      <span className={now ? "text-fg-2" : "text-fg-3"}>{label}</span>
+      <span className="h-2"><i className={cn("grow-in block h-full min-w-0.5", now ? (loaded ? "bg-gpu0" : "bg-fg-3") : "border border-line-strong")} style={{ width: `${(value / top) * 100}%` }} /></span>
+      <span className={cn("num text-right", now ? "text-fg" : "text-fg-3")}>{about ? "~" : ""}{bytes(value)}</span>
     </span>
+  )
+  const title = loaded && a.engine.vram_bytes ? `Loaded: ${bytes(a.engine.vram_bytes)} on both cards` : "Not loaded: takes nothing now"
+  return (
+    <div className="min-w-0 text-sm" title={title}>
+      <p className="mb-1 text-fg-3">Size on card 0{size || !one ? "" : loaded ? "" : ", once it is loaded"}</p>
+      {size ? <button type="button" onClick={onBits} aria-label={`16-bit or 8-bit for ${a.id}`} className="w-full rounded-sm text-left hover:bg-hover">{(["16", "8"] as const).map((b) => <span key={b} className="block">{bar(`${b}-bit`, size[b], b === has, b !== has && !size.exact)}</span>)}</button>
+        : one ? bar("Now", one, true) : <p>{a.kind === "lora" ? "–" : "Part of the model, takes no table"}</p>}
+    </div>
   )
 }
 

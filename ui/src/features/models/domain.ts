@@ -32,7 +32,7 @@ export interface AliasRow {
   /** Why it cannot be changed, or null. */
   protected: string | null
 }
-export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number }[] }
+export interface AliasesData { aliases: AliasRow[]; base: string | null; r_cap?: number; arena?: { dev: number; total_mib: number; free_mib?: number | null }[] }
 
 export interface Adapter {
   id: string
@@ -85,7 +85,7 @@ export interface Skill {
   name?: string
   description?: string
   source?: { commit?: string; url?: string }
-  files?: unknown[]
+  files?: { path: string; size: number }[]
   pack?: string
   bytes?: number
   skill_md_bytes?: number
@@ -248,6 +248,14 @@ export function bitsSizes(a: Adapter): { 16: number; 8: number; exact: boolean }
   if (!now || !a.rank) return null
   const part = 0.52 + 1 / a.rank
   return bitsOf(a) === "8" ? { 16: now / part, 8: now, exact: false } : { 16: now, 8: now * part, exact: false }
+}
+/** What the loaded adapters take of the memory set aside on card 0, which holds all their tables. `over`: they take more, from the experts' places. */
+export function roomOf(adapters: readonly Adapter[], arena: AliasesData["arena"]): { parts: { id: string; bytes: number }[]; total: number; free: number; over: number } | null {
+  const card = arena?.find((a) => a.dev === 0)
+  if (!card) return null
+  const parts = adapters.flatMap((a) => (a.kind === "lora" && a.engine.state === "loaded" && tableBytes(a) ? [{ id: a.id, bytes: tableBytes(a)! }] : [])).sort((a, b) => b.bytes - a.bytes)
+  const total = card.total_mib * 1048576, used = parts.reduce((n, p) => n + p.bytes, 0), free = typeof card.free_mib === "number" ? card.free_mib * 1048576 : Math.max(0, total - used)
+  return { parts, total, free, over: Math.max(0, used - total) }
 }
 export const percentText = (v: number): string => `${(v * 100).toFixed(v < 0.1 ? 1 : 0)} %`
 export const shortRev = (rev: string | null | undefined): string => (rev ? rev.slice(0, 8) : "–")

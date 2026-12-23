@@ -3,6 +3,7 @@ import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testi
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
+import { EngineProvider } from "@/app/engine"
 import { TooltipProvider } from "@/components/ui/tooltip"
 import ModelsPage from "../index"
 import { streamReply } from "../stream"
@@ -40,7 +41,7 @@ afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 
 function open(path: string) {
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
-  render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
+  render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   return router
 }
 const button = (name: string | RegExp) => screen.getByRole("button", { name }) as HTMLButtonElement
@@ -124,7 +125,7 @@ describe("libraries", () => {
   it("says how full the seats are, and saves a default strength", async () => {
     open("/models/adapters")
     await screen.findByText(/3 of 29 seats used/)
-    expect(screen.getByText("Takes one when used")).toBeTruthy()
+    expect(screen.getByText("Takes a seat when used")).toBeTruthy()
     fireEvent.keyDown(button("Actions for stem"), { key: "Enter" })
     await click(await screen.findByRole("menuitem", { name: "Default strength…" }))
     const dialog = await screen.findByRole("dialog")

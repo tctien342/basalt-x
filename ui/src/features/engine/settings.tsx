@@ -10,12 +10,14 @@ import { cn } from "cn"
 import { api, ApiError } from "@/api/client"
 import type { EngineSetting, EngineSettingsResponse, SettingValue } from "@/api/types"
 import { useEngine, type Frame } from "@/app/engine"
+import { Glider, Swap } from "@/components/motion"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput, Switch } from "@/components/ui/fields"
 import { Empty, ErrorNote, InPanel, Panel, Skeleton } from "@/components/ui/panel"
 import { toast } from "@/components/ui/toast"
 import { before, change, edits, inLargerUnit } from "@/lib/engineSettings"
+import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
 import { helperText, type HelperState } from "./helper"
@@ -44,7 +46,7 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   const query = params.get("q") ?? "", words = query.toLowerCase().split(/\s+/).filter(Boolean), onlyChanged = params.get("changed") === "1"
   const open = (params.get("open") ?? "").split(",").filter(Boolean)
   const set = (key: string, value: string) => setParams((p) => { if (value) p.set(key, value); else p.delete(key); return p }, { replace: true })
-  const narrowed = !!words.length || onlyChanged
+  const narrowed = !!words.length || onlyChanged, wide = useMediaQuery("(min-width: 70rem)")
 
   const feed = usePoll("engine-settings", () => api.control.settings(), { intervalMs: 5000 })
   const helper = usePoll("helper", async () => (await api.helper.state()) as HelperState, { intervalMs: 15_000 })
@@ -123,6 +125,45 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
   }).filter((g) => g.there)
   const toggle = (id: string) => set("open", (open.includes(id) ? open.filter((x) => x !== id) : [...open, id]).join(","))
   const changed = settings.filter((s) => s.hot && s.changed).length
+  const body = (g: (typeof groups)[number]) => {
+    const hot = g.hits.filter((s) => s.hot), cold = g.hits.filter((s) => !s.hot), cards = g.id === "cards", facts = cold.map((s) => <FixedRow key={s.key} s={s} />)
+    return (
+      <>
+        <p className="text-sm text-pretty text-fg-3">{g.line}</p>
+        {hot.length ? (
+          <ul className="divide-y divide-line">
+            {hot.map((s) => (
+              <LiveRow key={s.key} s={s} raw={draft[s.key]} edited={pending.some((e) => e.setting.key === s.key)}
+                error={refused[s.key]} disabled={!live || busy} put={(v) => put(s.key, v)} />
+            ))}
+          </ul>
+        ) : null}
+        {g.extra ? (
+          <InPanel value>
+            {g.id === "helper" ? <HelperPanel /> : g.id === "access" ? <><Tokens /><WebSearch /></> : frame ? <MachineFacts frame={frame} /> : null}
+          </InPanel>
+        ) : null}
+        {!facts.length ? null : cards || narrowed ? (
+          <>
+            {cards ? null : <p className="pt-3 text-sm text-fg-2">Fixed at start</p>}
+            <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
+          </>
+        ) : (
+          <Fold title={<>Fixed at start <span className="num text-fg-3">{cold.length}</span></>}>
+            <p className="text-sm text-pretty text-fg-3">Read from the config when the engine starts. A change needs a restart.</p>
+            <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
+          </Fold>
+        )}
+      </>
+    )
+  }
+  const badge = (g: (typeof groups)[number]) => {
+    const edited = pending.filter((e) => groupOf(e.setting) === g.id).length, off = g.mine.filter((s) => s.hot && s.changed).length
+    return edited ? <Badge tone="warn">{edited} not applied</Badge> : off ? <Badge>{off} changed</Badge> : null
+  }
+  const stateOf = (g: (typeof groups)[number]) => (g.state ? g.state(value) : states[g.id]) || g.line
+  // side by side one group is always open: the last one asked for
+  const at = groups.find((g) => g.id === open.at(-1)) ?? groups[0]
 
   return (
     <Panel title="Settings" note="Changes work at once and are kept after a restart" className={cn(!live && "opacity-60")}>
@@ -135,10 +176,26 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
       </div>
       {none ? <p className="pt-3 text-sm text-pretty text-fg-3">This server cannot change settings while it runs. A newer engine server shows them here.</p>
         : settings.every((s) => !s.hot || s.source === "bridge") ? <p className="pt-3 text-sm text-pretty text-fg-3">The engine's own settings are shown while a model is loaded and awake.</p> : null}
-      {groups.length ? groups.map((g) => {
-        const shownOpen = narrowed || open.includes(g.id), hot = g.hits.filter((s) => s.hot), cold = g.hits.filter((s) => !s.hot)
-        const edited = pending.filter((e) => groupOf(e.setting) === g.id).length, off = g.mine.filter((s) => s.hot && s.changed).length
-        const cards = g.id === "cards", facts = cold.map((s) => <FixedRow key={s.key} s={s} />)
+      {groups.length && wide ? (
+        <div className="-mb-4 grid grid-cols-[19rem_minmax(0,1fr)]">
+          <nav aria-label="Groups of settings" className="relative -ml-2 border-r border-line py-2 pr-2">
+            <Glider className="rounded-md bg-raised before:absolute before:inset-y-2 before:left-0 before:w-0.5 before:bg-ember" />
+            {groups.map((g) => (
+              <button key={g.id} type="button" data-on={!narrowed && g === at ? "" : undefined} aria-current={!narrowed && g === at ? "true" : undefined}
+                onClick={() => setParams((p) => { p.delete("q"); p.delete("changed"); p.set("open", g.id); return p }, { replace: true })}
+                className="relative block w-full rounded-md px-3 py-2 text-left hover:bg-hover">
+                <span className="flex min-h-5 items-center justify-between gap-2"><span className="font-semibold">{g.title}</span>{narrowed && g.hits.length ? <span className="num text-sm text-fg-3">{g.hits.length} found</span> : badge(g)}</span>
+                <span className="num line-clamp-2 text-sm text-pretty text-fg-3 [overflow-wrap:anywhere]">{stateOf(g)}</span>
+              </button>
+            ))}
+          </nav>
+          <div className="min-w-0 pl-6">
+            {narrowed ? groups.map((g) => <section key={g.id} aria-label={g.title} className="border-b border-line py-4 last:border-b-0"><h3 className="text-lg font-semibold">{g.title}</h3>{body(g)}</section>)
+              : <Swap id={at.id} order={groups.indexOf(at)}><section aria-label={at.title} className="py-4"><h3 className="text-lg font-semibold">{at.title}</h3>{body(at)}</section></Swap>}
+          </div>
+        </div>
+      ) : groups.length ? groups.map((g) => {
+        const shownOpen = narrowed || open.includes(g.id)
         return (
           <section key={g.id} aria-label={g.title} className="border-b border-line last:border-b-0">
             <h3>
@@ -147,38 +204,14 @@ export function Settings({ frame, live }: { frame: Frame | null; live: boolean }
                 <IconChevronRight aria-hidden="true" className={cn("size-4 shrink-0 text-fg-3 transition-transform", shownOpen && "rotate-90")} />
                 <span className="min-w-0 flex-1 lg:flex lg:items-baseline lg:gap-4">
                   <span className="block shrink-0 font-semibold lg:w-60">{g.title}</span>
-                  <span className="num block min-w-0 text-sm text-pretty text-fg-2 [overflow-wrap:anywhere]">{(g.state ? g.state(value) : states[g.id]) || g.line}</span>
+                  <span className="num block min-w-0 text-sm text-pretty text-fg-2 [overflow-wrap:anywhere]">{stateOf(g)}</span>
                 </span>
-                {edited ? <Badge tone="warn">{edited} not applied</Badge> : off ? <Badge>{off} changed</Badge> : null}
+                {badge(g)}
               </button>
             </h3>
             {shownOpen ? (
               <div className="unfold"><div className="min-w-0 pb-4 md:pl-7">
-                <p className="text-sm text-pretty text-fg-3">{g.line}</p>
-                {hot.length ? (
-                  <ul className="divide-y divide-line">
-                    {hot.map((s) => (
-                      <LiveRow key={s.key} s={s} raw={draft[s.key]} edited={pending.some((e) => e.setting.key === s.key)}
-                        error={refused[s.key]} disabled={!live || busy} put={(v) => put(s.key, v)} />
-                    ))}
-                  </ul>
-                ) : null}
-                {g.extra ? (
-                  <InPanel value>
-                    {g.id === "helper" ? <HelperPanel /> : g.id === "access" ? <><Tokens /><WebSearch /></> : frame ? <MachineFacts frame={frame} /> : null}
-                  </InPanel>
-                ) : null}
-                {!facts.length ? null : cards || narrowed ? (
-                  <>
-                    {cards ? null : <p className="pt-3 text-sm text-fg-2">Fixed at start</p>}
-                    <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
-                  </>
-                ) : (
-                  <Fold title={<>Fixed at start <span className="num text-fg-3">{cold.length}</span></>}>
-                    <p className="text-sm text-pretty text-fg-3">Read from the config when the engine starts. A change needs a restart.</p>
-                    <ul aria-label={`${g.title}, fixed at start`} className="divide-y divide-line">{facts}</ul>
-                  </Fold>
-                )}
+                {body(g)}
               </div></div>
             ) : null}
           </section>

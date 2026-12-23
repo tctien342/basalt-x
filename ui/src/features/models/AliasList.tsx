@@ -3,21 +3,24 @@ import { Link, useNavigate } from "react-router"
 import { IconStack2 } from "@tabler/icons-react"
 import { cn } from "cn"
 
-import { Rows } from "@/components/motion"
+import { useEngine } from "@/app/engine"
 import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { SearchInput } from "@/components/ui/fields"
 import { Empty, Panel } from "@/components/ui/panel"
+import { ago, fixed } from "@/lib/format"
 import { CopyButton } from "./bits"
 import { groupAliases, matches, ownDisplay, shownWeight, splitName, weightText, type AliasRow, type AliasesData } from "./domain"
+import { Mix } from "./Mix"
+import { layersOf, useOf, type Use } from "./use"
 
 export function AliasList({ data }: { data: AliasesData }) {
-  const [query, setQuery] = useState(""), [showOff, setShowOff] = useState(false)
+  const { frame } = useEngine(), [query, setQuery] = useState(""), [showOff, setShowOff] = useState(false)
   const found = data.aliases.filter((a) => matches(a, query)), { groups, off } = groupAliases(found)
   const offShown = showOff || query.trim() !== ""
   const sections = [...groups, ...(off.length && offShown ? [{ title: "Not served", rows: off }] : [])]
   return (
-    <div className="flex flex-col gap-3">
+    <div className="flex flex-col gap-4">
       <SearchInput label="Search aliases, adapters and purposes" value={query} onChange={(e) => setQuery(e.target.value)} className="max-w-96" />
       {found.length === 0 ? (
         <Panel>
@@ -26,68 +29,55 @@ export function AliasList({ data }: { data: AliasesData }) {
             : <Empty title={`No alias matches “${query.trim()}”`} action={<Button onClick={() => setQuery("")}>Clear search</Button>}>Names, purposes and adapter ids are searched.</Empty>}
         </Panel>
       ) : (
-        <Panel bodyClassName="p-0 pt-0">
-          <table className="w-full table-fixed text-left max-md:block">
-            <thead className="text-sm text-fg-3 max-md:hidden">
-              <tr>
-                <th className="w-[34%] py-2.5 pr-3 pl-4 font-normal lg:w-[31%] xl:w-[27%]">Model</th>
-                <th className="py-2.5 pr-3 font-normal">What it is for</th>
-                <th className="w-[28%] py-2.5 pr-3 font-normal">Made of</th>
-                <th className="w-28 py-2.5 pr-4 font-normal">Status</th>
-              </tr>
-            </thead>
-            {sections.map((g) => (
-              <Rows key={g.title} as="tbody" className="max-md:block">
-                <tr className="border-t border-line first:max-md:border-t-0 max-md:block">
-                  <th colSpan={4} scope="colgroup" className="bg-bg/60 px-4 py-1.5 text-sm font-medium text-fg-2 max-md:block">{g.title} <span className="num font-normal text-fg-3">{g.rows.length}</span></th>
-                </tr>
-                {g.rows.map((a) => <Row key={a.name} a={a} data={data} />)}
-              </Rows>
-            ))}
-          </table>
-          {off.length && !query.trim() ? (
-            <div className="border-t border-line px-2 py-2">
-              <Button variant="ghost" size="sm" aria-expanded={showOff} onClick={() => setShowOff(!showOff)}>{showOff ? "Hide planned and removed" : `Show ${off.length} planned or removed`}</Button>
-            </div>
-          ) : null}
-        </Panel>
+        <>
+          <ul className="grid gap-4 md:grid-cols-[repeat(auto-fill,minmax(21rem,1fr))]">
+            {sections.flatMap((g) => g.rows.map((a) => <Plate key={a.name} a={a} data={data} kind={g.title === "Mixes" || g.title === "Not served" ? "" : g.title} use={useOf(a.name, frame?.slots, frame?.requests)} />))}
+          </ul>
+          {off.length && !query.trim() ? <Button variant="ghost" size="sm" className="self-start" aria-expanded={showOff} onClick={() => setShowOff(!showOff)}>{showOff ? "Hide planned and removed" : `Show ${off.length} planned or removed`}</Button> : null}
+        </>
       )}
     </div>
   )
 }
 
-function Row({ a, data }: { a: AliasRow; data: AliasesData }) {
+const SLOT = ["var(--s0)", "var(--s1)", "var(--s2)", "var(--s3)"]
+
+/** One alias: its slabs, the same from top to bottom in words, and whether it works now. */
+function Plate({ a, data, kind, use }: { a: AliasRow; data: AliasesData; kind: string; use: Use }) {
   const navigate = useNavigate(), to = `/models/aliases/${encodeURIComponent(a.name)}`
   const [stem, short] = splitName(a.name, data.base), display = ownDisplay(a, data.aliases, data.base), purpose = a.purpose || a.about
+  const layers = layersOf(a, (id) => a.effective?.[id] ?? a.weights[id] ?? 1)
   return (
-    <tr onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
-      className="cursor-pointer border-t transition-colors border-line align-top hover:bg-hover max-md:grid max-md:grid-cols-[minmax(0,1fr)_auto] max-md:gap-x-3 max-md:px-4 max-md:py-2.5">
-      <td className="py-2 pr-3 pl-4 max-md:block max-md:p-0">
-        <span className="flex items-start gap-1">
-          <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]"><span className="font-normal text-fg-3">{stem}</span>{short}</Link>
-          <CopyButton text={a.name} label="Copy model id" className="-my-1 opacity-60 hover:opacity-100" />
-        </span>
-        {display ? <span className="block text-sm text-fg-3">{display}</span> : null}
-        {a.generated ? <Badge title={a.generated.why}>Auto generated</Badge> : null}
-      </td>
-      <td className="py-2 pr-3 text-sm text-fg-2 max-md:order-3 max-md:col-span-2 max-md:block max-md:p-0 max-md:pt-1"><span className="line-clamp-2" title={purpose}>{purpose || <span className="text-fg-3">–</span>}</span></td>
-      <td className="py-2 pr-3 max-md:order-4 max-md:col-span-2 max-md:block max-md:p-0 max-md:pt-1.5"><MadeOf a={a} /></td>
-      <td className="py-2 pr-4 text-sm max-md:block max-md:p-0 max-md:text-right"><AliasStatus a={a} /></td>
-    </tr>
-  )
-}
-
-function MadeOf({ a }: { a: AliasRow }) {
-  const adds = [a.instructions ? "instructions" : "", a.skills.length ? `${a.skills.length} ${a.skills.length === 1 ? "skill" : "skills"}` : "", a.looped ? "looped" : ""].filter(Boolean)
-  return (
-    <span className="flex flex-wrap items-center gap-1">
-      {a.adapters.map((id) => {
-        const w = shownWeight(a, id)
-        return <Badge key={id}>{id}{w !== undefined ? <span className="num text-fg">×{weightText(w)}</span> : null}</Badge>
-      })}
-      {a.adapters.length === 0 ? <span className="text-sm text-fg-3">No adapters</span> : null}
-      {adds.length ? <span className={cn("text-sm text-fg-3", a.adapters.length && "ml-0.5")}>+ {adds.join(", ")}</span> : null}
-    </span>
+    <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }} className="mix-plate flex min-w-0 cursor-pointer">
+      <Panel signal={use.slots.map((s) => s.at).join()} light={use.slots.length ? SLOT[use.slots[0].at % 4] : undefined} className="w-full transition-colors hover:bg-hover" bodyClassName="flex flex-col gap-3 pt-3">
+        <div>
+          <div className="flex items-start gap-1">
+            <Link to={to} className="min-w-0 rounded-sm text-lg/6 font-semibold [overflow-wrap:anywhere]"><span className="font-normal text-fg-3">{stem}</span>{short}</Link>
+            <CopyButton text={a.name} label="Copy model id" className="-my-0.5 opacity-60 hover:opacity-100" />
+            <span className="ml-auto shrink-0 pl-2 text-sm"><AliasStatus a={a} /></span>
+          </div>
+          {display || kind ? <p className="text-sm text-fg-3">{[display, kind].filter(Boolean).join(", ")}</p> : null}
+          {a.generated ? <Badge title={a.generated.why}>Auto generated</Badge> : null}
+          <p className="mt-0.5 line-clamp-2 min-h-10 text-sm text-pretty text-fg-2" title={purpose}>{purpose || <span className="text-fg-3">No purpose written</span>}</p>
+        </div>
+        <div className="my-auto flex items-center gap-4">
+          <Mix layers={layers} lights={use.slots.map((s) => SLOT[s.at % 4])} />
+          <ol aria-label="Made of, from the top down" className="min-w-0 flex-1 divide-y divide-line text-sm">
+            {[...layers].reverse().map((l) => {
+              const w = l.kind === "adapter" ? shownWeight(a, l.key) : undefined
+              return <li key={l.key} className={cn("flex justify-between gap-2 py-0.5", l.kind === "adapter" ? "text-fg" : "text-fg-3")}>
+                <span className="min-w-0 [overflow-wrap:anywhere]">{l.kind === "base" ? (a.adapters.length ? "The model" : "The model, no adapters") : l.kind === "adapter" ? l.key : l.kind === "text" ? "Instructions" : `${l.count} ${l.count === 1 ? "skill" : "skills"}`}</span>
+                {l.kind === "base" && a.looped ? <span>looped</span> : w !== undefined ? <span className="num text-fg-2">×{weightText(w)}</span> : null}
+              </li>
+            })}
+          </ol>
+        </div>
+        <p className="num flex flex-wrap gap-x-3 border-t border-line pt-2 text-sm text-fg-3">
+          {use.slots.length ? use.slots.map((s) => <Status key={s.at} live tone={s.reading ? "read" : "ember"} className="text-fg">{s.reading ? "Reading" : "Writing"} in slot {s.at + 1}{s.rate ? <span className="text-fg-3">{fixed(s.rate, 0)} tok/s</span> : null}</Status>)
+            : use.last ? `Last used ${ago(use.last)}, ${use.asked} of the last ${use.of} requests` : use.of ? `Not among the last ${use.of} requests` : "No requests yet"}
+        </p>
+      </Panel>
+    </li>
   )
 }
 
