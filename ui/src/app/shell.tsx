@@ -3,6 +3,8 @@ import { NavLink, Outlet, useLocation } from "react-router"
 import { IconLayoutSidebarLeftCollapse, IconLayoutSidebarLeftExpand, IconSearch } from "@tabler/icons-react"
 import { cn } from "cn"
 
+import { Glider } from "@/components/motion"
+import { watchHidden } from "@/components/motion/clock"
 import { Status } from "@/components/ui/badge"
 import { IconButton } from "@/components/ui/button"
 import { Toaster } from "@/components/ui/toast"
@@ -39,6 +41,7 @@ const isAt = (to: string, path: string) => (to === "/" ? path === "/" : path ===
 function Frame() {
   const [palette, setPalette] = useState(false), { pathname } = useLocation(), engine = useEngine()
   useEffect(watchSystemTheme, [])
+  useEffect(watchHidden, [])
   const here = NAV.find((n) => isAt(n.to, pathname)), state = engineState(engine), rate = engine.frame?.live.state === "generating" ? engine.frame.live.tok_s : null
   useEffect(() => { document.title = here ? `${here.label} · Basalt-X` : "Basalt-X" }, [here])
   const roomy = useMediaQuery("(min-width: 80rem)"), [chosen, setChosen] = useState(getSidebar), open = chosen ?? roomy
@@ -53,12 +56,13 @@ function Frame() {
 
       <aside className={cn("hud m-4 mr-0 hidden shrink-0 flex-col overflow-hidden transition-[width] duration-200 md:flex", open ? "w-52" : "w-15")}>
         <div className={cn("flex items-center gap-2.5 py-3", open ? "h-14 pr-2.5 pl-4" : "flex-col gap-1.5 px-2.5")}><Mark className="size-6 shrink-0" />{open ? <span className="flex-1 text-lg font-semibold tracking-tight">Basalt-X</span> : null}<IconButton label={open ? "Collapse the menu" : "Expand the menu"} aria-expanded={open} onClick={toggle}>{open ? <IconLayoutSidebarLeftCollapse /> : <IconLayoutSidebarLeftExpand />}</IconButton></div>
-        <nav aria-label="Pages" className="flex flex-1 flex-col gap-0.5 px-2.5">
+        <nav aria-label="Pages" className="relative flex flex-1 flex-col gap-0.5 px-2.5">
+          <Glider className="rounded-md bg-raised/80 before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-ember" />
           {NAV.map((n) => {
             const on = n === here
             return (
-              <NavLink key={n.to} to={n.to} aria-label={n.label} title={open ? undefined : n.label}
-                className={cn("relative flex h-9 items-center gap-3 rounded-md px-2.5 font-medium transition-colors [&_svg]:size-5 [&_svg]:shrink-0", on ? "bg-raised/80 text-fg before:absolute before:inset-y-1.5 before:left-0 before:w-0.5 before:bg-ember" : "text-fg-2 hover:bg-hover hover:text-fg")}>
+              <NavLink key={n.to} to={n.to} data-on={on ? "" : undefined} aria-label={n.label} title={open ? undefined : n.label}
+                className={cn("relative flex h-9 items-center gap-3 rounded-md px-2.5 font-medium transition-colors [&_svg]:size-5 [&_svg]:shrink-0", on ? "text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
                 {n.icon}{open ? <span className="flex-1">{n.label}</span> : null}
                 {n.to === "/requests" && active && open ? <span className="num text-sm text-ember" aria-label={`${active} running`}>{active}</span> : null}
               </NavLink>
@@ -91,9 +95,10 @@ function Frame() {
 
       <main id="main" tabIndex={-1} className="relative min-h-0 min-w-0 flex-1 overflow-y-auto outline-none"><Outlet /></main>
 
-      <nav aria-label="Pages" className="grid shrink-0 grid-cols-6 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden">
+      <nav aria-label="Pages" className="relative grid shrink-0 grid-cols-6 border-t border-line bg-surface/95 pb-[env(safe-area-inset-bottom)] md:hidden">
+        <Glider className="before:absolute before:inset-x-4 before:top-0 before:h-0.5 before:bg-ember" />
         {NAV.map((n) => (
-          <NavLink key={n.to} to={n.to} className={cn("flex h-14 flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.label}</NavLink>
+          <NavLink key={n.to} to={n.to} data-on={n === here ? "" : undefined} className={cn("flex h-14 flex-col items-center justify-center gap-0.5 text-xs [&_svg]:size-5.5", n === here ? "font-medium text-fg [&_svg]:text-ember" : "text-fg-3")}>{n.icon}{n.label}</NavLink>
         ))}
       </nav>
 

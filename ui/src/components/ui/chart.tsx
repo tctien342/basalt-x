@@ -1,5 +1,7 @@
-import { useId, useState } from "react"
+import { useId, useLayoutEffect, useRef, useState } from "react"
 import { cn } from "cn"
+
+import { shifted, still } from "@/components/motion/clock"
 
 export interface Series {
   label: string; values: (number | null)[]; color: string
@@ -18,8 +20,25 @@ const niceTop = (v: number) => {
   return (([1, 1.5, 2, 3, 4, 5, 8, 10].find((s) => s * p >= v * 1.05) ?? 10) * p)
 }
 
+/** Lets the lines glide by the places their readings moved on, so that a live chart flows instead of jumping once a second. */
+function useGliding(series: Series[], n: number, stepSeconds: number, on: boolean) {
+  const plane = useRef<SVGSVGElement>(null), before = useRef<(number | null)[][]>([]), going = useRef<{ run: Animation; from: number } | null>(null)
+  useLayoutEffect(() => {
+    const was = before.current, now = before.current = series.map((s) => s.values)
+    if (!on || was.length !== now.length || still()) return
+    const k = Math.max(0, ...now.map((v, i) => (v === was[i] ? 0 : shifted(was[i], v))))
+    if (!k) return
+    const g = going.current, left = g && g.run.playState === "running" ? g.from * (1 - (g.run.effect?.getComputedTiming().progress ?? 1)) : 0
+    const from = Math.min(left + k, 4)
+    g?.run.cancel()
+    going.current = { from, run: plane.current!.animate({ transform: [`translateX(${(from / (n - 1)) * 100}%)`, "none"] }, { duration: Math.min(k * stepSeconds, 2) * 1000, easing: "linear" }) }
+  })
+  return plane
+}
+
 /**
  * Lines over the last seconds, newest at the right. One unit per chart: measures with different scales get a chart each.
+ * It is drawn once from the oldest to the newest; after that, when every reading moved on by a place, the lines glide there.
  * `top` fixes the axis (100 for a percentage), `base` where it begins (0). With `xLabel` the points are not seconds: it names each of them.
  */
 export function TimeChart({ series, format, height = 132, top, base = 0, area = true, label, stepSeconds = 1, xLabel }: {
@@ -34,6 +53,7 @@ export function TimeChart({ series, format, height = 132, top, base = 0, area = 
     s.values.forEach((v, i) => { if (v == null) { pen = pen && !!s.connect; return } d += `${pen ? "L" : "M"}${x(i, s.values.length).toFixed(1)} ${y(v).toFixed(1)}`; pen = true })
     return d
   }
+  const plane = useGliding(series, n, stepSeconds, !xLabel)
   const ago = at === null ? 0 : (n - 1 - at) * stepSeconds
   const dots = (s: Series) => s.values.map((v, i) => (v == null ? "" : `M${x(i, s.values.length).toFixed(1)} ${y(v).toFixed(1)}h0`)).join("")
   return (
@@ -44,6 +64,10 @@ export function TimeChart({ series, format, height = 132, top, base = 0, area = 
           onPointerLeave={() => setAt(null)}>
           <svg role="img" aria-label={label} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
             {[base, mid, max].map((g) => <line key={g} x1="0" x2={W} y1={y(g)} y2={y(g)} stroke="var(--line)" vectorEffect="non-scaling-stroke" />)}
+            {at !== null ? <line x1={x(at, n)} x2={x(at, n)} y1="0" y2={height} stroke="var(--fg-3)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" /> : null}
+          </svg>
+          <div aria-hidden="true" className="draw absolute inset-0 [clip-path:inset(-8px_0)]">
+          <svg ref={plane} viewBox={`0 0 ${W} ${height}`} preserveAspectRatio="none" className="absolute inset-0 size-full overflow-visible">
             {series.map((s, i) => {
               const d = path(s)
               return (
@@ -59,8 +83,8 @@ export function TimeChart({ series, format, height = 132, top, base = 0, area = 
                 </g>
               )
             })}
-            {at !== null ? <line x1={x(at, n)} x2={x(at, n)} y1="0" y2={height} stroke="var(--fg-3)" strokeDasharray="3 3" vectorEffect="non-scaling-stroke" /> : null}
           </svg>
+          </div>
           {at !== null ? (
             <div className={cn("pointer-events-none absolute top-1 z-10 rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs whitespace-nowrap shadow-float", at > n / 2 ? "-translate-x-full" : "")} style={{ left: `calc(${(at / (n - 1)) * 100}% + ${at > n / 2 ? -8 : 8}px)` }}>
               <p className="text-fg-3">{xLabel ? xLabel(at) : ago === 0 ? "Now" : `${ago} s ago`}</p>

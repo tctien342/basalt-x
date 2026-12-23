@@ -57,7 +57,8 @@ the kit. Look at both before writing a page.
 - Real elements: `button`, `a`/`Link`, `label` + `Field`, `table`. Everything works by keyboard, focus is visible, icon buttons have
   a `label`. Touch targets are at least 28 px high, 36 px for main controls.
 - State that someone would want to link or come back to is in the route.
-- Motion only explains change (120-200 ms) and respects reduced motion.
+- Motion tells what happened or what goes on, and comes from the kit (`src/components/motion`, see its README): a panel comes in, rows change
+  place, a number rolls, a frame lights up when its data change. Nothing moves only to look busy; reduced motion and hidden tabs stand still.
 
 ## Code
 - `src/app` shell, routes, engine stream. `src/lib` pure helpers. `src/api` typed client. `src/features/<page>` one folder a page.

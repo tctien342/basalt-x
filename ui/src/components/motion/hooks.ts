@@ -1,0 +1,42 @@
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type RefObject } from "react"
+
+import { nextPlace, still } from "./clock"
+
+/** The style of something with `arrive` or `arrive-plate`: things that come in together do so one after the other. */
+export function useArrival(): CSSProperties {
+  const [i] = useState(nextPlace)
+  return { "--i": i } as CSSProperties
+}
+
+/** Lights the element up once whenever `signal` changes, not when it is first shown. `undefined` = no reading yet. */
+export function usePulse(ref: RefObject<HTMLElement | null>, signal: unknown): void {
+  const seen = useRef(signal), at = useRef(-Infinity)
+  useEffect(() => {
+    const first = seen.current === undefined, same = Object.is(seen.current, signal)
+    seen.current = signal
+    if (first || same || signal === undefined || still() || performance.now() - at.current < 900) return
+    at.current = performance.now()
+    ref.current?.animate({ opacity: [0, 1, 0], offset: [0, 0.18, 1] }, { duration: 1100, easing: "ease-out" })
+  }, [ref, signal])
+}
+
+/** Puts `ref` where the marked (`data-on`) element of its parent is, and lets it glide there afterwards. */
+export function useGlide(ref: RefObject<HTMLElement | null>): void {
+  const placed = useRef(false)
+  const put = useCallback((glide: boolean) => {
+    const me = ref.current!, on = me.parentElement!.querySelector<HTMLElement>("[data-on]")
+    me.style.opacity = on ? "1" : "0"
+    if (!on) return
+    me.style.transition = glide && placed.current ? "" : "none"
+    Object.assign(me.style, { transform: `translate(${on.offsetLeft}px, ${on.offsetTop}px)`, width: `${on.offsetWidth}px`, height: `${on.offsetHeight}px` })
+    if (on.offsetWidth) placed.current = true
+  }, [ref])
+  useLayoutEffect(() => put(true))   // whatever was drawn anew may have moved it
+  useEffect(() => {
+    if (typeof ResizeObserver === "undefined") return
+    let first = true   // it calls once at the beginning
+    const watch = new ResizeObserver(() => { if (first) first = false; else put(false) })
+    watch.observe(ref.current!.parentElement!)
+    return () => watch.disconnect()
+  }, [ref, put])
+}

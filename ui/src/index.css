@@ -1,6 +1,7 @@
 /* The one source of design tokens (see ui/DESIGN.md). Colour means data or state; everything else is neutral. */
 @import "tailwindcss";
 @import "tw-animate-css";
+@import "./components/motion/motion.css";
 
 @font-face { font-family: "Geist"; src: url("/fonts/geist-latin-wght.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
 @font-face { font-family: "Geist Mono"; src: url("/fonts/geist-mono-latin-wght.woff2") format("woff2"); font-weight: 100 900; font-display: swap; }
@@ -114,20 +115,14 @@
   mark { background: color-mix(in oklab, var(--warn) 30%, transparent); color: inherit; border-radius: 2px; }
 }
 @utility num { font-variant-numeric: tabular-nums; }
-@utility pulse-dot { animation: pulse-dot 1.6s ease-in-out infinite; }
-@keyframes pulse-dot { 50% { opacity: 0.55; } }
-
-@media (prefers-reduced-motion: reduce) {
-  *, ::before, ::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
-}
 
 /* The frame of every panel: a glass plate over the 3D picture, with bright corners. Floating things are solid. */
 .hud {
   --tick: linear-gradient(var(--fg-3), var(--fg-3));
   --plate: 82%;
   border: 1px solid color-mix(in oklab, var(--line-strong) 45%, transparent); border-radius: 2px;
-  background: var(--tick) 0 0 / 12px 1px, var(--tick) 0 0 / 1px 12px, var(--tick) 100% 0 / 12px 1px, var(--tick) 100% 0 / 1px 12px,
-    var(--tick) 0 100% / 12px 1px, var(--tick) 0 100% / 1px 12px, var(--tick) 100% 100% / 12px 1px, var(--tick) 100% 100% / 1px 12px,
+  background: var(--tick) 0 0 / var(--corner) 1px, var(--tick) 0 0 / 1px var(--corner), var(--tick) 100% 0 / var(--corner) 1px, var(--tick) 100% 0 / 1px var(--corner),
+    var(--tick) 0 100% / var(--corner) 1px, var(--tick) 0 100% / 1px var(--corner), var(--tick) 100% 100% / var(--corner) 1px, var(--tick) 100% 100% / 1px var(--corner),
     color-mix(in oklab, var(--surface) var(--plate), transparent);
   background-repeat: no-repeat; background-origin: border-box;
 }
