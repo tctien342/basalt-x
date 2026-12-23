@@ -9,8 +9,9 @@ Controls the engine and shows how it is set up. Three views with their own addre
 | `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, setup, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
-(stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows every routed expert: a tile a layer, a small square each (`matrix-draw.ts` paints them on one
-canvas; data and the tiles' geometry are in `matrix.ts`, in whole device pixels). A click or Enter enlarges a layer. It asks
+(stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
+a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. A click or Enter enlarges a layer: a square an
+expert. `matrix-draw.ts` paints either on one canvas; data and geometry are in `matrix.ts`, in whole device pixels. It asks
 `GET /v1/engine/experts` every 2 s, only while the panel is on screen and the tab is shown; a 404 is said in the panel.
 `home` bytes 0 and 1 are the console's Card 0 and Card 1, numbered as in the Memory panel (`nvidia-smi` order): on the
 production machine Card 0 is the RTX 5060 Ti at PCI 04:00.0 and Card 1 the one at 83:00.0, and they are CUDA 0 and 1 as

@@ -1,4 +1,4 @@
-// The expert matrix's data (GET /v1/engine/experts), without React. A cell is one routed expert: a layer a row.
+// The expert matrix's data (GET /v1/engine/experts) and its picture's geometry, without React. A byte is one routed expert: a layer a row.
 import type { ExpertsResponse } from "@/api/types"
 import { int } from "@/lib/format"
 
@@ -10,7 +10,6 @@ export const PLACES = [
   { home: 4, label: "In the file", token: "--matrix-file" },
 ]
 const placeOf = (home: number) => PLACES.find((p) => p.home === home)
-const rank = (home: number) => PLACES.findIndex((p) => p.home === home)
 
 export interface Matrix { layers: number; experts: number; home: Uint8Array; heat: Uint8Array; window: number }
 
@@ -40,17 +39,6 @@ export function tally(m: Matrix, layer?: number): number[] {
   return n
 }
 
-/** Which expert stands in each column, row by row: by number, or each layer grouped by place. */
-export function columns(m: Matrix, byPlace: boolean): Uint16Array {
-  const out = new Uint16Array(m.home.length)
-  for (let l = 0; l < m.layers; l++) {
-    const row = out.subarray(l * m.experts, (l + 1) * m.experts)
-    for (let e = 0; e < m.experts; e++) row[e] = e
-    if (byPlace) row.sort((a, b) => rank(m.home[l * m.experts + a]) - rank(m.home[l * m.experts + b]) || a - b)
-  }
-  return out
-}
-
 /** The cells whose place changed between two readings. */
 export function moved(was: Matrix, now: Matrix): number[] {
   const out: number[] = []
@@ -65,71 +53,130 @@ export function describe(m: Matrix, layer: number, expert: number): string {
   return `Layer ${layer}, expert ${expert}: ${placeOf(m.home[i])?.label ?? "unknown place"}, ${use} in the last ${int(m.window)} s`
 }
 
-/** The picture in words, for a screen reader. */
-export function summary(m: Matrix): string {
-  const n = tally(m), cells = m.home.length
-  const places = PLACES.filter((p) => n[p.home]).map((p) => `${p.label} ${int(n[p.home])} (${Math.round((n[p.home] / cells) * 100)}%)`)
-  const used = m.heat.reduce((sum, h) => sum + (h ? 1 : 0), 0)
-  return `${int(cells)} experts in ${m.layers} layers. ${places.join(", ")}. ${int(used)} used in the last ${int(m.window)} s.`
+const shares = (m: Matrix, layer?: number) => {
+  const n = tally(m, layer), all = layer === undefined ? m.home.length : m.experts
+  return PLACES.filter((p) => n[p.home]).map((p) => `${p.label} ${int(n[p.home])} (${Math.round((n[p.home] / all) * 100)}%)`).join(", ")
 }
 
-/* ---- the picture's geometry: a tile a layer, its experts as small squares. All sizes are whole device pixels ---- */
+export const describeLayer = (m: Matrix, layer: number) => `Layer ${layer}: ${shares(m, layer)}`
 
-export interface Tiles {
-  count: number; perRow: number; cols: number; rows: number
-  size: number; gap: number; tileW: number; tileH: number; stepX: number; stepY: number
-  /** Above a tile (its name) and, below it, the space before the share bar and the bar. */
-  label: number; under: number; bar: number
+/** The picture in words, for a screen reader. */
+export function summary(m: Matrix): string {
+  const used = m.heat.reduce((sum, h) => sum + (h ? 1 : 0), 0)
+  return `${int(m.home.length)} experts in ${m.layers} layers. ${shares(m)}. ${int(used)} used in the last ${int(m.window)} s.`
+}
+
+/* ---- the picture's geometry: a grid of squares, for the whole model or for one layer. All sizes are whole device pixels ---- */
+
+export interface Grid {
+  cols: number; rows: number
+  /** From one square to the next, the gap included. Not whole in the model's grid, which fills the width: its squares differ by a pixel. */
+  step: number; gap: number
+  /** The rows of a line (a narrow screen has the model's layers in several lines) and the space under it. */
+  lineRows: number; between: number
+  /** Above the squares; below them, the space before the bar of shares and the bar. */
+  top: number; under: number; bar: number
   width: number; height: number
 }
 
-/**
- * `count` tiles in `room` CSS pixels of width on a screen `screen` high: the tiles a row that give the largest squares while
- * the whole stays under three quarters of the screen; a phone has two a row, a single tile fills the width.
- */
-export function tiles(count: number, experts: number, room: number, screen: number, dpr: number): Tiles {
-  const cols = 1 << Math.ceil(Math.log2(Math.sqrt(experts))), rows = Math.ceil(experts / cols)
-  const px = (css: number) => Math.max(1, Math.round(css * dpr)), wide = Math.floor(room * dpr)
-  const gap = px(count === 1 ? 2 : 1), label = px(18), under = px(3), bar = px(3), between = px(10), smallest = px(3)
-  const fitW = (n: number) => Math.floor((Math.floor((wide - (n - 1) * between) / n) - (cols - 1) * gap) / cols)
-  const fitH = (n: number, share: number) => Math.floor((Math.floor((screen * dpr * share) / Math.ceil(count / n)) - label - under - bar - between - (rows - 1) * gap) / rows)
-  let perRow = 2, size = fitW(2)
-  if (count === 1) {
-    perRow = 1
-    size = Math.min(fitW(1), Math.max(fitH(1, 0.6), smallest))
-  } else if (room >= 600) {
-    const options = [4, 6, 8, 12, 16]
-    size = 0
-    for (const n of options) {
-      const s = Math.min(fitW(n), fitH(n, 0.75))
-      if (s >= size) { size = s; perRow = n }
-    }
-    if (size < smallest) {      // a low window: as many a row as still show, and let the page scroll
-      perRow = options.filter((n) => fitW(n) >= smallest).at(-1) ?? 4
-      size = fitW(perRow)
-    }
-  }
-  size = Math.max(size, px(2))
-  const tileW = cols * size + (cols - 1) * gap, tileH = rows * size + (rows - 1) * gap
-  // what the squares leave of the width goes between the tiles, up to a point
-  const spread = perRow > 1 ? Math.max(between, Math.min(px(28), Math.floor((wide - perRow * tileW) / (perRow - 1)))) : 0
-  const stepY = label + tileH + under + bar + between
-  return { count, perRow, cols, rows, size, gap, tileW, tileH, stepX: tileW + spread, stepY, label, under, bar,
-    width: perRow * tileW + (perRow - 1) * spread, height: Math.ceil(count / perRow) * stepY - between }
+const lineHeight = (g: Grid) => Math.round(g.lineRows * g.step) + g.between
+
+/** A square, in device pixels. */
+export function square(g: Grid, col: number, row: number) {
+  const x = Math.round(col * g.step), r = row % g.lineRows, y = Math.round(r * g.step)
+  return { x, y: g.top + Math.floor(row / g.lineRows) * lineHeight(g) + y, w: Math.round((col + 1) * g.step) - g.gap - x, h: Math.round((r + 1) * g.step) - g.gap - y }
 }
 
-/** The top left corner of a square: `tile` counts from the first one shown, `slot` is its place inside, row by row. */
-export const spot = (t: Tiles, tile: number, slot: number) => ({
-  x: (tile % t.perRow) * t.stepX + (slot % t.cols) * (t.size + t.gap),
-  y: Math.floor(tile / t.perRow) * t.stepY + t.label + Math.floor(slot / t.cols) * (t.size + t.gap),
-})
+/** The square at a point; a gap belongs to the square before it. */
+export function hit(g: Grid, x: number, y: number): { col: number; row: number } | null {
+  const line = Math.floor((y - g.top) / lineHeight(g)), r = Math.floor((y - g.top - line * lineHeight(g) + 0.5) / g.step)
+  const col = Math.floor((x + 0.5) / g.step), row = line * g.lineRows + r
+  return x < 0 || y < g.top || col >= g.cols || r >= g.lineRows || row >= g.rows ? null : { col, row }
+}
 
-/** What is at a point: a tile, and the square in it (a gap belongs to the square before it; null: the tile's name). */
-export function hit(t: Tiles, x: number, y: number, experts: number): { tile: number; slot: number | null } | null {
-  const col = Math.floor(x / t.stepX), tile = Math.floor(y / t.stepY) * t.perRow + col
-  const inX = x - col * t.stepX, inY = (y % t.stepY) - t.label
-  if (x < 0 || y < 0 || col >= t.perRow || tile >= t.count || inX >= t.tileW || inY >= t.tileH) return null
-  if (inY < 0) return { tile, slot: null }
-  const slot = Math.floor(inY / (t.size + t.gap)) * t.cols + Math.floor(inX / (t.size + t.gap))
-  return slot < experts ? { tile, slot } : null
+/** One layer enlarged: a square an expert, in number order, in `room` CSS pixels of width on a screen `screen` high. */
+export function layerGrid(experts: number, room: number, screen: number, dpr: number): Grid {
+  const cols = 1 << Math.ceil(Math.log2(Math.sqrt(experts))), rows = Math.ceil(experts / cols)
+  const px = (css: number) => Math.max(1, Math.round(css * dpr))
+  const gap = px(2), top = px(18), under = px(3), bar = px(3), between = px(10)
+  const wide = Math.floor((Math.floor(room * dpr) - (cols - 1) * gap) / cols)
+  const high = Math.floor((Math.floor(screen * dpr * 0.6) - top - under - bar - between - (rows - 1) * gap) / rows)
+  const step = Math.max(Math.min(wide, Math.max(high, px(3))), px(2)) + gap
+  return { cols, rows, step, gap, lineRows: rows, between: 0, top, under, bar, width: cols * step - gap, height: top + rows * step - gap + under + bar }
+}
+
+/** The model's grid: two columns a layer, twelve rows (fewer when a layer has fewer experts than that makes squares). */
+const ACROSS = 2, DOWN = 12
+export const cellsOf = (experts: number) => Math.min(experts, ACROSS * DOWN)
+
+/** The whole model over the full width, its layers from left to right; in as many lines as keep a square at 4 CSS pixels. */
+export function modelGrid(layers: number, experts: number, room: number, dpr: number): Grid {
+  const px = (css: number) => Math.max(1, Math.round(css * dpr)), wide = Math.floor(room * dpr), gap = px(1)
+  let lines = 1
+  while (lines < layers && wide / (ACROSS * Math.ceil(layers / lines)) - gap < px(4)) lines++
+  const cols = ACROSS * Math.ceil(layers / lines), lineRows = Math.ceil(cellsOf(experts) / ACROSS), step = (wide + gap) / cols, between = px(22)
+  return { cols, rows: lines * lineRows, step, gap, lineRows, between, top: 0, under: 0, bar: 0, width: wide, height: lines * (Math.round(lineRows * step) + between) }
+}
+
+/** The layer a square of the model's grid belongs to, and the other way round: a layer's top left and bottom right square. */
+export const layerOf = (g: Grid, at: { col: number; row: number }) => Math.floor(at.row / g.lineRows) * (g.cols / ACROSS) + Math.floor(at.col / ACROSS)
+export function cornersOf(g: Grid, layer: number) {
+  const perLine = g.cols / ACROSS, col = (layer % perLine) * ACROSS, row = Math.floor(layer / perLine) * g.lineRows
+  return [{ col, row }, { col: col + ACROSS - 1, row: row + g.lineRows - 1 }]
+}
+
+/** The layers whose number stands under the grid: every eighth, and the last one. */
+export const numbered = (layers: number) => Array.from({ length: layers }, (_, l) => l).filter((l) => l === 0 || l === layers - 1 || (l % 8 === 0 && layers - 1 - l > 2))
+
+/** What each square of a grid shows, row by row: a home byte (NONE: nothing) and a heat byte. `first`: the matrix index of the first one. */
+export interface Squares { home: Uint8Array; heat: Uint8Array; first: number }
+export const NONE = 255
+
+/** How many of `cells` squares each place gets: its share by largest remainder, and one at least when any expert is there. */
+export function divide(counts: number[], cells: number): number[] {
+  const all = counts.reduce((a, b) => a + b, 0), due = counts.map((n) => (n * cells) / all), got = counts.map((n, i) => (n ? Math.max(1, Math.floor(due[i])) : 0))
+  const pick = (from: number[], miss: (i: number) => number) => from.reduce((a, b) => (miss(b) > miss(a) ? b : a))
+  const places = counts.flatMap((n, i) => (n ? [i] : []))
+  for (let left = cells - got.reduce((a, b) => a + b, 0); left !== 0; left -= Math.sign(left)) {
+    if (left > 0) got[pick(places, (i) => due[i] - got[i])]++
+    else {
+      const spare = places.filter((i) => got[i] > 1)
+      if (!spare.length) break                                          // fewer squares than places
+      got[pick(spare, (i) => got[i] - due[i])]--
+    }
+  }
+  return got
+}
+
+/** The model's squares: each layer filled from the bottom, place by place, the busiest experts of a place first; the heat is a square's mean. */
+export function modelSquares(m: Matrix, g: Grid): Squares {
+  const home = new Uint8Array(g.cols * g.rows).fill(NONE), heat = new Uint8Array(home.length), cells = cellsOf(m.experts)
+  const use = PLACES.map(() => new Uint8Array(m.experts))
+  for (let l = 0; l < m.layers; l++) {
+    const n = tally(m, l), counts = PLACES.map((p) => n[p.home]), share = divide(counts, cells), fill = PLACES.map(() => 0)
+    for (let i = l * m.experts; i < (l + 1) * m.experts; i++) {
+      const p = m.home[i] === 4 ? 3 : m.home[i]
+      use[p][fill[p]++] = m.heat[i]
+    }
+    const [{ col }, { row }] = cornersOf(g, l)
+    let cell = 0
+    PLACES.forEach((place, p) => {
+      const sorted = use[p].subarray(0, counts[p]).sort()               // ascending, so read from its end
+      for (let k = 0; k < share[p] && cell < cells; k++, cell++) {
+        const from = Math.floor((k * counts[p]) / share[p]), to = Math.max(from + 1, Math.floor(((k + 1) * counts[p]) / share[p]))
+        let sum = 0
+        for (let e = from; e < to; e++) sum += sorted[counts[p] - 1 - e]
+        const at = (row - Math.floor(cell / ACROSS)) * g.cols + col + (cell % ACROSS)
+        home[at] = place.home
+        heat[at] = Math.round(sum / (to - from))
+      }
+    })
+  }
+  return { home, heat, first: 0 }
+}
+
+/** One layer's squares: its experts by number. */
+export const layerSquares = (m: Matrix, layer: number): Squares => {
+  const first = layer * m.experts
+  return { home: m.home.subarray(first, first + m.experts), heat: m.heat.subarray(first, first + m.experts), first }
 }
