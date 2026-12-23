@@ -32,7 +32,7 @@ bool prompt_first_windows(Slots& slots, Halted halted, Ready ready, Next next) {
         bool first = false;
         for (size_t b = 0; b < slots.size(); ++b) {
             const auto& s = slots[b];
-            first = first || (newly_admitted[b] && s.active && s.produced < std::min<int64_t>(s.max_new, 16));
+            first = first || (newly_admitted[b] && s.active && !s.held && s.produced < std::min<int64_t>(s.max_new, 16));
         }
         if (!first || !ready()) return true;
         if (!next()) return false;

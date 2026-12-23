@@ -1,0 +1,121 @@
+"""The server's own work on the engine (facts, answers for scripts, test reports) that gives way to the owner's requests.
+
+A task makes its call inside `Background.call(cancel)` and sends the call's `id` in the header HEADER; the id names a call of this
+process, so no client can pass for one. While a request of the owner runs (`begin` .. `end`), and GO_ON_S after the last one, every call
+is held: its batch slot sits out the engine's rounds with all its state (BHOLD), a prompt read gives way (BYIELD), one that has not begun
+waits. Then it goes on from the same token. `cancel` is set, and the task asks again later, when the owner needs the slot (the newest
+first), after HELD_S, before a sleep, an unload or a change of the adapters, for another model, and on an engine that cannot hold."""
+from __future__ import annotations
+
+import contextlib
+import secrets
+import threading
+import time
+
+from serve.engine.errors import EngineDied
+
+HEADER = "x-basalt-background"
+AT_ONCE = 3             # calls side by side: the engine has four places, one stays the owner's
+GO_ON_S = 1.0           # after the owner's last request: a tool call later an agent's next one is there
+HELD_S = 1800.0
+PAUSED = "paused, a request is running"
+GENERATES = {"/v1/chat/completions", "/v1/messages", "/v1/responses", "/v1/completions", "/api/v1/generate", "/api/extra/generate/stream"}
+
+
+class Call:
+    def __init__(self, hub, cancel: threading.Event):
+        self.hub, self.cancel, self.id = hub, cancel, secrets.token_hex(8)
+        self.svc = None                 # the model that answers it, once the request is there
+        self.since = None               # held since
+        self.in_slot = False
+        self.turn = lambda: None        # the engine's: looks at `waits` and `cancel` again at once
+
+    def holdable(self) -> bool:
+        return self.svc is not None and getattr(self.svc.engine, "can_hold", False) is True
+
+    def waits(self) -> bool:
+        """Whether it must stand still now; it is dropped when it has for too long."""
+        now = self.hub.clock()
+        if not self.hub.busy():
+            self.since = None
+            return False
+        self.since = self.since or now
+        if now - self.since >= HELD_S:
+            self.cancel.set()
+        return True
+
+    def look(self) -> None:
+        with contextlib.suppress(EngineDied):       # the call hears of it by itself
+            self.turn()
+
+    def drop(self) -> None:
+        self.cancel.set()
+        self.look()
+
+
+class Background:
+    def __init__(self, clock=time.monotonic):
+        self.clock, self.lock, self.calls = clock, threading.Lock(), {}         # {id: Call}, the oldest first
+        self.places = threading.Semaphore(AT_ONCE)
+        self.owners, self.ended = 0, float("-inf")
+
+    @contextlib.contextmanager
+    def call(self, cancel: threading.Event):
+        with self.lock:
+            call = next((c for c in self.calls.values() if c.cancel is cancel), None)
+            if (mine := call is None):              # else a block of the same call around this one
+                call = Call(self, cancel)
+                self.calls[call.id] = call
+        try:
+            yield call
+        finally:
+            if mine:
+                with self.lock:
+                    self.calls.pop(call.id, None)
+
+    def of(self, ident: str | None, svc) -> Call | None:
+        """The call that a request to `svc` belongs to, None for a request of the owner."""
+        call = self.calls.get(ident or "")
+        if call is not None:
+            call.svc = svc
+        return call
+
+    def _all(self) -> list[Call]:
+        with self.lock:
+            return list(self.calls.values())
+
+    def busy(self) -> bool:
+        return self.owners > 0 or self.clock() - self.ended < GO_ON_S
+
+    def begin(self, svc) -> None:
+        """A request of the owner to `svc` is there: every call stands still before it is read."""
+        with self.lock:
+            self.owners += 1
+        for call in self._all():
+            if call.svc is svc:
+                call.look()
+            elif call.svc is not None:          # its model may have to go for this one
+                call.drop()
+
+    def end(self) -> None:
+        with self.lock:
+            self.owners, self.ended = self.owners - 1, self.clock()
+
+    def give_way(self) -> None:
+        """The calls that cannot be held."""
+        for call in self._all():
+            if not call.holdable():
+                call.cancel.set()
+
+    def drop_held(self, wait_s: float = 3.0) -> None:
+        """Before something that a held call must not outlive: they are gone when this returns, or on their way."""
+        held = [c for c in self._all() if c.since is not None]
+        for call in held:
+            call.drop()
+        until = time.monotonic() + wait_s
+        while held and time.monotonic() < until and any(c.id in self.calls for c in held):
+            time.sleep(0.02)
+
+    def held(self, cancels) -> bool:
+        """Whether a call with one of these `cancel` events stands still."""
+        return any(c.since is not None and c.cancel in cancels for c in self._all())

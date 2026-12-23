@@ -10,6 +10,7 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
+from serve.background import Background
 from serve import curator, dream, helper
 from serve.api import helper as api
 from serve.engine import lora_writer
@@ -271,7 +272,7 @@ class Private(Base):
         port, schema = httpd.server_address[1], {"type": "object"}
         dream.http_ask("127.0.0.1", port, svc.model, effort="high", max_tokens=2000)(words, schema, threading.Event())                   # curator, dream, adapters, aliases
         self.assertEqual((len(engine.requests), inside()), (2, []))
-        ev.Caller(mock.MagicMock(), "127.0.0.1", port)(svc.model, words, threading.Event(), effort="low", max_tokens=2000, schema=schema)  # knowledge, training rows and questions
+        ev.Caller(Background(), "127.0.0.1", port)(svc.model, words, threading.Event(), effort="low", max_tokens=2000, schema=schema)  # knowledge, training rows and questions
         self.assertEqual((len(engine.requests), inside()), (3, []))
         self.replies = ["{}"]
         self.choose("train-rows").outside().ask(max_tokens=9, temperature=0)(words, schema, threading.Event())

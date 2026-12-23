@@ -17,6 +17,7 @@ from serve.knowledge import dataset as ds
 from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
 from serve.train.manager import Conflict
+from serve.background import PAUSED
 from serve.train.runner import AT_ONCE, Cancelled
 from serve.train.store import Invalid
 
@@ -138,7 +139,8 @@ class Writer:
         """What it does with this source now, None when nothing."""
         doing = self.doing
         if doing and doing["id"] == doc["id"]:
-            return {k: doing[k] for k in ("step", "done", "total", "facts", "why")}
+            paused = {"why": PAUSED} if self.train.runner.background.held(doing["calls"]) else {}
+            return {**{k: doing[k] for k in ("step", "done", "total", "facts", "why")}, **paused}
         return {"step": "facts", "done": 0, "total": 0, "facts": 0, "why": "waiting for its turn"} if doc["id"] in self.asked else None
 
     # -- whose turn --
@@ -240,7 +242,7 @@ class Writer:
             doing["stop"].wait(AWAY_S)
 
     def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int, alias: str | None = None) -> str:
-        """One answer of the engine here, from any thread, AT_ONCE at a time: asked again when a request of the owner dropped it."""
+        """One answer of the engine here, from any thread, AT_ONCE at a time: a request of the owner holds it; asked again when it was dropped."""
         with self.doing["places"][HERE]:
             return self._engine(alias or self.train.writer_alias(), prompt, schema, temperature, max_tokens)
 
@@ -248,7 +250,7 @@ class Writer:
         doing, runner = self.doing, self.train.runner
         while True:
             cancel = threading.Event()
-            with runner.call(cancel):                   # from here on a request of the owner sets it
+            with runner.call(cancel):                   # from here on a request of the owner is seen
                 with runner.lock:                       # the queue starts no job between this look and the call
                     why = self._why_not(doing["asap"], own=bool(self.train.sent))
                     if why:

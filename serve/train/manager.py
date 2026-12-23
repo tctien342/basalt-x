@@ -63,7 +63,7 @@ class TrainCenter:
         self.call = ev.Caller(self.runner, host, port, key)
         helper = helper or Helper()
         self.jobs = {key: helper.job(key, self.writer_alias) for key in ("train-rows", "train-prompts")}
-        self.places, self.sent = threading.Semaphore(AT_ONCE), set()    # for the engine's calls of the writer and the scripts together, and the cancel events of those that are there
+        self.places, self.sent = self.runner.background.places, set()    # for the server's own calls of the engine together, and the cancel events of those that are there
         self.scripts = prepare.Scripts(os.path.join(cfg["path"], "scripts"), sandbox, clock)     # the owner's, for these rows and the knowledge sources'
         self.scripts.takers["lora"], self.scripts.asker = self, Asker(self, helper, os.path.join(cfg["path"], "scripts", "answers.sqlite"))
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving

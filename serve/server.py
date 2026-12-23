@@ -559,6 +559,7 @@ def lora_library_of(a, cfg: dict, svc, engine, skills=None):
         cache=Path(cfg["log"]).parent / "lora",
         pack=lambda: lora_audit.Pack(a.model, Path(cfg["log"]).parent / "lora" / "pack-norms.json"),
         engine_args=cfg.get("args"), skills=skills, files=cfg.get("lora_files"))
+    lib.background = svc.background
     lib.packs = packs_of(lib, a.model)
     lib.writer = lora_writer_of(a, svc, lib, host, skills)
     lib.start_checks()

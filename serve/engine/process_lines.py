@@ -12,6 +12,8 @@ from serve.util.console import tagged
 from serve.util.loglevel import STAMP_FORMAT
 from serve.engine.progress import server_line
 
+_WAKE = object()        # in a line queue: no line, its reader looks at its events again
+
 
 def conversation_facts(line: str) -> dict:
     """The facts of a `CONV` line (`CONV parked=N bytes=N evictions=N refused=N[ restored=N restored_ms=X][ disk_*]`): the

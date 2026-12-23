@@ -129,6 +129,7 @@ bool SessionRuntime::next_batch_window() {
             end_slot(b, "cancel");
             continue;
         }
+        if (sl.held) continue;   // only a BGO brings it back
         if (!swap_in(b)) break;
     }
     std::vector<uint8_t> was = std::move(pool_ready_);
@@ -140,7 +141,7 @@ bool SessionRuntime::next_batch_window() {
             continue;
         }
         const BSlot& sl = bs[(size_t) b];
-        if (!sl.active) continue;
+        if (!sl.active || sl.held) continue;
         if (sl.swapped) {
             pool_ready_[(size_t) b] = 0;
             continue;

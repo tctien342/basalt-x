@@ -8,7 +8,7 @@ import time
 from serve.api.logprobs import AFFINITY_KEY, DONE_KEY, LPIDS_KEY, parse_line as logprob_line, token as logprob_token
 from serve.engine.errors import EngineDied
 from serve.engine.lora import check_mask
-from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE
+from serve.engine.process_control import DeadlinePassed, ProgressDeadline, ProgressPump, _NO_LINE, _WAKE
 from serve.prompt import PromptText, room_error
 
 
@@ -19,13 +19,16 @@ class EngineBatch:
     """ProcessEngine's batched generation."""
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False):
+                         pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
-        goes to the engine once, as a text it tokenizes or as ids, and every run of the request names it by handle."""
+        goes to the engine once, as a text it tokenizes or as ids, and every run of the request names it by handle.
+        `background` (serve/background.py): a call of the server's own, which stands still while a request of the owner runs."""
         if not self.alive():
             raise EngineDied("the engine is unavailable; this request was not sent")
+        if background is not None and not (yield from self._stand_still(background, cancel)):
+            return
         self.progress = None
         self._reset_read()
         self._reset_windows()
@@ -38,18 +41,41 @@ class EngineBatch:
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
                      **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
                      **({"loop": True} if loop else {}), **({"rope": True} if rope else {})}
+            if background is not None:
+                extra["background"] = background
+                self.backgrounds.append(background)
             if self._pipelined(sampling, max_new, embeddings, session, loop or rope or packs):
                 if (yield from self._generate_pipelined(held, n, sampling, cancel, ucen=ucen, lora=lora, lweights=lweights)):
                     return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
                                               pin_session=pin_session, stamps=stamps, **extra)
         finally:
+            if background in self.backgrounds:
+                self.backgrounds.remove(background)
             if held["gen"] == self.gen and self.alive():
                 try:
                     self._send(f"PFREE {held['handle']}")       # the engine drops the held prompt
                 except EngineDied:
                     pass
             self._forget_dispatch()     # done, failed or given up: this thread runs no native command
+
+    def _stand_still(self, background, cancel):
+        """Waits, with heartbeats, while a request of the owner runs; False when the call was dropped or its consumer left."""
+        beat = time.monotonic()
+        while not cancel.is_set() and not background.cancel.is_set():
+            if not background.waits():
+                return True
+            time.sleep(0.05)
+            if time.monotonic() - beat >= 10.0:
+                beat = time.monotonic()
+                yield None
+        return False
+
+    def _drop_background(self) -> None:
+        """The owner needs a slot (slot_cv held): the newest call of the server's own gives its one up, one at a time."""
+        there = [b for b in self.backgrounds if b.in_slot]
+        if there and not any(b.cancel.is_set() for b in there):
+            there[-1].drop()
 
     def _pipelined(self, sampling, max_new, embeddings, session, loop) -> bool:
         """Whether a request goes through the pipeline: a decision (one token, `lpids`, no picture, no session, no loop) on an
@@ -124,7 +150,7 @@ class EngineBatch:
             self._release_control(pipe=True)
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False):
+                          pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False, background=None):
         from serve.engine.lora import lweights_word, packs_word
         adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + lweights_word(lweights) + packs_word(packs) \
             + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "")
@@ -363,6 +389,8 @@ class EngineBatch:
                                             self.slot_cv.notify_all()
                                             break
                                     slot = None
+                                    if background is None and all(self.slot_busy):
+                                        self._drop_background()
                                     if holding:
                                         # never wait for a slot holding the control lines: a read that gave way
                                         # waits in its slot for them, and only its end frees that slot
@@ -398,6 +426,8 @@ class EngineBatch:
                             holding = False
                             with self.slot_cv:
                                 ctl_epoch = self.ctl_epoch
+                            if background is not None and not (yield from self._stand_still(background, cancel)):
+                                return
                             ok = yield from self._take_control(cancel, size(), after_epoch=ctl_epoch)
                             if not ok:
                                 return
@@ -450,10 +480,12 @@ class EngineBatch:
 
                         def ask_yield():    # a shorter request waits: the read gives way at its next chunk boundary
                             nonlocal asked
-                            if (not asked and can_yield() and yields < self.YIELDS_MAX and
-                                    self._shorter_waiting(size())):
-                                self._send(f"BYIELD {slot}")
+                            if (not asked and can_yield() and (yields < self.YIELDS_MAX and self._shorter_waiting(size()) or
+                                                               background is not None and background.waits())):
                                 asked = True
+                                self._send(f"BYIELD {slot}")
+                        if background is not None:
+                            background.turn = ask_yield
                         for x in self._control(cancel, pending.append, idle=ask_yield, prompt_len=size()):
                             if pending:
                                 sync_resume(admit0)
@@ -471,6 +503,8 @@ class EngineBatch:
                             if stamped:                         # it waits again: not admitted yet
                                 stamps.pop("admitted", None)
                             with self.slot_cv:
+                                if background is None:
+                                    self._drop_background()     # what it holds may be the room
                                 self.admission.room_refused(place, ask_ends)
                                 self.slot_busy[slot] = False
                                 self.slot_cv.notify_all()
@@ -495,6 +529,8 @@ class EngineBatch:
                                 handle, _ = self._hold_prompt(ids, embeddings, **self._mark_arg(sampling))
                                 held["handle"] = handle
                             continue
+                        if background is not None:
+                            background.in_slot = True
                         with self.slot_cv:
                             self.claim_slot(slot, session, affinity)
                             self._hold(slot, 0)                 # accepted: the slot no longer holds the old conversation
@@ -532,7 +568,27 @@ class EngineBatch:
                 clock = ProgressDeadline(self.silence_s)
                 pump = ProgressPump(q, clock, lambda: getattr(self, "batch_progress", 0.0))
                 beat = time.monotonic()
+                still = False
+
+                def turn():         # from the owner's thread, before its request goes to the engine, and from this one
+                    nonlocal still
+                    with self.slot_cv:
+                        if background.turn is turn and not stop_sent and background.waits() != still:
+                            still = not still
+                            self._send(f"{'BHOLD' if still else 'BGO'} {slot}")
+                    q.put(_WAKE)
+                if background is not None:
+                    background.turn = turn
                 while True:
+                    if background is not None:
+                        if background.cancel.is_set() and not stop_sent:
+                            cancel.set()
+                            self._send(f"BSTOP {slot}")     # at once: the owner may wait for the slot
+                            stop_sent = True
+                        elif background.waits() != still:
+                            turn()
+                        if still:
+                            clock.advance()                 # its silence is no fault of the engine
                     if not stop_sent and not going_solo and stop_soon is not None and stop_soon.is_set():
                         self._send(f"BSTOP {slot}")             # the windows under way still come, then BDONE
                         stop_sent = True
@@ -541,7 +597,7 @@ class EngineBatch:
                     except DeadlinePassed:
                         phase = "none"
                         raise self._batch_timeout(proc, f"the engine stopped answering batch slot {slot}")
-                    if line is _NO_LINE:               # no line within the wait: heartbeat/cancel only
+                    if line is _NO_LINE or line is _WAKE:      # no line within the wait: heartbeat/cancel only
                         if cancel.is_set() and not stop_sent:
                             self._send(f"BSTOP {slot}")
                             stop_sent = True
@@ -578,6 +634,9 @@ class EngineBatch:
                             going_solo = True
                     elif line.startswith("BDONE "):
                         phase = "none"
+                        if background is not None:
+                            with self.slot_cv:              # the slot may be another request's from here on
+                                background.turn = lambda: None
                         f = line.split()
                         self._note_bdone(slot, f)
                         self._bdone_last(f)
@@ -608,6 +667,9 @@ class EngineBatch:
                         return
         finally:
             # consumer left early or errored: keep engine and server in step
+            if background is not None:
+                with self.slot_cv:
+                    background.turn = lambda: None
             try:
                 if phase in ("solo", "admit") and (self.gen != born or not self.alive()):
                     phase = "none"                      # engine gone: nothing to drain
