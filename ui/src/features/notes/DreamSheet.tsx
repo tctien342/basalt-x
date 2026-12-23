@@ -7,6 +7,7 @@ import { Badge, Status } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Confirm, Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Skeleton } from "@/components/ui/panel"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { duration, int, isNum } from "@/lib/format"
 import { message, useLoad } from "./data"
 import { changes, counts, dateTime, nextRun, plural, runEpoch, runResult, total } from "./model"
@@ -42,12 +43,13 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
   const next = nextRun(dream)
 
   return (
-    <Sheet open={open} onOpenChange={(o) => { if (!o) setSaid(null); onOpenChange(o) }} title="Dream" description="While the engine is idle at night, the model tidies the notes: merges duplicates, rewrites, moves them to the right project." className="max-w-140">
+    <Sheet open={open} onOpenChange={(o) => { if (!o) setSaid(null); onOpenChange(o) }} title="Dream" description="At night a model tidies the notes: it merges duplicates, rewrites, moves them to the right project." className="max-w-140">
       <p className="flex flex-wrap items-center gap-x-3">
         <Status tone={dream.active ? "ember" : "neutral"} live={dream.active} className="font-medium">{dream.active ? "Running" : "Idle"}</Status>
         <span className="text-fg-2">{dream.active ? [dream.step, isNum(dream.started) ? `since ${dateTime(dream.started)}` : ""].filter(Boolean).join(", ") : next ? `Next run ${next}` : ""}</span>
       </p>
-      <p className="mt-1 text-sm text-fg-3">Runs between {dream.window?.replace("-", " and ") ?? "–"} ({dream.tz ?? "local time"}) after {int(dream.idle_min)} minutes without requests.</p>
+      <p className="mt-1 text-sm text-fg-3">Runs between {dream.window?.replace("-", " and ") ?? "–"} ({dream.tz ?? "local time"}) after {int(dream.idle_min)} minutes without requests; the helper does not wait for the engine.</p>
+      <WhoDoes jobs={["notes-dream"]} />
       <div className="mt-3 flex gap-2">
         {dream.active ? <Button autoFocus variant="danger" onClick={() => void cancel()} disabled={busy}>Cancel run</Button> : <Button autoFocus onClick={() => void run()} disabled={busy}>Run now</Button>}
       </div>

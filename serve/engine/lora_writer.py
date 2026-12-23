@@ -7,7 +7,8 @@ only a short plain text without links comes back. A generated alias is held to a
 alias validation (up to REPAIRS corrections), created `testing` (hidden) with `generated` = {at, why, request}, tried with
 TESTS prompts and deleted again if a reply is empty, garbage or a repetition loop. It never replaces an alias.
 
-`ask_about(messages, schema, cancel)` and `ask_design(...)` are serve.dream.http_ask calls on the base alias; `free(owner)` says
+`ask_about(messages, schema, cancel)` and `ask_design(...)` are serve.dream.http_ask calls on the base alias or the one the owner chose;
+when `jobs` (serve.helper.Job by "lora-about", "lora-alias") name the helper, it is asked first and needs no free engine; `free(owner)` says
 why the model is not free now (None: it is; `owner` = the owner asked for this work, so the quiet flag does not hold it);
 `ready()` whether the engine is loaded and awake. All are parameters, so the flows run on the real library with a fake model
 (serve/tests/test_lora_writer.py). The generation job is in memory: a restart forgets it, not the alias it made."""
@@ -104,9 +105,10 @@ def _reply(answer) -> dict:
 
 class Writer:
     def __init__(self, lib, ask_about, ask_design, *, free=lambda owner=False: None, ready=lambda: True, card=fetch_card,
-                 skills=None, clock=time.monotonic, poll_s: float = 2.0):
+                 skills=None, jobs=None, clock=time.monotonic, poll_s: float = 2.0):
         self.lib, self.ask_about, self.ask_design = lib, ask_about, ask_design
         self.free, self.ready, self.card, self.skills, self.clock, self.poll_s = free, ready, card, skills, clock, poll_s
+        self.jobs = jobs or {}
         self.halt, self.cancel = threading.Event(), threading.Event()
         self._lock = threading.Lock()
         self._queue: dict[str, bool] = {}          # adapter id -> the owner asked (an about text is written over)
@@ -122,27 +124,34 @@ class Writer:
             if self.halt.wait(self.poll_s) or self.clock() > until:
                 raise RuntimeError("the model was not free for 30 minutes")
 
-    def _ask(self, ask, messages, schema, owner: bool) -> dict:
-        self._wait_free(owner)
-        return _reply(ask(messages, schema, self.cancel))
+    def _by(self, key: str, work, ask, max_tokens: int, temperature: float, wait: bool | None):
+        """`work(ask)` with the helper when it is chosen for the job `key`, else, and when that fails, with `ask` once the engine is
+        free (`wait`: as `owner` of `_wait_free`; None: at once)."""
+        def ours():
+            def patient(*a):
+                if wait is not None:
+                    self._wait_free(wait)
+                return ask(*a)
+            return work(patient)
+        return self.jobs[key].do(lambda e: work(e.ask(max_tokens=max_tokens, temperature=temperature)), ours) if key in self.jobs else ours()
 
     # -- about texts --
     def about_of(self, repo: str, sha: str, sub: str = "") -> str:
         """For the add flow, at once: the about text from the card, "" when there is no card or no usable reply."""
         try:
-            return self._about(repo, sha, sub, "")
+            return self._about(repo, sha, sub, "", None)
         except (OSError, ValueError, RuntimeError):
             return ""
 
-    def _about(self, repo: str, sha: str, sub: str, changes: str) -> str:
+    def _about(self, repo: str, sha: str, sub: str, changes: str, wait: bool | None) -> str:
         card = ll.skills_mod.strip_frontmatter(self.card(repo, sha, sub) or "").strip()
         if not card:
             return ""
         mark = secrets.token_hex(8)
         lines = [f"Repository: {repo}", *([f"The adapter changes: {changes}"] if changes else []),
                  f"<<card {mark}>>", card[:CARD_CHARS].replace(mark, ""), f"<<end of card {mark}>>"]
-        got = _reply(self.ask_about([{"role": "system", "content": ABOUT_RULES}, {"role": "user", "content": "\n".join(lines)}],
-                                    ABOUT_SCHEMA, self.cancel))
+        messages = [{"role": "system", "content": ABOUT_RULES}, {"role": "user", "content": "\n".join(lines)}]
+        got = self._by("lora-about", lambda ask: _reply(ask(messages, ABOUT_SCHEMA, self.cancel)), self.ask_about, 400, 0.3, wait)
         return plain(got.get("about"), ABOUT_CHARS)
 
     def _missing(self) -> list[str]:
@@ -216,8 +225,7 @@ class Writer:
             if again:
                 raise RuntimeError("it is not from Hugging Face, so it has no model card")
             return
-        self._wait_free(again)
-        about = self._about(src.get("repo"), src.get("revision"), src.get("subfolder") or "", ll.changes_text({**e, **facts}))
+        about = self._about(src.get("repo"), src.get("revision"), src.get("subfolder") or "", ll.changes_text({**e, **facts}), again)
         if not about:
             raise RuntimeError("no model card at the pinned commit, or the model gave no text")
         self._put(ident, lambda t: t.update(about=about) if again or not t.get("about") else None)
@@ -316,18 +324,7 @@ class Writer:
                           "Taken names: " + ", ".join(reg["aliases"])])
         messages = [{"role": "system", "content": DESIGN_RULES}, {"role": "user", "content": user}]
         schema = design_schema([a["id"] for a in adapters], [s["id"] for s in skills])
-        for attempt in range(REPAIRS + 1):
-            self._step(job, "designing the alias" if not attempt else f"correcting it ({attempt} of {REPAIRS})")
-            self._wait_free(True)
-            answer = self.ask_design(messages, schema, self.cancel)
-            content = answer.get("content") if isinstance(answer, dict) else answer
-            spec, tests, why, errors, warnings = self._check(content, stem)
-            if not errors:
-                break
-            if attempt == REPAIRS:
-                raise RuntimeError(f"still not valid after {REPAIRS} corrections: {'; '.join(errors)}")
-            messages += [{"role": "assistant", "content": content or ""},
-                         {"role": "user", "content": "The server refused it: " + "; ".join(errors) + ". Reply with the corrected JSON object."}]
+        spec, tests, why, warnings = self._by("lora-alias", lambda ask: self._design(job, ask, messages, schema, stem), self.ask_design, 8192, 0.6, True)
         name = spec["name"]
         self._step(job, f"creating {name} as a testing alias")
         until = self.clock() + BUSY_WAIT_S
@@ -347,6 +344,20 @@ class Writer:
             with self._lock:
                 job["alias"] = None
             raise
+
+    def _design(self, job: dict, ask, messages: list[dict], schema: dict, stem: str) -> tuple[dict, list[str], str, list[str]]:
+        """(alias spec, test prompts, why, warnings) of a design the library accepts, after up to REPAIRS corrections."""
+        messages = list(messages)
+        for attempt in range(REPAIRS + 1):
+            self._step(job, "designing the alias" if not attempt else f"correcting it ({attempt} of {REPAIRS})")
+            answer = ask(messages, schema, self.cancel)
+            content = answer.get("content") if isinstance(answer, dict) else answer
+            spec, tests, why, errors, warnings = self._check(content, stem)
+            if not errors:
+                return spec, tests, why, warnings
+            messages += [{"role": "assistant", "content": content or ""},
+                         {"role": "user", "content": "The server refused it: " + "; ".join(errors) + ". Reply with the corrected JSON object."}]
+        raise RuntimeError(f"still not valid after {REPAIRS} corrections: {'; '.join(errors)}")
 
     def _check(self, content, stem: str) -> tuple[dict, list[str], str, list[str], list[str]]:
         """(alias spec, test prompts, why, errors, warnings) of one reply."""

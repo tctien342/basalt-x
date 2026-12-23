@@ -124,11 +124,13 @@ export const url = {
     setAlias: () => "/v1/ple/aliases/set",
   },
 
+  /** The helper model and who does which small job (serve/helper.py). */
+  helper: (verb: "" | "look" | "try" = "") => `/v1/helper${verb && `/${verb}`}`,
+
   /** Documentation and files the server keeps up to date (serve/knowledge). */
   knowledge: {
     overview: () => "/v1/knowledge",
     look: () => "/v1/knowledge/look",
-    models: (verb: "" | "look" | "try") => `/v1/knowledge/models${verb && `/${verb}`}`,
     sources: () => "/v1/knowledge/sources",
     source: (id: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}`,
     act: (id: string, verb: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}/${verb}`,

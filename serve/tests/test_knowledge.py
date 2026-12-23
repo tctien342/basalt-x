@@ -11,8 +11,9 @@ import unittest
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from unittest import mock
 
+from serve import helper
 from serve.knowledge import center as kc
-from serve.knowledge import corpus, listing, models, pages, web, writer
+from serve.knowledge import corpus, listing, pages, web, writer
 from serve.tests import test_ple_packs
 from serve.tests.test_thinking_batch import service as helper_service
 from serve.tests.test_train import Base, until
@@ -727,7 +728,8 @@ class Written(Base):
             self.addCleanup(patch.stop)
         self.calls, self.hold, self.running, self.most = [], None, 0, 0
         self.center.call = self.answer
-        self.know = kc.KnowledgeCenter(os.path.join(self.tmp, "knowledge"), web=Site().web, train=self.center)
+        self.helper = helper.Helper()
+        self.know = kc.KnowledgeCenter(os.path.join(self.tmp, "knowledge"), web=Site().web, train=self.center, helper=self.helper)
         self.know.writer.start()
         self.addCleanup(self.know.close)
         self.ident = self.know.create({"name": "Next.js"})["id"]
@@ -919,9 +921,9 @@ class Writing(Written):
 class Assistant(ThreadingHTTPServer):
     """An OpenAI-compatible endpoint of the owner's: the same stand-in model, over HTTP."""
 
-    def __init__(self):
+    def __init__(self, answer=lambda q: model(q["messages"], q["response_format"]["json_schema"]["schema"])):
         self.rows, self.status, self.model, self.places = [{"id": "small", "owned_by": "llamacpp"}, {"id": "gate/claude-x", "owned_by": "anthropic"}], 200, "small", 8
-        self.end = "stop"
+        self.end, self.strict = "stop", False
         self.asked, self.keys, self.running, self.most, self.hold = [], set(), 0, 0, None
         outer = self
 
@@ -945,13 +947,15 @@ class Assistant(ThreadingHTTPServer):
                 outer.asked.append(q)
                 if outer.status != 200:
                     return self._send(outer.status, {})
+                if outer.strict and "tool_choice" in q and "tools" not in q:
+                    return self._send(400, {"error": {"message": "'tool_choice' is only allowed when 'tools' are specified."}})
                 outer.running += 1
                 outer.most = max(outer.most, outer.running)
                 try:
                     if outer.hold is not None:
                         outer.hold.wait(5)
                     time.sleep(0.02)
-                    text = model(q["messages"], q["response_format"]["json_schema"]["schema"])
+                    text = answer(q)
                 finally:
                     outer.running -= 1
                 self._send(200, {"model": outer.model, "choices": [{"finish_reason": outer.end, "message": {"content": "<|channel>thought\n{\"no\"}<channel|>" + text if q.get("chat_template_kwargs", {}).get("enable_thinking") else text}}], "usage": {"completion_tokens": 50}, "timings": {"predicted_per_second": 101.0}})
@@ -986,64 +990,14 @@ class Endpoints(Writing):
         self.far = Assistant()
         self.addCleanup(self.far.server_close)
         self.addCleanup(self.far.shutdown)
-        self.spec = {"url": self.far.url, "model": "small", "calls": 6}
 
-    def test_it_is_looked_at_saved_and_shown_without_its_key(self):
-        self.assertEqual({k: v for k, v in self.know.models_look({"url": self.far.url + "/"}).items()},
-                         {"url": self.far.url + "/v1", "models": [{"id": "small", "owner": "llamacpp", "refused": False}, {"id": "gate/claude-x", "owner": "anthropic", "refused": True}], "slots": 8, "calls": 6, "public": False, "thinking": True, "temperature": 0})
-        self.far.places = 0
-        self.assertEqual(self.know.models_look({"url": self.far.url})["calls"], 2)
-        got = self.know.models({"writer": {**self.spec, "key": "sekret"}})
-        self.assertEqual(got, {"writer": {"url": self.far.url + "/v1", "model": "small", "calls": 6, "key": True, "public": False, "thinking": None, "temperature": None}, "checker": None})
-        self.assertEqual(self.know.overview()["models"], got)
-        file = self.know.writer.models.file
-        self.assertEqual(file.stat().st_mode & 0o777, 0o600)
-        self.assertNotIn("sekret", json.dumps(self.know.overview()))
-        self.know.models({"writer": self.spec})                                             # left out: the saved one, for the same address only
-        self.assertTrue(self.know.overview()["models"]["writer"]["key"])
-        self.far.keys.clear()
-        with self.assertRaises(models.Away):
-            self.know.models_look({"url": "http://127.0.0.1:1"})
-        other = Assistant()
-        self.addCleanup(other.server_close)
-        self.addCleanup(other.shutdown)
-        self.know.models_look({"url": other.url})
-        self.assertEqual(other.keys, {None})
-        self.assertFalse(self.know.models({"writer": {**self.spec, "key": ""}})["writer"]["key"])
-        self.assertIsNone(self.know.models({"writer": None})["writer"])
-
-    def test_what_is_refused(self):
-        for spec, field in (({"writer": {**self.spec, "model": "gate/claude-x"}}, "writer.model"), ({"checker": {**self.spec, "model": "none"}}, "checker.model"), ({"writer": {**self.spec, "calls": 17}}, "writer.calls"),
-                            ({"writer": {**self.spec, "url": "ftp://x"}}, "writer.url"), ({"writer": {**self.spec, "url": "http://u:p@x"}}, "writer.url"), ({"writer": {**self.spec, "url": "https://api.anthropic.com"}}, "writer.url"),
-                            ({"writer": {**self.spec, "key": "a b"}}, "writer.key"), ({"writer": {**self.spec, "thinking": 1}}, "writer.thinking"), ({"writer": {**self.spec, "temperature": 3}}, "writer.temperature"), ({"judge": None}, "body"), ({}, "body")):
-            with self.assertRaises(Invalid) as e:
-                self.know.models(spec)
-            self.assertIn(field, e.exception.errors, spec)
-        self.assertFalse(self.know.writer.models.file.exists())
-        self.far.status = 302                                                               # no redirect is followed
-        with self.assertRaisesRegex(models.Away, "HTTP 302"):
-            self.know.models_look({"url": self.far.url})
-        self.far.status, self.far.model = 200, "claude-x"                                   # it answers with another model than it was asked for
-        with self.assertRaisesRegex(RuntimeError, "must not train"):
-            self.know.models_try(self.spec)
-
-    def test_a_page_is_tried(self):
-        got = self.know.models_try(self.spec)
-        self.assertEqual((got["page"], got["tok_s"], got["facts"], got["held"]), ("Cache", 101.0, 7, 2))          # one update and seven facts, one of them twice, of which the code lets two pass
-        self.assertIn("it names no line of the page", got["problems"])
-        self.assertNotIn("chat_template_kwargs", self.far.asked[-1])
-        got = self.know.models_try({**self.spec, "thinking": True, "temperature": 0})        # what it thought is not read as its answer
-        q = self.far.asked[-1]
-        self.assertEqual((got["held"], q["temperature"], q["chat_template_kwargs"], q["max_tokens"] > 4000), (2, 0, {"enable_thinking": True}, True))
-        self.far.end = "length"
-        got = self.know.models_try(self.spec)
-        self.assertEqual((got["facts"], "a reply that was cut" in got["problems"][0]), (0, True))
-        self.assertEqual((len(self.calls), self.know.overview()["models"]["writer"]), (0, None))
+    def choose(self, *roles):
+        self.helper.save({"helper": {"url": self.far.url, "model": "small", "calls": 6}, "jobs": {f"knowledge-{r}": "@helper" for r in roles}})
 
     def test_it_writes_and_the_engine_checks(self):
         for n in range(8):
             self.add(f"p{n}.md", PAGE.replace("Cache", f"Page {n}"))
-        self.know.models({"writer": self.spec})
+        self.choose("writer")
         v = self.know.detail(self.ident)["version"]
         self.know.write(self.ident, {"languages": ["en"], "facts": 100})
         got = self.written(v)["learnt"]
@@ -1057,32 +1011,48 @@ class Endpoints(Writing):
         fact = self.know.page(self.ident, sha)["facts"][0]
         self.assertEqual((fact["by"]["writer"]["model"], fact["forms"]["en"]["by"]["checker"]["at"]), ("small", "this engine"))
 
-    def test_it_goes_on_beside_a_request_and_waits_while_it_is_away(self):
-        self.know.models({"writer": self.spec, "checker": self.spec})
+    def test_it_goes_on_beside_a_request_and_is_asked_again_while_it_is_away(self):
+        self.choose("writer", "checker")
         self.far.hold = threading.Event()
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         until(lambda: self.far.running == 1, "its call")
         self.center.runner.arrived("somebody")                                              # the owner chats: only calls of the engine are dropped
         time.sleep(0.4)
         self.assertEqual((self.far.running, len(self.far.asked)), (1, 1))
-        with mock.patch.object(writer, "AWAY_S", 0.1):
+        with mock.patch.object(writer, "AWAY_S", 0.5):
             self.far.status = 503
             self.far.hold.set()
             until(lambda: "the writer is away" in ((self.know.detail(self.ident)["writing"] or {}).get("why") or "") or "the checker is away" in ((self.know.detail(self.ident)["writing"] or {}).get("why") or ""), "the reason")
-            self.assertFalse(any("<section>" in c or "ready for" in c for c in self.calls))         # no other model takes over
+            self.assertFalse(any("<section>" in c or "ready for" in c for c in self.calls))         # nobody else yet
             self.far.status = 200
             self.assertEqual(self.written()["learnt"]["facts"], 2)
 
-    def test_replies_that_are_cut_are_counted(self):
+    def test_the_default_alias_takes_over_when_it_stays_away_or_its_replies_are_cut(self):
+        self.choose("writer")
         self.far.end = "length"
-        self.know.models({"writer": self.spec})
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         got = self.written()["learnt"]
-        self.assertEqual((got["facts"], got["cut"]["replies"]), (0, 2))
-        self.assertIn("thinking switched on", got["cut"]["last"])
+        self.assertEqual((got["facts"], got["by"]["writer"]["also"]), (2, self.center.writer_alias()))
+        self.assertGreaterEqual(got["cut"]["replies"], 2)
+        self.assertIn("a reply that was cut", self.helper.shown()["jobs"][0]["trouble"]["why"])
+        self.far.status = 503
+        self.add("b.md", PAGE.replace("Cache", "Store"))
+        with mock.patch.object(writer, "AWAY_S", 0.1):
+            self.know.write(self.ident, {"languages": ["en"], "facts": 10})
+            self.assertIn("also", self.written(self.know.detail(self.ident)["version"])["learnt"]["by"]["writer"])
+        self.assertIn("HTTP 503", self.helper.shown()["jobs"][0]["trouble"]["why"])
+
+    def test_another_alias_writes(self):
+        self.helper.services = [mock.Mock(variants=lambda: {"other": mock.Mock(refused=None)})]
+        self.helper.save({"jobs": {"knowledge-writer": "other"}})
+        seen, answer = [], self.answer
+        self.center.call = lambda alias, *a, **k: seen.append(alias) or answer(alias, *a, **k)
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
+        self.assertEqual(self.written()["learnt"]["by"]["writer"], {"model": "other", "at": "this engine"})
+        self.assertEqual(set(seen), {"other", self.center.writer_alias()})
 
     def test_stop_ends_its_calls(self):
-        self.know.models({"writer": self.spec})
+        self.choose("writer")
         self.far.hold = threading.Event()
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         until(lambda: self.far.running == 1, "its call")

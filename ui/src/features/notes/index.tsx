@@ -13,6 +13,7 @@ import { Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
+import { WhoDoes } from "@/features/engine/helper-panel"
 import { int } from "@/lib/format"
 import { getNotesSort, setNotesSort, type NotesSort } from "@/lib/storage"
 import { useMediaQuery } from "@/lib/useMediaQuery"
@@ -270,7 +271,7 @@ export default function NotesPage() {
                   {!q && projectRow && !projectRow.reserved ? <Button size="sm" variant="ghost" className="-mr-2 ml-auto self-center" onClick={() => setProject(category)}>Edit project</Button> : null}
                 </div>
                 {q ? <p role="status" className="text-sm text-fg-3">{loading && !loadError ? "Searching all notes…" : "Across all notes"}</p>
-                  : inbox ? <p className="text-sm text-fg-3">What agents wrote, checked by the curator before it is stored.</p>
+                  : inbox ? <div><p className="text-sm text-fg-3">What agents wrote, checked by the curator before it is stored.</p><WhoDoes jobs={["notes-curator"]} /></div>
                   : <>
                     {projectRow?.about ? <p className="text-sm text-fg-2">{projectRow.about}</p> : null}
                     {projectRow?.aliases?.length ? <p className="text-sm text-fg-3">Also known as {projectRow.aliases.join(", ")}</p> : null}

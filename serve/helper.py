@@ -1,0 +1,430 @@
+"""The helper: one OpenAI-compatible server of the owner's (another machine, say) that can do the small jobs of this one, and who
+does each job: the helper or an alias served here. A job that nobody chose for is done as before; when the helper is away or gives
+nothing usable, the job's default alias does it, one log line says so and the page shows it.
+
+Unlike the knowledge sources' links (`serve/knowledge/web.py`) the address may be plain http and private: the owner types it in, no
+page or model does. No redirect is followed, and a key goes to the address it was saved for only. Kept in `<config>.helper.json`,
+beside the other live settings, readable by this user alone; the key is never shown again. `serve/api/helper.py` is the HTTP face.
+Stdlib only."""
+from __future__ import annotations
+
+import contextlib
+import http.client
+import ipaddress
+import json
+import os
+import re
+import socket
+import ssl
+import threading
+import time
+from pathlib import Path
+from typing import NamedTuple
+from urllib.parse import urlsplit
+
+from serve.train.evaluate import exchange
+from serve.train.origin import is_claude
+from serve.train.runner import Cancelled
+from serve.train.store import Invalid, read_json
+
+HERE = "this engine"
+HELPER = "@helper"                  # the choice of a job that the helper does; no alias has such a name
+CALLS_MAX, CALLS_DEFAULT = 16, 2
+SPARE_SLOTS = 2                     # of the endpoint's places, left to its owner and to the note search
+LOOK_S = 10.0
+SECONDS = (5, 3600, 600)            # one answer: least, most, default
+TOKENS = (100, 100_000)
+AWAY_S = 60.0                       # so long an endpoint that did not answer is left alone
+REPLY_MAX = 8 << 20
+THOUGHT = 3000                      # tokens on top of the answer's for a model that may think first
+NOT_CLAUDE = "Claude's output must not train another model: take another model"
+
+
+class Work(NamedTuple):
+    key: str
+    label: str
+    does: str
+
+
+JOBS = (
+    Work("knowledge-writer", "Knowledge: writer", "Picks the facts of a source and writes the sentences and questions."),
+    Work("knowledge-checker", "Knowledge: checker", "Compares every fact with its page and answers the questions."),
+    Work("train-rows", "Training: example rows", "Writes training examples when a job asks for them."),
+    Work("train-prompts", "Training: test questions", "Writes the questions a trained adapter is tested with. The judging stays with this engine."),
+    Work("lora-about", "Adapters: descriptions", "Sums up an adapter's model card in one or two sentences."),
+    Work("lora-alias", "Aliases: auto generate", "Designs an alias from your description."),
+    Work("notes-curator", "Notes: curator", "Checks each new note before it is kept."),
+    Work("notes-dream", "Notes: nightly dream", "Tidies the notes at night."),
+)
+
+
+class Away(RuntimeError):
+    """The endpoint does not answer now; it may later."""
+
+
+class Unusable(RuntimeError):
+    """An empty reply, or one that was cut: the model's settings do not fit the work."""
+
+
+class Places:
+    """How many calls the helper gets side by side, over all jobs; the limit may change while they run."""
+
+    def __init__(self):
+        self.limit, self.busy, self.cond = CALLS_DEFAULT, 0, threading.Condition()
+
+    @contextlib.contextmanager
+    def one(self, cancel: threading.Event):
+        with self.cond:
+            while self.busy >= self.limit:
+                if cancel.is_set():
+                    raise Cancelled
+                self.cond.wait(0.2)
+            self.busy += 1
+        try:
+            yield
+        finally:
+            with self.cond:
+                self.busy -= 1
+                self.cond.notify()
+
+
+class Endpoint:
+    """`endpoint(messages, cancel, ...)` -> the reply's text and usage. Away when it cannot be reached or is overloaded, Cancelled when `cancel` is set."""
+
+    def __init__(self, url: str, model: str = "", calls: int = CALLS_DEFAULT, key: str = "", thinking: bool | None = None, temperature: float | None = None,
+                 top_p: float | None = None, top_k: int | None = None, max_tokens: int | None = None, seconds: int = SECONDS[2]):
+        """`thinking`: switched on or off in the request, None: the endpoint's own way. `temperature`: for all calls, None: what each job asks for. `max_tokens`: of
+        an answer at most, thoughts not counted, None: what each job asks for. `seconds`: one answer may take."""
+        self.url, self.model, self.calls, self.key, self.thinking, self.temperature = url, model, calls, key, thinking, temperature
+        self.top_p, self.top_k, self.max_tokens, self.seconds = top_p, top_k, max_tokens, seconds
+        self.places: Places | None = None
+        self.no_tools = {"tool_choice": "none"}      # this very server puts the owner's notes and its own tools into a request without it
+        at = urlsplit(url)
+        self.https, self.host, self.port, self.path = at.scheme == "https", at.hostname, at.port, at.path
+        self.name = at.netloc
+
+    def spec(self) -> dict:
+        return {k: getattr(self, k) for k in FIELDS}
+
+    def _open(self, seconds: float):
+        if self.https:
+            return http.client.HTTPSConnection(self.host, self.port, timeout=seconds, context=ssl.create_default_context())
+        return http.client.HTTPConnection(self.host, self.port, timeout=seconds)
+
+    def _headers(self) -> dict:
+        return {"Content-Type": "application/json", "User-Agent": "docs-reader/1.0", **({"Authorization": f"Bearer {self.key}"} if self.key else {})}
+
+    def public(self) -> bool:
+        """Whether what is sent leaves the local network; an unknown name counts as public."""
+        try:
+            return any(ipaddress.ip_address(a[4][0].split("%")[0]).is_global for a in socket.getaddrinfo(self.host, self.port or 80, type=socket.SOCK_STREAM))
+        except (OSError, ValueError):
+            return True
+
+    def _get(self, path: str):
+        conn = self._open(LOOK_S)
+        try:
+            conn.request("GET", path, headers=self._headers())
+            reply = conn.getresponse()
+            data = reply.read(REPLY_MAX)
+        except (OSError, http.client.HTTPException) as exc:
+            raise Away(f"{self.name} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
+        finally:
+            conn.close()
+        if reply.status != 200:
+            raise Away(f"{self.name} answers HTTP {reply.status} to {path}" + (": it wants a key" if reply.status in (401, 403) else ""))
+        try:
+            return json.loads(data)
+        except ValueError:
+            raise Away(f"{self.name} does not speak the OpenAI API: no JSON at {path}") from None
+
+    def models(self) -> list[dict]:
+        got = self._get(self.path + "/models")
+        rows = got.get("data") if isinstance(got, dict) else None
+        if not isinstance(rows, list):
+            raise Away(f"{self.name} does not speak the OpenAI API: no list of models")
+        return [{"id": m["id"], "owner": str(m.get("owned_by") or ""), "refused": is_claude(f"{m['id']} {m.get('owned_by') or ''}")} for m in rows if isinstance(m, dict) and isinstance(m.get("id"), str)][:500]
+
+    def slots(self) -> int | None:
+        """How many requests it serves at once, when it says so (llama.cpp's /slots)."""
+        try:
+            got = self._get(self.path.removesuffix("/v1") + "/slots")
+        except Away:
+            return None
+        return len(got) if isinstance(got, list) and got else None
+
+    def thinks(self) -> bool | None:
+        """True when its model's chat template has a switch for thinking (llama.cpp's /props). On is the better choice for most: gemma-4-e4b picked 35 usable
+        facts of 38 with it, and mostly cut or empty replies without."""
+        try:
+            got = self._get(self.path.removesuffix("/v1") + "/props")
+        except Away:
+            return None
+        return True if isinstance(got, dict) and "enable_thinking" in str(got.get("chat_template") or "") else None
+
+    def body(self, messages: list[dict], max_tokens: int, temperature: float, schema: dict) -> dict:
+        """One request. Off is said twice: some of llama.cpp's models think in spite of the template's switch, and only a budget of 0 stops them."""
+        off = {"chat_template_kwargs": {"enable_thinking": False}, "thinking_budget_tokens": 0}
+        return {"model": self.model, "messages": messages, "max_tokens": min(max_tokens, self.max_tokens or max_tokens) + (0 if self.thinking is False else THOUGHT),
+                "temperature": temperature if self.temperature is None else self.temperature,
+                **{k: v for k in ("top_p", "top_k") if (v := getattr(self, k)) is not None},
+                **self.no_tools, **({} if self.thinking is None else {"chat_template_kwargs": {"enable_thinking": True}} if self.thinking else off),
+                "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}}
+
+    def __call__(self, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict) -> dict:
+        body = self.body(messages, max_tokens, temperature, schema)
+        try:
+            with self.places.one(cancel) if self.places else contextlib.nullcontext():
+                status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", body, self._headers(), cancel)
+                if status == 400 and b"tool_choice" in data and self.no_tools:       # OpenAI's own server refuses it in a request without tools
+                    self.no_tools = {}
+                    status, data = exchange(self._open(self.seconds), self.path + "/chat/completions", self.body(messages, max_tokens, temperature, schema), self._headers(), cancel)
+        except (OSError, http.client.HTTPException) as exc:
+            raise Away(f"{self.name} does not answer: {str(exc)[:120] or type(exc).__name__}") from None
+        if status == 429 or status >= 500:
+            raise Away(f"{self.name} answers HTTP {status}")
+        if status != 200:
+            raise RuntimeError(f"{self.name}: HTTP {status}: {data[:160].decode(errors='replace')}")
+        try:
+            got = json.loads(data)
+            said = got["choices"][0]["message"]
+            text = (said.get("content") or "").rsplit("<channel|>", 1)[-1].strip()      # gemma's thought may stand before it
+            cut = got["choices"][0].get("finish_reason") == "length"
+        except (ValueError, KeyError, IndexError, TypeError, AttributeError):
+            raise RuntimeError(f"{self.name}: not an answer of the OpenAI API") from None
+        if is_claude(str(got.get("model") or "")):          # an endpoint may answer with another model than it was asked for
+            raise RuntimeError(f"{self.name} answered with {got['model']}. {NOT_CLAUDE}")
+        if cut or not text:
+            raise Unusable(f"{self.name}: {self.model} gave {'a reply that was cut' if cut else 'an empty reply'}; try it with thinking switched {'off' if self.thinking else 'on'}")
+        return {"content": text, "usage": got.get("usage") or {}, "timings": got.get("timings") or {}, "thought": bool(said.get("reasoning_content") or said.get("reasoning"))}
+
+    def ask(self, *, max_tokens: int, temperature: float):
+        """`ask(messages, schema, cancel)`, as `serve.dream.http_ask` makes one for the engine. A reply that is empty or cut counts as "", which the job asks again for."""
+        def ask(messages, schema, cancel):
+            try:
+                return self(messages, cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+            except Unusable:
+                return {"content": "", "usage": {}}
+        return ask
+
+    def call(self, _model: str, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict, effort: str = "") -> dict:
+        """The same in the shape of `serve.train.evaluate.Caller`; the endpoint has a model and a way to think of its own."""
+        return self.ask(max_tokens=max_tokens, temperature=temperature)(messages, schema, cancel)
+
+
+FIELDS = ("url", "model", "calls", "key", "thinking", "temperature", "top_p", "top_k", "max_tokens", "seconds")
+NUMBERS = {"calls": (1, CALLS_MAX), "temperature": (0, 2), "top_p": (0, 1), "top_k": (0, 1000), "max_tokens": TOKENS, "seconds": SECONDS[:2]}      # field -> its range
+WHOLE = ("calls", "top_k", "max_tokens", "seconds")
+
+
+def clean_url(value) -> str:
+    """`http://host:port/v1`; ValueError with the reason."""
+    if not isinstance(value, str) or len(value) > 500:
+        raise ValueError("an address such as http://192.168.1.20:8080")
+    at = urlsplit(value.strip())
+    try:
+        port = at.port
+    except ValueError:
+        port = -1
+    if at.scheme not in ("http", "https") or not at.hostname or port == -1 or re.search(r"[\s\\]", value.strip()):
+        raise ValueError("an address such as http://192.168.1.20:8080")
+    if at.username or at.password or at.query or at.fragment:
+        raise ValueError("only the address: a key has its own field")
+    if is_claude(at.hostname):
+        raise ValueError(NOT_CLAUDE)
+    path = at.path.rstrip("/")
+    return f"{at.scheme}://{at.netloc}{path if path.endswith('/v1') else path + '/v1'}"
+
+
+def path_of(config: str | None) -> str | None:
+    """`<config>.helper.json`; no config: nowhere."""
+    return str(Path(config).with_suffix("")) + ".helper.json" if config else None
+
+
+class Job:
+    """One job of this server: who does it now."""
+
+    def __init__(self, helper: "Helper", key: str, default):
+        self.helper, self.key, self.default = helper, key, default
+
+    def endpoint(self) -> Endpoint | None:
+        """The helper when it was chosen for this job, away or not."""
+        return self.helper.endpoint() if self.helper.choice(self.key) == HELPER else None
+
+    def outside(self) -> Endpoint | None:
+        """The helper when it was chosen and is not known to be away: None says that the engine does it."""
+        return self.endpoint() if time.monotonic() >= self.helper.away else None
+
+    def alias(self) -> str | None:
+        """The alias that does it here: the chosen one while it is served, else the default."""
+        chosen = self.helper.choice(self.key)
+        return chosen if chosen and chosen != HELPER and chosen in self.helper.aliases() else self.default()
+
+    def failed(self, why) -> None:
+        """The helper could not do it: the default alias does."""
+        if isinstance(why, Away):
+            self.helper.away = time.monotonic() + AWAY_S
+        self.helper.trouble[self.key] = {"at": time.time(), "why": str(why)[:300]}
+        print(f"[server] helper: {self.key}: {str(why)[:160]}; {self.default() or 'the plain way'} does it", flush=True)
+
+    def did(self) -> None:
+        self.helper.trouble.pop(self.key, None)
+
+    def do(self, theirs, ours):
+        """`theirs(endpoint)` when the helper is to do it, else, and when that fails, `ours()`."""
+        if (e := self.outside()) is not None:
+            try:
+                got = theirs(e)
+                self.did()
+                return got
+            except (RuntimeError, ValueError, OSError) as exc:
+                self.failed(exc)
+        return ours()
+
+
+class Helper:
+    """The settings: the endpoint, and by job who does it."""
+
+    def __init__(self, path: str | None = None):
+        self.path, self.lock = path, threading.Lock()
+        self.saved = (read_json(Path(path)) if path else None) or {}
+        self.places = Places()
+        self.services: list = []            # of this server, for the names of their aliases
+        self.jobs: dict[str, Job] = {}      # those this server has
+        self.trouble: dict[str, dict] = {}  # job -> {"at", "why"}: its last call was not done by the helper
+        self.away = 0.0                     # until then (monotonic) it is not asked
+
+    def job(self, key: str, default) -> Job:
+        """The job `key`, for the code that does it; `default()` names the alias that did it before anybody chose."""
+        job = Job(self, key, default)
+        self.jobs.setdefault(key, job)
+        return job
+
+    def choice(self, key: str) -> str | None:
+        return (self.saved.get("jobs") or {}).get(key)
+
+    def aliases(self) -> list[str]:
+        return list(dict.fromkeys(name for svc in list(self.services) for name, v in svc.variants().items() if v.refused is None))
+
+    def endpoint(self) -> Endpoint | None:
+        got = self.saved.get("endpoint")
+        if not got:
+            return None
+        e = Endpoint(**got)
+        self.places.limit, e.places = e.calls, self.places
+        return e
+
+    def shown(self) -> dict:
+        """What the page gets: never the key."""
+        e, names = self.endpoint(), {w.key: w for w in JOBS}
+        rows = []
+        for w in (names[k] for k in names if k in self.jobs):
+            job = self.jobs[w.key]
+            rows.append({**w._asdict(), "choice": self.choice(w.key), "default": job.default(), "now": HELPER if job.outside() else job.alias(), "trouble": self.trouble.get(w.key)})
+        return {"helper": {**e.spec(), "key": bool(e.key), "public": e.public()} if e else None, "away": time.monotonic() < self.away, "jobs": rows, "aliases": self.aliases()}
+
+    def _endpoint(self, spec, errors: dict) -> Endpoint | None:
+        """`spec` {"url", "model"?, ...}: a key that is left out is the one saved for the same address."""
+        if not isinstance(spec, dict) or set(spec) - set(FIELDS):
+            errors["url"] = ", ".join(FIELDS)
+            return None
+        try:
+            url = clean_url(spec.get("url"))
+        except ValueError as exc:
+            errors["url"] = str(exc)
+            return None
+        saved, got = self.saved.get("endpoint") or {}, {k: v for k, v in spec.items() if v is not None and k != "url"}
+        if "key" not in got and saved.get("url") == url:
+            got["key"] = saved["key"]
+        if not isinstance(got.get("key", ""), str) or len(got.get("key", "")) > 500 or re.search(r"[^\x21-\x7e]", got.get("key", "")):
+            errors["key"] = "the key without spaces"
+        if not isinstance(got.get("model", ""), str) or len(got.get("model", "")) > 200:
+            errors["model"] = "one of the endpoint's models"
+        if type(got.get("thinking", True)) is not bool:
+            errors["thinking"] = "true, false or null"
+        for k, (least, most) in NUMBERS.items():
+            if k in got and (type(got[k]) not in ((int,) if k in WHOLE else (int, float)) or not least <= got[k] <= most):
+                errors[k] = f"{'a whole number, ' if k in WHOLE else ''}{least} to {most}"
+        return None if errors else Endpoint(url, **got)
+
+    @staticmethod
+    def _listed(e: Endpoint, errors: dict) -> None:
+        row = next((m for m in e.models() if m["id"] == e.model), None)
+        if row is None:
+            errors["model"] = "the endpoint has no such model"
+        elif row["refused"]:
+            errors["model"] = NOT_CLAUDE
+
+    def look(self, spec: dict) -> dict:
+        """What an endpoint offers, before it is saved."""
+        errors: dict = {}
+        e = self._endpoint(spec, errors)
+        if errors:
+            raise Invalid(errors)
+        models, slots = e.models(), e.slots()
+        return {"url": e.url, "models": models, "slots": slots, "calls": min(CALLS_MAX, max(1, slots - SPARE_SLOTS)) if slots else CALLS_DEFAULT, "public": e.public(), "switch": e.thinks()}
+
+    def _checked(self, spec) -> Endpoint:
+        """The endpoint of `spec` with a model that it has and that may be used."""
+        errors: dict = {}
+        e = self._endpoint(spec, errors)
+        if e:
+            self._listed(e, errors)
+        if errors:
+            raise Invalid(errors)
+        return e
+
+    def try_it(self, spec: dict) -> dict:
+        """A small task for an endpoint that need not be saved: how fast it is, whether it keeps to the format and whether it thought."""
+        e, began = self._checked(spec), time.monotonic()
+        try:
+            got = e([{"role": "user", "content": TASK}], threading.Event(), max_tokens=1000, temperature=0.0, schema=TASK_SCHEMA)
+        except Unusable as exc:
+            return {"seconds": round(time.monotonic() - began, 1), "tok_s": None, "thought": None, "problem": str(exc)}
+        seconds = time.monotonic() - began
+        try:
+            good = [f["port"] for f in json.loads(got["content"])["services"]] == [8080, 5432]
+        except (ValueError, KeyError, TypeError):
+            good = False
+        speed = got["timings"].get("predicted_per_second") or (got["usage"].get("completion_tokens") or 0) / max(seconds, 1e-3)
+        return {"seconds": round(seconds, 1), "tok_s": round(speed, 1), "thought": got["thought"],
+                "problem": "its answer was wrong" if not good else "it thought although thinking is off" if got["thought"] and e.thinking is False else None}
+
+    def save(self, spec: dict) -> dict:
+        """{"helper"?: endpoint or null, "jobs"?: {job: null (as before), "@helper" or an alias}}; what is left out stays."""
+        if not isinstance(spec, dict) or not spec or set(spec) - {"helper", "jobs"} or not isinstance(spec.get("jobs", {}), dict):
+            raise Invalid({"body": "helper, jobs"})
+        e = self._checked(spec["helper"]) if spec.get("helper") is not None else None
+        with self.lock:
+            new = {"endpoint": (e.spec() if e else None) if "helper" in spec else self.saved.get("endpoint"), "jobs": dict(self.saved.get("jobs") or {})}
+            errors = {}
+            for key, who in spec.get("jobs", {}).items():
+                if key not in self.jobs:
+                    errors[key] = "no such job on this server"
+                elif who == HELPER and not new["endpoint"]:
+                    errors[key] = "set up a helper first"
+                elif who is not None and who != HELPER and who not in self.aliases():
+                    errors[key] = "no such alias on this server"
+                new["jobs"][key] = who
+            if errors:
+                raise Invalid(errors)
+            new["jobs"] = {k: who for k, who in new["jobs"].items() if who and (who != HELPER or new["endpoint"])}      # without a helper its jobs go back to the default
+            self._write(new)
+            self.saved, self.away, self.trouble = new, 0.0, {}
+        return self.shown()
+
+    def _write(self, new: dict) -> None:
+        if not self.path:
+            return
+        tmp = Path(self.path).with_suffix(".tmp")
+        tmp.unlink(missing_ok=True)
+        with os.fdopen(os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w") as f:
+            json.dump(new, f)
+        os.replace(tmp, self.path)
+
+
+TASK = """List the services that this text names, with their ports, in its order.
+Text: "The web console answers on port 8080. The database behind it listens on 5432 and is not reachable from outside."
+Reply with JSON: {"services": [{"name": "...", "port": 0}]}"""
+TASK_SCHEMA = {"type": "object", "additionalProperties": False, "required": ["services"], "properties": {"services": {"type": "array", "maxItems": 5, "items": {
+    "type": "object", "additionalProperties": False, "required": ["name", "port"], "properties": {"name": {"type": "string"}, "port": {"type": "integer"}}}}}}

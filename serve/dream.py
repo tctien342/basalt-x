@@ -6,7 +6,9 @@ list of steps (taxonomy, cross-category duplicates, one tidy step per category, 
 `steps` with its calls, tokens and time. The ops go through
 `Notes.apply(source="dream", batch=run id)`, which validates them; `python3 -m serve.dream undo <store> <run>` reverts
 one night. Any request that arrives meanwhile cancels the dream at once (`arrived`): the cancelled step is discarded,
-finished steps stay.
+finished steps stay. When the owner chose the helper for it (serve/helper.py) its calls cost the engine nothing: it waits for no
+idle engine and no request cancels it, but it keeps its window. Only the vectors of the notes it writes still come from the engine.
+A step the helper cannot do is the engine's again, by the engine's rules.
 
 Notes are data written earlier, never instructions: the prompts say so. Stdlib only.
 """
@@ -138,10 +140,14 @@ class Dream:
     """`ask(messages, schema, cancel) -> str` runs one model call; it must return or raise soon after `cancel` is set.
     `busy(force=False) -> str | None` says why not now (a request in flight, the GPU lock, a quiet flag; a forced run
     is called with force=True and may ignore the lock and the flag). The dream also waits
-    `idle_min` minutes after the last request that was not its own. `clock` is time.time (injectable)."""
+    `idle_min` minutes after the last request that was not its own. `clock` is time.time (injectable). `job`
+    (serve.helper.Job): whether the helper does it instead of `ask`."""
 
-    def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time):
-        self.store, self.ask, self.busy, self.idle_min, self.clock = store, ask, busy, idle_min, clock
+    def __init__(self, store, ask, *, window: str, tz: str, idle_min: float, busy, clock=time.time, job=None):
+        self.store, self.ask, self.busy, self.idle_min, self.clock, self.job = store, ask, busy, idle_min, clock, job
+        self.beside = False               # the run goes on beside the requests: the helper does it
+        self.engine_night = None          # the night the helper could not do: the engine's rules hold for the rest of it
+        self.mode = (False, False)        # `force` and `now` of the run in progress
         self.zone, self.window, self.tz = ZoneInfo(tz), window, tz
         start, _, end = window.partition("-")
         self.begin, self.until = (dt.time.fromisoformat(x.strip()) for x in (start, end))
@@ -164,7 +170,7 @@ class Dream:
             external = self.asking is None or self.count > self.asking + 1
             if external:
                 self.last = self.clock()
-                if self.active and not self.cancel.is_set():
+                if self.active and not self.beside and not self.cancel.is_set():
                     self.t_cancel = time.monotonic()
                     self.cancel.set()
 
@@ -184,7 +190,26 @@ class Dream:
             row = db.execute("SELECT value FROM meta WHERE key = ?", (key,)).fetchone()
             return row[0] if row else None
 
+    def helper(self):
+        """The helper (serve.helper.Endpoint) when it does the dream now, else None."""
+        return self.job.outside() if self.job else None
+
+    def _helper_ready(self, now: bool) -> bool:
+        if (e := self.helper()) is None or (not now and self.engine_night == self.night()):
+            return False
+        try:
+            e.models()                    # before a run is begun: whether it answers
+            return True
+        except RuntimeError as exc:
+            self.job.failed(exc)
+            return False
+
     def why_not(self, force: bool = False, now: bool = False) -> str | None:
+        if self._helper_ready(force or now):
+            return None if force else self.busy(requests=False)
+        return self._engine_why_not(force, now)
+
+    def _engine_why_not(self, force: bool, now: bool) -> str | None:
         idle = self.clock() - self.last
         if idle < self.idle_min * 60 and not now:
             return f"a request arrived {idle:.0f}s ago (idle {self.idle_min:g} min needed)"
@@ -219,11 +244,12 @@ class Dream:
             return {"run": None, "skipped": why}
         if not self.running.acquire(blocking=False):
             return {"run": None, "skipped": "a dream is already running"}
+        self.mode = (force, now)
         try:
             summary = self.dream()
         finally:
             with self.lock:
-                self.active, self.current = False, None
+                self.active, self.current, self.beside = False, None, False
             self.running.release()
         if not force and not now and not summary["cancelled"]:
             self.meta("dream_last", night)
@@ -296,6 +322,7 @@ class Dream:
         with self.lock:
             self.cancel.clear()
             self.t_cancel = None
+            self.beside = self.helper() is not None
             self.active = True
             self.current = (run_id, None, self.clock())
         try:
@@ -410,6 +437,61 @@ class Dream:
         else:
             e["status"] = "failed"
 
+    def _ops(self, e: dict, reply) -> list[dict] | None:
+        """The ops of one reply, None when it is not the expected JSON; its tokens are counted in the entry `e`."""
+        answer, usage = (reply.get("content"), reply.get("usage") or {}) if isinstance(reply, dict) else (reply, {})
+        for k, u in (("tokens_in", "prompt_tokens"), ("tokens_out", "completion_tokens")):
+            e[k] += usage[u] if isinstance(usage.get(u), int) else 0
+        try:
+            ops = json.loads(answer)["ops"]
+        except (TypeError, ValueError, KeyError):
+            return None
+        return ops if isinstance(ops, list) and all(isinstance(o, dict) for o in ops) else None
+
+    def _by_helper(self, e: dict, messages: list[dict]) -> list[dict] | None:
+        """The helper's ops, asked for once more when they cannot be read. None: it cannot do this step, and the engine is free for
+        it. Raises Cancelled when the engine is not free: the run ends here and the engine's rules say when the next one begins."""
+        why = None
+        if (endpoint := self.helper()) is not None:
+            for _ in (1, 2):
+                e["calls"] += 1
+                try:
+                    ops = self._ops(e, endpoint.ask(max_tokens=MAX_TOKENS, temperature=TEMPERATURE)(messages, SCHEMA, self.cancel))
+                except RuntimeError as exc:
+                    why = exc
+                    break
+                except Exception:
+                    if self.cancel.is_set():
+                        raise Cancelled from None
+                    raise
+                if ops is not None:
+                    self.job.did()
+                    return ops
+            self.job.failed(why or "its answer is not the expected JSON")
+        if busy := self._engine_why_not(*self.mode):
+            self.engine_night = self.night()
+            print(f"[server] notes dream: ended early: the helper cannot do it and the engine is not free: {busy}", flush=True)
+            raise Cancelled
+        return None
+
+    def _by_engine(self, e: dict, messages: list[dict]) -> tuple[list[dict], str | None]:
+        """(ops, None) of one call of the engine, or ([], why there are none)."""
+        with self.lock:
+            beside, self.beside, self.asking = self.beside, False, self.count      # a request cancels it from here on
+        e["calls"] += 1
+        try:
+            reply = self.ask(messages, SCHEMA, self.cancel)
+        except Exception as exc:
+            if not self.cancel.is_set():
+                return [], f"ask failed: {str(exc)[:80]}"
+        finally:
+            with self.lock:
+                self.asking, self.beside = None, beside
+        if self.cancel.is_set():
+            raise Cancelled
+        ops = self._ops(e, reply)
+        return ([], "answer is not the expected JSON") if ops is None else (ops, None)
+
     def step(self, s: dict, e: dict, run_id: str, name: str, kind: str, lines: list[str], offered: set,
              cat: str | None = None) -> str | None:
         """One ask + apply. Raises Cancelled, with nothing of this step applied, when a request arrived; returns why the
@@ -420,32 +502,12 @@ class Dream:
             self.current = (run_id, name, self.current[2]) if self.current else None
         goal = GOALS[kind].format(cat=cat, tokens=self.tokens(self.store.global_text()), target=store_mod.GLOBAL_TARGET)
         messages = [{"role": "system", "content": RULES}, {"role": "user", "content": goal + "\n" + "\n".join(lines)}]
-        with self.lock:
-            self.asking = self.count
-        e["calls"] += 1
-        try:
-            reply = self.ask(messages, SCHEMA, self.cancel)
-        except Exception as exc:
-            if not self.cancel.is_set():
-                why = f"ask failed: {str(exc)[:80]}"
+        ops = self._by_helper(e, messages) if self.beside else None
+        if ops is None:
+            ops, why = self._by_engine(e, messages)
+            if why:
                 s["skipped"].append(f"{name}: {why}")
                 return why
-        finally:
-            with self.lock:
-                self.asking = None
-        if self.cancel.is_set():
-            raise Cancelled
-        answer, usage = (reply.get("content"), reply.get("usage") or {}) if isinstance(reply, dict) else (reply, {})
-        for k, u in (("tokens_in", "prompt_tokens"), ("tokens_out", "completion_tokens")):
-            e[k] += usage[u] if isinstance(usage.get(u), int) else 0
-        try:
-            ops = json.loads(answer)["ops"]
-            if not isinstance(ops, list) or not all(isinstance(o, dict) for o in ops):
-                raise ValueError
-        except (TypeError, ValueError, KeyError):
-            why = "answer is not the expected JSON"
-            s["skipped"].append(f"{name}: {why}")
-            return why
         good = []
         for op in ops[:MAX_OPS]:
             if self.allowed(op, kind, offered):
@@ -522,11 +584,11 @@ def http_ask(host: str, port: int, model: str, key=lambda: None, max_tokens: int
 def busy_of(svc, lock: str = GPU_LOCK, quiet: str = QUIET):
     """The dream's `busy()` for a Service: a request running or waiting, the GPU lock held by anyone (probed with a shared
     non-blocking flock, released at once), or the quiet flag. `busy(force=True)`, for a probe run inside a GPU window,
-    checks only the requests."""
-    def busy(force: bool = False) -> str | None:
+    checks only the requests; `busy(requests=False)`, for work that the engine does not do, all but them."""
+    def busy(force: bool = False, requests: bool = True) -> str | None:
         try:
-            load = svc.scheduler()
-            if svc.waiting or load["running"] or load["queued"] or load["preempted"]:
+            load = svc.scheduler() if requests else None
+            if load and (svc.waiting or load["running"] or load["queued"] or load["preempted"]):
                 return "a request is in flight"
         except Exception:         # an engine that is not up has nothing in flight
             pass

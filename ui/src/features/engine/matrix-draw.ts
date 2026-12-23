@@ -1,18 +1,14 @@
-// Paints the expert tiles straight into the canvas's pixels: 24,576 squares are far too many to draw one call each.
-import { PLACES, spot, type Matrix, type Tiles } from "./matrix"
+// Paints the expert grid straight into the canvas's pixels: far faster than a drawing call for each square.
+import { NONE, PLACES, square, type Grid, type Squares } from "./matrix"
 
 export type RGB = readonly number[]
 
 export interface Look {
-  /** The layer of each tile, in order. */
-  layers: number[]
-  /** Which expert stands in each slot (see `columns`). */
-  order: Uint16Array
   /** Show use as brightness, or only the place. */
   use: boolean
   /** Show one place alone (its home byte). */
   only: number | null
-  /** Cells that have just moved. */
+  /** Matrix indices of the experts that have just moved. */
   lit: Set<number>
   /** The colour of each home byte, the text colour, and whether the page is dark. */
   tones: RGB[]; fg: RGB; dark: boolean
@@ -25,11 +21,12 @@ const LEVEL = Uint8Array.from({ length: 256 }, (_, heat) => (heat ? 1 + Math.flo
 /** One pixel of an ImageData seen as 32-bit words (little-endian, as every browser here is). */
 export const pixel = ([r, g, b]: RGB, alpha: number) => ((Math.round(alpha * 255) << 24) | (b << 16) | (g << 8) | r) >>> 0
 
-export function paint(out: Uint32Array, width: number, m: Matrix, t: Tiles, look: Look): void {
-  const { size, gap, cols, rows } = t, step = size + gap
+export function paint(out: Uint32Array, g: Grid, cells: Squares, look: Look): void {
+  const { width, gap } = g
   const box = (x: number, y: number, w: number, h: number, value: number) => {
-    for (let row = y; row < y + h; row++) {
-      const from = row * width + x, to = from + w
+    const left = Math.max(0, x), right = Math.min(width, x + w)         // (a glow at the edge is cut)
+    for (let row = Math.max(0, y); row < Math.min(g.height, y + h); row++) {
+      const from = row * width + left, to = row * width + right
       // fill() is many times faster on a long run, a plain loop on the few pixels of a square or a gap
       if (w > 32) out.fill(value, from, to)
       else for (let i = from; i < to; i++) out[i] = value
@@ -39,9 +36,6 @@ export function paint(out: Uint32Array, width: number, m: Matrix, t: Tiles, look
 
   // the few colours there are, made once: a place at a level of use
   const squares = new Uint32Array(5 * LEVELS), glows = new Uint32Array(5 * LEVELS), rims = new Uint32Array(5 * LEVELS)
-  // squares large enough (one layer, enlarged) get an edge a little brighter than their face, like a block seen from the front
-  const rim = t.count === 1 && size >= 8 ? Math.max(1, Math.round(size / 20)) : 0
-  const rimX: number[] = [], rimY: number[] = [], rimValue: number[] = []
   for (const p of PLACES) {
     const tone = look.tones[p.home]
     for (let lv = 0; lv < LEVELS; lv++) {
@@ -55,44 +49,38 @@ export function paint(out: Uint32Array, width: number, m: Matrix, t: Tiles, look
       rims[p.home * LEVELS + lv] = pixel(colour, dim(p.home) ? 0.14 : hot ? 1 : Math.min(1, alpha + 0.2))
     }
   }
-  const moving = pixel(look.fg, 1), lit = look.lit.size ? look.lit : null
-  const hotX: number[] = [], hotY: number[] = [], hotGlow: number[] = []
+  // an enlarged layer's squares get an edge a little brighter than their face, like a block seen from the front
+  const size = g.step - gap, rim = g.bar && size >= 8 ? Math.max(1, Math.round(size / 20)) : 0
+  const moving = pixel(look.fg, 1), hot: number[] = [], count = [0, 0, 0, 0, 0]
 
   out.fill(0)
-  for (let tile = 0; tile < look.layers.length; tile++) {
-    const base = look.layers[tile] * m.experts, { x, y } = spot(t, tile, 0), count = [0, 0, 0, 0, 0]
-    // one line of pixels for each row of squares, copied down to the squares' height
-    for (let r = 0, slot = 0; r < rows; r++) {
-      const cy = y + r * step, line = cy * width + x
-      for (let c = 0; c < cols && slot < m.experts; c++, slot++) {
-        const i = base + look.order[base + slot], home = m.home[i], key = home * LEVELS + LEVEL[m.heat[i]]
-        const moved = lit !== null && lit.has(i), value = moved ? moving : squares[key]
-        for (let p = line + c * step, end = p + size; p < end; p++) out[p] = value
-        count[home]++
-        if (glows[key] && !moved) { hotX.push(x + c * step); hotY.push(cy); hotGlow.push(glows[key]) }
-        if (rim && !moved) { rimX.push(x + c * step); rimY.push(cy); rimValue.push(rims[key]) }
-      }
-      for (let k = 1; k < size; k++) out.copyWithin(line + k * width, line, line + t.tileW)
-    }
-    // under the tile, how its experts are shared among the places
+  for (let slot = 0; slot < cells.home.length; slot++) {
+    const home = cells.home[slot]
+    if (home === NONE) continue
+    const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols)), key = home * LEVELS + LEVEL[cells.heat[slot]]
+    const moved = look.lit.has(cells.first + slot)
+    count[home]++
+    if (rim && !moved) {
+      box(x, y, w, h, rims[key])
+      box(x + rim, y + rim, w - 2 * rim, h - 2 * rim, squares[key])
+    } else box(x, y, w, h, moved ? moving : squares[key])
+    if (glows[key] && !moved) hot.push(slot)
+  }
+  // the glows last: they lie in the gaps only, a frame around the square
+  for (const slot of hot) {
+    const { x, y, w, h } = square(g, slot % g.cols, Math.floor(slot / g.cols)), value = glows[cells.home[slot] * LEVELS + LEVEL[cells.heat[slot]]]
+    box(x - gap, y - gap, w + 2 * gap, gap, value)
+    box(x - gap, y + h, w + 2 * gap, gap, value)
+    box(x - gap, y, gap, h, value)
+    box(x + w, y, gap, h, value)
+  }
+  // under an enlarged layer, how its experts are shared among the places
+  if (g.bar) {
     let from = 0
     for (const p of PLACES) {
-      const left = Math.round((from / m.experts) * t.tileW), right = Math.round(((from += count[p.home]) / m.experts) * t.tileW)
-      box(x + left, y + t.tileH + t.under, right - left, t.bar, pixel(look.tones[p.home], dim(p.home) ? 0.12 : 0.8))
+      const left = Math.round((from / cells.home.length) * width), right = Math.round(((from += count[p.home]) / cells.home.length) * width)
+      box(left, g.height - g.bar, right - left, g.bar, pixel(look.tones[p.home], dim(p.home) ? 0.12 : 0.8))
     }
-  }
-  for (let n = 0; n < rimValue.length; n++) {
-    const x = rimX[n], y = rimY[n], value = rimValue[n]
-    box(x, y, size, rim, value); box(x, y + size - rim, size, rim, value)
-    box(x, y, rim, size, value); box(x + size - rim, y, rim, size, value)
-  }
-  // the glows last: they lie in the gaps only, a frame around the square (cut at the picture's edge)
-  for (let n = 0; n < hotGlow.length; n++) {
-    const x = hotX[n], y = hotY[n], value = hotGlow[n], left = Math.max(0, x - gap), wide = Math.min(width, x + size + gap) - left
-    box(left, y - gap, wide, gap, value)
-    if ((y + size + gap) * width <= out.length) box(left, y + size, wide, gap, value)
-    box(left, y, x - left, size, value)
-    box(x + size, y, left + wide - x - size, size, value)
   }
 }
 

@@ -4,13 +4,14 @@ Controls the engine and shows how it is set up. Three views with their own addre
 
 | Route | File | What |
 | --- | --- | --- |
-| `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, settings changed while it runs, setup, totals and prices, drafting, pauses, scheduler, memory and cache |
+| `/engine` | `control.tsx` | models (load, unload, sleep, wake), the expert matrix, settings changed while it runs, the helper model and who does which small job, setup, totals and prices, drafting, pauses, scheduler, memory and cache |
 | `/engine/benchmark` | `benchmark.tsx` | four fixed prompts, last and previous result, best speeds, share picture |
 | `/engine/log` | `log.tsx` | streamed server log; filter and level are in the address (`?show=warn\|err&q=`) |
 
 Logic without React: `info.ts` (frame to model rows, setup, tables), `bench.ts` (payloads, figures, the run), `log-data.ts`
-(stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows every routed expert: a tile a layer, a small square each (`matrix-draw.ts` paints them on one
-canvas; data and the tiles' geometry are in `matrix.ts`, in whole device pixels). A click or Enter enlarges a layer. It asks
+(stream, filter, recent errors), `rig.ts`, `prices.ts`. `matrix-panel.tsx` shows where the routed experts are in one wide grid: layers from left to right, two columns each,
+a square for about a 24th of the layer's experts, filled from the bottom by place, the busiest first. A click or Enter enlarges a layer: a square an
+expert. `matrix-draw.ts` paints either on one canvas; data and geometry are in `matrix.ts`, in whole device pixels. It asks
 `GET /v1/engine/experts` every 2 s, only while the panel is on screen and the tab is shown; a 404 is said in the panel.
 `home` bytes 0 and 1 are the console's Card 0 and Card 1, numbered as in the Memory panel (`nvidia-smi` order): on the
 production machine Card 0 is the RTX 5060 Ti at PCI 04:00.0 and Card 1 the one at 83:00.0, and they are CUDA 0 and 1 as
@@ -22,8 +23,12 @@ together; its values, checks and "old → new" words are in `src/lib/engineSetti
 without `/v1/engine/settings` answers 404 and the panel says so. `card.ts` draws the picture. `recent-errors.tsx` exports
 `RecentErrors` for the Overview.
 
+`helper-panel.tsx` (logic in `helper.ts`; server side `serve/helper.py`) sets up the helper model and chooses, job by job, the helper or an alias; a job
+changes at once. The token is typed there only and never comes back. `WhoDoes` names the choice on the pages of the jobs (Knowledge, Notes).
+The chat's `set_job_model` changes a job after approval; the helper itself is set up on the page only.
+
 Depends on the shared kit, `useEngine()`, `api` and `usePoll`. Side effects: `POST /v1/load`, `/v1/unload`, `/sleep`,
-`/wake`, `/v1/cache/clear`, `/v1/engine/settings` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
+`/wake`, `/v1/cache/clear`, `/v1/engine/settings`, `/v1/helper` (reads `/v1/engine/experts`), `/api/pricing`, `/api/totals-reset`, and the benchmark's `/v1/chat/completions`. Results
 of the last two benchmarks stay in `sessionStorage` (`basalt.bench`, `basalt.bench.previous`).
 
 Tests: `__tests__/` (logic, the write controls and the Settings panel against a fake `fetch`, `RecentErrors`).
