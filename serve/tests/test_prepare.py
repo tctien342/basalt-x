@@ -263,6 +263,20 @@ class Flow(unittest.TestCase):
             self.go([{"text": "def prepare(row): pass\ndef prepare_rows(rows): pass"}], [{}], False)
 
 
+class Kept(unittest.TestCase):
+    def test_what_is_read_between_two_writings_is_what_was_kept(self):
+        with tempfile.TemporaryDirectory() as folder:
+            store, key = blocks.Kept(pathlib.Path(folder), "b"), lambda n: f"{n:040d}".encode()
+            value = lambda n: [{"text": "é" * (7 * n % 90 + 1), "n": n}]
+            for n in range(200):
+                store.put(key(n), value(n))
+                self.assertEqual(store.get(key(n // 2)), value(n // 2))
+            store.close()
+            again = blocks.Kept(pathlib.Path(folder), "b")
+            self.assertEqual([again.get(key(n)) for n in range(200)], [value(n) for n in range(200)])
+            again.close()
+
+
 class Made(unittest.TestCase):
     """What the pack's checks say of made rows."""
     def test_facts(self):
