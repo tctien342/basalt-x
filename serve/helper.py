@@ -48,7 +48,8 @@ class Work(NamedTuple):
 
 
 JOBS = (
-    Work("knowledge-writer", "Knowledge: writer", "Picks the facts of a source and writes the sentences and questions."),
+    Work("knowledge-reader", "Knowledge: reader", "Reads a source and lists its facts. This engine sorts them afterwards."),
+    Work("knowledge-writer", "Knowledge: writer", "Writes the sentences and questions that a fact is taught with."),
     Work("knowledge-checker", "Knowledge: checker", "Compares every fact with its page and answers the questions."),
     Work("data-script", "Scripts: ask()", "Answers what a script that prepares rows asks."),
     Work("train-rows", "Training: example rows", "Writes training examples when a job asks for them."),

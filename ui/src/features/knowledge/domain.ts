@@ -13,9 +13,11 @@ export interface Learnt {
   /** Replies of the writer or checker that were empty or cut. */
   cut?: { replies: number; last: string } | null
 }
-/** Which model wrote and which checked: `at` is "this engine" or the endpoint's host. */
-export type AuthorRole = "writer" | "checker"
-export type By = Record<AuthorRole, { model: string; at: string; /** The alias that stepped in for it. */ also?: string }> & { date?: number }
+/** Which model read, which wrote and which checked: `at` is "this engine" or the endpoint's host. */
+export type AuthorRole = "reader" | "writer" | "checker"
+type Author = { model: string; at: string; /** The alias that stepped in for it. */ also?: string }
+/** `reader`: not on texts from before it was a job of its own; then the writer read too. */
+export type By = Record<"writer" | "checker", Author> & { reader?: Author; date?: number }
 export interface Writing { step: "facts" | "sorting" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; /** The model whose answer a script put into it. */ answered?: string; forms: Record<string, Wordings | null> }
@@ -57,7 +59,7 @@ export interface Overview { available: boolean; reason: string | null; sources: 
   /** Languages a pack is taught in, and those its test asks in besides, until the owner says otherwise. */
   trained?: string[]
   /** Who does it from the next writing on. Not sent by an older server. */
-  who?: Record<AuthorRole, { model: string; at: string }> | null
+  who?: Partial<Record<AuthorRole, { model: string; at: string }>> | null
 }
 export interface Look {
   link: string; kind: string; how: string; name: string; licence: string | null; pages: number | null; limit: number; links: number | null; sample: string[]; same: string | null
@@ -135,9 +137,12 @@ export function learntText(s: Source): string {
 /** "gemma at 192.168.1.20:8080". */
 export const authorText = (a?: { model: string; at: string } | null) => (!a ? "the model on this server" : a.at === "this engine" ? a.model : `${a.model} at ${a.at}`)
 
+/** Who will write a text, and who reads the pages for it when that is somebody else: their text goes there. */
+export const doneBy = (who: Overview["who"]) => { const w = authorText(who?.writer), r = authorText(who?.reader ?? who?.writer); return r === w ? w : `${w}, from facts that ${r} reads out` }
+
 /** "gemma at 192.168.1.20:8080, checked by qwen at this engine". */
-export function byText(by: By): string {
-  const { writer: w, checker: c } = by
+export function byText(by: By, who: "reader" | "writer" = "writer"): string {
+  const { checker: c } = by, w = by[who] ?? by.writer
   const also = [w.also, c.also].filter(Boolean)
   return `${w.model} at ${w.at}${w.model === c.model && w.at === c.at ? "" : `, checked by ${c.model} at ${c.at}`}${also.length ? `, in part by ${also[0]}` : ""}`
 }

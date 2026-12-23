@@ -263,6 +263,17 @@ def _about(f: dict, subject: str, text: str) -> str:
     return next((n for n in (said, *sorted(_names(f, subject), key=lambda n: (len(n.split()), len(n)), reverse=True)) if fits(n)), "")
 
 
+def with_product(f: dict, subject: str) -> dict:
+    """The fact with the product in front of its name, in the sentence and the questions too: "the App Shell in Next.js" -> "the Next.js App Shell". For a name that is one token too short for a pack to find; every question names the product anyway."""
+    name = re.compile(rf"(?:(?<!\w){re.escape(subject)}(?:'s)? +)?(?<![\w`])(`?){re.escape(f['subject'])}(`?)(?!\w)(?:,? (?:in|of) {re.escape(subject)}(?!\w))?")
+
+    def put(text: str) -> str:
+        new = name.sub(lambda m: f"{subject} {m[1]}{f['subject']}{m[2]}", text, count=1)
+        bare = new.removeprefix(f"In {subject}, ") if new != text else new
+        return bare[0].upper() + bare[1:] if bare != new and bare.split(" ", 1)[0] in _ORDINARY else bare
+    return {**f, "subject": f"{subject} {f['subject']}", "fact": put(f["fact"]), "ask": [put(q) for q in f["ask"]]}
+
+
 def edited(f: dict, fact: str, answer: str, subject: str) -> dict:
     """A fact in the owner's words. ValueError when its line does not bear the answer out: that holds for everybody."""
     new = {**f, "fact": fact.strip(), "answer": answer.strip()}
@@ -396,7 +407,7 @@ You are done when every number has its two questions."""
 
 
 def gather(ask, subject: str, title: str, section: dict) -> list[tuple[dict, str | None]] | None:
-    """`pick` for the helper, a small model that costs the engine nothing: it lists generously, all it finds and not the best, and writes the questions in a call of their own; `sift` sorts out after it.
+    """`pick` for the helper, when that is the reader, a small model that costs the engine nothing: it lists generously, all it finds and not the best, and writes the questions in a call of their own; `sift` sorts out after it.
     Where a line says that something new took the place of something older, `pick` asks it for that."""
     shown, lines = numbered(section["text"])
     got = _got(ask, {"facts": (_ENTRY, max(LISTED[0], min(LISTED[1], 2 * len(lines))), share(section["text"]))},

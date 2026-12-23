@@ -45,7 +45,7 @@ export function FactList({ source: s, run }: { source: SourceDetail; run: Return
               {f.why ? <p className="mt-0.5 text-sm text-pretty text-warn [overflow-wrap:anywhere]">{f.why[0].toUpperCase() + f.why.slice(1)}.</p> : null}
               <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-pretty whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{f.quote}</blockquote>
               <p className="mt-1 text-sm text-fg-3 [overflow-wrap:anywhere]">
-                {f.subject ? `About: ${f.subject}. ` : ""}Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited)}.` : f.by ? `Written by ${byText(f.by)}.` : ""}{f.answered ? ` Your script had it from ${f.answered}.` : ""}
+                {f.subject ? `About: ${f.subject}. ` : ""}Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited)}.` : f.by ? `Found by ${byText(f.by, "reader")}.` : ""}{f.answered ? ` Your script had it from ${f.answered}.` : ""}
               </p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {state === "look" || state === "refused" ? <Button size="sm" onClick={() => void change(f, "take it", { do: "take" }, "It goes into the pack")}>It holds</Button>

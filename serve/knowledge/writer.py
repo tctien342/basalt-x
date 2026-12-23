@@ -21,7 +21,7 @@ from serve.train.runner import AT_ONCE, Cancelled
 from serve.train.store import Invalid
 
 FACTS = (10, 5000)
-ROLES = ("writer", "checker")
+ROLES = ("reader", "writer", "checker")      # who lists the facts, who puts them into words, who compares
 CAPACITY = 300                      # facts in one pack: as far as published work on this table goes (100 to 300); to be replaced by what is measured here
 WORDINGS = (3, 10)                  # different questions trained for a fact
 WORDINGS_DEFAULT = 8
@@ -69,7 +69,7 @@ class Writer:
     def __init__(self, store, train, clock=time.time, helper=None):
         self.store, self.train, self.clock = store, train, clock
         helper = helper or Helper()
-        self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who writes and who checks
+        self.jobs = {role: helper.job(f"knowledge-{role}", train.writer_alias) for role in ROLES}      # who does it
         self.asked: deque[str] = deque()
         self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models", "by", "again"}
         self.names: tuple = (None, {})              # (source, version), {name: why a pack would not find it reliably}
@@ -335,7 +335,7 @@ class Writer:
                               "models": chosen_models, "places": {HERE: self.train.places, **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
-        lists = self._ask("writer", think=False) if isinstance(chosen_models["writer"], Endpoint) else None         # measured on the helper: thinking took four times as long and the facts were no better
+        lists = self._ask("reader", think=False) if isinstance(chosen_models["reader"], Endpoint) else None         # measured on the helper: thinking took four times as long and the facts were no better
 
         def save(shas, n: int) -> None:             # with the lock
             for sha in dict.fromkeys(shas):
@@ -351,7 +351,7 @@ class Writer:
         def read(job: tuple) -> None:
             sha, n = job
             part = parts[sha][n]
-            got = cp.gather(lists, subject, pages[sha]["title"], part) if lists else cp.pick(write, subject, pages[sha]["title"], part, cp.share(part["text"]))
+            got = cp.gather(lists, subject, pages[sha]["title"], part) if lists else cp.pick(self._ask("reader"), subject, pages[sha]["title"], part, cp.share(part["text"]))
             with lock:
                 if got is None:                     # it is read again by the next run
                     doing["unread"] = doing.get("unread", 0) + 1
@@ -419,7 +419,10 @@ class Writer:
             step("sorting", sift, [new[len(new) * at // n:len(new) * (at + 1) // n] for at in range(n)], len(new))
             asked: dict[int, dict] = {}
             step("asking", ask, batches := _batches(kept), sum(map(len, batches)))
-            while True:                             # what the checker or the wordings take out is replaced by the next best
+            while True:
+                with lock:
+                    save([sha for sha, k in kept.items() if not rows and self._long_enough(k["facts"], subject)], 0)
+                # what the checker or the wordings take out is replaced by the next best
                 chosen = cp.choose(alive(), learn["facts"], weak)["in"]
                 groups: dict[tuple, list] = {}
                 for f in chosen:
@@ -495,6 +498,14 @@ class Writer:
         except KeyError:                            # no kept version names it any more
             return set()
 
+    def _long_enough(self, facts: list[dict], subject: str) -> bool:
+        """Puts the product before each name that is one token too short to be found reliably; whether there was one. A shorter one stays weak: "Go" says too little with it too."""
+        found = False
+        for n, f in enumerate(facts):
+            if f["subject"] and not f.get("pin") and not f.get("edited") and self.train._count(" " + f["subject"]) == NAME_TOKENS - 1 and not f["subject"].startswith(subject):
+                facts[n], found = cp.with_product(f, subject), True
+        return found
+
     @staticmethod
     def _alive(kept: dict[str, dict], languages: list[str], linked: dict[str, int]) -> list[dict]:
         """The candidates that nothing speaks against so far, each with where it stands."""
@@ -517,14 +528,14 @@ class Writer:
         """`weak` of `corpus.choose` for this version: why a pack would not wake reliably at the name a fact hangs on."""
         if self.names[0] != (ident, v):
             self.names = (ident, v), {}
-        said, texts = self.names[1], []
+        said, texts, product = self.names[1], [], self.store.get(ident)["learn"]["subject"] + " "
 
         def look(name: str) -> str | None:
             if (n := self.train._count(" " + name)) < NAME_TOKENS:
                 return f"its name \"{name}\" is too short to be found reliably: {n} token{'s' if n > 1 else ''}, and {NAME_TOKENS} are needed"
             if not texts:
                 texts.extend(cp.plain(x["text"]) for p in self._pages(ident, v) for x in self._parts(ident, p["sha"]))
-            word = cp.plain(name)
+            word = cp.plain(name.removeprefix(product))         # `_long_enough` makes no common name a rare one
             n = sum(word in t and cp.has(t, word) for t in texts)
             return f"its name \"{name}\" stands in {n} of {len(texts)} sections: the pack would wake at most questions" if n > max(COMMON[0], COMMON[1] * len(texts)) else None
 
