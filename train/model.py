@@ -39,7 +39,8 @@ class Batch:
     labels: torch.Tensor        # [B, T] int64
     lengths: list[int]
     weight: torch.Tensor | None = None      # [B] what each row's losses count in the gradient (None: 1)
-    held: torch.Tensor | None = None        # [B, T] bool: the positions held to the stock model (None: every one without a label)
+    held: torch.Tensor | None = None        # [B, T] bool: the positions a pack holds to the stock model, by KL(new || stock) as EngramEdit does (None: every one
+                                            # without a label, by KL(stock || new))
 
     @property
     def n_tokens(self) -> int:
@@ -502,7 +503,7 @@ class FlashNext:
 
     def losses(self, hs: list, batch: Batch, scale: float | None = None, top: bool = False, base: list | None = None, keep: float = 0.0):
         """(each row's sum of its token losses, for each part the gradient of all rows' losses with respect to hs times `scale` or None, per-token rows
-        (nll, best id) with `top`, each row's sum over its held positions (`unlabelled`) of KL(base's prediction || this one's), 0 without `base`). The
+        (nll, best id) with `top`, each row's sum over its held positions (`unlabelled`) of the KL to base's prediction (its direction: `Batch.held`), 0 without `base`). The
         gradient has those sums times `keep` in it, and every row counts with its `weight`."""
         parts = self._parts(batch)
         got = self._each(lambda h, part, own: self._part_losses(h, part.batch, scale, top, own, keep), hs, parts, base or [None] * len(parts))
@@ -529,7 +530,8 @@ class FlashNext:
                 if len(free):
                     with torch.no_grad():
                         ref = F.log_softmax(self._mm("output.weight", base[nth[i + free]]), -1)
-                    kl = F.kl_div(F.log_softmax(logits[free], -1), ref, reduction="none", log_target=True).sum(-1)
+                    new = F.log_softmax(logits[free], -1)
+                    kl = F.kl_div(*((new, ref) if batch.held is None else (ref, new)), reduction="none", log_target=True).sum(-1)
                     loss = loss + (kl if weight is None else kl * weight[i + free]).sum() * keep
                     moved.index_add_(0, at[0][i + free], kl.detach().double())
                 if scale is not None:
