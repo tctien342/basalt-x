@@ -21,6 +21,7 @@ from serve.api import lora as lora_api
 from serve.api import ple as ple_api
 from serve.api import skills as skills_api
 from serve.api import train as train_api
+from serve.api import knowledge as knowledge_api
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerStarting)
@@ -114,8 +115,13 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS)                        # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX)                        # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
+
+
+def _upload_api(path: str):
+    """The API that takes `path`'s body as a file, None for every other route."""
+    return next((api for api in (train_api, knowledge_api) if api.is_upload(path)), None)
 
 
 def _serves(path: str, surface) -> bool:
@@ -235,7 +241,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                                  f"web pages of {origin} may not use this server without an API key; start the server with --api-key KEY, "
                                  f"or add the page's host with --allowed-host (or its origin with --cors-origin)"}})
                 return True
-            if not self._is_json_content_type() and not train_api.is_upload(request_path(self.path)):
+            if not self._is_json_content_type() and not _upload_api(request_path(self.path)):
                 self._json(415, {"error": {"message": "send application/json"}})     # (an upload has its own type check)
                 return True
             return False
@@ -475,6 +481,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*train_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
+            if knowledge_api.owns(path):                    # knowledge sources: a key is needed
+                if self._authorized():
+                    self._json(*knowledge_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
+                return
             if path in notes_api.GET:                       # notes are private: a key is needed
                 if self._authorized():
                     self._json(*notes_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
@@ -618,10 +628,11 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             if (path.startswith(("/v1/", "/v1beta/")) or path in MODEL_PATHS) and self._foreign_page():
                 self._drain_body()
                 return
-            if train_api.is_upload(path):
+            if _upload_api(path):
                 return self._upload(path)
             # own page and JSON only before reading any body: a form POST from any site must not control the server
             own_what = (train_api.OWN_WHAT if train_api.owns(path) else
+                        knowledge_api.OWN_WHAT if knowledge_api.owns(path) else
                         lora_api.OWN_WHAT if lora_api.owns(path) else
                         ple_api.OWN_WHAT if ple_api.owns(path) else
                         skills_api.OWN_WHAT if skills_api.owns(path) else OWN_PAGE_ROUTES.get(path))
@@ -671,6 +682,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*shown.engine_settings.post(router.replicas_for(shown), req.get("set")))
                 if train_api.owns(path):
                     return self._json(*train_api.post(router.shown(), path, req))
+                if knowledge_api.owns(path):
+                    return self._json(*knowledge_api.post(router.shown(), path, req))
                 if lora_api.owns(path):
                     return self._json(*lora_api.post(router.shown(), path, req))
                 if ple_api.owns(path):
@@ -914,9 +927,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 self._end_request()
 
         def _upload(self, path):
-            """POST /v1/train/jobs/ID/upload: a data file as the raw body, streamed to disk. From the server's own page
+            """POST /v1/train/jobs/ID/upload and /v1/knowledge/sources/ID/upload: a file as the raw body, streamed to disk. From the server's own page
             only: application/octet-stream is not a type another site's page may send without a preflight."""
-            if not self._own_page(train_api.OWN_WHAT, "application/octet-stream"):
+            api = _upload_api(path)
+            if not self._own_page(api.OWN_WHAT, "application/octet-stream"):
                 return
             try:
                 length = int(self.headers.get("Content-Length", ""))
@@ -927,7 +941,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 return self._json(411, {"error": {"message": "send the file with its Content-Length"}})
             self.close_connection = True                 # a refused upload is not read to its end
             try:
-                status, body = train_api.upload(router.shown(), path, parse_qs(urlsplit(self.path).query), self._read, length)
+                status, body = api.upload(router.shown(), path, parse_qs(urlsplit(self.path).query), self._read, length)
             except BadBody as e:
                 status, body = e.status, {"error": {"message": str(e)}}
             self._json(status, body)

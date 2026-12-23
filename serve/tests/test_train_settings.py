@@ -117,14 +117,18 @@ class Plan(unittest.TestCase):
         self.assertEqual((got["steps"], got["tokens"]), (10, round(10 * 2 * 4096 * settings.BATCH_FILL)))
         got = self.plan(data={}, tok_s=None)
         self.assertEqual((got["steps"], got["tokens"], got["seconds"], got["warnings"]), (None, None, None, []))
-        self.assertIsNone(self.plan(tok_s=None)["seconds"])
+        got = self.plan(tok_s=None)
+        self.assertEqual((got["tok_s"], got["measured"], got["seconds"]), (settings.USUAL_TOK_S, False, round(got["tokens"] / settings.USUAL_TOK_S)))
+        self.assertTrue(self.plan()["measured"])
 
     def test_warnings(self):
         self.assertEqual(self.keys(), [])
         self.assertEqual(self.keys(data={"train_tokens": 4000}), ["warmup", "eval_every"])       # one short run: 4 steps
         self.assertEqual(self.keys({"warmup": 5000}), ["warmup"])
         self.assertEqual(self.keys({"eval_every": 5000, "save_every": 5000}), ["eval_every", "save_every"])
-        self.assertEqual(self.keys({"targets": ["lm_head"]}), ["targets"])
+        self.assertEqual(self.keys({"targets": ["lm_head"]}), ["targets", "lr"])                 # alone it learns slowly at the default rate
+        self.assertEqual(self.keys({"targets": ["lm_head"], "lr": 2e-4}), ["targets"])
+        self.assertEqual(self.keys({"targets": ["lm_head", "attention"]}), ["targets"])
         self.assertEqual(self.plan({"targets": ["lm_head", "attention"]})["parts"], ["Attention layers", "Output layer (lm_head)"])
         self.assertEqual(self.keys({"batch_tokens": 8192}), ["batch_tokens"])
         self.assertEqual(self.keys({"batch_tokens": 8192}, ran=8192), [])
@@ -144,6 +148,15 @@ class Library:
 
 
 class Jobs(Base):
+    def test_the_speed_is_only_of_the_present_trainer(self):
+        ident = self.job()
+        now = self.center._trainer()
+        self.assertRegex(now, "[0-9a-f]{12}")
+        for made_by, speed in ((None, None), ("0" * 12, None), (now, 210.0)):       # before it was recorded; another trainer; this one
+            self.center.store.update(ident, progress={"tok_s": 210.0, **({"trainer": made_by} if made_by else {})})
+            self.assertEqual(self.center._speed(), speed)
+            self.assertEqual(self.center.defaults()["estimates"]["tok_s"], speed or settings.USUAL_TOK_S)
+
     def test_check_keeps_nothing_and_edit_keeps_only_what_changes(self):
         ident = self.job()
         path = f"/v1/train/jobs/{ident}"

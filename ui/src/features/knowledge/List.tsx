@@ -1,0 +1,62 @@
+/** The sources: the Knowledge view of the Models page. */
+import { Link, useNavigate } from "react-router"
+import { IconBook2, IconRefresh } from "@tabler/icons-react"
+
+import { api } from "@/api/client"
+import { Button, IconButton } from "@/components/ui/button"
+import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { errorText, isMissing } from "@/features/models/domain"
+import { ago } from "@/lib/format"
+import { SourceState, useDo, useOverview } from "./bits"
+import { Authors } from "./Authors"
+import { Packs } from "./Packs"
+import { count, foundText, nextText, things, type Source } from "./domain"
+
+export function KnowledgeList() {
+  const feed = useOverview(), { data } = feed
+  if (isMissing(feed.error)) return <Panel><Empty icon={<IconBook2 />} title="This server cannot keep sources yet">A newer engine server shows its documentation sources here.</Empty></Panel>
+  if (data && !data.available) return <Panel><Empty icon={<IconBook2 />} title="Knowledge is not set up">{data.reason}</Empty></Panel>
+  if (!data) return feed.error ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try again</Button>}>Could not load the sources: {errorText(feed.error)}</ErrorNote>
+    : <div aria-busy="true"><Skeleton className="h-72" /></div>
+  return (
+    <div className="flex flex-col gap-3">
+      {feed.stale ? <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Try now</Button>}>Cannot reach the engine, so this is the last reading. {errorText(feed.error)}</ErrorNote> : null}
+      {data.sources.length ? (
+        <Panel bodyClassName="p-0 pt-0">
+          <ul aria-label="Knowledge sources" className="divide-y divide-line">{data.sources.map((s) => <Row key={s.id} source={s} refresh={feed.refresh} />)}</ul>
+        </Panel>
+      ) : (
+        <Panel>
+          <Empty icon={<IconBook2 />} title="No sources yet">
+            Add a link to documentation, such as https://nextjs.org/docs, or your own files. A link is read again by itself and only what changed is taken over.
+          </Empty>
+        </Panel>
+      )}
+      <Authors models={data.models} refresh={feed.refresh} />
+      <Packs />
+    </div>
+  )
+}
+
+function Row({ source: s, refresh }: { source: Source; refresh(): void }) {
+  const navigate = useNavigate(), to = `/models/knowledge/${encodeURIComponent(s.id)}`, { run, busy } = useDo(refresh)
+  const failed = s.last && !s.last.ok
+  return (
+    <li onClick={(e) => { if (!(e.target as Element).closest("a, button") && !getSelection()?.toString()) void navigate(to) }}
+      className="flex cursor-pointer items-start gap-3 px-4 py-3 hover:bg-hover">
+      <div className="min-w-0 flex-1">
+        <p className="flex flex-wrap items-baseline gap-x-3">
+          <Link to={to} className="min-w-0 rounded-sm font-medium [overflow-wrap:anywhere]">{s.name}</Link>
+          <SourceState source={s} className="text-sm" />
+        </p>
+        <p className="truncate text-sm text-fg-2" title={s.link ?? undefined}>{s.link ?? "Uploaded files"}</p>
+        <p className="num text-sm text-fg-3">
+          {[count(s.pages, things(s)), s.version ? `version ${s.version}` : "", s.changed ? `changed ${ago(s.changed)}` : "", nextText(s)].filter(Boolean).join(", ")}
+          {s.last?.ok && s.state === "idle" && s.kind === "link" ? <span className="max-md:hidden">. Last check: {foundText(s.last)}</span> : null}
+        </p>
+        {failed ? <p className="text-sm text-err [overflow-wrap:anywhere]">{s.last!.error}</p> : null}
+      </div>
+      {s.kind === "link" ? <IconButton label={`Check ${s.name} now`} size="sm" disabled={busy || s.state !== "idle"} onClick={() => void run("check it", () => api.knowledge.act(s.id, "check"))}><IconRefresh /></IconButton> : null}
+    </li>
+  )
+}

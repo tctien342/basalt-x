@@ -28,6 +28,35 @@ CLIP = 16000                # characters of one answer or sample shown to the ju
 Z = 1.96
 
 
+def exchange(conn, path: str, body: dict, headers: dict, cancel: threading.Event) -> tuple[int, bytes]:
+    """POSTs `body` over `conn` -> (status, the reply's bytes). `cancel` shuts the socket, which ends the generation at the other side:
+    Cancelled then, else what the connection raises."""
+    done = threading.Event()
+
+    def hang_up():
+        while not done.is_set():
+            if cancel.wait(0.2):
+                with contextlib.suppress(OSError, AttributeError):
+                    conn.sock.shutdown(socket.SHUT_RDWR)
+                return
+    try:
+        conn.connect()
+        threading.Thread(target=hang_up, daemon=True).start()
+        conn.request("POST", path, json.dumps(body), headers)
+        reply = conn.getresponse()
+        data = reply.read()
+        if cancel.is_set():
+            raise Cancelled
+        return reply.status, data
+    except (OSError, http.client.HTTPException):
+        if cancel.is_set():
+            raise Cancelled from None
+        raise
+    finally:
+        done.set()
+        conn.close()
+
+
 class Caller:
     """`caller(model, messages, cancel, ...)` -> the reply's message. `runner.call` sets `cancel` when the owner's
     request arrives; the socket is then shut, which cancels the generation, and the call raises Cancelled."""
@@ -48,32 +77,15 @@ class Caller:
         with self.runner.call(cancel):
             if cancel.is_set():
                 raise Cancelled
-            conn, done = http.client.HTTPConnection(self.host, self.port, timeout=1800), threading.Event()
-
-            def hang_up():
-                while not done.is_set():
-                    if cancel.wait(0.2):
-                        with contextlib.suppress(OSError, AttributeError):
-                            conn.sock.shutdown(socket.SHUT_RDWR)
-                        return
             try:
-                conn.connect()
-                threading.Thread(target=hang_up, daemon=True).start()
-                conn.request("POST", "/v1/chat/completions", json.dumps(body), headers)
-                reply = conn.getresponse()
-                data = reply.read()
-                if cancel.is_set():
-                    raise Cancelled
-                if reply.status != 200:
-                    raise RuntimeError(f"{model}: HTTP {reply.status}: {data[:160].decode(errors='replace')}")
+                status, data = exchange(http.client.HTTPConnection(self.host, self.port, timeout=1800), "/v1/chat/completions", body, headers, cancel)
+                if status != 200:
+                    raise RuntimeError(f"{model}: HTTP {status}: {data[:160].decode(errors='replace')}")
                 return json.loads(data)["choices"][0]["message"]
             except (OSError, http.client.HTTPException, ValueError) as exc:
                 if cancel.is_set():
                     raise Cancelled from None
                 raise RuntimeError(f"{model}: {type(exc).__name__}: {str(exc)[:120]}") from None
-            finally:
-                done.set()
-                conn.close()
 
 
 def _object(message: dict) -> dict:

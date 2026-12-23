@@ -441,6 +441,7 @@ class ServiceCore:
         self.host_names: set[str] = set(LOOPBACK_NAMES)
         self.status = {"busy": False, "queued": 0}      # what the model is doing now
         self.gpu_tenant = None                          # the training runner (serve/train) that shares the cards
+        self.knowledge = None                           # the same page's knowledge sources (serve/knowledge/center.py)
         self.train = None                               # --train: the training pages' operations (serve/train/manager.py)
         self.rate = collections.deque(maxlen=RATE_SAMPLES)   # (time, generated) samples
         # parallel mode: each running request's own status and rate window; self.status shows the newest

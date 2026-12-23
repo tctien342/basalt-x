@@ -155,11 +155,16 @@ def parts(config: dict) -> list[str]:
     return [t["label"] for t in TARGETS if t["value"] in (config.get("targets") or [])]
 
 
+USUAL_TOK_S = 200.0         # of the trainer on this machine's two cards (196-216 measured on 2026-12-23), until a run of the present one says better
+
+
 def plan(config: dict, data: dict, tok_s: float | None, ran: int) -> dict:
-    """What a run with these settings comes to: {"parts": [label], "steps", "tokens", "seconds", "tok_s", "warnings": [{"key",
-    "message"}]}. The numbers are estimates without the checks on the way, None while the data or the speed is not known.
+    """What a run with these settings comes to: {"parts": [label], "steps", "tokens", "seconds", "tok_s", "measured", "warnings": [{"key",
+    "message"}]}. The numbers are estimates without the checks on the way, None while the data is not known.
+    `tok_s`: what a run of the present trainer measured, None for the usual speed ("measured" false).
     `ran`: the largest batch a finished run here has had."""
     c = flat({**DEFAULT_CONFIG, **config})
+    measured, tok_s = tok_s is not None, tok_s or USUAL_TOK_S
     rows, steps, tokens = data.get("train_tokens") or data.get("tokens"), None, None
     if rows:
         a_step = c["batch_tokens"] * c["grad_accum"] * BATCH_FILL
@@ -171,6 +176,8 @@ def plan(config: dict, data: dict, tok_s: float | None, ran: int) -> dict:
         warnings.append({"key": key, "message": message})
     if "lm_head" in c["targets"]:
         warn("targets", "The output layer moves the score of every word, in every language: test other languages and ordinary questions too.")
+    if c["targets"] == ["lm_head"] and c["lr"] <= DEFAULT_CONFIG["lr"]:     # measured on the toy set: loss 3.64 -> 1.73 in 15 steps
+        warn("lr", f"The output layer alone learns very slowly at {c['lr']:g}: raise the learning rate step by step and watch the loss on the held-back rows.")
     if steps and c["warmup"] >= steps:
         warn("warmup", f"The warm-up ({c['warmup']} steps) is not shorter than the run (about {steps} steps): the learning rate does not reach its value.")
     if steps and c["eval_every"] >= steps:
@@ -185,4 +192,4 @@ def plan(config: dict, data: dict, tok_s: float | None, ran: int) -> dict:
     elif had and c["max_len"] < had:
         warn("max_len", f"The data was prepared for {had} tokens: rows over {c['max_len']} are cut off, which can cut the end of an answer.")
     return {"parts": parts(c), "steps": steps, "tokens": tokens,
-            "seconds": round(tokens / tok_s) if tokens and tok_s else None, "tok_s": tok_s, "warnings": warnings}
+            "seconds": round(tokens / tok_s) if tokens else None, "tok_s": tok_s, "measured": measured, "warnings": warnings}

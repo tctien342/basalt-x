@@ -10,6 +10,12 @@ _NAMES = (_CLAUDE + r"|chat-?gpt|gpt-?[345o][\w.\-]*|gpt-?oss|openai|text-davinc
           r"|deepseek|phi-?[234]|command[- ]r|glm-?\d|grok|kimi|minimax|nemotron|vicuna|wizardlm|falcon|yi-\d+b")
 _MODEL = re.compile(rf"(?<![a-z])(?:{_NAMES})[\w.\-]*", re.I)
 _IS_CLAUDE = re.compile(rf"(?<![a-z])(?:{_CLAUDE})", re.I)
+
+
+def is_claude(name: str) -> bool:
+    return _IS_CLAUDE.search(name) is not None
+
+
 # in a repository's name a model is often only the format ("-llama2-1k"): just these are taken for the author
 _IN_NAME = re.compile(rf"(?<![a-z])(?:{_CLAUDE}|chat-?gpt|gpt-?[345][\w.]*|davinci|gemini|deepseek)[\w.]*", re.I)
 _MADE = (r"(?:generat|synthe|distill?|creat|writ|produc|annotat|translat|augment|collect|label|answer|sampl|design|submit|rewrit|respon"

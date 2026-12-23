@@ -55,12 +55,13 @@ class Runner:
     """`service`: the model the jobs train against (its dream, curator and LoRA library count as work). `engines()`: every
     loaded Service, all of which give up the cards. `command(job_dir)` -> (argv, cwd, env). `describe(job)` -> what
     job.json adds to the job's config. `evaluate(job id, cancel)` runs the evaluation of the newest version.
-    `clock` is time.time (tests replace it)."""
+    `trainer()`: which trainer code runs, kept beside the speed it measured. `clock` is time.time (tests replace it)."""
 
-    def __init__(self, store, service, engines, *, command, describe=lambda job: {}, evaluate=None, clock=time.time,
+    def __init__(self, store, service, engines, *, command, describe=lambda job: {}, evaluate=None, trainer=lambda: None, clock=time.time,
                  gpu_lock: str = GPU_LOCK, quiet: str = QUIET, free_mib=vram.free_mib, kill_s: float = KILL_S):
         self.store, self.svc, self.engines = store, service, engines
         self.command, self.describe, self.evaluate, self.clock = command, describe, evaluate, clock
+        self.trainer, self.trainer_now = trainer, None      # of the process that runs
         self.gpu_lock, self.quiet_flag, self.free_mib, self.kill_s = gpu_lock, quiet, free_mib, kill_s
         self.lock = threading.RLock()           # the trainer process and the card's hand-over
         self.proc, self.proc_job, self.deadline, self.killed = None, None, None, False
@@ -71,6 +72,7 @@ class Runner:
         self.evaluating: threading.Thread | None = None
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()
+        self.guest: str | None = None           # other work of the server with the engine: no job starts meanwhile
         self.halt = threading.Event()
         self.thread = None
         self._recover()
@@ -123,14 +125,15 @@ class Runner:
         """How long ago the owner's last request must have been."""
         return ASAP_S if asap else self.store.queue_settings()["idle_min"] * 60
 
-    def why_busy(self, asap: bool = False) -> str | None:
-        """Why the engine is not free for background work now, None when it is."""
+    def why_busy(self, asap: bool = False, own: bool = False) -> str | None:
+        """Why the engine is not free for background work now, None when it is. `own`: the caller has calls of its own in flight,
+        which a request of the owner would have cancelled."""
         for svc in self.engines():
             if svc.external_sleep:
                 return "the model was put to sleep externally (POST /wake)"
             if svc.loading or svc.booting:
                 return "the engine is loading"
-        if self.in_flight():
+        if not own and self.in_flight():
             return "a request is running"
         if self.clock() - self.last_user < self.settle_s(asap):
             return "waiting for the engine to be idle" + ("" if asap else
@@ -173,9 +176,9 @@ class Runner:
         start, end = q["start"], q["end"]
         return now >= start or now < end if start > end else start <= now < end
 
-    def why_waits(self, job: dict) -> str | None:
-        """Why `job` may not start or go on now, None when it may."""
-        why = self.why_busy(job["asap"])
+    def why_waits(self, job: dict, own: bool = False) -> str | None:
+        """Why `job` may not start or go on now, None when it may. `own`: as for `why_busy`."""
+        why = self.why_busy(job["asap"], own)
         if why:
             return why
         if job["stage"] == "evaluate":
@@ -318,6 +321,7 @@ class Runner:
                                                           **self.describe(job), **({"vram_reserve_mib": room} if room else {})},
                                                           indent=1))
             self._control(ident, "run")
+            self.trainer_now = self.trainer()
             argv, cwd, env = self.command(folder)
             try:
                 with open(folder / "log.txt", "ab") as log:
@@ -346,7 +350,7 @@ class Runner:
 
     def _progress(self, job: dict, state: dict) -> None:
         got = {"step": state.get("step"), "total": state.get("total_steps"),
-               **{k: state.get(k) for k in ("epoch", "loss", "eval_loss", "tok_s", "eta_s")}}
+               **{k: state.get(k) for k in ("epoch", "loss", "eval_loss", "tok_s", "eta_s")}, "trainer": self.trainer_now}
         if state and got != job["progress"]:
             self.store.update(job["id"], progress=got)
 
@@ -475,7 +479,7 @@ class Runner:
             if self.evaluating is None or not self.evaluating.is_alive():
                 self._start_evaluation(job)
             return False
-        why = self.why_waits(job)
+        why = self.guest or self.why_waits(job)
         if why:
             if why != job["why"]:
                 self.store.update(ident, why=why)

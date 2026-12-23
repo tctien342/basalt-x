@@ -113,6 +113,30 @@ export const url = {
     secretsCheck: () => "/v1/engine/secrets/check",
   },
 
+  /** Knowledge packs in the engine (serve/engine/ple_packs.py). */
+  packs: {
+    list: () => "/v1/ple/packs",
+    shared: (alias: string) => withQuery("/v1/ple/shared", { alias }),
+    add: () => "/v1/ple/packs/import",
+    remove: () => "/v1/ple/packs/remove",
+    version: () => "/v1/ple/packs/version",
+    edit: () => "/v1/ple/packs/edit",
+    setAlias: () => "/v1/ple/aliases/set",
+  },
+
+  /** Documentation and files the server keeps up to date (serve/knowledge). */
+  knowledge: {
+    overview: () => "/v1/knowledge",
+    look: () => "/v1/knowledge/look",
+    models: (verb: "" | "look" | "try") => `/v1/knowledge/models${verb && `/${verb}`}`,
+    sources: () => "/v1/knowledge/sources",
+    source: (id: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}`,
+    act: (id: string, verb: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}/${verb}`,
+    page: (id: string, sha: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/page`, { sha }),
+    facts: (id: string, state: string, start: number) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/facts`, { state, start: start || undefined }),
+    upload: (id: string, name: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/upload`, { name }),
+  },
+
   /** LoRA training on this machine (serve/train). */
   train: {
     overview: () => "/v1/train",

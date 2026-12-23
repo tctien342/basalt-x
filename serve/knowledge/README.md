@@ -1,0 +1,63 @@
+# serve/knowledge: sources that keep themselves up to date
+
+A source is a link (a documentation site, a GitHub folder, one page or file) or a set of uploaded files. One source is one knowledge
+pack. This folder reads the sources, says what changed, and has a model write the learning text for the pack. On with
+`--train`; its files are in `<train path>/knowledge/`.
+
+- `web.py`: the only way out. `https` on port 443, public addresses only (the name is resolved once and that address is connected to; every
+  redirect is checked again), robots.txt (RFC 9309, unreadable means "do not read"), 0.1 s between two requests to a host or its Crawl-delay
+  (at most 10 s), 4 MiB a page. The requests carry `docs-reader/1.0` and nothing else: no token, cookie or referrer.
+- `listing.py`: the pages behind a link. A GitHub folder by its commit and file list; else the nearest `llms.txt`; else the sitemap; else
+  the links are followed (at most 300 pages). Only pages below the link's own folder, at most 2,000.
+- `pages.py`: a page as text (HTML without menus, Markdown/MDX without front matter and components, text, PDF by `pdftotext`). It runs as its own
+  `python -I` process with limits on time and memory.
+- `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
+- `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
+
+A check asks for a page only when it may have changed: a new commit and another git blob id, another sitemap date, else `ETag` or
+`Last-Modified`. Then the text's checksum decides. New, changed or removed pages make the source's next version; without any there is none.
+A page that cannot be read keeps its last text (`error` says why); a check that reads no page at all fails and changes nothing, and is tried again
+after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
+
+## Learning text
+
+- `corpus.py`: a page is read by its sections (small ones together, long ones cut at paragraphs, code with its text; "next steps", version histories and lists of links are skipped), with one candidate
+  for about 600 characters that say something, at most 5. The lines are numbered and the model names one: the quote is that line, with the code block right under it. The answer is the smallest value and must stand in it (compared
+  without Markdown marks and case), and the fact must name the subject, else it is dropped and the reason kept.
+- `choose`: the same fact from several pages is one; two answers to one sentence are settled by the newer version, else both are out. The engine is asked two questions about each candidate with neither page nor
+  pack: right every time means it is not trained; "near" counts too, the answer in other letters (`error.tsx` for `error.js`, "current working directory" for "current directory"). For every ten facts trained one that was right to the letter becomes a test question of kind `stay`. The rest goes by worth: first what replaces a value the model still gives, then what several pages, headings and links
+  point to, until `facts` is full. What did not fit is kept by section in `<id>/plan.json`, with the names the facts are about: a pack is woken by them.
+- `look`, the second look, only at what was chosen: the checker compares it with its section and puts right a sentence that is not true by itself, such as one without its condition (`first` keeps what it said before), or refuses it; the next best takes its place.
+- `wordings`, for 2 facts a call and per language: 3 statements, up to `wordings` (3 to 10, default 8) questions, one of each kind of `STYLES`, that differ in more than a word or two, a chat turn and a gap sentence. In the first pilot a pack taught with 2 questions a fact answered
+  11 of 12 questions much like them and 5 of 12 new ones, so the variety counts. What does not hold the answer, gives it away, or speaks of "the docs" is left out; the writer edits its own sentences before that, and the checker answers the questions from the
+  sentences alone. Every trained question names the fact's own subject letter for letter, with other words before it each time (`_varied`): a pack changes the rows of the word
+  sequences that end with that name, and only a question with the name finds them. Up to three questions by somebody who does not know the name (`unnamed`) are only in the test and counted apart. The last question and statement are held back; free questions are the ones the picking call wrote with the page in sight, before and apart from the wordings (the same the plain model was asked, so that before and after can be compared); a fact without a usable one gets some from a call that does not see the wordings. A question or sentence that leaves the product out gets its name from the code. Refused by the code when picked: an answer the line lists with others, one that stands inside the older value, and a plain-word property the picker itself asks for with a yes or no ("optional"). So free questions are apart from the trained ones, and a training question much like one of them is dropped.
+- A line that says that something new took the place of something older gives an update: `answer` and `old`, both from that line. Is the older value still what the engine says to the held-back question, it is a test question of kind `update`.
+  Questions over two facts of a page are for the test only. A fact with a version names it in every wording.
+- A small model's small faults are put right by the code, as the checker compares the fact with its section anyway: a sentence that does not name the subject gets "In X," before it, and an answer that is not in the line it names moves
+  to the line beside it that holds it and says most of the fact. The answer in the sentences is always the fact's own: a small model writes the whole sentence for it.
+- Packs are taught in English (`TRAINED`), whatever the language of the page: the model thinks in English also when it is asked in another language. `test_in` (`TESTED`, Vietnamese) names languages that only the test asks in (`abroad`);
+  teaching another one is a choice of the owner. `thoughts` are statements in the manner of a model's reasoning: first what is asked, then the fact.
+- The owner's hand (`Writer.facts`, `Writer.change`): what the checker refuses, and facts that contradict each other, are in the list "to look at" and not in the pack until the owner says that they hold. Any fact can be pinned (it goes in first),
+  dropped, or put into other words, as long as its line still bears the answer out. All of it counts from the next writing on, and stays with the line when the page changes.
+- `subject` of a fact is not the product: it is the exact name, as on the page, of the feature, function, option or file the fact is about (`_about`), never the answer. A fact without one is put right by the second look or left out.
+- Lists that must be complete say so in the schema (`least`). Without it a model may give an empty list, and "what does it know?" then reads as "nothing".
+- The subject is what people call the product ("Next.js"), never a path: from the README's or the site's title (`listing.subject_of`), changed by the owner with
+  `write`; another one writes everything anew. A table row is found by word pairs, so what the sentences say beside the fact is learned with it.
+- `models.py` (`Models`): who writes and who checks, each the engine here (default) or an OpenAI-compatible endpoint of the owner, in `models.json` (mode 0600; the key is never
+  sent back). Only this setting may name plain http and private addresses; no redirect is followed. The text of the pages goes there. A model whose id or owner names Claude or Anthropic is refused
+  when it is saved, and again when a reply says it came from one: its output must not train another model. `thinking` and `temperature` are the endpoint's own settings. gemma-4-e4b (Q4) wants thinking on and temperature 0:
+  35 of 38 facts had their answer in the line they named, with thinking off most replies were cut or empty (12 sections, 2026-12-23). A thought in front of a reply is cut away and never kept.
+  The checker makes the second look and answers the questions; what the model knows already is always asked of the engine here. An endpoint costs the engine nothing, so its calls go on beside the owner's requests; the engine's
+  give way as before. While an endpoint is away the job waits with the reason and asks again every 30 s; no other model takes over. Every fact and wording keeps `by`: both models, where they run, and the date.
+- `writer.py` (`Writer`): 3 calls side by side of the engine's 4 places; one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
+  the source changed. The same rules for an idle engine as a training job; a request of the owner drops all calls, which are made again later. No training job
+  starts while it writes (`Runner.guest`). What did not change is not written again.
+- `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|thought|cloze|question|chat, "lang", "fact"}`, a plain
+  statement with the user turn that plain text has in every set here. A test question is `{"prompt", "rubric", "answers", "kind": wording|update|sentence|free|two|stay, "lang", "facts"}`, for `update` also `"old"`: right is the answer and not the old value.
+- `CAPACITY` (300) is the default for `facts`: published work on this table shows 100 to 300 facts a pack; it is to be replaced by what is measured here.
+- When a page changes, its facts whose line still stands there stay as they are, only sections with a new line are read again, and a fact goes with its line.
+
+What is read is a stranger's text: it is data and never an instruction to a model or to this server.
+
+HTTP: `serve/api/knowledge.py`. Tests: `serve/tests/test_knowledge.py` (no network: a site of its own answers in memory).

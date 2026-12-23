@@ -142,6 +142,7 @@ class Run(Base):
         job = self.wait_state(ident, "done")
         self.assertEqual([v["v"] for v in job["versions"]], [1])
         self.assertEqual(job["progress"]["step"], 4)
+        self.assertEqual(job["progress"]["trainer"], self.center._trainer())
         self.assertEqual(self.engine.sleeps, 1)
         self.assertTrue(self.engine.deep)                            # the trainer gets the engine's RAM too
         until(lambda: not self.engine.asleep, "the wake after the run")

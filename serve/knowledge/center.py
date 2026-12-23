@@ -1,0 +1,435 @@
+"""Knowledge sources that keep themselves up to date: a link (a documentation site, a GitHub folder, one page or file) or a set of
+uploaded files. Each is read again at its interval; only pages whose text changed, came or went make a new version of it.
+`serve/api/knowledge.py` is the HTTP face. The learning text for a pack is `writer.py`'s; nothing else here uses the model."""
+from __future__ import annotations
+
+import os
+import threading
+import time
+from collections import deque
+
+from serve.knowledge import listing as ls
+from serve.knowledge import pages as pg
+from serve.knowledge.models import Unusable
+from serve.knowledge.store import SOURCE_ID, Store
+from serve.knowledge.web import Web, WebError, clean_url
+from serve.knowledge.writer import CAPACITY, FACTS, TESTED, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
+from serve.knowledge import corpus
+from serve.knowledge.corpus import LANGUAGES
+from serve.train.manager import Conflict, slug
+from serve.train.store import Invalid
+
+NAME_MAX = 80
+EVERY_H = (0, 720)                  # 0: only when asked
+EVERY_DEFAULT = 24
+UPLOAD_MAX = 32 << 20
+SOURCE_CHARS = 64 << 20             # text of one source
+CHECKS_KEPT = 20
+CHECK_S, LOOK_S = 3600.0, 45.0
+TICK_S = 30.0
+TRY_CHARS, TRY_SECTIONS = 8000, 3   # the page an endpoint is tried with, and how much of it
+
+
+class KnowledgeCenter:
+    def __init__(self, path: str, clock=time.time, web=Web, train=None):
+        """`train`: the TrainCenter whose engine writes the learning text; None: sources only."""
+        self.store, self.clock, self.web = Store(path, clock), clock, web
+        self.lock = threading.RLock()               # a source's document and its pages change together
+        self.wake, self.closed = threading.Event(), threading.Event()
+        self.asked: deque[str] = deque()
+        self.doing: dict | None = None              # {"id", "done", "total", "cancel"}: the check that runs
+        self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
+        self.writer = Writer(self.store, train, clock) if train is not None else None
+
+    def start(self) -> None:
+        self.thread.start()
+        if self.writer:
+            self.writer.start()
+
+    def close(self) -> None:
+        if self.writer:
+            self.writer.close()
+        self.closed.set()
+        self.wake.set()
+        if self.doing:
+            self.doing["cancel"].set()
+        if self.thread.is_alive():
+            self.thread.join(10)
+
+    # -- reading --
+    def _source(self, ident: str) -> dict:
+        doc = self.store.get(ident) if SOURCE_ID.fullmatch(ident) else None
+        if doc is None:
+            raise KeyError(f"no knowledge source {ident}")
+        return doc
+
+    def _next(self, doc: dict) -> float | None:
+        """When it is read again by itself: at its interval, sooner after a failure (1 h, then twice as long each time)."""
+        if doc["kind"] == "upload" or not doc["every_h"]:
+            return None
+        checks = doc["checks"]
+        if not checks:
+            return doc["created"]
+        fails = next((i for i, c in enumerate(checks) if c["ok"]), len(checks))
+        return checks[0]["at"] + 3600 * (min(doc["every_h"], 2 ** (fails - 1)) if fails else doc["every_h"])
+
+    def summary(self, doc: dict) -> dict:
+        doing = self.doing
+        mine = doing if doing and doing["id"] == doc["id"] else None
+        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")},
+                "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
+                "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
+                "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
+                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
+
+    def overview(self) -> dict:
+        return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
+                "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT},
+                "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": CAPACITY},
+                "wordings": {"min": WORDINGS[0], "max": WORDINGS[1], "default": WORDINGS_DEFAULT}, "trained": TRAINED, "tested": TESTED,
+                "models": self.writer.models.shown() if self.writer else None}
+
+    def detail(self, ident: str) -> dict:
+        doc = self._source(ident)
+        rows = [{k: p[k] for k in ("key", "title", "sha", "chars", "fetched", "error")} | {"url": p["show"] or p["url"]} for p in self.store.pages(ident).values()]
+        return {**self.summary(doc), "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
+
+    def page(self, ident: str, sha: str) -> dict:
+        self._source(ident)
+        kept = self.store.facts(ident, sha) or {}
+        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "old", "version", "by", "forms")} for f in kept.get("facts", []) if not f.get("out")],
+                "dropped": [*kept.get("dropped", []), *({**f, "why": f["out"]} for f in kept.get("facts", []) if f.get("out"))]}
+
+    def write(self, ident: str, spec: dict) -> dict:
+        """{"languages"?, "facts"?, "wordings"?, "test_in"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
+        if self.writer is None:
+            raise Conflict("this server has no model to write with")
+        doc = self._source(ident)
+        self.writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
+        return self.summary(self._source(ident))
+
+    def facts(self, ident: str, state: str, start: int) -> dict:
+        self._source(ident)
+        return self._models() and self.writer.facts(ident, state, start)
+
+    def fact(self, ident: str, spec: dict) -> dict:
+        """The owner's hand on one fact, or on all of a section: see `Writer.change`."""
+        self._source(ident)
+        self._models()
+        self.writer.change(ident, spec)
+        return {"ok": True}
+
+    # -- who writes and who checks --
+    def _models(self):
+        if self.writer is None:
+            raise Conflict("this server has no model to write with")
+        return self.writer.models
+
+    def models(self, spec: dict) -> dict:
+        """{"writer"?: {url, model, calls?, key?, thinking?, temperature?} or null, "checker"?: ...}: from the next writing on."""
+        return self._models().save(spec)
+
+    def models_look(self, spec: dict) -> dict:
+        return self._models().look(spec)
+
+    def models_try(self, spec: dict) -> dict:
+        """One page of a source for an endpoint that need not be saved: how fast it is and how many of its facts hold against the page."""
+        e = self._models().checked(spec)
+        pages = [(doc, p) for doc in self.store.sources() for p in self.store.pages(doc["id"]).values() if p["sha"]]
+        if not pages:
+            raise Conflict("add a source first: the test takes one of its pages")
+        doc, page = min(pages, key=lambda x: abs(x[1]["chars"] - TRY_CHARS))
+        used, began = [], time.monotonic()
+
+        def ask(prompt, schema, temperature, max_tokens) -> str:
+            used.append(e(prompt, threading.Event(), max_tokens=max_tokens, temperature=temperature, schema=schema))
+            return used[-1]["content"]
+        try:
+            parts = sorted(corpus.sections(self.store.text(doc["id"], page["sha"])), key=lambda x: -corpus.share(x["text"]))[:TRY_SECTIONS]
+            rows = [r for x in parts for r in corpus.pick(ask, self.summary(doc)["subject"] or doc["name"], page["title"], x, corpus.share(x["text"])) or []]
+        except Unusable as exc:
+            return {"page": page["title"] or page["key"], "seconds": round(time.monotonic() - began, 1), "tok_s": 0, "facts": 0, "held": 0, "problems": [str(exc)]}
+        seconds, tokens = time.monotonic() - began, sum(u["usage"].get("completion_tokens") or 0 for u in used)
+        return {"page": page["title"] or page["key"], "seconds": round(seconds, 1), "tok_s": round((used and used[-1]["timings"].get("predicted_per_second")) or tokens / max(seconds, 1e-3), 1),
+                "facts": len(rows), "held": sum(why is None for _, why in rows), "problems": sorted({why for _, why in rows if why})}
+
+    # -- the operator's verbs --
+    def _checked(self, spec: dict, allowed: set) -> dict:
+        errors, out = {}, {}
+        if set(spec) - allowed:
+            errors["body"] = ", ".join(sorted(allowed))
+        if spec.get("name") is not None:
+            if not isinstance(spec["name"], str) or not 1 <= len(spec["name"].strip()) <= NAME_MAX:
+                errors["name"] = f"1-{NAME_MAX} characters"
+            else:
+                out["name"] = spec["name"].strip()
+        if "every_h" in spec:
+            if type(spec["every_h"]) is not int or not EVERY_H[0] <= spec["every_h"] <= EVERY_H[1]:
+                errors["every_h"] = f"whole hours from 1 to {EVERY_H[1]}, or 0 for never by itself"
+            else:
+                out["every_h"] = spec["every_h"]
+        if "link" in spec:
+            try:
+                if not isinstance(spec["link"], str) or len(spec["link"]) > 2000:
+                    raise WebError("a link such as https://nextjs.org/docs")
+                out["link"] = clean_url(spec["link"])
+            except WebError as exc:
+                errors["link"] = str(exc)
+        if errors:
+            raise Invalid(errors)
+        return out
+
+    def look(self, spec: dict) -> dict:
+        """What a link holds, before it is added; nothing is kept."""
+        got = self._checked(spec, {"link"})
+        if "link" not in got:
+            raise Invalid({"link": "a link such as https://nextjs.org/docs"})
+        web = self.web(seconds=LOOK_S)
+        found, first = ls.look(web, got["link"])
+        try:
+            page = self._read(first) if first is not None else None
+        except pg.Unreadable as exc:
+            if found.kind in ("file", "crawl"):         # there is nothing but this page to go on from
+                raise WebError(str(exc)) from None
+            page = None
+        below = len({k for u in page["links"] if (k := ls.page_key(u)) and ls.inside(u, *self._scope(found))}) if found.crawl and page else 0
+        return {"link": got["link"], "kind": found.kind, "how": found.how, "name": (found.title or (page or {}).get("title") or got["link"].split("/")[2])[:NAME_MAX],
+                "licence": found.licence or (page or {}).get("licence"), "pages": found.found if not found.crawl else None, "limit": ls.CRAWL_MAX if found.crawl else ls.PAGES_MAX,
+                "links": below if found.crawl else None, "sample": [e.title or e.key for e in found.entries[:8]],
+                "same": next((d["id"] for d in self.store.sources() if d["link"] == got["link"]), None)}
+
+    def create(self, spec: dict) -> dict:
+        """{"link", "name"?, "every_h"?}: a source that is read at once; without a link one for uploaded files."""
+        got = self._checked(spec, {"link", "name", "every_h"})
+        link = got.get("link")
+        if link is None and "name" not in got:
+            raise Invalid({"name": f"1-{NAME_MAX} characters"})
+        with self.lock:
+            if link and any(d["link"] == link for d in self.store.sources()):
+                raise Conflict("this link is a source already")
+            name = got.get("name") or link.split("/")[2]
+            doc = self.store.create(slug(name), {"name": name, "named": "name" in got, "kind": "link" if link else "upload", "link": link, "how": "" if link else "uploaded files", "licence": None, "commit": None,
+                                                 "every_h": got.get("every_h", EVERY_DEFAULT) if link else 0, "pages": 0, "chars": 0, "version": 0, "changed": None,
+                                                 "note": "", "checks": [], "versions": []})
+        if link:
+            self._ask(doc["id"])
+        return self.summary(doc)
+
+    def edit(self, ident: str, spec: dict) -> dict:
+        got = self._checked(spec, {"name", "every_h"})
+        with self.lock:
+            if self._source(ident)["kind"] == "upload":
+                got.pop("every_h", None)
+            doc = self.store.update(ident, **got, **({"named": True} if "name" in got else {}))
+        self.wake.set()
+        return self.summary(doc)
+
+    def _ask(self, ident: str) -> None:
+        if ident not in self.asked:
+            self.asked.append(ident)
+        self.wake.set()
+
+    def check(self, ident: str) -> dict:
+        doc = self._source(ident)
+        if doc["kind"] == "upload":
+            raise Conflict("uploaded files have no link to check: upload the newer file under the same name")
+        if not (self.doing and self.doing["id"] == ident):
+            self._ask(ident)
+        return self.summary(doc)
+
+    def stop(self, ident: str) -> dict:
+        doc = self._source(ident)
+        if ident in self.asked:
+            self.asked.remove(ident)
+        if (doing := self.doing) and doing["id"] == ident:
+            doing["cancel"].set()
+        if self.writer:
+            self.writer.stop(ident)
+        return self.summary(doc)
+
+    def delete(self, ident: str) -> dict:
+        self.stop(ident)
+        with self.lock:
+            self._source(ident)
+            self.store.delete(ident)
+        return {"id": ident, "deleted": True}
+
+    # -- uploads --
+    def upload(self, ident: str, name: str, read, length: int) -> dict:
+        """One file of an upload source; the same name again replaces it."""
+        if self._source(ident)["kind"] != "upload":
+            raise Conflict("this source is a link; make another one for files")
+        name = os.path.basename(name.replace("\\", "/")).strip()[:120]
+        kind = pg.kind_of(name)
+        if kind is None:
+            raise pg.Unreadable(f"only {', '.join(pg.KINDS)} files")
+        if length > UPLOAD_MAX:
+            raise pg.Unreadable(f"larger than {UPLOAD_MAX >> 20} MiB")
+        body = bytearray()
+        while len(body) < length:
+            chunk = read(min(length - len(body), 1 << 20))
+            if not chunk:
+                raise pg.Unreadable("the upload stopped early")
+            body += chunk
+        got = pg.extract(kind, bytes(body))
+        with self.lock:
+            self._source(ident)                         # deleted meanwhile
+            before = self.store.pages(ident)
+            at = before[name]["at"] if name in before else max((p["at"] or 0 for p in before.values()), default=0) + 1
+            self._keep(ident, {"key": name, "url": None, "show": None, "at": at}, got)
+            return self.summary(self._close(ident, {}))
+
+    def remove(self, ident: str, spec: dict) -> dict:
+        """{"file": name} out of an upload source."""
+        with self.lock:
+            if self._source(ident)["kind"] != "upload":
+                raise Conflict("the pages of a link are the site's")
+            before = self.store.pages(ident)
+            if spec.get("file") not in before:
+                raise KeyError("no such file")
+            self.store.drop_pages(ident, [spec["file"]])
+            return self.summary(self._close(ident, {}))
+
+    # -- one check --
+    def _run(self) -> None:
+        while not self.closed.is_set():
+            ident = self._due()
+            if ident is None:
+                self.wake.wait(TICK_S)
+                self.wake.clear()
+                continue
+            try:
+                self.refresh(ident)
+            except Exception as exc:                    # one bad source must not end the others' updates
+                print(f"[server] knowledge: {ident}: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+                self._failed(ident, "the check ended with an error of this server; its log says which")
+
+    def _due(self) -> str | None:
+        while self.asked:
+            ident = self.asked.popleft()
+            if self.store.get(ident) is not None:
+                return ident
+        due = [(at, d["id"]) for d in self.store.sources() if (at := self._next(d)) is not None and at <= self.clock()]
+        return min(due)[1] if due else None
+
+    def _failed(self, ident: str, why: str) -> None:
+        with self.lock:
+            if (doc := self.store.get(ident)) is not None:
+                self.store.update(ident, checks=[{"at": self.clock(), "ok": False, "error": why}, *doc["checks"]][:CHECKS_KEPT])
+
+    @staticmethod
+    def _read(reply) -> dict:
+        kind = pg.kind_of(reply.url, reply.type, reply.body)
+        return pg.extract(kind, reply.body if kind == "pdf" else reply.text().encode(), reply.url)
+
+    @staticmethod
+    def _scope(found: ls.Listing) -> tuple[str, str]:
+        return found.entries[0].url.split("/")[2], found.crawl
+
+    def _subject(self, web, link: str, found: ls.Listing, first) -> str:
+        """What the learning text calls the product, until the owner says otherwise."""
+        if found.kind == "github":
+            title = ls.readme_title(web, link, found.commit)
+        elif not (title := found.title) and first is not None:
+            try:
+                title = self._read(first)["title"]
+            except pg.Unreadable:
+                title = ""
+        return ls.subject_of(title, link.split("/")[2])
+
+    def _keep(self, ident: str, page: dict, got: dict) -> None:
+        self.store.put_page(ident, {**page, "title": got["title"] or page.get("title") or "", "sha": self.store.put_text(ident, got["text"]), "chars": len(got["text"]),
+                                    "links": got["links"] if page.get("follow") else [], "fetched": self.clock(), "error": None})
+
+    def refresh(self, ident: str) -> dict | None:
+        """Read the source again. What cannot be read keeps its last text; a check that finds no page at all changes nothing."""
+        doc = self._source(ident)
+        doing = self.doing = {"id": ident, "done": 0, "total": 0, "cancel": threading.Event()}
+        began = time.monotonic()
+        try:
+            web = self.web(seconds=CHECK_S, cancel=doing["cancel"])
+            found, first = ls.look(web, doc["link"], doc["commit"] if doc["pages"] else None)
+            before = self.store.pages(ident)
+            if found.kind == "github" and not found.entries:            # the same commit
+                return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
+            facts = self._fetch(ident, web, found, first, before, doing)
+            facts["seconds"] = round(time.monotonic() - began, 1)
+            subject = doc.get("subject") or self._subject(web, doc["link"], found, first)
+            with self.lock:
+                if self.store.get(ident) is None:                       # deleted meanwhile
+                    return None
+                title = found.title if not doc["named"] else None
+                more = f"{found.found:,} pages were found and the first {len(found.entries):,} are read: link to a part of it for the rest" if found.found > len(found.entries) else ""
+                self.store.update(ident, subject=doc.get("subject") or subject, how=found.how, licence=found.licence or facts.pop("licence", None) or doc["licence"], commit=found.commit, note=more,
+                                  **({"name": title[:NAME_MAX]} if title else {}))
+                return self._close(ident, facts)
+        except WebError as exc:
+            self._failed(ident, str(exc))
+        finally:
+            self.doing = None
+        return None
+
+    def _fetch(self, ident: str, web, found: ls.Listing, first, before: dict, doing: dict) -> dict:
+        """Every page of the list, asked for only when it may have changed. {"failed", "gone", "licence"}."""
+        todo, seen, chars = deque(found.entries), {e.key for e in found.entries}, 0
+        failed, licence, at, limit = [], None, 0, ls.CRAWL_MAX if found.crawl else ls.PAGES_MAX
+        gone = set()
+        while todo and at < limit:
+            entry = todo.popleft()
+            doing.update(done=at, total=min(limit, at + 1 + len(todo)))
+            at += 1
+            old = before.get(entry.key)
+            page = {"key": entry.key, "url": entry.url, "show": entry.show, "title": entry.title, "tag": entry.tag, "at": at, "follow": bool(found.crawl)}
+            links = (old or {}).get("links") or []
+            try:
+                if chars > SOURCE_CHARS:
+                    raise pg.Unreadable("the source is full: link to a part of it")
+                if old and old["sha"] and entry.tag and entry.tag == old["tag"]:
+                    self.store.put_page(ident, {**old, "url": entry.url, "show": entry.show, "at": at, "error": None})
+                else:
+                    asks = {"If-None-Match": old["etag"]} if old and old["sha"] and old["etag"] else \
+                        {"If-Modified-Since": old["modified"]} if old and old["sha"] and old["modified"] else {}
+                    reply = first if first is not None and entry.url == first.url else web.get(entry.url, {"Accept": ls.PAGE_TYPES, **asks})
+                    if reply.status == 304:
+                        self.store.put_page(ident, {**old, "url": entry.url, "tag": entry.tag, "at": at, "error": None})
+                    elif reply.status in (404, 410):
+                        gone.add(entry.key)
+                        continue
+                    elif reply.status != 200:
+                        raise WebError(f"the site answered {reply.status}", reply.status)
+                    else:
+                        got = self._read(reply)
+                        links, licence = got["links"], licence or got["licence"]
+                        self._keep(ident, {**page, "etag": reply.headers.get("etag"), "modified": reply.headers.get("last-modified")}, got)
+                        chars += len(got["text"])
+            except (WebError, pg.Unreadable) as exc:
+                if web.cancel.is_set():
+                    raise WebError("stopped; the next check goes on from here") from None
+                failed.append(entry.key)
+                self.store.put_page(ident, {**(old or page), "url": entry.url, "at": at, "error": str(exc)[:200]})
+            for url in links if found.crawl else ():
+                key = ls.page_key(url)
+                if key and key not in seen and ls.inside(url, *self._scope(found)):
+                    seen.add(key)
+                    todo.append(ls.Entry(key, url.split("#")[0].split("?")[0]))
+        if len(failed) + len(gone) >= at:
+            why = next((p["error"] for p in self.store.pages(ident).values() if p["error"]), "the pages are gone")
+            raise WebError(f"no page could be read: {why}")
+        self.store.drop_pages(ident, [k for k in before if k not in seen or k in gone])
+        return {"failed": len(failed), "licence": licence}
+
+    def _close(self, ident: str, facts: dict) -> dict:
+        """The check is over: a new version when a text came, went or changed."""
+        now, doc = self.store.pages(ident), self._source(ident)
+        has = {k: p["sha"] for k, p in now.items() if p["sha"]}
+        # against the last version, not the pages before this check: a stopped check may have left newer ones
+        was = {k: p["sha"] for k, p in (self.store.version(ident, doc["version"]) or {}).get("pages", {}).items()} if doc["version"] else {}
+        diff = {"new": len(has.keys() - was.keys()), "changed": sum(has[k] != was[k] for k in has.keys() & was.keys()), "removed": len(was.keys() - has.keys())}
+        check = {"at": self.clock(), "ok": True, **diff, "failed": facts.get("failed", 0), "seconds": facts.get("seconds")}
+        fields = {"pages": len(has), "chars": sum(p["chars"] or 0 for p in now.values() if p["sha"]), "checks": [check, *doc["checks"]][:CHECKS_KEPT]}
+        if any(diff.values()):
+            v = doc["version"] + 1
+            self.store.write_version(ident, v, now, commit=doc["commit"], **diff)
+            entry = {"v": v, "at": self.clock(), "pages": len(has), "commit": doc["commit"], **diff}
+            fields.update(version=v, changed=entry["at"], versions=[entry, *doc["versions"]][:10])
+        return self.store.update(ident, **fields)

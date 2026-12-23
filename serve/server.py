@@ -624,17 +624,21 @@ def train_of(a, router):
     cards to a training job and takes them back for a request."""
     if not a.train:
         return None
+    from serve.knowledge.center import KnowledgeCenter
     from serve.train.manager import TrainCenter
     host = "127.0.0.1" if a.host in ("", "0.0.0.0", "::") else a.host
     svc = router.services[0]
     try:
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key)
+        svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train)
     except (OSError, ValueError, sqlite3.Error) as exc:
+        svc.train = None
         print(tagged("warning", f"training is off: {exc}"), flush=True)
         return None
     for replica in router.engines:
         replica.gpu_tenant = svc.train.runner
     svc.train.start()
+    svc.knowledge.start()
     print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)
     return svc.train
 
@@ -1179,6 +1183,7 @@ def main() -> int:
             print("[server] stopping (Ctrl+C again to force)", flush=True)
         services = list(router.services)
         closers = [s.train.close for s in services if s.train]     # first: the cards are the engine's again
+        closers += [s.knowledge.close for s in services if s.knowledge]
         closers += [router.stop, httpd.shutdown]
         for s in router.engines:
             closers += [getattr(s.engine, "close", None), s.vision.close if s.vision else None]

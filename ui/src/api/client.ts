@@ -177,6 +177,35 @@ export interface Api {
     checkSecrets(): Promise<unknown>
   }
 
+  packs: {
+    /** GET /v1/ple/packs; 404 from an engine that takes none. */
+    list(): Promise<unknown>
+    shared(alias: string): Promise<unknown>
+    add(body: { link: string; name?: string }): Promise<unknown>
+    remove(id: string): Promise<unknown>
+    version(id: string, version: string | number): Promise<unknown>
+    edit(id: string, body: Record<string, unknown>): Promise<unknown>
+    /** All packs of an alias; answers when the engine has the new set. */
+    setAlias(alias: string, packs: { id: string; on: boolean; strength?: number }[]): Promise<unknown>
+  }
+
+  knowledge: {
+    /** GET /v1/knowledge; 404 from a server without it. */
+    overview(): Promise<unknown>
+    source(id: string): Promise<unknown>
+    page(id: string, sha: string): Promise<unknown>
+    /** What a link holds; nothing is kept. */
+    look(link: string): Promise<unknown>
+    /** Who writes and who checks: "" saves {writer?, checker?}, look and try ask an endpoint that need not be saved. */
+    models(verb: "" | "look" | "try", body: Record<string, unknown>): Promise<unknown>
+    create(body: Record<string, unknown>): Promise<unknown>
+    /** edit, check, stop, delete, remove, write, fact. */
+    act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
+    /** 100 facts of one state, from the `start`th. */
+    facts(id: string, state: string, start: number): Promise<unknown>
+    upload(id: string, file: File): Promise<unknown>
+  }
+
   train: {
     /** GET /v1/train; 404 from a server without training. */
     overview(): Promise<unknown>
@@ -422,6 +451,28 @@ export function createApi(options: ApiClientOptions = {}): Api {
       secrets: () => get(url.control.secrets()),
       setSecret: (set) => post(url.control.secrets(), set),
       checkSecrets: () => post(url.control.secretsCheck()),
+    },
+
+    packs: {
+      list: () => get(url.packs.list()),
+      shared: (alias) => get(url.packs.shared(alias)),
+      add: (body) => post(url.packs.add(), body),
+      remove: (id) => post(url.packs.remove(), { id }),
+      version: (id, version) => post(url.packs.version(), { id, version }),
+      edit: (id, body) => post(url.packs.edit(), { id, ...body }),
+      setAlias: (alias, packs) => post(url.packs.setAlias(), { alias, packs }),
+    },
+
+    knowledge: {
+      overview: () => get(url.knowledge.overview()),
+      source: (id) => get(url.knowledge.source(id)),
+      page: (id, sha) => get(url.knowledge.page(id, sha)),
+      look: (link) => post(url.knowledge.look(), { link }),
+      models: (verb, body) => post(url.knowledge.models(verb), body),
+      create: (body) => post(url.knowledge.sources(), body),
+      act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
+      facts: (id, state, start) => get(url.knowledge.facts(id, state, start)),
+      upload: (id, file) => request(url.knowledge.upload(id, file.name), { method: "POST", file }),
     },
 
     train: {

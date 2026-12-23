@@ -6,6 +6,8 @@ import { before, change, check } from "@/lib/engineSettings"
 import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
+import { authorText, learntText, nextText, stateText, type EndpointLook, type Overview, type Source } from "@/features/knowledge/domain"
+import { onFor, packName, rowsOf, sharedText, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 
 export type Obj = Record<string, unknown>
@@ -219,6 +221,37 @@ export const TOOLS = [
     "While it trains the engine sleeps; your next request wakes it and pauses the training.", {
     id: S("job id"), action: { type: "string", enum: Object.keys(TRAIN_ACTIONS) },
   }, ["id", "action"]),
+  fn("set_training_beside_chats", "Ask the user to approve what the training of a knowledge pack does when somebody chats: on_request pause (the chat gets the full speed) or keep (training goes on, one ordinary " +
+    "chat runs beside it, slower), and resume_after_s, how long the server must be without a request before a paused one goes on. For the whole server and for packs only: LoRA training always gives way. " +
+    "list_training_jobs shows both in night_window, get_training_options their range in server_settings.", {
+    on_request: { type: "string", enum: ["pause", "keep"] }, resume_after_s: { type: "integer" },
+  }),
+  fn("list_knowledge", "List the knowledge sources this server keeps up to date (documentation links and uploaded files): id, name, link, pages, version, licence, state, what the " +
+    "last check found, when it is read again, and the learning text written from it. Read-only."),
+  fn("add_knowledge_source", "Ask the user to approve a new knowledge source, then read it: a documentation site, a GitHub folder, or one page or file. Everything below the link is read, " +
+    "and read again at its interval. Only a link the user gave or agreed to. Waits for the first reading.", {
+    link: S("https link, such as https://nextjs.org/docs"), name: S("name to show; default the site's own"),
+    every_h: { type: "integer", minimum: 0, maximum: 720, description: "hours between two readings, default 24; 0 = only when asked" },
+  }, ["link"]),
+  fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
+  fn("set_text_author", "Ask the user to approve which model writes or checks the learning text of all sources: the engine here (leave out url and model) or an OpenAI-compatible server of the user, " +
+    "to which the text of the pages is then sent. Only an address the user gave. A key is never taken here: the user types it on the Knowledge page. list_knowledge shows both as models. Models by Anthropic are refused.", {
+    role: { type: "string", enum: ["writer", "checker"] }, url: S("address, such as http://192.168.1.20:8080"), model: S("its model; may be left out when it has one"),
+  }, ["role"]),
+  fn("write_learning_text", "Ask the user to approve that the writer that is set (list_knowledge, models; the engine here by default) writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
+    "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
+    id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes it is taught in; leave out for English, which is what the model thinks in whatever it is asked in" },
+    facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, the best of those the model does not know; default 300, more has not been shown to work" },
+    wordings: { type: "integer", minimum: 3, maximum: 10, description: "different questions trained for a fact, default 8; fewer is quicker but the pack then answers only questions much like them" },
+    subject: S("what people call the product, such as Next.js, never a path; default the source's own"),
+  }, ["id"]),
+  fn("list_knowledge_packs", "List the knowledge packs of the engine: id, name, status, version, rows, default strength, hit share, test results, licence; and which packs each alias has, on or off, " +
+    "with their strengths. Read-only."),
+  fn("set_alias_packs", "Ask the user to approve which knowledge packs an alias has. The whole list: a pack left out is taken off the alias, one with on false keeps its place. " +
+    "Takes effect at once without a restart. Returns the rows that packs share and which one is stronger there.", {
+    alias: S("alias name"), packs: { type: "array", maxItems: 16, description: "all packs of the alias", items: { type: "object", required: ["id", "on"], properties: {
+      id: S("pack id, as list_knowledge_packs names it"), on: { type: "boolean" }, strength: { type: "number", minimum: 0, maximum: 2, description: "leave out for the pack's default" } } } },
+  }, ["alias", "packs"]),
   fn("list_skills", "List the skills library: id, name, description, pack, files, bytes, update available. Read-only."),
   fn("add_skill", "Add a skill (or a pack of skills) to the library from a skills.sh URL, a GitHub URL or an npx skills add command. " +
     'A repo with several skills answers choices: call again with pick (a list of names or "all").', {
@@ -738,7 +771,7 @@ const getTrainingOptions: Run = async (_a, { signal }) => {
   const r = await http(url.train.defaults(), undefined, signal)
   if (!r.ok) return bad(r)
   const d = obj(r.data)
-  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), last_tokens_a_second: obj(d.estimates).tok_s ?? null }
+  return { settings: list(d.settings).map((s) => keep(obj(s), ["key", "label", "help", "type", "min", "max", "default", "choices"])), server_settings: d.server_settings, tokens_a_second: obj(d.estimates).tok_s ?? null }
 }
 
 const setTrainingConfig: Run = async (a, { signal }) => {
@@ -766,6 +799,22 @@ const controlTraining: Run = async (a, { signal, approve }) => {
   if (!(await approve({ what: `Training job ${name}: ${TRAIN_ACTIONS[action]}`, ...(details.length ? { details } : {}), path, body: {} }))) return DECLINED
   const r = await http(path, {}, signal)
   return r.ok ? { ok: true, name, action, job: jobSlim(r.data) } : badFields(r)
+}
+
+const setBeside: Run = async (a, { signal, approve }) => {
+  const body = keep(a, ["on_request", "resume_after_s"])
+  if (!Object.keys(body).length) return { error: "on_request or resume_after_s is required" }
+  const found = await http(url.train.defaults(), undefined, signal)
+  if (!found.ok) return bad(found)
+  const texts = list(obj(found.data).server_settings).map(obj)
+  if (!texts.length) return { error: "this server has no such settings" }
+  const details = Object.entries(body).map(([key, value]) => {
+    const s = texts.find((x) => x.key === key), choice = list(s?.choices).map(obj).find((c) => c.value === value)
+    return `${String(s?.label ?? key)}: ${String(choice?.label ?? value)}`
+  })
+  if (!(await approve({ what: "Change what the training of knowledge packs does while somebody chats.", details, path: url.train.queue(), body: { window: body } }))) return DECLINED
+  const r = await http(url.train.queue(), { window: body }, signal)
+  return r.ok ? { ok: true, now: keep(obj(obj(r.data).window), ["on_request", "resume_after_s"]) } : badFields(r)
 }
 
 const changeSetting: Run = async (a, { signal, approve }) => {
@@ -818,7 +867,111 @@ const setEngineSettings: Run = async (a, { signal, approve }) => {
   return { ok: true, applied: list(obj(r.data).applied), undo: before(rows, Object.keys(set)) }
 }
 
+/* ---- knowledge sources (serve/knowledge) ---- */
+
+const NO_KNOWLEDGE = { error: "this server cannot keep knowledge sources" }
+const sourceSlim = (s: Source): Obj => ({
+  id: s.id, name: s.name, link: s.link, pages: s.pages, version: s.version, licence: s.licence, state: stateText(s).text, next: nextText(s) || undefined,
+  last_check: s.last ? { ok: s.last.ok, new: s.last.new, changed: s.last.changed, removed: s.last.removed, error: s.last.error } : null,
+  note: s.note || undefined, subject: s.subject, learning_text: learntText(s) || null, learning_text_error: s.learnt?.error ?? undefined,
+})
+async function sources(signal?: AbortSignal): Promise<Overview | Obj> {
+  const r = await http(url.knowledge.overview(), undefined, signal)
+  if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : bad(r)
+  const d = r.data as Overview
+  return d.available ? d : { error: String(d.reason) }
+}
+const listKnowledge: Run = async (_a, { signal }) => {
+  const d = await sources(signal)
+  return "sources" in d ? fit({ sources: cut((d as Overview).sources.map(sourceSlim)), languages: (d as Overview).languages, models: (d as Overview).models }) : d
+}
+/** The card comes before anything is asked of the link: a request alone can carry something out. */
+const addKnowledgeSource: Run = async (a, { signal, approve }) => {
+  if (typeof a.link !== "string" || !/^https:\/\/\S+$/.test(a.link)) return { error: "link: an https:// link" }
+  const body: Obj = { link: a.link, ...(a.name !== undefined ? { name: a.name } : {}), ...(a.every_h !== undefined ? { every_h: a.every_h } : {}) }
+  const hours = a.every_h ?? 24
+  if (!(await approve({ what: `Read ${a.link} and keep it as a knowledge source.`, path: url.knowledge.sources(), body,
+    details: ["Everything below the link is read", hours === 0 ? "Read again only when asked" : `Read again every ${String(hours)} hours, only what changed`] }))) return DECLINED
+  const r = await http(url.knowledge.sources(), body, signal)
+  if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
+  const id = String(obj(r.data).id), until = Date.now() + FOLLOW.forMs
+  while (Date.now() < until) {
+    await pause(FOLLOW.everyMs, signal)
+    const got = await http(url.knowledge.source(id), undefined, signal).catch((e: Error) => { if (e.name === "AbortError") throw e; return null })
+    if (!got?.ok) continue
+    const s = got.data as Source
+    if (s.state === "idle" && s.last) return s.last.ok ? { ok: true, ...sourceSlim(s) } : { ok: false, ...sourceSlim(s), error: s.last.error, message: "The source is kept and tried again later." }
+  }
+  return { ok: true, id, state: "still being read", message: "list_knowledge shows how far it is." }
+}
+const checkKnowledgeSource: Run = async (a, { signal }) => {
+  const r = await http(url.knowledge.act(String(a.id), "check"), {}, signal)
+  return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : bad(r)
+}
+const setTextAuthor: Run = async (a, { signal, approve }) => {
+  const role = a.role === "writer" || a.role === "checker" ? a.role : null, address = typeof a.url === "string" ? a.url.trim() : ""
+  if (!role) return { error: "role: writer or checker" }
+  if (a.model && !address) return { error: "url: the address of the server that has this model" }
+  if (address && !/^https?:\/\/[^\s@]+$/.test(address)) return { error: "url: an address such as http://192.168.1.20:8080, without a key" }
+  const does = role === "writer" ? "write" : "check", wanted: Obj = { url: address, ...(a.model ? { model: a.model } : {}) }
+  if (!(await approve({ what: address ? `Let ${a.model ? `${String(a.model)} at ` : ""}${address} ${does} the learning text of all sources.` : `Let the engine here ${does} the learning text of all sources.`,
+    path: url.knowledge.models(""), body: { [role]: address ? wanted : null }, details: address ? ["The text of your pages and uploaded files is sent to this address", "While it is away the writing waits"] : ["Nothing more is sent to another server"] }))) return DECLINED
+  let spec: Obj | null = null
+  if (address) {
+    const r = await http(url.knowledge.models("look"), { url: address }, signal)
+    if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
+    const look = r.data as EndpointLook, free = look.models.filter((m) => !m.refused).map((m) => m.id), model = a.model ?? (free.length === 1 ? free[0] : undefined)
+    if (!model) return { error: "model: say which one", models: free }
+    spec = { url: look.url, model, calls: look.calls, thinking: look.thinking, temperature: look.temperature }
+  }
+  const r = await http(url.knowledge.models(""), { [role]: spec }, signal)
+  return r.ok ? { ok: true, models: r.data } : badFields(r)
+}
+
+const writeLearningText: Run = async (a, { signal, approve }) => {
+  const d = await sources(signal)
+  if (!("sources" in d)) return d
+  const s = (d as Overview).sources.find((x) => x.id === a.id), names = (d as Overview).languages ?? {}
+  if (!s) return { error: `no knowledge source ${String(a.id)}`, ids: (d as Overview).sources.map((x) => x.id) }
+  const languages = a.languages === undefined ? ((d as Overview).trained ?? ["en"]) : list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
+  if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
+  const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject, ...(a.wordings !== undefined ? { wordings: a.wordings } : {}) }
+  if (!(await approve({ what: `Write the learning text of ${s.name} with ${(d as Overview).models?.writer ? authorText((d as Overview).models!.writer) : "the model on this server"}.`, path: url.knowledge.act(s.id, "write"), body,
+    details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, `The sentences call it ${subject}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
+  const r = await http(url.knowledge.act(s.id, "write"), body, signal)
+  return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
+}
+
+async function packsData(signal?: AbortSignal): Promise<PacksData | Obj> {
+  const r = await http(url.packs.list(), undefined, signal)
+  return r.ok ? (r.data as PacksData) : r.status === 404 ? { error: "this engine takes no knowledge packs" } : bad(r)
+}
+const listPacks: Run = async (_a, { signal }) => {
+  const d = await packsData(signal)
+  if (!("packs" in d)) return d
+  const { packs, aliases } = d as PacksData
+  return fit({ aliases, packs: cut(Object.entries(packs).map(([id, p]) => ({ id, name: p.name, about: p.about, status: p.status, state: p.state, version: p.version, rows: p.rows, strength: usual(p), hit: p.hit ?? null, tests: p.tests, licence: p.licence, used_by: onFor(p) }))) })
+}
+const setAliasPacks: Run = async (a, { signal, approve }) => {
+  const d = await packsData(signal)
+  if (!("packs" in d)) return d
+  const { packs } = d as PacksData, alias = String(a.alias), asked = list(a.packs).map(obj) as unknown as AliasPack[]
+  const wrong = asked.find((p) => !(p.id in packs) || typeof p.on !== "boolean" || (p.strength !== undefined && !(p.strength >= 0 && p.strength <= 2)))
+  if (wrong || new Set(asked.map((p) => p.id)).size !== asked.length) return { error: `packs: each once, {id, on, strength 0 to 2}; the ids are ${Object.keys(packs).join(", ") || "none"}` }
+  const body = { alias, packs: asked.map(({ id, on, strength }) => ({ id, on, ...(strength !== undefined ? { strength } : {}) })) }
+  const now = (d as PacksData).aliases[alias] ?? [], gone = now.filter((p) => !asked.some((x) => x.id === p.id))
+  if (!(await approve({ what: `Change the knowledge packs of ${alias}.`, path: url.packs.setAlias(), body,
+    details: [...asked.map((p) => `${packName(packs, p.id)} ${p.on ? `on, strength ${p.strength ?? usual(packs[p.id])}` : "off"}`), ...gone.map((p) => `${packName(packs, p.id)} taken off`)] }))) return DECLINED
+  const r = await http(url.packs.setAlias(), body, signal)
+  if (!r.ok) return badFields(r)
+  const after = await packsData(signal), both = await http(url.packs.shared(alias), undefined, signal)
+  return { ok: true, alias, packs: "packs" in after ? rowsOf(after as PacksData, alias).filter((p) => asked.some((x) => x.id === p.id)) : body.packs,
+    shared: both.ok ? (both.data as Shared).pairs.map((p) => sharedText(p, packs)) : undefined }
+}
+
 const RUN: Record<string, Run> = {
+  list_knowledge_packs: listPacks, set_alias_packs: setAliasPacks,
+  list_knowledge: listKnowledge, add_knowledge_source: addKnowledgeSource, check_knowledge_source: checkKnowledgeSource, write_learning_text: writeLearningText, set_text_author: setTextAuthor,
   get_stats: getStats, notes_list: notesList, note_read: noteRead,
   note_create: noteWrite("/notes/create", ["category", "title", "text", "kind", "tags"]),
   note_edit: noteWrite("/notes/edit", ["id", "title", "text", "kind", "category", "tags"]),
@@ -829,7 +982,7 @@ const RUN: Record<string, Run> = {
   list_adapters: listAdapters, list_aliases: listAliases, validate_alias: validateAlias, create_alias: createAlias,
   update_alias: updateAlias, delete_alias: deleteAlias, test_alias: testAlias, suggest_test_prompts: suggestTestPrompts,
   list_skills: listSkills, add_skill: addSkill, search_skills: searchSkills,
-  list_training_jobs: listTrainingJobs, read_training_job: readTrainingJob, control_training: controlTraining,
+  list_training_jobs: listTrainingJobs, read_training_job: readTrainingJob, control_training: controlTraining, set_training_beside_chats: setBeside,
   get_training_options: getTrainingOptions, set_training_config: setTrainingConfig,
   search_datasets: searchDatasets, inspect_dataset: inspectDataset, create_training_set: createTrainingSet,
   search_loras: searchLoras, inspect_lora: inspectLora, add_lora: addLora, set_lora: setLora, remove_lora: removeLora,

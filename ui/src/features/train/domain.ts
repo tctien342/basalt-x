@@ -7,8 +7,11 @@ export interface Summary {
   id: string; name: string; about: string; state: JobState; progress?: Progress | null
   versions: number; adapter: string | null; mode?: "now" | "night" | null; created?: number | string | null; updated?: number | string | null; why?: string | null
 }
-export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null }
-export interface NightWindow { start: string; end: string; tz: string; enabled: boolean; idle_min: number }
+export interface Runner { state: "idle" | "training" | "waiting"; job: string | null; why: string | null; card?: "engine" | "lent" | "returning" | null }
+/** Where the second card is while a pack is trained; nothing to say while the engine has both. */
+export const CARD_TEXT: Record<string, string> = { lent: "A pack is being trained on card 1. Chats run on card 0, slower.", returning: "Card 1 is on its way back to the engine. Chats run on card 0 until then." }
+/** `on_request` and `resume_after_s` are for knowledge packs, on servers that send `server_settings`. */
+export interface NightWindow { start: string; end: string; tz: string; enabled: boolean; idle_min: number; on_request?: string; resume_after_s?: number }
 export interface Overview { available: boolean; reason?: string | null; runner: Runner; window: NightWindow; jobs: Summary[]; queue: string[] }
 
 export interface TrainConfig {
@@ -21,9 +24,9 @@ export interface Setting {
   key: string; group: "targets" | "common" | "advanced" | "other"; type: string; label: string; help: string; min?: number; max?: number; default: unknown
   choices?: { value: string; label: string; help?: string }[]
 }
-export interface Defaults { config: TrainConfig; settings: Setting[]; estimates?: { tok_s?: number | null } }
+export interface Defaults { config: TrainConfig; settings: Setting[]; server_settings?: Omit<Setting, "group">[]; estimates?: { tok_s?: number | null } }
 /** What a run with a job's settings comes to. */
-export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; warnings: { key: string; message: string }[] }
+export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; measured?: boolean; warnings: { key: string; message: string }[] }
 
 /** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
 export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
@@ -248,7 +251,7 @@ export function planText(plan: Plan): string {
   if (plan.steps == null) return "No estimate yet: the data is not prepared"
   const steps = `${int(plan.steps)} ${plan.steps === 1 ? "step" : "steps"}`
   return plan.seconds == null ? `About ${steps}; no time yet, as no training speed has been measured here`
-    : `About ${timeLeft(Math.max(60, plan.seconds))} of training, ${steps} at ${int(plan.tok_s)} tokens a second`
+    : `About ${timeLeft(Math.max(60, plan.seconds))} of training, ${steps} at ${int(plan.tok_s)} tokens a second${plan.measured === false ? ", the usual speed here: this trainer has not run yet" : ""}`
 }
 
 /** A source row as the chat it will be trained as, for the preview before preparing. */
