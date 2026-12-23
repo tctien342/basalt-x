@@ -10,6 +10,7 @@ import { Field, Input, Select } from "@/components/ui/fields"
 import { ErrorNote, Panel } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { errorText } from "@/features/models/domain"
+import { askedText, countsText, MovedFields, ScriptSheet, sent, useOpenPage, type OpenField, type Script, type Values } from "@/features/script"
 import { bytes, int } from "@/lib/format"
 import { DataSummary, OriginNote, Rows } from "./bits"
 import { ACCEPTED, asTurns, fieldErrors, fromText, guessMapping, mappingReady, type Inspection, type JobDetail, type Mapping, type Source } from "./domain"
@@ -27,6 +28,8 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const [limit, setLimit] = useState(data?.limit ? String(data.limit) : ""), [share, setShare] = useState(String(Math.round((data?.eval_share ?? 0.1) * 100)))
   const [write, setWrite] = useState("200"), [file, setFile] = useState<File | null>(null)
 
+  const [script, setScript] = useState<Script | null>(data?.script ?? null), [writing, setWriting] = useState(false)
+
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setError(""); setRefused({})
     try { await go() } catch (e) { setRefused(fieldErrors(e)); setError(errorText(e)) } finally { setBusy("") }
@@ -35,22 +38,48 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     setFound(got)
     setMapping(guessMapping(got.columns ?? [], got.mapping_guess))
   }
-  const inspect = (over: { config?: string; split?: string } = {}) => run("inspect", async () => {
+  const look = async (over: { config?: string; split?: string } = {}) => {
     const c = over.config ?? config, s = over.split ?? split, same = found && data?.repo === repo.trim()
     const got = (await api.train.inspect({ repo: repo.trim(), config: c || undefined, split: s || undefined, revision: same ? found.revision : undefined })) as Inspection
     if (!c && got.configs?.length) setConfig(got.configs[0])
     if (!s && got.splits?.length) setSplit(got.splits.includes("train") ? "train" : got.splits[0])
     show(got)
-  })
+  }
+  const inspect = (over?: { config?: string; split?: string }) => run("inspect", () => look(over))
   const upload = (f: File) => run("upload", async () => {
     if (!ACCEPTED.some((end) => f.name.toLowerCase().endsWith(end))) throw new Error(`Only ${ACCEPTED.join(", ")} files`)
-    setFile(f); setFound(null)
+    setFile(f); setFound(null); setScript(null)
     await api.train.act(job.id, "edit", { data: { source: "upload" } })
     show((await api.train.upload(job.id, f)) as Inspection)
     refresh()
   })
   const share_ = Number(share) / 100, rows = limit.trim() ? Number(limit) : null
   const sizesWrong = !(share_ > 0 && share_ <= 0.5) || (rows !== null && !(Number.isInteger(rows) && rows > 0))
+  // what the chat may change here, and how
+  const place = source === "hf" ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
+  const fields: Record<string, OpenField> = found && source !== "none" ? {
+    ...(found.configs?.length ? { config: { label: "Configuration", value: config, choices: found.configs } } : {}), ...(found.splits?.length ? { split: { label: "Split", value: split, choices: found.splits } } : {}),
+    limit: { label: "Row limit", value: rows, min: 1, optional: true }, eval_percent: { label: "Held back to check, in percent", value: Number(share), min: 1, max: 50 },
+    ...(script ? {} : Object.fromEntries(([["messages", "Messages"], ["user", "Prompt"], ["assistant", "Answer"], ["system", "System"]] as const).map(([k, label]) => [`column.${k}`, { label: `${label} column`, value: mapping[k] ?? null, choices: found.columns ?? [], optional: true }]))),
+  } : {}
+  const change = async (v: Values) => {
+    if (busy || preparing) throw new Error("the page is at work: try again in a moment")
+    if (v.config !== undefined || v.split !== undefined) {
+      const to = { config: String(v.config ?? config), split: v.split !== undefined ? String(v.split) : v.config !== undefined ? "" : split }
+      await look(to)
+      setConfig(to.config); if (to.split) setSplit(to.split)
+      setScript(null)
+    }
+    const named = Object.keys(v).filter((k) => k.startsWith("column."))
+    if (named.length) setMapping((m) => {
+      const next: Mapping = { ...m }
+      for (const k of named) next[k.slice(7) as keyof Mapping] = (v[k] as string | null) ?? undefined
+      return next
+    })
+    if (v.limit !== undefined) setLimit(v.limit === null ? "" : String(v.limit))
+    if (v.eval_percent !== undefined) setShare(String(v.eval_percent))
+  }
+  useOpenPage({ place, name: `the data step of the training job ${job.id}`, fields, change, showScript: () => { if (found) setWriting(true) } })
   const prepare = (e: FormEvent) => {
     e.preventDefault()
     void run("prepare", async () => {
@@ -58,7 +87,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
       if (source === "none") {
         await api.train.act(job.id, "edit", { data: { source } })
         await api.train.act(job.id, "data", { synthetic: Number(write), eval_share: share_ })
-      } else await api.train.act(job.id, "data", { mapping, eval_share: share_, ...(rows ? { limit: rows } : {}) })
+      } else await api.train.act(job.id, "data", { ...(script ? { script: sent(script) } : { mapping }), eval_share: share_, ...(rows ? { limit: rows } : {}) })
       refresh()
     })
   }
@@ -94,13 +123,13 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     <>
       <Panel title="Data" note="The examples it learns from">
         <div className="flex flex-col gap-4">
-          <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setFound(null); setError("") }} />
+          <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setScript(null); setFound(null); setError("") }} />
 
           {data?.source === "mix" ? <p className="text-sm text-pretty text-fg-3">This set was put together in the chat{fromText(data)}. Ask there to change it; preparing data here replaces it.</p> : null}
           {source === "hf" ? (
             <form onSubmit={(e) => { e.preventDefault(); if (repo.trim()) void inspect({ config: "", split: "" }) }} className="flex flex-wrap items-end gap-2">
               <Field label="Dataset" hint="Hugging Face, owner/name. Only its data files are read, at one fixed revision." error={refused.repo} className="min-w-64 flex-1">
-                {(c) => <Input {...c} autoComplete="off" spellCheck={false} className="font-mono text-sm" value={repo} onChange={(e) => { setRepo(e.target.value); setFound(null); setConfig(""); setSplit("") }} />}
+                {(c) => <Input {...c} autoComplete="off" spellCheck={false} className="font-mono text-sm" value={repo} onChange={(e) => { setRepo(e.target.value); setScript(null); setFound(null); setConfig(""); setSplit("") }} />}
               </Field>
               <Button type="submit" className="mb-6.5" disabled={!repo.trim() || !!busy}>{busy === "inspect" ? "Looking…" : "Inspect"}</Button>
             </form>
@@ -121,19 +150,20 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
 
           {found && source !== "none" ? (
             <form onSubmit={prepare} className="flex flex-col gap-4 border-t border-line pt-4">
+              <MovedFields fields={fields} />
               <p className="num text-sm text-fg-2">
                 {[found.rows != null ? `${int(found.rows)} rows` : "", found.revision ? `revision ${found.revision.slice(0, 8)}` : "", source === "hf" ? `licence ${found.licence || "not stated"}` : ""].filter(Boolean).join(", ")}
               </p>
               {source === "hf" ? <OriginNote origin={found.origin} /> : null}
               {(found.configs?.length ?? 0) > 1 || (found.splits?.length ?? 0) > 1 ? (
                 <div className="flex flex-wrap gap-4">
-                  <Field label="Configuration">{(c) => <Select {...c} value={config} onChange={(e) => { setConfig(e.target.value); setSplit(""); void inspect({ config: e.target.value, split: "" }) }}>{found.configs?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
-                  <Field label="Split">{(c) => <Select {...c} value={split} onChange={(e) => { setSplit(e.target.value); void inspect({ split: e.target.value }) }}>{found.splits?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
+                  <Field label="Configuration">{(c) => <Select {...c} value={config} onChange={(e) => { setConfig(e.target.value); setScript(null); setSplit(""); void inspect({ config: e.target.value, split: "" }) }}>{found.configs?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
+                  <Field label="Split">{(c) => <Select {...c} value={split} onChange={(e) => { setSplit(e.target.value); setScript(null); void inspect({ split: e.target.value }) }}>{found.splits?.map((v) => <option key={v}>{v}</option>)}</Select>}</Field>
                 </div>
               ) : null}
               {columns.length ? (
                 <>
-                  <fieldset className="min-w-0">
+                  {script ? <p className="text-sm">Your script makes the chats. <button type="button" className="underline underline-offset-3" onClick={() => setWriting(true)}>Change it</button></p> : <fieldset className="min-w-0">
                     <legend className="mb-1.5 text-sm font-medium text-fg-2">How a row becomes a chat</legend>
                     <Segmented<"messages" | "pair"> label="Row layout" className="mb-3" value={mapping.messages !== undefined ? "messages" : "pair"}
                       onChange={(v) => setMapping(v === "messages" ? { messages: columns.find((c) => c.toLowerCase().includes("messages")) ?? columns[0] } : { ...guessMapping(columns.filter((c) => !/messages|conversations?/i.test(c))), messages: undefined })}
@@ -141,15 +171,16 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
                     <div className="flex flex-wrap gap-4">
                       {mapping.messages !== undefined ? column("Messages column", "messages") : <>{column("Prompt column", "user")}{column("Answer column", "assistant")}{column("System column (optional)", "system", true)}</>}
                     </div>
-                  </fieldset>
-                  <div>
+                    <Button size="sm" className="mt-2" disabled={!!busy || preparing} onClick={() => setWriting(true)}>Prepare with Python</Button>
+                  </fieldset>}
+                  {script ? null : <div>
                     <p className="mb-1.5 text-sm font-medium text-fg-2">Preview</p>
                     <Rows label="The first rows as chats" rows={(found.preview ?? []).slice(0, 20).map((r) => asTurns(r, mapping))} />
-                  </div>
+                  </div>}
                 </>
               ) : null}
               {sizes}
-              <div className="flex justify-end"><Button type="submit" variant={prepared ? "secondary" : "primary"} disabled={!!busy || preparing || sizesWrong || (!!columns.length && !mappingReady(mapping))}>Prepare data</Button></div>
+              <div className="flex justify-end"><Button type="submit" variant={prepared ? "secondary" : "primary"} disabled={!!busy || preparing || sizesWrong || (!!columns.length && !script && !mappingReady(mapping))}>Prepare data</Button></div>
             </form>
           ) : null}
 
@@ -161,6 +192,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             </form>
           ) : null}
           {error ? <ErrorNote>{error}</ErrorNote> : null}
+          {writing ? <ScriptSheet key={`${config} ${split}`} place={place} rows={rows ?? data?.prepared?.in ?? (source === "hf" ? found?.rows : null) ?? undefined} action="Use this script" use={setScript} onClose={() => setWriting(false)} /> : null}
         </div>
       </Panel>
 
@@ -171,6 +203,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
             {prepared && data ? (
               <>
                 <DataSummary data={data} />
+                {data.prepared ? <p className="num text-sm text-fg-3">Prepared with your script: {[countsText(data.prepared), askedText(data.prepared.asked)].filter(Boolean).join(", ")}.</p> : null}
                 {data.preview?.length ? <Rows label="Prepared rows" rows={data.preview.slice(0, 20)} /> : null}
               </>
             ) : preparing ? <p className="text-sm text-fg-3">Reading and checking the rows. This page follows along; you can leave it.</p> : null}

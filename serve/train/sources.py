@@ -1,6 +1,7 @@
 """A training set of several datasets: the search on the hub, the check of each wanted source (pinned commit, licence,
 origin, size) and its rows, mapped and filtered, as `data/source-<key>.jsonl`. `prepare` (data.py) then merges them.
-A source is {repo, revision, config, split, mapping, limit, filters}; its text is data, never an instruction."""
+A source is {repo, revision, config, split, mapping, limit, filters, script}; its text is data, never an instruction. `script`: the owner's function that makes the
+rows (serve/prepare.py) instead of `mapping`; its rows are checked like all others."""
 from __future__ import annotations
 
 import hashlib
@@ -9,14 +10,15 @@ import os
 import re
 import shutil
 import unicodedata
-from contextlib import closing
+from contextlib import closing, nullcontext
 from urllib.parse import urlencode
 
-from serve import hf
+from serve import aside, hf, prepare
 from serve.train import data as data_mod
 from serve.train import origin as origin_mod
 from serve.train.data import DataError
-from serve.train.store import Invalid, read_json, write_text
+from serve.train.store import Invalid, iter_lines, read_json, read_lines, write_text
+from serve.util.lazy import Lazy
 
 SOURCES_MAX = 8
 SOURCE_BYTES_MAX = 1 << 30          # the files of one source; decided from their sizes, before anything is downloaded
@@ -24,7 +26,7 @@ SCAN_MAX = 1_000_000                # rows read of one source to find the wanted
 LIMIT_DEFAULT = 1000
 SEARCH_MAX = 20
 WRITTEN_MAX, WRITTEN_CHARS = 200, 20_000        # rows the model wrote in the chat, and one turn of them
-WANTED = ("repo", "revision", "config", "split", "mapping", "limit", "filters")
+WANTED = ("repo", "revision", "config", "split", "mapping", "limit", "filters", "script")
 FILTERS = ("min_chars", "max_chars", "language", "where")
 # a language by its script, else by its commonest words
 _SCRIPTS = {"ja": r"[\u3040-\u30ff]", "ko": r"[\uac00-\ud7af]", "zh": r"[\u4e00-\u9fff]", "ru": r"[\u0400-\u04ff]", "ar": r"[\u0600-\u06ff]",
@@ -157,14 +159,15 @@ def resolve(want: dict) -> dict:
         raise DataError(why)
     tree, config, split = data_mod.choose(info, want.get("config"), want.get("split"))
     columns, rows = data_mod.stated(info, config, split)
-    mapping = want.get("mapping") or data_mod.guess(columns)
+    script = prepare.checked(want.get("script"))
+    mapping = {"messages": "messages"} if script else want.get("mapping") or data_mod.guess(columns)
     if not mapping or not isinstance(mapping, dict):
         raise DataError("mapping: say which column holds what (inspect the dataset to see its columns)")
     # columns the card does not name show once the rows are here (`fetch`)
-    mapping = data_mod.check_mapping(mapping, columns or list(mapping.values()))
+    mapping = data_mod.check_mapping(mapping, columns if columns and not script else list(mapping.values()))
     files = tree[config][split]
     planned = _leading(files)
-    return {"repo": want["repo"], "revision": info["sha"], "config": config, "split": split, "mapping": mapping, "limit": limit,
+    return {"repo": want["repo"], "revision": info["sha"], "config": config, "split": split, "mapping": mapping, "limit": limit, **({"script": script} if script else {}),
             "filters": filters, "licence": licence_of(info), "origin": origin, "available": rows,
             "bytes": sum(s for _, s in planned), "files": [len(planned), len(files)]}
 
@@ -204,22 +207,29 @@ def check_written(rows) -> list[dict]:
 # -- the rows --
 def key(source: dict) -> str:
     """Names a source's files: anything that changes its rows changes the name, so an unchanged source is not fetched again."""
-    return hashlib.sha1(json.dumps([source[k] for k in WANTED], sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
+    return hashlib.sha1(json.dumps([source[k] for k in WANTED if k != "script"] + ([source["script"]["sha"]] if source.get("script") else []), sort_keys=True, ensure_ascii=False).encode()).hexdigest()[:16]
 
 
 def files_of(source: dict) -> tuple[str, str]:
     return f"source-{key(source)}.jsonl", f"source-{key(source)}.json"
 
 
+ELSEWHERE = "another value in a filtered column"
+
+
+def _elsewhere(row: dict, filters: dict) -> bool:
+    return any(str(row.get(k)) != str(v) for k, v in filters.get("where", {}).items())
+
+
 def _refused(row: dict, source: dict) -> tuple[str | None, list]:
     """(why the row is left out or None, its chat turns)."""
-    filters = source["filters"]
-    if any(str(row.get(k)) != str(v) for k, v in filters.get("where", {}).items()):
-        return "another value in a filtered column", []
+    filters, script = source["filters"], source.get("script")
+    if not script and _elsewhere(row, filters):
+        return ELSEWHERE, []
     if origin_mod.by_claude(row):
         return "written by Claude, its row says", []
     try:
-        messages = data_mod.to_messages(row, source["mapping"])
+        messages = data_mod.made_messages(row) if script else data_mod.to_messages(row, source["mapping"])
     except DataError as e:
         return str(e), []
     answer = sum(len(m["content"]) for m in messages if m["role"] == "assistant")
@@ -232,50 +242,60 @@ def _refused(row: dict, source: dict) -> tuple[str | None, list]:
     return None, messages
 
 
-def read_files(source: dict, folder, python: str):
-    """The rows of the leading files of a dataset's split ({"repo", "revision", "config", "split"}), SCAN_MAX at most. A file is in `folder` only while it is read."""
+def leading_parts(source: dict, folder):
+    """The leading files of a dataset's split ({"repo", "revision", "config", "split"}) as `data.hub_parts`."""
     info = data_mod.hub_dataset(source["repo"], source["revision"])
     files = _leading(data_mod.choose(info, source["config"], source["split"])[0][source["config"]][source["split"]])
     if shutil.disk_usage(folder).free < 4 * max(s for _, s in files) + (2 << 30):
         raise DataError("not enough free disk for this dataset")
-    read, budget = 0, SOURCE_BYTES_MAX
-    for i, (path, _) in enumerate(files):
-        kind = data_mod.file_type(path)
-        part = os.path.join(folder, f"source-part-{i}.{kind}")
-        try:
-            budget -= data_mod.download(source["repo"], source["revision"], path, part, budget)
-            for row in data_mod.read_rows(part, kind, python, SCAN_MAX - read):
-                read += 1
+    yield from data_mod.hub_parts(source["repo"], source["revision"], files, folder, SOURCE_BYTES_MAX)
+
+
+def through(run, rows, dropped: dict, filters: dict = {}):
+    """`rows` through the owner's script, `run(rows)`, or as they are without one: a context with the rows. What a script may not see (`prepare.ours`) and what `filters` leaves out by a column is counted in `dropped`."""
+    if run is None:
+        return nullcontext(rows)
+
+    def fitting():
+        for row in rows:
+            if _elsewhere(row, filters):
+                dropped[ELSEWHERE] = dropped.get(ELSEWHERE, 0) + 1
+            else:
                 yield row
-        finally:
-            if os.path.exists(part):
-                os.unlink(part)
-        if read >= SCAN_MAX:
-            return
+    return closing(run(prepare.ours(fitting(), dropped)))
 
 
-def fetch(source: dict, folder, python: str) -> dict:
-    """The source's first `limit` fitting rows into its file (unless it is there): {"read", "kept", "dropped": {why: rows}}."""
-    rows_file, done_file = (os.path.join(folder, n) for n in files_of(source))
-    if (done := read_json(done_file)) is not None:
+def fetch(source: dict, folder, python: str, scripts=None) -> dict:
+    """The source's first `limit` fitting rows into its file (unless it is there): {"read", "kept", "dropped": {why: rows}, "prepared": what its script did}. `scripts`: serve/prepare.py's."""
+    if (done := read_json(os.path.join(folder, files_of(source)[1]))) is not None:
         return done
+    lent, served = scripts.lent(source["script"]) if source.get("script") else (None, {})
+    with closing(leading_parts(source, folder)) as parts:
+        return aside.call("serve.train.sources:_take", {"source": source, "folder": str(folder), "python": python, "lent": lent}, {"part": lambda: next(parts, None), **served})
+
+
+def _take(there, source: dict, folder: str, python: str, lent: dict | None) -> dict:
+    rows_file, done_file = (os.path.join(folder, n) for n in files_of(source))
     read, kept, dropped, columns = 0, 0, {}, set()
     tmp = rows_file + ".tmp"
     try:
-        with open(tmp, "w", encoding="utf-8") as out, closing(read_files(source, folder, python)) as got:
-            for row in got:
-                if read < 200:
-                    columns.update(row)
-                read += 1
-                why, messages = _refused(row, source)
-                if why:
-                    dropped[why] = dropped.get(why, 0) + 1
-                    continue
-                out.write(json.dumps({"messages": messages}, ensure_ascii=False) + "\n")
-                kept += 1
-                if kept >= source["limit"]:
-                    break
-        if not kept and (missing := {*source["mapping"].values(), *source["filters"].get("where", {})} - columns):
+        with open(tmp, "w", encoding="utf-8") as out, closing(data_mod.part_rows(there, python, SCAN_MAX)) as got:
+            run = prepare.runner(there, lent)
+            with through(run, got, dropped, source["filters"]) as given:
+                for row in given:
+                    if read < 200:
+                        columns.update(row)
+                    read += 1
+                    why, messages = _refused(row, source)
+                    if why:
+                        dropped[why] = dropped.get(why, 0) + 1
+                        continue
+                    out.write(json.dumps({"messages": messages, **({"by": row["by"]} if run and "by" in row else {})}, ensure_ascii=False) + "\n")
+                    kept += 1
+                    if kept >= source["limit"]:
+                        break
+                told = {"prepared": (did := given.told()), "origin": origin_mod.with_answers(source.get("origin"), did)} if run else {}
+        if not kept and not run and (missing := {*source["mapping"].values(), *source["filters"].get("where", {})} - columns):
             raise DataError(f"no column {', '.join(sorted(missing))}; there are: {', '.join(sorted(columns)[:20])}")
         os.replace(tmp, rows_file)
     except DataError as e:
@@ -283,17 +303,45 @@ def fetch(source: dict, folder, python: str) -> dict:
     finally:
         if os.path.exists(tmp):
             os.unlink(tmp)
-    done = {"read": read, "kept": kept, "dropped": dropped}
+    done = {"read": read, "kept": kept, "dropped": dropped, **told}
     write_text(done_file, json.dumps(done))
     return done
 
 
-def rows(sources: list[dict], folder):
-    """Every source's rows in turn, each with the number of its source."""
-    for i, source in enumerate(sources):
-        with open(os.path.join(folder, files_of(source)[0]), encoding="utf-8") as f:
-            for line in f:
-                yield {**json.loads(line), "source": i}
+def made(there, raw: str, out: str, limit: int, lent: dict) -> dict:
+    """The script over the rows of `raw` into `out`, up to `limit` rows that hold: what it did. A step of serve/aside.py."""
+    dropped, kept = {}, 0
+    with open(out, "w", encoding="utf-8") as f, through(prepare.runner(there, lent), iter_lines(raw), dropped) as run:
+        for row in run:
+            try:
+                f.write(json.dumps({"messages": data_mod.made_messages(row), **({"by": row["by"]} if "by" in row else {})}, ensure_ascii=False) + "\n")
+            except DataError as exc:
+                dropped[str(exc)] = dropped.get(str(exc), 0) + 1
+                continue
+            kept += 1
+            if kept >= limit:
+                break
+        return {**run.told(), "dropped": dropped}
+
+
+def split(there, folder: str, files: list[str], synthetic: str, model: str | None, tag: str | None = None, **how) -> dict:
+    """`data.prepare` over the rows of `files` in turn, with a `tag` each with the number of its file. `model`: the model file whose tokenizer counts; without one the server does. A step of serve/aside.py."""
+    def rows():
+        for i, file in enumerate(files):
+            for row in iter_lines(file):
+                yield {**row, tag: i} if tag else row
+    if model:
+        from serve.engine.modelfile import ModelFile, tokenizer_files
+        from serve.server import tokenizer_of
+        tok = Lazy(lambda: tokenizer_of(tokenizer_files(ModelFile(model))))
+        count = lambda text: len(tok.get().encode(text, parse_special=True))
+    else:
+        count = lambda text: there("count", text)
+    return data_mod.prepare(folder, rows(), count_tokens=count, synthetic=read_lines(synthetic), tag=tag, **how)
+
+
+def _made(of: dict) -> dict:
+    return {"script": of["script"]["sha"]} if of.get("script") else {}
 
 
 def provenance(data: dict) -> list[dict]:
@@ -301,9 +349,9 @@ def provenance(data: dict) -> list[dict]:
     used = lambda d: (d.get("train") or 0) + (d.get("eval") or 0)
     source, written, out = data.get("source"), data.get("synthetic") or 0, []
     if source == "mix":
-        out = [{**{k: s.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(s)} for s in data["sources"]]
+        out = [{**{k: s.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(s), **_made(s)} for s in data["sources"]]
     elif source == "hf":
-        out = [{**{k: data.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(data) - written}]
+        out = [{**{k: data.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(data) - written, **_made(data)}]
     elif source == "upload":
-        out = [{"file": data.get("file"), "rows": used(data) - written}]
+        out = [{"file": data.get("file"), "rows": used(data) - written, **({"origin": data["origin"]} if data.get("origin") else {}), **_made(data)}]
     return out + ([{"written_by": data.get("written_by") or "the judge model", "rows": written}] if written else [])

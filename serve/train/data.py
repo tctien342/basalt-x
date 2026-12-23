@@ -12,11 +12,13 @@ import json
 import os
 import re
 import subprocess
+import threading
 import urllib.error
+from contextlib import closing
 from pathlib import Path
 from urllib.parse import quote
 
-from serve import hf
+from serve import aside, hf
 from serve.train import origin as origin_mod
 from serve.train.store import write_lines
 
@@ -69,6 +71,14 @@ def read_rows(path, kind: str, python: str, limit: int = ROWS_MAX):
                 return
     except (UnicodeDecodeError, csv.Error, json.JSONDecodeError) as e:
         raise DataError(f"the {kind} file cannot be read at row {n + 1}: {str(e)[:120]}") from None
+
+
+def part_rows(there, python: str, limit: int = ROWS_MAX):
+    """Up to `limit` rows of the files that the server lays down one after another: its "part" gives [path, kind], None after the last. For a step in a process of its own (serve/aside.py)."""
+    while limit > 0 and (part := there("part")):
+        for row in read_rows(*part, python, limit):
+            limit -= 1
+            yield row
 
 
 def _rows(path: str, kind: str, python: str, limit: int):
@@ -128,20 +138,20 @@ def _rows(path: str, kind: str, python: str, limit: int):
             yield {"text": "\n".join(block)}
 
 
-def _clip(value, chars: int = PREVIEW_CHARS):
+def clip(value, chars: int = PREVIEW_CHARS):
     if isinstance(value, str):
         return value if len(value) <= chars else value[:chars] + "…"
     if isinstance(value, list):
-        return [_clip(v, chars) for v in value[:40]]
+        return [clip(v, chars) for v in value[:40]]
     if isinstance(value, dict):
-        return {k: _clip(v, chars) for k, v in value.items()}
+        return {k: clip(v, chars) for k, v in value.items()}
     return value
 
 
 def describe_rows(rows: list[dict]) -> dict:
     """{"columns", "preview", "mapping_guess"} of the first rows."""
     columns = list(dict.fromkeys(k for r in rows[:200] for k in r))
-    return {"columns": columns, "preview": [_clip(r) for r in rows[:PREVIEW_ROWS]], "mapping_guess": guess(columns)}
+    return {"columns": columns, "preview": [clip(r) for r in rows[:PREVIEW_ROWS]], "mapping_guess": guess(columns)}
 
 
 def guess(columns: list[str]) -> dict:
@@ -213,6 +223,15 @@ def to_messages(row: dict, mapping: dict) -> list[dict]:
     return out
 
 
+def made_messages(row: dict) -> list[dict]:
+    """The chat turns of a row that the owner's script made: {"messages"} or {"text"}."""
+    if "messages" in row:
+        return to_messages(row, {"messages": "messages"})
+    if "text" in row:
+        return to_messages({"prompt": TEXT_PROMPT, "text": row["text"]}, {"user": "prompt", "assistant": "text"})
+    raise DataError("the script's row has neither messages nor text")
+
+
 def check_turns(messages: list[dict]) -> None:
     if any(m["role"] not in ("system", "user", "assistant") for m in messages):
         raise DataError("unsupported role")
@@ -230,10 +249,10 @@ def _key(text: str) -> str:
 
 
 def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: float, max_len: int, seed: int,
-            count_tokens, synthetic: list[dict] = (), tag: str | None = None) -> dict:
+            count_tokens, synthetic: list[dict] = (), tag: str | None = None, made: bool = False) -> dict:
     """Map, check, drop (bad, duplicate, over-long), split and write train.jsonl / eval.jsonl into `folder`. Rows that
     share their first user turn land on the same side of the split, so nothing of the held-out prompts is trained on.
-    `tag`: the column with the number of a row's source; it stays on the row as `source` and is counted (`by_source`)."""
+    `tag`: the column with the number of a row's source; it stays on the row as `source` and is counted (`by_source`). `made`: our own file, whose `by` says which model a script asked for the row."""
     issues: dict[str, list] = {}
 
     def issue(kind: str, row: int) -> None:
@@ -254,7 +273,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             issue("duplicate", i)
             continue
         seen.add(key)
-        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {})}))
+        kept.append((i, {"messages": messages, **({"source": row[tag]} if tag else {}), **({"by": row["by"]} if made and row.get("by") else {})}))
     for row in synthetic:
         total += 1
         key = _key(json.dumps(row["messages"], ensure_ascii=False))
@@ -308,7 +327,7 @@ def prepare(folder, raw_rows, mapping: dict | None, *, limit: int, eval_share: f
             "histogram": [[top, round(hist[i] * scale)] for i, top in enumerate(BUCKETS[:last + 1])],
             "issues": [{"level": "warn", "message": f"{k} (first: row {v[1] + 1})" if v[1] >= 0 else k, "count": v[0]}
                        for k, v in sorted(issues.items(), key=lambda kv: -kv[1][0])],
-            "examples": [_clip(r) for r in examples]}
+            "examples": [clip(r) for r in examples]}
 
 
 # -- the hub --
@@ -443,27 +462,58 @@ def inspect(spec: dict, staging, python: str) -> dict:
            "splits": sorted(tree[config]), "licence": meta.get("license"), "files": len(files),
            "bytes": sum(s for _, s in files), "columns": columns, "rows": count, "preview": [], "mapping_guess": guess(columns),
            "gated": bool(info.get("gated")), "origin": origin_mod.read_origin(info, text), "card": origin_mod.plain_card(text)[:CARD_CHARS]}
-    path, size = files[0]
+    whole = len(files) == 1 and files[0][1] <= COUNT_BYTES_MAX and count is None
+    if (got := _first_rows(repo, info["sha"], files[0], staging, python, ROWS_MAX if whole else 200)) is None:
+        out["note"] = f"no preview: the first file is {files[0][1] >> 20} MiB"
+        return out
+    rows, cut = got
+    if whole and not cut and len(rows) < ROWS_MAX:
+        out["rows"] = len(rows)
+    return {**out, **describe_rows(rows)}
+
+
+def _first_rows(repo: str, sha: str, file: tuple[str, int], staging, python: str, count: int) -> tuple[list[dict], bool] | None:
+    """(the first rows of a data file, whether only its first MiB was read); None when it is too large to look into."""
+    path, size = file
     kind = file_type(path)
     head = 1 << 20 if kind in ("jsonl", "csv", "txt") and size > 1 << 20 else None
     if head is None and size > PREVIEW_BYTES_MAX:
-        out["note"] = f"no preview: the first file is {size >> 20} MiB"
-        return out
+        return None
     os.makedirs(staging, exist_ok=True)
-    dest = os.path.join(staging, f"preview-{info['sha'][:12]}-{os.getpid()}.{kind}")
+    dest = os.path.join(staging, f"preview-{sha[:12]}-{os.getpid()}-{threading.get_ident()}.{kind}")
     try:
-        download(repo, info["sha"], path, dest, PREVIEW_BYTES_MAX, head)
+        download(repo, sha, path, dest, PREVIEW_BYTES_MAX, head)
         if head:                                # a cut file: drop its last, partial line
             data = Path(dest).read_bytes()
             Path(dest).write_bytes(data[:data.rfind(b"\n") + 1])
-        whole = head is None and len(files) == 1 and size <= COUNT_BYTES_MAX and count is None
-        rows = list(read_rows(dest, kind, python, ROWS_MAX if whole else 200))
-        if whole and len(rows) < ROWS_MAX:
-            out["rows"] = len(rows)
+        return list(read_rows(dest, kind, python, min(count, 200) if head else count)), head is not None
     finally:
         if os.path.exists(dest):
             os.unlink(dest)
-    return {**out, **describe_rows(rows)}
+
+
+def sample(spec: dict, staging, python: str) -> list[dict]:
+    """The first rows of a dataset as they are, to try a script on."""
+    info = hub_dataset(spec.get("repo"), spec.get("revision"))
+    if why := origin_mod.refusal(spec["repo"], origin_mod.read_origin(info, card(info))):
+        raise DataError(why)
+    tree, config, split = choose(info, spec.get("config"), spec.get("split"))
+    if (got := _first_rows(spec["repo"], info["sha"], tree[config][split][0], staging, python, PREVIEW_ROWS)) is None:
+        raise DataError("its first file is too large to look into")
+    return got[0]
+
+
+def hub_parts(repo: str, sha: str, files: list, folder, budget: int):
+    """[path, kind] of each of a dataset's `files`, `budget` bytes in all at most. A file is in `folder` only until the next is asked for."""
+    for i, (path, _) in enumerate(files):
+        kind = file_type(path)
+        dest = os.path.join(folder, f"part-{i}.{kind}")
+        try:
+            budget -= download(repo, sha, path, dest, budget)
+            yield [dest, kind]
+        finally:
+            if os.path.exists(dest):
+                os.unlink(dest)
 
 
 def fetch_dataset(spec: dict, folder, python: str) -> dict:
@@ -477,35 +527,25 @@ def fetch_dataset(spec: dict, folder, python: str) -> dict:
         raise DataError(why)
     if sum(s for _, s in files) > HF_BYTES_MAX:
         raise DataError(f"the split is larger than {HF_BYTES_MAX >> 30} GiB")
-
-    def rows():
-        left, budget = ROWS_MAX, HF_BYTES_MAX
-        for i, (path, _) in enumerate(files):
-            kind = file_type(path)
-            dest = os.path.join(folder, f"hf-{i}.{kind}")
-            try:
-                budget -= download(repo, info["sha"], path, dest, budget)
-                for row in read_rows(dest, kind, python, left):
-                    left -= 1
-                    yield row
-            finally:
-                if os.path.exists(dest):
-                    os.unlink(dest)
-            if left <= 0:
-                return
-    got = store_raw(folder, rows())
+    with closing(hub_parts(repo, info["sha"], files, folder, HF_BYTES_MAX)) as parts:
+        got = store_raw(folder, parts, python)
     return {"revision": info["sha"], "config": config, "split": split,
             "licence": (info.get("cardData") or {}).get("license"), "origin": origin, **got}
 
 
-def store_raw(folder, rows) -> dict:
-    """Write `rows` as `folder`/raw.jsonl (atomically): {"raw_rows", "columns", "preview", "mapping_guess"}."""
+def store_raw(folder, parts, python: str) -> dict:
+    """Write the rows of the files `parts` ([path, kind] each) as `folder`/raw.jsonl (atomically): {"raw_rows", "columns", "preview", "mapping_guess"}."""
     os.makedirs(folder, exist_ok=True)
+    parts = iter(parts)
+    return aside.call("serve.train.data:_store", {"folder": str(folder), "python": python}, {"part": lambda: next(parts, None)})
+
+
+def _store(there, folder: str, python: str) -> dict:
     tmp = os.path.join(folder, "raw.jsonl.tmp")
     first, n = [], 0
     try:
         with io.open(tmp, "w", encoding="utf-8") as f:
-            for row in rows:
+            for row in part_rows(there, python):
                 line = json.dumps(row, ensure_ascii=False, default=str)
                 if len(line) > ROW_BYTES_MAX:
                     raise DataError(f"a row is longer than {ROW_BYTES_MAX >> 20} MiB")

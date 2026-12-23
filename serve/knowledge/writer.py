@@ -17,7 +17,7 @@ from serve.knowledge import dataset as ds
 from serve.helper import HERE, Away, Endpoint, Helper, Unusable
 from serve.knowledge.store import VERSIONS_KEPT
 from serve.train.manager import Conflict
-from serve.train.runner import Cancelled
+from serve.train.runner import AT_ONCE, Cancelled
 from serve.train.store import Invalid
 
 FACTS = (10, 5000)
@@ -28,7 +28,6 @@ WORDINGS_DEFAULT = 8
 TRAINED = ["en"]                    # the model thinks in English whatever it is asked in: that is what a pack is taught in
 RETRY_S = 3600.0                    # by night, after a failure
 TICK_S = 5.0
-AT_ONCE = 3                         # calls side by side of the engine: it has four places, one stays the owner's
 ABOUT = 1500                        # characters of its section that go with a fact when its questions are written
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
@@ -251,10 +250,13 @@ class Writer:
             cancel = threading.Event()
             with runner.call(cancel):                   # from here on a request of the owner sets it
                 with runner.lock:                       # the queue starts no job between this look and the call
-                    why = self._why_not(doing["asap"], own=bool(doing["calls"]))
-                    runner.guest = None if why else BUSY
-                    if not why:
+                    why = self._why_not(doing["asap"], own=bool(self.train.sent))
+                    if why:
+                        runner.guests.pop("knowledge", None)
+                    else:
+                        runner.guests["knowledge"] = BUSY
                         doing["calls"].add(cancel)
+                        self.train.sent.add(cancel)
                 if why or not doing["away"]:
                     doing["why"] = why or ""
                 try:
@@ -268,6 +270,7 @@ class Writer:
                 finally:
                     with runner.lock:
                         doing["calls"].discard(cancel)
+                        self.train.sent.discard(cancel)
             doing["stop"].wait(1.0)
 
     def _side_by_side(self, work, jobs) -> None:
@@ -327,7 +330,7 @@ class Writer:
         began = time.monotonic()
         chosen_models, by = {role: job.endpoint() or job.alias() for role, job in self.jobs.items()}, self.who()
         doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": 0, "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [], "again": set(), "by": by,
-                              "models": chosen_models, "places": {HERE: threading.Semaphore(AT_ONCE), **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
+                              "models": chosen_models, "places": {HERE: self.train.places, **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if isinstance(e, Endpoint)}}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, write, check = threading.Lock(), self._ask("writer"), self._ask("checker")
 
@@ -428,7 +431,7 @@ class Writer:
         except Stopped:
             pass                                    # what is written stays; the next run goes on from there
         finally:
-            self.train.runner.guest = None
+            self.train.runner.guests.pop("knowledge", None)
             self.doing = None
 
     # -- what is kept of a page: {"subject", "after", "read", "facts", "dropped", "pairs"} --
@@ -445,7 +448,7 @@ class Writer:
                 continue
             if rows:                                # what was asked of a row and written for it stays, as long as its questions are the same
                 there = {f["ident"]: f for f in old["facts"]}
-                new["facts"] = [{**f, **({k: v for k, v in was.items() if k != "section"} if was["ask"] == f["ask"] else {k: was[k] for k in ("pin", "drop") if k in was})}
+                new["facts"] = [{**f, **({k: v for k, v in was.items() if k != "section"} if (was["ask"], was["quote"]) == (f["ask"], f["quote"]) else {k: was[k] for k in ("pin", "drop") if k in was})}
                                 if (was := there.get(f["ident"])) else f for f in new["facts"]]
                 break
             had = self._lines(ident, sha, set(old["read"]))         # of the sections that were read then
@@ -536,7 +539,7 @@ class Writer:
         rows["in"].sort(key=lambda x: order[id(x[1])])
         rows["left"].sort(key=lambda x: order[id(x[1])])
         return {"counts": {name: len(some) for name, some in rows.items()}, "facts": [
-            {**{k: f.get(k) for k in ("ident", "fact", "subject", "quote", "answer", "old", "version", "first", "by", "edited")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
+            {**{k: f.get(k) for k in ("ident", "fact", "subject", "quote", "answer", "old", "version", "first", "by", "edited", "answered")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
              "why": f.get("out") or feeble.get(id(f)) or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
 
     def change(self, ident: str, spec: dict) -> None:
@@ -575,13 +578,14 @@ class Writer:
             self.store.put_facts(ident, sha, kept)
 
     def pack_rows(self, ident: str) -> dict:
-        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages", "licence", "dataset": {repo, revision, origin}: both stay with the pack}."""
+        """What a pack is trained on, of the learning text as it is: {"v", "train", "eval": rows, "names": of the facts in them, "languages", "licence", "dataset": {repo, revision, origin}: both stay with the pack, "script": what made the rows}."""
         doc = self.store.get(ident)
         train, _, used = self.corpus(ident, doc["learnt"]["v"])
         taught, languages = {r["fact"] for r in train}, doc["learn"]["languages"]
         used = [f for f in used if f["ident"] in taught]
         return {"v": doc["learnt"]["v"], "train": train, "eval": cp.held(used, languages), "names": [f["subject"] for f in used], "languages": languages, "licence": doc["licence"],
-                "dataset": {"repo": of["repo"], "revision": doc["commit"], "origin": of["origin"]} if (of := doc.get("dataset")) else None}
+                "dataset": {"repo": of["repo"], "revision": doc["commit"], "origin": (doc.get("prepared") or {}).get("origin") or of["origin"]} if (of := doc.get("dataset")) else None,
+                "script": {**{k: doc["script"][k] for k in ("text", "sha")}, "by": ((doc.get("prepared") or {}).get("asked") or {}).get("by") or []} if doc.get("script") else None}
 
     def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], list[dict]]:
         """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""

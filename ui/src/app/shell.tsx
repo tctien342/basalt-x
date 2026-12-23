@@ -46,6 +46,7 @@ function Frame() {
   const active = engine.frame?.live.slots?.active ?? 0
 
   return (
+    <>
     <div className="relative isolate flex h-dvh flex-col md:flex-row">
       <Backdrop />
       <a href="#main" onClick={(e) => { e.preventDefault(); document.getElementById("main")?.focus() }} className="sr-only focus:not-sr-only focus:absolute focus:z-60 focus:m-2 focus:rounded-md focus:bg-solid focus:px-3 focus:py-2 focus:text-on-solid">Skip to content</a>
@@ -96,10 +97,12 @@ function Frame() {
         ))}
       </nav>
 
-      <QuickChat />
       <Palette open={palette} onOpenChange={setPalette} />
       <LockScreen />
       <Toaster />
     </div>
+    {/* not in the box above: it has to stand over a dialog that leaves it usable */}
+    <QuickChat />
+    </>
   )
 }

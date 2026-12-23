@@ -1,4 +1,5 @@
 /** The server's shapes (serve/knowledge/center.py) and how a source is said in words. No React. */
+import type { Counts, Script } from "@/features/script/domain"
 import type { Origin } from "@/features/train/domain"
 import { ago, duration, int } from "@/lib/format"
 
@@ -17,10 +18,10 @@ export type AuthorRole = "writer" | "checker"
 export type By = Record<AuthorRole, { model: string; at: string; /** The alias that stepped in for it. */ also?: string }> & { date?: number }
 export interface Writing { step: "facts" | "asking" | "checking" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
-export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; forms: Record<string, Wordings | null> }
+export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; /** The model whose answer a script put into it. */ answered?: string; forms: Record<string, Wordings | null> }
 /** What becomes of a fact. "look": the models disagree about it. */
 export type FactState = "in" | "look" | "weak" | "left" | "known" | "same" | "dropped"
-export interface FactRow { ident: string; sha: string; fact: string; /** The name the pack finds it by. */ subject?: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
+export interface FactRow { ident: string; sha: string; fact: string; /** The name the pack finds it by. */ subject?: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; answered?: string | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
 export interface FactsAnswer { counts: Partial<Record<FactState, number>>; facts: FactRow[] }
 export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[] }
 /** Which column of a dataset holds what (serve/knowledge/dataset.py). */
@@ -34,7 +35,7 @@ export interface DatasetLook {
 /** What a source keeps of its dataset; the counts are there once it was read. */
 export interface Dataset extends Partial<Taken> { repo: string; config: string; split: string; columns: Columns | null; rows: number; shape?: "facts" | "text"; origin: Origin; refused?: string | null }
 export interface Source {
-  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; link: string | null; how: string; licence: string | null; commit: string | null
+  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; script?: Script | null; /** What the script did with the pages or rows that are there now. */ prepared?: (Counts & { sha: string; origin?: Origin | null; shape?: "facts" | "text"; kept?: number; dropped?: Record<string, number> }) | null; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
@@ -68,9 +69,9 @@ export const INTERVALS = [{ h: 6, label: "every 6 hours" }, { h: 24, label: "eve
 export const intervals = (h: number) => (INTERVALS.some((x) => x.h === h) ? INTERVALS : [...INTERVALS, { h, label: `every ${h} hours` }])
 
 export const count = (n: number, one: string) => `${int(n)} ${n === 1 ? one : `${one}s`}`
-export const things = (s: Pick<Source, "kind">) => (s.kind === "upload" ? "file" : s.kind === "dataset" ? "row" : "page")
+export const things = (s: Pick<Source, "kind" | "prepared">) => (s.prepared?.shape === "facts" ? "row" : s.kind === "upload" ? "file" : s.kind === "dataset" ? "row" : "page")
 /** The rows of the source are facts as they stand: no model picks them. */
-export const isRows = (s: Pick<Source, "dataset">): boolean => s.dataset?.shape === "facts"
+export const isRows = (s: Pick<Source, "dataset" | "prepared">): boolean => s.dataset?.shape === "facts" || s.prepared?.shape === "facts"
 
 export type Layout = "questions" | "chat" | "text"
 export const COLUMN_NAMES: Record<keyof Columns, string> = { question: "Question", answer: "Answer", subject: "Subject", relation: "Relation", messages: "Messages", text: "Text", title: "Title" }

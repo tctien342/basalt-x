@@ -38,6 +38,7 @@ KILL_S = 10.0                   # a trainer that has not freed the cards this lo
 CARDS_S = 2.0                   # ... or this long after it said it paused, when the cards are still short
 STOP_S = 60.0                   # a stopped trainer may export its best version before it ends
 ASAP_S = 5.0                    # "start now": this long without a request is enough
+AT_ONCE = 3                     # background calls side by side: the engine has four places, one stays the owner's
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine, or is there when a lent card's job starts
 MOVE_S = 0.1                    # a tick while the lent card is on its way back
 LONG_PROMPT = 8192              # tokens to read, not cached: such a prompt waits for both cards
@@ -80,7 +81,7 @@ class Runner:
         self.evaluating: threading.Thread | None = None
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()
-        self.guest: str | None = None           # other work of the server with the engine: no job starts meanwhile
+        self.guests: dict[str, str] = {}        # other work of the server with the engine, {who: what}: no job starts meanwhile
         self.loan = Loan(lambda: service.engine)
         self.kick = threading.Event()           # a tick is due now
         self.asked = False                      # a request of the owner arrived since the last tick
@@ -126,6 +127,10 @@ class Runner:
         finally:
             with self.flags:
                 self.calls.discard(cancel)
+
+    @property
+    def guest(self) -> str | None:
+        return next(iter(list(self.guests.values())), None)
 
     def in_flight(self) -> int:
         """The requests that run or wait."""

@@ -5,7 +5,7 @@ and `/models/knowledge/:id` (one source; `?page=` opens what was read of a page)
 without `/v1/knowledge` gets an empty state. *Train a pack* on a source makes a job of the Training view (`Job.tsx` there shows it).
 
 - `domain.ts`: the server's shapes and a source in words. `bits.tsx`: the two feeds (1.5 s while something is read, else 10 s) and `useDo`.
-- `Add.tsx`: a link is looked at first (`/v1/knowledge/look`), then added; or files. `Dataset.tsx`: for a dataset on Hugging Face its columns, split, first rows, what is left out and why, and who made it, looked at again with every other choice. `Files.tsx`: the picker and the uploads, one after another.
+- `Add.tsx`: a link is looked at first (`/v1/knowledge/look`), then added; or files. `Dataset.tsx`: for a dataset on Hugging Face its columns, split, first rows, what is left out and why, and who made it, looked at again with every other choice; or a script instead of the columns (`features/script`), which a source's page has too. `Files.tsx`: the picker and the uploads, one after another.
 - `List.tsx` the sources, `Source.tsx` one of them: pages, interval, versions.
 - Which model writes and which checks is chosen on the Engine page (`features/engine/helper-panel.tsx`); the list says who it is (`WhoDoes`).
 - `Learning.tsx`: the learning text and who wrote it (languages, how many facts, again by night), a page's facts with their quotes, and *Train a pack*: how many facts, how long

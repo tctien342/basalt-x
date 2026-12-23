@@ -11,8 +11,10 @@ One conversation with the engine, with tools that read the engine and change not
 - Side effects: saves to localStorage `basalt.chat.v1` (the engine's wire messages, at most 200, plus a `meta` field that is
   not sent). Note, alias and adapter strength or table-bits writes are sent at once (a change of bits is waited for, and so is its Undo); an adapter's testing/live status, settings (also the engine's own,
   `get_engine_settings` / `set_engine_settings` over `/v1/engine/settings`, with an Undo that sends the earlier values), alias deletion and adding or removing an
-  adapter only after Approve. A training job's settings (`set_training_config`) are changed at once, as nothing runs until its start is approved. The adapter tools read `huggingface.co` from the browser, with no credentials and no referrer.
+  adapter only after Approve. A training job's settings (`set_training_config`) are changed at once, as nothing runs until its start is approved; Undo sends the earlier values. The adapter tools read `huggingface.co` from the browser, with no credentials and no referrer.
   `inspect_lora` takes a repository or a pasted link, compares the base model it was made for with the library's (`runs`: no with a ground, check when unclear) and
   returns the declared datasets, the card's usage and training parts and the numbers of a small `trainer_state.json`; pickles are never opened.
+- On the Knowledge and Training pages a question goes to the engine with one line that says what is open (`openNote`, kept in the message's `meta.open`). `script_read`, `script_write` and `script_try` work on the draft of its Python script and on the fields of the open dialog (`features/script/open.ts`) and need no approval, as nothing goes to work by them; at most five tries for a script in one answer.
+  `create_training_set` and `add_knowledge_source` take a tried draft with `script: true` and show it with rows before and after on the approval card. While a dialog of these pages is open the round button and the chat stand on the left (`components/ui/beside.ts`).
 - Tests: `scripts/test-ram.sh 512 45 src/features/chat/__tests__/chat.test.ts src/features/chat/__tests__/lora.test.ts`
   (fake `fetch`, no engine, no Hugging Face).

@@ -10,6 +10,7 @@ import { Button } from "@/components/ui/button"
 import { Field, Input, Select, Textarea } from "@/components/ui/fields"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
+import { useChanged, useOpenPage } from "@/features/script"
 import { int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { JobState, useAct, useOverview } from "./bits"
@@ -29,6 +30,8 @@ export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void
   const fallback: Step = !job ? "goal" : job.state === "ready" ? "review" : "data"
   const step: Step = job ? (STEPS.find(([id]) => id === asked)?.[0] ?? fallback) : "goal"
   const go = (to: Step) => setSearch({ step: to })
+  useChanged((c) => { if (job && c.job === job.id) refresh() })
+  useOpenPage(job && step !== "data" ? { place: { for: "lora", job: job.id }, name: `the ${step} step of the training job ${job.id}` } : null)
   return (
     <div className="mx-auto flex w-full max-w-220 flex-col gap-4">
       <nav aria-label="Setup steps">

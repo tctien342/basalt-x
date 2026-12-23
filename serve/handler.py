@@ -23,6 +23,7 @@ from serve.api import skills as skills_api
 from serve.api import train as train_api
 from serve.api import helper as helper_api
 from serve.api import knowledge as knowledge_api
+from serve.api import scripts as scripts_api
 from serve.api.documents import sources as document_sources
 from serve.engine.errors import (ClientGone, EngineDied, EngineError, EngineStarting, EngineStuck, GpuBusy, ModelBusy,
                                  ModelUnavailable, QueueFull, QueueTimeout, ServerStarting)
@@ -116,7 +117,7 @@ WEB_PATHS = frozenset({
     "/v1/load", "/v1/unload", "/v1/vram", "/v1/trace", "/v1/cache/clear", "/v1/engine/settings", "/v1/engine/experts",
 })
 WEB_PREFIXES = ("/web/", "/fonts/", lora_api.PREFIX, ple_api.PREFIX, skills_api.PREFIX,     # the libraries and the training pages are the
-                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, helper_api.PREFIX)      # console's: they answer on the web listener
+                train_api.PREFIX, train_api.SECRETS, knowledge_api.PREFIX, scripts_api.PREFIX, helper_api.PREFIX)      # console's: they answer on the web listener
 BOTH_PATHS = frozenset({"/health", "/api/health", "/openapi.json", "/docs", "/redoc"})
 
 
@@ -486,6 +487,10 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                 if self._authorized():
                     self._json(*knowledge_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
                 return
+            if scripts_api.owns(path):                      # the scripts that prepare rows: a key is needed
+                if self._authorized():
+                    self._json(*scripts_api.get(router.shown(), path, parse_qs(urlsplit(self.path).query)))
+                return
             if helper_api.owns(path):                       # the helper and who does which job: a key is needed
                 if self._authorized():
                     self._json(*helper_api.get(router.shown(), path))
@@ -640,6 +645,7 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
             # own page and JSON only before reading any body: a form POST from any site must not control the server
             own_what = (train_api.OWN_WHAT if train_api.owns(path) else
                         knowledge_api.OWN_WHAT if knowledge_api.owns(path) else
+                        scripts_api.OWN_WHAT if scripts_api.owns(path) else
                         helper_api.OWN_WHAT if helper_api.owns(path) else
                         lora_api.OWN_WHAT if lora_api.owns(path) else
                         ple_api.OWN_WHAT if ple_api.owns(path) else
@@ -692,6 +698,8 @@ def make_handler(target: Service | Router, surface=None, web_port=None, api_scri
                     return self._json(*train_api.post(router.shown(), path, req))
                 if knowledge_api.owns(path):
                     return self._json(*knowledge_api.post(router.shown(), path, req))
+                if scripts_api.owns(path):
+                    return self._json(*scripts_api.post(router.shown(), path, req))
                 if helper_api.owns(path):
                     return self._json(*helper_api.post(router.shown(), path, req))
                 if lora_api.owns(path):

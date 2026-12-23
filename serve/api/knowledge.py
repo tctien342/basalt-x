@@ -7,8 +7,9 @@ Service and return (status, JSON).
     GET  /v1/knowledge/sources/<id>/facts?state=S&start=N   {counts, facts}: 100 of the facts that are in, look (the models disagree), weak, left, known, same or dropped
     POST /v1/knowledge/look                         {link, dataset?}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?, dataset?} (read at once) | {name} (for uploads)
+                                                    script?: {text, workers?}, for a dataset: tried before under /v1/scripts
                                                     dataset, for the link of one on Hugging Face: {config?, split?, columns?: {question, answer, subject, relation | messages | text, title}, rows?}
-    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?}: `retrain`: when the night wrote its text anew, its pack goes into the night queue
+    POST /v1/knowledge/sources/<id>/edit            {name?, every_h?, retrain?, script?: {text, workers?} or null}: `script`: tried before under /v1/scripts, everything is prepared anew; `retrain`: when the night wrote its text anew, its pack goes into the night queue
     POST /v1/knowledge/sources/<id>/check|stop|delete
     POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, night?, subject?}: the learning text, by the writer that is set
     POST /v1/knowledge/sources/<id>/train           {night?}: a pack from the learning text as it is: a job of /v1/train, started at once or in the night queue -> the job

@@ -16,6 +16,7 @@ import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
+import { askedText, countsText, ScriptSheet, sent, useOpenPage } from "@/features/script"
 import { OriginNote } from "@/features/train/bits"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FactList } from "./FactList"
@@ -70,14 +71,17 @@ export function SourcePage({ id }: { id: string }) {
 type Run = ReturnType<typeof useDo>["run"]
 
 function Current({ source: s, run }: { source: SourceDetail; run: Run }) {
+  const [writing, setWriting] = useState(false), made = s.prepared, waits = (made?.sha ?? "") !== (s.script?.sha ?? "")
+  useOpenPage({ place: { for: "pack", source: s.id }, name: `the knowledge source ${s.id}`, showScript: () => setWriting(true) })
   const facts: [string, React.ReactNode][] = [
     ...(s.link ? [["Link", <a href={s.link} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3 [overflow-wrap:anywhere]">{s.link}</a>] as [string, React.ReactNode]] : []),
     ["Holds", <span className="num">{count(s.pages, things(s))}, {tokens(s.chars)} characters</span>],
     ...(s.how && s.link ? [["Found by", s.how] as [string, React.ReactNode]] : []),
     ...(s.dataset ? [["Part", `${s.dataset.config}, ${s.dataset.split}, at most ${count(s.dataset.rows, "row")}`],
-      ["Columns", Object.entries(s.dataset.columns ?? {}).map(([k, v]) => `${COLUMN_NAMES[k as keyof Columns].toLowerCase()}: ${v}`).join(", ") || "Not read yet"]] as [string, React.ReactNode][] : []),
+      ["Columns", Object.entries(s.dataset.columns ?? {}).map(([k, v]) => `${COLUMN_NAMES[k as keyof Columns].toLowerCase()}: ${v}`).join(", ") || (s.script ? "All, for the script" : "Not read yet")]] as [string, React.ReactNode][] : []),
     ...(s.commit ? [["Commit", <code className="font-mono text-sm">{s.commit.slice(0, 8)}</code>] as [string, React.ReactNode]] : []),
     ["Licence", s.licence ?? "Not stated"],
+    ...(s.script || made ? [["Script", <span className="num">{waits ? s.script ? "New, not run yet" : "Taken away, not read again yet" : [countsText(made!), askedText(made!.asked)].filter(Boolean).join(", ")}</span>] as [string, React.ReactNode]] : []),
   ]
   return (
     <Panel title={s.kind === "upload" ? "Files" : "Kept current"}>
@@ -87,8 +91,13 @@ function Current({ source: s, run }: { source: SourceDetail; run: Run }) {
       <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2 text-sm">
         {facts.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="min-w-0">{v}</dd></div>)}
       </dl>
-      {s.dataset ? <div className="mt-3"><OriginNote origin={s.dataset.origin} /></div> : null}
+      {s.dataset ? <div className="mt-3"><OriginNote origin={made?.origin ?? s.dataset.origin} /></div> : null}
       {s.dataset?.read ? <p className="num mt-2 text-sm text-pretty text-fg-3">{int(s.dataset.kept ?? 0)} of {count(s.dataset.read, "row")} read were taken.{leftOut(s.dataset) ? ` Left out: ${leftOut(s.dataset)}.` : ""}</p> : null}
+      {made?.failed && !waits ? <p className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">Row {int(made.errors[0].row)} failed: {made.errors[0].error}</p> : null}
+      {made && !s.dataset && leftOut(made) ? <p className="num mt-2 text-sm text-pretty text-fg-3">Left out: {leftOut(made)}.</p> : null}
+      {s.pages || s.script ? <Button size="sm" className="mt-3" onClick={() => setWriting(true)}>{s.script ? "Change the script" : "Prepare with Python"}</Button> : null}
+      {writing ? <ScriptSheet place={{ for: "pack", source: s.id }} rows={s.prepared?.in ?? (s.dataset ? s.dataset.rows : s.pages)} action="Save and prepare" onClose={() => setWriting(false)}
+        use={async (script) => { await api.knowledge.act(s.id, "edit", { script: script && sent(script) }); await run("show it", async () => undefined, script ? "The pages are being prepared" : "The script is gone") }} /> : null}
       {s.kind !== "upload" ? (
         <Field label="Read it again" className="mt-4" hint={nextText(s) ? nextText(s)[0].toUpperCase() + nextText(s).slice(1) : undefined}>
           {(c) => <Select {...c} className="self-start" value={s.every_h} onChange={(e) => void run("change it", () => api.knowledge.act(s.id, "edit", { every_h: Number(e.target.value) }))}>

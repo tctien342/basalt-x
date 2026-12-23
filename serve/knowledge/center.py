@@ -1,8 +1,11 @@
 """Knowledge sources that keep themselves up to date: a link (a documentation site, a GitHub folder, one page or file, a Hugging Face dataset) or a set of
-uploaded files. Each is read again at its interval; only pages whose text changed, came or went make a new version of it.
+uploaded files. Each is read again at its interval; only pages whose text changed, came or went make a new version of it. A source may have a script of the
+owner's (serve/prepare.py): then a version holds what the script made of the pages or rows, and the store's pages are what was read.
 `serve/api/knowledge.py` is the HTTP face. The learning text for a pack is `writer.py`'s; nothing else here uses the model."""
 from __future__ import annotations
 
+import hashlib
+import json
 import os
 import sys
 import tempfile
@@ -10,6 +13,7 @@ import threading
 import time
 from collections import deque
 
+from serve import prepare
 from serve.knowledge import dataset as ds
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
@@ -18,6 +22,7 @@ from serve.knowledge.web import Web, WebError, clean_url
 from serve.knowledge.writer import CAPACITY, FACTS, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge.corpus import LANGUAGES
 from serve.train import data as data_mod
+from serve.train import origin as origin_mod
 from serve.train.data import DataError
 from serve.train.manager import Conflict, slug
 from serve.train.store import Invalid
@@ -43,6 +48,8 @@ class KnowledgeCenter:
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
         self.writer = Writer(self.store, train, clock, helper) if train is not None else None
         self.python = train.python if train is not None else sys.executable         # reads parquet files
+        self.scripts = train.scripts if train is not None else prepare.Scripts(os.path.join(path, ".scripts"))
+        self.scripts.takers["pack"] = self
         self.inspected: tuple = (None, None)        # the dataset looked at last, so that other columns are tried without another download
 
     def start(self) -> None:
@@ -80,7 +87,7 @@ class KnowledgeCenter:
     def summary(self, doc: dict) -> dict:
         doing = self.doing
         mine = doing if doing and doing["id"] == doc["id"] else None
-        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"),
+        return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")}, "dataset": doc.get("dataset"), "script": doc.get("script"), "prepared": {k: v for k, v in p.items() if k not in ("of", "answered")} if (p := doc.get("prepared")) else None,
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
@@ -96,13 +103,16 @@ class KnowledgeCenter:
     def detail(self, ident: str) -> dict:
         doc = self._source(ident)
         rows = [{k: p[k] for k in ("key", "title", "sha", "chars", "fetched", "error")} | {"url": p["show"] or p["url"]} for p in self.store.pages(ident).values()]
+        if doc.get("prepared"):                         # what is learnt from, and what could not be read
+            by = doc["prepared"].get("answered") or {}
+            rows = [{"key": k, "fetched": doc["changed"], "error": None, **p, "answered": by.get(k)} for k, p in self._last(doc).items()] + [r for r in rows if r["error"]]
         facts = (doc.get("learnt") or {}).get("facts")
         return {**self.summary(doc), "pack": self.writer.train.pack_plan(ident, facts) if self.writer and facts else None, "checks": doc["checks"], "versions": doc["versions"], "page_list": rows, **{k: v for k, v in self.store.plan(ident).items() if k != "v"}}
 
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
         kept = self.store.facts(ident, sha) or {}
-        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "old", "version", "by", "forms")} for f in kept.get("facts", []) if not f.get("out")],
+        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "old", "version", "by", "forms")} | ({"answered": f["answered"]} if f.get("answered") else {}) for f in kept.get("facts", []) if not f.get("out")],
                 "dropped": [*kept.get("dropped", []), *({**f, "why": f["out"]} for f in kept.get("facts", []) if f.get("out"))]}
 
     def write(self, ident: str, spec: dict) -> dict:
@@ -174,6 +184,11 @@ class KnowledgeCenter:
                 out["link"] = clean_url(spec["link"])
             except WebError as exc:
                 errors["link"] = str(exc)
+        if "script" in spec:
+            try:
+                out["script"] = prepare.checked(spec["script"])
+            except DataError as exc:
+                errors["script"] = str(exc)
         if errors:
             raise Invalid(errors)
         if at := ds.of_link(out.get("link", "")):
@@ -216,8 +231,8 @@ class KnowledgeCenter:
                 "same": same}
 
     def create(self, spec: dict) -> dict:
-        """{"link", "name"?, "every_h"?, "dataset"?}: a source that is read at once; without a link one for uploaded files."""
-        got = self._checked(spec, {"link", "name", "every_h", "dataset"})
+        """{"link", "name"?, "every_h"?, "dataset"?, "script"?: for a dataset}: a source that is read at once; without a link one for uploaded files."""
+        got = self._checked(spec, {"link", "name", "every_h", "dataset", "script"})
         link, want, now = got.get("link"), got.get("dataset"), {}
         if link is None and "name" not in got:
             raise Invalid({"name": f"1-{NAME_MAX} characters"})
@@ -226,11 +241,14 @@ class KnowledgeCenter:
             want = {**want, **now["of"]}
             if want["refused"]:
                 raise DataError(want["refused"])
+        elif got.get("script"):
+            raise Invalid({"script": "a script needs pages to be tried on: add the source first"})
+        script = self.scripts.allowed(self.script_place(want)[0], got.get("script")) if want else None
         with self.lock:
             if link and any(d["link"] == link for d in self.store.sources()):
                 raise Conflict("this link is a source already")
             name = got.get("name") or (want["repo"].split("/")[1] if want else link.split("/")[2])
-            doc = self.store.create(slug(name), {**({"dataset": want, "subject": now["title"]} if want else {}), "name": name, "named": "name" in got, "kind": "dataset" if want else "link" if link else "upload", "link": link, "how": "" if link else "uploaded files", "licence": now.get("licence"), "commit": None,
+            doc = self.store.create(slug(name), {**({"dataset": want, "subject": now["title"], "script": script} if want else {}), "name": name, "named": "name" in got, "kind": "dataset" if want else "link" if link else "upload", "link": link, "how": "" if link else "uploaded files", "licence": now.get("licence"), "commit": None,
                                                  "every_h": got.get("every_h", EVERY_DEFAULT) if link else 0, "pages": 0, "chars": 0, "version": 0, "changed": None,
                                                  "note": "", "checks": [], "versions": []})
         if link:
@@ -238,13 +256,69 @@ class KnowledgeCenter:
         return self.summary(doc)
 
     def edit(self, ident: str, spec: dict) -> dict:
-        got = self._checked(spec, {"name", "every_h", "retrain"})
+        """{"name"?, "every_h"?, "retrain"?, "script"?: a tried one, or null}: with another script everything is prepared anew."""
+        got = self._checked(spec, {"name", "every_h", "retrain", "script"})
         with self.lock:
-            if self._source(ident)["kind"] == "upload":
+            was = self._source(ident)
+            if was["kind"] == "upload":
                 got.pop("every_h", None)
+            if "script" in got:
+                self.scripts.allowed(self.script_place({"source": ident})[0], got["script"], was.get("script"))
             doc = self.store.update(ident, **got, **({"named": True} if "name" in got else {}))
+        if "script" in got and (got["script"] or {}).get("sha") != (was.get("prepared") or {}).get("sha"):     # also after a run that failed, say at a limit that is higher now
+            self._ask(ident)
         self.wake.set()
         return self.summary(doc)
+
+    # -- the script of a source (serve/prepare.py) --
+    def script_place(self, place: dict) -> tuple[str, dict | None]:
+        """(the key of its draft, the script it has) of {"source"} or a dataset {"repo", "config", "split"}."""
+        doc = self._source(str(place["source"])) if "source" in place else None
+        if want := doc["dataset"] if doc and doc.get("dataset") else None if doc else place:
+            if not data_mod.REPO.fullmatch(str(want.get("repo"))):
+                raise Invalid({"repo": '"owner/name" of a Hugging Face dataset, or a source'})
+            return prepare.hub_key("pack", want["repo"], want.get("config"), want.get("split")), doc and doc.get("script")
+        return f"pack:source:{doc['id']}", doc.get("script")
+
+    def script_rows(self, place: dict) -> tuple[list[dict], object]:
+        """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages from all over the source."""
+        doc = self._source(str(place["source"])) if "source" in place else None
+        if want := doc["dataset"] if doc and doc.get("dataset") else None if doc else place:
+            with tempfile.TemporaryDirectory(prefix=".try-", dir=self.store.root) as tmp:
+                return data_mod.sample({"repo": want["repo"], "revision": want.get("ref"), "config": want.get("config"), "split": want.get("split")}, tmp, self.python), ds.tried
+        pages = [p for p in self.store.pages(doc["id"]).values() if p["sha"]]
+        if not pages:
+            raise Conflict("the source has no pages yet")
+        return [self._row(doc["id"], p) for p in pages[::max(1, len(pages) // prepare.TRIED)][:prepare.TRIED]], ds.tried
+
+    def _row(self, ident: str, page: dict) -> dict:
+        return {"url": page["show"] or page["url"] or "", "title": page["title"] or page["key"], "text": self.store.text(ident, page["sha"])}
+
+    def _last(self, doc: dict) -> dict:
+        return (self.store.version(doc["id"], doc["version"]) or {}).get("pages", {}) if doc["version"] else {}
+
+    def _prepared(self, doc: dict, doing: dict) -> dict:
+        """What `_close` needs to know of the script over the pages as they are read now: {} without one, {"prepared", "made": the pages, None when neither they nor the script changed}."""
+        script, was, ident = doc.get("script"), doc.get("prepared"), doc["id"]
+        if not script:
+            return {"prepared": None}
+        pages = {k: p for k, p in self.store.pages(ident).items() if p["sha"]}
+        of = hashlib.sha1(json.dumps([[k, p["sha"], p["title"]] for k, p in pages.items()]).encode()).hexdigest()
+        if was and (was["sha"], was["of"]) == (script["sha"], of) or not pages:
+            return {"prepared": was, "made": None}
+        doing.update(done=0, total=len(pages))
+
+        def rows():
+            for n, page in enumerate(pages.values()):
+                doing.update(done=n)
+                yield self._row(ident, page)
+        made, told = ds.prepared({k: {"url": p["show"] or p["url"], "title": p["title"] or p["key"]} for k, p in pages.items()}, self.scripts.run(script, rows(), doing["cancel"].is_set))
+        return {"prepared": {**self._told(told, made, doc), "of": of}, "made": made}
+
+    @staticmethod
+    def _told(told: dict, made: list[dict], doc: dict) -> dict:
+        """What the script did, with the origin of what it made and, for pages, the model that had a part in each."""
+        return {**told, "origin": origin_mod.with_answers((doc.get("dataset") or {}).get("origin"), told), "answered": {p["key"]: p["answered"] for p in made if p.get("answered")}}
 
     def _ask(self, ident: str) -> None:
         if ident not in self.asked:
@@ -299,7 +373,7 @@ class KnowledgeCenter:
             before = self.store.pages(ident)
             at = before[name]["at"] if name in before else max((p["at"] or 0 for p in before.values()), default=0) + 1
             self._keep(ident, {"key": name, "url": None, "show": None, "at": at}, got)
-            return self.summary(self._close(ident, {}))
+            return self._files_changed(ident)
 
     def remove(self, ident: str, spec: dict) -> dict:
         """{"file": name} out of an upload source."""
@@ -310,7 +384,14 @@ class KnowledgeCenter:
             if spec.get("file") not in before:
                 raise KeyError("no such file")
             self.store.drop_pages(ident, [spec["file"]])
-            return self.summary(self._close(ident, {}))
+            return self._files_changed(ident)
+
+    def _files_changed(self, ident: str) -> dict:
+        doc = self._source(ident)
+        if doc.get("script"):                           # it goes over all files, when the uploads are through
+            self._ask(ident)
+            return self.summary(doc)
+        return self.summary(self._close(ident, {}))
 
     # -- one check --
     def _run(self) -> None:
@@ -371,12 +452,19 @@ class KnowledgeCenter:
         try:
             if doc.get("dataset"):
                 return self._refresh_dataset(doc, doing, began)
+            if doc["kind"] == "upload":                                 # only its script has something to do
+                made = self._prepared(doc, doing)
+                with self.lock:
+                    return self._close(ident, {"seconds": round(time.monotonic() - began, 1)}, **made) if self.store.get(ident) else None
             web = self.web(seconds=CHECK_S, cancel=doing["cancel"])
             found, first = ls.look(web, doc["link"], doc["commit"] if doc["pages"] else None)
             before = self.store.pages(ident)
             if found.kind == "github" and not found.entries:            # the same commit
-                return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
+                made = self._prepared(doc, doing)
+                with self.lock:
+                    return self._close(ident, {"seconds": round(time.monotonic() - began, 1)}, **made) if self.store.get(ident) else None
             facts = self._fetch(ident, web, found, first, before, doing)
+            made = self._prepared(doc, doing)
             facts["seconds"] = round(time.monotonic() - began, 1)
             subject = doc.get("subject") or self._subject(web, doc["link"], found, first)
             with self.lock:
@@ -386,7 +474,7 @@ class KnowledgeCenter:
                 more = f"{found.found:,} pages were found and the first {len(found.entries):,} are read: link to a part of it for the rest" if found.found > len(found.entries) else ""
                 self.store.update(ident, subject=doc.get("subject") or subject, how=found.how, licence=found.licence or facts.pop("licence", None) or doc["licence"], commit=found.commit, note=more,
                                   **({"name": title[:NAME_MAX]} if title else {}))
-                return self._close(ident, facts)
+                return self._close(ident, facts, **made)
         except (WebError, DataError) as exc:
             self._failed(ident, str(exc))
         finally:
@@ -395,7 +483,7 @@ class KnowledgeCenter:
 
     def _refresh_dataset(self, doc: dict, doing: dict, began: float) -> dict | None:
         """The rows of a dataset, read anew only when it has another commit."""
-        ident, want = doc["id"], doc["dataset"]
+        ident, want, script = doc["id"], doc["dataset"], doc.get("script")
         now = ds.resolve(want)
         with self.lock:
             if self.store.get(ident) is None:
@@ -404,9 +492,9 @@ class KnowledgeCenter:
             self.store.update(ident, dataset=want)
         if want["refused"]:
             raise DataError(want["refused"])
-        if doc["version"] and doc["commit"] == now["commit"]:
+        if doc["version"] and doc["commit"] == now["commit"] and (doc.get("prepared") or {}).get("sha") == (script or {}).get("sha"):
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
-        want, pages = ds.read(want, now["commit"], self.store.root, self.python, doing["cancel"].is_set, lambda n: doing.update(done=n, total=max(n, want["rows"])))
+        want, pages, told = ds.read(want, now["commit"], self.store.root, self.python, doing["cancel"].is_set, lambda n: doing.update(done=n, total=max(n, want["rows"])), self.scripts.lent(script))
         with self.lock:
             if self.store.get(ident) is None:                       # deleted meanwhile
                 return None
@@ -414,7 +502,7 @@ class KnowledgeCenter:
             for at, page in enumerate(pages, 1):
                 self._keep(ident, {"key": page["key"], "url": None, "show": None, "at": at}, {**page, "links": []})
             self.store.drop_pages(ident, before.keys() - {p["key"] for p in pages})
-            self.store.update(ident, dataset=want, commit=now["commit"], licence=now["licence"], how=f"the dataset {want['repo']} on Hugging Face")
+            self.store.update(ident, dataset=want, prepared=told and self._told(told, pages, {"dataset": want}), commit=now["commit"], licence=now["licence"], how=f"the dataset {want['repo']} on Hugging Face")
             return self._close(ident, {"seconds": round(time.monotonic() - began, 1)})
 
     def _fetch(self, ident: str, web, found: ls.Listing, first, before: dict, doing: dict) -> dict:
@@ -466,9 +554,14 @@ class KnowledgeCenter:
         self.store.drop_pages(ident, [k for k in before if k not in seen or k in gone])
         return {"failed": len(failed), "licence": licence}
 
-    def _close(self, ident: str, facts: dict) -> dict:
-        """The check is over: a new version when a text came, went or changed."""
+    def _close(self, ident: str, facts: dict, made: list[dict] | None = None, **fields) -> dict:
+        """The check is over: a new version when a text came, went or changed. `made`: the pages of the script; then `fields` has "prepared"."""
+        if fields:
+            self.store.update(ident, **fields)
         now, doc = self.store.pages(ident), self._source(ident)
+        if fields.get("prepared"):
+            now = {p["key"]: {"title": p["title"], "sha": self.store.put_text(ident, p["text"]), "chars": len(p["text"]), "show": p.get("url"), "url": None} for p in made} if made is not None else \
+                {k: {**p, "show": None} for k, p in self._last(doc).items()}
         held = lambda pages: {line: "" for p in pages.values() for line in ds.lines(self.store.text(ident, p["sha"]))} if ds.is_rows(doc) else {k: p["sha"] for k, p in pages.items()}     # what is counted: rows of a table, else pages
         has = held({k: p for k, p in now.items() if p["sha"]})
         # against the last version, not the pages before this check: a stopped check may have left newer ones

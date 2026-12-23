@@ -18,7 +18,7 @@ import { duration, fixed, int } from "@/lib/format"
 import { createView } from "@/lib/md"
 import { chatStatus } from "./status"
 import { chat, lastUser, useChat, type Message, type ToolCall } from "./store"
-import { INVERSE } from "./tools"
+import { INVERSE, isObj } from "./tools"
 import { changedSomething, parse, toolLine } from "./words"
 
 const QUESTIONS = [
@@ -239,7 +239,7 @@ const ToolRow = memo(function ToolRow({ message, call }: { message: Message; cal
   const { name, arguments: args } = call.function, result = parse(message.content)
   const line = toolLine(name, args, result), undone = message.meta?.undone, last = line.text.lastIndexOf(" ") + 1
   const reversible = line.tone === "ok" && ((name.startsWith("note_") && typeof result.batch === "string") || (name === "change_setting" && !!INVERSE[String(parse(args).setting)])
-    || (name === "set_lora" && !!result.old) || (name === "set_engine_settings" && !!result.undo))
+    || (name === "set_lora" && !!result.old) || (name === "set_engine_settings" && !!result.undo) || (name === "set_training_config" && isObj(result.old) && Object.keys(result.old).length > 0))
   const undo = async () => {
     setUndoing(true)
     try { await chat.undo(message) } catch (e) { toast(`Undo failed: ${(e as Error).message}`, { tone: "err" }) } finally { setUndoing(false) }
@@ -290,6 +290,7 @@ function Approval() {
       <Status tone="warn" className="text-sm font-medium text-warn">Waiting for your approval</Status>
       <p role="alert" className="mt-1.5 text-pretty">{change.what}</p>
       {change.details?.length ? <ul className="mt-2 divide-y divide-line text-sm text-fg-2">{change.details.map((d, i) => <li key={i} className="py-1.5 [overflow-wrap:anywhere]">{d}</li>)}</ul> : null}
+      {change.code?.map((c) => <div key={c.label} className="mt-2"><Code label={c.label} text={c.text} /></div>)}
       <div className="mt-3 flex flex-wrap items-center gap-2">
         <Button variant="primary" onClick={() => chat.decide(true)}>Approve</Button>
         <Button onClick={() => chat.decide(false)}>Decline</Button>

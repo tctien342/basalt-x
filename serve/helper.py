@@ -50,6 +50,7 @@ class Work(NamedTuple):
 JOBS = (
     Work("knowledge-writer", "Knowledge: writer", "Picks the facts of a source and writes the sentences and questions."),
     Work("knowledge-checker", "Knowledge: checker", "Compares every fact with its page and answers the questions."),
+    Work("data-script", "Scripts: ask()", "Answers what a script that prepares rows asks."),
     Work("train-rows", "Training: example rows", "Writes training examples when a job asks for them."),
     Work("train-prompts", "Training: test questions", "Writes the questions a trained adapter is tested with. The judging stays with this engine."),
     Work("lora-about", "Adapters: descriptions", "Sums up an adapter's model card in one or two sentences."),
@@ -170,7 +171,7 @@ class Endpoint:
             return None
         return True if isinstance(got, dict) and "enable_thinking" in str(got.get("chat_template") or "") else None
 
-    def body(self, messages: list[dict], max_tokens: int, temperature: float, schema: dict) -> dict:
+    def body(self, messages: list[dict], max_tokens: int, temperature: float, schema: dict | None) -> dict:
         """One request. Off is said twice: some of llama.cpp's models think in spite of the template's switch, and only a budget of 0 stops them."""
         off = {"chat_template_kwargs": {"enable_thinking": False}, "thinking_budget_tokens": 0}
         body = {"model": self.model, "messages": messages, "max_tokens": min(max_tokens, self.max_tokens or max_tokens) + (0 if self.thinking is False else THOUGHT),
@@ -178,10 +179,10 @@ class Endpoint:
                 **{k: v for k in ("top_p", "top_k") if (v := getattr(self, k)) is not None},
                 "tool_choice": "none",             # without it this very server puts the owner's notes and its own tools into the request
                 **({} if self.thinking is None else {"chat_template_kwargs": {"enable_thinking": True}} if self.thinking else off),
-                "response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}}
+                **({"response_format": {"type": "json_schema", "json_schema": {"name": "reply", "strict": True, "schema": schema}}} if schema else {})}
         return {k: v for k, v in body.items() if k not in self.refused}
 
-    def __call__(self, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict) -> dict:
+    def __call__(self, messages: list[dict], cancel: threading.Event, *, max_tokens: int, temperature: float, schema: dict | None) -> dict:
         try:
             with self.places.one(cancel) if self.places else contextlib.nullcontext():
                 while True:

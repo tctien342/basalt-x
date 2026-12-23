@@ -1,19 +1,32 @@
-import { useState, type ReactNode } from "react"
+import { useEffect, useState, type ReactNode } from "react"
 import { IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 import { Dialog, DropdownMenu } from "radix-ui"
 
+import { besideOpen } from "./beside"
 import { Button, IconButton } from "./button"
 
 const scrim = "fixed inset-0 z-50 bg-[oklch(0_0_0/0.5)] animate-in fade-in-0 duration-150 data-[state=closed]:animate-out data-[state=closed]:fade-out-0"
 
-interface OverlayProps { open: boolean; onOpenChange(open: boolean): void; title: ReactNode; description?: ReactNode; children?: ReactNode; footer?: ReactNode; className?: string }
+interface OverlayProps { open: boolean; onOpenChange(open: boolean): void; title: ReactNode; description?: ReactNode; children?: ReactNode; footer?: ReactNode; className?: string
+  /** The chat stays usable while this is open: the focus is not kept in, and a click elsewhere does not close it. */
+  beside?: boolean
+}
 
 /** The first field, else the dialog itself: not the Close button, whose tooltip would open and take the first Escape. */
 function focusInside(e: Event) {
   e.preventDefault()
+  if (document.activeElement?.closest("#quick-chat")) return          // opened by the chat while somebody types there
   const box = e.currentTarget as HTMLElement
   ;(box.querySelector<HTMLElement>("[autofocus], input:not([disabled]), textarea:not([disabled])") ?? box).focus()
+}
+
+const besides = {
+  onInteractOutside: (e: Event) => e.preventDefault(),
+  onEscapeKeyDown: (e: KeyboardEvent) => { if (e.target instanceof Element && e.target.closest("#quick-chat")) e.preventDefault() },
+}
+function useBeside(on: boolean) {
+  useEffect(() => (on ? besideOpen.enter() : undefined), [on])
 }
 
 function Head({ title, description }: Pick<OverlayProps, "title" | "description">) {
@@ -29,12 +42,13 @@ function Head({ title, description }: Pick<OverlayProps, "title" | "description"
 }
 
 /** A panel from the right, for forms and detail that belong to the page behind it. */
-export function Sheet({ open, onOpenChange, title, description, children, footer, className }: OverlayProps) {
+export function Sheet({ open, onOpenChange, title, description, children, footer, className, beside = false }: OverlayProps) {
+  useBeside(beside && open)
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
-        <Dialog.Overlay className={scrim} />
-        <Dialog.Content onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
+        {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
+        <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed inset-y-0 right-0 z-50 flex w-full max-w-120 flex-col border-l border-line bg-surface shadow-float duration-200 animate-in slide-in-from-right-8 fade-in-0 data-[state=closed]:animate-out data-[state=closed]:slide-out-to-right-8 data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} />
           <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-5">{children}</div>
           {footer ? <footer className="flex items-center justify-end gap-2 border-t border-line px-5 py-3">{footer}</footer> : null}
@@ -44,12 +58,13 @@ export function Sheet({ open, onOpenChange, title, description, children, footer
   )
 }
 
-export function Modal({ open, onOpenChange, title, description, children, footer, className }: OverlayProps) {
+export function Modal({ open, onOpenChange, title, description, children, footer, className, beside = false }: OverlayProps) {
+  useBeside(beside && open)
   return (
-    <Dialog.Root open={open} onOpenChange={onOpenChange}>
+    <Dialog.Root open={open} onOpenChange={onOpenChange} modal={!beside}>
       <Dialog.Portal>
-        <Dialog.Overlay className={scrim} />
-        <Dialog.Content onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
+        {beside ? <div aria-hidden="true" className={scrim} /> : <Dialog.Overlay className={scrim} />}
+        <Dialog.Content {...(beside ? besides : {})} onOpenAutoFocus={focusInside} aria-describedby={description ? undefined : ""} className={cn("fixed top-1/2 left-1/2 z-50 flex max-h-[85dvh] w-[calc(100vw-2rem)] max-w-110 -translate-1/2 flex-col hud hud-solid shadow-float duration-150 animate-in fade-in-0 zoom-in-97 data-[state=closed]:animate-out data-[state=closed]:fade-out-0", className)}>
           <Head title={title} description={description} />
           {children ? <div className="min-h-0 flex-1 overflow-y-auto px-5 pb-4">{children}</div> : null}
           {footer ? <footer className="flex items-center justify-end gap-2 px-5 pt-1 pb-4">{footer}</footer> : null}

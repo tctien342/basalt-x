@@ -1,4 +1,5 @@
 /** Training jobs as the pages read and write them (the server's /v1/train). No React here. */
+import type { Counts, Script } from "@/features/script/domain"
 import { duration, int, isNum, NONE } from "@/lib/format"
 
 export type JobState = "draft" | "preparing" | "ready" | "queued" | "running" | "pausing" | "paused" | "evaluating" | "done" | "stopped" | "failed"
@@ -39,7 +40,7 @@ export interface Plan { parts: string[]; steps: number | null; tokens: number | 
 export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
 export type Source = "hf" | "upload" | "none"
 /** What a dataset's card says about how its rows were made (serve/train/origin.py). */
-export interface Origin { kind: "human" | "model" | "mixed" | "unknown"; models?: string[]; quote?: string | null; claude?: "made" | "named" | null }
+export interface Origin { kind: "human" | "model" | "mixed" | "unknown"; models?: string[]; quote?: string | null; claude?: "made" | "named" | null; /** The models that the owner's script asked for the rows; `card`: the kind without them. */ script?: string[]; card?: Origin["kind"] }
 export interface Filters { min_chars?: number; max_chars?: number; language?: string; where?: Record<string, unknown> }
 /** One dataset of a set; `read`, `kept`, `dropped`, `train` and `eval` are there once it is prepared. */
 export interface SetSource {
@@ -58,6 +59,7 @@ export interface DataInfo {
   /** Of a knowledge pack: the source it is made from. */
   of?: string | null
   source?: Source | "mix"; sources?: SetSource[]; written_by?: string; synthetic?: number | null; licence?: string | null; origin?: Origin | null; repo?: string | null; config?: string | null; split?: string | null; revision?: string | null; file?: string | null
+  script?: Script | null; prepared?: (Counts & { sha: string }) | null
   columns?: string[]; mapping?: Mapping | null; mapping_guess?: Mapping | null; limit?: number | null; eval_share?: number | null
   rows?: number | null; train?: number | null; eval?: number | null; tokens?: number | null; train_tokens?: number | null
   histogram?: [number, number][] | null; issues?: (Issue | string)[] | null; preview?: Record<string, unknown>[] | null
@@ -176,6 +178,7 @@ export function curve(metrics: JobDetail["metrics"], points = 400): Curve {
 /** The card's word on who made the rows, in one phrase. */
 export function originText(o: Origin | null | undefined): string {
   if (!o) return "origin not recorded"
+  if (o.script) return `${originText({ ...o, kind: o.card ?? "unknown", script: undefined })}; your script put answers of ${o.script.join(" and ")} into ${o.kind === "model" ? "its rows" : "some rows"}`
   if (o.kind === "unknown") return "origin unknown: its card does not say how it was made"
   const models = o.models?.length ? o.models.join(", ") : "a model"
   return o.kind === "human" ? "written by people, its card says" : o.kind === "model" ? `made by ${models}, its card says` : `made by people and ${models}, its card says`

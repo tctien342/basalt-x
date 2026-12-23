@@ -217,6 +217,15 @@ export interface Api {
     upload(id: string, file: File): Promise<unknown>
   }
 
+  scripts: {
+    /** The draft of a source, a job or a dataset ({for, source | job | repo, config, split}). */
+    read(place: Record<string, string | undefined>): Promise<unknown>
+    /** 409 with {draft} when somebody else wrote since `version`. */
+    write(body: Record<string, unknown>): Promise<unknown>
+    /** The draft over some rows; nothing is prepared or kept but the try. */
+    try(body: Record<string, unknown>): Promise<unknown>
+  }
+
   train: {
     /** GET /v1/train; 404 from a server without training. */
     overview(): Promise<unknown>
@@ -491,6 +500,12 @@ export function createApi(options: ApiClientOptions = {}): Api {
       act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
       facts: (id, state, start) => get(url.knowledge.facts(id, state, start)),
       upload: (id, file) => request(url.knowledge.upload(id, file.name), { method: "POST", file }),
+    },
+
+    scripts: {
+      read: (place) => get(url.scripts.draft(place)),
+      write: (body) => post(url.scripts.draft(), body),
+      try: (body) => post(url.scripts.try(), body),
     },
 
     train: {
