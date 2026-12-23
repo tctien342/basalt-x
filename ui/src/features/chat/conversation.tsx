@@ -81,7 +81,7 @@ function Start({ compact }: { compact: boolean }) {
     <div className="stagger py-2 text-base">
       <div className="mb-5 flex justify-center"><Orb state="listening" size={compact ? 56 : 84} /></div>
       <h2 className="text-center text-xl font-semibold tracking-tight">Ask about this engine</h2>
-      <p className="mx-auto mt-1.5 max-w-132 text-center text-sm text-pretty text-fg-3">It reads the engine's state, notes, aliases and skills, and changes notes, aliases and the strength or bits of an adapter at once. It asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
+      <p className="mx-auto mt-1.5 max-w-132 text-center text-sm text-pretty text-fg-3">It reads the engine's state, notes, aliases and skills. It changes notes, aliases and the strength or bits of an adapter at once, until a page or a dataset was read: from then on it asks before every change. It always asks before it changes a setting, deletes an alias, or adds or removes an adapter.</p>
       <ul className={cn("mt-6 grid gap-2", !compact && "sm:grid-cols-2")}>
         {QUESTIONS.map(([Icon, q]) => (
           <li key={q}>

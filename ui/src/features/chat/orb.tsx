@@ -5,7 +5,7 @@ import { cn } from "cn"
 
 import type { OrbState } from "./status"
 
-const SIGN: Partial<Record<OrbState, string>> = { approval: "M24 16v9.5M24 31.6v.2", done: "M17 24.6 22 29.4 31.4 19", failed: "M18.5 18.5l11 11M29.5 18.5l-11 11" }
+const SIGN: Partial<Record<OrbState, string>> = { idle: "M16.5 17.5h15v11h-8l-4 3.6v-3.6h-3z", approval: "M24 16v9.5M24 31.6v.2", done: "M17 24.6 22 29.4 31.4 19", failed: "M18.5 18.5l11 11M29.5 18.5l-11 11" }
 
 /** Only the picture: whoever shows it also says the state in words. */
 export function Orb({ state, size, className }: { state: OrbState; size: number; className?: string }) {

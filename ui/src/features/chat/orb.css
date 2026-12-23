@@ -15,6 +15,9 @@
 .orb .wave i:nth-child(2), .orb .wave i:nth-child(3) { height: 44%; }
 .orb :is(.glow, .arc, .moons, .wave, .sign) { opacity: 0; }
 
+.orb[data-state="idle"] { --orb: var(--fg-2); }
+.orb[data-state="idle"] .core { opacity: 0; }
+.orb[data-state="idle"] .sign { opacity: 1; stroke-width: 2.2; }
 .orb[data-state="listening"] { --orb: var(--fg-2); }
 .orb[data-state="listening"] .core { animation: orb-breathe 3.4s ease-in-out infinite; }
 .orb[data-state="reading"] { --orb: var(--read); }
