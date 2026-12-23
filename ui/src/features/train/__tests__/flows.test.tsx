@@ -10,14 +10,14 @@ import { HubToken } from "@/features/engine/token"
 import ModelsPage from "@/features/models"
 import { CONFIG, DEFAULTS, detail, overview, PLAN, REPORT, summary } from "./fixtures"
 
-let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, checks: any[] = []
+let writes: { path: string; body: any }[] = [], reads: Record<string, unknown> = {}, checks: any[] = [], refusal: unknown = null
 /** The server's answer to the settings as they are typed. */
 let check: (config: any) => [data: unknown, status?: number] = () => [{ plan: PLAN }]
 const realFetch = globalThis.fetch
 const json = (data: unknown, status = 200) => new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } })
 
 beforeEach(() => {
-  writes = []; reads = {}; checks = []; check = () => [{ plan: PLAN }]
+  writes = []; reads = {}; checks = []; refusal = null; check = () => [{ plan: PLAN }]
   globalThis.fetch = (async (path: string, init: RequestInit = {}) => {
     if (path === "/v1/train/jobs/a/check") {
       const { config } = JSON.parse(String(init.body))
@@ -26,6 +26,7 @@ beforeEach(() => {
     }
     if (init.method === "POST") {
       writes.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
+      if (refusal && path.endsWith("/edit")) return json(refusal, 400)
       return json(path === "/v1/train/jobs" ? { ...summary("new-job"), state: "draft" } : {})
     }
     return path in reads ? json(reads[path]) : json({ error: { message: "not found" } }, 404)
@@ -165,6 +166,26 @@ describe("training view", () => {
     await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Queue for tonight" }))
     await waitFor(() => expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/queue"))
     expect(writes.at(-2)).toMatchObject({ path: "/v1/train/jobs/a/edit", body: { config: { init_from: "v1" } } })
+  })
+})
+
+describe("a version with another rank than the job", () => {
+  const why = "v1 was trained with rank 8: set rank to 8, or init_from to null to start from the base model"
+  it("is refused with the reason, in the dialog and in the chat, and nothing starts", async () => {
+    reads["/v1/train"] = overview([summary("a", { state: "done", versions: 1 })])
+    reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [{ v: 1, step: 300, eval_loss: 1.702, adapter_state: null }] })
+    reads["/v1/train/jobs/a/report?v=1"] = REPORT
+    refusal = { errors: { rank: why }, error: { message: `rank: ${why}` } }
+    open("/models/training/a")
+    await click(await screen.findByRole("button", { name: "Continue training from here" }))
+    const dialog = within(await screen.findByRole("dialog"))
+    await click(dialog.getByRole("button", { name: "Start now" }))
+    expect((await dialog.findByRole("alert")).textContent).toContain(why)
+    expect(writes.map((w) => w.path)).toEqual(["/v1/train/jobs/a/edit"])
+    const args = JSON.stringify({ id: "a", config: { init_from: "v1" } })
+    const got = await runTool("set_training_config", args, { approve: async () => false }) as any
+    expect(got.errors).toEqual([`rank: ${why}`])
+    expect(toolLine("set_training_config", args, got).text).toContain("set rank to 8")
   })
 })
 

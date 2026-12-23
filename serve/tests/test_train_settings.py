@@ -50,7 +50,7 @@ class Check(unittest.TestCase):
                 self.assertIn(key, errors({key: bad}, current), (key, bad))
 
     def test_the_other_keys(self):
-        self.assertEqual(settings.check({"init_from": "v3", "base": "x"})["init_from"], "v3")
+        self.assertEqual(settings.check({"init_from": "v3", "base": "x"}, versions={"v3": None})["init_from"], "v3")
         got = errors({"init_from": "3", "base": 7, "schedule": "linear", "nonsense": 1, "early_stop.metric2": 1})
         self.assertEqual(set(got), {"init_from", "base", "schedule", "nonsense", "early_stop.metric2"})
         for bad in ([], None, {"metric": "loss"}):
@@ -68,8 +68,28 @@ class Check(unittest.TestCase):
 
     def test_a_stored_job_keeps_what_would_not_be_accepted_now(self):
         old = {**settings.DEFAULT_CONFIG, "max_len": 8192, "rank": 64}
-        self.assertEqual(settings.check({**old, "init_from": "v1"}, old, rank_cap=32), {**old, "init_from": "v1"})
+        self.assertEqual(settings.check({**old, "init_from": "v1"}, old, rank_cap=32, versions={"v1": old}), {**old, "init_from": "v1"})
         self.assertIn("rank", errors({"rank": 40}, old, rank_cap=32))
+
+    def test_a_run_from_a_version_has_its_targets_and_rank(self):
+        versions = {"v1": {"rank": 8, "targets": ["gdn", "attention"], "alpha": 8}, "v2": None}
+        job = {**settings.DEFAULT_CONFIG, "rank": 8, "init_from": "v1"}
+        try_ = lambda spec, current=job: errors(spec, current, versions=versions)
+        self.assertEqual(try_({"init_from": "v1"}), {})
+        self.assertEqual(try_({"alpha": 32}), {})                               # only rescales
+        got = try_({"rank": 16})
+        self.assertEqual(set(got), {"rank"})
+        self.assertIn("v1 was trained with rank 8: set rank to 8, or init_from to null", got["rank"])
+        for wrong in (["attention"], ["attention", "gdn", "lm_head"]):
+            got = try_({"targets": wrong})
+            self.assertEqual(set(got), {"targets"})
+            self.assertIn("v1 was trained with gdn, attention: set targets to exactly these", got["targets"])
+        self.assertEqual(set(try_({"init_from": "v1", "targets": ["gdn"]}, settings.DEFAULT_CONFIG)), {"rank", "targets"})
+        self.assertEqual(try_({"init_from": "v9"}), {"init_from": "there is no version v9"})
+        self.assertEqual(errors({"init_from": "v1"}), {"init_from": "there is no version v1"})      # a new job has none
+        self.assertEqual(try_({"init_from": None, "rank": 16, "targets": ["lm_head"]}), {})
+        self.assertEqual(try_({"init_from": "v2", "rank": 64}), {})             # its report does not say
+        self.assertEqual(set(try_({"lr": 1e-5}, {**job, "rank": 16})), {"rank"})       # saved before this check
 
     def test_what_the_engine_can_load(self):
         self.assertIn("rank", errors({"rank": 33}, rank_cap=32))
@@ -153,6 +173,18 @@ class Jobs(Base):
         self.center.edit(ident, {"config": {"rank": 32, "targets": ["gdn"]}})
         trained = self.center.detail(ident)["versions"][0]["trained"]
         self.assertEqual((trained["parts"], trained["config"]["rank"]), (["Attention layers", "Output layer (lm_head)"], 4))
+        # going on from it: refused by both routes, and nothing is kept, until the job has its targets and rank again
+        for verb in ("check", "edit"):
+            status, got = self.request("POST", f"/v1/train/jobs/{ident}/{verb}", {"config": {"init_from": "v1"}})
+            self.assertEqual((status, set(got["errors"])), (400, {"rank", "targets"}))
+            self.assertIn("set rank to 4", got["error"]["message"])
+        self.assertEqual(self.get(ident)["config"]["init_from"], None)
+        self.center.edit(ident, {"config": {"init_from": "v1", "rank": 4, "targets": ["lm_head", "attention"], "alpha": 64}})
+        self.assertEqual(self.get(ident)["config"]["init_from"], "v1")
+        with self.assertRaises(Invalid):
+            self.center.edit(ident, {"config": {"init_from": "v2"}})
+        with self.assertRaises(Invalid):
+            self.center.create({"name": "new", "config": {"init_from": "v1"}})
 
     def test_a_run_that_began_keeps_its_settings(self):
         type(self).fake, before = {"step_s": 0.2}, self.fake

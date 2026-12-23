@@ -57,7 +57,8 @@ SETTINGS = [
     {"key": "base", "group": "other", "type": "model", "default": None,
      "label": "Base model", "help": "The model name the version is tested against and published on. Null is the served model."},
     {"key": "init_from", "group": "other", "type": "version", "default": None,
-     "label": "Start from version", "help": "Go on from the weights of one of this job's versions, such as v1. Null starts from the base model."},
+     "label": "Start from version", "help": "Go on from the weights of one of this job's versions, such as v1: targets and rank must be the ones it was trained with; "
+     "another alpha rescales what it learned. Null starts from the base model."},
 ]
 BY_KEY = {s["key"]: s for s in SETTINGS}
 BATCH_FILL = 0.88               # how full batches are: 87 and 88 % in the two real runs of 2026-12-22
@@ -101,10 +102,12 @@ def _error(s: dict, value) -> str | None:
     return None if isinstance(value, str) and 0 < len(value) <= 120 else "a model alias"
 
 
-def check(spec, current: dict | None = None, *, rank_cap: int | None = None, head: str | None = None) -> dict:
+def check(spec, current: dict | None = None, *, rank_cap: int | None = None, head: str | None = None,
+          versions: dict | None = None) -> dict:
     """`spec` (dotted keys, or `early_stop` as an object) over `current`, else over the defaults; Invalid names every bad key.
     What stays as it was is not checked again. `rank_cap`: the highest rank the engine can load beside the base model's
-    adapters; `head`: the one of those that changes lm_head already."""
+    adapters; `head`: the one of those that changes lm_head already. `versions`: the job's, {"v1": the config it was trained with,
+    None when that is not known}; the trainer loads one (`init_from`) only into the same targets and rank."""
     if spec is None:
         spec = {}
     if not isinstance(spec, dict):
@@ -130,6 +133,16 @@ def check(spec, current: dict | None = None, *, rank_cap: int | None = None, hea
             errors["rank"] = f"at most {rank_cap}: the engine cannot load a larger one beside the base model's adapters"
         if head and "lm_head" in out["targets"] and "targets" in new:
             errors["targets"] = f"lm_head: the base model's adapter {head} changes it already, and only one can"
+        start = out["init_from"]
+        if spec and start:                      # also when it stays: the run would end at its start, with the engine asleep
+            if start not in (versions or {}):
+                errors["init_from"] = f"there is no version {start}"
+            elif versions[start]:
+                was, other = versions[start], ", or init_from to null to start from the base model"
+                if out["rank"] != was["rank"]:
+                    errors["rank"] = f"{start} was trained with rank {was['rank']}: set rank to {was['rank']}{other}"
+                if set(out["targets"]) != set(was["targets"]):
+                    errors["targets"] = f"{start} was trained with {', '.join(was['targets'])}: set targets to exactly these{other}"
     if errors:
         raise Invalid(errors)
     return nested(out)

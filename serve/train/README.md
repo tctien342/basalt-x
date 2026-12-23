@@ -33,7 +33,9 @@ nested as the trainer reads them; requests may write `early_stop.patience` for `
 
 - `POST jobs/<id>/edit {config}` saves, `POST jobs/<id>/check {config}` only answers `{config, plan}`. Both refuse (400, `errors` by key)
   a value out of its range, a longest example over the batch, a rank over the engine's cap (`--lora-r-cap`, halved because two
-  modules share an input, less what the base alias's adapters take) and `lm_head` when one of those adapters has it already. A value that stays as it
+  modules share an input, less what the base alias's adapters take) and `lm_head` when one of those adapters has it already. With `init_from`
+  a missing version is refused, and so are targets or a rank other than the version was trained with (the trainer could not load it); a
+  version whose report does not say is left to the trainer. Another alpha is accepted: it rescales what the version learned. A value that stays as it
   was is not checked again, so a stored job keeps what it has. A run that has begun keeps its settings until it is stopped.
 - `plan` (also in the job detail): `{parts, steps, tokens, seconds, tok_s, warnings:[{key, message}]}`. Steps assume batches 88 % full (the
   two real runs of 2026-12-22 had 87 and 88 %), the time the speed measured last; checks, pauses and the test are not in it. It warns about a warm-up,

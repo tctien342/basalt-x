@@ -172,16 +172,18 @@ class TrainCenter:
         return {"rank_cap": max(1, int(lib.r_cap() // 2 - max(ranks.values(), default=0))),
                 "head": next((n for n, entry in stack.items() if "lm_head" in alias_modules(entry)), None)}
 
-    def _checked(self, spec, current: dict | None = None) -> dict:
-        base = (spec.get("base") if isinstance(spec, dict) else None) or (current or {}).get("base")
-        return settings.check(spec, current, **self._engine_limits(base if isinstance(base, str) else None))
+    def _checked(self, spec, job: dict | None = None) -> dict:
+        current = job["config"] if job else {}
+        base = (spec.get("base") if isinstance(spec, dict) else None) or current.get("base")
+        versions = {f"v{n}": (self._trained(d) or {}).get("config") for n, d in self.store.version_dirs(job["id"]).items()} if job else {}
+        return settings.check(spec, current, versions=versions, **self._engine_limits(base if isinstance(base, str) else None))
 
     def try_config(self, ident: str, spec: dict) -> dict:
         """The job's settings with those of `spec` over them, and what the run then comes to; nothing is kept."""
         if set(spec) - {"config"}:
             raise st.Invalid({"body": "config"})
         job = self._job(ident)
-        config = self._checked(spec.get("config"), job["config"])
+        config = self._checked(spec.get("config"), job)
         return {"config": config, "plan": self._plan(config, job["data"])}
 
     @staticmethod
@@ -240,10 +242,7 @@ class TrainCenter:
             if "config" in spec:
                 if job["state"] == "queued" and job["run"]["started"]:
                     raise Conflict("the run has begun with its settings: stop the job first")
-                fields["config"] = self._checked(spec["config"], job["config"])
-                init = fields["config"]["init_from"]
-                if init and init not in {f"v{x['v']}" for x in job["versions"]}:
-                    raise st.Invalid({"init_from": f"there is no version {init}"})
+                fields["config"] = self._checked(spec["config"], job)
             if "data" in spec:
                 source = self._source(spec["data"])
                 same = all(job["data"].get(k) == v for k, v in source.items() if v is not None)
@@ -392,7 +391,7 @@ class TrainCenter:
         named, share = self._named(spec, job), spec.get("eval_share", 0.1)
         if isinstance(share, bool) or not isinstance(share, (int, float)) or not 0 <= share <= 0.5:
             raise st.Invalid({"eval_share": "0 to 0.5"})
-        config = self._checked(spec.get("config"), job and job["config"])
+        config = self._checked(spec.get("config"), job)
         written = None if spec.get("rows") is None else src.check_written(spec["rows"])
         return job, named, config, src.resolve_all(spec.get("sources")), written, share
 
@@ -421,7 +420,7 @@ class TrainCenter:
                     if old.name not in keep:
                         old.unlink()
                 self.store.update(job["id"], name=name, about=about, data=data, state="draft", why="",
-                                  config=self._checked(spec.get("config"), job["config"]))
+                                  config=self._checked(spec.get("config"), job))
             if written is not None:
                 st.write_lines(self.store.folder(job["id"]) / "data" / "written.jsonl", written)
             return self.prepare(job["id"], {"eval_share": share})
