@@ -4,9 +4,9 @@ import { IconPlugConnectedX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import type { MetricsRequest, SlotRow } from "@/api/types"
-import { slotAlias, slotRate, slotState, useEngine, type Frame } from "@/app/engine"
+import { slotAlias, slotRate, slotState, useCameUp, useEngine, type Frame } from "@/app/engine"
 import { Page } from "@/app/page"
-import { Roll, Rows } from "@/components/motion"
+import { Outcome, Roll, Rows } from "@/components/motion"
 import { Badge, Status } from "@/components/ui/badge"
 import { TimeChart } from "@/components/ui/chart"
 import { Legend, Meter } from "@/components/ui/meter"
@@ -85,9 +85,10 @@ export default function OverviewPage() {
 
 /** What the engine does, in words over the picture that shows it. */
 function StageLine({ frame }: { frame: Frame }) {
-  const d = doing(frame)
+  const d = doing(frame), up = useCameUp(frame.live.state) && frame.live.state !== "loading"
   return (
     <div className="pointer-events-none grid justify-items-center gap-1 px-2 pt-1 text-center">
+      {up ? <p className="arrive flex items-center gap-2 font-medium text-ok"><Outcome ok />The engine is up</p> : null}
       <p key={d.word} className="arrive"><Status tone={d.tone} live={d.busy} className="text-xl font-semibold tracking-tight">{d.word}</Status></p>
       {d.detail ? <p className="num text-sm text-pretty text-fg-2">{d.detail}</p> : null}
       <div className={cn("mt-1 h-0.5 w-48 overflow-hidden rounded-full bg-line transition-opacity duration-500", d.part === undefined && "opacity-0")}>
@@ -177,7 +178,7 @@ function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?:
             {requests.slice(0, narrow ? 20 : 8).map((r, i) => {
               const f = r.finish ? FINISH[r.finish] : undefined, read = requestRead(r)
               return (
-                <tr key={r.id ?? i}>
+                <tr key={r.id ?? i} className={i > 7 ? "max-lg:hidden" : undefined}>
                   <td className={cn("py-1.5 pr-3 pl-4", narrow ? "max-w-32" : "max-w-48")}><span className="flex items-center gap-2"><span className="truncate text-base" title={r.model ?? undefined}>{aliasName(r.model, base)}</span>{f ? <Badge tone={f.tone}>{f.word}</Badge> : null}</span></td>
                   <td className={cn(td, "text-right")} title={read === null ? undefined : `${int(read)} tokens read`}>{tokens(r.prompt_tokens)}</td>
                   <td className={cn(td, "text-right text-fg-2", narrow && "@max-[27rem]:hidden")}>{percent(r.reused, r.prompt_tokens)}</td>

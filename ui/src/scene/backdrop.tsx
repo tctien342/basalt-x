@@ -56,7 +56,7 @@ export function Backdrop() {
     const tier = tiers.current = places(frame.experts_map, tiers.current), lent = lentBlocks(show, both.current, tier)
     if (!show?.card || show.card === "engine") both.current = tier
     const asleep = rests(show) || frame.live.state === "asleep"
-    scene.current?.update({ tier, heat: heat(asleep ? [] : frame.experts_map?.recent, tier.length), streams: asleep ? [] : streams(frame), live, training: training(show, trainer), asleep, filled: filled(frame), lent })
+    scene.current?.update({ tier, heat: heat(asleep ? [] : frame.experts_map?.recent, tier.length), streams: asleep ? [] : streams(frame), live, training: training(show, trainer), asleep, filled: filled(frame), waking: frame.live.state === "loading" && frame.live.load?.kind === "wake", lent })
   }, [frame, show, trainer, live, still, lost])
 
   return <div ref={box} aria-hidden="true" className={cn("pointer-events-none absolute inset-0 -z-10 overflow-hidden transition-opacity duration-500", pathname !== "/" && "opacity-20")} />

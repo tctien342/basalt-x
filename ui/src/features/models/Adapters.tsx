@@ -1,6 +1,6 @@
 import { Fragment, useState, type FormEvent, type ReactNode } from "react"
-import { Link } from "react-router"
-import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconPencil, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
+import { Link, useNavigate } from "react-router"
+import { IconAdjustmentsHorizontal, IconBinary, IconCheck, IconDots, IconDownload, IconExternalLink, IconLayersLinked, IconPencil, IconPlayerEject, IconStack2, IconTrash, IconX } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
@@ -14,7 +14,7 @@ import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { ago, bytes, familyStem } from "@/lib/format"
 import {
-  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
+  addBody, addErrors, adapterState, bitsOf, bitsSizes, canLoad, canRemove, canUnload, errorText, hasUpdate, inUse, isHidden, isRunning, MAX_ABOUT, newAliasWith, NO_ADD, operationTitle, seatsLine, shortRev, showOperation, tableBytes,
   targetsSummary, undescribed, weightText, type Adapter, type AdaptersData, type AddFields, type AliasesData, type Bits,
 } from "./domain"
 import { Clamp, useMarkLive } from "./bits"
@@ -180,7 +180,9 @@ function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpda
 }) {
   const size = bitsSizes(a), state = adapterState(a), loaded = a.engine.state === "loaded", repo = a.source.repo, stem = familyStem(base)
   const url = repo ? `https://huggingface.co/${repo}${a.revision.length === 40 ? `/tree/${a.revision}` : ""}` : ""
+  const navigate = useNavigate()
   const items: (MenuItem | null)[] = [
+    ...(inUse(a) ? [{ label: "Make an alias with it", icon: <IconLayersLinked />, onSelect: () => void navigate(newAliasWith(a.id)) }] : []),
     ...(canLoad(a) ? [{ label: "Load onto the card", icon: <IconDownload />, disabled: busy, onSelect: () => onAct(a, "load") }] : []),
     ...(canUnload(a) ? [{ label: "Unload from the card", icon: <IconPlayerEject />, disabled: busy, onSelect: () => onAct(a, "unload") }] : []),
     ...(a.kind === "lora" ? [{ label: "Edit description…", icon: <IconPencil />, onSelect: onWords }] : []),
@@ -228,7 +230,7 @@ function Row({ a, busy, base, hidden, writing, failed, onWords, onStatus, onUpda
       </>, "lg:text-right")}
       {cell("Used by", <>{a.aliases.length ? a.aliases.map((name, i) => (
         <span key={name}>{i ? ", " : ""}<Link to={`/models/aliases/${encodeURIComponent(name)}`} title={name} className="rounded-sm text-fg-2 underline-offset-3 [overflow-wrap:anywhere] hover:text-fg hover:underline">{stem && name.startsWith(stem) ? name.slice(stem.length) : name}</Link></span>
-      )) : <span className="text-fg-3">No alias</span>}{a.engine.last_used ? <span className="num block text-fg-3">Last {ago(a.engine.last_used)}</span> : null}</>, "lg:pl-3")}
+      )) : <span className="text-fg-3">No alias{inUse(a) ? <Link to={newAliasWith(a.id)} className="block rounded-sm text-fg underline underline-offset-3">Make an alias with it</Link> : null}</span>}{a.engine.last_used ? <span className="num block text-fg-3">Last {ago(a.engine.last_used)}</span> : null}</>, "lg:pl-3")}
       <td className="py-1.5 pr-2 text-right align-top max-lg:absolute max-lg:top-2 max-lg:right-2 max-lg:p-0">
         {items.length ? <Menu trigger={<IconButton label={`Actions for ${a.id}`} size="sm"><IconDots /></IconButton>} items={items} /> : null}
       </td>

@@ -34,7 +34,7 @@ export function streams(f: Frame): Stream[] {
 /** How much of the model is in place, 0..1: it fills while it is loaded or woken, and is empty when there is none. */
 export function filled(f: Frame): number {
   if (f.live.state === "unloaded") return 0
-  return f.live.state === "loading" ? Math.max(0, Math.min(1, (f.live.load?.percent ?? 0) / 100)) : 1
+  return f.live.state === "loading" && f.live.load?.kind !== "wake" ? Math.max(0, Math.min(1, (f.live.load?.percent ?? 0) / 100)) : 1
 }
 
 /** A training the Overview shows. */

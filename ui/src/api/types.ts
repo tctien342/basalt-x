@@ -69,7 +69,8 @@ export interface MetricsLive {
   tok_s?: number | null
   phase?: string | null
   prefill_tok_s_mean?: number | null
-  load?: { kind?: string; percent?: number | null } | null
+  /** `kind`: weights or wake; only the first knows how far it is, and how many GiB are in place. */
+  load?: { kind?: string; percent?: number | null; gib?: number | null } | null
   queued?: number | null
   slots?: MetricsSlotCounts | null
   queue?: QueueRow[] | null

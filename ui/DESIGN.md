@@ -36,7 +36,8 @@ the kit. Look at both before writing a page.
 - The picture is data, never decoration alone: the blocks are the sampled experts in the colour of their card, a slab a layer, the wind
   running through them as through a pipe has the colours of the slots at work (`s0`-`s3`, also its mark and its line), broad while it reads, fine while it writes. An idle engine gets a stray strand.
   The ring at the mouth is lit in `read` while a prompt goes in, the one at the end in `ember` while an answer comes out. Work of the server that is held has its strands stand still in the air.
-  Asleep, the blocks are dark glass that breathes; without a model they are empty frames, and loading fills them from the first layer on.
+  Asleep, the blocks are dark glass that breathes; without a model they are empty frames, and loading lets them come down into these from the first layer on, a `read` light at the front.
+  Waking sends that light along until the experts are back; when the engine is up, one `ok` light runs through all layers.
   Changes glide. Every fact in it is also written beside it: `doing` in `readings.ts` says the state in one or two words, with one line of detail.
 - Training is a show of its own, in `ok`, one idea a state; the page's readings change with it (`trainingReadings`):
   a **LoRA** has a coil around the pipe, lit as far as the steps are made, its light running forward and back; the slots and their speed make room

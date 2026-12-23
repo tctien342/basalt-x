@@ -29,8 +29,8 @@ const BUMP = `float bump(float x) { x = max(0., 1. - x * x); return x * x; }
 export const BLOCK_VS = `${COMMON}
 layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec4 look;   // colour, heat
 layout(location=4) in vec4 by;   // of a lent card: the way to the deck, 1
-uniform vec3 uHalf; uniform float uLive, uDim, uLent; uniform int uPart;   // part: 0 all, 1 the deck, 2 the pipe
-out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg;
+uniform vec3 uHalf, uSweep; uniform float uLive, uDim, uBreath, uLent, uFull; uniform int uPart;   // part: 0 all, 1 the deck, 2 the pipe
+out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg; flat out vec3 vs;   // vs: how far it sleeps, how solid it is, the light that goes along
 void main() {
   if (uPart > 0 && (uPart == 1) != (by.w > .5)) { gl_Position = OUT; return; }
   // the wave of each slot at work: a steep front and a longer tail, layer after layer; what it reaches swells and takes its colour
@@ -41,13 +41,20 @@ void main() {
     sum += g; top = max(top, g); tint += g * uHue[i];
   }
   vec3 home = at + by.xyz * gone + vec3(0., 0., 2.2) * sin(gone * 3.1416);
+  // sleep goes through the layers from the last to the first, waking from the first to the last
+  float dim = smoothstep(0., 1., clamp(uDim * 2.2 - 1.2 * (1. - x), 0., 1.)) * uBreath;
+  // a block that is not there yet is an empty frame; its turn comes with the front: it comes down from above into its frame
+  float far = x + .05 * fract(at.y * 3.7 + at.z * 5.3) - uFull * 1.09, comes = clamp(far / .16, 0., 1.), solid = uFull > .995 ? 1. : (1. - smoothstep(0., .85, comes)) * step(.004, uFull);
+  if (uFull > .004 && uFull <= .995 && far > 0.) home.y += comes * comes * 2.6 * (1. - smoothstep(.16, .2, far));
+  float along = exp(-abs(uSweep.x - x) * uSweep.z) * uSweep.y; top = max(top, along * .8);
   float t = pass(home) * mix(1., by.w, min(1., uLent * 2.)); sum += t; top = max(top, t); tint += t * uLearn;
   vec3 w = home + corner * uHalf * (1. + .38 * top), v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
-  vec3 c = mix(look.rgb, uLearn, .8 * gone); c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * uDim));
-  float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * uDim);
+  vec3 c = mix(look.rgb, uLearn, .8 * gone); c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
+  float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim);
+  vs = vec3(dim, solid, along);
   vc = vec4(c, mix(heat, .3, gone)); vg = vec4(tint / max(sum, 1e-3), top);
 }`
-export const BLOCK_FS = `${HEAD} in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow, uDim, uFull; uniform vec3 uEye, uFront;
+export const BLOCK_FS = `${HEAD} in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; flat in vec3 vs; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye, uFront;
 void main() {
   vec3 n = normalize(vn), e = normalize(uEye - vw); if (dot(n, e) < 0.) discard;
   if (uGlow > 0.) { o = vec4(vg.rgb, uLight) * vg.a * vg.a * .09; return; }   // for the haze: only what the light touches
@@ -58,10 +65,9 @@ void main() {
   vec3 dark = hue * (.16 + .32 * lit + .16 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.4 + .7 * glow);
   vec3 pale = mix(vec3(.97), hue, .22 + .7 * min(glow, 1.)) * (.74 + .3 * lit) - edge * .1 * (1. - hue);
   float a = mix(.22 + .5 * min(glow, 1.), .3 + .55 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
-  float quiet = 1. - .35 * uDim * (1. - vg.a); dark = dark * quiet + hue * edge * .3 * uDim * (1. - vg.a); pale = mix(vec3(1.), pale, quiet);
-  // what is not in place yet is an empty frame; where it is being filled a light goes along
-  float t = vw.x / ${f(LENGTH)} + .5, in_ = uFull > .995 ? 1. : smoothstep(-.03, .03, uFull - t) * step(.001, uFull), front = uFull > .995 || uFull < .001 ? 0. : exp(-abs(uFull - t) * 26.);
-  a = mix(.05 + .22 * edge, a, in_); glow *= in_;
+  float quiet = 1. - .35 * vs.x * (1. - vg.a); dark = dark * quiet + hue * edge * .3 * vs.x * (1. - vg.a); pale = mix(vec3(1.), pale, quiet);
+  a = mix(.05 + .22 * edge, a, vs.y); glow *= vs.y;
+  float front = min(1., vs.z) * (.25 + .75 * vs.y);   // the light that goes along as it loads, wakes or is ready
   dark = mix(dark, uFront * (.8 + edge), .75 * front); pale = mix(pale, uFront, .7 * front); a = max(a, .6 * front);
   // on the dark page the glow comes on top of what the block covers
   o = vec4(mix(dark, pale, uLight) * a + hue * glow * .3 * (1. - uLight), a);

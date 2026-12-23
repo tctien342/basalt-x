@@ -80,6 +80,14 @@ describe("alias page", () => {
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/aliases/m-mix-copy"))
     expect(writes[0]).toMatchObject({ path: "/v1/lora/aliases", body: { name: "m-mix-copy", adapters: ["stem"] } })
   })
+  it("starts an alias with the adapter the link names", async () => {
+    const router = open("/models/aliases/new?adapter=stem")
+    const name = (await screen.findByLabelText("Model id") as HTMLInputElement).value
+    expect(name.endsWith("stem")).toBe(true)
+    await click(button("Create alias"))
+    await waitFor(() => expect(router.state.location.pathname).toBe(`/models/aliases/${name}`))
+    expect(writes[0]).toMatchObject({ path: "/v1/lora/aliases", body: { name, adapters: ["stem"] } })
+  })
   it("deletes only after the dialog", async () => {
     const router = open("/models/aliases/m-mix")
     await click(await screen.findByRole("button", { name: "Delete alias" }))
