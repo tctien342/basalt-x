@@ -17,6 +17,9 @@ typedef struct bt_engine bt_engine;
 
 /* Maps the pack.  `threads` CPU workers, calls of at most `max_tokens` tokens with at most `max_k` experts each.  NULL on failure. */
 BT_API bt_engine* bt_open(const char* pack, int threads, int64_t max_tokens, int64_t max_k, char* err, size_t err_bytes);
+/* Reads the experts from now on out of the engine's RAM copy, `file` = /proc/<engine>/fd/<its INFO experts_fd>, once every checksum is
+ * right.  -1: it is not this pack's or not whole; the experts then come from the pack as before. */
+BT_API int bt_ram(bt_engine* e, const char* file);
 BT_API void bt_close(bt_engine* e);
 BT_API const char* bt_error(const bt_engine* e);
 /* out = {layers, experts a layer, n_embd, n_ff} */

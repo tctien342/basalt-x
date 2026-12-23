@@ -73,11 +73,14 @@ class TrainCenter:
 
     def _describe(self, job: dict) -> dict:
         """What job.json says over the job's settings (train/README.md): `base` is the served pack's folder for the
-        trainer, `base_alias` the model name the adapter is for, and the engine's expert profile."""
-        args = list((getattr(self.svc.engine, "spawn", None) or (None, []))[1])
+        trainer, `base_alias` the model name the adapter is for, the engine's expert profile, and `experts_ram` its RAM copy
+        of the experts where the trainer can read it (None: it reads the pack)."""
+        engine = self.svc.engine
+        args = list((getattr(engine, "spawn", None) or (None, []))[1])
+        fd, pid = (getattr(engine, "info", None) or {}).get("experts_fd"), getattr(getattr(engine, "proc", None), "pid", None)
         profile = args[args.index("--expert-profile") + 1] if "--expert-profile" in args[:-1] else None
         return {"base": getattr(self.svc.engine, "model_path", None), "base_alias": job["config"].get("base") or self.svc.model,
-                "expert_profile": profile}
+                "expert_profile": profile, "experts_ram": f"/proc/{pid}/fd/{fd}" if fd and pid and engine.alive() else None}
 
     # -- reading --
     def _job(self, ident: str) -> dict:

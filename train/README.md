@@ -16,8 +16,9 @@ The server never imports this package; it starts `python -m train.run --job DIR`
 - A LoRA job can be held to the model without the LoRA: `kl` (0: off) times the mean KL at every position without a label. That takes a second forward
   pass, and the job then takes rows with `"neutral": true`, which have such positions only.
 - `data.py`: chat rows to tokens and a loss mask through the pack's own template (`serve/frontend.py`) and tokenizer, micro-batches.
-- `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. At the start of a job all experts (50 GB) go into
-  the page cache when 12 GiB of RAM stay available beside them; otherwise they come from the disk as needed.
+- `pack.py`, `dequant.py`: what is read of the pack, read-only; the block formats in torch. The experts (50 GB) come out of
+  the engine's own RAM copy where job.json names it (`experts_ram`; checked first, the log says how it went). Else they all go into the page
+  cache at the start of a job when 12 GiB of RAM stay available beside them, or come from the disk as needed.
 - `streams.py`: a block's input read from the residual streams, forward and backward, as native passes (`src/train/streams.cu`).
 - `experts.py`: the native experts. `experts_torch.py`: the same interface in plain PyTorch, the reference of the tests.
 

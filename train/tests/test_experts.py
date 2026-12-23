@@ -16,7 +16,7 @@ for p in (str(ROOT / "tools"), str(ROOT)):
     if p not in sys.path:
         sys.path.insert(0, p)
 import ggufq                                                                        # noqa: E402
-from model_file import ModelWriter                                                  # noqa: E402
+from model_file import ModelFile, ModelWriter                                                  # noqa: E402
 from train.experts import LIBRARY, Experts                                          # noqa: E402
 
 N, FF, EXPERTS, K = 512, 128, 24, 4
@@ -175,6 +175,82 @@ class ExpertsTest(unittest.TestCase):
         ids[0, 0] = EXPERTS
         with self.assertRaisesRegex(RuntimeError, "out of range"):
             e.forward(0, [ids[:8]], [w[:8]], [x[:8]])
+
+    def ram_copy(self, change=lambda at, copy, head: None) -> int:
+        """What the engine shares: every expert at another place than in the file, the table (core/shared_experts.hpp) behind them."""
+        def total(b: bytes) -> int:
+            mask, odd = 2**64 - 1, 0x9E3779B97F4A7C15
+            def mix(at, word):
+                v = (at ^ word) * odd & mask
+                return (v << 29 | v >> 35) & mask
+            h, words = [len(b), 1, 2, 3], np.frombuffer(b[:len(b) // 32 * 32], "<u8").tolist()
+            for i, word in enumerate(words):
+                h[i % 4] = mix(h[i % 4], word)
+            for byte in b[len(b) // 32 * 32:]:
+                h[0] = mix(h[0], byte)
+            for one in h[1:]:
+                h[0] = mix(h[0], one)
+            return h[0]
+        file, off, _ = ModelFile(self.path).at("experts")
+        raw, st, places, copy, at = Path(file).read_bytes()[off:], os.stat(file), [], bytearray(b"\xff" * 4096), 0
+        for layer in Experts(self.path, threads=1).layers:
+            for _ in range(EXPERTS):
+                blob, at = raw[at:at + layer[2]], at + layer[2]
+                places.append([len(copy), len(blob), total(blob)])
+                copy += blob + b"\xee" * 64
+        copy += bytes(-len(copy) % 4096)
+        head = [0x3130545850585342, len(LAYERS), EXPERTS, len(copy), st.st_dev, st.st_ino, st.st_size, st.st_mtime_ns, 1]
+        change(places, copy, head)
+        table = np.array(head + sum(places, []), "<u8").tobytes()
+        fd = os.memfd_create("copy")
+        self.addCleanup(os.close, fd)
+        os.write(fd, bytes(copy) + table + bytes(-len(table) % 4096))
+        return fd
+
+    def test_the_engines_ram_copy(self):
+        fd = self.ram_copy()
+        ids, w, x, g = (torch.from_numpy(a) for a in self.call(300))
+        def outputs(e):
+            return [t for layer in range(len(LAYERS)) for t in (e.forward(layer, [ids], [w], [x])[0], *(a[0] for a in e.backward(layer, [ids], [w], [x], [g])))]
+        e = Experts(self.path, threads=4)
+        want = outputs(e)
+        self.assertTrue(e.from_ram(f"/proc/{os.getpid()}/fd/{fd}"))
+        for a, b in zip(outputs(e), want):
+            self.assertTrue(torch.equal(a, b))
+        # the engine takes it away: even, its pages are gone, and the file is read; filled again: odd, and it is read again
+        size = os.fstat(fd).st_size
+        tail = (72 + 24 * len(LAYERS) * EXPERTS + 4095) // 4096 * 4096
+        held = os.pread(fd, size - tail, 0)
+        os.pwrite(fd, (2).to_bytes(8, "little"), size - tail + 64)
+        os.pwrite(fd, bytes(size - tail), 0)
+        for a, b in zip(outputs(e), want):
+            self.assertTrue(torch.equal(a, b))
+        os.pwrite(fd, held, 0)
+        os.pwrite(fd, (3).to_bytes(8, "little"), size - tail + 64)
+        for a, b in zip(outputs(e), want):
+            self.assertTrue(torch.equal(a, b))
+        os.pwrite(fd, bytes(size - tail), 0)                   # proof that it is the copy that is read
+        self.assertFalse(torch.equal(e.forward(0, [ids], [w], [x])[0], want[0]))
+
+    def test_a_ram_copy_that_is_not_right_is_not_read(self):
+        def byte(at, copy, head):
+            copy[at[EXPERTS + 1][0] + 5] ^= 1
+        def other_expert(at, copy, head):                      # right checksums, two experts of layer 0 under each other's number
+            at[1], at[2] = at[2], at[1]
+        def head_word(i, value):
+            return lambda at, copy, head: head.__setitem__(i, value)
+        def outside(at, copy, head):
+            at[3][0] = len(copy) - 8
+        want = {"checksum": byte, "not the file's": other_expert, "another file": head_word(5, 1), "not of this model": head_word(0, 7),
+                "wrong checksum": outside}
+        for why, change in want.items():
+            with self.subTest(why):
+                e = Experts(self.path, threads=2)
+                with self.assertRaisesRegex(RuntimeError, why):
+                    e._check(e.lib.bt_ram(e.handle, f"/proc/self/fd/{self.ram_copy(change)}".encode()))
+                self.compare(e, 7, 2e-6)
+        self.assertFalse(e.from_ram(None))
+        self.assertFalse(e.from_ram("/proc/self/fd/999"))
 
     def test_placement(self):
         e = Experts(self.path, threads=1)

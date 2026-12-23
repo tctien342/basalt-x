@@ -52,6 +52,15 @@ void advise_no_hugepages(void* p, uint64_t bytes);
 /// refuses or has no such call (Windows).
 uint64_t drop_pages(void* p, uint64_t bytes);
 
+/// Memory of base pages that another process can map too, at a multiple of 2 MiB (Linux: a memfd of fixed size; `fd` names
+/// it, for others as /proc/<pid>/fd/<fd>). It lives until the last process that maps it lets go. nullptr where the OS has none.
+void* alloc_shared(uint64_t bytes, int& fd);
+/// The matching release for `alloc_shared`, with its `bytes` and `fd`.
+void free_shared(void* p, uint64_t bytes, int fd);
+/// `drop_pages` for the first `bytes` of such memory (drop_pages frees nothing there): every process that maps them reads
+/// zeros from then on.
+uint64_t drop_shared_pages(int fd, uint64_t bytes);
+
 /// Whether the huge-page hint is held back from (all or part of) a region that is about to be filled (the defrag
 /// policy would stall the fill): what is not hinted fills on base pages, and `collapse_hugepages` gives it its huge
 /// pages afterwards.

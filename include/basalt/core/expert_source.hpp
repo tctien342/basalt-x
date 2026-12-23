@@ -345,6 +345,12 @@ public:
     uint64_t release_complement_pages(std::string& why);
     bool complement_released() const { return released_; }
     bool refill_complement(std::string& err);
+    /// The deep SLEEP where RAM allows it: the copy stays filled, locked so the OS does not swap it out while nothing has
+    /// it registered; `refill_complement` then only unlocks it. False: it has no unregistered copy of its own.
+    bool keep_complement_pages();
+    /// The descriptor of a RAM copy the trainer may read too (shared_experts.hpp; expert_source_share.cpp), else -1. Shared is a
+    /// copy that holds every expert, laid out by NUMA node: nothing moves in it, and its places are not lent (`spare_take`).
+    int shared_fd() const { return complement_ready_ ? complement_allocation_.shared_fd() : -1; }
     /// Backed primaries in the lend region (the suffix may have victim-quota holes).
     int64_t resident_lent_slots() const { return complement_lent_slots_; }
     /// Highest slot the victim quota left unbacked, plus one (0 without a reserve): elastic-KV reclaim
@@ -518,7 +524,13 @@ private:
     bool complement_pinned_ = false;
     bool unpinned_ = false;                   ///< SLEEP dropped the copy's registration; WAKE puts it back
     bool released_ = false;                   ///< a deep SLEEP gave the copy's pages back; refill_complement reads it again
-    std::vector<uint64_t> released_sums_;     ///< --exp refill_check=1: complement_sums() before the pages went back
+    bool kept_ = false;                       ///< a deep SLEEP kept the copy: complement_locked_ is its lock, not the load's
+    std::vector<uint64_t> released_sums_;     ///< --exp refill_check=1: complement_sums() before the deep SLEEP
+    bool same_as_released(std::string& err);  ///< --exp refill_check=1: whether every expert still hashes to it
+    /// The table behind a shared copy: made on a thread once the copy is loaded, and whether its experts are there.
+    void share_start();
+    void share_ready(bool there);
+    std::thread share_thread_;
     std::vector<uint64_t> complement_sums() const;   ///< a hash of the bytes of each expert of the copy, by layer and expert (0: not in it)
     std::vector<uint64_t> pin_units_;         ///< registered again in these ranges: starts into the arena, then the end
     std::unique_ptr<std::atomic<int>[]> pin_state_;   ///< per range: 0 waiting, 1 registered, 2 refused

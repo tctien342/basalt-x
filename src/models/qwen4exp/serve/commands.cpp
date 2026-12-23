@@ -221,9 +221,6 @@ bool Engine::sleep_cache(bool down, int64_t& slots_now, std::string& verr) {
 
 uint64_t Engine::release_host() {
     ba_join();
-    std::string why;
-    const uint64_t experts = src.release_complement_pages(why);
-    if (experts == 0) basalt::log::warn("basalt serve", "SLEEP: the experts' RAM copy stays (%s)", why.c_str());
     uint64_t hand = 0;
     const auto release_hand = [&](basalt::prefill::Prefill& p) {
         const int64_t rows = p.release_hand_off();
@@ -234,6 +231,23 @@ uint64_t Engine::release_host() {
     release_hand(sp);
     for (const auto& st : pstages) release_hand(st->sp);
     const uint64_t kv = host_kv_pages != nullptr && kv_host != nullptr ? kv_host->release(*host_kv_pages) : 0;
+    // The experts last: a copy that stays spares the WAKE reading them again. It stays when 12 GiB stay free beside it
+    // (train/pack.py KEEP_FREE), the job's own 4 GiB, what the driver still moves from the cards into RAM (11 GiB
+    // measured), and, of a copy the job cannot read, the same experts in the file cache.
+    constexpr uint64_t kBesideKept = (12ull + 4ull + 12ull) << 30;
+    const uint64_t room = basalt::platform::available_memory();
+    const uint64_t need = kBesideKept + (src.shared_fd() >= 0 ? 0 : src.resident_bytes());
+    uint64_t experts = 0;
+    static int64_t deep = 0;   // --exp refill_check=2, for a gate: every second time it goes whatever the room
+    const bool go = basalt::core::exp_flag("refill_check") == 2 && ++deep % 2 == 0;
+    if (!go && room >= need && src.keep_complement_pages()) {
+        basalt::log::info("basalt serve", "SLEEP: the experts' RAM copy is kept: %.1f GiB are available beside it, %.1f are needed",
+                          (double) room / 1073741824.0, (double) need / 1073741824.0);
+    } else {
+        std::string why;
+        experts = src.release_complement_pages(why);
+        if (experts == 0) basalt::log::warn("basalt serve", "SLEEP: the experts' RAM copy stays (%s)", why.c_str());
+    }
     basalt::log::info("basalt serve", "SLEEP: given back to the OS: %.2f GiB of the experts' RAM copy, %.2f GiB of the prompt "
                       "split's hand-off buffers, %.2f GiB of the host KV pool", (double) experts / 1073741824.0,
                       (double) hand / 1073741824.0, (double) kv / 1073741824.0);
@@ -381,6 +395,8 @@ std::string Engine::info_words() {
            (slot_lend_on ? "slot_lend=1 " : "") +
            // the peer tier can be lent to another process while the engine serves (PEER LEND, PEER HOME)
            (tier_lendable() ? "peer_lend=1 " : "") +
+           // the experts' RAM copy as another process may map it: /proc/<this process>/fd/<n> (core/shared_experts.hpp)
+           (srcp == &src && src.shared_fd() >= 0 ? "experts_fd=" + std::to_string(src.shared_fd()) + " " : "") +
            kv_room_info;
 }
 

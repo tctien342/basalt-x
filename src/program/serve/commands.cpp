@@ -390,7 +390,7 @@ Flow Runtime::dispatch() {
         prompt_command(line);
         return Flow::next;
     }
-    if (host_released) {   // the experts' RAM copy is empty: only a WAKE fills it
+    if (host_released) {   // the experts' RAM copy may be empty, the KV pool is: only a WAKE fills them
         std::printf("ERR a request before the WAKE of a deep SLEEP\n");
         std::fflush(stdout);
         return Flow::error;

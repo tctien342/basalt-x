@@ -408,6 +408,8 @@ RamAllocation& RamAllocation::operator=(RamAllocation&& other) noexcept {
     data_ = std::exchange(other.data_, nullptr);
     bytes_ = std::exchange(other.bytes_, 0);
     capacity_ = std::exchange(other.capacity_, 0);
+    tail_bytes_ = std::exchange(other.tail_bytes_, 0);
+    shared_fd_ = std::exchange(other.shared_fd_, -1);
     allocation_pinned_ = std::exchange(other.allocation_pinned_, false);
     return *this;
 }
@@ -454,8 +456,27 @@ bool RamAllocation::allocate(uint64_t bytes, bool pin, bool huge) {
     return true;
 }
 
+bool RamAllocation::allocate_shared(uint64_t bytes, uint64_t tail) {
+    reset();
+    data_ = (uint8_t*) platform::alloc_shared(ram_padded(bytes) + tail, shared_fd_);
+    if (data_ == nullptr) return false;
+    bytes_ = bytes;
+    capacity_ = ram_padded(bytes);
+    tail_bytes_ = tail;
+    return true;
+}
+
+uint64_t RamAllocation::drop_pages() {
+    if (allocation_pinned_) return 0;
+    return shared_fd_ >= 0 ? platform::drop_shared_pages(shared_fd_, capacity_) : platform::drop_pages(data_, capacity_);
+}
+
 void RamAllocation::reset() {
-    if (allocation_pinned_) {
+    if (shared_fd_ >= 0) {
+        platform::free_shared(data_, capacity_ + tail_bytes_, shared_fd_);
+        shared_fd_ = -1;
+        tail_bytes_ = 0;
+    } else if (allocation_pinned_) {
         vmm::free_host(data_, capacity_);
         std::lock_guard<std::mutex> lk(g_host_vmm_mu);
         g_host_vmm_pinned = g_host_vmm_pinned > capacity_ ? g_host_vmm_pinned - capacity_ : 0;

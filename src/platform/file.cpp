@@ -233,6 +233,8 @@ bool file_size(const std::string& path, uint64_t& out) {
     return true;
 }
 
+bool file_identity(int, FileIdentity&) { return false; }
+
 int fseek64(std::FILE* f, int64_t off, int whence) {
     return _fseeki64(f, (long long) off, whence);
 }
@@ -371,6 +373,18 @@ bool file_size(const std::string& path, uint64_t& out) {
     struct stat st{};
     if (::stat(path.c_str(), &st) != 0 || !S_ISREG(st.st_mode) || st.st_size < 0) return false;
     out = (uint64_t) st.st_size;
+    return true;
+}
+
+bool file_identity(int fd, FileIdentity& out) {
+    struct stat st{};
+    if (fd < 0 || ::fstat(fd, &st) != 0) return false;
+#if defined(__APPLE__)
+    const timespec& t = st.st_mtimespec;
+#else
+    const timespec& t = st.st_mtim;
+#endif
+    out = {(uint64_t) st.st_dev, (uint64_t) st.st_ino, (uint64_t) st.st_size, (int64_t) t.tv_sec * 1000000000 + t.tv_nsec};
     return true;
 }
 

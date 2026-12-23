@@ -460,8 +460,9 @@ def cards(job: Job, pack: Pack, lora: Lora | PleRows, split: list[torch.device])
     from train.experts import Experts, read_profile
     c = job.cfg
     t0 = time.time()
-    threading.Thread(target=pack.warm_experts, daemon=True).start()               # the first steps need not wait for all of it
     experts = Experts(c["base"], max_tokens=max(c["batch_tokens"], c["max_len"]))
+    if not experts.from_ram(c.get("experts_ram")):
+        threading.Thread(target=pack.warm_experts, daemon=True).start()           # the first steps need not wait for all of it
     devices = list(range(torch.cuda.device_count()))
     trained = {"table" if isinstance(lora, PleRows) else "lora": lora}
     model = FlashNext(pack, experts, [torch.device("cuda", d) for d in devices], torch.bfloat16, **trained)

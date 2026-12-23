@@ -60,8 +60,9 @@ chat (`data/written.jsonl`): marked synthetic, never held out.
 ## The cards
 
 One trainer at a time. A knowledge pack's job takes one card and the engine stays awake ("The lent card" below). For every other job every engine goes into the deep sleep (`ServiceLoad.sleep(deep=True)`, the engine's
-`SLEEP DEEP`: it gives its VRAM and most of its RAM back and its cached conversations go to disk; 12 GiB of RAM must
-stay free after it). A request that arrives meanwhile turns the engine back before the driver has moved its state. Anything
+`SLEEP DEEP`: it gives its VRAM and much of its RAM back and its cached conversations go to disk; the experts' RAM copy
+stays when there is room, so the wake need not read it; 12 GiB of RAM must stay free after it). `experts_ram` in job.json is
+that copy (INFO `experts_fd`): the trainer reads the experts from it, asleep or lent, and from the pack where there is none. A request that arrives meanwhile turns the engine back before the driver has moved its state. Anything
 that needs the engine again (a request, `/sleep` from outside, `/unload`, a library change) goes through
 `Runner.vacate` first (`service.gpu_tenant`): `control` = pause, wait until the parked state fits back, kill after
 10 s (at once while the trainer loads). The request is then served by the usual wake. Requests with `x-session-id`
@@ -83,7 +84,7 @@ A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`
 
 | | `on_request: pause` (default) | `on_request: keep` |
 |---|---|---|
-| one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, slower |
+| one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, about four times slower (22 tok/s against 86, gpu/103) |
 | two requests at once, 8,192 or more tokens to read, a picture | the job pauses | the job pauses |
 | goes on | after `resume_after_s` (60) without a request | the same |
 

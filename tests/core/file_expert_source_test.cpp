@@ -11,6 +11,7 @@
 #include "basalt/platform/cpu.hpp"
 #include "basalt/platform/direct_file.hpp"
 #include "basalt/platform/file.hpp"
+#include "basalt/platform/mapped_file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
@@ -973,9 +974,53 @@ void test_ram_refill() {
     platform::close_fd(fd);
 }
 
+/// The copy that another process reads too: one file in memory, two mappings, its pages given back and filled again.
+void test_shared_memory() {
+#ifdef __linux__
+    namespace platform = basalt::platform;
+    constexpr uint64_t bytes = 8 << 20;
+    int fd = -1;
+    auto* mine = (char*) platform::alloc_shared(bytes, fd);
+    require(mine && fd >= 0, "memory with a file descriptor");
+    const std::string other = "/proc/self/fd/" + std::to_string(fd);
+    std::string err;
+    const auto theirs = platform::MappedFile::open_ro(other, &err);
+    require(theirs && theirs->size() == bytes, "it opens like a file: " + err);
+    const auto* seen = (const char*) theirs->data();
+    std::memset(mine, 7, bytes);
+    require(seen[0] == 7 && seen[bytes - 1] == 7, "the second mapping shows what the first wrote");
+    require(platform::drop_shared_pages(fd, bytes) == bytes, "the pages go back to the OS");
+    require(mine[bytes / 2] == 0 && seen[bytes / 2] == 0, "both then read zeros");
+    mine[bytes / 2] = 5;
+    require(seen[bytes / 2] == 5, "a new fill is seen through the old mapping");
+    platform::free_shared(mine, bytes, fd);
+    require(seen[bytes / 2] == 5, "the reader's mapping outlives the owner's");
+#endif
+}
+
+/// A pack is told from another one of the same name.
+void test_file_identity(const fs::path& dir) {
+    namespace platform = basalt::platform;
+    const fs::path a = dir / "identity_a", b = dir / "identity_b";
+    std::ofstream(a) << "one";
+    std::ofstream(b) << "two";
+    platform::FileIdentity ids[3];
+    for (int i = 0; i < 3; ++i) {
+        const int fd = platform::open_fd_utf8((i == 1 ? b : a).string());
+        require(fd >= 0 && platform::file_identity(fd, ids[i]), "a file's identity");
+        platform::close_fd(fd);
+    }
+    require(ids[0].ino == ids[2].ino && ids[0].dev == ids[2].dev && ids[0].bytes == 3 && ids[0].mtime_ns == ids[2].mtime_ns, "the same file twice");
+    require(ids[0].ino != ids[1].ino, "two files differ");
+    fs::remove(a);
+    fs::remove(b);
+}
+
 int main() {
     try {
         test_home_regions();
+        test_shared_memory();
+        test_file_identity(fs::temp_directory_path());
         test_complement_plan();
         test_resident_lend_region();
         test_resident_exchange();
