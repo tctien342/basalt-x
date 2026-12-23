@@ -169,6 +169,12 @@ def _got(ask, wanted: dict, text: str | list[dict], temperature: float) -> dict[
 
 
 # -- facts --
+def _one_of_several(answer: str, line: str) -> bool:
+    """The line lists the answer with others: "calls `cookies()` or `headers()`"."""
+    lists = re.findall(r"`[^`]+`(?:(?:,? or |,? and |, | ?/ ?)`[^`]+`)+", re.sub(r"\[([^\]]*)\]\([^)]*\)", r"\1", line))
+    return any(re.search(r"` ?(?:,? or|,? and|/) ?`", some) and plain(answer) in map(plain, re.findall(r"`([^`]+)`", some)) for some in lists)
+
+
 def _wrong(f: dict, line: str, subject: str) -> str | None:
     """Why the page does not bear a fact out, or why it cannot be asked for; None when it is good."""
     answer = plain(f["answer"])
@@ -180,6 +186,10 @@ def _wrong(f: dict, line: str, subject: str) -> str | None:
         return "its answer is too long to be asked for"
     if has(answer, plain(subject)):
         return "its answer is the subject itself"
+    if _one_of_several(f["answer"], line):
+        return "its line names others beside the answer, so that a question has more than one right reply"
+    if f.get("old") and has(plain(f["old"]), answer):
+        return "its older value contains the answer, so that a reply cannot be told apart"
     if not has(plain(f["fact"]), plain(subject)):
         return "it does not name the subject"
     return "it is about the text, not the subject" if _ABOUT_TEXT.search(f["fact"]) else None
@@ -198,7 +208,7 @@ Rules
 - line: the number of the one line that says it. A code block right under a line belongs to that line.
 - answer: only the smallest thing that is asked for: a name, a value, a number, a file, a command; 1 to 3 words copied letter for letter from that line. Take this first, and the best one of the line. It is something one can type or look up, never a description such as \"keeps working\", \"optional\" or \"not reliable\". Never empty: a line without such a thing to ask for, such as advice or how something works, gives no fact, and no facts at all is a good reply.
 - fact: one natural English sentence, also when the page is in another language, that is true by itself for somebody who never sees the page. It names {subject} and contains the answer. When the page ties it to a condition (when, if, only, a file that must exist, a setting, a version, a platform), the sentence says that condition, also when it stands in another line or only in the heading above it, such as \"Without X\". It never mentions a page, a guide, the docs or where this is written, and does not make another product's feature one of {subject}.
-- subject: the name that a question for this answer mentions: another feature, function, option, file or thing in the sentence, such as \"static files\" where the answer is the folder for them. Copied letter for letter from the page, without quotes, and written the same way in fact, ask_1 and ask_2; two or three words are better than one. Never {subject} alone, never the answer or a part of it.
+- subject: the name that a question for this answer mentions: another feature, function, option, file or thing in the sentence, such as \"static files\" where the answer is the folder for them. Copied letter for letter from the page, without quotes, and written the same way in fact, ask_1 and ask_2; two or three words are better than one, and the thing itself is better than the file it is set in. Never {subject} alone, never the answer or a part of it.
 - version: the product version that line ties the fact to, copied letter for letter, else an empty text.
 - ask_1, ask_2: two English questions in different words whose only right reply is the answer. Each names {subject} and the condition, and none contains the answer.
 Example, from the page of another product with the line "[7] The cluster bus listens on port `16379` unless `cluster-port` is set."
@@ -510,12 +520,14 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
         f"- thoughts: 2 texts of 2 or 3 sentences as an assistant thinks to itself before it replies to somebody with a task that needs this fact: first what the person wants, in its own words, then the fact it recalls, with {subject}, the fact's subject and that answer word for word\n"
         "- chat_user, chat_reply: a short message of somebody at work who needs this fact, and a helpful reply with that answer word for word\n"
         f"Add nothing that the fact and its quote do not say. {note}"), 0.7)["items"]
+    alone = "Write the question alone: no label before it, and never the answer behind it, also not in brackets."
     ask_new = (f"- items: for each fact 4 questions in {name} that somebody with a task or a problem would type to an assistant: short (at most 25 words), in everyday words, each with the name {subject} and the fact's subject letter for letter in it, "
-               "the rest not in the fact's words, and with the answer as the only right reply\n")
-    new = _ask(ask, {"items": ({"n": int, "questions": list}, len(facts), len(facts)), "both": ({"question": str, "a": int, "b": int}, 2)}, (
-        f"Facts about {subject}:\n{_listed(facts, False)}\n\n{ask_new}"
+               f"the rest not in the fact's words, and with the answer as the only right reply. {alone}\n")
+    both = [] if len({f["page"] for f in facts}) == len(facts) else _ask(ask, {"both": ({"question": str, "a": int, "b": int}, 2)}, (
+        f"Facts about {subject}:\n{_listed(facts, False)}\n\n"
         "- both: up to 2 questions whose reply needs two facts with the same page number; a and b are the numbers of the two. None when no two belong together\n"
-        f"No question gives an answer away. {note}"), 0.8)
+        f"No question gives an answer away. {note}"), 0.8)["both"]
+
     def unnamed(which: dict[int, list[str]]) -> dict[int, list[str]]:
         """Questions without the names for these facts (n: the questions that failed before)."""
         got = _ask(ask, {"items": ({"n": int, "names": list, "purpose": str, "questions": list}, len(which), len(which))}, (
@@ -524,12 +536,13 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
             f"\n\nSomebody needs each of these facts but does not know what the things in it are called. For each fact write, in {name}:\n- names: the names the fact uses besides {subject}: functions, files, options, features, and the answer\n"
             "- purpose: what the thing is for, as you would tell somebody who has never heard of it, without any of these names\n"
             f"- questions: {UNNAMED + 2} questions of such people, each at most 30 words. They know only what they want to reach or what goes wrong: they say what the thing does and never use one of the names or anything under \"never say\", and they use other words than the fact also for the rest. "
-            f"Each names {subject}, has that answer as the only right reply, and is built differently: a wish, a symptom, a task from a ticket, a comparison with another tool, a short search\n"
+            f"Each names {subject}, has that answer as the only right reply, and is built differently: a wish, a symptom, a task from a ticket, a comparison with another tool, a short search. {alone}\n"
             "Example from another product, for \"Redis writes every change to a file with `appendonly yes`\", answer `appendonly yes`: \"My Redis data is gone after a power cut. What do I put into the config so that nothing is lost?\"; \"make redis survive a restart, "
             f"which line?\"\nAsk for that answer only: the text is there so that you understand the fact, the other things in it are not asked about. Questions under \"these failed\" named a thing, or had another reply than the answer: write others. No question gives an answer away. {note}"), 0.8)["items"]
         return {x["n"]: _of(subject, x["questions"], lang) for x in got}
     strangers = unnamed({n: [] for n in range(1, len(facts) + 1)})
-    about, asked = plain(subject), {x["n"]: x["questions"] for x in new["items"]}
+    about = plain(subject)
+    asked = {n: f["ask"] for n, f in enumerate(facts, 1)} if lang == "en" else {}       # written with the page in sight, before and apart from the wordings
 
     def asks(t: str, n: int, answer: str, named: bool = True) -> bool:
         f, whole, t = facts[n - 1], t, plain(t)
@@ -574,7 +587,7 @@ def wordings(ask, subject: str, facts: list[dict], lang: str, count: int = 8, ch
                 questions.append(other)
         user, reply = (t.strip() for t in x["chat"])
         out[n - 1] = {"answer": x["answer"], "statements": statements, "thoughts": [t for t in _different(x["thoughts"]) if says(t) and has(plain(t), about) and _writes(t, about_it)], "questions": questions, "unnamed": far, "chat": [user, reply] if user and not has(plain(user), answer) and says(reply) else None, "free": free}
-    both = [{"question": x["question"].strip(), "facts": [x["a"] - 1, x["b"] - 1]} for x in new["both"]
+    both = [{"question": x["question"].strip(), "facts": [x["a"] - 1, x["b"] - 1]} for x in both
             if x["question"].strip() and x["a"] != x["b"] and all(0 < n <= len(facts) and not has(plain(x["question"]), plain(facts[n - 1]["answer"])) for n in (x["a"], x["b"]))
             and facts[x["a"] - 1]["page"] == facts[x["b"] - 1]["page"] and has(plain(x["question"]), about) and not _ABOUT_TEXT.search(x["question"])]
     return out, both
