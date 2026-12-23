@@ -26,7 +26,7 @@ beforeEach(() => {
     }
     if (init.method === "POST") {
       writes.push({ path, body: init.body ? JSON.parse(String(init.body)) : undefined })
-      if (refusal && path.endsWith("/edit")) return json(refusal, 400)
+      if (refusal && /\/(edit|start)$/.test(path)) return json(refusal, 400)
       return json(path === "/v1/train/jobs" ? { ...summary("new-job"), state: "draft" } : {})
     }
     return path in reads ? json(reads[path]) : json({ error: { message: "not found" } }, 404)
@@ -152,7 +152,7 @@ describe("training view", () => {
     expect(await screen.findByText("waiting for the night window")).toBeDefined()
     expect(screen.queryByText("Time left")).toBeNull()
   })
-  it("shows a version's report, publishes it and continues from it", async () => {
+  it("shows a version's report, and publishes it", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "done", versions: 1 })])
     reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [{ v: 1, step: 300, eval_loss: 1.702, adapter_state: null, trained: { parts: ["Shared experts"], config: { rank: 8, lr: 0.0002 } } }] })
     reads["/v1/train/jobs/a/report?v=1"] = REPORT
@@ -162,30 +162,76 @@ describe("training view", () => {
     expect(screen.getByRole("img", { name: "Adapter better 24, About the same 11, Adapter worse 5" })).toBeDefined()
     await click(button("Publish as testing adapter"))
     expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/versions/1/publish")
-    await click(button("Continue training from here"))
-    await click(within(await screen.findByRole("dialog")).getByRole("button", { name: "Queue for tonight" }))
-    await waitFor(() => expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/queue"))
-    expect(writes.at(-2)).toMatchObject({ path: "/v1/train/jobs/a/edit", body: { config: { init_from: "v1" } } })
   })
 })
 
-describe("a version with another rank than the job", () => {
-  const why = "v1 was trained with rank 8: set rank to 8, or init_from to null to start from the base model"
-  it("is refused with the reason, in the dialog and in the chat, and nothing starts", async () => {
-    reads["/v1/train"] = overview([summary("a", { state: "done", versions: 1 })])
-    reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [{ v: 1, step: 300, eval_loss: 1.702, adapter_state: null }] })
-    reads["/v1/train/jobs/a/report?v=1"] = REPORT
-    refusal = { errors: { rank: why }, error: { message: `rank: ${why}` } }
+describe("the next run of a job with versions", () => {
+  const V1 = { v: 1, step: 300, eval_loss: 1.702, adapter_state: null, trained: { parts: ["Shared experts"], config: { rank: 8, targets: ["shared_expert"] } } }
+  const V2 = { v: 2, step: 100, eval_loss: 1.5, adapter_state: null, trained: null }
+  const done = (config: object = {}, over: object = {}) => {
+    reads["/v1/train"] = overview([summary("a", { state: "done", versions: 2 })])
+    reads["/v1/train/jobs/a"] = detail("a", { state: "done", versions: [V1, V2], config: { ...CONFIG, ...config }, ...over })
+    reads["/v1/train/jobs/a/report?v=1"] = reads["/v1/train/jobs/a/report?v=2"] = REPORT
+    reads["/v1/train/defaults"] = DEFAULTS
+  }
+  const rank = () => screen.getByLabelText("Rank") as HTMLInputElement
+  const part = (name: RegExp) => screen.getByRole("checkbox", { name }) as HTMLInputElement
+
+  it("goes on from a version in the same setup, with its parts and rank fixed, and saves them with it", async () => {
+    done()
+    const router = open("/models/training/a")
+    await click(await screen.findByRole("button", { name: "v1" }).catch(() => screen.getByRole("radio", { name: "v1" })))
+    await click(await screen.findByRole("button", { name: "Go on from v1" }))
+    expect(router.state.location.search).toBe("?step=settings&from=v1")
+    expect((await screen.findByLabelText("Start from") as HTMLSelectElement).value).toBe("v1")
+    expect([rank().value, rank().disabled, part(/Shared experts/).checked, part(/Attention/).checked]).toEqual(["8", true, true, false])
+    expect(part(/Attention/).closest("fieldset")!.disabled).toBe(true)
+    expect(screen.getByText("Fixed at 8: version 1 was trained with it.")).toBeDefined()
+    expect(screen.getByText("Fixed: version 1 was trained with these parts.")).toBeDefined()
+    // back to the base model: the job's own again, and free
+    type(screen.getByLabelText("Start from"), "")
+    expect([rank().value, rank().disabled, part(/Attention/).checked]).toEqual(["16", false, true])
+    type(screen.getByLabelText("Start from"), "v2")
+    expect(screen.getByText(/Its report does not say/)).toBeDefined()
+    expect(rank().disabled).toBe(false)
+    type(screen.getByLabelText("Start from"), "v1")
+    await click(button(/Save and review/))
+    await waitFor(() => expect(router.state.location.search).toBe("?step=review"))
+    expect(writes).toEqual([{ path: "/v1/train/jobs/a/edit", body: { config: { rank: 8, targets: ["shared_expert"], init_from: "v1" } } }])
+    expect(checks.at(-1)).toEqual(writes[0].body.config)
+  })
+  it("trains again from the base model, and leaves the setup once the run is queued", async () => {
+    done({ init_from: "v1", rank: 8, targets: ["shared_expert"] })
+    const router = open("/models/training/a")
+    await click(await screen.findByRole("button", { name: "Train again" }))
+    expect((await screen.findByLabelText("Start from") as HTMLSelectElement).value).toBe("")
+    expect(rank().disabled).toBe(false)
+    type(screen.getByLabelText("Learning rate"), "0.0002")
+    await click(button(/Save and review/))
+    await waitFor(() => expect(writes[0]?.body).toEqual({ config: { lr: 0.0002, init_from: null } }))
+    expect(await screen.findByText("Starts from")).toBeDefined()
+    expect(button("Start now").disabled).toBe(false)
+    done({}, { state: "queued", mode: "now" })
+    await click(button("Start now"))
+    expect(writes.at(-1)!.path).toBe("/v1/train/jobs/a/start")
+    await waitFor(() => expect(router.state.location.search).toBe(""))
+    expect(await screen.findByRole("button", { name: "Remove from queue" })).toBeDefined()
+  })
+  it("shows what the server refuses, in the setup and in the chat", async () => {
+    const why = "v1 was trained with rank 8: set rank to 8, or init_from to null to start from the base model"
+    done()
+    check = () => [{ errors: { init_from: "there is no version v1" }, error: { message: "m" } }, 400]
     open("/models/training/a")
-    await click(await screen.findByRole("button", { name: "Continue training from here" }))
-    const dialog = within(await screen.findByRole("dialog"))
-    await click(dialog.getByRole("button", { name: "Start now" }))
-    expect((await dialog.findByRole("alert")).textContent).toContain(why)
-    expect(writes.map((w) => w.path)).toEqual(["/v1/train/jobs/a/edit"])
-    const args = JSON.stringify({ id: "a", config: { init_from: "v1" } })
+    await click(await screen.findByRole("button", { name: "Go on from v2" }))
+    expect(await screen.findByText("There is no version v1")).toBeDefined()
+    expect(button(/Save and review/).disabled).toBe(true)
+    refusal = { errors: { rank: why }, error: { message: `rank: ${why}` } }
+    const args = JSON.stringify({ id: "a", config: { init_from: "v1" } }), started = JSON.stringify({ id: "a", action: "start" })
     const got = await runTool("set_training_config", args, { approve: async () => false }) as any
     expect(got.errors).toEqual([`rank: ${why}`])
     expect(toolLine("set_training_config", args, got).text).toContain("set rank to 8")
+    const start = await runTool("control_training", started, { approve: async () => true }) as any
+    expect(start.errors).toEqual([`rank: ${why}`])
   })
 })
 
@@ -224,7 +270,7 @@ describe("chat tool", () => {
     reads["/v1/train/jobs/a"] = detail("a")
     const no = { approve: async () => { throw new Error("no card is expected") } }
     const options = await runTool("get_training_options", "", no) as any
-    expect([options.settings.length, options.settings[1].max, options.settings[0].choices.length, options.last_tokens_a_second]).toEqual([5, 64, 4, 135.5])
+    expect([options.settings.length, options.settings[1].max, options.settings[0].choices.length, options.last_tokens_a_second]).toEqual([6, 64, 4, 135.5])
     // the second read is after the edit
     let read = 0
     const faked = globalThis.fetch, warnings = [{ key: "targets", message: "Test other languages too." }]

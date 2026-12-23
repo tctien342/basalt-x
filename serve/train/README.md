@@ -37,6 +37,8 @@ nested as the trainer reads them; requests may write `early_stop.patience` for `
   a missing version is refused, and so are targets or a rank other than the version was trained with (the trainer could not load it); a
   version whose report does not say is left to the trainer. Another alpha is accepted: it rescales what the version learned. A value that stays as it
   was is not checked again, so a stored job keeps what it has. A run that has begun keeps its settings until it is stopped.
+- `start`, `queue` and a `resume` that begins a new run check all the settings again (400, the same `errors`), before anything is queued and the
+  engine asked to sleep; so does `check`. A run that goes on from its checkpoint is not checked. A version that a queued run starts from cannot be deleted.
 - `plan` (also in the job detail): `{parts, steps, tokens, seconds, tok_s, warnings:[{key, message}]}`. Steps assume batches 88 % full (the
   two real runs of 2026-12-22 had 87 and 88 %), the time the speed measured last; checks, pauses and the test are not in it. It warns about a warm-up,
   check or save interval that is not shorter than the run, `lm_head`, a batch larger than any run here has finished with, and a longest example that is

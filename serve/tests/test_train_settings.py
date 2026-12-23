@@ -202,6 +202,51 @@ class Jobs(Base):
                 self.center.edit(ident, {"config": {"rank": 8}})
         self.center.act(ident, "stop")
 
+    def test_a_new_run_is_checked_again_before_the_engine_sleeps(self):
+        ident = self.job(max_steps=2)
+        self.center.act(ident, "start")
+        self.wait_state(ident, "done")
+        report = self.center.store.folder(ident) / "versions" / "v1" / "report.json"
+        report.write_text(json.dumps({**json.loads(report.read_text()), "config": {"targets": ["gdn"], "rank": 8}}))
+        slept, good = self.engine.sleeps, self.get(ident)["config"]
+        # saved before the check, a version deleted since, a value that is no longer accepted
+        for change, keys in (({"init_from": "v1"}, {"rank", "targets"}), ({"init_from": "v5"}, {"init_from"}), ({"max_len": 8192}, {"max_len"}),
+                             ({"targets": ["old"]}, {"targets"})):
+            self.center.store.update(ident, config={**good, **change})
+            for verb in ("start", "queue"):
+                status, got = self.request("POST", f"/v1/train/jobs/{ident}/{verb}", {})
+                self.assertEqual((status, set(got["errors"])), (400, keys), (change, verb))
+            self.assertEqual(self.request("POST", f"/v1/train/jobs/{ident}/check", {"config": {}})[0], 400)
+        # paused before it ever ran: a resume begins a new run
+        self.center.store.update(ident, state="paused", hold="user", run={"started": False}, config={**good, "init_from": "v5"})
+        self.assertEqual(self.request("POST", f"/v1/train/jobs/{ident}/resume", {})[0], 400)
+        self.assertEqual((self.get(ident)["state"], self.center.store.queue(), self.engine.sleeps), ("paused", [], slept))
+
+    def test_a_paused_run_goes_on_without_the_check(self):
+        type(self).fake, before = {"step_s": 0.05}, self.fake
+        self.addCleanup(setattr, type(self), "fake", before)
+        ident = self.job(max_steps=30)
+        self.center.act(ident, "start")
+        self.wait_step(ident)
+        self.center.act(ident, "pause")
+        self.wait_state(ident, "paused")
+        self.center.store.update(ident, config={**self.get(ident)["config"], "init_from": "v5"})     # its version is gone: not needed any more
+        self.assertEqual(self.request("POST", f"/v1/train/jobs/{ident}/resume", {})[0], 200)
+        self.wait_state(ident, "running", "done")
+        self.wait_state(ident, "done")
+
+    def test_the_version_of_a_queued_run_stays(self):
+        ident = self.job(max_steps=2)
+        self.center.act(ident, "start")
+        self.wait_state(ident, "done")
+        self.center.edit(ident, {"config": {"init_from": "v1"}})
+        with mock.patch.object(self.center.runner, "last_user", self.center.clock() + 3600):
+            self.center.act(ident, "queue")
+            with self.assertRaises(Conflict):
+                self.center.version(ident, 1, "delete")
+            self.center.act(ident, "unqueue")
+            self.center.version(ident, 1, "delete")
+
     def test_the_engines_cap_with_the_base_models_adapters(self):
         lib = Library(96, {"multi": {"kind": "lora", "status": "live", "targets": "lm_head×1, q_proj×12", "rank": 16}})
         ident = self.job()

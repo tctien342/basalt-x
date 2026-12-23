@@ -13,6 +13,7 @@ export const DEFAULTS = {
     { key: "rank", group: "common", type: "int", min: 1, max: 64, label: "Rank", help: "Size of the change.", default: 16 },
     { key: "lr", group: "common", type: "number", min: 1e-7, max: 0.01, label: "Learning rate", help: "Step size.", default: 0.0001 },
     { key: "early_stop.patience", group: "advanced", type: "int", min: 0, max: 100, label: "Stop early after", help: "Checks.", default: 5 },
+    { key: "init_from", group: "other", type: "version", label: "Start from version", help: "Null is the base model.", default: null },
     { key: "schedule", group: "other", type: "choice", label: "Schedule", help: "Falls.", default: "cosine", choices: [{ value: "cosine", label: "Cosine" }] },
   ],
 }

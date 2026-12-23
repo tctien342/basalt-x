@@ -113,22 +113,23 @@ export const isActive = (state: string): boolean => state === "preparing" || sta
 export const isSetup = (job: { state: string; versions: number | unknown[] }): boolean =>
   (job.state === "draft" || job.state === "preparing" || job.state === "ready") && !(Array.isArray(job.versions) ? job.versions.length : job.versions)
 
+/** Its settings can be changed for its next run: it is not running, waiting or paused. */
+export const canSetUp = (state: string): boolean => ["draft", "preparing", "ready", "done", "stopped", "failed"].includes(state)
+
 export type Verb = "start" | "pause" | "resume" | "stop" | "queue" | "unqueue" | "duplicate" | "delete"
 export const VERB_WORDS: Record<Verb, string> = {
   start: "Start now", pause: "Pause", resume: "Resume", stop: "Stop", queue: "Queue for tonight", unqueue: "Remove from queue", duplicate: "Duplicate", delete: "Delete job",
 }
-/** What can be done with a job in its state, the main action first. */
+/** What can be done at once with a job in its state, the main action first. A new run starts from its setup instead. */
 export function verbsOf(state: string, mode?: string | null): Verb[] {
   if (startingSoon(state, mode)) return ["unqueue", "duplicate"]
   switch (state) {
     case "draft": case "preparing": return ["delete"]
-    case "ready": return ["start", "queue", "duplicate", "delete"]
     case "queued": return ["start", "unqueue", "duplicate"]
     case "running": case "evaluating": return ["pause", "stop"]
     case "pausing": return ["stop"]
     case "paused": return ["resume", "stop"]
-    case "done": return ["duplicate", "delete"]
-    case "stopped": case "failed": return ["start", "queue", "duplicate", "delete"]
+    case "ready": case "done": case "stopped": case "failed": return ["duplicate", "delete"]
     default: return []
   }
 }

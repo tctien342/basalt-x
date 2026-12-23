@@ -1,19 +1,20 @@
 /** The versions a job made, and for one of them the test report and what to do with it. */
 import { useState } from "react"
+import { useNavigate } from "react-router"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Badge } from "@/components/ui/badge"
 import { Button } from "@/components/ui/button"
 import { Legend, Meter } from "@/components/ui/meter"
-import { Confirm, Modal } from "@/components/ui/overlay"
+import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
 import { errorText } from "@/features/models/domain"
 import { ago, int, isNum, percent } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
-import { isActive, loss, originText, partsText, settingsText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
+import { canSetUp, isActive, loss, originText, partsText, settingsText, when, type JobDetail, type Judge, type Report, type Version } from "./domain"
 
 export function Versions({ job, refresh }: { job: JobDetail; refresh(): void }) {
   const [picked, setPicked] = useState<number | null>(null)
@@ -33,7 +34,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
   const older = v < (job.versions.find((x) => x.adapter_state)?.v ?? 0)      // than the one the library holds
   const feed = usePoll(`train-report-${job.id}-${v}`, async () => (await api.train.report(job.id, v)) as Report, { intervalMs: () => 15_000 })
   const report = feed.data ?? version.report
-  const [busy, setBusy] = useState(false), [asking, setAsking] = useState<"rollback" | "delete" | null>(null), [going, setGoing] = useState(false)
+  const [busy, setBusy] = useState(false), [asking, setAsking] = useState<"rollback" | "delete" | null>(null), navigate = useNavigate()
   const act = async (verb: "publish" | "rollback" | "delete", said: string) => {
     await api.train.version(job.id, v, verb)
     toast(said)
@@ -53,7 +54,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
         </p>
         {!state && !job.adapter ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Publish as testing adapter</Button> : null}
         {!state && job.adapter && !older ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Update the adapter to this</Button> : null}
-        <Button size="sm" disabled={locked} onClick={() => setGoing(true)}>Continue training from here</Button>
+        <Button size="sm" disabled={!canSetUp(job.state) || job.state === "preparing"} onClick={() => void navigate(`?step=settings&from=v${v}`)}>Go on from v{v}</Button>
         {!state && older ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
         {state ? null : <Button size="sm" variant="ghost" disabled={locked} onClick={() => setAsking("delete")}>Delete version</Button>}
       </div>
@@ -65,30 +66,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
         description={`The adapter ${job.adapter} goes back to this version's weights. The newer version is kept here.`} onConfirm={() => act("rollback", `Rolling the adapter back to version ${v}`)} /> : null}
       {asking === "delete" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Delete version ${v}?`} action="Delete version"
         description="Its weights and report are removed from this job." onConfirm={() => act("delete", `Deleted version ${v}`)} /> : null}
-      {going ? <Continue job={job} v={v} onClose={() => setGoing(false)} refresh={refresh} /> : null}
     </div>
-  )
-}
-
-/** Another run that starts from a version's weights, with the job's settings. */
-function Continue({ job, v, onClose, refresh }: { job: JobDetail; v: number; onClose(): void; refresh(): void }) {
-  const [busy, setBusy] = useState(false), [error, setError] = useState("")
-  const go = async (verb: "start" | "queue") => {
-    setBusy(true); setError("")
-    try {
-      await api.train.act(job.id, "edit", { config: { init_from: `v${v}` } })
-      await api.train.act(job.id, verb)
-      toast(verb === "start" ? `Training from version ${v} once the engine is idle` : `Queued a run from version ${v}`)
-      refresh(); onClose()
-    } catch (e) {
-      setError(errorText(e)); setBusy(false)
-    }
-  }
-  return (
-    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title={`Continue from version ${v}`} description="A new run starts from these weights, with the same data and settings, and ends in a new version."
-      footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button disabled={busy} onClick={() => void go("queue")}>Queue for tonight</Button><Button variant="primary" disabled={busy} onClick={() => void go("start")}>Start now</Button></>}>
-      {error ? <p role="alert" className="text-sm text-err">{error}</p> : null}
-    </Modal>
   )
 }
 

@@ -172,18 +172,18 @@ class TrainCenter:
         return {"rank_cap": max(1, int(lib.r_cap() // 2 - max(ranks.values(), default=0))),
                 "head": next((n for n, entry in stack.items() if "lm_head" in alias_modules(entry)), None)}
 
-    def _checked(self, spec, job: dict | None = None) -> dict:
+    def _checked(self, spec, job: dict | None = None, every: bool = False) -> dict:
         current = job["config"] if job else {}
         base = (spec.get("base") if isinstance(spec, dict) else None) or current.get("base")
         versions = {f"v{n}": (self._trained(d) or {}).get("config") for n, d in self.store.version_dirs(job["id"]).items()} if job else {}
-        return settings.check(spec, current, versions=versions, **self._engine_limits(base if isinstance(base, str) else None))
+        return settings.check(spec, current, versions=versions, every=every, **self._engine_limits(base if isinstance(base, str) else None))
 
     def try_config(self, ident: str, spec: dict) -> dict:
-        """The job's settings with those of `spec` over them, and what the run then comes to; nothing is kept."""
+        """The job's settings with those of `spec` over them, checked as before a start, and what the run then comes to; nothing is kept."""
         if set(spec) - {"config"}:
             raise st.Invalid({"body": "config"})
         job = self._job(ident)
-        config = self._checked(spec.get("config"), job)
+        config = self._checked(spec.get("config"), job, every=True)
         return {"config": config, "plan": self._plan(config, job["data"])}
 
     @staticmethod
@@ -277,6 +277,8 @@ class TrainCenter:
 
     def _enqueue(self, job: dict, mode: str, first: bool) -> None:
         fresh = {"run": {"started": False}, "stage": "train", "progress": {}} if job["state"] in ENDED else {}
+        if fresh or not job["run"]["started"]:      # a new run; one that goes on from its checkpoint keeps what it has
+            self._checked({}, job, every=True)
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
             self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
             return
@@ -669,6 +671,8 @@ class TrainCenter:
                 raise Conflict("stop the job first")
             if entry and entry["source"].get("version") == v:
                 raise Conflict("this version is the one in the library")
+            if job["state"] == "queued" and job["config"]["init_from"] == f"v{v}":
+                raise Conflict("the queued run starts from this version: take the job out of the queue first")
             folder = self.store.version_dirs(ident).get(v)
             if folder is None:
                 raise KeyError(f"no version v{v}")

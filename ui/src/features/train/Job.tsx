@@ -1,7 +1,7 @@
-/** One job: how the run goes, what it learned from, and its versions. A job not started yet shows the setup instead. */
-import { useRef, useState } from "react"
-import { Link } from "react-router"
-import { IconArrowLeft, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconSchool } from "@tabler/icons-react"
+/** One job: how the run goes, what it learned from, and its versions. A job not started yet, or one being set up for another run (`?step=`), shows the setup instead. */
+import { useEffect, useRef, useState } from "react"
+import { Link, useNavigate, useSearchParams } from "react-router"
+import { IconArrowLeft, IconPlayerPause, IconPlayerPlay, IconPlayerStop, IconRefresh, IconSchool } from "@tabler/icons-react"
 
 import { api } from "@/api/client"
 import { Page } from "@/app/page"
@@ -14,7 +14,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { gib, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { DataSummary, JobState, Rows, useAct, useOverview } from "./bits"
-import { curve, fromText, isActive, isSetup, jobDetail, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
+import { canSetUp, curve, fromText, isActive, isSetup, jobDetail, loss, partsText, timeLeft, VERB_WORDS, verbsOf, type JobDetail, type Verb } from "./domain"
 import { Unready } from "./List"
 import { Setup } from "./Setup"
 import { Versions } from "./Versions"
@@ -28,7 +28,9 @@ export function TrainingRoute({ name }: { name: string }) {
   return <JobPage key={name} id={name} />
 }
 
-const Back = () => <Link to="/models/training" className="mb-3 inline-flex h-8 items-center gap-1.5 rounded-sm text-sm text-fg-2 hover:text-fg"><IconArrowLeft aria-hidden="true" className="size-4" />All training</Link>
+const Back = ({ job }: { job?: JobDetail }) => (
+  <Link to={job ? `/models/training/${encodeURIComponent(job.id)}` : "/models/training"} className="mb-3 inline-flex h-8 items-center gap-1.5 rounded-sm text-sm text-fg-2 hover:text-fg"><IconArrowLeft aria-hidden="true" className="size-4" />{job ? "Back to the job" : "All training"}</Link>
+)
 
 function JobPage({ id }: { id: string }) {
   const active = useRef(false)
@@ -38,6 +40,9 @@ function JobPage({ id }: { id: string }) {
     return got
   }, { intervalMs: () => (active.current ? 1000 : 4000) })
   const job = feed.data
+  // The setup is left when the run is on its way, else the finished job would open there.
+  const [search, setSearch] = useSearchParams(), asked = search.has("step"), over = asked && !!job && !canSetUp(job.state)
+  useEffect(() => { if (over) setSearch({}, { replace: true }) }, [over, setSearch])
 
   if (!job) {
     return (
@@ -49,7 +54,7 @@ function JobPage({ id }: { id: string }) {
       </Page>
     )
   }
-  if (isSetup(job)) return <SetupPage job={job} refresh={feed.refresh} />
+  if (isSetup(job) || (asked && canSetUp(job.state))) return <SetupPage job={job} refresh={feed.refresh} />
   return (
     <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Actions job={job} refresh={feed.refresh} />}>
       <Back />
@@ -69,10 +74,10 @@ function JobPage({ id }: { id: string }) {
 }
 
 function SetupPage({ job, refresh }: { job: JobDetail; refresh(): void }) {
-  const { act, busy } = useAct(refresh), [dropping, setDropping] = useState(false)
+  const { act, busy } = useAct(refresh), [dropping, setDropping] = useState(false), first = isSetup(job)
   return (
-    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={<Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button>}>
-      <Back />
+    <Page title={job.name} note={<JobState state={job.state} mode={job.mode} />} actions={first ? <Button variant="ghost" disabled={busy} onClick={() => setDropping(true)}>Delete job</Button> : null}>
+      <Back job={first ? undefined : job} />
       <Setup job={job} refresh={refresh} />
       {dropping ? <DeleteJob job={job} onClose={() => setDropping(false)} act={act} /> : null}
     </Page>
@@ -88,9 +93,10 @@ function DeleteJob({ job, onClose, act }: { job: JobDetail; onClose(): void; act
 }
 
 function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
-  const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null)
+  const { act, busy } = useAct(refresh), [asking, setAsking] = useState<"stop" | "delete" | null>(null), navigate = useNavigate()
   return (
     <>
+      {canSetUp(job.state) && job.state !== "preparing" ? <Button variant="primary" onClick={() => void navigate("?step=settings&from=base")}><IconRefresh />Train again</Button> : null}
       {verbsOf(job.state, job.mode).map((verb, i) => {
         const Icon = ICONS[verb]
         return (
@@ -101,7 +107,7 @@ function Actions({ job, refresh }: { job: JobDetail; refresh(): void }) {
         )
       })}
       {asking === "stop" ? <Confirm open onOpenChange={(o) => { if (!o) setAsking(null) }} title={`Stop ${job.name}?`} action="Stop training"
-        description="It ends here. The best version so far is kept, and the job can be started again from its last checkpoint."
+        description="It ends here. The best version so far is kept, and another run can go on from it."
         onConfirm={async () => { await act(job, "stop") }} /> : null}
       {asking === "delete" ? <DeleteJob job={job} onClose={() => setAsking(null)} act={act} /> : null}
     </>

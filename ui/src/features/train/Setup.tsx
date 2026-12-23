@@ -1,4 +1,5 @@
-/** A new training in five steps: goal, data, test set, settings, review. The job is kept on the server from step one. */
+/** A training run in five steps: goal, data, test set, settings, review. The job is kept on the server from step one, and its next runs
+ * are set up here too: `?from=vN` or `?from=base` picks what the settings step starts from. */
 import { useState, type FormEvent, type ReactNode } from "react"
 import { useNavigate, useSearchParams } from "react-router"
 import { IconChevronRight } from "@tabler/icons-react"
@@ -6,7 +7,7 @@ import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Button } from "@/components/ui/button"
-import { Field, Input, Textarea } from "@/components/ui/fields"
+import { Field, Input, Select, Textarea } from "@/components/ui/fields"
 import { ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText } from "@/features/models/domain"
 import { int, tokens } from "@/lib/format"
@@ -14,7 +15,7 @@ import { usePoll } from "@/lib/usePoll"
 import { JobState, useAct, useOverview } from "./bits"
 import { DataStep } from "./DataStep"
 import {
-  changesOf, fieldErrors, flatConfig, fromText, partsText, planText, promptText, settingsText,
+  canSetUp, changesOf, fieldErrors, flatConfig, fromText, loss, partsText, planText, promptText, settingsText,
   type Defaults, type JobDetail, type Plan, type Setting, type TrainConfig,
 } from "./domain"
 import { TestStep } from "./TestStep"
@@ -46,7 +47,7 @@ export function Setup({ job, refresh }: { job: JobDetail | null; refresh(): void
       {step === "goal" ? <Goal key={job?.id ?? "new"} job={job} refresh={refresh} /> : null}
       {job && step === "data" ? <DataStep key={job.id} job={job} refresh={refresh} next={() => go("test")} /> : null}
       {job && step === "test" ? <TestStep key={job.id} job={job} refresh={refresh} next={() => go("settings")} /> : null}
-      {job && step === "settings" ? <Settings key={job.id} job={job} refresh={refresh} next={() => go("review")} /> : null}
+      {job && step === "settings" ? <Settings key={job.id} job={job} from={search.get("from")} refresh={refresh} next={() => go("review")} /> : null}
       {job && step === "review" ? <Review job={job} refresh={refresh} go={go} /> : null}
     </div>
   )
@@ -107,16 +108,21 @@ export function PlanView({ plan }: { plan: Plan | null | undefined }) {
   )
 }
 
-function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
+function Settings({ job, from, refresh, next }: { job: JobDetail; from: string | null; refresh(): void; next(): void }) {
   const defaults = useDefaults()
   const [typed, setTyped] = useState<Record<string, string>>({}), [targets, setTargets] = useState<string[] | null>(null)
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
-  const saved = flatConfig(settled(job, defaults.data)), picked = targets ?? (saved.targets as string[] | undefined) ?? []
-  const changes = changesOf(saved, typed, targets), dirty = Object.keys(changes).length > 0
+  const [asked] = useState(from === "base" ? null : from ?? undefined), [start, setStart] = useState(asked)      // undefined: as saved
+  const saved = flatConfig(settled(job, defaults.data)), begin = (start === undefined ? saved.init_from : start) as string | null
+  // The trainer loads a version only into the parts and the rank it was trained with: those two are not a choice then.
+  const version = job.versions.find((v) => `v${v.v}` === begin), was = version?.trained?.config, fixed = was?.rank != null && was.targets ? { rank: String(was.rank), targets: was.targets } : null
+  const picked = fixed?.targets ?? targets ?? (saved.targets as string[] | undefined) ?? []
+  const changes = { ...changesOf(saved, fixed ? { ...typed, rank: fixed.rank } : typed, fixed?.targets ?? targets), ...(begin !== (saved.init_from ?? null) ? { init_from: begin } : {}) }
+  const dirty = Object.keys(changes).length > 0
   // The server knows the ranges, what fits together and how long it takes: it is asked with every change.
   const tried = usePoll(`train-check-${job.id}`, async () => (await api.train.act(job.id, "check", { config: changes })) as { plan?: Plan },
     { key: JSON.stringify([job.updated, changes]), intervalMs: 600_000, active: !!defaults.data })
-  const { saved: leave, dialog } = useUnsaved(dirty)
+  const { saved: leave, dialog } = useUnsaved(dirty && (start !== asked || targets !== null || Object.keys(typed).length > 0))
   if (!defaults.data) {
     return <Panel title="Settings">{defaults.error ? <ErrorNote action={<Button size="sm" onClick={defaults.refresh}>Retry</Button>}>The defaults could not be read: {errorText(defaults.error)}</ErrorNote> : <Skeleton className="h-40" />}</Panel>
   }
@@ -133,11 +139,13 @@ function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; nex
       setBusy(false)
     }
   }
+  const hint = (s: Setting) => s.key === "rank" && fixed ? `Fixed at ${fixed.rank}: version ${version!.v} was trained with it.`
+    : saved[s.key] === s.default && !(s.key in changes) ? s.help : `${s.help} Default ${String(s.default)}.`
   const fields = (group: Setting["group"]) => (
     <div className="grid gap-4 sm:grid-cols-2">
       {described.filter((s) => s.group === group).map((s) => (
-        <Field key={s.key} label={s.label} error={errors[s.key] && errors[s.key][0].toUpperCase() + errors[s.key].slice(1)} hint={saved[s.key] === s.default && !(s.key in changes) ? s.help : `${s.help} Default ${String(s.default)}.`}>
-          {(c) => <Input {...c} inputMode="decimal" className="num w-40" value={typed[s.key] ?? String(saved[s.key] ?? "")} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
+        <Field key={s.key} label={s.label} error={errors[s.key] && errors[s.key][0].toUpperCase() + errors[s.key].slice(1)} hint={hint(s)}>
+          {(c) => <Input {...c} inputMode="decimal" className="num w-40" disabled={s.key === "rank" && !!fixed} value={(s.key === "rank" && fixed?.rank) || (typed[s.key] ?? String(saved[s.key] ?? ""))} onChange={(e) => { setTyped({ ...typed, [s.key]: e.target.value }); setRefused({}) }} />}
         </Field>
       ))}
     </div>
@@ -145,8 +153,21 @@ function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; nex
   return (
     <Panel title="Settings" note="The defaults are a sound start">
       <form onSubmit={(e) => { e.preventDefault(); if (!wrong && !busy) void save() }} className="flex flex-col gap-4">
+        {job.versions.length || begin ? (
+          <Field label="Start from" className="border-b border-line pb-4" error={errors.init_from && errors.init_from[0].toUpperCase() + errors.init_from.slice(1)}
+            hint={!begin ? "A new adapter. Or go on from the weights of a version." : fixed ? "It goes on from these weights. Another alpha than before rescales what it learned."
+              : "Its report does not say what it was trained with: keep the parts and the rank it had."}>
+            {(c) => (
+              <Select {...c} value={begin ?? ""} onChange={(e) => { setStart(e.target.value || null); setRefused({}) }}>
+                <option value="">The base model</option>
+                {job.versions.map((v) => <option key={v.v} value={`v${v.v}`}>Version {v.v}{v.eval_loss != null ? `, eval loss ${loss(v.eval_loss)}` : ""}</option>)}
+                {begin && !version ? <option value={begin}>{begin}, deleted</option> : null}
+              </Select>
+            )}
+          </Field>
+        ) : null}
         {parts ? (
-          <fieldset className="min-w-0">
+          <fieldset className="min-w-0" disabled={!!fixed}>
             <legend className="text-sm font-medium text-fg-2">{parts.label}</legend>
             <div className="mt-1 grid gap-x-4 sm:grid-cols-2">
               {(parts.choices ?? []).map((c) => (
@@ -156,6 +177,7 @@ function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; nex
                 </label>
               ))}
             </div>
+            {fixed ? <p className="text-sm text-fg-3">Fixed: version {version!.v} was trained with these parts.</p> : null}
             {errors.targets ? <p role="alert" className="text-sm text-err">{picked.length ? errors.targets : "Pick at least one part"}</p> : null}
           </fieldset>
         ) : null}
@@ -167,7 +189,7 @@ function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; nex
         {wrong ? null : <PlanView plan={tried.data?.plan ?? job.plan} />}
         {error ? <ErrorNote>{error}</ErrorNote> : null}
         <div className="flex justify-end gap-2">
-          {dirty ? <Button onClick={() => { setTyped({}); setTargets(null); setRefused({}); setError("") }}>Discard</Button> : null}
+          {dirty ? <Button onClick={() => { setTyped({}); setTargets(null); setStart(undefined); setRefused({}); setError("") }}>Discard</Button> : null}
           <Button type="submit" variant="primary" disabled={wrong || busy}>{dirty ? "Save and review" : "Next: review"}<IconChevronRight /></Button>
         </div>
       </form>
@@ -179,12 +201,13 @@ function Settings({ job, refresh, next }: { job: JobDetail; refresh(): void; nex
 function Review({ job, refresh, go }: { job: JobDetail; refresh(): void; go(step: Step): void }) {
   const overview = useOverview(), { act, busy } = useAct(refresh), cfg = job.config
   const rows = job.data?.rows ?? 0, prompts = (job.prompts ?? []).map(promptText).filter(Boolean).length
-  const night = overview.data?.window, ready = job.state === "ready"
+  const night = overview.data?.window, ready = canSetUp(job.state) && job.state !== "draft" && job.state !== "preparing" && !!job.data?.train
   const facts: [string, ReactNode, Step][] = [
     ["Name", job.name, "goal"],
     ["Goal", <span className="whitespace-pre-wrap">{job.about}</span>, "goal"],
     ["Data", rows ? `${int(rows)} rows, ${tokens(job.data?.tokens)} tokens${fromText(job.data) && `,${fromText(job.data)}`}` : "Not prepared yet", "data"],
     ["Test set", prompts ? `${int(prompts)} prompts` : "No prompts of its own", "test"],
+    ...(job.versions.length || cfg.init_from ? [["Starts from", cfg.init_from ? `Version ${cfg.init_from.slice(1)}` : "The base model", "settings"] as [string, ReactNode, Step]] : []),
     ["Trains", partsText(job.plan?.parts), "settings"],
     ["Settings", <span className="num inline-block first-letter:uppercase">{settingsText(cfg)}</span>, "settings"],
   ]

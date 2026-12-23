@@ -18,6 +18,7 @@ const SOURCES = [{ value: "hf", label: "Hugging Face" }, { value: "upload", labe
 
 export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
   const data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
+  const why = job.state === "stopped" || job.state === "failed" ? "" : job.why      // those say it of the last run
   const [picked, setPicked] = useState<Source | null>(null)
   const source: Source = picked ?? (prepared && data?.source && data.source !== "mix" ? data.source : "hf")
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
@@ -163,10 +164,10 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
         </div>
       </Panel>
 
-      {preparing || prepared || job.why ? (
+      {preparing || prepared || why ? (
         <Panel title="Prepared data" actions={preparing ? <Status tone="read" live className="text-sm">Preparing</Status> : null}>
           <div aria-live="polite" className="flex flex-col gap-3">
-            {job.why ? <p className={cn("text-sm [overflow-wrap:anywhere]", preparing ? "text-fg-2" : "text-err")}>{job.why}</p> : null}
+            {why ? <p className={cn("text-sm [overflow-wrap:anywhere]", preparing ? "text-fg-2" : "text-err")}>{why}</p> : null}
             {prepared && data ? (
               <>
                 <DataSummary data={data} />

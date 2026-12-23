@@ -1,6 +1,6 @@
 import { describe, expect, it } from "bun:test"
 
-import { asTurns, changesOf, curve, flatConfig, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, rowLines, settingsText, verbsOf } from "../domain"
+import { asTurns, canSetUp, changesOf, curve, flatConfig, guessMapping, isSetup, jobDetail, mappingReady, partsText, planText, rowLines, settingsText, verbsOf } from "../domain"
 import { CONFIG, PLAN } from "./fixtures"
 
 describe("training jobs", () => {
@@ -15,6 +15,8 @@ describe("training jobs", () => {
     expect(isSetup({ state: "stopped", versions: 0 })).toBe(false)
     expect(verbsOf("running")).toEqual(["pause", "stop"])
     expect(verbsOf("paused")[0]).toBe("resume")
+    expect(["ready", "done", "stopped", "failed"].flatMap((s) => verbsOf(s)).some((v) => v === "start" || v === "queue")).toBe(false)     // a new run goes through the setup
+    expect(["ready", "done", "failed", "queued", "running", "paused"].filter((s) => canSetUp(s))).toEqual(["ready", "done", "failed"])
     expect(verbsOf("queued", "night")[0]).toBe("start")
     expect(verbsOf("queued", "now")).toEqual(["unqueue", "duplicate"])      // already started: no second Start now
   })

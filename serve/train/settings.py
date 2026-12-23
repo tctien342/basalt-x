@@ -103,11 +103,12 @@ def _error(s: dict, value) -> str | None:
 
 
 def check(spec, current: dict | None = None, *, rank_cap: int | None = None, head: str | None = None,
-          versions: dict | None = None) -> dict:
+          versions: dict | None = None, every: bool = False) -> dict:
     """`spec` (dotted keys, or `early_stop` as an object) over `current`, else over the defaults; Invalid names every bad key.
-    What stays as it was is not checked again. `rank_cap`: the highest rank the engine can load beside the base model's
-    adapters; `head`: the one of those that changes lm_head already. `versions`: the job's, {"v1": the config it was trained with,
-    None when that is not known}; the trainer loads one (`init_from`) only into the same targets and rank."""
+    What stays as it was is not checked again, but with `every` (before a run) all of it is. `rank_cap`:
+    the highest rank the engine can load beside the base model's adapters; `head`: the one of those that changes lm_head already.
+    `versions`: the job's, {"v1": the config it was trained with, None when that is not known}; the trainer loads one (`init_from`)
+    only into the same targets and rank."""
     if spec is None:
         spec = {}
     if not isinstance(spec, dict):
@@ -117,6 +118,8 @@ def check(spec, current: dict | None = None, *, rank_cap: int | None = None, hea
         raise Invalid({"early_stop": "{patience, min_delta}: it watches the eval loss"})
     old = flat({**DEFAULT_CONFIG, **(current or {})})
     new = {k: v for k, v in flat(spec).items() if k not in old or v != old[k] or isinstance(v, bool)}
+    if every:
+        new = {**old, **new}
     errors = {}
     for key, value in new.items():
         why = _error(BY_KEY[key], value) if key in BY_KEY else "unknown setting"
@@ -134,7 +137,7 @@ def check(spec, current: dict | None = None, *, rank_cap: int | None = None, hea
         if head and "lm_head" in out["targets"] and "targets" in new:
             errors["targets"] = f"lm_head: the base model's adapter {head} changes it already, and only one can"
         start = out["init_from"]
-        if spec and start:                      # also when it stays: the run would end at its start, with the engine asleep
+        if (spec or every) and start:                      # also when it stays: the run would end at its start, with the engine asleep
             if start not in (versions or {}):
                 errors["init_from"] = f"there is no version {start}"
             elif versions[start]:

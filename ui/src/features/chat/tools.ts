@@ -760,7 +760,7 @@ const controlTraining: Run = async (a, { signal, approve }) => {
   const details = action === "start" || action === "queue" || action === "resume" ? runDetails(obj(found.data)) : []
   if (!(await approve({ what: `Training job ${name}: ${TRAIN_ACTIONS[action]}`, ...(details.length ? { details } : {}), path, body: {} }))) return DECLINED
   const r = await http(path, {}, signal)
-  return r.ok ? { ok: true, name, action, job: jobSlim(r.data) } : bad(r)
+  return r.ok ? { ok: true, name, action, job: jobSlim(r.data) } : badFields(r)
 }
 
 const changeSetting: Run = async (a, { signal, approve }) => {

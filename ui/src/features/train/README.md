@@ -6,9 +6,11 @@ the run, its loss, versions and reports). The server side is `serve/train`; a se
 
 - `domain.ts`: the server's shapes and everything without React (states and their actions, the settings in words, chart rows).
 - `List.tsx` jobs and queue, `Setup.tsx` + `DataStep.tsx` + `TestStep.tsx` the five steps, `Job.tsx` the run,
-  `Versions.tsx` test reports, publish, continue and roll back. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.
+  `Versions.tsx` test reports, publish and roll back. `bits.tsx` is shared, `unsaved.tsx` asks before typed text is left.
 - The settings step draws its fields from the server's list (`/v1/train/defaults`, `serve/train/settings.py`) and asks
   `jobs/ID/check` with every change for errors, warnings and the estimate; no range or formula is kept here. It saves only what changed.
+- *Train again* and *Go on from vN* open the same setup for a job's next run (`?step=settings&from=base|vN`). From a version, its parts and rank are
+  shown as fixed: the trainer can load it only into those. The page leaves the setup by itself once the run is queued.
 - Writes: only `/v1/train/...`. Publishing a version goes through the adapter library on the server, hidden while testing.
 - Related: the Hugging Face token is on the Engine page (`features/engine/token.tsx`); the chat can list, read and, after
   approval, start, pause, resume and queue jobs (`features/chat/tools.ts`), and read and change a job's settings
