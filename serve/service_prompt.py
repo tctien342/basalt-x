@@ -416,6 +416,44 @@ class ServicePrompt:
         except Exception as exc:
             print(f"[server] context: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
 
+    def prompt_blocks(self, alias: str) -> list[dict]:
+        """What a new chat of `alias` reads before the user's first message, from `prepare` itself: [{"name", "text",
+        "tokens"}] in the order of the prompt, which they make up without a gap. `name`: rules, alias, skill:<id>, skills,
+        preferences, tool, notes; "format" is what the chat template says between them."""
+        ctx = self.request_ctx
+        was = dict(ctx.__dict__)
+        try:
+            ctx.path, ctx.model, ctx.session, ctx.arrived = None, alias, None, time.time()
+            hello = [{"role": "user", "content": "Hello"}]
+            mini = self.mini_tools_on(None, None, {})
+            text = self.prepare(hello, None, {}, 1, mini=mini, warm="client")[0]
+            text = getattr(text, "body", None) or self.tok.decode(list(text))
+            parts, meta = dict(ctx.prepared.get("parts") or {}), self._alias_meta()
+        finally:
+            ctx.__dict__.clear()
+            ctx.__dict__.update(was)
+        lib, block = self._skills_library(), parts.pop("alias", "")
+        for item in skills_mod.normalize_attached(meta.get("skills")) if lib else ():
+            title = f"Third-party skill content: {(lib.get(item['id']) or {}).get('name') or item['id']}\n"
+            if item["force"] and title in block:
+                at = block.index(title)
+                nexts = [i for i in (block.find("\n\nThird-party skill content: ", at + 1), block.find("\n\nAlias skills served by", at + 1)) if i > 0]
+                parts[f"skill:{item['id']}"] = block[at:min(nexts, default=len(block))]
+        if "Alias skills served by" in block:
+            parts["skills"] = block[block.index("Alias skills served by"):]
+        firsts = [block.index(p) for n, p in parts.items() if (n == "skills" or n.startswith("skill:")) and p in block]
+        parts["alias"] = block[:min(firsts, default=len(block))].strip()
+        end = text.index("<|im_end|>") if "<|im_end|>" in text else len(text)
+        found = sorted((text.index(p, 0, end), n, p) for n, p in parts.items() if p and p in text[:end])
+        out, at = [], 0
+        for i, name, part in [*found, (end, "", "")]:
+            if text[at:i].strip():
+                out.append({"name": "format", "text": text[at:i].strip()})
+            if part and i >= at:
+                out.append({"name": name, "text": part})
+            at = max(at, i + len(part))
+        return [{**b, "tokens": len(self.tok.encode(b["text"], parse_special=True))} for b in out]
+
     def _block_mark(self, prompt, block: str, messages, tools, kwargs) -> int | None:
         """Where the global notes block starts in the prompt, for the engine's `mark=` (the state up to it is kept, so a
         changed block, which sits at the end of the merged system turn, still reads from there and not from the root): a
@@ -543,6 +581,9 @@ class ServicePrompt:
             alias = self._alias_block(prepared, catalogue=True)
             instructions, tool = mini_batch.helper(mini == "python", notes, self.request_context(),
                                                    bool(prepared.get("mini_skills")), prepared["mini_search"])
+            if warm == "client":                           # for prompt_blocks
+                prepared["parts"] = {"rules": instructions, "alias": alias, "preferences": preferences,
+                                     "tool": json.dumps(tool, ensure_ascii=False), "notes": prepared.get("notes_block", "")}
             if self.dialect.own_part_before:
                 own = "\n\n".join([instructions, *([ALIAS_FIRST, alias] if alias else []), *([preferences] if preferences else [])]).strip()
                 messages = [{"role": "system", "content": own, "own_part": True}, *messages]

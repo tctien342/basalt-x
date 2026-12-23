@@ -18,6 +18,7 @@ import {
   copyOf, defaultStrengths, draftBody, draftOf, errorText, inUse, localChecks, MAX_FORCED_BYTES, MAX_INSTRUCTIONS, protectedSentence,
   sameDraft, sectionOf, shortRev, shownWeight, tableBytes, targetsSummary, testingAmong, weightText, type Adapter, type AliasesData, type AliasRow, type Draft, type Section, type Skill,
 } from "./domain"
+import { PromptBlocks } from "./PromptBlocks"
 import { AddSkillSheet } from "./Skills"
 import { Strength } from "./Strength"
 import { TryIt } from "./TryIt"
@@ -88,6 +89,7 @@ function ReadOnly({ row, data }: { row: AliasRow; data: AliasesData }) {
             ))}
           </dl>
         </Panel>
+        {row.served ? <div className="mt-4"><PromptBlocks name={row.name} stamp={JSON.stringify(row)} /></div> : null}
       </Columns>
     </Page>
   )
@@ -237,6 +239,7 @@ function Form({ row, saved, isNew = false, canGenerate = false, data, adapters, 
           </Panel>
 
           <SkillsSection draft={draft} skills={skills} set={set} setDraft={setEdited} saved={saved} onLibrary={onSaved} errors={errors} warnings={warnings} />
+          {row?.served ? <PromptBlocks name={row.name} stamp={JSON.stringify(row)} skills={skills} /> : null}
 
           {/* It follows the window only while there is something to save; then, on a phone, it keeps clear of the chat button. */}
           <div className={cn("flex flex-wrap items-center gap-x-3 gap-y-2 hud hud-solid px-4 py-2.5", dirty || isNew ? "sticky bottom-0 z-10 border-line-strong shadow-float max-md:pr-16" : "border-line")}>
@@ -303,6 +306,7 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
   const attached = draft.skills, of = (id: string) => skills?.find((s) => s.id === id)
   const rest = (skills ?? []).filter((s) => !attached.some((x) => x.id === s.id))
   const forced = attached.filter((x) => x.force).reduce((n, x) => n + (of(x.id)?.skill_md_bytes ?? 0), 0)
+  const tokens = attached.filter((x) => x.force).reduce((n, x) => n + (of(x.id)?.tokens ?? 0), 0)
   return (
     <Panel title="Skills" note="Read by the model when it needs them">
       {attached.length === 0 ? <p className="text-sm text-fg-3">No skills attached.</p> : (
@@ -311,7 +315,7 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
             const s = of(x.id), label = s?.name || x.id
             return (
               <li key={x.id} className="grid grid-cols-[minmax(0,1fr)_auto] items-center gap-x-4 gap-y-1 py-2 first:pt-0 sm:grid-cols-[minmax(0,1fr)_auto_auto]">
-                <span className="min-w-0"><span className="font-medium [overflow-wrap:anywhere]">{label}</span><span className="num block text-sm text-fg-3">{s ? `SKILL.md ${bytes(s.skill_md_bytes)}` : skills ? "Not in the library" : "Reading the library…"}</span></span>
+                <span className="min-w-0"><span className="font-medium [overflow-wrap:anywhere]">{label}</span><span className="num block text-sm text-fg-3">{s ? `SKILL.md ${s.tokens ? `${int(s.tokens)} tokens` : bytes(s.skill_md_bytes)}` : skills ? "Not in the library" : "Reading the library…"}</span></span>
                 <label className="flex items-center gap-2 text-sm max-sm:order-last max-sm:col-span-2"><Switch label={`Always load ${label}`} checked={x.force} onCheckedChange={(force) => set({ skills: attached.map((y) => (y.id === x.id ? { ...y, force } : y)) })} />Always load</label>
                 <IconButton label={`Detach ${label}`} size="sm" onClick={() => set({ skills: attached.filter((y) => y.id !== x.id) })}><IconX /></IconButton>
               </li>
@@ -319,7 +323,7 @@ function SkillsSection({ draft, saved, skills, set, setDraft, onLibrary, errors,
           })}
         </ul>
       )}
-      {forced ? <p className={cn("num mt-2 text-sm", forced > MAX_FORCED_BYTES ? "text-err" : "text-fg-3")}>Always loaded: {bytes(forced)} of {bytes(MAX_FORCED_BYTES)} allowed.</p> : null}
+      {forced ? <p className={cn("num mt-2 text-sm", forced > MAX_FORCED_BYTES ? "text-err" : "text-fg-3")}>Always in the prompt: {int(tokens)} tokens on every request ({bytes(forced)} of {bytes(MAX_FORCED_BYTES)} allowed).</p> : null}
       <div className="mt-3 flex flex-wrap gap-2">
         <Select aria-label="Attach a skill" className="min-w-0 max-sm:w-full sm:max-w-88" disabled={!rest.length} value="" onChange={(e) => { if (e.target.value) set({ skills: [...attached, { id: e.target.value, force: false }] }) }}>
           <option value="">{!skills ? "Reading the skills library…" : rest.length ? "Attach a skill…" : "No other skill in the library"}</option>

@@ -728,7 +728,7 @@ class AliasFields(unittest.TestCase):
 
     def test_library_users_listing(self):
         self.lib.create_alias({**self.base_spec, "skills": ["alpha"]})
-        svc = mock.Mock(skills=self.skills, lora_library=self.lib)
+        svc = mock.Mock(skills=self.skills, lora_library=self.lib, tok=mock.Mock(encode=list))
         code, data = skills_api.get(svc, "/v1/skills", {})
         self.assertEqual(code, 200)
         rows = {r["id"]: r for r in data["skills"]}
@@ -748,7 +748,7 @@ class AliasApi(unittest.TestCase):
             "skills/beta/SKILL.md": skill("beta", "Beta skill"),
         }, commit="a" * 40)
         self.lib = skills.SkillsLibrary(self.root, web=self.git.web)
-        self.svc = mock.Mock(skills=self.lib, lora_library=None)
+        self.svc = mock.Mock(skills=self.lib, lora_library=None, tok=mock.Mock(encode=list))
 
     def test_routes(self):
         code, data = skills_api.get(self.svc, "/v1/skills", {})

@@ -16,6 +16,7 @@ from __future__ import annotations
 from serve.skills import FetchError, Refused, short_description
 
 PREFIX = "/v1/skills"
+_TOKENS: dict[tuple, int] = {}             # (library, skill, commit) -> the tokens of its SKILL.md: the page asks every 10 s
 OWN_WHAT = "the skills library can be changed"
 
 
@@ -52,7 +53,14 @@ def _users(svc, ident: str) -> list[str]:
 
 
 def _entry(lib, svc, e: dict) -> dict:
-    return {**e, "users": _users(svc, e.get("id"))}
+    """An entry with the aliases that use it and `tokens`: what an alias that has it always in the prompt reads each time."""
+    key = (str(lib.root), e.get("id"), (e.get("source") or {}).get("commit"))
+    if key not in _TOKENS:
+        try:
+            _TOKENS[key] = len(svc.tok.encode(lib.force_text(e["id"])))
+        except (OSError, Refused):
+            return {**e, "users": _users(svc, e.get("id")), "tokens": None}
+    return {**e, "users": _users(svc, e.get("id")), "tokens": _TOKENS[key]}
 
 
 def get(svc, path: str, query: dict) -> tuple[int, dict]:

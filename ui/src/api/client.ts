@@ -127,6 +127,8 @@ export interface Api {
     add(body: Partial<Record<"repo" | "id" | "revision" | "subfolder" | "file" | "alias", string>> & { strength?: number; bits?: number }): Promise<LoraOperationResponse>
     /** POST /v1/lora/<id>/(update|load|unload|set|remove). `set` answers {id, strength, about, aliases}, or with other bits an operation, as the rest do. */
     adapter(id: string, verb: "update" | "load" | "unload" | "set" | "remove", body?: Record<string, unknown>): Promise<LoraOperationResponse>
+    /** What a new chat of the alias reads before the first message, block by block. */
+    prompt(name: string): Promise<{ blocks: { name: string; text: string; tokens: number }[] }>
     /** GET /v1/lora/aliases. */
     aliases(): Promise<LoraAliasesResponse>
     /** POST /v1/lora/aliases/validate — `creating` checks a new name as a create. */
@@ -445,6 +447,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       check: () => post<LoraOperationResponse>(url.lora.check()),
       add: (body) => post<LoraOperationResponse>(url.lora.add(), body),
       adapter: (id, verb, body) => post<LoraOperationResponse>(url.lora.adapter(id, verb), body),
+      prompt: (name) => get<{ blocks: { name: string; text: string; tokens: number }[] }>(url.lora.prompt(name)),
       aliases: () => get<LoraAliasesResponse>(url.lora.aliases()),
       validate: (body) => post<AliasValidation>(url.lora.aliasValidate(), body),
       createAlias: (body) => post<{ alias?: LoraAliasRow }>(url.lora.alias(), body),

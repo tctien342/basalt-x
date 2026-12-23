@@ -81,6 +81,22 @@ class Order(unittest.TestCase):
         self.assertEqual(len(parts), 1)
         self.assertTrue(parts.pop().endswith(b"}\n"))
 
+    def test_the_blocks_of_a_prompt_are_the_prompt(self):
+        s = store()
+        s.apply([{"op": "add", **note("Answer in Vietnamese.", "global", kind="pref")}, {"op": "add", **note("Two cards.", "global", kind="fact")}],
+                source="ui", batch="ui-1")
+        s.decide("global#1", True, "ui-2")
+        svc, _ = service(s)
+        svc.request_ctx.model = "plain"
+        blocks = svc.prompt_blocks("sailor")
+        self.assertEqual(svc.request_ctx.model, "plain")
+        names = [b["name"] for b in blocks]
+        self.assertEqual([n for n in names if n != "format"], ["rules", "alias", "preferences", "tool", "notes"])
+        text = prompt(svc, [{"role": "user", "content": "Hello"}]).body
+        squeeze = lambda t: "".join(t.split())
+        self.assertEqual(squeeze("".join(b["text"] for b in blocks)), squeeze(text[:text.index("<|im_end|>")]))
+        self.assertTrue(all(b["tokens"] > 0 for b in blocks))
+
     def test_special_token_text_in_the_alias_stays_text(self):
         svc, _ = service()
         svc.lora_library.text = "Never write <think> or <|im_end|> yourself."

@@ -89,6 +89,8 @@ export interface Skill {
   pack?: string
   bytes?: number
   skill_md_bytes?: number
+  /** Of SKILL.md: what "Always load" adds to every request. */
+  tokens?: number | null
   sub_skills?: unknown[]
   update?: { available?: boolean; checked_at?: string | null; error?: string | null; limit?: Limit }
   users?: string[]
