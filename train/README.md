@@ -57,7 +57,7 @@ times a second). The trainer writes `state.json` (atomically), `metrics.jsonl`, 
 ## Rules worth knowing
 
 - Learned tokens: what the model writes in assistant turns, end-of-turn token included. Without `reasoning_content` in a conversation the empty thinking
-  block belongs to the prompt, as in a request with thinking off. A row that spells out a control token is refused, never tokenized as one.
+  block belongs to the prompt, as in a request with thinking off. A row with thoughts can say the `"reasoning_effort"` they were written at. A row that spells out a control token is refused, never tokenized as one.
 - A micro-batch is rows of similar length padded on the right, at most `batch_tokens` positions. Rows never share a sequence, so nothing leaks between them.
 - One row is never divided between the cards: a micro-batch of one long row leaves a card without dense work.
 - QSA picks blocks by an argmax: no gradient goes through the choice (as in transformers); below 2,048 tokens every block is picked.

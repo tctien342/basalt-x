@@ -35,7 +35,8 @@ class Chat:
 
     def encode(self, row: dict) -> tuple[list[int], list[bool]]:
         """(token ids, whether each token is one to learn). Learned: what the model writes in an assistant turn, up to and with its
-        end-of-turn token. A conversation without `reasoning_content` is one with thinking off: the empty thinking block is prompt."""
+        end-of-turn token. A conversation without `reasoning_content` is one with thinking off: the empty thinking block is prompt.
+        `reasoning_effort` (low, medium, high): the effort that a conversation with thoughts was asked for, which the template says in the prompt."""
         messages = row.get("messages")
         if not isinstance(messages, list) or not messages or not all(isinstance(m, dict) for m in messages):
             raise RowError("no messages")
@@ -46,7 +47,7 @@ class Chat:
                 if text is not None and not isinstance(text, str):
                     raise RowError("content that is not text")
         thinks = any((m.get("reasoning_content") or "").strip() for m in messages if m.get("role") == "assistant")
-        options = {} if thinks else {"enable_thinking": False}
+        options = {"enable_thinking": False} if not thinks else {"reasoning_effort": row["reasoning_effort"]} if row.get("reasoning_effort") else {}
         try:
             whole = self.template.render(messages, row.get("tools"), add_generation_prompt=False, **options)
             spans = []
