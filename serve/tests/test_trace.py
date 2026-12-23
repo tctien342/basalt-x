@@ -75,7 +75,7 @@ class ProcessTrace(unittest.TestCase):
         e.prompt_q = queue.Queue()
         e.slot_q = []
         e.trace_q = queue.Queue()
-        e.cache_q = queue.Queue()
+        e.cache_q, e.lora_q, e.set_q = queue.Queue(), queue.Queue(), queue.Queue()
         e.trace_lock = threading.Lock()
         e.wlock = threading.Lock()
         self.writes = []
@@ -275,7 +275,7 @@ class ProcessStdinLock(unittest.TestCase):
         e.prompt_q = queue.Queue()
         e.slot_q = []
         e.trace_q = queue.Queue()
-        e.cache_q = queue.Queue()
+        e.cache_q, e.lora_q, e.set_q = queue.Queue(), queue.Queue(), queue.Queue()
         e.trace_lock = threading.Lock()
         e.prompt_lock = threading.Lock()
         e.wlock = threading.Lock()
