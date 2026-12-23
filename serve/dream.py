@@ -386,7 +386,7 @@ class Dream:
             self.run_step(s, run_id, "duplicates", "duplicates",
                           self.cut(pairs, pair_view, lambda p: [p[0]["id"], p[1]["id"]]))
         else:
-            self.skip(s, "duplicates", "no cross-category pairs")
+            self.skip(s, "duplicates", "found no similar notes in different categories")
         live = self.store.dump()
         with closing(self.store._db()) as db:
             about = dict(db.execute("SELECT slug, about FROM categories"))

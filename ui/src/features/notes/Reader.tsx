@@ -8,7 +8,7 @@ import { Button } from "@/components/ui/button"
 import { Field, Input } from "@/components/ui/fields"
 import { Modal } from "@/components/ui/overlay"
 import { ErrorNote } from "@/components/ui/panel"
-import { ago, int } from "@/lib/format"
+import { ago } from "@/lib/format"
 import { message } from "./data"
 import { Followed } from "./Follow"
 import { Chips, Marked, type Filter } from "./List"
@@ -55,7 +55,7 @@ export function Reader({ note: n, q, href, onFilter, onEdit, onDelete, onRestore
       <Followed note={n} onDecide={onDecide} />
       <p className="num mt-4 flex flex-wrap gap-x-4 text-sm text-fg-3" title={`Updated ${dateTime(n.updated)}`}>{facts.map((f) => <span key={f}>{f}</span>)}</p>
       {n.near?.id && noteNum(n.near.id) ? (
-        <p className="mt-2 text-sm text-fg-2">Similar to <Link className={link} to={href(n.near.id)}>{n.near.id}: {n.near.title}</Link> <span className="num text-fg-3">({int((n.near.score ?? 0) * 100)}% alike)</span></p>
+        <p className="mt-2 text-sm text-fg-2">Similar to <Link className={link} to={href(n.near.id)}>{n.near.id}: {n.near.title}</Link></p>
       ) : null}
       {isStale(n) ? <p className="mt-2 text-sm text-warn">No agent has used this note in {STALE_DAYS} days or more. Is it still right?</p> : null}
       <History revisions={n.history} onRevert={onRevert} />

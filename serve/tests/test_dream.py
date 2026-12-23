@@ -353,7 +353,7 @@ class Selection(unittest.TestCase):
         self.assertEqual(ask.calls, [])
         self.assertEqual(summary["nothing"], "1 category with 1 note")
         self.assertEqual([(e["name"], e["status"], e["why"]) for e in summary["steps"]],
-                         [("taxonomy", "skipped", "nothing to organise"), ("duplicates", "skipped", "no cross-category pairs"),
+                         [("taxonomy", "skipped", "nothing to organise"), ("duplicates", "skipped", "found no similar notes in different categories"),
                           ("category a", "skipped", "1 note, described"), ("tags", "skipped", "no untagged note and fewer than 2 tags"),
                           ("global", "skipped", "global under target")])
         self.assertEqual((summary["calls"], summary["tokens_in"], summary["tokens_out"], summary["done"]), (0, 0, 0, []))
