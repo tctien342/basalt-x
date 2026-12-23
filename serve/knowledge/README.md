@@ -53,7 +53,7 @@ a fact that comes out as before keeps its verdict and its wordings. The pack's j
 ## Learning text
 
 - `corpus.py`: a page is read by its sections (small ones together, long ones cut at paragraphs, code with its text; "next steps", version histories and lists of links are skipped), with one candidate
-  for about 600 characters that say something, at most 5. The lines are numbered and the model names one: the quote is that line, with the code block right under it. The answer is the smallest value and must stand in it (compared
+  for about 600 characters that say something (120 in a source of at most 6000 characters: a page of a manual is dense), at most 5. The lines are numbered and the model names one: the quote is that line, with the code block right under it. The answer is the smallest value and must stand in it (compared
   without Markdown marks and case), and the fact must name the subject, else it is dropped and the reason kept.
 - `gather`, when the owner's helper is the reader: a small model does better at a lighter task. It lists all facts of a section, not the best, without thinking (it took four times as long with it, and what was left after `sift` was no better), and writes the
   two questions in a second call; a name that it put in words of its own is taken from its sentence by the code (`_worded`). An alias of this engine picks as before (`pick`), and all that follows is the same for both.

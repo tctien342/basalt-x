@@ -388,10 +388,12 @@ class Writer:
                 self._side_by_side(work, jobs)
             return bool(jobs)
 
+        chars = cp.a_fact(x for some in parts.values() for x in some)
+
         def read(job: tuple) -> None:
             sha, n = job
             part = parts[sha][n]
-            got = cp.gather(lists, subject, pages[sha]["title"], part) if lists else cp.pick(self._ask("reader"), subject, pages[sha]["title"], part, cp.share(part["text"]))
+            got = cp.gather(lists, subject, pages[sha]["title"], part, chars) if lists else cp.pick(self._ask("reader"), subject, pages[sha]["title"], part, cp.share(part["text"], chars))
             with lock:
                 if got is None:                     # it is read again by the next run
                     doing["unread"] = doing.get("unread", 0) + 1
