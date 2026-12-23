@@ -15,6 +15,9 @@ export const EFFORTS = ["max", "high", "medium", "low", "none"]
 export const DEFAULT_TEMP = 0.7
 export const MAX_ROUNDS = 12
 const MAX_MSGS = 200, RENDER_MS = 50
+const LOST = "The connection to the engine was lost."
+/** What Chrome, Firefox and Safari call that. */
+const isLost = (e: unknown) => e instanceof TypeError && /network ?error|failed to fetch|load failed|input stream/i.test(e.message)
 const LOCKED = "The engine asks for an API key. Enter it, then retry."
 
 export const SYSTEM =
@@ -62,8 +65,8 @@ export type ToolCall = { id: string; type: "function"; function: { name: string;
 /** `meta` is for the console only and is not sent to the engine. */
 export type Meta = { thought?: number; tokens?: number; speed?: number; partial?: boolean; undone?: string; /** What was open on the page when the question was asked; it goes to the engine with it. */ open?: string }
 export type Message = { role: "user" | "assistant" | "tool"; content: string; reasoning_content?: string; tool_calls?: ToolCall[]; tool_call_id?: string; meta?: Meta }
-/** The reply being written, or the tool being run. `thought` is set once the thinking is over. */
-export type Live = { content: string; reasoning: string; thought?: number; tool?: ToolCall }
+/** The reply being written, or the tool being run: the `nth` of `of` calls. `thought` is set once the thinking is over. */
+export type Live = { content: string; reasoning: string; thought?: number; tool?: ToolCall; nth?: number; of?: number }
 export type Model = { id: string; efforts?: string[] }
 export type Notice = { text: string; failed: boolean }
 
@@ -189,7 +192,11 @@ export function createChat() {
     const calls: ToolCall[] = []
     let finish = "", tokens = 0, ms = 0, began = 0
     let timer: ReturnType<typeof setTimeout> | undefined
-    const show = () => { clearTimeout(timer); timer = undefined; set({ live: { ...draft } }) }
+    const show = () => {
+      clearTimeout(timer); timer = undefined
+      set({ live: { ...draft } })
+      chatStatus.set({ phase: draft.content || calls.length ? "writing" : draft.reasoning ? "thinking" : "reading" })
+    }
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
       ...(state.model ? { model: state.model } : {}), tools: [...TOOLS, ...web], tool_choice: "auto", temperature: state.temp, reasoning_effort: state.effort,
@@ -237,7 +244,7 @@ export function createChat() {
     ctl = mine
     const current = () => ctl === mine           // false once New chat has dropped this turn
     set({ busy: true, notice: null, live: { content: "", reasoning: "" } })
-    chatStatus.set({ working: true, failed: false })
+    chatStatus.set({ working: true, failed: false, done: false, phase: "reading" })
     const tries = new Map<string, number>()
     let draft: Live | null = null, notice: Notice | null = null, tokens = 0, ms = 0
     try {
@@ -246,6 +253,7 @@ export function createChat() {
       for (let n = 1; current() && !mine.signal.aborted; n++) {
         draft = { content: "", reasoning: "" }
         set({ live: { ...draft } })
+        chatStatus.set({ phase: "reading" })
         const got = await round(mine.signal, draft)
         if (!current()) return
         tokens += got.tokens
@@ -261,7 +269,8 @@ export function createChat() {
         const start = (call: ToolCall) => runTool(call.function.name, call.function.arguments, { signal: mine.signal, approve, tries, said })
         const early = got.calls.map((call) => (call.function.name.startsWith("web_") ? start(call) : null))       // searches and pages of one round run side by side
         for (const [i, call] of got.calls.entries()) {
-          set({ live: { content: "", reasoning: "", tool: call } })
+          set({ live: { content: "", reasoning: "", tool: call, nth: i + 1, of: got.calls.length } })
+          chatStatus.set({ phase: "tool" })
           const result = await (early[i] ?? start(call))
           if (!current()) return
           push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name) })
@@ -273,7 +282,8 @@ export function createChat() {
     } catch (e) {
       if (!current()) return
       if ((e as Error).name === "AbortError") notice = { text: "Stopped.", failed: false }
-      else notice = { text: e instanceof ApiError && e.status === 401 ? LOCKED : (e as Error).message, failed: true }
+      // the browser's own words for a lost connection ("network error", "Failed to fetch") say nothing
+      else notice = { text: e instanceof ApiError && e.status === 401 ? LOCKED : isLost(e) ? LOST : (e as Error).message, failed: true }
       if (draft && (draft.content || draft.reasoning)) push(reply(draft, { meta: { thought: draft.thought, partial: true } }))   // keep what arrived
     } finally {
       if (current()) {
@@ -281,7 +291,7 @@ export function createChat() {
         ctl = null
         set({ messages: tidy(state.messages), live: null, busy: false, notice })
         save()
-        chatStatus.set({ working: false, failed: !!notice?.failed })
+        chatStatus.set({ working: false, failed: !!notice?.failed, done: !notice })
       }
     }
   }
@@ -297,7 +307,7 @@ export function createChat() {
     running?.abort()
     decide(false)
     set({ messages, live: null, busy: false, notice: null })
-    chatStatus.set({ working: false, failed: false })
+    chatStatus.set({ working: false, failed: false, done: false })
     save()
   }
 

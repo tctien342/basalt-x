@@ -1,0 +1,39 @@
+/* The orb: rings around a core. Every layer is always there; a state turns some of them up. What moves is a whole layer, in transform and
+   opacity only: a part that moves inside a drawing would make the browser paint the drawing again for every frame. */
+.orb { position: relative; display: inline-block; flex-shrink: 0; color: var(--orb, var(--fg-3)); transition: color var(--t-move); }
+.orb > * { position: absolute; inset: 0; width: 100%; height: 100%; }
+.orb svg { fill: none; stroke: currentColor; overflow: visible; }
+.orb .glow { inset: -22%; width: auto; height: auto; border-radius: 999px; background: radial-gradient(closest-side, color-mix(in oklab, currentColor 42%, transparent), transparent); }
+.orb .rim { stroke-width: 1.4; opacity: 0.7; }
+.orb .ticks { stroke-width: 2.4; stroke-dasharray: 1 5.02; opacity: 0.4; }
+.orb .arc { stroke-width: 2.2; stroke-linecap: round; }
+.orb .moons { fill: currentColor; stroke: none; }
+.orb .sign { stroke-width: 3; stroke-linecap: round; stroke-linejoin: round; }
+.orb .core { inset: 37.5%; width: auto; height: auto; border-radius: 999px; background: currentColor; }
+.orb .wave { display: flex; align-items: center; justify-content: center; gap: 6.5%; }
+.orb .wave i { width: 5.5%; height: 28%; border-radius: 9px; background: currentColor; }
+.orb .wave i:nth-child(2), .orb .wave i:nth-child(3) { height: 44%; }
+.orb :is(.glow, .arc, .moons, .wave, .sign) { opacity: 0; }
+
+.orb[data-state="listening"] { --orb: var(--fg-2); }
+.orb[data-state="listening"] .core { animation: orb-breathe 3.4s ease-in-out infinite; }
+.orb[data-state="reading"] { --orb: var(--read); }
+.orb[data-state="reading"] .arc { opacity: 1; stroke-dasharray: 34 200; animation: orb-turn 1.5s linear infinite; }
+.orb:is([data-state="thinking"], [data-state="writing"], [data-state="tool"]) { --orb: var(--ember); }
+.orb:is([data-state="reading"], [data-state="thinking"], [data-state="writing"], [data-state="tool"]) .glow { opacity: 1; }
+.orb[data-state="thinking"] .arc { opacity: 0.9; stroke-dasharray: 22 41; animation: orb-turn 5s linear infinite; }
+.orb[data-state="thinking"] .moons { opacity: 1; animation: orb-turn 2.6s cubic-bezier(0.5, 0.1, 0.5, 0.9) infinite; }
+.orb[data-state="writing"] .core { opacity: 0; }
+.orb[data-state="writing"] .wave { opacity: 1; }
+.orb[data-state="writing"] .wave i { animation: orb-wave 0.9s ease-in-out calc(var(--i) * -0.23s) infinite; }
+.orb[data-state="tool"] .ticks { opacity: 1; animation: orb-turn 6s steps(20) infinite; }
+.orb[data-state="tool"] .core { animation: orb-breathe 0.8s ease-in-out infinite; }
+.orb[data-state="approval"] { --orb: var(--warn); }
+.orb[data-state="done"] { --orb: var(--ok); }
+.orb[data-state="failed"] { --orb: var(--err); }
+.orb:is([data-state="approval"], [data-state="done"], [data-state="failed"]) :is(.glow, .rim, .sign) { opacity: 1; }
+.orb:is([data-state="approval"], [data-state="done"], [data-state="failed"]) .core { opacity: 0; }
+
+@keyframes orb-turn { to { transform: rotate(360deg); } }
+@keyframes orb-breathe { 50% { transform: scale(0.72); } }
+@keyframes orb-wave { 50% { transform: scaleY(0.3); } }
