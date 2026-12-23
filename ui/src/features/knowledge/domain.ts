@@ -139,7 +139,7 @@ export function learntText(s: Source): string {
   if (w) return w.why || STEPS[w.step](w)
   const l = s.learnt
   if (!l?.v) return ""
-  return `${count(l.facts ?? 0, "fact")} from ${int(l.pages)} of ${count(l.of ?? 0, things(s))}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
+  return `${count(l.facts ?? 0, "fact")}${l.of ? ` from ${int(l.pages)} of ${count(l.of, things(s))}` : ""}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
 }
 
 /** What a writing goes by: "with at most 300 facts, 8 questions a fact, in English". */

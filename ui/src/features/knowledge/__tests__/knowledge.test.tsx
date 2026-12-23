@@ -1,4 +1,5 @@
 /** The Knowledge view against a fake fetch: what it says of a source, and what it sends. */
+import { toOwn } from "@/features/train/domain"
 import { act, cleanup, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { createMemoryRouter, RouterProvider } from "react-router"
 import { afterEach, beforeEach, describe, expect, it } from "bun:test"
@@ -71,7 +72,7 @@ describe("training a pack", () => {
   it("puts it into the night queue, and says when that is", async () => {
     const night = { start: "23:00", end: "07:00", tz: "Asia/Ho_Chi_Minh", enabled: false }
     open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, night } })])
-    expect((await screen.findByRole("button", { name: "Start training" })).closest("section")!.textContent).toContain("Between 23:00 and 07:00 (Asia/Ho_Chi_Minh), before the adapters.")
+    expect((await screen.findByRole("button", { name: "Start training" })).closest("section")!.textContent).toContain(`Between ${toOwn("23:00", night.tz)} and ${toOwn("07:00", night.tz)} your time, before the adapters.`)
     expect(button("Start training").closest("section")!.textContent).toContain("The night queue is off at the moment")
     await click(button("Tonight"))
     expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/train", body: { night: true } }])
@@ -319,6 +320,16 @@ describe("knowledge view", () => {
     const s = source({ version: 1, learn, learnt, pack: { seconds: null, job: null, why: null } })
     expect([stepOf(source({ version: 0, state: "checking" })), stepOf(source({ version: 0 })), stepOf(s), stepOf(s, pack(200)), stepOf(s, pack(50)), stepOf(s, pack(200, [{ alias: "a", on: true }])), stepOf({ ...s, version: 2 }, pack(200)), stepOf({ ...s, learnt: { ...learnt, facts: 0 } }), stepOf({ ...s, pack: { ...s.pack!, job: { id: "t", state: "running" } } })])
       .toEqual(["read", "empty", "train", "use", "train", "used", "write", "none", "training"])
+  })
+  it("has the text written again after its blocks changed, before a pack is trained", async () => {
+    const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }, blocks = { sha: "a", in: 2, changed: 0, left_out: 0, failed: 0 }, chain = (sha: string) => ({ blocks: [], sha })
+    const learnt = { v: 2, at: 100, facts: 2, error: null }, s = source({ learn, learnt, pack: { seconds: null, job: null, why: null } })
+    expect([stepOf({ ...s, fact_script: chain("a") }), stepOf({ ...s, fact_script: chain("a"), learnt: { ...learnt, blocks } }), stepOf({ ...s, fact_script: chain("b"), learnt: { ...learnt, blocks } }), stepOf({ ...s, learnt: { ...learnt, blocks } }), stepOf({ ...s, learnt: { ...learnt, blocks: { ...blocks, sha: "" } } })])
+      .toEqual(["write", "train", "write", "write", "train"])
+    open("/models/knowledge/next", [{ ...s, fact_script: chain("b"), learnt: { ...learnt, blocks } }])
+    expect(await screen.findByText("Your blocks changed: write the learning text again")).toBeDefined()
+    expect(button("Write again")).toBeDefined()
+    expect(screen.queryByRole("button", { name: "Start training" })).toBeNull()
   })
   it("says what is written by itself, why it waits, and leaves it", async () => {
     const learn = { languages: ["en"], facts: 300, night: true, subject: "Next.js", wordings: 8 }

@@ -18,7 +18,7 @@ import type { UsePollResult } from "@/lib/usePoll"
 import { SmallWay } from "@/features/script"
 import { Prepares } from "./Beside"
 import { JobState, useAct, useOverview } from "./bits"
-import { fieldErrors, isActive, leftText, loss, shortWay, when, type NightWindow, type Overview, type Summary } from "./domain"
+import { fieldErrors, fromOwn, isActive, leftText, loss, shortWay, toOwn, when, type NightWindow, type Overview, type Summary } from "./domain"
 
 export function NewTraining() {
   const { data } = useOverview(), navigate = useNavigate()
@@ -125,7 +125,7 @@ function Queue({ data, refresh }: { data: Overview; refresh(): void }) {
     }>
       <div className="flex flex-wrap items-center gap-x-3">
         <p className="num min-w-0 flex-1 text-sm text-fg-2">
-          {night.start} to {night.end} ({night.tz}), once the engine has been idle for {night.idle_min} min
+          {toOwn(night.start, night.tz)} to {toOwn(night.end, night.tz)} your time, once the engine has been idle for {night.idle_min} min
         </p>
         <Button size="sm" variant="ghost" onClick={() => setEditing(true)}>Change hours</Button>
       </div>
@@ -155,13 +155,13 @@ function Queue({ data, refresh }: { data: Overview; refresh(): void }) {
 }
 
 function Hours({ night, onClose, onSaved }: { night: NightWindow; onClose(): void; onSaved(): void }) {
-  const [start, setStart] = useState(night.start), [end, setEnd] = useState(night.end), [idle, setIdle] = useState(String(night.idle_min))
+  const [start, setStart] = useState(toOwn(night.start, night.tz)), [end, setEnd] = useState(toOwn(night.end, night.tz)), [idle, setIdle] = useState(String(night.idle_min))
   const [busy, setBusy] = useState(false), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
   const minutes = Number(idle), ok = !!start && !!end && start !== end && Number.isInteger(minutes) && minutes >= 1
   const save = async () => {
     setBusy(true); setError(""); setRefused({})
     try {
-      await api.train.queue({ window: { start, end, idle_min: minutes } })
+      await api.train.queue({ window: { start: fromOwn(start, night.tz), end: fromOwn(end, night.tz), idle_min: minutes } })
       toast("Saved the night hours")
       onSaved(); onClose()
     } catch (e) {
@@ -171,7 +171,7 @@ function Hours({ night, onClose, onSaved }: { night: NightWindow; onClose(): voi
     }
   }
   return (
-    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="Night hours" description={`Times are in ${night.tz}. A job still running at the end of the window pauses and goes on the next night.`}
+    <Modal open onOpenChange={(o) => { if (!o && !busy) onClose() }} title="Night hours" description={`In your own time. A job still running at the end of the window pauses and goes on the next night.`}
       footer={<><Button onClick={onClose} disabled={busy}>Cancel</Button><Button variant="primary" disabled={busy || !ok} onClick={() => void save()}>Save hours</Button></>}>
       <div className="grid grid-cols-2 gap-3">
         <Field label="From" error={refused.start}>{(c) => <Input {...c} type="time" className="num" value={start} onChange={(e) => setStart(e.target.value)} />}</Field>

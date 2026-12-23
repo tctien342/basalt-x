@@ -327,7 +327,7 @@ class KnowledgeCenter:
         """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages, or facts, from all over the source."""
         doc = self._source(str(place["source"])) if "source" in place else None
         if self._behind(place):
-            return self.writer.fact_rows(doc, prepare.TRIED), fb.check
+            return self.writer.fact_rows(doc, prepare.TRIED)
         want = doc.get("dataset") if doc else place
         if want is not None:
             with tempfile.TemporaryDirectory(prefix=".try-", dir=self.store.root) as tmp:

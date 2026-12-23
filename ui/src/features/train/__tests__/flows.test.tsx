@@ -201,8 +201,12 @@ describe("training view", () => {
     expect(list.getByText(/made by gpt-4, its card says/)).toBeDefined()
     expect(list.getByText(/origin unknown/)).toBeDefined()
     expect(list.getByText("Left out: 120 answer too short")).toBeDefined()
+    reads["/v1/scripts?for=lora&job=a"] = { version: 1, blocks: [{ id: "b1", name: "Balance", text: "def prepare_rows(rows): return rows", batch: 0, workers: 1 }], batch: { min: 0, max: 9, default: 0 }, sha: "s", by: "owner", at: 1, last: { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
+    await click(button("Prepare all rows with blocks"))
+    await click(await screen.findByRole("button", { name: "Use and prepare" }))
+    expect(writes.at(-1)).toMatchObject({ path: "/v1/train/jobs/a/data", body: { script: { blocks: [{ id: "b1", name: "Balance" }] } } })
     expect(list.getByText("3 rows written by flash")).toBeDefined()
-    expect(screen.getByText(/put together in the chat from 2 datasets/)).toBeDefined()
+    expect(screen.getByText(/Put together in the chat from 2 datasets/)).toBeDefined()
   })
   it("pauses a run at once, and stops it only after asking", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "running" })])

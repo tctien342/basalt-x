@@ -20,8 +20,8 @@ const SOURCES = [{ value: "hf", label: "Hugging Face" }, { value: "upload", labe
 export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): void; next(): void }) {
   const data = job.data, prepared = !!data?.rows, preparing = job.state === "preparing"
   const why = job.state === "stopped" || job.state === "failed" ? "" : job.why      // those say it of the last run
-  const [picked, setPicked] = useState<Source | null>(null)
-  const source: Source = picked ?? (data?.source && data.source !== "mix" && (prepared || data.source !== "none") ? data.source : "hf")
+  const [picked, setPicked] = useState<Source | "mix" | null>(null)
+  const source: Source | "mix" = picked ?? (data?.source && (prepared || data.source !== "none") ? data.source : "hf")
   const [busy, setBusy] = useState(""), [error, setError] = useState(""), [refused, setRefused] = useState<Record<string, string>>({})
   const [repo, setRepo] = useState(data?.repo ?? ""), [config, setConfig] = useState(data?.config ?? ""), [split, setSplit] = useState(data?.split ?? "")
   // the file that the job has already; its first rows are kept until they are prepared
@@ -30,7 +30,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const [limit, setLimit] = useState(data?.limit ? String(data.limit) : ""), [share, setShare] = useState(String(Math.round((data?.eval_share ?? 0.1) * 100)))
   const [write, setWrite] = useState("200"), [file, setFile] = useState<File | null>(null)
 
-  const [script, setScript] = useState<Script | null>(data?.script ?? null), [writing, setWriting] = useState(false)
+  const [script, setScript] = useState<Script | null>(data?.script ?? null), [writing, setWriting] = useState(false), [whole, setWhole] = useState(false)
 
   const run = async (what: string, go: () => Promise<void>) => {
     setBusy(what); setError(""); setRefused({})
@@ -63,7 +63,8 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
   const sizesWrong = !(share_ > 0 && share_ <= 0.5) || (rows !== null && !(Number.isInteger(rows) && rows > 0))
   // what the chat may change here, and how
   const own = source === "upload" || !!data?.train && data.source === "hf" && data.repo === repo.trim() && data.config === (config || null) && data.split === (split || null)      // else it is a dataset that the job does not have yet
-  const place = !own ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
+  const set = source === "mix" && prepared      // all rows of a set, after its datasets were read
+  const place = !own && !set ? { for: "lora" as const, repo: repo.trim(), config: config || undefined, split: split || undefined } : { for: "lora" as const, job: job.id }
   const fields: Record<string, OpenField> = found && source !== "none" ? {
     ...(found.configs?.length ? { config: { label: "Configuration", value: config, choices: found.configs } } : {}), ...(found.splits?.length ? { split: { label: "Split", value: split, choices: found.splits } } : {}),
     limit: { label: "Row limit", value: rows, min: 1, optional: true }, eval_percent: { label: "Held back to check, in percent", value: Number(share), min: 1, max: 50 },
@@ -86,7 +87,7 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     if (v.limit !== undefined) setLimit(v.limit === null ? "" : String(v.limit))
     if (v.eval_percent !== undefined) setShare(String(v.eval_percent))
   }
-  useOpenPage({ place, name: `the data step of the training job ${job.id}`, fields, change, showScript: () => { if (found) setWriting(true) } })
+  useOpenPage({ place, name: `the data step of the training job ${job.id}`, fields, change, showScript: () => { if (set) setWhole(true); else if (found) setWriting(true) } })
   const prepare = (e: FormEvent) => {
     e.preventDefault()
     void run("prepare", async () => {
@@ -130,9 +131,17 @@ export function DataStep({ job, refresh, next }: { job: JobDetail; refresh(): vo
     <>
       <Panel title="Data" note="The examples it learns from">
         <div className="flex flex-col gap-4">
-          <Segmented<Source> label="Where the examples come from" className="self-start" value={source} options={SOURCES} onChange={(v) => { setPicked(v); setScript(v === data?.source ? data.script ?? null : null); setFound(null); setMapping(v === "upload" ? mapped() : {}); setError("") }} />
+          <Segmented<Source | "mix"> label="Where the examples come from" className="self-start" value={source} options={data?.source === "mix" ? [{ value: "mix", label: "Set from the chat" }, ...SOURCES] : SOURCES} onChange={(v) => { setPicked(v); setScript(v === data?.source ? data.script ?? null : null); setFound(null); setMapping(v === "upload" ? mapped() : {}); setError("") }} />
 
-          {data?.source === "mix" ? <p className="text-sm text-pretty text-fg-3">This set was put together in the chat{fromText(data)}. Ask there to change it; preparing data here replaces it.</p> : null}
+          {source === "mix" && data ? <p className="text-sm text-pretty text-fg-3">Put together in the chat{fromText(data)}. Ask there to change its datasets.</p> : data?.source === "mix" ? <p className="text-sm text-pretty text-warn">Preparing data here replaces the set from the chat.</p> : null}
+          {set ? (
+            <div className="flex flex-wrap items-center gap-3">
+              <Button disabled={!!busy || preparing} onClick={() => setWhole(true)}>{data?.script ? "Change the blocks over all rows" : "Prepare all rows with blocks"}</Button>
+              <span className="num text-sm text-fg-3">{data?.script ? `${int(every(data.script).filter((b) => !b.off).length)} in use` : "To balance the datasets, take out doubles between them, or word all alike"}</span>
+            </div>
+          ) : null}
+          {whole ? <FlowSheet place={{ for: "lora", job: job.id }} rows={data?.prepared?.in ?? data?.rows ?? undefined} action="Use and prepare" onClose={() => setWhole(false)}
+            use={(script) => run("prepare", async () => { await api.train.act(job.id, "data", { ...(script ? { script: sent(script) } : {}), eval_share: data?.eval_share ?? share_ }); refresh() })} /> : null}
           {source === "hf" ? (
             <form onSubmit={(e) => { e.preventDefault(); if (repo.trim()) void inspect({ config: "", split: "" }) }} className="flex flex-wrap items-end gap-2">
               <Field label="Dataset" hint="Hugging Face, owner/name. Only its data files are read, at one fixed revision." error={refused.repo} className="min-w-64 flex-1">

@@ -234,9 +234,10 @@ def recommend(judge: dict | None, regression: list[dict]) -> str:
         return "No judgement: compare the samples before publishing."
     if judge["ci"][0] > 0.5:
         return f"Publish: preferred over the base on {judge['win']} of {judge['n']} held-out prompts."
-    if judge["loss"] > judge["win"]:
+    if judge["ci"][1] < 0.5:
         return f"Do not publish: judged worse on {judge['loss']} and better on {judge['win']} of {judge['n']} prompts."
-    return f"No clear gain: better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts. More data may help."
+    # 50 % lies in the interval: the count may be chance, whichever way it leans
+    return f"Not proven: better on {judge['win']}, worse on {judge['loss']} of {judge['n']} prompts, which can be chance. " + ("Do not publish it as it is." if judge["loss"] > judge["win"] else "More data, or more test prompts, may tell.")
 
 
 def run(call, cancel, partial, *, about: str, prompts: list[dict], base: str, adapter: str, judge: str) -> dict:

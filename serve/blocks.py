@@ -113,6 +113,11 @@ def checked(value) -> dict | None:
     return {**got, "sha": sha(got)}
 
 
+def record(script: dict, told: dict) -> dict:
+    """What is written down of the blocks that made something: their names and texts, the checksum, and which models answered in them (`told`: the run's counts)."""
+    return {"blocks": [{k: b[k] for k in ("name", "text")} for b in on(script)], "sha": script["sha"], "by": (told.get("asked") or {}).get("by") or []}
+
+
 def title(script: dict, block: dict) -> str:
     """How an error names a block; nothing where there is only one without a name."""
     some = every(script)
