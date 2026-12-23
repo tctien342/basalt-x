@@ -11,6 +11,7 @@ from serve.engine_settings import EngineSettings
 from serve.helper import Helper
 from serve.web_tools import WebTools
 from serve.engine.mock import Engine
+from serve.background import Background
 from serve.frontend import LITERAL_TAGS, ChatTemplate
 from serve.prompt import CTX_SLACK, PromptText
 from serve.room_wait import RoomWait
@@ -451,6 +452,7 @@ class ServiceCore:
         self.request_ctx = threading.local()            # .path, .model: the API path and model name of this request
         self.slot_last: dict[int, dict] = {}            # per slot: context held and draft counts of its last request
         self.waiting: dict[int, dict] = {}              # single stream: requests waiting for the turn
+        self.background = Background()                  # the server's own calls, held while a request of the owner runs
         self.lora_room = RoomWait()                     # every engine run goes through it (a LoRA room refusal waits)
         self.best: dict[str, dict] = {}                 # fastest whole request of this engine: "decode", "prefill"
         self._best_gen = getattr(self.engine, "gen", 0)  # the engine process the figures came from

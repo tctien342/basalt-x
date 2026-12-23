@@ -81,7 +81,7 @@ class Curator:
 
     def __init__(self, store, ask, clock=time.time, job=None):
         self.store, self.ask, self.clock, self.job = store, ask, clock, job
-        self.cancel = threading.Event()      # never set: arriving requests cancel the night dream, not the curator
+        self.cancel = threading.Event()      # of the helper's calls, never set: the engine's give way to the owner's requests (serve/background.py)
         self.wakeup = threading.Event()
         self.halt = threading.Event()
         self.lock = threading.Lock()         # one drain at a time
@@ -131,7 +131,7 @@ class Curator:
             return None
         self.store.inbox_attempt([it["id"] for it in items], self.clock())
         s = {"notes": [it["id"] for it in items], "calls": 0, "applied": {}, "refused": {}, "left": [], "error": None}
-        batch, near = store_mod.curator_batch(), self.neighbours(items)
+        batch, since, near = store_mod.curator_batch(), self.store.mark(), self.neighbours(items)
         pending, verdicts = list(items), []
         if (e := self.job and self.job.outside()) is not None:
             ask, why = e.ask(max_tokens=MAX_TOKENS, temperature=TEMPERATURE), None
@@ -153,10 +153,14 @@ class Curator:
             if not pending:
                 break
             s["calls"] += 1
+            cancel = threading.Event()
             try:
-                answer = self.ask(self.messages(pending, near), SCHEMA, self.cancel)
+                answer = self.ask(self.messages(pending, near), SCHEMA, cancel)
             except Exception as exc:
                 s["error"] = f"ask failed: {str(exc)[:80]}"
+                if cancel.is_set():
+                    s["error"] = "gave way to a request"
+                    self.store.inbox_spare([it["id"] for it in pending])
                 break
             got, pending = self.parse(answer, pending, near)
             verdicts += got
@@ -166,7 +170,7 @@ class Curator:
                 verdicts.append({"id": store_mod.inbox_display(it["id"]), "action": "reject",
                                  "why": f"the curator gave no valid verdict in {MAX_TRIES} attempts; restore it to keep it as written"})
         if verdicts:
-            for res in self.store.curate(verdicts, batch):
+            for res in self.store.curate(verdicts, batch, since):
                 if "error" in res:
                     s["refused"][str(res.get("id"))] = res["error"][:80]
                 else:

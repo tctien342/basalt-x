@@ -70,7 +70,21 @@ std::vector<ImgKey> Runtime::imgs_below(const std::vector<ImgKey>& all, int64_t 
     return v;
 }
 
-bool Runtime::batch_on() { for (const BSlot& b : bs) if (b.active) return true; return false; }
+bool Runtime::batch_on() { for (const BSlot& b : bs) if (b.active && !b.held) return true; return false; }
+bool Runtime::slots_taken() { for (const BSlot& b : bs) if (b.active) return true; return false; }
+
+// BHOLD / BGO: nothing is copied. The slot's cells, running state, sampler, grammar and drafts stay as its last window
+// left them, as for a slot that waits a round for room.
+void Runtime::hold_slot(int b, bool on) {
+    if (b < 0 || b >= (int) bs.size()) return;
+    BSlot& sl = bs[(size_t) b];
+    if (!sl.active || sl.held == on) return;   // it ended meanwhile
+    sl.held = on;
+    sl.gap_armed = false;   // the pause is not a decode gap
+    if (on) sl.held_at = Clock::now();
+    else sl.t0 += Clock::now() - sl.held_at;   // nor time the request took
+    if (!batch_on()) slot_session(0).between_requests();
+}
 
 void Runtime::gaps_flush() {
     trace_reply(false);   // a TRACE whose dump ended between the windows is answered here
@@ -269,7 +283,17 @@ Flow Runtime::dispatch() {
     // request's prompt and first token as a GEN 1, then continues it in that slot
     if (line.rfind("BSTOP ", 0) == 0) {
         const int b = std::atoi(line.c_str() + 6);
-        if (b >= 0 && b < (int) bs.size()) bs[(size_t) b].stop = true;
+        if (b >= 0 && b < (int) bs.size()) {
+            bs[(size_t) b].stop = true;
+            if (bs[(size_t) b].active && bs[(size_t) b].held) {   // no round comes to end it
+                end_slot(b, "cancel");
+                std::fflush(stdout);
+            }
+        }
+        return Flow::next;
+    }
+    if (line.rfind("BHOLD ", 0) == 0 || line.rfind("BGO ", 0) == 0) {   // a request of the server's own gives way to the owner's
+        hold_slot(std::atoi(line.c_str() + line.find(' ')), line[1] == 'H');
         return Flow::next;
     }
     if (line.rfind("BYIELD", 0) == 0) return Flow::next;   // for a prompt read that has ended meanwhile
@@ -283,7 +307,7 @@ Flow Runtime::dispatch() {
     }
     if (line.rfind("VRAM", 0) == 0) {   // between requests, not a request
         std::string verr;
-        if (batch_on()) verr = "VRAM: not while batch slots are decoding";
+        if (slots_taken()) verr = "VRAM: not while batch slots are decoding";
         else {
             const BusyScope busy_scope("vram");
             shed_park_pool("command");
@@ -303,7 +327,7 @@ Flow Runtime::dispatch() {
         return Flow::next;
     }
     if (is_peer_line(line)) {   // the second card's expert tier, lent to a training job and taken back
-        peer_command(line, batch_on());
+        peer_command(line, slots_taken());
         if (line != "PEER") stats_tick(true);   // the cards' expert slots moved
         return Flow::next;
     }
@@ -327,7 +351,7 @@ Flow Runtime::dispatch() {
     if (line == "SLEEP" || line == "SLEEP DEEP" || line == "WAKE") {
         struct Steps {
             Runtime& rt;
-            bool decoding() { return rt.batch_on(); }
+            bool decoding() { return rt.slots_taken(); }
             // each conversation once: its capture reads the GPU, and its file is whole before the GPU state leaves.
             // Each is alone in the writer's queue (an earlier write is waited for), so none is lost to the ones ahead of it
             void write_conversations() {

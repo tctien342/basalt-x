@@ -101,6 +101,8 @@ class Router(RouterStatus):
         self.services = list(services)
         self.pools = pools or {}
         self.pool_spread = pool_spread
+        for s in self.services[1:]:
+            s.background = self.services[0].background  # a request to one model holds the calls of all
         self.engines = [r for s in self.services for r in self.replicas_for(s)]
         self.primary = {r: s for s, replicas in self.pools.items() for r in replicas}
         self.in_flight = collections.Counter()
@@ -213,6 +215,7 @@ class Router(RouterStatus):
                 self.pools[svc] = replicas
                 self.primary.update((r, svc) for r in replicas)
             self.engines.extend(self.replicas_for(svc))
+            svc.background = (self.services or [svc])[0].background
             self.services.append(svc)
             if self._front is None:
                 self._front = svc

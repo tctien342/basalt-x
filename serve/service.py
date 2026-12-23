@@ -224,6 +224,7 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
         arrived = getattr(self.request_ctx, "arrived", None) or time.time()
         # when the engine starts reading the prompt; an engine that does not say has no queue of its own, so the
         # request is admitted when the server hands it over
+        background = getattr(self.request_ctx, "background", None)
         stamps, takes_stamps = {}, "stamps" in inspect.signature(self.engine.generate).parameters
         kv_refused = None                               # "admit" or "grow": the KV pool had no room for it
         with self.status_lock:
@@ -312,6 +313,8 @@ class Service(ServiceLoad, ServiceStatus, ServicePrompt, ServiceRaw, ServiceTurn
                             more = {**more, "pin_session": True}
                         if takes_stamps:
                             more = {**more, "stamps": stamps}
+                        if background is not None and background.holdable():
+                            more = {**more, "background": background}
                         in_thinking = parser.state == "reasoning" or (
                             self.dialect.thinks_in_blocks and parser.state == "between" and thought == 0 and not answered)
                         pass_sampling, phase_thinking = phase_sampling(sampling, thinking, in_thinking)

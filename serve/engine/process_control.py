@@ -11,10 +11,7 @@ from serve.api.logprobs import parse_line as logprob_line, token as logprob_toke
 from serve.engine import suspend
 from serve.engine.errors import EngineDied, EngineSilent, WakeBlocked
 from serve.util import vram
-from serve.engine.process_lines import decode_embedding, request_err
-
-
-_WAKE = object()
+from serve.engine.process_lines import _WAKE, decode_embedding, request_err
 
 
 def _enc_path(path) -> str:

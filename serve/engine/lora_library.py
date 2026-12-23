@@ -541,6 +541,7 @@ class LoraLibrary(Edits, Trained):
         self._experts: dict[str, bool] = {}       # engine file -> it has routed-expert modules
         self._engine_args = list(engine_args) if engine_args is not None else None
         self.models_dir = Path(path).parent
+        self.background = None                    # the server's (serve/background.py)
         self._op, self._rw, self.operation = threading.Lock(), threading.RLock(), None
         self.checked_at, self._seq, self._stop = None, 0, threading.Event()
         # engine name -> engine file (the start's, then every one converted since), and the K/V flags of those
@@ -1132,6 +1133,8 @@ class LoraLibrary(Edits, Trained):
             except BaseException:
                 self._op.release()
                 raise
+        if self.background is not None and kind != "check":
+            self.background.drop_held()             # a held call would keep its adapters loaded
         self._seq += 1
         op = self.operation = {"id": self._seq, "kind": kind, "adapter": ident, "state": "running", "step": "starting", "steps": [],
                                "error": None, "started": utc(), "finished": None}

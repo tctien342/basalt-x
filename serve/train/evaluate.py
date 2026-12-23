@@ -14,6 +14,7 @@ import re
 import socket
 import threading
 
+from serve.background import HEADER, HELD_S
 from serve.train.runner import SESSION, Cancelled
 from serve.train.store import read_json, write_text
 
@@ -58,8 +59,8 @@ def exchange(conn, path: str, body: dict, headers: dict, cancel: threading.Event
 
 
 class Caller:
-    """`caller(model, messages, cancel, ...)` -> the reply's message with its "usage" and whether it was "cut". `runner.call` sets `cancel` when the owner's
-    request arrives; the socket is then shut, which cancels the generation, and the call raises Cancelled."""
+    """`caller(model, messages, cancel, ...)` -> the reply's message with its "usage" and whether it was "cut". A request of the
+    owner holds the call where it is (serve/background.py). When `cancel` is set the socket is shut, which ends the generation, and the call raises Cancelled."""
 
     def __init__(self, runner, host: str, port: int, key=lambda: None):
         self.runner, self.host, self.port, self.key = runner, host, port, key
@@ -76,11 +77,12 @@ class Caller:
             body["tool_choice"] = "none"        # a thinking request otherwise gets the owner's notes and the server's own tools (mini_tools_on)
         headers = {"Content-Type": "application/json", "x-session-id": SESSION,
                    **({"Authorization": f"Bearer {self.key()}"} if self.key() else {})}
-        with self.runner.call(cancel):
+        with self.runner.call(cancel) as call:
+            headers[HEADER] = call.id
             if cancel.is_set():
                 raise Cancelled
             try:
-                status, data = exchange(http.client.HTTPConnection(self.host, self.port, timeout=1800), "/v1/chat/completions", body, headers, cancel)
+                status, data = exchange(http.client.HTTPConnection(self.host, self.port, timeout=1800 + HELD_S), "/v1/chat/completions", body, headers, cancel)
                 if status != 200:
                     raise RuntimeError(f"{model}: HTTP {status}: {data[:160].decode(errors='replace')}")
                 got = json.loads(data)

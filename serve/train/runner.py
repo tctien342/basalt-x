@@ -24,6 +24,7 @@ import threading
 import time
 from zoneinfo import ZoneInfo
 
+from serve.background import AT_ONCE, Background
 from serve.engine import lifeline
 from serve.engine.errors import EngineDied
 from serve.train import store as st
@@ -38,7 +39,6 @@ KILL_S = 10.0                   # a trainer that has not freed the cards this lo
 CARDS_S = 2.0                   # ... or this long after it said it paused, when the cards are still short
 STOP_S = 60.0                   # a stopped trainer may export its best version before it ends
 ASAP_S = 5.0                    # "start now": this long without a request is enough
-AT_ONCE = 3                     # background calls side by side: the engine has four places, one stays the owner's
 RAM_FLOOR_MIB = 12288           # RAM that stays available beside the sleeping engine, or is there when a lent card's job starts
 MOVE_S = 0.1                    # a tick while the lent card is on its way back
 LONG_PROMPT = 8192              # tokens to read, not cached: such a prompt waits for both cards
@@ -77,7 +77,8 @@ class Runner:
         self.wanted = 0                         # requests that asked for the cards (under `flags`)
         self.flags = threading.Lock()
         self.last_user = clock()                # when the owner's last request arrived or was last seen running
-        self.calls: set[threading.Event] = set()   # cancel events of the training's own model calls
+        hub = getattr(service, "background", None)
+        self.background = hub if isinstance(hub, Background) else Background()     # the server's own model calls
         self.evaluating: threading.Thread | None = None
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()
@@ -111,22 +112,13 @@ class Runner:
             return
         self.last_user = self.clock()
         self.asked = True
-        with self.flags:
-            for cancel in self.calls:
-                cancel.set()
+        self.background.give_way()
         if self.loan.out:
             self.kick.set()
 
-    @contextlib.contextmanager
     def call(self, cancel: threading.Event):
-        """`cancel` is set when a request of the owner arrives while the call runs."""
-        with self.flags:
-            self.calls.add(cancel)
-        try:
-            yield
-        finally:
-            with self.flags:
-                self.calls.discard(cancel)
+        """A request of the owner holds the call that runs in this block, or sets `cancel` (serve/background.py)."""
+        return self.background.call(cancel)
 
     @property
     def guest(self) -> str | None:
@@ -197,7 +189,7 @@ class Runner:
             return "a request needs both cards"
         if n > 1:
             return "two requests run at once"
-        if self.store.queue_settings()["on_request"] == "pause" and (asked or n and not self.calls):
+        if self.store.queue_settings()["on_request"] == "pause" and (asked or n and not self.background.calls):
             return "a request arrived"
         return None
 
@@ -236,13 +228,13 @@ class Runner:
 
     def why_busy(self, asap: bool = False, own: bool = False, settle: float | None = None) -> str | None:
         """Why the engine is not free for background work now, None when it is. `own`: the caller has calls of its own in flight,
-        which a request of the owner would have cancelled. `settle`: the idle seconds asked for, else `settle_s`."""
+        which stand still beside a request of the owner. `settle`: the idle seconds asked for, else `settle_s`."""
         for svc in self.engines():
             if svc.external_sleep:
                 return "the model was put to sleep externally (POST /wake)"
             if svc.loading or svc.booting:
                 return "the engine is loading"
-        if not own and self.in_flight():
+        if self.background.owners or not own and self.in_flight():
             return "a request is running"
         if self.clock() - self.last_user < (self.settle_s(asap) if settle is None else settle):
             return "waiting for the engine to be idle" + (f" for {settle:g} s" if settle is not None else "" if asap else
@@ -549,7 +541,7 @@ class Runner:
 
     def tick(self) -> float:
         """One round; the seconds until the next."""
-        if not self.calls and self.in_flight():
+        if self.background.owners or not self.background.calls and self.in_flight():
             self.last_user = self.clock()
         give_back = False
         with self.lock:

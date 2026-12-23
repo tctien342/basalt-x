@@ -559,6 +559,9 @@ public:
         // `swap_state`, the state's head then its regions) and its pool pages back. It resumes, oldest first, once the pool
         // backs it again.
         bool swapped = false;
+        /// BHOLD: the request sits out the rounds with all its state where it is, until BGO or BSTOP
+        bool held = false;
+        Clock::time_point held_at{};
         std::vector<basalt::core::ConversationKv> swap;
         std::vector<uint8_t> swap_state;
     };
@@ -732,7 +735,9 @@ public:
     std::vector<int64_t> cur{};
     int next_line_within(std::string& out, int ms);
     bool halted();
-    bool batch_on();
+    bool batch_on();      ///< some slot decodes (a held one does not)
+    bool slots_taken();   ///< some slot has a request, held or not
+    void hold_slot(int b, bool on);
     bool try_next_line(std::string& out);
 };
 
