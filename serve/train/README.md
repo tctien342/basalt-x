@@ -40,7 +40,7 @@ nested as the trainer reads them; requests may write `early_stop.patience` for `
 - `start`, `queue` and a `resume` that begins a new run check all the settings again (400, the same `errors`), before anything is queued and the
   engine asked to sleep; so does `check`. A run that goes on from its checkpoint is not checked. A version that a queued run starts from cannot be deleted.
 - `plan` (also in the job detail): `{parts, steps, tokens, seconds, tok_s, warnings:[{key, message}]}`. Steps assume batches 88 % full (the
-  two real runs of 2026-12-22 had 87 and 88 %), the time the speed measured last; checks, pauses and the test are not in it. It warns about a warm-up,
+  two real runs of 2026-12-22 had 87 and 88 %), the time the speed that the present trainer measured last (kept with a checksum of its code, else the usual 200 tokens a second); checks, pauses and the test are not in it. It warns about a warm-up,
   check or save interval that is not shorter than the run, `lm_head`, a batch larger than any run here has finished with, and a longest example that is
   not the one the data was prepared for.
 - A version's `trained: {config, parts}` is read from the trainer's `report.json`: what it was trained with, whatever the job says now.

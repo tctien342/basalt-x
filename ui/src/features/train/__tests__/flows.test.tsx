@@ -270,7 +270,7 @@ describe("chat tool", () => {
     reads["/v1/train/jobs/a"] = detail("a")
     const no = { approve: async () => { throw new Error("no card is expected") } }
     const options = await runTool("get_training_options", "", no) as any
-    expect([options.settings.length, options.settings[1].max, options.settings[0].choices.length, options.last_tokens_a_second]).toEqual([6, 64, 4, 135.5])
+    expect([options.settings.length, options.settings[1].max, options.settings[0].choices.length, options.tokens_a_second]).toEqual([6, 64, 4, 135.5])
     // the second read is after the edit
     let read = 0
     const faked = globalThis.fetch, warnings = [{ key: "targets", message: "Test other languages too." }]

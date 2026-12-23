@@ -23,7 +23,7 @@ export interface Setting {
 }
 export interface Defaults { config: TrainConfig; settings: Setting[]; estimates?: { tok_s?: number | null } }
 /** What a run with a job's settings comes to. */
-export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; warnings: { key: string; message: string }[] }
+export interface Plan { parts: string[]; steps: number | null; tokens: number | null; seconds: number | null; tok_s: number | null; measured?: boolean; warnings: { key: string; message: string }[] }
 
 /** Which column holds what: a column of chat messages, or a prompt column and an answer column. */
 export interface Mapping { messages?: string; user?: string; assistant?: string; system?: string }
@@ -248,7 +248,7 @@ export function planText(plan: Plan): string {
   if (plan.steps == null) return "No estimate yet: the data is not prepared"
   const steps = `${int(plan.steps)} ${plan.steps === 1 ? "step" : "steps"}`
   return plan.seconds == null ? `About ${steps}; no time yet, as no training speed has been measured here`
-    : `About ${timeLeft(Math.max(60, plan.seconds))} of training, ${steps} at ${int(plan.tok_s)} tokens a second`
+    : `About ${timeLeft(Math.max(60, plan.seconds))} of training, ${steps} at ${int(plan.tok_s)} tokens a second${plan.measured === false ? ", the usual speed here: this trainer has not run yet" : ""}`
 }
 
 /** A source row as the chat it will be trained as, for the preview before preparing. */

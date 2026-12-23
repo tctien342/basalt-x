@@ -117,7 +117,9 @@ class Plan(unittest.TestCase):
         self.assertEqual((got["steps"], got["tokens"]), (10, round(10 * 2 * 4096 * settings.BATCH_FILL)))
         got = self.plan(data={}, tok_s=None)
         self.assertEqual((got["steps"], got["tokens"], got["seconds"], got["warnings"]), (None, None, None, []))
-        self.assertIsNone(self.plan(tok_s=None)["seconds"])
+        got = self.plan(tok_s=None)
+        self.assertEqual((got["tok_s"], got["measured"], got["seconds"]), (settings.USUAL_TOK_S, False, round(got["tokens"] / settings.USUAL_TOK_S)))
+        self.assertTrue(self.plan()["measured"])
 
     def test_warnings(self):
         self.assertEqual(self.keys(), [])
@@ -146,6 +148,15 @@ class Library:
 
 
 class Jobs(Base):
+    def test_the_speed_is_only_of_the_present_trainer(self):
+        ident = self.job()
+        now = self.center._trainer()
+        self.assertRegex(now, "[0-9a-f]{12}")
+        for made_by, speed in ((None, None), ("0" * 12, None), (now, 210.0)):       # before it was recorded; another trainer; this one
+            self.center.store.update(ident, progress={"tok_s": 210.0, **({"trainer": made_by} if made_by else {})})
+            self.assertEqual(self.center._speed(), speed)
+            self.assertEqual(self.center.defaults()["estimates"]["tok_s"], speed or settings.USUAL_TOK_S)
+
     def test_check_keeps_nothing_and_edit_keeps_only_what_changes(self):
         ident = self.job()
         path = f"/v1/train/jobs/{ident}"

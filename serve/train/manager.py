@@ -2,6 +2,7 @@
 test set, the night queue, the evaluation a finished run gets, and its versions in the adapter library."""
 from __future__ import annotations
 
+import hashlib
 import json
 import math
 import os
@@ -50,7 +51,7 @@ class TrainCenter:
         self.secrets = hf.Secrets(os.path.join(cfg["path"], "secrets.json"))
         hf.set_token_source(self.secrets.token)
         self.runner = Runner(self.store, service, engines, command=self._command, describe=self._describe,
-                             evaluate=self._evaluate, clock=clock, **runner)
+                             evaluate=self._evaluate, trainer=self._trainer, clock=clock, **runner)
         self.call = ev.Caller(self.runner, host, port, key)
         self.imports = threading.Lock()         # one preparation at a time: rows are tokenized beside the serving
 
@@ -145,12 +146,18 @@ class TrainCenter:
         return {"config": {**settings.DEFAULT_CONFIG, "base": self.svc.model}, "settings": described,
                 "limits": {"rows": data_mod.ROWS_MAX, "upload_mib": data_mod.UPLOAD_MAX >> 20,
                            "test_prompts": ev.PROMPTS_MAX, "synthetic_rows": ev.ROWS_MAX},
-                "estimates": {"tok_s": self._speed()}}
+                "estimates": {"tok_s": self._speed() or settings.USUAL_TOK_S}}
 
     # -- settings --
     def _speed(self) -> float | None:
-        """The training speed measured last, in tokens a second."""
-        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if j["progress"].get("tok_s")), None)
+        """The training speed that the present trainer measured last, in tokens a second; None when it has not run yet."""
+        now = self._trainer()
+        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if j["progress"].get("tok_s") and j["progress"].get("trainer") == now), None)
+
+    def _trainer(self) -> str:
+        """Which trainer this is: a checksum of its code."""
+        files = sorted((Path(self.cfg["code"]) / "train").glob("*.py"))
+        return hashlib.sha256(b"\0".join(f.name.encode() + b"\0" + f.read_bytes() for f in files)).hexdigest()[:12]
 
     def _plan(self, config: dict, data: dict) -> dict:
         folders = (self.store.folder(j["id"]) / "versions" / f"v{v['v']}" for j in self.store.jobs() for v in j["versions"])
