@@ -1460,7 +1460,8 @@ class PackJob(Written):
                 wrote("new")
                 writer._retrain()                                               # written: the job that waits takes the new rows and keeps its place
                 self.assertEqual((step()["id"], self.get(job)["why"], self.get(job)["data"]["fact_script"]["sha"]), (job, "", "new"))
-            self.center.store.update(job, state="done")
+                with self.center.runner.lock:                                   # as every action: not into a round that has picked the job
+                    self.center.store.update(job, state="done")
             put(None), wrote(None)
             status, said = self.request("POST", f"/v1/train/jobs/{job}/start", {})                          # old rows, though the text is new
             self.assertEqual((status, "train the pack from its source" in said["error"]["message"]), (409, True))
