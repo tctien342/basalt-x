@@ -23,7 +23,7 @@ export function WhoDoes({ jobs }: { jobs: string[] }) {
   return (
     <p className="text-sm text-pretty text-fg-3">
       {rows.map((j) => `${j.label.replace(/^\w+: /, "").replace(/^./, (c) => c.toUpperCase())}: ${doer(data, j)}.`).join(" ")}{" "}
-      <Link to="/engine" className="rounded-sm underline underline-offset-3 hover:text-fg">Change it on the Engine page</Link>
+      <Link to="/engine/settings?open=helper" className="rounded-sm underline underline-offset-3 hover:text-fg">Change it on the Engine page</Link>
     </p>
   )
 }

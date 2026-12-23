@@ -15,8 +15,15 @@ import { message } from "./copy"
 interface Secret { set: boolean; hint?: string | null; checked?: number | string | boolean | null; user_ok?: boolean | null }
 const NAME = "hf-token"
 
+export const useHubToken = () => usePoll("engine-secrets", async () => ((await api.control.secrets()) as Record<string, Secret>)[NAME] ?? { set: false }, { intervalMs: 60_000 })
+// the hint is the token's last characters, with or without a lead of dots
+export function tokenText(s: Secret | undefined): string {
+  const tail = (s?.hint ?? "").replace(/^[.…*]+/, "")
+  return !s ? "" : s.set ? `Token set${tail ? `, ends in ${tail}` : ""}` : "No token set"
+}
+
 export function HubToken() {
-  const feed = usePoll("engine-secrets", async () => ((await api.control.secrets()) as Record<string, Secret>)[NAME] ?? { set: false }, { intervalMs: 60_000 })
+  const feed = useHubToken()
   const [value, setValue] = useState(""), [busy, setBusy] = useState(""), [error, setError] = useState(""), [removing, setRemoving] = useState(false)
   const title = "Hugging Face token", note = "For gated datasets, adapters and skills"
   if (feed.error instanceof ApiError && feed.error.status === 404) {
@@ -35,15 +42,13 @@ export function HubToken() {
     const token = value.trim()
     if (token) void run("save", async () => { await api.control.setSecret({ [NAME]: token }); setValue("") }, "Saved the token")
   }
-  // the hint is the token's last characters, with or without a lead of dots
-  const tail = (secret.hint ?? "").replace(/^[.…*]+/, "")
   const checked = secret.user_ok === true ? "Hugging Face accepted it" : secret.user_ok === false ? "Hugging Face refused it" : "Not checked yet"
   return (
     <Panel title={title} note={note}>
       <div className="flex flex-col gap-3">
         <p role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1">
           <Status tone={!secret.set ? "neutral" : secret.user_ok === false ? "err" : "ok"} className="whitespace-normal">
-            {secret.set ? `Set${tail ? `, ends in ${tail}` : ""}` : "Not set"}
+            {tokenText(secret)}
           </Status>
           {secret.set ? <span className="text-sm text-fg-3">{checked}{isNum(secret.checked) ? `, ${new Date(secret.checked * 1000).toLocaleString()}` : ""}</span> : null}
         </p>
