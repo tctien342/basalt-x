@@ -30,15 +30,15 @@ afterAll(() => { cleanup(); globalThis.fetch = real })
 const settle = () => act(async () => { await new Promise((r) => setTimeout(r, 20)) })
 const key = async (k: string, target: Element = document.body) => { fireEvent.keyDown(target, { key: k }); await settle() }
 
-it("shows how to send the first request while there is none", async () => {
+it.each([[0, true], [2970, false], [undefined, false]])("with %p requests ever, shows how to send the first one: %p", async (ever, shown) => {
   const kept = records
-  records = []; frame = { engine: { model: "base" }, live: {} }
+  records = []; frame = { engine: { model: "base" }, live: {}, requests: [], totals: { requests: ever } }
   const router = createMemoryRouter([{ path: "/requests/:id?", element: <RequestsPage /> }], { initialEntries: ["/requests"] })
   render(<TooltipProvider><EngineProvider><RouterProvider router={router} /></EngineProvider></TooltipProvider>)
   await settle(); await settle()
-  expect(screen.getByText("Send the first request")).toBeTruthy()
-  expect(screen.getByText(/"model":"base"/)).toBeTruthy()
-  expect(screen.queryByText("No request selected")).toBeNull()
+  expect(!!screen.queryByText("Send the first request")).toBe(shown)
+  expect(!!screen.queryByText(/"model":"base"/)).toBe(shown)
+  expect(!!screen.queryByText("No request selected")).toBe(!shown)
   cleanup(); records = kept; frame = null
 })
 

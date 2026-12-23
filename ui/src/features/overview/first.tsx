@@ -1,6 +1,7 @@
 import { Link } from "react-router"
 import { IconCopy } from "@tabler/icons-react"
 
+import type { Frame } from "@/app/engine"
 import { IconButton } from "@/components/ui/button"
 import { Panel } from "@/components/ui/panel"
 import { copyText } from "@/features/engine/copy"
@@ -10,7 +11,10 @@ import { getSessionKey } from "@/lib/storage"
 export const curlFor = (origin: string, model: string, key: boolean): string =>
   `curl ${origin}/v1/chat/completions -H "Content-Type: application/json"${key ? ' -H "Authorization: Bearer $KEY"' : ""} -d '${JSON.stringify({ model, messages: [{ role: "user", content: "Hello" }] })}'`
 
-/** In the place of the list of requests while there was none: where to send the first one. */
+/** Nothing was ever asked. The server's list of requests begins anew with every start; its totals are kept in a file, so they say whether there was one before. */
+export const neverAsked = (f: Frame): boolean => !f.requests.length && f.totals?.requests === 0
+
+/** In the place of the list of requests while there never was one: where to send the first one. */
 export function FirstRequest({ model, className }: { model: string; className?: string }) {
   const origin = location.origin, line = curlFor(origin, model, !!getSessionKey())
   return (

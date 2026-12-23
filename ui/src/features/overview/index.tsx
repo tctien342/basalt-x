@@ -19,7 +19,7 @@ import { useMediaQuery } from "@/lib/useMediaQuery"
 import { useJob, useOverview } from "@/features/train/bits"
 import { rests } from "@/scene/feed"
 import { useShow } from "@/scene/show"
-import { FirstRequest } from "./first"
+import { FirstRequest, neverAsked } from "./first"
 import { doing, last60, messageNow, readAll, readings, requestRead, room, trainingReadings, type Reading } from "./readings"
 import { LossPanel, NamesPanel, TrainingLine } from "./training"
 
@@ -40,7 +40,7 @@ export default function OverviewPage() {
   const lora = asleep && !show!.job.pack, pack = !!show?.job.pack && (asleep || !!show.card)
   const now = show && (asleep || show.card) ? trainingReadings(show, frame, detail) : readings(frame), line = show ? <TrainingLine show={show} night={night} /> : <StageLine frame={frame} live={live} />
   const names = pack ? detail?.trainer?.names ?? show!.job.progress?.names : null
-  const requests = frame.requests.length || !frame.engine.model ? <Recent requests={frame.requests} base={frame.engine.model} narrow /> : <FirstRequest model={frame.engine.model} className="min-h-0" />
+  const requests = neverAsked(frame) && frame.engine.model ? <FirstRequest model={frame.engine.model} className="min-h-0" /> : <Recent requests={frame.requests} base={frame.engine.model} narrow />
   // A phone scrolls. From 1024 px everything stands on one screen around the picture, and only panels scroll.
   if (!wide) {
     return (
@@ -176,7 +176,7 @@ function Recent({ requests, base, narrow }: { requests: MetricsRequest[]; base?:
   const pad = narrow ? "py-1.5 pr-3 last:pr-4" : "py-2 pr-4", th = `${pad} font-normal whitespace-nowrap`, td = `num ${pad} whitespace-nowrap`
   return (
     <Panel title="Last requests" actions={<Link to="/requests" className="rounded-sm text-sm text-fg-2 underline-offset-3 hover:text-fg hover:underline">All requests</Link>} signal={requests[0]?.id} className="min-h-0" bodyClassName="@container overflow-auto px-0 pt-0 pb-1">
-      {requests.length === 0 ? <Empty title="No requests yet">They appear here when a client calls the engine.</Empty> : (
+      {requests.length === 0 ? <Empty title="No requests since the start">They appear here when a client calls the engine.</Empty> : (
         <table className="w-full text-left text-sm">
           <thead className="sticky top-0 bg-surface text-fg-3"><tr className="border-b border-line"><th className={cn(th, "pl-4")}>Model</th><th className={cn(th, "text-right")}>Prompt</th><th className={cn(th, "text-right", narrow && "@max-[27rem]:hidden")}>{narrow ? "Cached" : "From cache"}</th>{narrow ? null : <th className={cn(th, "text-right")}>First token</th>}<th className={cn(th, "text-right")}>Written</th><th className={cn(th, "text-right")}>{narrow ? "tok/s" : "Speed"}</th><th className={cn(th, "text-right")}>Ended</th></tr></thead>
           <Rows as="tbody" className="divide-y divide-line">
