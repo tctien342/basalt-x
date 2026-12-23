@@ -35,6 +35,7 @@ OUTLIER = 3.0                   # a module whose ratio is above this many times 
 DT = {"F32": 4, "F16": 2, "BF16": 2}
 FETCH_JSON = ("adapter_config.json",)
 FETCH_SAFETENSORS = ("adapter_model.safetensors",)
+FETCH_PACKS = (".plepatch", ".pleo")            # knowledge packs (serve/engine/ple_packs.py)
 FETCH_MAX_BYTES = 2 << 30
 PATH_OK = re.compile(r"[A-Za-z0-9._-]+(?:/[A-Za-z0-9._-]+)*")
 # config keys that make an adapter something this engine does not run (a named refusal each), and keys worth a note
@@ -513,9 +514,9 @@ def check_fetch_name(path: str) -> str:
     if not isinstance(path, str) or not PATH_OK.fullmatch(path) or ".." in path.split("/"):
         raise AuditError(f"refused file name {path!r}")
     base = path.rsplit("/", 1)[-1]
-    if base in FETCH_JSON or base in FETCH_SAFETENSORS or (base.endswith(".gguf") and len(base) > 5):
+    if base in FETCH_JSON or base in FETCH_SAFETENSORS or (base.endswith((".gguf", *FETCH_PACKS)) and base[0] != "."):
         return path
-    raise AuditError(f"refused {path!r}: only adapter_config.json, adapter_model.safetensors and a named *.gguf are fetched")
+    raise AuditError(f"refused {path!r}: only adapter_config.json, adapter_model.safetensors, a named *.gguf and a knowledge pack are fetched")
 
 
 def api_tree(repo: str, sha: str, timeout: float = 60) -> dict[str, dict]:

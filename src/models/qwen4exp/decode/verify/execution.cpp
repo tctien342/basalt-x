@@ -270,7 +270,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     if (ar_on()) {
         if (do_ple) {
             const Clock::time_point tp = Clock::now();
-            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+            if (!ss.ple.gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
                 release_gpu_waits(5000);
                 (void) peer_released();
                 return false;
@@ -283,7 +283,7 @@ bool Verifier::run_begin(int T, const int32_t* tokens, int64_t pos0, std::string
     const bool ple_early = (ple_side_[ar_off_ ? 1 : 0] || lb_ == 1) && do_ple;
     if (ple_early) {
         const Clock::time_point tp = Clock::now();
-        if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+        if (!ss.ple.gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
             release_gpu_waits(5000);
             (void) peer_released();
             return false;
@@ -389,7 +389,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
         // MtpDrafter::draft and Layer 0's attention + router + expert execution!
         if (k == 0 && do_ple && !ple_early) {
             const Clock::time_point tp = Clock::now();
-            if (!ss.ple.table->gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
+            if (!ss.ple.gather_batch(ple_rows, (size_t) T, h_ple_, err)) {
                 release_gpu_waits(5000);
                 (void) peer_released();
                 return -1;

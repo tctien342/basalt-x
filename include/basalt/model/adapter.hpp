@@ -16,6 +16,7 @@
 #include "basalt/model/kv_formats.hpp"
 #include "basalt/model/multi_gpu.hpp"
 #include "basalt/model/peer_hooks.hpp"
+#include "basalt/model/ple_packs.hpp"
 #include "basalt/model/prefill_yield.hpp"
 #include "basalt/model/rope_flags.hpp"
 #include "basalt/model/route_flags.hpp"
@@ -436,6 +437,11 @@ public:
     /// left at -1 by a session with no cache to lend (it answers ok and SLEEP goes on to the driver). Without this the
     /// model cannot sleep.
     virtual Result set_low_memory(bool low, int64_t& expert_slots) { (void) low; (void) expert_slots; return {Status::NotImplemented, "this model cannot give VRAM back"}; }
+    /// A deep SLEEP, after set_low_memory(true): host memory the session can make or fill again by itself goes back to the
+    /// OS; the bytes. The session runs nothing until restore_host_memory, before the WAKE's set_low_memory(false), has put
+    /// all of it back; an error there means it cannot go on.
+    virtual uint64_t release_host_memory() { return 0; }
+    virtual Result restore_host_memory() { return {}; }
     /// What the session leaves free on the main card from now on (`mib` < 0: the start's reserve), through prompts and
     /// images too; its VRAM use is resized to that now. The slots it holds now.
     virtual Result set_vram_reserve(int64_t mib, int64_t& expert_slots) { (void) mib; (void) expert_slots; return {Status::NotImplemented, "this model cannot give VRAM back"}; }
@@ -583,6 +589,19 @@ public:
     virtual Result lora_command(const std::string& args, uint32_t busy, std::string& reply, LoraRetired& done) {
         (void) args; (void) busy; (void) reply; (void) done;
         return {Status::NotImplemented, "this model has no adapter pool"};
+    }
+    /// Knowledge packs (model/ple_packs.hpp): the set of these packs, made if it is not there yet, for `set_ple_packs`; refused when a
+    /// pack is not loaded.  The holder keeps it alive.
+    virtual Result ple_pack_set(const std::vector<PlePackUse>& uses, std::shared_ptr<const void>& set) {
+        (void) uses; (void) set;
+        return {Status::NotImplemented, "packs: this model has no n-gram table"};
+    }
+    /// This slot's next rows (prompt and window) read the table with `set` over it; null: the stock table.
+    virtual void set_ple_packs(std::shared_ptr<const void> set) { (void) set; }
+    /// `PLEPACK [ADD|SET|DROP ...]` (serve/README.md): the one-line reply.
+    virtual Result ple_pack_command(const std::string& args, std::string& reply) {
+        (void) args; (void) reply;
+        return {Status::NotImplemented, "this model has no n-gram table"};
     }
     /// Rope context profiles (the engine's `--exp rope_context_profiles=1`): the engine runs two RoPE scalings at once, 0 the
     /// model's own and 1 the run's resolved scaling; `rope_profile_context(p)` is the cells a profile reaches.  A request's profile

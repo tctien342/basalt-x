@@ -201,6 +201,7 @@ public:
     /// The LoRA pool (lora_command.cpp): `LORA ...` lines, the adapters the running slots use, the pool's tick between windows, and the end
     /// of a retire (the conversations computed with the adapter leave every cache).
     void lora_command(const std::string& line);
+    void ple_pack_command(const std::string& line);   ///< `PLEPACK ...` (ple_pack_command.cpp)
     uint32_t lora_busy();
     void lora_tick();
     void lora_purge(const basalt::model::ModelSession::LoraRetired& done);
@@ -221,6 +222,9 @@ public:
     virtual bool slot0_solo() const = 0;   // slot 0 of the batch windows is the solo session
     virtual void enc_command(const std::string& cmd) = 0;
     virtual size_t spill_to_disk(bool at_exit, size_t limit) = 0;
+    /// A deep SLEEP: every conversation in RAM or in an idle slot goes to the disk tier and then leaves RAM; one the
+    /// tier does not take stays where it is, and the log says so.
+    virtual void conversations_to_disk() {}
     virtual bool park_idle_engine(std::string& e) = 0;
     /// Seconds until the next conversation becomes parkable - one still inside the `kParkAfterBusy` grace - or <0
     /// when none is waiting to ripen, 0 when one is ripe and the park ladder would not take it.  The idle wait stays
@@ -675,6 +679,10 @@ public:
     /// A SLEEP was answered and no WAKE or request has come since: the server may have the driver hold the process's
     /// GPU state in host memory (sleep_order.hpp), so the idle engine starts nothing that calls the GPU.
     bool asleep{};
+    /// A deep SLEEP gave host memory back (release_host) that only its WAKE fills again.
+    bool host_released{};
+    void release_host();
+    void restore_host(std::string& err);
     bool stay_awake_enabled{};
     basalt::platform::StayAwake stay_awake{};
     void init_stay_awake() {

@@ -47,6 +47,10 @@ void advise_hugepages(void* p, uint64_t bytes);
 /// The opposite hint: base pages for [p, p + bytes) whatever the system default (MADV_NOHUGEPAGE on Linux; no-op on
 /// Windows).
 void advise_no_hugepages(void* p, uint64_t bytes);
+/// Gives the RAM behind the whole pages of [p, p + bytes) back to the OS and keeps the address range: the next touch gets
+/// zeroed pages (MADV_DONTNEED). For anonymous memory no driver or lock holds. The bytes given back; 0 where the OS
+/// refuses or has no such call (Windows).
+uint64_t drop_pages(void* p, uint64_t bytes);
 
 /// Whether the huge-page hint is held back from (all or part of) a region that is about to be filled (the defrag
 /// policy would stall the fill): what is not hinted fills on base pages, and `collapse_hugepages` gives it its huge

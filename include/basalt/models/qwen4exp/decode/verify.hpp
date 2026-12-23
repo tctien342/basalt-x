@@ -835,6 +835,10 @@ private:
     /// A zero-doorbell batch window's PLE rows are gathered after its graph is launched (the graph reads them behind the hand-off's
     /// flag): stage_batch leaves their keys here and run_slot_segs gathers them before ar_handoff.
     std::vector<uint32_t> ple_defer_keys_;
+    /// The knowledge packs of each row of a staged batch window (its slot's, null: the stock table), and whether any row has some.
+    const basalt::kernels::PlePackSet* ple_row_packs_[basalt::kernels::kVerifyMaxT] = {};
+    bool ple_any_packs_ = false;
+    bool gather_window_ple(const uint32_t* rows, size_t n, std::string& err);
     size_t ple_defer_n_ = 0;
     basalt::kernels::SamplerParams sampling_ = [] {
         basalt::kernels::SamplerParams s;

@@ -3,6 +3,7 @@
 #include "basalt/core/device_copy.hpp"
 #include "basalt/models/qwen4exp/shared_names.hpp"
 #include "basalt/core/elastic_kv.hpp"
+#include "basalt/models/qwen4exp/decode/shared_kv_host.hpp"
 #include "basalt/models/qwen4exp/kernels/kv_q8.hpp"
 #include "basalt/core/vmm.hpp"
 #include "basalt/models/vram_reserve.hpp"
@@ -85,12 +86,9 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
 
     using basalt::core::SharedKvPages;
     using basalt::kernels::KvHostPools;
-    auto unpin = [](void* h) {
-        const basalt::core::OnDevice on0(0);
-        (void) cudaFreeHost(h);
-    };
     // Reverse destruction: stage graph owners, slot tables, primary scratch, pinned planes.
-    std::vector<std::unique_ptr<void, decltype(unpin)>> shared_pins;
+    basalt::core::SharedKvHost shared_host;
+    context.kv_host = &shared_host;
     std::vector<KvHostPools> host_backing;
     SlotSession shared_solo(shared_pages != nullptr ? &ss : nullptr, SlotDelete{true, 0, nullptr, nullptr, false});
     std::vector<std::vector<SlotSession>> bslot_ss;
@@ -266,7 +264,6 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
         for (const auto& st : stages)
             if (st->lb / interval == st->le / interval)
                 return fatal_start_error("shared host KV needs at least one QSA layer per stage");
-        shared_pins.reserve((size_t) g.n_qsa_layers());
         host_backing.reserve((size_t) g.n_qsa_layers());
         for (int64_t q = 0; q < g.n_qsa_layers(); ++q) {
             const int k = stage_of((q + 1) * interval - 1);
@@ -275,21 +272,20 @@ int sessions(Context& context, basalt::core::SharedKvPages* shared_pages) {
             int current = -1;
             if (cudaGetDevice(&current) != cudaSuccess || current != owner)
                 return fatal_start_error("shared host KV could not select the QSA plane owner");
-            void* h = nullptr;
-            void* d = nullptr;
-            auto e = cudaHostAlloc(&h, (size_t) layer_bytes, cudaHostAllocMapped | cudaHostAllocPortable);
-            shared_pins.emplace_back(h, unpin);
-            if (e == cudaSuccess) e = cudaHostGetDevicePointer(&d, h, 0);
-            if (e != cudaSuccess)
-                return fatal_start_error(std::string("shared host KV pin/map failed: ") + cudaGetErrorString(e));
+            // K, V, then the INT8 codes' scales: each plane page after page
+            std::vector<uint64_t> page_bytes(2, code_bytes / 2 / capacity);
+            if (int8) page_bytes.insert(page_bytes.end(), 2, scale_bytes / 2 / capacity);
+            std::string why;
+            uint8_t* const d = shared_host.add((uint32_t) capacity, std::move(page_bytes), why);
+            if (d == nullptr) return fatal_start_error("shared host KV pin/map failed: " + why);
             KvHostPools view{};
             if (int8) {
-                view.k_q = static_cast<int8_t*>(d);
+                view.k_q = reinterpret_cast<int8_t*>(d);
                 view.v_q = view.k_q + code_bytes / 2;
                 view.k_scale = reinterpret_cast<uint16_t*>(view.k_q + code_bytes);
                 view.v_scale = view.k_scale + scale_bytes / 2 / sizeof(uint16_t);
             } else {
-                view.k_pool = static_cast<uint16_t*>(d);
+                view.k_pool = reinterpret_cast<uint16_t*>(d);
                 view.v_pool = view.k_pool + layer_bytes / 2 / sizeof(uint16_t);
             }
             host_backing.push_back(view);

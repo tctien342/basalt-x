@@ -10,6 +10,8 @@
 #include "../../../program/tokenizer/unicode_flags.hpp"
 #include "../../../program/cli/tokens.hpp"
 
+#include <thread>
+
 namespace basalt::models::qwen4exp::serve {
 
 int64_t Engine::gpu_slots() const {
@@ -214,6 +216,44 @@ bool Engine::sleep_cache(bool down, int64_t& slots_now, std::string& verr) {
     vram_line_ = reply;
     slots_now = gpu_slots();
     return verr.empty();
+}
+
+uint64_t Engine::release_host() {
+    ba_join();
+    std::string why;
+    const uint64_t experts = src.release_complement_pages(why);
+    if (experts == 0) basalt::log::warn("basalt serve", "SLEEP: the experts' RAM copy stays (%s)", why.c_str());
+    uint64_t hand = 0;
+    const auto release_hand = [&](basalt::prefill::Prefill& p) {
+        const int64_t rows = p.release_hand_off();
+        if (rows <= 0) return;
+        hand_released_.emplace_back(&p, rows);
+        hand += 2ull * (uint64_t) rows * (uint64_t) (g.hc * g.n_embd) * sizeof(float);
+    };
+    release_hand(sp);
+    for (const auto& st : pstages) release_hand(st->sp);
+    const uint64_t kv = host_kv_pages != nullptr && kv_host != nullptr ? kv_host->release(*host_kv_pages) : 0;
+    basalt::log::info("basalt serve", "SLEEP: given back to the OS: %.2f GiB of the experts' RAM copy, %.2f GiB of the prompt "
+                      "split's hand-off buffers, %.2f GiB of the host KV pool", (double) experts / 1073741824.0,
+                      (double) hand / 1073741824.0, (double) kv / 1073741824.0);
+    return experts + hand + kv;
+}
+
+bool Engine::restore_host(std::string& e) {
+    std::string kv_err;
+    bool kv = true;
+    std::thread pool([&] { kv = kv_host == nullptr || kv_host->restore(kv_err); });   // beside the read: other memory, no file
+    const bool experts = src.refill_complement(e);
+    pool.join();
+    if (!experts) return false;
+    if (!kv) {
+        e = kv_err;
+        return false;
+    }
+    for (const auto& [p, rows] : hand_released_)
+        if (!p->reserve_hand_off(rows, e)) return false;
+    hand_released_.clear();
+    return true;
 }
 
 bool Engine::vram_reserve(int64_t mib, int64_t& slots_now, std::string& e) {

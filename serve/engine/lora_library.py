@@ -28,6 +28,7 @@ flows run on a mock. Wire format (src/models/qwen4exp/serve/README.md, "The LoRA
 """
 from __future__ import annotations
 
+import contextlib
 import copy
 import hashlib
 import json
@@ -122,6 +123,21 @@ def default_strength(entry: dict) -> float:
     return entry.get("strength", 1.0)
 
 
+def pack_strength(entry: dict) -> float:
+    """A knowledge pack's default strength (serve/engine/ple_packs.py)."""
+    return float(entry.get("strength", 1.0))
+
+
+def alias_packs(reg: dict, alias: dict) -> dict[str, float]:
+    """digest -> strength of the knowledge packs an alias has on; a strength of 0 is off."""
+    out = {}
+    for p in alias.get("packs") or []:
+        entry = (reg.get("ple_packs") or {}).get(p["id"])
+        if entry is not None and p.get("on"):
+            out[entry["digest"]] = float(p.get("strength", pack_strength(entry)))
+    return {d: s for d, s in out.items() if s > 0}
+
+
 def bits_of(entry: dict) -> int:
     """16 or 8: how the adapter's tables are stored on the cards."""
     return entry.get("bits", 16)
@@ -186,7 +202,8 @@ def expand_registry(reg: dict) -> tuple[dict, dict]:
             w = {**defaulted, **{names.get(i, i): v for i, v in (w or {}).items()}}
         aliases[name] = {"adapters": listed, **({"hidden": True} if hidden else {"looped": al.get("looped") is True}),   # (a listed alias: `:looped` only on opt-in)
                          **({"defaults": defaults} if defaults else {}),
-                         **({"weights": w} if w is not None else {})}
+                         **({"weights": w} if w is not None else {}),
+                         **({"packs": packs} if (packs := alias_packs(reg, al)) else {})}
     return adapters, aliases
 
 
@@ -529,6 +546,7 @@ class LoraLibrary(Edits, Trained):
         self.files, self._file_kv = dict(files or {}), {}
         self._pin_next: set[str] = set()      # engine names to pin that the registry does not hold yet (an update's)
         self.seats = Seats(self)
+        self.packs = None      # serve.engine.ple_packs.PackLibrary: the knowledge packs of the same aliases
         self.writer = None     # serve.engine.lora_writer.Writer: the base model's descriptions and generated aliases
 
     # -- reading --
@@ -967,41 +985,48 @@ class LoraLibrary(Edits, Trained):
         chk = self._alias_check(reg, spec, nm, creating=creating, current=None if creating else current)
         return {k: v for k, v in chk.items() if k != "entry"}
 
-    def _alias_write(self, kind: str, name: str, spec, creating: bool, extra: dict | None = None) -> dict:
+    @contextlib.contextmanager
+    def held_op(self):
+        """The library's one operation at a time and its registry, held for a change made at once; Busy when another runs."""
         if not self._op.acquire(blocking=False):
             running = self.operation or {}
             raise Busy(f"another operation is running ({running.get('kind')} {running.get('adapter')})")
         try:
             with self._rw:
-                reg = self.registry()
-                current = None if creating else reg["aliases"].get(name)
-                if not creating and current is None:
-                    raise Refused(f"no alias {name!r}")
-                if not creating and isinstance(spec, dict) and "name" in spec and spec["name"] != name:
-                    raise Refused("name: an alias cannot be renamed; create a new one and delete this one")
-                chk = self._alias_check(reg, spec, name, creating=creating, current=current)
-                if not chk["ok"]:
-                    raise Refused("; ".join(chk["errors"]))
-                newreg = copy.deepcopy(reg)
-                newreg["aliases"][name] = {**chk["entry"], **(extra or {})}
-                try:
-                    adapters, aliases = expand_registry(newreg)
-                    parse_plan(adapters, aliases)
-                except AdapterError as e:
-                    raise Refused(str(e)) from None
-                save_registry(self.path, newreg)
-                try:
-                    self._install(newreg)
-                except BaseException:
-                    save_registry(self.path, reg)
-                    try:
-                        self._install(reg)
-                    except BaseException:
-                        pass
-                    raise
-                return self._alias_row(newreg, name, self._plan())
+                yield
         finally:
             self._op.release()
+
+    def commit(self, reg: dict, new: dict) -> None:
+        """Save `new` in the place of `reg` and serve its aliases; `reg` again when that fails."""
+        try:
+            parse_plan(*expand_registry(new))
+        except AdapterError as e:
+            raise Refused(str(e)) from None
+        save_registry(self.path, new)
+        try:
+            self._install(new)
+        except BaseException:
+            save_registry(self.path, reg)
+            with contextlib.suppress(BaseException):
+                self._install(reg)
+            raise
+
+    def _alias_write(self, kind: str, name: str, spec, creating: bool, extra: dict | None = None) -> dict:
+        with self.held_op():
+            reg = self.registry()
+            current = None if creating else reg["aliases"].get(name)
+            if not creating and current is None:
+                raise Refused(f"no alias {name!r}")
+            if not creating and isinstance(spec, dict) and "name" in spec and spec["name"] != name:
+                raise Refused("name: an alias cannot be renamed; create a new one and delete this one")
+            chk = self._alias_check(reg, spec, name, creating=creating, current=current)
+            if not chk["ok"]:
+                raise Refused("; ".join(chk["errors"]))
+            newreg = copy.deepcopy(reg)
+            newreg["aliases"][name] = {**chk["entry"], **(extra or {})}
+            self.commit(reg, newreg)
+            return self._alias_row(newreg, name, self._plan())
 
     def create_alias(self, spec: dict, extra: dict | None = None) -> dict:
         """`extra`: registry fields the form does not send (a generated alias's "generated")."""
@@ -1012,37 +1037,17 @@ class LoraLibrary(Edits, Trained):
         return self._alias_write("alias-update", name, spec, False)
 
     def delete_alias(self, name: str) -> dict:
-        if not self._op.acquire(blocking=False):
-            running = self.operation or {}
-            raise Busy(f"another operation is running ({running.get('kind')} {running.get('adapter')})")
-        try:
-            with self._rw:
-                reg = self.registry()
-                if name not in reg["aliases"]:
-                    raise Refused(f"no alias {name!r}")
-                prot = alias_protection(reg, name)
-                if prot:
-                    raise Refused(f"alias {name!r} is {prot} and cannot be deleted")
-                newreg = copy.deepcopy(reg)
-                del newreg["aliases"][name]
-                try:
-                    adapters, aliases = expand_registry(newreg)
-                    parse_plan(adapters, aliases)
-                except AdapterError as e:
-                    raise Refused(str(e)) from None
-                save_registry(self.path, newreg)
-                try:
-                    self._install(newreg)
-                except BaseException:
-                    save_registry(self.path, reg)
-                    try:
-                        self._install(reg)
-                    except BaseException:
-                        pass
-                    raise
-                return {"name": name, "deleted": True}
-        finally:
-            self._op.release()
+        with self.held_op():
+            reg = self.registry()
+            if name not in reg["aliases"]:
+                raise Refused(f"no alias {name!r}")
+            prot = alias_protection(reg, name)
+            if prot:
+                raise Refused(f"alias {name!r} is {prot} and cannot be deleted")
+            newreg = copy.deepcopy(reg)
+            del newreg["aliases"][name]
+            self.commit(reg, newreg)
+            return {"name": name, "deleted": True}
 
     def test_prompts(self, spec: dict, n: int = 5) -> dict:
         """Ask the base alias (greedy, thinking off) for n short test prompts for an alias, from its and its adapters' text."""

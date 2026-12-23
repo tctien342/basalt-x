@@ -37,7 +37,8 @@ class SleepyEngine(ProcessEngine):
     def can_sleep(self):
         return True
 
-    def sleep(self, ram_check=None, timeout=120.0):
+    def sleep(self, ram_check=None, timeout=120.0, deep=False):
+        self.deep = deep
         why = ram_check() if ram_check is not None else None
         if why is not None:
             raise why if isinstance(why, ValueError) else ValueError(why)     # as engine/process.py: a RamShort keeps its numbers

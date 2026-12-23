@@ -487,9 +487,10 @@ class ServiceLoad:
     sleep_refused_at = None                              # the request an idle sleep was last refused after
     SLEEP_RAM_MARGIN_MIB = 8192                          # RAM left free once the GPU state is in host memory
 
-    def sleep(self, idle_for: float | None = None, fits=None, external: bool = False) -> str:
+    def sleep(self, idle_for: float | None = None, fits=None, external: bool = False, deep: bool = False) -> str:
         """Put the engine to sleep between requests: its VRAM released, its process and RAM state kept, the next
         request wakes it unless `external` holds it until POST /wake. `fits()` replaces the RAM check (it says why the state may not be held, None if it may).
+        `deep` gives the engine's RAM back too, for a job that needs it: the wake then takes longer (engine/process_control.py).
         "asleep", "not loaded", "busy", "no ram" or "unsupported"."""
         if not hasattr(self.engine, "sleep") or not self.engine.can_sleep():
             return Outcome("unsupported", "this engine cannot sleep")
@@ -521,7 +522,7 @@ class ServiceLoad:
                 return Outcome("unsupported", "the engine refused an idle sleep after the last request")
             t = time.time()
             try:
-                self.engine.sleep(ram_check=fits or self._sleep_fits)
+                self.engine.sleep(ram_check=fits or self._sleep_fits, **({"deep": True} if deep else {}))
             except ValueError as e:
                 if idle_for is not None:
                     self.sleep_refused_at = self.last_request_at or self.started_at

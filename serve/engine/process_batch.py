@@ -19,7 +19,7 @@ class EngineBatch:
     """ProcessEngine's batched generation."""
 
     def generate_batched(self, ids, max_new, sampling, cancel, embeddings=None, session=None, stop_soon=None,
-                         pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), loop=False, rope=False):
+                         pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False):
         """--batch: run solo (GEN) while alone, move to a batch slot (BGEN) when others arrive, and return to solo
         when left alone. Prompt reads and admissions take the control lines one at a time; a long read may give way
         to a much shorter waiting one (BYIELD). An early-leaving consumer is STOPped/BSTOPped and drained. The prompt
@@ -36,9 +36,9 @@ class EngineBatch:
                 max_new = ids.settle(n, int(max_new), self.context_for(rope))
                 yield None
             extra = {**({"ucen": True} if ucen else {}), **({"lora": lora} if lora else {}),
-                     **({"lweights": tuple(lweights)} if lweights else {}),
+                     **({"lweights": tuple(lweights)} if lweights else {}), **({"packs": packs} if packs else {}),
                      **({"loop": True} if loop else {}), **({"rope": True} if rope else {})}
-            if self._pipelined(sampling, max_new, embeddings, session, loop or rope):
+            if self._pipelined(sampling, max_new, embeddings, session, loop or rope or packs):
                 if (yield from self._generate_pipelined(held, n, sampling, cancel, ucen=ucen, lora=lora, lweights=lweights)):
                     return
             yield from self._generate_batched(ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
@@ -124,16 +124,16 @@ class EngineBatch:
             self._release_control(pipe=True)
 
     def _generate_batched(self, ids, held, n, max_new, sampling, cancel, embeddings, session, stop_soon,
-                          pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), loop=False, rope=False):
-        from serve.engine.lora import lweights_word
-        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + lweights_word(lweights) \
+                          pin_session=False, stamps=None, *, ucen=False, lora=0, lweights=(), packs="", loop=False, rope=False):
+        from serve.engine.lora import lweights_word, packs_word
+        adapter = (" ucen=1" if ucen else "") + (f" lora={lora:x}" if lora else "") + lweights_word(lweights) + packs_word(packs) \
             + (" loop=1" if loop else "") + (" rope_profile=1" if rope else "")
         keys = self.sampling_keys(sampling or {}) + adapter
         # the conversation profile: ucen, the adapters that change the K/V (INFO lora_kv; head adapters leave it
         # base) and the loop. A client session does not own another profile's conversation.
         kv = lora & int(self.info.get("lora_kv") or 0)
-        if session is not None and (self.ucen_artifact or kv or loop or lweights):
-            session = (ucen, kv, loop, session) if not lweights else (ucen, kv, loop, tuple(lweights), session)
+        if session is not None and (self.ucen_artifact or kv or loop or lweights or packs):
+            session = (ucen, kv, loop, *([tuple(lweights)] if lweights else []), *([packs] if packs else []), session)
         if session is not None and rope:
             session = ("rope", session)          # profile 1's conversations are its own (the engine keys them the same way)
         if isinstance(ids, PromptText) and ids.clip:

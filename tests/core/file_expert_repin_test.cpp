@@ -151,11 +151,24 @@ int run() {
                     "refused: %s; the repin cycles are skipped\n",
                     err.c_str());
     }
+    if (std::string why; !allocation_pinned)
+        require(src.release_complement_pages(why) == 0 && !why.empty() && !src.complement_released(),
+                "a registered copy keeps its pages");
     for (int cycle = 0; !allocation_pinned && host_alias && cycle < 2; ++cycle) {
         const bool unpinned = src.unpin_complement(err);
         require(unpinned, "unpin: " + err);
         require(src.complement_unpinned(), "unpinned");
         for (const auto& [l, e] : probe) require(!registered(src.blob(l, e)), "the copy is no longer registered");
+        if (cycle == 1) {   // a deep sleep: its pages go back too, and are read from the file before it is registered
+            std::string why;
+            require(src.release_complement_pages(why) >= src.resident_bytes(), "the pages go back: " + why);
+            require(src.complement_released() && src.blob(probe[0].first, probe[0].second)[0] == 0, "the copy is empty");
+            const bool filled = src.refill_complement(err);
+            require(filled && !src.complement_released(), "refill: " + err);
+            for (size_t k = 0; k < probe.size(); ++k)
+                require(std::memcmp(src.blob(probe[k].first, probe[k].second), bytes[k].data(), (size_t) blob) == 0,
+                        "the refilled bytes");
+        }
         src.repin_start(2);
         for (const auto& [l, e] : probe)
             require(src.repin_wait(src.blob(l, e), blob) && registered(src.blob(l, e)), "a range waited for is registered");

@@ -1,7 +1,8 @@
 // src/train/experts_cpu.cpp - the experts on the CPU: AVX2 products of FP32 rows with weights dequantised a tile at a time.
 //
-// A tile (up to 64 weight rows x 256 columns, or 32 x n_ff of the down matrix) fits the L2 cache together with the rows it is multiplied
-// by; every row of a chunk reads it before the next is made.  Nothing of an expert is kept in FP32.
+// A tile (64 weight rows x 256 columns, or 32 x n_ff of the down matrix) fits the L2 cache together with the rows it is multiplied by;
+// every row of a chunk reads it before the next is made.  Nothing of an expert is kept in FP32.  A chunk of a few rows costs its weights'
+// decoding, so it takes tiles of whole weight rows, which read the blob in order.
 #include "experts.hpp"
 
 #define GGML_COMMON_DECL_CPP
@@ -11,6 +12,7 @@
 #include "basalt/platform/compiler.hpp"
 
 #include <immintrin.h>
+#include <sched.h>
 
 #include <algorithm>
 #include <cmath>
@@ -151,8 +153,8 @@ void mul_w(const float* g, int64_t ldg, int64_t rows, const float* w, int64_t wr
 }
 
 constexpr int64_t kChunk = 128;    // rows of one expert computed together
-constexpr int64_t kCols = 256;     // columns of a gate/up tile
-constexpr int64_t kGuRows = 64, kDownRows = 32;
+constexpr int64_t kFew = 8;        // rows up to which a gate/up tile is whole weight rows
+constexpr int64_t kGuRows = 64, kGuCols = 256, kDownRows = 32;
 constexpr int64_t kWave = 8192;    // rows whose outputs are held before they are added to their tokens
 
 void load(const RowView& v, int64_t width, int64_t t, int64_t c0, int64_t n, float* dst) {
@@ -182,15 +184,16 @@ void run_chunk(const Pack& p, const Call& c, const Chunk& ch, const RowView& x, 
     const int64_t N = p.n_embd, F = p.n_ff, R = ch.count;
     const uint8_t* blob = p.blob(c.layer, ch.expert);
     const int32_t* tok = c.token.data() + ch.begin;
+    const int64_t cols = R <= kFew ? N : kGuCols, rows = R <= kFew ? 8 : kGuRows;   // a gate/up tile
     const float* weight = c.weight.data() + ch.begin;
-    s.x.resize((size_t) (kChunk * std::max(kCols, F)));
-    s.w.resize((size_t) std::max(kGuRows * kCols, kDownRows * F));
+    s.x.resize((size_t) std::max(kChunk * kGuCols, kFew * N));
+    s.w.resize((size_t) std::max({kGuRows * kGuCols, 8 * N, kDownRows * F}));
     s.gu.assign((size_t) (R * 2 * F), 0.0f);
-    for (int64_t c0 = 0; c0 < N; c0 += kCols) {
-        for (int64_t r = 0; r < R; ++r) load(x, N, tok[r], c0, kCols, s.x.data() + r * kCols);
-        for (int64_t r0 = 0; r0 < 2 * F; r0 += kGuRows) {
-            dequant_tile(f.gu_type, blob, f.gu_row, r0, kGuRows, c0, kCols, s.w.data());
-            mul_wt(s.x.data(), kCols, R, s.w.data(), kGuRows, kCols, s.gu.data() + r0, 2 * F);
+    for (int64_t c0 = 0; c0 < N; c0 += cols) {
+        for (int64_t r = 0; r < R; ++r) load(x, N, tok[r], c0, cols, s.x.data() + r * cols);
+        for (int64_t r0 = 0; r0 < 2 * F; r0 += rows) {
+            dequant_tile(f.gu_type, blob, f.gu_row, r0, rows, c0, cols, s.w.data());
+            mul_wt(s.x.data(), cols, R, s.w.data(), rows, cols, s.gu.data() + r0, 2 * F);
         }
     }
     std::memset(out, 0, (size_t) (R * N) * 4);
@@ -228,10 +231,10 @@ void run_chunk(const Pack& p, const Call& c, const Chunk& ch, const RowView& x, 
         }
         c.g_w[c.pick[(size_t) (ch.begin + r)]] = (float) gw;
     }
-    for (int64_t c0 = 0; c0 < N; c0 += kCols)
-        for (int64_t r0 = 0; r0 < 2 * F; r0 += kGuRows) {
-            dequant_tile(f.gu_type, blob, f.gu_row, r0, kGuRows, c0, kCols, s.w.data());
-            mul_w(s.in.data() + r0, 2 * F, R, s.w.data(), kGuRows, kCols, out + c0, N);
+    for (int64_t c0 = 0; c0 < N; c0 += cols)
+        for (int64_t r0 = 0; r0 < 2 * F; r0 += rows) {
+            dequant_tile(f.gu_type, blob, f.gu_row, r0, rows, c0, cols, s.w.data());
+            mul_w(s.in.data() + r0, 2 * F, R, s.w.data(), rows, cols, out + c0, N);
         }
 }
 
@@ -241,7 +244,13 @@ bool cpu_supported(int gu_type, int d_type) { return row_fn(gu_type) != nullptr 
 
 void dequant_tile(int type, const uint8_t* w, size_t row_bytes, int64_t r0, int64_t rows, int64_t c0, int64_t cols, float* out) {
     const RowFn fn = row_fn(type);
-    for (int64_t r = 0; r < rows; ++r) fn(w + (size_t) (r0 + r) * row_bytes, c0, cols, out + r * cols);
+    const size_t skip = ggml_row_size((ggml_type) type, c0), len = ggml_row_size((ggml_type) type, cols);
+    for (int64_t r = 0; r < rows; ++r) {
+        const uint8_t* row = w + (size_t) (r0 + r) * row_bytes;
+        if (len < row_bytes)   // a strided walk: ask for the same columns a few rows ahead (a prefetch past the blob does nothing)
+            for (size_t b = 0; b < len; b += 64) _mm_prefetch((const char*) (row + 6 * row_bytes + skip + b), _MM_HINT_T0);
+        fn(row, c0, cols, out + r * cols);
+    }
 }
 
 void rows_by_token(const int32_t* token, int64_t rows, int64_t T, std::vector<int32_t>& start, std::vector<int32_t>& row) {
@@ -322,9 +331,18 @@ void add_rows(const uint16_t* src, const float* scale, int64_t T, int64_t width,
 }
 
 // ---------------------------------------------------------------- the pool
-ThreadPool::ThreadPool(int threads) {
+void run_on(const std::vector<int>& cpus) {
+    if (cpus.empty()) return;
+    cpu_set_t set;
+    CPU_ZERO(&set);
+    for (int c : cpus) CPU_SET(c, &set);
+    sched_setaffinity(0, sizeof set, &set);   // a hint: a thread that may not move computes the same
+}
+
+ThreadPool::ThreadPool(int threads, const std::vector<int>& cpus) {
     for (int i = 1; i < threads; ++i)
-        workers_.emplace_back([this, i] {
+        workers_.emplace_back([this, i, cpus] {
+            run_on(cpus);
             uint64_t seen = 0;
             std::unique_lock<std::mutex> lk(mu_);
             for (;;) {

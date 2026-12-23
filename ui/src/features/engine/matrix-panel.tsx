@@ -1,5 +1,5 @@
-/** Where every routed expert is: a tile a layer, a small square each. Read every 2 s while the panel is on screen. */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react"
+/** Where the routed experts are: one wide grid for the whole model, and a layer enlarged. Read every 2 s while the panel is on screen. */
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type CSSProperties, type KeyboardEvent, type MouseEvent, type PointerEvent, type ReactNode } from "react"
 import { cn } from "cn"
 
 import { api, ApiError } from "@/api/client"
@@ -11,7 +11,7 @@ import { useTheme } from "@/lib/theme"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { message } from "./copy"
-import { columns, decode, describe, hit, moved, PLACES, spot, summary, tally, tiles, type Matrix } from "./matrix"
+import { cellsOf, cornersOf, decode, describe, describeLayer, hit, layerGrid, layerOf, layerSquares, modelGrid, modelSquares, moved, numbered, PLACES, square, summary, tally, type Matrix } from "./matrix"
 import { colours, paint } from "./matrix-draw"
 
 const FLASH_MS = 500
@@ -48,7 +48,7 @@ export function ExpertMatrix() {
         <Panel title="Experts">
           {feed.error || feed.data ? (
             <ErrorNote action={<Button size="sm" onClick={feed.refresh}>Retry</Button>}>The experts could not be read{feed.error ? `: ${message(feed.error)}` : ": the answer does not fit its own shape."}</ErrorNote>
-          ) : <Skeleton className="h-96" />}
+          ) : <Skeleton className="h-56" />}
         </Panel>
       )}
     </div>
@@ -56,10 +56,10 @@ export function ExpertMatrix() {
 }
 
 function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
-  const [look, setLook] = useState<"place" | "use">("use"), [order, setOrder] = useState<"number" | "place">("number")
-  const [only, setOnly] = useState<number | null>(null), [at, setAt] = useState<{ layer: number; expert: number } | null>(null)
-  const [zoom, setZoom] = useState<number | null>(null)
-  const cols = useMemo(() => columns(m, order === "place"), [m, order])
+  const [look, setLook] = useState<"place" | "use">("use"), [only, setOnly] = useState<number | null>(null)
+  const [open, setOpen] = useState<number | null>(null), zoom = open !== null && open < m.layers ? open : null
+  // what the pointer or the keys are at: a layer, in an enlarged one also an expert
+  const [at, setAt] = useState<{ layer: number; expert?: number } | null>(null)
   const totals = useMemo(() => tally(m), [m]), words = useMemo(() => summary(m), [m])
   const frame = useRef<HTMLDivElement>(null), canvas = useRef<HTMLCanvasElement>(null), mark = useRef<HTMLElement>(null)
   const pointer = useRef("mouse"), byKey = useRef(false), image = useRef<ImageData | null>(null)
@@ -70,7 +70,7 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
     const el = frame.current
     if (!el) return
     const measure = () => setRoom((was) => {
-      // less the padding the tiles' backs lie in
+      // less the padding the squares' back lies in
       const now = { width: el.clientWidth ? el.clientWidth - 8 : was.width, screen: window.innerHeight || was.screen, dpr: window.devicePixelRatio || 1 }
       return now.width === was.width && now.screen === was.screen && now.dpr === was.dpr ? was : now
     })
@@ -81,15 +81,16 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
     return () => { window.removeEventListener("resize", measure); watch?.disconnect() }
   }, [])
 
-  const layers = useMemo(() => (zoom === null || zoom >= m.layers ? Array.from({ length: m.layers }, (_, i) => i) : [zoom]), [m.layers, zoom])
-  const t = useMemo(() => tiles(layers.length, m.experts, room.width, room.screen, room.dpr), [layers.length, m.experts, room])
+  const whole = zoom === null
+  const g = useMemo(() => (whole ? modelGrid(m.layers, m.experts, room.width, room.dpr) : layerGrid(m.experts, room.width, room.screen, room.dpr)), [whole, m.layers, m.experts, room])
+  const cells = useMemo(() => (zoom === null ? modelSquares(m, g) : layerSquares(m, zoom)), [m, g, zoom])
   const css = (v: number) => v / room.dpr
 
-  // experts that changed place light up for a moment
+  // in an enlarged layer, experts that changed place light up for a moment
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
   const before = useRef<Matrix | null>(null)
   const [flash, setFlash] = useState<{ of?: Matrix; cells: Set<number> }>({ cells: NONE_MOVED })
-  const lit = flash.of === m ? flash.cells : NONE_MOVED
+  const lit = flash.of === m && zoom !== null ? flash.cells : NONE_MOVED
   useEffect(() => {
     const was = before.current
     before.current = m
@@ -104,78 +105,82 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
     // only ever written whole from memory: a canvas kept on the processor takes that fastest
     const el = canvas.current, ctx = el?.getContext("2d", { willReadFrequently: true })
     if (!el || !ctx) return
-    if (el.width !== t.width || el.height !== t.height) { el.width = t.width; el.height = t.height; image.current = null }
-    image.current ??= ctx.createImageData(t.width, t.height)
+    if (el.width !== g.width || el.height !== g.height) { el.width = g.width; el.height = g.height; image.current = null }
+    image.current ??= ctx.createImageData(g.width, g.height)
     if (palette.current?.theme !== theme) palette.current = { theme, ...colours() }
-    paint(new Uint32Array(image.current.data.buffer), t.width, m, t, { layers, order: cols, use: look === "use", only, lit, ...palette.current, dark: theme === "dark" })
+    paint(new Uint32Array(image.current.data.buffer), g, cells, { use: look === "use", only, lit, ...palette.current, dark: theme === "dark" })
     ctx.putImageData(image.current, 0, 0)
-  }, [m, t, layers, cols, look, only, lit, theme])
+  }, [g, cells, look, only, lit, theme])
 
-  // the square the tooltip and the outline are at
-  const tile = at ? layers.indexOf(at.layer) : -1
-  const slot = at && tile >= 0 ? cols.subarray(at.layer * m.experts, (at.layer + 1) * m.experts).indexOf(at.expert) : -1
-  const here = slot >= 0 ? spot(t, tile, slot) : null
-  const pick = (layer: number, s: number) => setAt({ layer, expert: cols[layer * m.experts + s] })
+  // the outline and the tooltip: around a layer, or around an expert of the enlarged one
+  const frameOf = (a: { x: number; y: number }, b: { x: number; y: number; w: number; h: number }) => ({ x: a.x, y: a.y, w: b.x + b.w - a.x, h: b.y + b.h - a.y })
+  const spot = (slot: number) => square(g, slot % g.cols, Math.floor(slot / g.cols))
+  const [from, to] = at && zoom === null ? cornersOf(g, at.layer) : []
+  const here = from && to ? frameOf(square(g, from.col, from.row), square(g, to.col, to.row)) : at?.expert !== undefined && at.layer === zoom ? spot(at.expert) : null
 
   useEffect(() => {
     if (byKey.current) mark.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" })
     byKey.current = false
-  }, [at, t])
+  }, [at, g])
 
   const under = (e: MouseEvent<HTMLDivElement>) => {
-    const r = e.currentTarget.getBoundingClientRect()
-    return hit(t, (e.clientX - r.left) * room.dpr, (e.clientY - r.top) * room.dpr, m.experts)
+    const r = e.currentTarget.getBoundingClientRect(), found = hit(g, (e.clientX - r.left) * room.dpr, (e.clientY - r.top) * room.dpr)
+    if (!found) return null
+    if (zoom === null) return layerOf(g, found) < m.layers ? { layer: layerOf(g, found) } : null
+    const expert = found.row * g.cols + found.col
+    return expert < m.experts ? { layer: zoom, expert } : null
   }
   const point = (e: PointerEvent<HTMLDivElement>) => {
     const found = under(e)
-    if (found && found.slot !== null) pick(layers[found.tile], found.slot)
+    if (found) setAt((was) => (was?.layer === found.layer && was.expert === found.expert ? was : found))
     else if (e.pointerType === "mouse") setAt(null)
   }
   const press = (e: MouseEvent<HTMLDivElement>) => {
     const found = under(e)
     if (!found) return
-    if (zoom === null) setZoom(layers[found.tile])
-    else if (pointer.current === "mouse") setZoom(null)       // a finger reads a square instead; the button goes back
+    if (zoom === null) setOpen(found.layer)
+    else if (pointer.current === "mouse") setOpen(null)       // a finger reads a square instead; the button goes back
   }
   const key = (e: KeyboardEvent) => {
     if (e.key === "Escape") {
-      if (zoom !== null) setZoom(null)
+      if (zoom !== null) setOpen(null)
       else setAt(null)
       return
     }
     if (e.key === "Enter" || e.key === " ") {
       e.preventDefault()
-      setZoom(zoom === null ? (at?.layer ?? 0) : null)
+      setOpen(zoom === null ? (at?.layer ?? 0) : null)
       return
     }
-    const step: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], PageUp: [-t.cols, 0], PageDown: [t.cols, 0] }
+    const step: Record<string, [number, number]> = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, -1], ArrowDown: [0, 1], PageUp: [-g.cols, 0], PageDown: [g.cols, 0] }
     if (!step[e.key]) return
     e.preventDefault()
     byKey.current = true
     const [dx, dy] = step[e.key]
-    let layer = at?.layer ?? zoom ?? 0
-    if (!at) return pick(layer, 0)
-    const s = cols.subarray(layer * m.experts, (layer + 1) * m.experts).indexOf(at.expert)
-    let x = (s % t.cols) + dx, y = Math.floor(s / t.cols) + dy
-    // past an edge is the neighbouring tile; an enlarged layer has its neighbours in number order
-    const across = zoom === null ? t.perRow : 1
-    if (x < 0) { if (layer > 0) { layer--; x = dx < -1 ? s % t.cols : t.cols - 1 } else x = 0 }
-    else if (x >= t.cols) { if (layer < m.layers - 1) { layer++; x = dx > 1 ? s % t.cols : 0 } else x = t.cols - 1 }
-    if (y < 0) { if (layer >= across) { layer -= across; y = t.rows - 1 } else y = 0 }
-    else if (y >= t.rows) { if (layer + across < m.layers) { layer += across; y = 0 } else y = t.rows - 1 }
-    if (zoom !== null) setZoom(layer)
-    pick(layer, Math.min(m.experts - 1, y * t.cols + x))
+    if (zoom === null) {
+      const layer = at ? at.layer + (Math.sign(dx) || dy * layerOf(g, { col: 0, row: g.lineRows })) : 0
+      if (layer >= 0 && layer < m.layers) setAt({ layer })
+      return
+    }
+    if (at?.expert === undefined) return setAt({ layer: zoom, expert: 0 })
+    // past an edge is the neighbouring layer
+    let layer = zoom, x = (at.expert % g.cols) + dx, y = Math.floor(at.expert / g.cols) + dy
+    if (x < 0) { if (layer > 0) { layer--; x = dx < -1 ? at.expert % g.cols : g.cols - 1 } else x = 0 }
+    else if (x >= g.cols) { if (layer < m.layers - 1) { layer++; x = dx > 1 ? at.expert % g.cols : 0 } else x = g.cols - 1 }
+    if (y < 0) { if (layer > 0) { layer--; y = g.rows - 1 } else y = 0 }
+    else if (y >= g.rows) { if (layer < m.layers - 1) { layer++; y = 0 } else y = g.rows - 1 }
+    setOpen(layer)
+    setAt({ layer, expert: Math.min(m.experts - 1, y * g.cols + x) })
   }
 
-  const place = at ? PLACES.find((p) => p.home === m.home[at.layer * m.experts + at.expert]) : undefined
-  const heat = at ? m.heat[at.layer * m.experts + at.expert] : 0
+  const index = at?.expert !== undefined ? at.layer * m.experts + at.expert : null
+  const place = index !== null ? PLACES.find((p) => p.home === m.home[index]) : undefined, heat = index !== null ? m.heat[index] : 0
+  const count = at && zoom === null ? tally(m, at.layer) : null
+  const each = m.experts / cellsOf(m.experts), lines = g.rows / g.lineRows
 
   return (
     <Panel title="Experts" note={`Where each of ${int(m.home.length)} experts is${stale ? " (last reading)" : ""}`}
-      actions={<div className="flex flex-wrap justify-end gap-1.5">
-        <Segmented<"place" | "use"> label="Colour shows" value={look} onChange={setLook} options={[{ value: "place", label: "Place" }, { value: "use", label: "Place + use" }]} />
-        <Segmented<"number" | "place"> label="Order in a layer" value={order} onChange={setOrder} options={[{ value: "number", label: "By number" }, { value: "place", label: "By place" }]} />
-      </div>}>
+      actions={<Segmented<"place" | "use"> label="Colour shows" value={look} onChange={setLook} options={[{ value: "place", label: "Place" }, { value: "use", label: "Place + use" }]} />}>
       <div className="mb-2 flex flex-wrap items-center gap-x-3 gap-y-1">
         <div role="group" aria-label="Places; press one to show it alone" className="flex flex-wrap gap-x-2 gap-y-1">
           {PLACES.filter((p) => totals[p.home] || only === p.home).map((p) => (
@@ -188,45 +193,60 @@ function Picture({ m, stale }: { m: Matrix; stale: boolean }) {
             </button>
           ))}
         </div>
-        {zoom !== null ? <Button size="sm" className="ml-auto" onClick={() => setZoom(null)}>All layers</Button> : null}
+        {zoom !== null ? <Button size="sm" className="ml-auto" onClick={() => setOpen(null)}>All layers</Button> : null}
       </div>
-      {/* a phone has two tiles a row, so they scroll inside the panel */}
-      <div ref={frame} className={cn("overflow-auto p-1", room.width < 600 && zoom === null && "max-h-[70dvh]")}>
-        <div tabIndex={0} role="application" aria-label={`Expert matrix, ${m.layers} layers of ${m.experts} experts. Arrow keys move between experts, Enter enlarges a layer, Escape goes back.`}
-          className={cn("relative mx-auto select-none", zoom === null && "cursor-zoom-in")} style={{ width: css(t.width), height: css(t.height) }}
+      <div ref={frame} className="overflow-auto p-1">
+        <div tabIndex={0} role="application" aria-label={`Expert matrix, ${m.layers} layers of ${m.experts} experts. Arrow keys move, Enter enlarges a layer, Escape goes back.`}
+          className={cn("relative mx-auto select-none", zoom === null && "cursor-zoom-in")} style={{ width: css(g.width), height: css(g.height) }}
           onKeyDown={key} onPointerMove={point} onPointerDown={(e) => { pointer.current = e.pointerType || "mouse"; point(e) }} onClick={press}
           onPointerLeave={(e) => { if (e.pointerType === "mouse") setAt(null) }}>
-          {/* the tiles' backs stay put; only the squares over them are painted again */}
-          {layers.map((layer, i) => (
-            <i key={layer} aria-hidden="true" className="pointer-events-none absolute bg-fg/[0.035]"
-              style={{ left: css((i % t.perRow) * t.stepX) - 3, top: css(Math.floor(i / t.perRow) * t.stepY + t.label) - 3, width: css(t.tileW) + 6, height: css(t.tileH) + 6 }} />
-          ))}
-          <canvas ref={canvas} aria-hidden="true" className="relative block" style={{ width: css(t.width), height: css(t.height) }} />
-          {layers.map((layer, i) => (
-            <span key={layer} aria-hidden="true" className={cn("num pointer-events-none absolute text-xs leading-none", at?.layer === layer ? "font-semibold text-fg" : "text-fg-3")}
-              style={{ left: css((i % t.perRow) * t.stepX), top: css(Math.floor(i / t.perRow) * t.stepY) }}>L{layer}</span>
-          ))}
+          {/* the squares' back stays put; only what lies over it is painted again */}
+          {Array.from({ length: lines }, (_, line) => {
+            const all = frameOf(square(g, 0, line * g.lineRows), square(g, g.cols - 1, (line + 1) * g.lineRows - 1))
+            return <i key={line} aria-hidden="true" className="pointer-events-none absolute bg-fg/[0.035]" style={{ left: -3, top: css(all.y) - 3, width: css(all.w) + 6, height: css(all.h) + 6 }} />
+          })}
+          <canvas ref={canvas} aria-hidden="true" className="relative block" style={{ width: css(g.width), height: css(g.height) }} />
+          {zoom !== null ? <LayerName layer={zoom} style={{ left: 0, top: 0 }} /> : numbered(m.layers).map((layer) => {
+            const [first, last] = cornersOf(g, layer), a = square(g, first.col, first.row), b = square(g, last.col, last.row)
+            return <LayerName key={layer} layer={layer} style={{ top: css(b.y + b.h) + 7, ...(layer === m.layers - 1 ? { right: css(g.width - b.x - b.w) } : { left: css(a.x) }) }} />
+          })}
           {here ? (
             <>
               <i ref={mark} aria-hidden="true" className="pointer-events-none absolute border border-fg"
-                style={{ left: css(here.x) - 2, top: css(here.y) - 2, width: css(t.size) + 4, height: css(t.size) + 4 }} />
-              <Tip x={css(here.x)} y={css(here.y)} size={css(t.size)} width={css(t.width)} height={css(t.height)}>
-                <p className="font-medium">L{at!.layer} · expert {at!.expert}</p>
-                <p className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${place?.token})` }} />{place?.label}</p>
-                <p className="text-fg-3">{heat ? `Use level ${Math.max(1, Math.round((heat / 255) * 100))} of 100` : "Not used"}, last {int(m.window)} s</p>
+                style={{ left: css(here.x) - 2, top: css(here.y) - 2, width: css(here.w) + 4, height: css(here.h) + 4 }} />
+              <Tip x={css(here.x)} y={css(here.y)} size={css(here.w)} width={css(g.width)} height={css(g.height)}>
+                {count ? (
+                  <>
+                    <p className="font-medium">L{at!.layer}</p>
+                    {PLACES.filter((p) => count[p.home]).map((p) => (
+                      <p key={p.home} className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${p.token})` }} />{p.label}<span className="ml-auto pl-3">{int(count[p.home])}</span></p>
+                    ))}
+                  </>
+                ) : (
+                  <>
+                    <p className="font-medium">L{at!.layer} · expert {at!.expert}</p>
+                    <p className="flex items-center gap-1.5"><i className="size-2 shrink-0" style={{ background: `var(${place?.token})` }} />{place?.label}</p>
+                    <p className="text-fg-3">{heat ? `Use level ${Math.max(1, Math.round((heat / 255) * 100))} of 100` : "Not used"}, last {int(m.window)} s</p>
+                  </>
+                )}
               </Tip>
             </>
           ) : null}
         </div>
       </div>
-      <p className="mt-1.5 text-sm text-fg-3">{zoom === null ? "Click a layer to see it larger." : "Click the layer or press Escape to see all layers."}</p>
-      <p role="status" className="sr-only">{at ? describe(m, at.layer, at.expert) : ""}</p>
+      <p className="mt-1.5 text-sm text-fg-3">{zoom !== null ? "Click the layer or press Escape to see all layers."
+        : `One cell is ${Number.isInteger(each) ? "" : "about "}${Math.round(each)} expert${Math.round(each) === 1 ? "" : "s"}`}</p>
+      <p role="status" className="sr-only">{!at ? "" : at.expert === undefined || zoom === null ? describeLayer(m, at.layer) : describe(m, at.layer, at.expert)}</p>
       <p className="sr-only">{words}</p>
     </Panel>
   )
 }
 
-/** Beside its square, on the side with more room. The words are also said by the status line. */
+const LayerName = ({ layer, style }: { layer: number; style: CSSProperties }) => (
+  <span aria-hidden="true" className="num pointer-events-none absolute text-xs leading-none text-fg-3" style={style}>L{layer}</span>
+)
+
+/** Beside its square or layer, on the side with more room. The words are also said by the status line. */
 function Tip({ x, y, size, width, height, children }: { x: number; y: number; size: number; width: number; height: number; children: ReactNode }) {
   return (
     <div aria-hidden="true" data-tip className="num pointer-events-none absolute z-10 w-max rounded-md border border-line-strong bg-surface px-2.5 py-1.5 text-xs shadow-float"

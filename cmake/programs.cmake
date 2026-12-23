@@ -20,6 +20,7 @@ add_library(serve_shared STATIC src/program/serve/commands.cpp
             src/program/serve/decision_pass.cpp
             src/program/serve/embed_command.cpp
             src/program/serve/lora_command.cpp
+            src/program/serve/ple_pack_command.cpp
             src/program/serve/settings.cpp
             src/program/serve/session_engine.cpp
             src/program/serve/session_park.cpp

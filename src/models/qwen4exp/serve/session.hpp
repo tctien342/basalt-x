@@ -168,6 +168,8 @@ public:
 
     // the engine's facts
     basalt::model::Result set_low_memory(bool low, int64_t& expert_slots) override;
+    uint64_t release_host_memory() override { return e_.release_host(); }
+    basalt::model::Result restore_host_memory() override;
     basalt::model::Result set_vram_reserve(int64_t mib, int64_t& expert_slots) override;
     ExpertCounts expert_counts() const override;
     std::vector<CardExperts> experts_by_card() const override;
@@ -220,6 +222,10 @@ private:
     bool lora_tick_due() override;
     void lora_tick(uint32_t busy, LoraRetired& done) override;
     basalt::model::Result lora_command(const std::string& args, uint32_t busy, std::string& reply, LoraRetired& done) override;
+    // the knowledge packs (ple_packs.cpp)
+    basalt::model::Result ple_pack_set(const std::vector<basalt::model::PlePackUse>& uses, std::shared_ptr<const void>& set) override;
+    void set_ple_packs(std::shared_ptr<const void> set) override;
+    basalt::model::Result ple_pack_command(const std::string& args, std::string& reply) override;
     bool has_think_wide() const override;
     int wide_rows_cap() const override;
     int batch_class() const override;

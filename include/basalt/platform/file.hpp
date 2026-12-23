@@ -106,6 +106,10 @@ int file_fd(std::FILE* f);
 /// manager takes them back by itself.
 void advise_dontneed(int fd, uint64_t off, uint64_t bytes);
 
+/// Reads up to `n` bytes at `off` as far as the OS cache holds them, without waiting for the device: the bytes read, 0
+/// when the first is not cached or the platform has no such read. The caller reads the rest another way.
+uint64_t pread_cached(int fd, void* dst, uint64_t n, uint64_t off);
+
 /// A descriptor on the same open file as `fd`, whose reads bypass the OS cache: the caller's buffer gets the bytes
 /// as the drive gives them, so a large fill neither copies them through the cache nor evicts anything to do it.
 /// The reads through it have to be aligned - buffer address, file offset and count to the device's block size.
@@ -132,6 +136,10 @@ bool pwrite_all(int fd, const void* src, uint64_t n, uint64_t off);
 
 /// Waits until what was written through `fd` is on the device. False when the OS reports a failure.
 bool sync_fd(int fd);
+
+/// Waits until the names in directory `dir` (a file just renamed into it) are on the device. False when the OS reports a
+/// failure; Windows has no such call and answers true.
+bool sync_dir(const std::string& dir);
 
 /// Creates `path` and its missing parents, each one owner-only where the platform has file modes (on Windows they take
 /// the parent's inherited access list); existing directories keep theirs. True when the directory exists afterwards.

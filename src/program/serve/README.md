@@ -59,6 +59,16 @@ When a decision request's read stops at its `mark` (`read_to`, after the turn's 
 
 Disk tier writes (`--conversation-cache-disk-mib`): a conversation is written when it leaves RAM (evicted, or shed for room), when RAM refuses to park it (it leaves its slot or session), at a `SLEEP` and at exit (`Runtime::spill_to_disk`, the two callers that take conversations still held). The awake idle loop (`commands.cpp`) writes nothing for a conversation held in a slot or in RAM. A read-back conversation keeps its files. Tested in `tests/program/between_requests_test.cpp`.
 
+## SLEEP, SLEEP DEEP and WAKE
+
+`sleep_order.hpp` holds the order, `commands.cpp` the steps. A `SLEEP` writes the slots' conversations to the disk tier and has the model give its VRAM back; RAM stays. `SLEEP DEEP` (the server sends it when a training job takes the cards) also gives RAM back, in this order:
+
+1. `SessionRuntime::conversations_to_disk` (`session_park.cpp`): every parked conversation, then every idle slot's, goes to the disk tier and leaves RAM only once the store has it as a synced file. One the tier does not take (off, full, a budget smaller than all of them, 60 s used up) stays in RAM; the log says how many. After the WAKE they are found on disk, as after a restart.
+2. The model's sleep, as in a `SLEEP`. Refused: nothing below happens, the engine is awake.
+3. `Runtime::release_host`: `ModelSession::release_host_memory` (what the model can fill again), the free checkpoint blocks (`PooledAlloc::drop_reserved`), the free heap.
+
+A `WAKE` undoes step 3 first (`Runtime::restore_host`). An error there answers `ERR`, the model is not woken and the engine stays asleep (no idle work); the server ends it and loads it anew. A request or an embedding before the RAM is whole again ends the engine unanswered: the experts' RAM copy is empty then.
+
 ## Settings that change while the engine runs
 
 `SET` answers one line of JSON, `{"settings": [{key, group, label, help, unit, type, value, default, min/max/step or choices[, note]}]}`; `SET <key> <value>` answers `OK <key> <value>` or `ERR SET: <why>`, and a refused value changes nothing. INFO `settings=1` says the engine takes these lines.
@@ -74,3 +84,7 @@ A `SET` line is taken between two batch windows (`commands.cpp`), and also betwe
 ## Prefix fork (slots that share the host K/V pool)
 
 `restore()` (`request_restore.cpp`) picks a donor with `fork_start` (`prompt_parts.hpp`): the longest start of the prompt that another slot holds, as a checkpoint with running state (a decoding slot's too) or as an idle slot's whole conversation, under the same `cvec` and `wtag`, not partial or swapped; slot 0's solo-book checkpoints count too. A donor checkpoint must still be a prefix of the donor's conversation with the same pictures below it (`fork_holds`); the request's pictures match by place and content (`starts_with`). `copy_from_slot` (`session_write.cpp`) forks the K/V first (`ModelSession::fork_prefix_from`, which backs the recipient), then restores the running state, which names the pictures below its position. A refused fork falls back to the RAM tier's match, then to reading the prompt.
+
+## Knowledge packs
+
+`PLEPACK ...` (`ple_pack_command.cpp`) hands a line to the model's `ple_pack_command`, between two windows like `LORA`; it answers `PLEPACK {json}`, `PLEPACK OK ..` or `ERR PLEPACK: <why>` at once (the commands: `src/models/qwen4exp/serve/README.md`). The GEN-family and `PMATCH` key `packs=<digest>:<strength>,...` (16 hex digits; a strength above 0 and up to 2; at most 16; `include/basalt/model/ple_packs.hpp`) runs a request with those packs; a malformed key is `ERR packs: ...`. The set, in digest order with its exact float32 strengths and the rule's version, is mixed into the slot's `wtag` (`ple_pack_tag`), so the prefix cache, the disk tier, checkpoints and forks keep conversations of different sets apart as they do different adapter weights; without the key `wtag` is what it was. `restore_begin` takes the set before anything is restored: a set the engine cannot make refuses the request. A decision with packs is not a slotless pass.

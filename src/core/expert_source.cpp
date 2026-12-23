@@ -409,6 +409,7 @@ void FileExpertSource::close() {
     complement_offsets_.clear();
     complement_pinned_ = false;
     unpinned_ = false;
+    released_ = false;
     pin_units_.clear();
     pin_state_.reset();
     complement_partial_ = false;

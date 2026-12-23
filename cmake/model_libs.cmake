@@ -52,6 +52,7 @@ add_library(model_qwen4exp STATIC src/models/qwen4exp/adapter.cpp src/models/qwe
   src/models/qwen4exp/serve/loan_moves.cpp
   src/models/qwen4exp/serve/lora_borrow.cpp
   src/models/qwen4exp/serve/lora_pool.cpp
+  src/models/qwen4exp/serve/ple_packs.cpp
   src/models/qwen4exp/serve/memory.cpp
   src/models/qwen4exp/serve/prompt.cpp
   src/models/qwen4exp/serve/prompt_split.cpp

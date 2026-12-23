@@ -271,6 +271,18 @@ void conversation_cache_slot_cases(const std::vector<int64_t>& a, const std::vec
         (void) CheckpointBytes::allocator_type::release_pooled();
         check(unpins == 0, "reserved locked blocks stay locked through a release");
         check(CheckpointBytes::allocator_type::locked_bytes() == before + 2 * big, "and stay counted");
+        // a deep sleep: the free ones give their RAM back, unlocked, one in use keeps both; the wake locks them again
+        a.resize(big);
+        a[0] = 5;
+        a[big - 1] = 6;
+        const void* mine = a.data();
+        check(CheckpointBytes::allocator_type::drop_reserved() >= 3 * (big / 4096 * 4096) && unpins == 1,
+              "the free reserved blocks give their pages back, the locked one unlocked first");
+        check(CheckpointBytes::allocator_type::locked_bytes() == before + big, "the one in use stays locked");
+        CheckpointBytes::allocator_type::refill_reserved();
+        CheckpointBytes::allocator_type::refill_reserved();   // once more changes nothing
+        check(pins == 5 && a.data() == mine && a[0] == 5 && a[big - 1] == 6, "a checkpoint across it keeps its bytes");
+        a = CheckpointBytes();
     }
     {
         // unaligned reserved block smaller than the page-rounded take must be handed out whole instead of underflowing

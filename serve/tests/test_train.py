@@ -15,6 +15,7 @@ from unittest import mock
 from zoneinfo import ZoneInfo
 
 from serve import ROOT
+from serve.engine.errors import EngineDied
 from serve.frontend import ChatTemplate
 from serve.handler import serve
 from serve.router import Router
@@ -30,8 +31,12 @@ ROWS = [{"prompt": f"question {i}", "completion": f"answer {i}"} for i in range(
 class ParkedEngine(SleepyEngine):
     """A sleeping engine that says what it needs back, as the real one does."""
 
-    def sleep(self, ram_check=None, timeout=120.0):
-        got = super().sleep(ram_check, timeout)
+    def on_sleep(self):
+        """What happens while the engine goes to sleep."""
+
+    def sleep(self, ram_check=None, timeout=120.0, deep=False):
+        self.on_sleep()
+        got = super().sleep(ram_check, timeout, deep)
         self.parked = {0: 100}
         return got
 
@@ -139,6 +144,7 @@ class Run(Base):
         self.assertEqual(job["progress"]["step"], 4)
         self.assertEqual(job["progress"]["trainer"], self.center._trainer())
         self.assertEqual(self.engine.sleeps, 1)
+        self.assertTrue(self.engine.deep)                            # the trainer gets the engine's RAM too
         until(lambda: not self.engine.asleep, "the wake after the run")
         detail = self.center.detail(ident)
         self.assertEqual(detail["trainer"]["phase"], "done")
@@ -266,6 +272,50 @@ class Requests(Base):
         self.wait_state(ident, "running")
         self.assertGreater(time.monotonic() - began, 1.1)           # not before the idle time after the request
         self.wait_step(ident, step + 1)                            # from its checkpoint on
+
+    def test_a_request_while_the_engine_goes_to_sleep_turns_it_back(self):
+        self.idle_minutes(0.02)
+        ident = self.job()
+        answers, threads = [], []
+
+        def request():
+            self.engine.on_sleep = lambda: None                      # the first sleep only
+            threads.append(threading.Thread(target=lambda: answers.append(self.chat()[0])))
+            threads[0].start()
+            until(lambda: self.center.runner.last_user > came, "the request's arrival")
+
+        came = self.center.runner.last_user
+        self.engine.on_sleep = request
+        self.center.act(ident, "start")
+        until(lambda: answers, "the answer")
+        self.assertEqual(answers, [200])
+        self.wait_state(ident, "done")                               # and the job runs once the engine is idle again
+        self.assertEqual(self.engine.sleeps, 1)                      # the first one was refused, not undone after it
+
+    def test_an_engine_that_dies_going_to_sleep_is_started_anew_for_the_next_request(self):
+        self.idle_minutes(0.02)
+        self.fake = {"step_s": 0.05}
+        ident = self.job(max_steps=40)
+        up, starts = [True], []
+
+        def dies():
+            self.engine.on_sleep = lambda: None
+            up[0] = False
+            raise EngineDied("the engine ended")
+
+        def restart(tries=3):
+            self.assertEqual(self.center.runner.state_of(ident).get("phase"), "paused")   # off the cards first
+            starts.append(tries)
+            up[0] = True
+
+        self.engine.on_sleep = dies
+        with mock.patch.object(self.engine, "alive", side_effect=lambda: up[0]), \
+                mock.patch.object(self.engine, "restart", side_effect=restart, create=True):
+            self.center.act(ident, "start")
+            self.wait_step(ident)                                    # a dead engine holds no card: the job runs
+            self.assertEqual(self.chat()[0], 200)
+            self.assertEqual(len(starts), 1)
+            self.wait_state(ident, "done")
 
     def test_many_requests_at_once_are_all_served(self):
         self.idle_minutes(5)

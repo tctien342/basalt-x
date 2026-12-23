@@ -1,4 +1,5 @@
 #include "basalt/core/expert_source.hpp"
+#include "basalt/core/loader.hpp"
 #include "basalt/core/ram_load.hpp"
 #include "basalt/kernels/cpu/expert.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -7,7 +8,9 @@
 #include "basalt/kernels/cpu/native_expert.hpp"
 #include "basalt/ggml/ggml.h"
 #include "basalt/platform/compiler.hpp"
+#include "basalt/platform/cpu.hpp"
 #include "basalt/platform/direct_file.hpp"
+#include "basalt/platform/file.hpp"
 #include "basalt/platform/memory.hpp"
 #include "basalt/platform/system.hpp"
 
@@ -893,6 +896,81 @@ void test_v8_spare_best_fit() {
 
 }  // namespace
 
+// A deep SLEEP's RAM copy: its pages dropped, placed on both NUMA nodes again and read back, from the file cache and from
+// the drive, give the bytes they held; a file that lost its end fails the read.
+void test_ram_refill() {
+    using namespace basalt::core;
+    namespace platform = basalt::platform;
+    // beside the build, not in /tmp: a tmpfs has no pages to drop and no reads around the cache
+    TempDirectory dir(fs::current_path());
+    const std::string path = (dir.path / "experts.bin").string();
+    constexpr uint64_t blob = 1000003, blobs = 64, part = blob * 44 / 100;
+    std::vector<uint8_t> bytes((size_t) (blob * blobs));
+    for (size_t i = 0; i < bytes.size(); ++i) bytes[i] = (uint8_t) (i * 31 + (i >> 9) * 7 + 1);
+    {
+        std::ofstream out(path, std::ios::binary);
+        out.write((const char*) bytes.data(), (std::streamsize) bytes.size());
+        require((bool) out, "could not write the synthetic experts");
+    }
+    const int fd = platform::open_fd_utf8(path);
+    require(fd >= 0, "could not open the synthetic experts");
+    require(platform::sync_fd(fd), "could not sync the synthetic experts");
+    RamAllocation ram;
+    require(ram.allocate(blob * blobs, false, false), "no RAM for the copy");
+    const std::vector<platform::MemoryNode> nodes = platform::memory_nodes();
+    std::vector<RamSpan> spans[2];
+    std::vector<LoadItem> items;
+    for (uint64_t i = 0; i < blobs; ++i) {
+        // the copy's order is not the file's, as after swaps
+        uint8_t* at = ram.data() + (blobs - 1 - i) * blob;
+        spans[0].push_back({at, part});
+        spans[1].push_back({at + part, blob - part});
+        LoadItem it;
+        it.off = i * blob;
+        it.bytes = blob;
+        it.host = at;
+        it.count = 0;
+        items.push_back(it);
+    }
+    const auto place = [&] {
+        uint64_t on_node[2] = {0, 0};
+        if (nodes.size() == 2) require(place_ram(nodes, spans, on_node), "the rows lie on their nodes");
+    };
+    const auto same = [&] {
+        for (uint64_t i = 0; i < blobs; ++i)
+            if (std::memcmp(items[(size_t) i].host, bytes.data() + i * blob, (size_t) blob) != 0) return false;
+        return true;
+    };
+    std::string err;
+    for (const bool warm : {true, false, true}) {
+        place();
+        if (!warm) platform::advise_dontneed(fd, 0, 0);
+        uint64_t cached = 0, read = 0;
+        const bool ok = detail::read_cached_first(fd, items, cached, read, err);
+        require(ok, "refill: " + err);
+        require(cached + read == blob * blobs, "every byte is read once");
+        require(same(), "the refilled copy holds the file's bytes");
+        if (nodes.size() == 2) {
+            uint64_t right = 0;
+            for (int k = 0; k < 2; ++k) {
+                std::vector<const void*> middle;
+                for (const RamSpan& s : spans[k]) middle.push_back(s.p + s.bytes / 2);
+                for (int node : platform::page_nodes(middle)) right += node == nodes[(size_t) k].id;
+            }
+            require(right * 10 >= blobs * 2 * 9, "the refill keeps the rows on their nodes");
+        }
+        std::printf("refill (%s): %llu bytes from the file cache, %llu from the drive, %zu nodes\n", warm ? "warm" : "cold",
+                    (unsigned long long) cached, (unsigned long long) read, nodes.size());
+        require(platform::drop_pages(ram.data(), ram.capacity()) == ram.capacity(), "the pages go back to the OS");
+        require(ram.data()[blob] == 0 && ram.data()[blob * blobs - 1] == 0, "a dropped page reads as zeros");
+    }
+    fs::resize_file(path, blob * blobs - 5000);
+    uint64_t cached = 0, read = 0;
+    err.clear();
+    require(!detail::read_cached_first(fd, items, cached, read, err) && !err.empty(), "a file short of its end is refused");
+    platform::close_fd(fd);
+}
+
 int main() {
     try {
         test_home_regions();
@@ -910,6 +988,7 @@ int main() {
         test_v8_mixed_layout();
         test_arena_v8_mixed_layout();
         test_v8_spare_best_fit();
+        test_ram_refill();
         std::cout << "file_expert_source_test: PASS\n";
         return 0;
     } catch (const std::exception& error) {

@@ -345,13 +345,15 @@ class ServiceCore:
         lib = getattr(self, "lora_library", None)
         return lib.seats if lib is not None and hasattr(lib.engine, "lora_command") else None
 
+    @contextlib.contextmanager
     def adapter_seats(self):
         """A block with this request's engine keywords (request_adapter), its adapters seated in the engine until the block
-        ends. The engine must be loaded."""
+        ends, and its knowledge packs ready there. The engine must be loaded."""
         seats = self.lora_seats
-        if seats is None:
-            return contextlib.nullcontext(self.request_adapter())
-        return seats.hold(self.request_loras, self.request_adapter)
+        with contextlib.nullcontext(self.request_adapter()) if seats is None else seats.hold(self.request_loras, self.request_adapter) as keywords:
+            if keywords.get("packs"):
+                self.lora_library.packs.ready(keywords["packs"])     # (at once, but for the first request after an engine start)
+            yield keywords
 
     def request_loras(self) -> list[str]:
         """The engine names of the lora adapters this request's alias needs."""
@@ -361,14 +363,14 @@ class ServiceCore:
         return [n for n in v.adapters if plan.adapters[n].kind == "lora"]
 
     def request_adapter(self) -> dict:
-        """The engine keywords of this request's alias: ucen=True, lora=<mask>, loop=True and rope=True as it names them.
+        """The engine keywords of this request's alias: ucen=True, lora=<mask>, packs=<set>, loop=True and rope=True as it names them.
         With seats, only read inside adapter_seats (an adapter without one has no bit)."""
         v = self.variants().get(self.request_model)
         if v is None:
             return {}
         return {**({"ucen": True} if v.ucen else {}),
                 **({"lora": Mask(v.lora, getattr(self.engine, "info", None) or {})} if v.lora else {}),
-                **({"lweights": v.lweights} if v.lweights else {}),
+                **({"lweights": v.lweights} if v.lweights else {}), **({"packs": v.packs} if v.packs else {}),
                 **({"loop": True} if v.loop else {}), **({"rope": True} if v.rope else {})}
 
     def alias_defaults(self) -> dict:

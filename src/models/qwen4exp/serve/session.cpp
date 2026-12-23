@@ -1001,6 +1001,12 @@ Result Session::set_low_memory(bool low, int64_t& expert_slots) {
     return {};
 }
 
+Result Session::restore_host_memory() {
+    std::string err;
+    if (!e_.restore_host(err)) return {Status::Error, err};
+    return {};
+}
+
 Result Session::set_vram_reserve(int64_t mib, int64_t& expert_slots) {
     std::string err;
     if (!e_.vram_reserve(mib, expert_slots, err)) return {Status::Error, err};

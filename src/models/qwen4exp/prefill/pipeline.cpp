@@ -13,14 +13,21 @@ float* Prefill::hand_buffer(int b) const { return b == 0 || b == 1 ? impl_->hand
 
 int64_t Prefill::hand_rows() const { return impl_->hand[0] != nullptr && impl_->hand[1] != nullptr ? impl_->hand_rows : 0; }
 
-bool Prefill::reserve_hand_off(int64_t rows, std::string& err) {
+int64_t Prefill::release_hand_off() {
     Impl& m = *impl_;
-    if (m.hand[0] != nullptr && m.hand[1] != nullptr && m.hand_rows >= rows) return true;
+    const int64_t rows = hand_rows();
     for (int b = 0; b < 2; ++b) {
         if (m.hand[b] != nullptr) cudaFreeHost(m.hand[b]);
         m.hand[b] = nullptr;
     }
     m.hand_rows = 0;
+    return rows;
+}
+
+bool Prefill::reserve_hand_off(int64_t rows, std::string& err) {
+    Impl& m = *impl_;
+    if (m.hand[0] != nullptr && m.hand[1] != nullptr && m.hand_rows >= rows) return true;
+    (void) release_hand_off();
     for (int b = 0; b < 2; ++b)
         if (core::host_alloc((void**) &m.hand[b], (size_t) rows * D * 4, cudaHostAllocPortable) != cudaSuccess) {
             (void) cudaGetLastError();

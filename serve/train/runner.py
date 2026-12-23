@@ -261,13 +261,16 @@ class Runner:
                 self.store.update(ident, state="paused")
             print(f"[server] train: the cards are free for the engine after {time.monotonic() - began:.1f} s", flush=True)
 
-    def _take_cards(self) -> str | None:
-        """Every engine asleep or unloaded; why not, else None. Caller holds self.lock."""
+    def _take_cards(self, arrived) -> str | None:
+        """Every engine in a deep sleep or unloaded; why not, else None. `arrived()`: a request came meanwhile, so an engine
+        on its way to sleep turns back before the driver has moved its GPU state. Caller holds self.lock."""
         for svc in self.engines():
             engine = svc.engine
             if not hasattr(engine, "sleep") or not engine.alive() or getattr(engine, "asleep", False) is True:
                 continue
-            out = svc.sleep(fits=lambda s=svc: s.park_refusal(RAM_FLOOR_MIB))
+            # asked once the engine has given its RAM back: the RAM free then is what the trainer gets
+            out = svc.sleep(fits=lambda s=svc: ValueError("a request arrived") if arrived() else s.park_refusal(RAM_FLOOR_MIB),
+                            deep=True)
             if out not in ("asleep", "not loaded"):
                 return f"the engine cannot sleep: {getattr(out, 'reason', None) or out}"
             sidecar = getattr(svc.vision, "proc", None)
@@ -294,8 +297,9 @@ class Runner:
         with self.flags:
             asked = self.wanted
         began = self.clock()
-        why = self._take_cards()
-        if why is None and (self.wanted != asked or self.last_user > began):
+        arrived = lambda: self.wanted != asked or self.last_user > began
+        why = self._take_cards(arrived)
+        if arrived():
             why = "a request arrived"
         if why:
             self.store.update(ident, why=why)

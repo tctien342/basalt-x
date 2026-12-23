@@ -93,8 +93,14 @@ bool Prefill::Run::ple_gather_multi(int64_t c0, int buf, std::string& e) {
             const int32_t tok = (int32_t) tokens[c0 + t];
             basalt::kernels::ngram_rows(&tok, pv, 1, ss.ple.consts, ids + t * basalt::kernels::PLE_N_HEADS);
         }
-        return ss.ple.table->gather_rows(ids + a * basalt::kernels::PLE_N_HEADS, (size_t) (b - a),
-                                         m.ple_emb_host[buf] + a * N, pe);
+        if (!ss.ple.table->gather_rows(ids + a * basalt::kernels::PLE_N_HEADS, (size_t) (b - a), m.ple_emb_host[buf] + a * N, pe))
+            return false;
+        for (size_t i = 0; i < segs.size(); ++i) {   // each sequence's own packs over its rows
+            const int64_t t0 = std::max(a, segs[i].row0 - c0), t1 = std::min(b, segs[i].row0 + segs[i].n - c0);
+            if (t0 < t1 && seg_ss[i]->ple.packs != nullptr)
+                seg_ss[i]->ple.lay(ids + t0 * basalt::kernels::PLE_N_HEADS, (size_t) (t1 - t0), m.ple_emb_host[buf] + t0 * N);
+        }
+        return true;
     };
     constexpr int64_t kPerThread = 2048;   // as ple_gather
     const int nt = (int) std::clamp<int64_t>(T / kPerThread, 1, 8);
