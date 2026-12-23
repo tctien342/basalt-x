@@ -215,8 +215,9 @@ class PackLibrary:
                  **{k: meta[k] for k in ("languages", "status") if k in meta}}
         if entry["status"] not in SERVED:
             raise Refused('status: "testing" or "live"')
-        if "strength" in given:
-            entry["strength"] = _strength(given["strength"])
+        strength = given.get("strength", None if have else manifest.get("strength"))
+        if strength is not None:
+            entry["strength"] = _strength(strength)
         file = self.dir / ident / f"{version}.plepatch"
         row = {"version": version, "file": str(file), "digest": name, "rows": len(ids), "bytes": int(len(ids) * (8 + rows.shape[1])),
                "added_at": utc(), "origin": given.get("origin") or {"type": "upload", "file": Path(path).name}, "facts": given.get("facts"),

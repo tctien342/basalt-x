@@ -233,6 +233,20 @@ class Library(unittest.TestCase):
         with self.assertRaises(EngineError):
             self.packs.ready("0" * 16 + ":1")
 
+    def test_a_files_own_words(self):
+        """What a new pack's file says of itself is kept, what the caller says wins; its default strength has the same limits."""
+        path = self.tmp / "w.plepatch"
+        for strength, ok in ((0.4, True), (3, False)):
+            path.unlink(missing_ok=True)
+            pf.write_pack(path, {"name": "N", "about": "said", "strength": strength}, self.packs.table, np.array([1], np.uint64),
+                          pf.q8_0_encode(np.ones((1, WIDTH))))
+            if ok:
+                e = self.packs.add_file(path, "ww", about="mine")
+                self.assertEqual((e["name"], e["about"], e["strength"]), ("N", "mine", 0.4))
+            else:
+                with self.assertRaisesRegex(ll.Refused, "0 to 2"):
+                    self.packs.add_file(path, "vv")
+
     def test_an_alias_edit_keeps_its_packs(self):
         a = self.packs.add_file(self.file([1], 1), "aa")
         self.packs.set_alias("fam-multi", [{"id": "aa", "on": True}])
