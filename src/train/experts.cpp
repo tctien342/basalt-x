@@ -96,7 +96,6 @@ struct bt_engine {
     std::unique_ptr<ThreadPool> pool;
     int64_t max_tokens = 0, max_k = 0;
     std::vector<std::unique_ptr<Card>> cards;
-    std::vector<double> speed;           // of streaming to each card, from its attach: the cards share the streamed experts by it
     std::unique_ptr<HostRows> host_x, host_g;           // the call's inputs, for the parts that do not hold them
     std::vector<std::unique_ptr<HostRows>> host_sum;    // each card's sum, then the CPU's
     std::vector<float> cpu_sum;
@@ -121,7 +120,6 @@ struct bt_engine {
         for (auto& c : cards) f.push_back(std::async(std::launch::async, [&c] { c.reset(); }));
         for (auto& i : f) i.get();
         cards.clear();
-        speed.clear();
         host_x.reset();
         host_g.reset();
         host_sum.clear();
@@ -177,14 +175,7 @@ void bt_engine::run(Call& c, const int32_t* ids, const float* weights, const flo
             if (cpu_t > stream * (double) (rest.size() - i - 1)) break;
         }
         cpu.assign(rest.begin(), rest.begin() + (std::ptrdiff_t) i);
-        std::vector<double> dealt(cards.size(), 0);   // seconds of streaming, relative
-        for (; i < rest.size(); ++i) {
-            size_t to = 0;
-            for (size_t n = 1; n < cards.size(); ++n)
-                if (dealt[n] + 1 / speed[n] < dealt[to] + 1 / speed[to]) to = n;
-            dealt[to] += 1 / speed[to];
-            deal[to].push_back(rest[i]);
-        }
+        for (size_t to = 0; i < rest.size(); ++i, to = (to + 1) % cards.size()) deal[to].push_back(rest[i]);   // in turns: nothing measured
     }
 
     // Every card on a thread of its own, the CPU on this one.  The home part (the owner of x and of the result) sends the inputs to the
@@ -386,8 +377,6 @@ int bt_attach(bt_engine* e, int n_cards, const int* devices, const int8_t* home)
                 }
             }
             if (bad) std::rethrow_exception(bad);
-            for (auto& c : e->cards) e->speed.push_back(c->load_rate());
-            if (std::count(e->speed.begin(), e->speed.end(), 0.0) > 0) e->speed.assign(e->cards.size(), 1);
             e->host_x = std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd);
             e->host_g = std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd);
             for (int i = 0; i <= n_cards; ++i) e->host_sum.push_back(std::make_unique<HostRows>(e->max_tokens, e->pack.n_embd));

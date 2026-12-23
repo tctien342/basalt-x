@@ -26,8 +26,9 @@ While the caller computes between two calls the bus is idle, so a call that is t
 experts a card for it: those with the most rows at that layer's last call. In a backward pass that call was the forward pass of the same rows;
 in a forward pass it is a guess from the last batch. The next call counts them as resident whether they have come yet or not, and leaves out
 the ones it has no rows for. So a call's last bits then also depend on the call before it on the same layer.
-The streamed experts are shared out by the rate each card loaded its resident ones at, so with several cards the last bits hold for one
-`attach` only.
+The cards take the streamed experts in turns, whatever their speeds: a deal by measured rates gave every process other last bits, and those
+tip some tokens' choice of experts, so two runs of one job had gradients 0.25 to 0.5 apart. The resident experts still count: with others
+(`attach`'s `home`, chosen by the free card memory) the last bits differ.
 
 Supported: packs with one gate/up type and one down type a layer (`experts.layout` v5 to v7), IQ2_S, IQ3_XXS, IQ3_S, IQ4_XS, IQ4_NL, Q2_0.
 

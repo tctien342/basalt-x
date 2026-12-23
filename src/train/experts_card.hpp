@@ -56,8 +56,6 @@ public:
     /// Before a call on `layer`: with these experts on their way they are resident for it, whether they have come or not - so the call's path
     /// does not depend on the time - and those without rows (`start` as in rows_by_token) are left out.  Else ends that streaming.
     void arrive(int64_t layer, const std::vector<int32_t>& start);
-    /// Bytes a second its resident experts came in at, by the path streamed experts take; 0 when they were too few to tell.
-    double load_rate() const { return load_rate_; }
 
     /// The call's x or g_y from this card's memory; `out` (optional) receives the rows for the other parts, while the card goes on.
     void input(Input which, const float* src, int64_t T, HostRows* out);
@@ -76,7 +74,6 @@ private:
     struct Impl;
     std::unique_ptr<Impl> p_;
     int device_;
-    double load_rate_ = 0;
     CardStats stats_;
 };
 

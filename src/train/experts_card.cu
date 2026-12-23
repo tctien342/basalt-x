@@ -29,7 +29,6 @@ constexpr int kGroup = 8;          // experts of a batch
 constexpr int64_t kRows = 2048;     // rows of a batch
 constexpr int kSlots = 4;           // batches of streamed blobs in flight
 constexpr int kReaders = 4;         // threads that read the file into pinned memory
-constexpr size_t kRateBytes = 1ull << 30;   // resident bytes that make a measured rate
 constexpr int64_t kSpan = 1024;     // rows a step of the copies between parts
 
 double now() { return std::chrono::duration<double>(std::chrono::steady_clock::now().time_since_epoch()).count(); }
@@ -472,7 +471,6 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
         for (int32_t i : order) total += bytes(i);
         uint8_t* arena = m.device<uint8_t>((int64_t) std::max<size_t>(total, 256), "resident experts");
         m.at.assign((size_t) (pack.n_layers * pack.n_expert), nullptr);
-        const double t0 = now();
         for (size_t a = 0, s = 0; a < order.size(); a += kGroup, s = (s + 1) % kSlots) {
             const int n = (int) std::min<size_t>(kGroup, order.size() - a);
             ck(cudaEventSynchronize(m.used[s]), "expert copy");
@@ -487,7 +485,6 @@ Card::Card(int device, const Pack& pack, const std::vector<int32_t>& resident, i
             ck(cudaEventRecord(m.used[s], m.copy), "event");
         }
         ck(cudaStreamSynchronize(m.copy), "expert copy");
-        if (total >= kRateBytes) load_rate_ = (double) total / (now() - t0);
     } catch (...) {
         m.free_all();
         throw;
