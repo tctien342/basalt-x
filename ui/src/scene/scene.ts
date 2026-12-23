@@ -287,9 +287,10 @@ export function createScene(canvas: HTMLCanvasElement, layout: () => Layout, sti
         gl.bindFramebuffer(gl.FRAMEBUFFER, t.to); gl.viewport(0, 0, t.w, t.h); gl.bindTexture(gl.TEXTURE_2D, s.tex)
         gl.uniform2f(blur.u("uStep"), x / s.w, y / s.h); gl.drawArrays(gl.TRIANGLES, 0, 3)
       }
-      gl.bindFramebuffer(gl.FRAMEBUFFER, null); gl.enable(gl.BLEND)
+      gl.enable(gl.BLEND)
     }
 
+    gl.bindFramebuffer(gl.FRAMEBUFFER, null)   // also at rest: a resize leaves the last sheet bound
     gl.viewport(0, 0, canvas.width, canvas.height); gl.clearColor(...colours.bg, 1); gl.clear(gl.COLOR_BUFFER_BIT)
     glow(); drawTable()
     cover(); drawCoil(1); drawBlocks(); drawCoil(-1)
