@@ -20,6 +20,15 @@ def plain(h, norm, down, up, inject, S, eps):
 
 
 @pytest.mark.parametrize("device", DEVICES)
+def test_no_rows(device):
+    h = torch.zeros(0, 128, device=device).requires_grad_()
+    m = torch.zeros(8, 128, device=device)
+    read, back = Read.apply(h, torch.ones(128, device=device), m, m.T, m[:4], 4, 1e-6)
+    (read.sum() + back.sum()).backward()
+    assert read.shape == (0, 32) and back.shape == (0, 4) and h.grad.shape == h.shape
+
+
+@pytest.mark.parametrize("device", DEVICES)
 @pytest.mark.parametrize("dtype, limit", [(torch.float32, 1e-6), (torch.bfloat16, 1e-3)])
 @pytest.mark.parametrize("injects", [True, False])
 def test_against_autograd(device, dtype, limit, injects):

@@ -29,6 +29,8 @@ def _library() -> C.CDLL:
 def _call(name: str, of: tuple, dtype: torch.dtype, *tensors) -> None:
     """Queued on the stream PyTorch uses at this moment, so in order with its own work on these tensors."""
     dev, bf16 = tensors[0].device, dtype == torch.bfloat16
+    if of[0] == 0:
+        return                              # a part of a micro-batch without a position to learn
     if not all(t is None or t.is_contiguous() for t in tensors):
         raise ValueError("the streams' passes need contiguous tensors")
     fn, at = getattr(_library(), "bt_streams_" + name), [None if t is None else t.data_ptr() for t in tensors]
