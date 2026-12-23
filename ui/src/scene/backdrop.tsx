@@ -3,18 +3,21 @@ import { useLocation } from "react-router"
 import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
-import { useOverview } from "@/features/train/bits"
+import { useJob } from "@/features/train/bits"
 import { useMediaQuery } from "@/lib/useMediaQuery"
-import { heat, places, streams, training, trainingJob } from "./feed"
+import { heat, lentBlocks, places, rests, streams, training } from "./feed"
 import { createScene, type Scene } from "./scene"
+import { useShow } from "./show"
 
 /**
  * The 3D picture behind the whole app. A page that marks a `data-stage` area gets it there in full; behind the
  * other pages it is dim. Without WebGL there is simply no picture.
  */
 export function Backdrop() {
-  const { frame, live } = useEngine(), { pathname } = useLocation(), job = trainingJob(useOverview().data)
-  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), tiers = useRef<number[]>([]), [lost, setLost] = useState(0)
+  const { frame, live } = useEngine(), { pathname } = useLocation(), show = useShow()
+  // the names of a pack, one by one, only where they can be seen
+  const trainer = useJob(show?.job.pack && pathname === "/" ? show.job.id : null).data?.trainer
+  const box = useRef<HTMLDivElement>(null), scene = useRef<Scene | null>(null), tiers = useRef<number[]>([]), both = useRef<number[]>([]), [lost, setLost] = useState(0)
   const inset = useRef({ left: 320, top: 138, right: 352, bottom: 240 })   // the Overview's, until it was measured
   const still = useMediaQuery("(prefers-reduced-motion: reduce)")
 
@@ -43,9 +46,10 @@ export function Backdrop() {
 
   useEffect(() => {
     if (!frame) return
-    const tier = tiers.current = places(frame.experts_map, tiers.current)
-    scene.current?.update({ tier, heat: heat(frame.experts_map?.recent, tier.length), streams: streams(frame), live, training: training(job) })
-  }, [frame, job, live, still, lost])
+    const tier = tiers.current = places(frame.experts_map, tiers.current), lent = lentBlocks(show, both.current, tier)
+    if (!show?.card || show.card === "engine") both.current = tier
+    scene.current?.update({ tier, heat: heat(frame.experts_map?.recent, tier.length), streams: rests(show) ? [] : streams(frame), live, training: training(show, trainer), asleep: rests(show), lent })
+  }, [frame, show, trainer, live, still, lost])
 
   return <div ref={box} aria-hidden="true" className={cn("pointer-events-none absolute inset-0 -z-10 overflow-hidden transition-opacity duration-500", pathname !== "/" && "opacity-20")} />
 }

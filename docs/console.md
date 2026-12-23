@@ -16,10 +16,16 @@ One screen from 1024 px on; the panels scroll, the page does not.
   and leave at the right; many and broad while a prompt is read, fine while text is written, a stray one when nothing runs. Each
   working slot also sends a wave of its colour through the layers. Both follow the slot's speed; neither shows which layer the
   engine computes at that moment.
-- **The coil** appears while an adapter is trained: the two small matrices of a LoRA, wound around the experts with a pair of beads at
-  each layer. It winds up when training starts, is bright as far as the steps are done, and fades at the end. A wave runs forward
-  through the layers and a stronger one back; while a version is tested only forward; none while paused. Its rhythm is not the
-  trainer's. The line above the picture names the job, its step and the time left.
+- **Training** changes the page. The line above the picture names the job; its light runs in a rhythm of its own, not the trainer's.
+  - *A LoRA*: its two small matrices are a coil around the experts, lit as far as the steps are made. A light runs forward through the
+    layers and a stronger one back; only forward while a version is tested; none while paused. The engine sleeps, so the loss curve takes the place of
+    the slots, and the readings are loss, step, training speed and time left.
+  - *A knowledge pack*: the n-gram table lies under the experts and each name it teaches is a cell. An open name is an outline, a
+    learnt one is full with a column of light over it; it goes out again if the trainer finds it open again. A finished round is a ring through the table. *Names*
+    lists them with their loss. The time left is a limit: training ends as soon as all are learnt. The slots say what a message does now.
+  - *A pack beside the running engine* (servers that send `runner.card`): the experts of card 1 leave the pipe for a deck over the table while
+    the card is lent, and come back with it. While a chat has both cards the training is paused and the line says when it goes on.
+  - How a training ended stays for 12 seconds on a page that was open: done, stopped, or failed and why.
 - **Slots, Speed, Processing devices, Experts, Memory, Last requests.** Speed has a line for all slots and one for each. A slot's reading speed is worked
   out in the page from the progress marks, and corrected when the read ends and the engine says how much came from the cache.
   *Processing devices* are the cards and the CPU, which computes the experts that stay in RAM; the engine keeps no history of the

@@ -1,0 +1,64 @@
+/**
+ * An engine and a trainer made up for the development page: every answer the Overview reads, as the server would send it,
+ * as a function of the seconds since the page was opened. Nothing here is a measurement.
+ */
+export type Play = "idle" | "chat" | "lora" | "pack" | "beside"
+/** Where in the run the page opens. `cycle`: beside a chat, card 1 goes to the training and back, again and again. */
+export type At = "start" | "run" | "late" | "paused" | "back" | "cycle" | "end" | "failed" | "stopped"
+
+const GIB = 1024 ** 3, NAMES = ["Strata bridge", "expert arena", "slot lease", "Nora table", "deep sleep", "prefix store", "lifeline", "credit gate", "curator", "dream window", "wire trace", "park floor",
+  "Vela driver", "Orin queue", "basalt-bench", "health probe", "tier map", "ghost slot", "commit seal", "warm pool", "Kestrel mode", "drift guard", "rope anchor", "shard ledger", "pack ledger", "lane clock",
+  "Tamsin index", "cold stage", "token purse", "seat rule", "split brain test", "mirror port", "quiet hours", "answer gate", "relay box", "copper path"]
+const noise = (n: number) => { const x = Math.sin(n * 127.1) * 43758.5453; return x - Math.floor(x) }
+
+/** The whole state at `t` seconds. A LoRA makes a step every 3 s here and a pack a round every 7 s, so that there is something to see. */
+export function world(play: Play, at: At, t: number) {
+  const training = play === "lora" || play === "pack" || play === "beside", pack = play === "pack" || play === "beside"
+  const total = pack ? 41 : 168, each = pack ? 7 : 3, from = at === "start" ? -10 / each : at === "late" ? total * 0.72 : at === "end" ? (pack ? 24 : total - 2) : pack ? 9 : 58
+  const over = t > 5 && (at === "end" || at === "failed" || at === "stopped")
+  const turn = t % 30, card = play !== "beside" ? null : at === "paused" ? "engine" : at === "back" ? "returning" : at === "cycle" ? (turn < 8 ? "engine" : turn < 22 ? "lent" : "returning") : "lent"
+  const rest = card === "engine" || card === "returning"
+  const run = over ? 5 : rest ? 0 : at === "cycle" ? Math.floor(t / 30) * 14 + Math.max(0, turn - 8) : t
+  const step = Math.max(0, Math.min(total, Math.floor(from + run / each))), loading = step === 0
+
+  // when a name is learnt, and one that opens again for two rounds
+  const names = NAMES.map((name, i) => {
+    const when = 4 + Math.floor(noise(i + 3) * 20), learnt = at === "end" && over ? true : step >= when && !(i % 11 === 5 && step >= when + 3 && step < when + 5)
+    return { name, learnt, weak: i % 9 === 7, passes: Math.min(step, when), loss: learnt ? 0.02 + noise(i) * 0.05 : 0.3 + 2.4 * Math.exp(-step / (when * 0.7)) * (0.8 + noise(i) * 0.4), texts: 8 }
+  })
+  const learnt = names.filter((n) => n.learnt).length
+  const lossAt = (s: number) => pack ? names.reduce((sum, _, i) => sum + 0.04 + 2.6 * Math.exp(-s / (5 + noise(i + 3) * 9)), 0) / names.length : 1.12 + 1.05 * Math.exp(-s / 42) + (noise(s) - 0.5) * 0.22
+  const metrics = { train: Array.from({ length: step }, (_, s) => [s + 1, lossAt(s + 1), 1e-4, 1]), eval: pack ? [] : Array.from({ length: Math.floor(step / 25) }, (_, i) => [(i + 1) * 25, 1.2 + 1.0 * Math.exp(-(i + 1) * 25 / 48)]) }
+  const state = !over ? (rest ? "paused" : "running") : at === "failed" ? "failed" : at === "stopped" ? "stopped" : "done"
+  const eta = pack ? (total - step) * 21 : (total - step) * 37
+  const progress = loading ? {} : { step, total, epoch: step / 56, loss: lossAt(step), eval_loss: metrics.eval.at(-1)?.[1] ?? null, tok_s: pack ? 410 : 131.4, eta_s: eta, ...(pack ? { names: { all: names.length, learnt } } : {}) }
+  const why = state === "failed" ? "the loss is not a number any more, at step 61" : state === "stopped" ? "stopped" : state === "paused" ? "a request arrived" : null
+  const job = { id: "job", name: pack ? "Basalt handbook" : "Vietnamese natural 3", about: "", state, progress, pack, versions: over ? 1 : 0, adapter: null, mode: "now", created: 1, updated: 2, why }
+  const overview = {
+    available: true, reason: null, runner: { state: !training || over ? "idle" : rest ? "waiting" : "training", job: training && !over ? "job" : null, why, ...(play === "beside" ? { card: over ? "engine" : card } : {}) },
+    window: { start: "23:00", end: "07:00", tz: "Asia/Ho_Chi_Minh", enabled: true, idle_min: 10, ...(play === "beside" ? { on_request: at === "cycle" ? "pause" : "keep", resume_after_s: 60 } : {}) },
+    jobs: training ? [job] : [], queue: [],
+  }
+  const detail = { ...job, config: { batch_tokens: 1024, grad_accum: 4 }, data: null, prompts: [], versions: [], log_tail: [], metrics, trainer: loading ? { phase: "loading" } : { phase: "training", ...progress, total_steps: total, ...(pack ? { names: { all: names.length, learnt, missed: [], weak: names.filter((n) => n.weak).map((n) => n.name), each: names } } : {}) } }
+
+  const asleep = (play === "lora" || play === "pack") && !over, busy = play === "chat" || (play === "beside" && !over)
+  const slot = (i: number) => {
+    const on = play === "chat" ? i < 2 : busy && i === 0, reads = play === "chat" && i === 1
+    return { id: i, n_ctx: 131072, is_processing: on, state: on ? (reads ? "prefill" : "decoding") : "idle", model: "flash-next", tok_s: on && !reads ? 71 + 4 * Math.sin(t) : null, generated: on && !reads ? Math.floor(t * 71) : null, prompt_tokens: 24000, prefill_done: reads ? (t * 2300) % 24000 : 24000, ctx_used: on ? 38000 : i === 2 ? 12400 : 0 }
+  }
+  const count = 576, tier = Array.from({ length: count }, (_, i) => (noise(i + 900) < 0.47 ? 0 : 1))
+  const line = (v: number, wave: number) => Array.from({ length: 60 }, (_, i) => Math.max(0, v + wave * Math.sin((t + i) / 3) + wave * (noise(Math.floor(t) + i) - 0.5)))
+  const rate = busy ? (play === "chat" ? 74 : 43) : 0, load = training && !over ? [92, 88] : busy ? [64, 58] : [0, 0]
+  const frame = {
+    engine: { model: "flash-next", expert_slots: 10703, expert_slots_primary: 4676, expert_total: 10240, conversation_cache_mib: 32768 },
+    live: { state: asleep ? "asleep" : busy ? "generating" : "idle", tok_s: rate, prefill_tok_s_mean: play === "chat" ? 2300 : 0, slots: { active: play === "chat" ? 2 : busy ? 1 : 0, total: 4 }, queued: 0 },
+    slots: [0, 1, 2, 3].map(slot), gaps: null, totals: { prompt: 41_000_000, reused: 37_300_000 },
+    requests: Array.from({ length: 9 }, (_, i) => ({ id: `r${i}`, model: "flash-next", prompt_tokens: 24000 + i * 3100, reused: 21000 + i * 2900, prompt_ms: 1500, output_tokens: 700 + i * 90, decode_tok_s: 78 - i, ttft_s: 1.2, time: Date.now() / 1000 - 700 - i * 340 })),
+    experts_map: { total: 10240, tier, routed: Array(count).fill(90), recent: Array.from({ length: count }, (_, i) => (asleep ? 0 : noise(i + 40 + (busy ? Math.floor(t / 3) : 0)) ** 2)) },
+    conversation: { parked: 14, bytes: 9.4 * GIB, disk_bytes: 41 * GIB, disk_budget: 100 * GIB, disk_files: 57 }, kv_pool: { used_cells: 50400, total_cells: 524288 },
+    hardware: { cpu: training ? 31 : 12, ram_used: 131 * GIB, ram_total: 220 * GIB, ram_parts: { experts: 60 * GIB }, gpus: [0, 1].map((i) => ({ index: i, util: load[i], mem_used: 21.4 * GIB, mem_total: 24 * GIB, power: load[i] * 3 + 30, power_limit: 320, temp: 40 + load[i] / 3, vram_parts: asleep ? {} : { experts: 14 * GIB, kv: 3 * GIB } })) },
+    hardware_static: { cpu_name: "CPU of the fixture", threads: 56, gpus: [{ name: "Card of the fixture" }, { name: "Card of the fixture" }] },
+    history: { tok_s: line(rate, rate / 9), slot_tok_s: [line(rate, rate / 9), [], [], []], prefill_tok_s_mean: line(play === "chat" ? 2300 : 0, play === "chat" ? 200 : 0), gpus: load.map((v) => ({ util: line(v, v / 12) })) },
+  }
+  return { overview, detail, frame }
+}
