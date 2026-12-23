@@ -35,7 +35,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 function open(path: string, sources: Source[] = [], models?: Record<"writer" | "checker", Author | null>) {
-  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, wordings: { min: 3, max: 10, default: 8 }, models }
+  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, wordings: { min: 3, max: 10, default: 8 }, trained: ["en"], tested: ["vi"], models }
   for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
@@ -135,14 +135,14 @@ describe("knowledge view", () => {
     open("/models/knowledge/next", [source()])
     await click(await screen.findByRole("button", { name: "Write learning text" }))
     const box = within(await screen.findByRole("dialog"))
-    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])
-    await click(box.getByLabelText("Vietnamese"))
+    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true, true])          // taught in English, tested in Vietnamese too, written again at night
+    await click(box.getAllByLabelText("Vietnamese")[0])
     type(box.getByLabelText("Facts at most"), "100")
     type(box.getByLabelText("Name of the subject"), "docs/01-app")
     expect((box.getByRole("button", { name: "Start writing" }) as HTMLButtonElement).disabled).toBe(true)
     type(box.getByLabelText("Name of the subject"), "Next")
     await click(box.getByRole("button", { name: "Start writing" }))
-    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next", wordings: 8 } })
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true, subject: "Next", wordings: 8, test_in: [] } })
     await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
     await click(button("Installation"))
     await click(await screen.findByRole("button", { name: /Facts/ }))
@@ -174,7 +174,7 @@ const LOOKED = { url: GEMMA.url, models: [{ id: "claude-x", owner: "anthropic", 
 
 describe("what goes into the pack", () => {
   it("shows what did not fit by its section, and sends how many questions a fact gets", async () => {
-    open("/models/knowledge/next", [source({ learnt: { v: 2, at: NOW, facts: 100, pages: 2, of: 2, rows: 1200, test: {}, languages: ["en"], found: 130, left: 30, error: null, cut: { replies: 1, last: "gemma gave an empty reply" } }, left: [{ page: "Fonts", sha: "b", section: "Local fonts", facts: 30 }] })])
+    open("/models/knowledge/next", [source({ learnt: { v: 2, at: NOW, facts: 100, pages: 2, of: 2, rows: 1200, test: {}, languages: ["en"], found: 130, left: 30, error: null, cut: { replies: 1, last: "gemma gave an empty reply" } }, left: [{ page: "Fonts", sha: "b", section: "Local fonts", n: 2, facts: 30 }] })])
     await screen.findByText("130 facts found: 30 did not fit.")
     screen.getByText("Fonts, Local fonts: 30 facts")
     screen.getByText(/1 reply could not be used/)
@@ -185,7 +185,26 @@ describe("what goes into the pack", () => {
     expect((button("Start writing") as HTMLButtonElement).disabled).toBe(true)
     fireEvent.change(field, { target: { value: "10" } })
     await click(button("Start writing"))
-    expect(writes[0].body.wordings).toBe(10)
+    expect(writes[0].body).toMatchObject({ languages: ["en"], test_in: ["vi"], wordings: 10 })
+  })
+  it("lists the facts by what becomes of them, for the owner to settle", async () => {
+    const fact = { ident: "i1", sha: "b".repeat(64), fact: "Next.js revalidates after 15 minutes.", quote: "The default is 15 minutes.", answer: "15 minutes", old: "", version: "", first: null, by: null, edited: null, pin: false, page: "Fonts", url: "https://nextjs.org/docs/b", why: "" }
+    const counts = { in: 1, look: 1, left: 0, known: 3, same: 0, dropped: 0 }, at = "/v1/knowledge/sources/next/facts"
+    reads[`${at}?state=in`] = { counts, facts: [fact] }
+    reads[`${at}?state=look`] = { counts, facts: [{ ...fact, ident: "i2", why: "it is not true by itself: only with a profile" }] }
+    open("/models/knowledge/next", [source({ learnt: { v: 2, at: NOW, facts: 1, pages: 2, of: 2, error: null } })])
+    await screen.findByText("Next.js revalidates after 15 minutes.")
+    await click(button("Pin"))
+    await click(screen.getByRole("button", { name: /^To look at/ }))
+    await screen.findByText("It is not true by itself: only with a profile.")
+    await click(button("It holds"))
+    await click(button("Edit"))
+    answers["/v1/knowledge/sources/next/fact"] = [{ errors: { fact: "the sentence must contain the answer" } }, 400]
+    fireEvent.change(screen.getByLabelText("Fact"), { target: { value: "With a profile, Next.js waits." } })
+    await click(button("Save fact"))
+    await screen.findByText("the sentence must contain the answer")
+    const one = { sha: fact.sha, ident: "i2" }
+    expect(writes.map((w) => w.body)).toEqual([{ ...one, ident: "i1", do: "pin" }, { ...one, do: "take" }, { ...one, do: "edit", fact: "With a profile, Next.js waits.", answer: "15 minutes" }])
   })
 })
 

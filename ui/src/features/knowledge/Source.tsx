@@ -17,6 +17,7 @@ import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
+import { FactList } from "./FactList"
 import { FilePicker, sendFiles } from "./Files"
 import { Facts, Learning } from "./Learning"
 import { PackOf } from "./Packs"
@@ -48,7 +49,7 @@ export function SourcePage({ id }: { id: string }) {
     }>
       <Back />
       <div className="grid gap-4 xl:grid-cols-[minmax(0,1fr)_minmax(20rem,24rem)]">
-        <Pages source={s} run={run} />
+        <div className="flex min-w-0 flex-col gap-4"><Pages source={s} run={run} /><FactList source={s} run={run} /></div>
         <div className="flex min-w-0 flex-col gap-4 max-xl:order-first">
           <Current source={s} run={run} />
           {s.kind === "upload" ? <MoreFiles source={s} accepted={overview.data?.files ?? []} refresh={feed.refresh} /> : null}

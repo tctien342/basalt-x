@@ -386,7 +386,6 @@ def model(prompt, schema, *_):
                         {"line": line("cacheLife"), "fact": "Next.js always waits 15 minutes.", "answer": "15 minutes", "version": ""},
                          {"line": 99, "fact": "Next.js was made in 1999.", "answer": "1999", "version": ""},
                          {"line": line("cacheLife"), "fact": "Next.js waits an hour.", "answer": "an hour", "version": ""},
-                         {"line": line("cacheTag"), "fact": "cacheTag names an entry.", "answer": "cacheTag", "version": ""},
                          {"line": line("cacheTag"), "fact": "According to the docs, cacheTag names an entry in Next.js.", "answer": "cacheTag", "version": ""},
                         {"line": line("cacheLife"), "fact": "In Next.js the default revalidates after 15 minutes.", "answer": "default revalidates after 15 minutes", "version": ""},
                         {"line": line("cacheLife"), "fact": "The Next.js default is so.", "answer": "The cacheLife profile default revalidates after", "version": ""}]]
@@ -411,7 +410,7 @@ def model(prompt, schema, *_):
         else:
             got = {"items": [{"n": f["n"], "answer": f["answer"], "statements": [f"S{i} Next.js {v(f)} it is {f['answer']}." for i in range(3)] + [f"{v(f)} It is {f['answer']}.", "It is something else.", f"According to the docs {v(f)} it is {f['answer']}."],
                               "questions": [f"Q0 Next.js {v(f)} what is it?", f"Q1 which file does Next.js {v(f)} read today?", f"Q2 my Next.js {v(f)} build fails, whom do I ask?", f"Q3 how to set this up with Next.js {v(f)}"] + [f"Next.js {v(f)}: is it {f['answer']}?", f"{v(f)} What is it?"],
-                              "chat_user": f"Help {v(f)}", "chat_reply": f"{v(f)}: {f['answer']}"} for f in facts]}
+                              "thoughts": [f"Somebody asks. Next.js {v(f)} says {f['answer']}.", "No idea."], "chat_user": f"Help {v(f)}", "chat_reply": f"{v(f)}: {f['answer']}"} for f in facts]}
     return json.dumps(got)
 
 
@@ -425,7 +424,7 @@ class Corpus(unittest.TestCase):
         facts, dropped = [f for f, why in got if not why], [why for _, why in got if why]
         self.assertEqual(([f["answer"] for f in facts], [f["version"] for f in facts], [f["old"] for f in facts]), (["proxy.ts", "15 minutes"], ["v16.1", ""], ["middleware.ts", ""]))
         self.assertEqual((facts[1]["quote"], facts[1]["ask"], facts[1]["central"]), ("The `cacheLife` profile **default** revalidates after [15 minutes](/docs/x).", list(ASKS.values()), False))
-        self.assertEqual(sorted(dropped), sorted(["it names no line of the page", "its answer is not in the line it names", "it does not name the subject", "it is about the text, not the subject",
+        self.assertEqual(sorted(dropped), sorted(["it names no line of the page", "its answer is not in the line it names", "it is about the text, not the subject",
                                                   "its answer is too long to be asked for", "its answer is too long to be asked for"]))
         self.assertEqual(corpus.numbered("- [Server Rendering](#server-rendering)\n2. An [ORM](#orm)\nVisit it.\n")[1], {})      # says nothing by itself
         self.assertEqual(corpus.numbered("Run this command now:\n\n```bash\nnpx it --x\n```\n```\nother\n```\nAnother line of text.")[1], {1: "Run this command now:\nnpx it --x", 2: "Another line of text."})
@@ -480,6 +479,8 @@ class Corpus(unittest.TestCase):
         self.assertEqual([f["ident"] for f in corpus.choose([a, b], 9)["in"]], ["i8"])          # the newer version
         a, b = {**a, "version": "", "fact": "In Next.js the router cache keeps a page 30 s."}, {**b, "version": "", "fact": "In Next.js the router cache keeps a page 0 s."}
         self.assertEqual([len(corpus.choose([a, b, plain_], 9)[k]) for k in ("in", "against")], [1, 1])
+        self.assertEqual([f["ident"] for f in corpus.choose([a, {**b, "pin": True}, plain_], 9)["in"]], ["i8", "i1"])        # the owner has settled it
+        self.assertEqual([f["ident"] for f in corpus.choose([plain_, linked, {**known, "pin": True}], 1)["in"]], ["i4"])
         self.assertEqual(corpus.links({"a": ("docs/01-app/02-cache.mdx", "see [b](/docs/app/fonts) and [me](/docs/app/cache)"), "b": ("docs/01-app/03-fonts.mdx", "[c](../app/cache#x)"), "c": ("docs/x/index.md", "<a href='/docs/app/cache/'>")}), {"a": 2, "b": 1, "c": 0})
 
     def test_what_the_model_knows_is_asked_without_the_page(self):
@@ -493,6 +494,33 @@ class Corpus(unittest.TestCase):
         self.assertEqual(sum(map(len, got)), 15)
         self.assertTrue(all(len({sha for sha, _, _ in b}) == len(b) for b in got))              # one question of a page in a call
 
+    def test_small_faults_of_a_writer_are_put_right_by_the_code(self):
+        f = {"line": 3, "fact": "The cacheLife profile revalidates after 15 minutes by default.", "answer": "15 minutes", "version": "", "ask_1": "When does the cacheLife profile revalidate?", "ask_2": "Next.js takes 15 minutes?"}
+        got = corpus.pick(lambda *a: json.dumps({"facts": [f, {**f, "line": 1, "fact": "Turbopack is 15 minutes old."}, {**f, "line": 3, "fact": "Nobody said this about 15 minutes."}], "updates": []}), "Next.js", "Cache", *part())
+        self.assertEqual([(x["fact"], x["quote"][:15], why) for x, why in got][0], ("In Next.js, the cacheLife profile revalidates after 15 minutes by default.", "The `cacheLife`", None))         # the line beside it was named
+        self.assertEqual(got[0][0]["ask"], ["In Next.js, when does the cacheLife profile revalidate?"])
+        self.assertEqual([why for _, why in got[1:]], ["its answer is not in the line it names"])                                                        # the second is the first again: same line, same answer
+        self.assertEqual([corpus._bare(x) for x in ("`@/*`", "@/*", "**15 min**", " `a` and `b` ", "``x``", "*")], ["@/*", "@/*", "15 min", "`a` and `b`", "x", "*"])
+        self.assertEqual(corpus._lower("Turbopack is new"), "Turbopack is new")
+
+    def test_a_whole_sentence_is_no_answer(self):
+        def ask(prompt, schema, *a):
+            got = json.loads(model(prompt, schema))
+            for x in got.get("items", []):
+                if "answer" in x:
+                    x["answer"] = "Next.js v16.1 uses proxy.ts in place of the other file."
+            return json.dumps(got)
+        fact = {**FACTS()[0], "page": 1}
+        self.assertEqual([corpus.wordings(ask, "Next.js", [fact], lang)[0][0]["answer"] for lang in ("en", "vi")], ["proxy.ts", "proxy.ts"])
+        self.assertEqual(corpus._short("`15 phút`", {"answer": "15 minutes"}, "vi"), "15 phút")
+
+    def test_the_test_also_asks_in_a_language_that_is_not_trained(self):
+        fact = {**FACTS()[0], "page": 1}
+        w, got = corpus.wordings(model, "Next.js", [fact], "en")[0][0], corpus.abroad(model, "Next.js", [fact], "vi")
+        self.assertEqual((got[0]["answer"], len(got[0]["questions"])), ("proxy.ts", 2))
+        train, test = corpus.rows([{**fact, "forms": {"en": w}, "abroad": {"vi": got[0]}}], [], [], ["en"], ["vi"])
+        self.assertEqual(({r["lang"] for r in train}, [(t["kind"], t["prompt"]) for t in test if t["lang"] == "vi"]), ({"en"}, [("free", q) for q in got[0]["questions"]]))
+
     def test_an_answer_is_a_whole_word(self):
         self.assertEqual([corpus.has(a, b) for a, b in (("after 15 minutes", "5 minutes"), ("after 15 minutes", "15 minutes"), ("it is `@/*`.", "@/*"), ("默认是15分钟。", "15分钟"))], [False, True, True, True])
 
@@ -505,7 +533,7 @@ class Corpus(unittest.TestCase):
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
         pairs = [{**p, "facts": ["p.1", "p.2"], "lang": "en"} for p in both]
         train, test = corpus.rows(used, pairs, [{**facts[1], "ident": "k"}], ["en"])
-        self.assertEqual([r["kind"] for r in train[:6]], ["statement", "cloze", "statement", "question", "question", "chat"])
+        self.assertEqual([r["kind"] for r in train[:6]], ["statement", "cloze", "statement", "question", "question", "thought"])
         self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "free", "wording", "sentence", "free", "free", "two", "stay"], ASKS["ask_1"]))
         self.assertEqual((test[5]["prompt"], test[5]["answers"], test[-1]["facts"]), ("S2 Next.js  it is ____.", ["15 minutes"], ["p.1", "p.2"]))
         said = json.dumps(train)
@@ -627,24 +655,25 @@ class Writing(Base):
         self.assertIsNotNone(got["writing"])
         got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "pages", "of", "rows", "test", "error")},
-                         {"facts": 2, "pages": 1, "of": 1, "rows": 24, "test": {"wording": 1, "update": 1, "sentence": 2, "free": 3, "two": 1, "stay": 0}, "error": None})
+                         {"facts": 2, "pages": 1, "of": 1, "rows": 28, "test": {"wording": 1, "update": 1, "sentence": 2, "free": 3, "two": 1, "stay": 0}, "error": None})
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
-        self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 6, ["en", "vi"]))
+        self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 5, ["en", "vi"]))
         n = len(self.calls)
         self.add("b.md", PAGE.replace("Cache", "Other"))
         time.sleep(0.2)
         self.assertEqual(len(self.calls), n)                        # "night" is off and it was not asked for
-        self.know.write(self.ident, {"languages": ["en"], "facts": 10})
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10, "test_in": []})
         got = self.written(2)["learnt"]
         self.assertEqual((got["of"], got["found"], got["same"], got["facts"]), (2, 4, 2, 2))
         self.assertEqual(len(self.calls) - n, 5)                    # its section, and two questions about each of its two facts: they are the same as those of the first page
         self.assertIsNone(self.center.runner.guest)
 
     def test_a_fact_goes_with_its_line(self):
-        self.know.write(self.ident, {"languages": ["en"]})
+        self.know.write(self.ident, {})
+        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["learn"].items() if k in ("languages", "test_in", "wordings")}, {"languages": ["en"], "test_in": ["vi"], "wordings": 10})
         before, n = self.written()["page_list"][0]["sha"], len(self.calls)
         self.add("a.md", PAGE.replace("names an entry", "names one entry of the cache"))
-        self.know.write(self.ident, {"languages": ["en"]})
+        self.know.write(self.ident, {})
         got = self.written(2)
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
         self.assertEqual((len(self.calls) - n, "Pick from it" in self.calls[-1]), (1, True))                        # a line is new, so its section is read; what rests on the other lines stays
@@ -672,6 +701,41 @@ class Writing(Base):
             self.know.write(self.ident, {"languages": ["en"], "facts": 1})
             got = until(lambda: (d := self.know.detail(self.ident))["learnt"]["facts"] == 1 and d, "the smaller text")
         self.assertEqual((got["learnt"]["left"], [(x["page"], x["facts"]) for x in got["left"]]), (1, [("Cache", 1)]))
+
+    def test_the_owner_edits_drops_and_pins(self):
+        real = corpus.look
+        with mock.patch.object(corpus, "look", lambda *a: [(f, "it is wrong" if f["answer"] == "15 minutes" else why) for f, why in real(*a)]):
+            self.know.write(self.ident, {"languages": ["en"]})
+            self.written()
+        got = self.know.facts(self.ident, "look", 0)
+        self.assertEqual(got["counts"], {"in": 1, "look": 1, "left": 0, "known": 0, "same": 0, "dropped": 0})
+        look, first = got["facts"][0], self.know.facts(self.ident, "in", 0)["facts"][0]
+        self.assertEqual((look["why"], look["page"], look["answer"], first["answer"]), ("it is wrong", "Cache", "15 minutes", "proxy.ts"))
+        at = {"sha": look["sha"], "ident": look["ident"]}
+        for bad, why in (({"fact": "Next.js waits an hour.", "answer": "an hour"}, "not in the line"), ({"fact": "It waits 15 minutes.", "answer": "15 minutes"}, "name the subject"),
+                         ({"fact": "Next.js waits.", "answer": "15 minutes"}, "contain the answer"), ({"fact": "x"}, "a sentence and its answer")):
+            with self.assertRaisesRegex(Invalid, why):
+                self.know.fact(self.ident, {**at, "do": "edit", **bad})
+        self.know.fact(self.ident, {**at, "do": "edit", "fact": "Without a profile, Next.js revalidates after 15 minutes.", "answer": "15 minutes"})
+        self.know.fact(self.ident, {"sha": first["sha"], "ident": first["ident"], "do": "drop"})
+        n = len(self.calls)
+        self.know.write(self.ident, {"languages": ["en"]})
+        until(lambda: len(self.calls) > n and self.know.writer.doing is None, "the second writing")
+        self.assertFalse(any("true_alone" in c or "Pick from it" in c for c in self.calls[n:]))                    # neither read nor checked again: it is the owner's word
+        got = self.know.facts(self.ident, "in", 0)
+        self.assertEqual((got["counts"]["dropped"], [f["fact"] for f in got["facts"]]), (1, ["Without a profile, Next.js revalidates after 15 minutes."]))
+        self.assertTrue(got["facts"][0]["edited"])
+        self.know.fact(self.ident, {"sha": first["sha"], "section": 0, "do": "pin"})                                # a whole section, what was dropped too
+        self.assertEqual([f["pin"] for f in self.know.facts(self.ident, "in", 0)["facts"]], [True, True])
+        for bad in ({**at}, {**at, "do": "sing"}, {**at, "do": "drop", "section": 0}, {"sha": at["sha"], "section": 0, "do": "edit"}):
+            with self.assertRaises(Invalid):
+                self.know.fact(self.ident, bad)
+        with self.assertRaises(KeyError):
+            self.know.fact(self.ident, {"sha": "0" * 64, "ident": "x", "do": "pin"})
+        self.hold = threading.Event()
+        self.know.write(self.ident, {"languages": ["en", "vi"]})
+        with self.assertRaises(Conflict):
+            self.know.fact(self.ident, {**at, "do": "pin"})
 
     def test_a_request_of_the_owner_goes_first(self):
         self.hold = threading.Event()
@@ -736,7 +800,7 @@ class Writing(Base):
             self.written(2)
 
     def test_what_is_refused(self):
-        for bad in ({}, {"languages": []}, {"languages": ["xx"]}, {"languages": ["en", "en"]}, {"languages": ["en"], "facts": 1}, {"languages": ["en"], "wordings": 2}, {"languages": ["en"], "night": 1}, {"languages": "en"}, {"languages": [["en"]]}, {"languages": ["en"], "subject": "next.js: docs/01-app"}, {"languages": ["en"], "subject": " "}):
+        for bad in ({"test_in": ["xx"]}, {"test_in": "vi"}, {"languages": []}, {"languages": ["xx"]}, {"languages": ["en", "en"]}, {"languages": ["en"], "facts": 1}, {"languages": ["en"], "wordings": 2}, {"languages": ["en"], "night": 1}, {"languages": "en"}, {"languages": [["en"]]}, {"languages": ["en"], "subject": "next.js: docs/01-app"}, {"languages": ["en"], "subject": " "}):
             with self.assertRaises(Invalid, msg=bad):
                 self.know.write(self.ident, bad)
         empty = self.know.create({"name": "Empty"})["id"]
@@ -842,7 +906,7 @@ class Endpoints(Writing):
 
     def test_a_page_is_tried(self):
         got = self.know.models_try(self.spec)
-        self.assertEqual((got["page"], got["tok_s"], got["facts"], got["held"]), ("Cache", 101.0, 8, 2))          # one update and eight facts, one of them twice, of which the code lets two pass
+        self.assertEqual((got["page"], got["tok_s"], got["facts"], got["held"]), ("Cache", 101.0, 7, 2))          # one update and seven facts, one of them twice, of which the code lets two pass
         self.assertIn("it names no line of the page", got["problems"])
         self.assertNotIn("chat_template_kwargs", self.far.asked[-1])
         got = self.know.models_try({**self.spec, "thinking": True, "temperature": 0})        # what it thought is not read as its answer
@@ -939,6 +1003,7 @@ class Http(Base):
         got = self.request("POST", f"/v1/knowledge/sources/{files}/remove", {"file": "a.txt"})[1]
         self.assertEqual((got["pages"], got["version"]), (0, 3))
         self.assertEqual(self.request("GET", "/v1/knowledge/sources/nothing")[0], 404)
+        self.assertEqual([self.request("GET", f"/v1/knowledge/sources/{files}/facts?state=in")[0], self.request("POST", f"/v1/knowledge/sources/{files}/fact", {"do": "pin"})[0]], [409, 409])          # no model here
 
     def test_off(self):
         center, self.svc.knowledge = self.svc.knowledge, None

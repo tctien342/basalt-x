@@ -13,7 +13,7 @@ from serve.knowledge import pages as pg
 from serve.knowledge.models import Unusable
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
-from serve.knowledge.writer import CAPACITY, FACTS, WORDINGS, WORDINGS_DEFAULT, Writer
+from serve.knowledge.writer import CAPACITY, FACTS, TESTED, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge import corpus
 from serve.knowledge.corpus import LANGUAGES
 from serve.train.manager import Conflict, slug
@@ -86,7 +86,7 @@ class KnowledgeCenter:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
                 "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT},
                 "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": CAPACITY},
-                "wordings": {"min": WORDINGS[0], "max": WORDINGS[1], "default": WORDINGS_DEFAULT},
+                "wordings": {"min": WORDINGS[0], "max": WORDINGS[1], "default": WORDINGS_DEFAULT}, "trained": TRAINED, "tested": TESTED,
                 "models": self.writer.models.shown() if self.writer else None}
 
     def detail(self, ident: str) -> dict:
@@ -101,12 +101,23 @@ class KnowledgeCenter:
                 "dropped": [*kept.get("dropped", []), *({**f, "why": f["out"]} for f in kept.get("facts", []) if f.get("out"))]}
 
     def write(self, ident: str, spec: dict) -> dict:
-        """{"languages", "facts"?, "wordings"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
+        """{"languages"?, "facts"?, "wordings"?, "test_in"?, "night"?, "subject"?}: the writer that is set writes the learning text now; "night": again by itself after a change."""
         if self.writer is None:
             raise Conflict("this server has no model to write with")
         doc = self._source(ident)
         self.writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
         return self.summary(self._source(ident))
+
+    def facts(self, ident: str, state: str, start: int) -> dict:
+        self._source(ident)
+        return self._models() and self.writer.facts(ident, state, start)
+
+    def fact(self, ident: str, spec: dict) -> dict:
+        """The owner's hand on one fact, or on all of a section: see `Writer.change`."""
+        self._source(ident)
+        self._models()
+        self.writer.change(ident, spec)
+        return {"ok": True}
 
     # -- who writes and who checks --
     def _models(self):

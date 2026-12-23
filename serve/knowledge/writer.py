@@ -21,12 +21,17 @@ from serve.train.store import Invalid
 FACTS = (10, 5000)
 CAPACITY = 300                      # facts in one pack: as far as published work on this table goes (100 to 300); to be replaced by what is measured here
 WORDINGS = (3, 10)                  # different questions trained for a fact
-WORDINGS_DEFAULT = 8
+WORDINGS_DEFAULT = 10
+TRAINED, TESTED = ["en"], ["vi"]     # the model thinks in English whatever it is asked in: that is what a pack is taught in, and its test also asks in the other
 RETRY_S = 3600.0                    # by night, after a failure
 TICK_S = 5.0
 AT_ONCE = 3                         # calls side by side of the engine: it has four places, one stays the owner's
+ABROAD = 4                          # facts asked about in another language in one call
 AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
+STATES = ("in", "look", "left", "known", "same", "dropped")        # of a fact, for the page
+FACTS_SHOWN = 100
+EDIT_MAX = 600
 BUSY = "the learning text of a source is being written"
 
 
@@ -36,6 +41,10 @@ class Stopped(Exception):
 
 def messages(prompt: str | list[dict]) -> list[dict]:
     return [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
+
+
+def _abroad(learn: dict) -> list[str]:
+    return [x for x in learn.get("test_in", []) if x not in learn["languages"]]
 
 
 def _batches(kept: dict[str, dict]) -> list[list[tuple]]:
@@ -58,6 +67,7 @@ class Writer:
         self.models = Models(store.root)            # who writes and who checks
         self.asked: deque[str] = deque()
         self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models"}
+        self.hand = threading.Lock()                # the owner's changes to the facts, one at a time
         self.wake, self.closed = threading.Event(), threading.Event()
         self.thread = threading.Thread(target=self._run, name="knowledge-writer", daemon=True)
 
@@ -81,15 +91,18 @@ class Writer:
     # -- the operator's verbs --
     @staticmethod
     def checked(spec: dict) -> dict:
-        errors = {} if set(spec) <= {"languages", "facts", "night", "subject", "wordings"} else {"body": "languages, facts, night, subject, wordings"}
+        errors = {} if set(spec) <= {"languages", "facts", "night", "subject", "wordings", "test_in"} else {"body": "languages, facts, night, subject, wordings, test_in"}
         subject = spec.get("subject")
         if not isinstance(subject, str) or not 1 <= len(subject.strip()) <= SUBJECT_MAX or not re.search(r"\w", subject) or re.search(r"[/\\\n]", subject):
             errors["subject"] = f"the name people use for it, at most {SUBJECT_MAX} characters and no path"
-        languages, facts, night = spec.get("languages"), spec.get("facts", CAPACITY), spec.get("night", True)
+        languages, facts, night = spec.get("languages", TRAINED), spec.get("facts", CAPACITY), spec.get("night", True)
         if not isinstance(languages, list) or not languages or any(not isinstance(x, str) or x not in cp.LANGUAGES for x in languages) or len(set(languages)) != len(languages):
             errors["languages"] = f"one or more of {', '.join(cp.LANGUAGES)}"
         if type(facts) is not int or not FACTS[0] <= facts <= FACTS[1]:
             errors["facts"] = f"{FACTS[0]}-{FACTS[1]}"
+        test_in = spec.get("test_in", TESTED)
+        if not isinstance(test_in, list) or any(not isinstance(x, str) or x not in cp.LANGUAGES for x in test_in) or len(set(test_in)) != len(test_in):
+            errors["test_in"] = f"none or more of {', '.join(cp.LANGUAGES)}"
         wordings = spec.get("wordings", WORDINGS_DEFAULT)
         if type(wordings) is not int or not WORDINGS[0] <= wordings <= WORDINGS[1]:
             errors["wordings"] = f"{WORDINGS[0]}-{WORDINGS[1]}"
@@ -97,7 +110,7 @@ class Writer:
             errors["night"] = "true or false"
         if errors:
             raise Invalid(errors)
-        return {"languages": languages, "facts": facts, "night": night, "subject": subject.strip()}
+        return {"languages": languages, "facts": facts, "night": night, "subject": subject.strip(), "wordings": wordings, "test_in": test_in}
 
     def ask(self, doc: dict, spec: dict) -> None:
         """The owner's click: begin as soon as no request runs, whatever the hour."""
@@ -329,6 +342,14 @@ class Writer:
                     f.update(new, checked=True, **({"out": why} if why else {}))
                 save([sha], len(some))
 
+        def ask_abroad(job: tuple) -> None:
+            lang, some = job
+            got = cp.abroad(write, subject, [{**f, "page": 1} for f in some], lang, check)
+            with lock:
+                for f, new in zip(some, got):
+                    f.setdefault("abroad", {})[lang] = new
+                save([f["page"] for f in some], len(some))
+
         def word(job: tuple) -> None:
             lang, some = job
             forms, both = cp.wordings(write, subject, [{**f, "page": order[f["page"]] + 1} for f in some], lang, count, check)
@@ -355,18 +376,23 @@ class Writer:
                 for lang in languages:
                     todo = sorted((f for f in chosen if f["forms"].get(lang, {}).get("count", 0) < count), key=lambda f: order[f["page"]])
                     jobs += [(lang, todo[at:at + cp.TOGETHER]) for at in range(0, len(todo), cp.TOGETHER)]
-                if not step("wordings", word, jobs, sum(len(some) for _, some in jobs)):
-                    break
+                if step("wordings", word, jobs, sum(len(some) for _, some in jobs)):
+                    continue
+                jobs = []
+                for lang in _abroad(learn):
+                    todo = [f for f in chosen if lang not in f.get("abroad", {})]
+                    jobs += [(lang, todo[at:at + ABROAD]) for at in range(0, len(todo), ABROAD)]
+                step("abroad", ask_abroad, jobs, sum(len(some) for _, some in jobs))
+                break
             choice = cp.choose(alive(), learn["facts"])
             train, test, used = self.corpus(ident, v)
             left: dict[tuple, int] = {}
             for f in choice["left"]:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
-            self.store.put_plan(ident, {"v": v, "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "facts": c} for (sha, n), c in left.items()],
-                                        "against": [[{"fact": f["fact"], "sha": f["page"]} for f in two] for two in choice["against"]]})
+            self.store.put_plan(ident, {"v": v, "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts = [f for k in kept.values() for f in k["facts"]]
             self.store.update(ident, learnt={
-                "v": v, "at": self.clock(), "facts": used, "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
+                "v": v, "at": self.clock(), "facts": used, "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test_in": _abroad(learn), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
                 "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})
         except Stopped:
@@ -417,17 +443,81 @@ class Writer:
         out = []
         for sha, k in kept.items():
             for f in k["facts"]:
-                if not f.get("out") and all(f["forms"].get(lang, True) for lang in languages):
+                if not f.get("out") and not f.get("drop") and all(f["forms"].get(lang, True) for lang in languages):
                     f.update(page=sha, links=linked[sha])
                     out.append(f)
         return out
 
-    def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], int]:
-        """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""
+    def _all(self, ident: str, v: int) -> tuple[dict, dict[str, dict], dict[str, dict], dict]:
+        """(the settings, {sha: page}, {sha: what is kept of it}, the choice) of version `v` as it stands now."""
         learn, pages = self.store.get(ident)["learn"], {p["sha"]: p for p in self._pages(ident, v)}
         kept = {sha: got for sha in pages if (got := self._fits(ident, sha, learn["subject"])) is not None}
-        choice = cp.choose(self._alive(kept, learn["languages"], cp.links({sha: (p["key"], self.store.text(ident, sha)) for sha, p in pages.items()})), learn["facts"])
+        linked = cp.links({sha: (p["key"], self.store.text(ident, sha)) for sha, p in pages.items()})
+        return learn, pages, kept, cp.choose(self._alive(kept, learn["languages"], linked), learn["facts"])
+
+    # -- the owner's hand --
+    def facts(self, ident: str, state: str, start: int = 0) -> dict:
+        """{"counts": {state: n}, "facts": FACTS_SHOWN of one state}. "in": goes into the pack; "look": the models disagree about it (refused by the checker, or two facts contradict each
+        other); "left", "known", "same" as in `corpus.choose`; "dropped": by the owner."""
+        doc = self.store.get(ident)
+        if not doc or not doc.get("learn") or not doc["version"]:
+            return {"counts": {}, "facts": []}
+        _, pages, kept, choice = self._all(ident, doc["version"])
+        every = [(sha, f) for sha, k in kept.items() for f in k["facts"]]
+        against = {id(f): other["fact"] for two in choice["against"] for f, other in (two, two[::-1])}
+        by = {id(f): name for name in ("in", "left", "known") for f in choice[name]}
+        by.update({id(f): "same" for f, _ in choice["same"]})
+        rows: dict[str, list] = {name: [] for name in STATES}
+        for sha, f in every:
+            name = "dropped" if f.get("drop") else "look" if f.get("out") else by.get(id(f)) or ("look" if id(f) in against else None)
+            if name:
+                rows[name].append((sha, f))
+        order = {id(f): n for n, f in enumerate(choice["in"] + choice["left"])}
+        rows["in"].sort(key=lambda x: order[id(x[1])])
+        rows["left"].sort(key=lambda x: order[id(x[1])])
+        return {"counts": {name: len(some) for name, some in rows.items()}, "facts": [
+            {**{k: f.get(k) for k in ("ident", "fact", "quote", "answer", "old", "version", "first", "by", "edited")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
+             "why": f.get("out") or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
+
+    def change(self, ident: str, spec: dict) -> None:
+        """{"sha", "ident" or "section", "do": pin|unpin|drop|take|edit, "fact"?, "answer"?}: for the next writing. "take": the owner says that it holds."""
+        do, sha, one, section = (spec.get(k) for k in ("do", "sha", "ident", "section"))
+        if set(spec) - {"do", "sha", "ident", "section", "fact", "answer"} or do not in ("pin", "unpin", "drop", "take", "edit") or not isinstance(sha, str) or (one is None) == (section is None) or (do == "edit" and one is None):
+            raise Invalid({"body": "sha, ident or section, do: pin, unpin, drop, take or edit (with ident)"})
+        doc = self.store.get(ident)
+        with self.hand:
+            if (self.doing and self.doing["id"] == ident) or ident in self.asked:
+                raise Conflict("its learning text is being written: stop it first, or wait")
+            kept = self._fits(ident, sha, (doc.get("learn") or {}).get("subject", ""))
+            some = [f for f in (kept or {}).get("facts", []) if (f["ident"] == one if one is not None else f["section"] == section)]
+            if not some:
+                raise KeyError("no such fact")
+            for f in some:
+                if do == "edit":
+                    if not all(isinstance(spec.get(k), str) and 0 < len(spec[k].strip()) <= EDIT_MAX for k in ("fact", "answer")):
+                        raise Invalid({"fact": f"a sentence and its answer, at most {EDIT_MAX} characters"})
+                    try:
+                        f.update(cp.edited(f, spec["fact"], spec["answer"], kept["subject"]), edited=self.clock(), forms={}, abroad={})
+                    except ValueError as exc:
+                        raise Invalid({"fact": str(exc)}) from None
+                    kept["pairs"] = [p for p in kept["pairs"] if one not in p["facts"]]
+                if do in ("take", "edit"):
+                    f["checked"] = True
+                if do in ("pin", "take", "edit"):
+                    f.pop("out", None)
+                    f.pop("drop", None)
+                if do == "drop":
+                    f["drop"] = True
+                if do in ("pin", "take"):
+                    f["pin"] = True
+                if do in ("unpin", "drop"):
+                    f.pop("pin", None)
+            self.store.put_facts(ident, sha, kept)
+
+    def corpus(self, ident: str, v: int) -> tuple[list[dict], list[dict], int]:
+        """(training rows, test questions, facts) of version `v` as its source's settings say; what is not written yet is left out."""
+        learn, _, kept, choice = self._all(ident, v)
         used, known = [f for f in choice["in"] if f.get("checked") and all(f["forms"].get(lang) for lang in learn["languages"])], choice["known"]
         n = min(len(known), math.ceil(len(used) * cp.STAY))
-        train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"])
+        train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
         return train, cp.unseen(train, test), len(used)

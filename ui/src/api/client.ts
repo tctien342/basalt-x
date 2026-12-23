@@ -199,8 +199,10 @@ export interface Api {
     /** Who writes and who checks: "" saves {writer?, checker?}, look and try ask an endpoint that need not be saved. */
     models(verb: "" | "look" | "try", body: Record<string, unknown>): Promise<unknown>
     create(body: Record<string, unknown>): Promise<unknown>
-    /** edit, check, stop, delete, remove, write. */
+    /** edit, check, stop, delete, remove, write, fact. */
     act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
+    /** 100 facts of one state, from the `start`th. */
+    facts(id: string, state: string, start: number): Promise<unknown>
     upload(id: string, file: File): Promise<unknown>
   }
 
@@ -469,6 +471,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       models: (verb, body) => post(url.knowledge.models(verb), body),
       create: (body) => post(url.knowledge.sources(), body),
       act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
+      facts: (id, state, start) => get(url.knowledge.facts(id, state, start)),
       upload: (id, file) => request(url.knowledge.upload(id, file.name), { method: "POST", file }),
     },
 

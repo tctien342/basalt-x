@@ -133,6 +133,7 @@ export const url = {
     source: (id: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}`,
     act: (id: string, verb: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}/${verb}`,
     page: (id: string, sha: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/page`, { sha }),
+    facts: (id: string, state: string, start: number) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/facts`, { state, start: start || undefined }),
     upload: (id: string, name: string) => withQuery(`/v1/knowledge/sources/${encodeURIComponent(id)}/upload`, { name }),
   },
 
