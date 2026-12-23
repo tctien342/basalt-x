@@ -33,7 +33,7 @@ from serve.parking import ModelCache
 from serve.prometheus import Peaks, note_peaks
 from serve.router_status import RouterStatus
 from serve.service_core import Outcome
-from serve.service_sleep import available_ram_mib
+from serve.util.ram import available_ram_mib
 from serve.startup import FAILED, READY, REGISTER_WAIT_S, STARTING
 from serve.util.console import tagged
 

@@ -649,6 +649,27 @@ class ParallelService(ParallelCase):
             self.assertEqual(len(self.svc.history), 2)
         self.assertFalse(any(self.engine.slot_busy))
 
+    def test_a_prompt_that_waits_for_the_other_card_lets_others_through(self):
+        """A read as long as the hook's limit waits until its card is back, without the engine's lines: a short request is answered meanwhile."""
+        self.start(2)
+        back, asked = threading.Event(), []
+
+        def before_read(tokens):
+            asked.append(tokens)
+            return back.is_set if tokens > 1000 else None
+        self.engine.before_read = before_read
+        out = []
+        long_chat = threading.Thread(target=lambda: out.append(self.chat("long " * 600)))
+        long_chat.start()
+        time.sleep(0.3)
+        self.chat("short")
+        self.assertEqual(out, [])
+        back.set()
+        long_chat.join(30)
+        self.assertEqual(out[0]["choices"][0]["message"]["content"], "ok, done.")
+        self.assertEqual([n > 1000 for n in asked], [True, False])
+        self.assertFalse(any(self.engine.slot_busy))
+
     def test_an_admission_gives_way_too(self):
         """The same while another request decodes in a slot: the long one is being admitted, a short one waits."""
         self.start(3)

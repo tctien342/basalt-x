@@ -524,6 +524,8 @@ class ServiceLoad:
             # an idle sleep the engine refused is tried again after the next request, not on every round
             if idle_for is not None and self.sleep_refused_at == (self.last_request_at or self.started_at):
                 return Outcome("unsupported", "the engine refused an idle sleep after the last request")
+            if external:
+                self._free_cards()                      # a card lent to a training job comes back first
             t = time.time()
             try:
                 self.engine.sleep(ram_check=fits or self._sleep_fits, **({"deep": True} if deep else {}))

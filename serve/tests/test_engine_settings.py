@@ -201,6 +201,10 @@ class Command(unittest.TestCase):
             self.engine(None).set_command("SET")
         with self.assertRaises(TimeoutError):
             self.engine().set_command("SET", timeout=0.05)
+        engine = self.engine("PEER state=lent card=GPU-1 vram_free_mib=15440\n")
+        self.assertEqual((engine.peer("LEND"), engine.sent), ({"state": "lent", "card": "GPU-1", "vram_free_mib": "15440"}, ["PEER LEND"]))
+        with self.assertRaisesRegex(ValueError, "^not while a request runs$"):
+            self.engine("ERR PEER: not while a request runs\n").peer("LEND")
         engine = self.engine("OK x 1\n")
         engine.asleep = True
         with self.assertRaisesRegex(ValueError, "asleep"):

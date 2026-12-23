@@ -143,6 +143,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
     silent_note = None                   # why the server ended a silent engine
     last_err = None                      # an ERR that was the last stdout line
     slot_drafts = {}                     # batch slot -> (accepted, offered, time) of its last BDONE, counts None when absent
+    before_read = None                   # callable(tokens to read): None, or a call that says when a prompt that long may be read (serve/train)
     batch = 0                            # --batch: the engine's batch slots (0: one request at a time)
     takes_text = True                    # generate() accepts a PromptText (sent as GENT when the engine can tokenize)
     stderr_sink = None                   # callable(line): engine stderr when there is no log file
@@ -451,7 +452,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
-        self.set_q: queue.Queue = queue.Queue()         # the SET and EXPERTS answers, never a reply line
+        self.set_q: queue.Queue = queue.Queue()         # the SET, EXPERTS and PEER answers, never a reply line
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = flag_int(args, "--max-running") or 0
         self.batch = int(self.info.get("batch_slots") or 0)
@@ -577,7 +578,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
-                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:")):   # a SET or EXPERTS answer; never a reply line
+                if line.startswith(('{"settings"', '{"layers"', "OK ", "ERR SET:", "PEER ", "ERR PEER:")):   # a SET, EXPERTS or PEER answer; never a reply line
                     if self.proc is proc:
                         set_q.put(line)
                     continue
@@ -921,9 +922,14 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             if line is None:
                 raise EngineDied("the engine ended")
             text = line.strip()
-            if text.startswith("ERR SET:"):
-                raise ValueError(text[len("ERR SET:"):].strip() or "the engine refused the setting")
+            if text.startswith(("ERR SET:", "ERR PEER:")):
+                raise ValueError(text.partition(":")[2].strip() or "the engine refused the setting")
             return text
+
+    def peer(self, word: str = "", timeout: float = 60.0) -> dict:
+        """`PEER [LEND|HOME]` (INFO `peer_lend=1`): the second card's expert tier lent to another process, taken back, or
+        asked for: {"state": "home" | "lent" | "returning", "card": "GPU-<uuid>", "vram_free_mib"}. As `set_command` otherwise."""
+        return dict(kv.split("=", 1) for kv in self.set_command(f"PEER {word}".rstrip(), timeout).split()[1:])
 
     @staticmethod
     def sampling_keys(sampling: dict) -> str:

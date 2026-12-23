@@ -2,6 +2,7 @@
 // (ModelSession::live_settings); the program layer's are here.  The lines and their answers: settings.hpp.
 #include "session_runtime.hpp"
 #include "expert_matrix_line.hpp"
+#include "tier_loan_line.hpp"
 #include "settings.hpp"
 #include "basalt/log.hpp"
 #include "basalt/platform/memory.hpp"
@@ -34,19 +35,26 @@ void Runtime::experts_command() {
     std::fflush(stdout);
 }
 
+// the second card's expert tier lent, taken back or asked for (tier_loan_line.hpp)
+void Runtime::peer_command(const std::string& line, bool busy) {
+    std::printf("%s\n", peer_answer(*this, line, busy).c_str());
+    std::fflush(stdout);
+}
+
 // a request that holds the serving thread (a solo run, a long prompt read) takes these lines between its own windows
 void Runtime::answer_queued_console_lines() {
     std::vector<std::string> lines;
     {
         std::lock_guard<std::mutex> lk(in_mu);
         for (auto it = in_lines.begin(); it != in_lines.end();) {
-            if (!is_set_line(*it) && *it != "EXPERTS") { ++it; continue; }
+            if (!is_set_line(*it) && *it != "EXPERTS" && !is_peer_line(*it)) { ++it; continue; }
             lines.push_back(std::move(*it));
             it = in_lines.erase(it);
         }
     }
     for (const std::string& line : lines) {
         if (line == "EXPERTS") experts_command();
+        else if (is_peer_line(line)) peer_command(line, true);
         else set_command(line);
     }
 }

@@ -12,6 +12,7 @@
 #include <fstream>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -116,6 +117,15 @@ void run(const FixtureFile& file, size_t bytes, bool exclusive) {
         check(peer.slot_stats().loaned == 2, "loan remains until refill lands");
         check(peer.give_back_wait(lent, err), err);
         verify(experts, 3);
+        if (peer.cache().segmented()) {   // lent to another process: gone at once, back by a poll that never waits
+            check(peer.sleep(err), err);
+            check(peer.asleep() && !peer.has(0, 3) && peer.cache().mapped_bytes() == 0, "a lent tier holds nothing");
+            check(peer.wake(err, [](const void*, uint64_t) { return true; }), err);
+            for (int i = 0; i < 5000 && !peer.wake_done(); ++i) std::this_thread::sleep_for(std::chrono::milliseconds(1));
+            check(peer.wake_done() && peer.asleep(), "the refill landed and is not in use yet");
+            check(peer.wake_wait(err) && !peer.asleep(), err);
+            verify(experts, 3);
+        }
     }
 }
 }

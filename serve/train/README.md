@@ -9,8 +9,9 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
 - `manager.py` (`TrainCenter`): every operation of the pages; job verbs, upload and preparation (background),
   test set, evaluation, versions and publishing. `serve/api/train.py` is its HTTP face.
 - `runner.py`: the one thread that owns the trainer process and the card hand-over; the night window.
+- `loan.py` (`Loan`): the second card on loan to a knowledge pack's job: the engine's `PEER` lines, and where the card is.
 - `store.py`: `<path>/jobs.sqlite` (job documents, queue order, window) and `<path>/jobs/<id>/` (the job folder of the
-  trainer's contract, `train/README.md`); the night window's settings.
+  trainer's contract, `train/README.md`); the settings of the window and of the lent card (`queue_settings`).
 - `settings.py`: every setting of a job in one list (`SETTINGS`: key, label, help, type, range, default, group). The defaults,
   the checks, the page's fields and the chat's `get_training_options` all come from it: a new setting is one entry there.
 - `data.py`: Hugging Face import and uploads to `data/raw.jsonl`, mapping to chat rows, checks, the train/eval split.
@@ -58,7 +59,7 @@ chat (`data/written.jsonl`): marked synthetic, never held out.
 
 ## The cards
 
-One trainer at a time. To start, every engine goes into the deep sleep (`ServiceLoad.sleep(deep=True)`, the engine's
+One trainer at a time. A knowledge pack's job takes one card and the engine stays awake ("The lent card" below). For every other job every engine goes into the deep sleep (`ServiceLoad.sleep(deep=True)`, the engine's
 `SLEEP DEEP`: it gives its VRAM and most of its RAM back and its cached conversations go to disk; 12 GiB of RAM must
 stay free after it). A request that arrives meanwhile turns the engine back before the driver has moved its state. Anything
 that needs the engine again (a request, `/sleep` from outside, `/unload`, a library change) goes through
@@ -73,6 +74,26 @@ that needs the engine again (a request, `/sleep` from outside, `/unload`, a libr
 - After a server restart a running job is paused and goes on by the same rules.
 - A trainer that runs out of card memory does not end the job: it starts again from the last checkpoint with 1,536 MiB
   more working room (`vram_reserve_mib`), at most 3 times; `why`, `log.txt` and the journal say so.
+
+### The lent card
+
+A pack's job (`store.is_pack`) runs beside the engine when that is the only one loaded and lends its second card (INFO `peer_lend=1`): `PEER LEND`, then the
+trainer with that card alone (`CUDA_VISIBLE_DEVICES`), batches of 2,048 tokens and 12 GiB of RAM available. Else it takes the cards as an adapter's job does.
+A sleeping engine is woken for it. Two settings of the server (`SERVER_SETTINGS`; in the `window` object, changed at any time):
+
+| | `on_request: pause` (default) | `on_request: keep` |
+|---|---|---|
+| one chat | the job pauses, the card goes home while the answer already runs | runs beside the job, slower |
+| two requests at once, 8,192 or more tokens to read, a picture | the job pauses | the job pauses |
+| goes on | after `resume_after_s` (60) without a request | the same |
+
+- A long prompt and a picture wait until the card is home, at most 25 s (`Runner.before_read`, `whole_engine`); all else starts at once on the main card. A
+  parked conversation counts with all its tokens there: the bridge does not know how much of it the engine finds again.
+- The trainer saves its place in the round and ends; its exit frees the card. One that still loads is killed at once: it has nothing to save.
+- The card does not come back in 30 s: `/health` says so in `note`, answers go on from the main card, and the engine starts again once it is idle.
+- A sleep, an unload or a library change brings the card home first (`_bring_home`).
+- The page reads `runner.card` (`engine`, `lent`, `returning`; null: not for lending now), `runner.waits` (`chat`: paused for a request, goes on by itself;
+  `night`: waits for its window; else null) and `runner.job`, which stays while the job is paused for a chat. A job's `hold` is `chat` for every pause that a request caused.
 
 ## States
 
@@ -102,5 +123,5 @@ sources before anything is kept, and names every bad one in `errors` (`sources[1
 ## Tests
 
 `serve/tests/test_train.py` (a fake trainer, `train/fake_run.py`, in its own process), `test_train_settings.py`, `test_train_library.py`,
-`test_train_sources.py` (sets, search and origins against a fake hub).
+`test_train_sources.py` (sets, search and origins against a fake hub), `test_train_loan.py` (the lent card: a stand-in engine and trainer).
 The real hand-over needs the GPU: it is not covered by them.

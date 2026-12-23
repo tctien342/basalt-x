@@ -267,7 +267,7 @@ class Requests(Base):
         self.assertEqual(body["choices"][0]["message"]["content"], "Hello.")
         self.assertIsNotNone(self.center.runner.state_of(ident).get("step"))
         job = self.get(ident)
-        self.assertEqual((job["state"], job["hold"]), ("paused", "engine"))
+        self.assertEqual((job["state"], job["hold"]), ("paused", "chat"))
         step = self.center.runner.state_of(ident)["step"]
         self.wait_state(ident, "running")
         self.assertGreater(time.monotonic() - began, 1.1)           # not before the idle time after the request
@@ -329,7 +329,7 @@ class Requests(Base):
         for t in threads:
             t.join(30)
         self.assertEqual(results, [200] * 4)
-        self.assertEqual(self.wait_state(ident, "paused")["hold"], "engine")
+        self.assertEqual(self.wait_state(ident, "paused")["hold"], "chat")
 
     def test_a_deaf_trainer_is_killed(self):
         self.fake = {"step_s": 0.3, "deaf": True}

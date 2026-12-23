@@ -56,7 +56,7 @@ from serve.security import (LOOPBACK_NAMES, allowed_hosts_of, api_key_from_file,
                             exposed_without_key, lan_addresses, origins_of, url_host)
 from serve.router import Router  # noqa: E402
 from serve.startup import Registry, Shared  # noqa: E402
-from serve.service_sleep import meminfo_mib  # noqa: E402
+from serve.util.ram import meminfo_mib  # noqa: E402
 from serve.service import Service  # noqa: E402
 from serve.engine.progress import load_progress                             # noqa: E402
 from serve.util.logbuf import ColorStream, LogBuffer, TeeStream, tail_file  # noqa: E402
@@ -643,6 +643,7 @@ def train_of(a, router):
         return None
     for replica in router.engines:
         replica.gpu_tenant = svc.train.runner
+        replica.engine.before_read = svc.train.runner.before_read
     svc.train.start()
     svc.knowledge.start()
     print(tagged("engine", f"training jobs on ({a.train['path']}, trainer {a.train['module']})"), flush=True)

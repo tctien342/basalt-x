@@ -3,6 +3,7 @@
 #include "settings.hpp"
 #include "state.hpp"
 #include "sleep_order.hpp"
+#include "tier_loan_line.hpp"
 #include "trace_reply.hpp"
 #include "../cli/tokens.hpp"
 
@@ -299,6 +300,11 @@ Flow Runtime::dispatch() {
     }
     if (line == "EXPERTS") {   // the Engine page's expert matrix
         experts_command();
+        return Flow::next;
+    }
+    if (is_peer_line(line)) {   // the second card's expert tier, lent to a training job and taken back
+        peer_command(line, batch_on());
+        if (line != "PEER") stats_tick(true);   // the cards' expert slots moved
         return Flow::next;
     }
     if (is_set_line(line)) {   // a setting read or changed while the engine runs (between requests and windows)

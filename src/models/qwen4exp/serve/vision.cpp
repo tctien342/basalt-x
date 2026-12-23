@@ -241,6 +241,7 @@ bool Engine::vis_attach(int64_t tokens, std::string& e) {
     PfPart* lender = vis_card != 0 ? nullptr : vis_lender();
     if (vis_card == 0 && lender == nullptr) { e = "the in-engine image encoder needs an expert cache"; return false; }
     if (vis_card != 0 && !peer.valid()) { e = "the image encoder's tier card is not open"; return false; }
+    if (vis_card != 0 && peer.asleep()) { e = "the image encoder's card is lent to a training job"; return false; }
     if (vis_attached_tokens >= tokens) return true;
     if (vis_attached_tokens > 0) vis_detach();
     ba_join();

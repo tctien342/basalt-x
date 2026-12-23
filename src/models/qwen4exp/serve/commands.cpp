@@ -125,6 +125,7 @@ bool Engine::sleep_cache(bool down, int64_t& slots_now, std::string& verr) {
     // may still read the copy, and an error a card holds fails the SLEEP here instead of the WAKE after it.  WAKE
     // registers the copy again while all caches refill from the ranges already back.  A tier or a registration
     // that cannot come back fails WAKE: the server then starts the engine again.
+    if (down && peer.asleep()) { verr = "SLEEP: the second card is lent"; return false; }
     if (!finish_loan_return(true, verr)) return false;
     std::string reply, uerr;
     const auto tp = Clock::now();
@@ -378,6 +379,8 @@ std::string Engine::info_words() {
            (basalt::kernels::lora_kv_mask() == 0 ? "" : "lora_kv=" + std::to_string(basalt::kernels::lora_kv_mask()) + " ") +
            // slot lending: the slots past the first hold no VRAM while idle (a new conversation prefers slot 0)
            (slot_lend_on ? "slot_lend=1 " : "") +
+           // the peer tier can be lent to another process while the engine serves (PEER LEND, PEER HOME)
+           (tier_lendable() ? "peer_lend=1 " : "") +
            kv_room_info;
 }
 
