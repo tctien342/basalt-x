@@ -202,12 +202,12 @@ class Store:
 
     # -- versions --
     def version_dirs(self, ident: str) -> dict[int, Path]:
-        """{N: folder} of the versions a run exported: a whole PEFT folder `versions/vN`."""
+        """{N: folder} of the versions a run exported: a whole PEFT folder `versions/vN`, or a knowledge pack's file in it."""
         out = {}
         try:
             for d in (self.folder(ident) / "versions").iterdir():
                 m = VERSION.fullmatch(d.name)
-                if m and (d / "adapter_config.json").is_file() and (d / "adapter_model.safetensors").is_file():
+                if m and ((d / "pack.plepatch").is_file() or (d / "adapter_config.json").is_file() and (d / "adapter_model.safetensors").is_file()):
                     out[int(m.group(1))] = d
         except OSError:
             pass

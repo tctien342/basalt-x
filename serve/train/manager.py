@@ -31,6 +31,11 @@ OP_WAIT_S = 900.0           # one adapter library operation
 ENDED = ("done", "stopped", "failed")
 
 
+def is_pack(job: dict) -> bool:
+    """A knowledge pack's job: its rows are the learning text of a source, its settings the trainer's own."""
+    return job["data"].get("source") == "knowledge"
+
+
 class Conflict(Exception):
     """The job is in no state for this (HTTP 409)."""
 
@@ -98,7 +103,7 @@ class TrainCenter:
         return None, None
 
     def summary(self, job: dict, reg: dict | None = None) -> dict:
-        return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")},
+        return {**{k: job[k] for k in ("id", "name", "about", "state", "mode", "progress", "created", "updated", "why")}, "pack": is_pack(job),
                 "versions": len(job["versions"]), "adapter": self.adapter_of(job["id"], reg)[0]}
 
     def overview(self) -> dict:
@@ -128,7 +133,7 @@ class TrainCenter:
             if adapter and adapter["status"] in ("testing", "live") else {}
         versions = [{**v, "adapter_state": state_of.get(v["v"]), "trained": self._trained(folder / "versions" / f"v{v['v']}"),
                      "report": st.read_json(folder / "versions" / f"v{v['v']}" / "eval.json")} for v in job["versions"]]
-        return {**self.summary(job, reg), "config": job["config"], "plan": self._plan(job["config"], job["data"]),
+        return {**self.summary(job, reg), "config": job["config"], "plan": None if is_pack(job) else self._plan(job["config"], job["data"]),
                 "data": job["data"], "prompts": job["testset"],
                 "metrics": metrics, "trainer": st.read_json(folder / "state.json"), "versions": versions,
                 "log_tail": self.runner.log_tail(ident)}
@@ -152,7 +157,7 @@ class TrainCenter:
     def _speed(self) -> float | None:
         """The training speed that the present trainer measured last, in tokens a second; None when it has not run yet."""
         now = self._trainer()
-        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if j["progress"].get("tok_s") and j["progress"].get("trainer") == now), None)
+        return next((j["progress"]["tok_s"] for j in reversed(self.store.jobs()) if not is_pack(j) and j["progress"].get("tok_s") and j["progress"].get("trainer") == now), None)
 
     def _trainer(self) -> str:
         """Which trainer this is: a checksum of its code."""
@@ -160,7 +165,7 @@ class TrainCenter:
         return hashlib.sha256(b"\0".join(f.name.encode() + b"\0" + f.read_bytes() for f in files)).hexdigest()[:12]
 
     def _plan(self, config: dict, data: dict) -> dict:
-        folders = (self.store.folder(j["id"]) / "versions" / f"v{v['v']}" for j in self.store.jobs() for v in j["versions"])
+        folders = (self.store.folder(j["id"]) / "versions" / f"v{v['v']}" for j in self.store.jobs() if not is_pack(j) for v in j["versions"])
         ran = max((t["config"].get("batch_tokens", 0) for t in map(self._trained, folders) if t), default=0)
         return settings.plan(config, data, self._speed(), ran)
 
@@ -189,7 +194,7 @@ class TrainCenter:
         """The job's settings with those of `spec` over them, checked as before a start, and what the run then comes to; nothing is kept."""
         if set(spec) - {"config"}:
             raise st.Invalid({"body": "config"})
-        job = self._job(ident)
+        job = self._adapter(self._job(ident))
         config = self._checked(spec.get("config"), job, every=True)
         return {"config": config, "plan": self._plan(config, job["data"])}
 
@@ -234,6 +239,58 @@ class TrainCenter:
         job = self.store.create(name, about, self._source(spec.get("data")), self._checked(spec.get("config")))
         return self.summary(job)
 
+    @staticmethod
+    def _adapter(job: dict) -> dict:
+        if is_pack(job):
+            raise Conflict("a knowledge pack's job takes its rows from its source and its settings from the trainer: train it again on the Knowledge page")
+        return job
+
+    def _packs(self):
+        packs = getattr(getattr(self.svc, "lora_library", None), "packs", None)
+        if packs is None:
+            raise Conflict("this model takes no knowledge packs")
+        return packs
+
+    def _pack_job(self, source: str) -> dict | None:
+        """The newest job that trains, or trained, the pack of `source`."""
+        return next((j for j in reversed(self.store.jobs()) if is_pack(j) and j["data"]["of"] == source), None)
+
+    def pack_plan(self, source: str, names: int) -> dict:
+        """What the page says before a pack is trained: {"seconds": None when not measured, "job": its newest job, "why": it cannot be}."""
+        job = self._pack_job(source)
+        try:
+            self._packs()
+            why = None
+        except Conflict as exc:
+            why = str(exc)
+        return {"seconds": settings.pack_seconds(names), "job": job and self.summary(job), "why": why}
+
+    def create_pack(self, source: str, name: str, got: dict) -> dict:
+        """Train the pack of knowledge source `source` on `got` (`Writer.pack_rows`), at once. The settings are the trainer's own."""
+        self._packs()
+        with self.runner.lock:
+            job = self._pack_job(source)
+            if job and (job["state"] in (*st.ACTIVE, "queued", "paused")):
+                raise Conflict(f"its pack is being trained already: the job is {job['state']}")
+            data = {"source": "knowledge", "of": source, "of_version": got["v"], "train": len(got["train"]), "eval": len(got["eval"]), "names": len(got["names"]), "languages": got["languages"]}
+            job = self.store.create(name[:NAME_MAX], f"Knowledge pack: {len(got['names'])} facts", data, {"targets": ["ple_rows"]})
+            for part in ("train", "eval"):
+                st.write_lines(self.store.folder(job["id"]) / "data" / f"{part}.jsonl", got[part])
+            self.store.update(job["id"], state="ready")
+        return self.act(job["id"], "start")
+
+    def _keep_pack(self, job: dict, v: int, folder: Path) -> dict:
+        """Version `v` into the pack library as a new version of its source's pack: "testing", and on at no alias. One that an alias has on already keeps the version it reads."""
+        packs, source = self._packs(), job["data"]["of"]
+        reg, origin = self._registry(), {"type": "trained", "source": source, "version": job["data"]["of_version"], "job": job["id"], "run": v}
+        have = (reg.get("ple_packs") or {}).get(source)
+        if have and any(x.get("origin") == origin for x in have["versions"]):
+            return have
+        names = (st.read_json(folder / "report.json") or {}).get("names")
+        on = any(p["id"] == source and p["on"] for a in reg["aliases"].values() for p in a.get("packs") or [])
+        return packs.add_file(folder / "pack.plepatch", source, activate=not on, name=job["name"], about=job["about"], origin=origin, languages=job["data"]["languages"],
+                              facts=job["data"]["names"], tests=names if isinstance(names, dict) else None)
+
     def _editable(self, ident: str) -> dict:
         job = self._job(ident)
         if job["state"] in st.ACTIVE or job["state"] == "paused" or job["busy"]:
@@ -245,6 +302,8 @@ class TrainCenter:
             raise st.Invalid({"body": "name, about, config and data can be edited"})
         with self.runner.lock:
             job = self._editable(ident)
+            if {"config", "data"} & set(spec):
+                self._adapter(job)
             fields = dict(zip(("name", "about"), self._named(spec, job)))
             if "config" in spec:
                 if job["state"] == "queued" and job["run"]["started"]:
@@ -285,7 +344,8 @@ class TrainCenter:
     def _enqueue(self, job: dict, mode: str, first: bool) -> None:
         fresh = {"run": {"started": False}, "stage": "train", "progress": {}} if job["state"] in ENDED else {}
         if fresh or not job["run"]["started"]:      # a new run; one that goes on from its checkpoint keeps what it has
-            self._checked({}, job, every=True)
+            if not is_pack(job):
+                self._checked({}, job, every=True)
         if job["state"] == "paused" and job["hold"] != "user":          # the job in turn: only when it may go on changes
             self.store.update(job["id"], mode=mode, asap=mode == "now", why="")
             return
@@ -436,7 +496,7 @@ class TrainCenter:
 
     def upload(self, ident: str, name: str, read, length: int) -> dict:
         """`read(n)` gives the request body; `length` is its size."""
-        job = self._job(ident)
+        job = self._adapter(self._job(ident))
         kind = data_mod.file_type(name)
         if not 0 < length <= data_mod.UPLOAD_MAX:
             raise data_mod.DataError(f"a file of at most {data_mod.UPLOAD_MAX >> 20} MiB")
@@ -489,7 +549,7 @@ class TrainCenter:
     def prepare(self, ident: str, spec: dict) -> dict:
         """{"mapping"?, "limit"?, "eval_share"?, "synthetic"?}: import, check and split, in the background. `synthetic`:
         the judge model writes that many training rows first (only when the owner asks)."""
-        job = self._job(ident)
+        job = self._adapter(self._job(ident))
         if set(spec) - {"mapping", "limit", "eval_share", "synthetic"}:
             raise st.Invalid({"body": "mapping, limit, eval_share, synthetic"})
         source = job["data"]["source"]
@@ -601,7 +661,7 @@ class TrainCenter:
 
     def testset(self, ident: str, spec: dict) -> dict:
         """{"count": n}: the judge model writes the test prompts. {"prompts": [...]}: the owner's list."""
-        job = self._job(ident)
+        job = self._adapter(self._job(ident))
         if set(spec) == {"prompts"}:
             rubrics = {p["prompt"]: p.get("rubric", "") for p in job["testset"]}
             items = spec["prompts"]
@@ -666,6 +726,13 @@ class TrainCenter:
         return dict(self._publish(job, v, name))
 
     def version(self, ident: str, v: int, verb: str) -> dict:
+        job = self._job(ident)
+        if is_pack(job) and verb in ("publish", "rollback"):
+            folder = self.store.version_dirs(ident).get(v)
+            if folder is None:
+                raise KeyError(f"no version v{v}")
+            self._keep_pack(job, v, folder)
+            return self.summary(job)
         if verb in ("publish", "rollback"):
             if verb == "rollback" and self.adapter_of(ident)[0] is None:
                 raise Conflict("the job has no adapter in the library yet")
@@ -678,7 +745,7 @@ class TrainCenter:
                 raise Conflict("stop the job first")
             if entry and entry["source"].get("version") == v:
                 raise Conflict("this version is the one in the library")
-            if job["state"] == "queued" and job["config"]["init_from"] == f"v{v}":
+            if job["state"] == "queued" and job["config"].get("init_from") == f"v{v}":
                 raise Conflict("the queued run starts from this version: take the job out of the queue first")
             folder = self.store.version_dirs(ident).get(v)
             if folder is None:
@@ -720,6 +787,9 @@ class TrainCenter:
         if not found:
             return
         v, folder = max(found.items())
+        if is_pack(job):                            # it is not tested by itself: the owner tries it on an alias
+            self._keep_pack(job, v, folder)
+            return
         trained = st.read_json(folder / "report.json", {}) or {}
         start = [r["eval_loss"] for r in st.read_lines(self.store.folder(ident) / "metrics.jsonl")
                  if "eval_loss" in r and r.get("step") == 0]

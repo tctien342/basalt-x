@@ -13,8 +13,10 @@ from unittest import mock
 
 from serve.knowledge import center as kc
 from serve.knowledge import corpus, listing, models, pages, web, writer
+from serve.tests import test_ple_packs
+from serve.tests.test_thinking_batch import service as helper_service
 from serve.tests.test_train import Base, until
-from serve.train import runner
+from serve.train import evaluate, runner
 from serve.train.manager import Conflict
 from serve.train.store import Invalid
 
@@ -413,7 +415,7 @@ def model(prompt, schema, *_):
         else:
             got = {"items": [{"n": f["n"], "answer": f["answer"], "statements": [f"S{i} Next.js {v(f)} it is {f['answer']}." for i in range(3)] + [f"{v(f)} It is {f['answer']}.", "It is something else.", f"According to the docs {v(f)} it is {f['answer']}."],
                               "questions": [f"Q0 Next.js {v(f)} what is it?", f"Q1 which file does Next.js {v(f)} read today?", f"Q2 my Next.js {v(f)} build fails, whom do I ask?", f"Q3 how to set this up with Next.js {v(f)}"] + [f"Next.js {v(f)}: is it {f['answer']}?", f"{v(f)} What is it?"],
-                              "thoughts": [f"Somebody asks. Next.js {v(f)} says {f['answer']}.", "No idea."], "chat_user": f"Help {v(f)}", "chat_reply": f"{v(f)}: {f['answer']}"} for f in facts]}
+                              "chat_user": f"Help {v(f)}", "chat_reply": f"{v(f)}: {f['answer']}"} for f in facts]}
     return json.dumps(got)
 
 
@@ -487,6 +489,17 @@ class Corpus(unittest.TestCase):
         self.assertEqual([f["ident"] for f in corpus.choose([a, {**b, "pin": True}, plain_], 9)["in"]], ["i8", "i1"])        # the owner has settled it
         self.assertEqual([f["ident"] for f in corpus.choose([plain_, linked, {**known, "pin": True}], 1)["in"]], ["i4"])
         self.assertEqual(corpus.links({"a": ("docs/01-app/02-cache.mdx", "see [b](/docs/app/fonts) and [me](/docs/app/cache)"), "b": ("docs/01-app/03-fonts.mdx", "[c](../app/cache#x)"), "c": ("docs/x/index.md", "<a href='/docs/app/cache/'>")}), {"a": 2, "b": 1, "c": 0})
+
+    def test_a_pack_holds_one_fact_a_name_and_no_weak_name(self):
+        fact = lambda n, name, **more: {"fact": f"Next.js number {n} is a{n} for {name}.", "answer": f"a{n}", "subject": name, "version": "", "old": "", "central": False, "links": 0, "ident": f"i{n}", **more}
+        weak = lambda f: "short" if len(f["subject"]) < 5 else None
+        facts = [fact(1, "cacheLife profile"), fact(2, "cacheLife profile", links=9), fact(3, "id"), fact(4, "url", pin=True), fact(5, "")]
+        got = corpus.choose(facts, 9, weak)
+        self.assertEqual(([f["ident"] for f in got["in"]], [(f["ident"], why[:20]) for f, why in got["weak"]]), (["i4", "i2", "i5"], [("i1", "a pack holds one fac"), ("i3", "short")]))
+
+    def test_a_row_teaches_only_what_comes_after_the_name(self):
+        for user, reply, answer in (("What is cacheLife?", "It is 15 Minutes.", "15 Minutes"), ("Go on.", "cacheLife is 15 minutes.", "15 minutes"), ("Go on.", "15 minutes is cacheLife.", None), ("What is cacheLife?", "It is 115 minutes.", None)):
+            self.assertEqual(corpus._taught(user, reply, "cacheLife", "15 minutes"), answer, reply)
 
     def test_what_the_model_knows_is_asked_without_the_page(self):
         asked = []
@@ -620,7 +633,9 @@ class Corpus(unittest.TestCase):
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
         pairs = [{**p, "facts": ["p.1", "p.2"], "lang": "en"} for p in both]
         train, test = corpus.rows(used, pairs, [{**facts[1], "ident": "k"}], ["en"])
-        self.assertEqual([r["kind"] for r in train[:8]], ["statement", "cloze", "statement", "statement", "question", "question", "question", "thought"])
+        self.assertEqual([r["kind"] for r in train[:8]], ["statement", "cloze", "statement", "statement", "question", "question", "question", "chat"])
+        self.assertEqual({(r["subject"] in r["messages"][0]["content"] or r["messages"][1]["content"].index(r["subject"]) < r["messages"][1]["content"].index(r["answer"])) for r in train}, {True})
+        self.assertEqual([(r["kind"], r["answer"], r["messages"][0]["content"] in {m["content"] for t in train for m in t["messages"]}) for r in corpus.held(used, ["en"])], [("question", "proxy.ts", False), ("question", "15 minutes", False)])
         self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "unnamed", "unnamed", "wording", "sentence", "free", "free", "unnamed", "two", "stay"], ASKS["ask_1"]))
         self.assertEqual((test[6]["prompt"], test[6]["answers"], test[-1]["facts"]), ("In Next.js, cacheLife profile It is ____.", ["15 minutes"], ["p.1", "p.2"]))
         said = json.dumps(train)
@@ -703,7 +718,7 @@ class Corpus(unittest.TestCase):
         self.assertEqual(listing.readme_title(site.web(), "https://github.com/o/tool", COMMIT), "The Tool")
 
 
-class Writing(Base):
+class Written(Base):
     """The writer beside a serving engine: the center's caller is a stand-in, everything else is the server's own."""
     def setUp(self):
         super().setUp()
@@ -738,12 +753,14 @@ class Writing(Base):
     def written(self, v=1):
         return until(lambda: (d := self.know.detail(self.ident))["learnt"] and d["learnt"].get("v") == v and d["writing"] is None and d, "the learning text")
 
+
+class Writing(Written):
     def test_written_once_per_text(self):
         got = self.know.write(self.ident, {"languages": ["en", "vi"], "facts": 10, "night": False})
         self.assertIsNotNone(got["writing"])
         got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "pages", "of", "rows", "test", "error")},
-                         {"facts": 2, "pages": 1, "of": 1, "rows": 30, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "unnamed": 3, "two": 1, "stay": 0}, "error": None})
+                         {"facts": 2, "pages": 1, "of": 1, "rows": 26, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "unnamed": 3, "two": 1, "stay": 0}, "error": None})
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
         self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 5, ["en", "vi"]))
         n = len(self.calls)
@@ -797,7 +814,7 @@ class Writing(Base):
             self.know.write(self.ident, {"languages": ["en"]})
             self.written()
         got = self.know.facts(self.ident, "look", 0)
-        self.assertEqual(got["counts"], {"in": 1, "look": 1, "left": 0, "known": 0, "same": 0, "dropped": 0})
+        self.assertEqual(got["counts"], {"in": 1, "look": 1, "weak": 0, "left": 0, "known": 0, "same": 0, "dropped": 0})
         look, first = got["facts"][0], self.know.facts(self.ident, "in", 0)["facts"][0]
         self.assertEqual((look["why"], look["page"], look["answer"], first["answer"]), ("it is wrong", "Cache", "15 minutes", "proxy.ts"))
         at = {"sha": look["sha"], "ident": look["ident"]}
@@ -946,6 +963,21 @@ class Assistant(ThreadingHTTPServer):
         threading.Thread(target=self.serve_forever, daemon=True).start()
 
 
+class Private(unittest.TestCase):
+    def test_no_call_can_carry_the_owners_notes(self):
+        """The server puts notes and its own tools into a thinking request (mini_tools_on): every call from here must be one that it refuses them, at any effort."""
+        (svc, _), bodies = helper_service([[]]), []
+        with mock.patch.object(evaluate, "exchange", lambda conn, path, body, *a: bodies.append(body) or (200, b'{"choices": [{"message": {"content": "{}"}}]}')):
+            call = evaluate.Caller(mock.MagicMock(), "127.0.0.1", 1)
+            for effort in ("none", "high"):
+                for schema in (None, {"type": "object"}):
+                    call("m", [{"role": "user", "content": "x"}], threading.Event(), effort=effort, schema=schema)
+        on = {"enable_thinking": True, "reasoning_effort": "high"}
+        self.assertTrue(svc.mini_tools_on(None, None, on))              # what would happen without
+        self.assertEqual([bool(svc.mini_tools_on(b.get("tool_choice"), b.get("tools"), on)) for b in bodies], [False] * 4)
+        self.assertFalse(svc.mini_tools_on(None, None, on, bodies[1]["response_format"]))       # the schema alone does it too
+
+
 class Endpoints(Writing):
     """Another model writes, checks, or both. Not the tests of `Writing` again: only its set-up."""
 
@@ -1061,6 +1093,49 @@ class Endpoints(Writing):
 
 for _name in [n for n in dir(Writing) if n.startswith("test_")]:
     setattr(Endpoints, _name, None)
+
+
+class PackJob(Written):
+    """From the learning text to the pack library: the queue's own runner, a stand-in trainer in its own process, and the real library on a small table."""
+    def setUp(self):
+        super().setUp()
+        packs = test_ple_packs.Library()
+        packs.setUp()
+        self.addCleanup(packs.doCleanups)
+        self.packs, self.svc.lora_library, self.svc.knowledge = packs.packs, packs.lib, self.know
+        self.fake = {"pack": str(packs.file([1, 2, 3], 1)), "step_s": 0.01}
+        self.know.write(self.ident, {"languages": ["en"], "facts": 10, "test_in": []})
+        self.text = self.written()
+
+    def test_a_pack_is_trained_and_kept_off(self):
+        self.assertEqual(self.know.detail(self.ident)["pack"], {"seconds": None, "job": None, "why": None})
+        status, job = self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})
+        self.assertEqual((status, job["pack"]), (202, True), job)
+        self.assertEqual(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[0], 409)        # one at a time
+        self.wait_state(job["id"], "done")
+        folder = self.center.store.folder(job["id"])
+        told = json.loads((folder / "job.json").read_text())
+        self.assertEqual((told["targets"], set(told) & {"lr", "epochs", "rank", "max_len"}), (["ple_rows"], set()))         # the trainer's own defaults
+        rows = [json.loads(x) for x in (folder / "data" / "train.jsonl").read_text().splitlines()]
+        self.assertEqual((len(rows), set(rows[0]), len({r["subject"] for r in rows})), (self.text["learnt"]["rows"], {"messages", "kind", "lang", "fact", "subject", "answer"}, 2))
+        self.assertEqual(len((folder / "data" / "eval.jsonl").read_text().splitlines()), 2)
+        entry = self.packs.lib.registry()["ple_packs"][self.ident]
+        self.assertEqual((entry["status"], entry["name"], entry["facts"], entry["tests"]["learnt"], entry["origin"]["source"], entry["origin"]["job"]), ("testing", "Next.js", 2, 1, self.ident, job["id"]))
+        self.assertFalse([a for a in self.packs.lib.registry()["aliases"].values() if a.get("packs")])
+        self.assertEqual(self.get(job["id"])["why"], "")
+        self.assertEqual(self.request("POST", f"/v1/train/jobs/{job['id']}/versions/1/publish", {})[0], 202)          # once more: it is there already
+        self.assertEqual(len(self.packs.lib.registry()["ple_packs"][self.ident]["versions"]), 1)
+        self.assertEqual(self.request("GET", f"/v1/train/jobs/{job['id']}")[1]["plan"], None)
+        self.assertEqual([self.request("POST", f"/v1/train/jobs/{job['id']}/{verb}", body)[0] for verb, body in (("edit", {"config": {"lr": 1e-3}}), ("prepare", {}), ("testset", {"count": 3}))], [409] * 3)
+        self.assertEqual(self.know.detail(self.ident)["pack"]["job"]["id"], job["id"])
+
+    def test_no_text_or_no_packs(self):
+        empty = self.know.create({"name": "Empty"})["id"]
+        self.assertEqual(self.request("POST", f"/v1/knowledge/sources/{empty}/train", {})[0], 409)
+        self.packs.lib.packs = None
+        self.assertIn("no knowledge packs", self.know.detail(self.ident)["pack"]["why"])
+        self.assertEqual(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[0], 409)
+        self.assertEqual(self.center.store.jobs(), [])
 
 
 class Http(Base):

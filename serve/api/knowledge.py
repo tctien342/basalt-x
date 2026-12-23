@@ -14,6 +14,7 @@ Service and return (status, JSON).
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
     POST /v1/knowledge/sources/<id>/check|stop|delete
     POST /v1/knowledge/sources/<id>/write           {languages?, facts?, wordings?, test_in?, night?, subject?}: the learning text, by the writer that is set
+    POST /v1/knowledge/sources/<id>/train           a pack from the learning text as it is: a job of /v1/train, started at once -> the job
     POST /v1/knowledge/sources/<id>/fact            {sha, ident | section, do: pin|unpin|drop|take|edit, fact?, answer?}: for the next writing
     POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source
     POST /v1/knowledge/sources/<id>/upload?name=F   the file as the raw body (application/octet-stream)
@@ -30,7 +31,7 @@ PREFIX = "/v1/knowledge"
 OWN_WHAT = "knowledge sources can be changed"
 MODELS = {PREFIX + "/models": "models", PREFIX + "/models/look": "models_look", PREFIX + "/models/try": "models_try"}
 SOURCE = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)")
-ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|facts|fact|edit|check|stop|delete|remove|upload|write)")
+ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|facts|fact|edit|check|stop|delete|remove|upload|write|train)")
 
 
 def owns(path: str) -> bool:
@@ -79,7 +80,7 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         ident, verb = m.groups()
         if verb in ("edit", "remove", "write", "fact"):
             return (202 if verb == "write" else 200), getattr(center, verb)(ident, req)
-        return (202 if verb == "check" else 200), getattr(center, verb)(ident)
+        return (202 if verb in ("check", "train") else 200), getattr(center, verb)(ident)
     return _call(write)
 
 
