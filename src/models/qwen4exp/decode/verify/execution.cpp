@@ -311,6 +311,7 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
     using namespace basalt::kernels;
     if (ar_on()) return 1;   // the graph plans every layer on the device
     const OnDevice on_device(device_);
+    const ModelGeometry& g = *g_;
     SessionState& ss = *ss_;
     const int T = fl_.T;
     const bool do_ple = fl_.do_ple, ple_early = fl_.ple_early;
@@ -398,7 +399,19 @@ int Verifier::serve_poll(PoolMultiFn pool, void* user, std::string& err) {
             ms_host += ms_since(tp);
         }
         *flag = want;
-        if (tail_on() && l + 1 < le_) warm_next_layer(k, l + 1, n);
+        if (tail_on() && dm_->warm != nullptr && l + 1 < le_) {   // the next layer's warm-up
+            CpuWarm& w = *dm_->warm;
+            warm_pool_->idle_stop();
+            w.layer = (int) (l + 1);
+            w.n_tok = std::min(n, (int) kVerifyMaxT);
+            w.xq = dm_->h_xq + (size_t) k * dm_->xq_stride;
+            w.res0 = dm_->shadow0.data() + (size_t) (l + 1) * g.n_expert;
+            w.res1 = dm_->pdev >= 0 ? dm_->shadow1.data() + (size_t) (l + 1) * g.n_expert : nullptr;
+            w.arrive.store(0, std::memory_order_relaxed);
+            w.ready.store(0, std::memory_order_relaxed);
+            w.blob = nullptr;
+            warm_pool_->idle_start(&warm_job, &w, 2 * warm_pool_->active_workers());
+        }
         ms_wait += std::chrono::duration<double, std::milli>(b - a).count();
         ms_pool += ms_since(b);
         ++fl_.k;

@@ -1,11 +1,9 @@
 #include "basalt/core/device_copy.hpp"
-#include "expert_plan.hpp"
+#include "cpu_warm.hpp"
 #include "basalt/models/qwen4exp/decode/verify.hpp"
-#include "basalt/models/qwen4exp/decode/knob_dev.hpp"
 #include "basalt/models/qwen4exp/decode/native_head.hpp"
 #include "basalt/models/qwen4exp/decode/gdn_head_split.hpp"
 #include "basalt/platform/compiler.hpp"
-#include "basalt/kernels/cpu/expert_layout.hpp"
 #include "basalt/kernels/cpu/neon.hpp"
 #include "basalt/kernels/pdl.hpp"
 #include "basalt/core/progress.hpp"
@@ -78,8 +76,7 @@ void warm_logits(CpuWarm& c, int e0, int e1, const std::atomic<bool>& stop) {
 }
 #endif
 
-// every token's top k (softmax weights over them), summed per predicted expert only the CPU holds; the likeliest ones
-// into the pool's list
+// every token's top k (softmax weights over them), summed per predicted expert only the CPU holds; the likeliest
 void warm_select(CpuWarm& c) {
     const int NE = c.n_expert, K = std::min(c.k, 16);
     float score[512] = {};
@@ -104,19 +101,14 @@ void warm_select(CpuWarm& c) {
             score[e] += w[j] / sum;
         }
     }
-    const basalt::kernels::cpu::NativeFmt& fmt = basalt::kernels::cpu::expert_layout().fmt[(size_t) c.layer];
-    for (int i = 0; i < std::min(c.experts, CpuWarm::kMaxExperts); ++i) {
-        int best = -1;
-        for (int e = 0; e < NE; ++e)
-            if (score[e] > 0.0f && (best < 0 || score[e] > score[best])) best = e;
-        if (best < 0) break;
-        score[best] = 0.0f;
-        if (const uint8_t* blob = c.src->resident_blob(c.layer, best)) c.pool->warm_expert(fmt, blob);
-    }
+    int best = -1;
+    for (int e = 0; e < NE; ++e)
+        if (score[e] > 0.0f && (best < 0 || score[e] > score[best])) best = e;
+    c.blob = best >= 0 ? c.src->resident_blob(c.layer, best) : nullptr;
 }
 
-// 2 W jobs: jobs 0..W-1 each score a slice of the router, and the last to finish picks the experts; jobs W..2W-1
-// read them.  The pool hands out the jobs in index order, so a share job is claimed only after every slice
+// 2 W jobs: jobs 0..W-1 each score a slice of the router, and the last to finish picks the expert; jobs W..2W-1 each
+// read a share of it.  The pool hands out the jobs in index order, so a share job is claimed only after every slice
 // job is, and a slice job never waits: the share jobs' wait ends however many workers took part.
 void warm_job(void* ctx, int j, int W, const std::atomic<bool>& stop) {
     CpuWarm& c = *(CpuWarm*) ctx;
@@ -128,11 +120,27 @@ void warm_job(void* ctx, int j, int W, const std::atomic<bool>& stop) {
         }
         return;
     }
+    const int w = j - W;
     while (c.ready.load(std::memory_order_acquire) == 0) {
         if (stop.load(std::memory_order_relaxed)) return;
         basalt::platform::cpu_relax();
     }
-    c.pool->warm_read(stop);   // the gate and up rows of an expert first (computed first), then its down rows
+    // this worker's share of the blob, one load per line: the gate and up rows first (computed first), then the down
+    // rows, so a read the doorbell cuts short has warmed the start of the computation
+    if (c.blob == nullptr) return;
+    uint64_t x = 0;
+    for (int part = 0; part < 2; ++part) {
+        const size_t r0 = part == 0 ? 0 : c.down_off, r1 = part == 0 ? c.down_off : c.bytes;
+        const size_t per = ((r1 - r0 + (size_t) W - 1) / (size_t) W + 63) & ~(size_t) 63;
+        const size_t b0 = std::min(r1, r0 + per * (size_t) w), b1 = std::min(r1, b0 + per);
+        for (size_t o = b0; o < b1; o += 4096) {
+            if (stop.load(std::memory_order_relaxed)) { part = 2; break; }
+            const uint8_t* p = c.blob + o;
+            const size_t n = std::min<size_t>(4096, b1 - o);
+            for (size_t q = 0; q + 8 <= n; q += 64) x += *(const volatile uint64_t*) (p + q);
+        }
+    }
+    if (x == 0x9e3779b97f4a7c15ull) c.sink.fetch_add(x, std::memory_order_relaxed);   // keeps the loads
 }
 
 // Every layer's BF16 router [n_expert x n_embd] with one scale per 32 values, read once: as int8 codes for the peer's
@@ -203,24 +211,3 @@ bool warm_router(const std::vector<int8_t>& q, const std::vector<float>& sc, int
 }
 
 }  // namespace basalt::core::verify_detail
-
-namespace basalt::core {
-
-// The warm-up of layer `l` on ring k's rows, just served, until the next layer's batch or stop_cpu_warm.
-void Verifier::warm_next_layer(int64_t k, int64_t l, int rows) {
-    if (dm_->warm == nullptr) return;
-    CpuWarm& w = *dm_->warm;
-    w.experts = (int) dec_knob("warm", 1);
-    if (w.experts <= 0) return;
-    warm_pool_->warm_clear();   // (ends the work before it)
-    w.layer = (int) l;
-    w.n_tok = std::min(rows, (int) basalt::kernels::kVerifyMaxT);
-    w.xq = dm_->h_xq + (size_t) k * dm_->xq_stride;
-    w.res0 = dm_->shadow0.data() + (size_t) l * g_->n_expert;
-    w.res1 = dm_->pdev >= 0 ? dm_->shadow1.data() + (size_t) l * g_->n_expert : nullptr;
-    w.arrive.store(0, std::memory_order_relaxed);
-    w.ready.store(0, std::memory_order_relaxed);
-    warm_pool_->idle_start(&verify_detail::warm_job, &w, 2 * warm_pool_->active_workers());
-}
-
-}  // namespace basalt::core

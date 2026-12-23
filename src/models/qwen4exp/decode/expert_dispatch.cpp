@@ -2,7 +2,6 @@
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/expert_tier.hpp"
 #include "basalt/models/qwen4exp/decode/expert_dispatch.hpp"
-#include "basalt/models/qwen4exp/decode/knob_dev.hpp"
 #include "basalt/core/load_progress.hpp"
 #include "basalt/core/peer_experts.hpp"
 #include "basalt/kernels/cpu/expert_layout.hpp"
@@ -392,10 +391,10 @@ void expert_pool_dispatch_multi(ExpertDispatch& d, const float* x_f, const int32
             ++d.multi_entries;
         }
     const auto c3 = std::chrono::steady_clock::now();
-    // the pool takes at most kMaxSplitMulti jobs a batch
-    // a decode window's rows laid out over two nodes (--cpu-node-share) run as a start/finish pair: only that takes each
-    // node's rows from its own task list, so a thread computes the rows its node holds first
-    const bool by_node = !d.prompt && d.pool->groups() > 0 && dec_knob("nodes", 1) != 0;
+    // The pool takes at most kMaxSplitMulti jobs a batch.  A decode window's rows laid out over two nodes
+    // (--cpu-node-share) run as a start/finish pair: only the pair has a task list per node, from which a thread takes
+    // the rows of its own node first; run_split_multi_native hands any row to any thread.
+    const bool by_node = !d.prompt && d.pool->groups() > 0;
     for (int j0 = 0; j0 < njobs; j0 += ExpertPool::kMaxSplitMulti) {
         const int nj = std::min(ExpertPool::kMaxSplitMulti, njobs - j0);
         if (!by_node) d.pool->run_split_multi_native(lay.fmt[(size_t) d.layers], d.jobs_multi.data() + j0, nj, !d.prompt);

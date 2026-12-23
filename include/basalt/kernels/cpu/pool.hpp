@@ -182,9 +182,6 @@ public:
     void warm_expert(const NativeFmt& f, const uint8_t* blob);
     void warm_start();
     void warm_stop() { idle_stop(); }
-    /// warm_start's work as a call, for idle work that fills the list itself (after warm_clear) before its jobs read it: the
-    /// calling worker reads its group's spans (without split_by_groups the whole rows, one list) until none is left or `stop`.
-    void warm_read(const std::atomic<bool>& stop);
     /// Rows [lo, hi) of `rows` that group g of `groups` takes.
     static void group_rows(int g, int groups, int rows, int& lo, int& hi) {
         lo = (int) ((int64_t) rows * g / groups);
