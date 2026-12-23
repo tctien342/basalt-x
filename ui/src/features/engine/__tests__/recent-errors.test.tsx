@@ -1,16 +1,17 @@
 import { act, cleanup, render, screen } from "@testing-library/react"
-import { afterAll, expect, mock, test } from "bun:test"
+import { afterAll, expect, test } from "bun:test"
 import { MemoryRouter } from "react-router"
 
+import { EngineProvider } from "@/app/engine"
+import { RecentErrors } from "../recent-errors"
+
 const frame = { requests: [] as object[] }
-mock.module("@/app/engine", () => ({ useEngine: () => ({ frame }) }))
 const realFetch = globalThis.fetch
-globalThis.fetch = (async () => Response.json({ lines: [], last: 0 })) as unknown as typeof fetch
+globalThis.fetch = (async (url: string) => (String(url).includes("/api/state/stream") ? new Response(`event: state\ndata: ${JSON.stringify(frame)}\n\n`) : Response.json({ lines: [], last: 0 }))) as unknown as typeof fetch
 afterAll(() => { cleanup(); globalThis.fetch = realFetch })
 
 test("nothing without an error; a failed request brings the panel and the way to the log", async () => {
-  const { RecentErrors } = await import("../recent-errors")
-  const show = async () => { await act(async () => { render(<MemoryRouter><RecentErrors /></MemoryRouter>) }) }
+  const show = async () => { await act(async () => { render(<EngineProvider><MemoryRouter><RecentErrors /></MemoryRouter></EngineProvider>); await new Promise((r) => setTimeout(r, 40)) }) }
   await show()
   expect(document.body.textContent).toBe("")
   cleanup()
