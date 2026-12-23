@@ -8,10 +8,11 @@ import { Button } from "@/components/ui/button"
 import { Confirm, Sheet } from "@/components/ui/overlay"
 import { ErrorNote, Skeleton } from "@/components/ui/panel"
 import { WhoDoes } from "@/features/engine/helper-panel"
+import { toOwn } from "@/features/train/domain"
 import { duration, int, isNum } from "@/lib/format"
 import { message, useLoad } from "./data"
 import { changes, counts, dateTime, nextRun, plural, runEpoch, runResult, total } from "./model"
-import { ChangeList, OPS } from "./Reader"
+import { ChangeList, OPS } from "./Life"
 
 interface Props {
   open: boolean
@@ -40,7 +41,7 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
   }
   const run = () => act(async () => { await api.notes.dream.run({}); return "Dream started." })
   const cancel = () => act(async () => ((await api.notes.dream.cancel()).cancelled ? "Cancelling the run." : "There is no run to cancel."))
-  const next = nextRun(dream)
+  const next = nextRun(dream), hours = dream.window?.split("-").map((h) => toOwn(h, dream.tz ?? ""))
 
   return (
     <Sheet open={open} onOpenChange={(o) => { if (!o) setSaid(null); onOpenChange(o) }} title="Dream" description="At night a model tidies the notes: it merges duplicates, rewrites, moves them to the right project." className="max-w-140">
@@ -48,7 +49,7 @@ export function DreamSheet({ open, onOpenChange, dream, runs, runsError, onChang
         <Status tone={dream.active ? "ember" : "neutral"} live={dream.active} className="font-medium">{dream.active ? "Running" : "Idle"}</Status>
         <span className="text-fg-2">{dream.active ? [dream.step, isNum(dream.started) ? `since ${dateTime(dream.started)}` : ""].filter(Boolean).join(", ") : next ? `Next run ${next}` : ""}</span>
       </p>
-      <p className="mt-1 text-sm text-fg-3">Runs between {dream.window?.replace("-", " and ") ?? "–"} ({dream.tz ?? "local time"}) after {int(dream.idle_min)} minutes without requests; the helper does not wait for the engine.</p>
+      <p className="mt-1 text-sm text-fg-3">Runs {hours ? `between ${hours.join(" and ")} your time` : "at night"} after {int(dream.idle_min)} minutes without requests; the helper does not wait for the engine.</p>
       <WhoDoes jobs={["notes-dream"]} />
       <div className="mt-3 flex gap-2">
         {dream.active ? <Button autoFocus variant="danger" onClick={() => void cancel()} disabled={busy}>Cancel run</Button> : <Button autoFocus onClick={() => void run()} disabled={busy}>Run now</Button>}

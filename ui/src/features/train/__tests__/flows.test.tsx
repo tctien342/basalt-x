@@ -201,8 +201,20 @@ describe("training view", () => {
     expect(list.getByText(/made by gpt-4, its card says/)).toBeDefined()
     expect(list.getByText(/origin unknown/)).toBeDefined()
     expect(list.getByText("Left out: 120 answer too short")).toBeDefined()
+    reads["/v1/scripts?for=lora&job=a"] = { version: 1, blocks: [{ id: "b1", name: "Balance", text: "def prepare_rows(rows): return rows", batch: 0, workers: 1 }], batch: { min: 0, max: 9, default: 0 }, sha: "s", by: "owner", at: 1, last: { sha: "s", at: 1, error: null, in: 1, out: 1, left_out: 0, failed: 0, errors: [], check: { kept: 1, dropped: {}, why: null }, rows: [] }, kept: null, problem: null, workers: { min: 1, max: 24, default: 8 }, asks: { row: { min: 1, max: 50, default: 4 }, run: { min: 1, max: 100000, default: 5000 } } }
+    await click(button("Prepare all rows with blocks"))
+    await click(await screen.findByRole("button", { name: "Use and prepare" }))
+    expect(writes.at(-1)).toMatchObject({ path: "/v1/train/jobs/a/data", body: { script: { blocks: [{ id: "b1", name: "Balance" }] } } })
     expect(list.getByText("3 rows written by flash")).toBeDefined()
-    expect(screen.getByText(/put together in the chat from 2 datasets/)).toBeDefined()
+    expect(screen.getByText(/Put together in the chat from 2 datasets/)).toBeDefined()
+  })
+  it("keeps the blocks over a set at hand when they left nothing", async () => {
+    const why = "the blocks over all rows left none that can be used"
+    reads["/v1/train"] = overview([summary("a")])
+    reads["/v1/train/jobs/a"] = detail("a", { state: "draft", why, data: { ...detail("a").data, repo: undefined, source: "mix", rows: 0, train: 0, eval: 0, script: { blocks: [{ id: "b1", name: "", text: "def prepare(row): return None", workers: 1 }], sha: "s" }, sources: [] } } as never)
+    open("/models/training/a?step=data")
+    expect(await screen.findByRole("button", { name: "Change the blocks over all rows" })).toBeDefined()
+    expect(screen.getAllByText(new RegExp(why, "i")).length).toBeGreaterThan(0)
   })
   it("pauses a run at once, and stops it only after asking", async () => {
     reads["/v1/train"] = overview([summary("a", { state: "running" })])

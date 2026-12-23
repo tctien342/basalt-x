@@ -28,7 +28,7 @@ bool Prefill::Run::Chunk::Experts::finish() {
     if (fp4_fused_l && fp4::tma_fits((int) N, (int) FF)) {
         m.comb = HcCombine{reinterpret_cast<const uint16_t*>(m.Dm), m.slot_dev, m.w, m.shared, m.sg, (int) K};   // the layer's hc write sums it
     } else {
-        moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, K, m.cs);
+        moe_combine(m.Dm, m.slot_dev, m.w, m.shared, m.sg, m.bo, T, K, m.cs, sum0, sum1);
     }
     return true;
 }

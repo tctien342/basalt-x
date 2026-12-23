@@ -1,6 +1,5 @@
 import { useEffect, useRef, useState } from "react"
 import { useLocation } from "react-router"
-import { cn } from "cn"
 
 import { useEngine } from "@/app/engine"
 import { useJob } from "@/features/train/bits"
@@ -10,7 +9,7 @@ import { createScene, type Scene } from "./scene"
 import { useShow } from "./show"
 
 /**
- * The 3D picture behind the whole app. A page that marks a `data-stage` area gets it there in full; behind the
+ * The 3D picture behind the whole app. A page that marks a `data-stage` area gets it there in full (`calm`: at half the frames; `off`: no picture as long as it is there); behind the
  * other pages it is dim. Without WebGL there is simply no picture.
  */
 export function Backdrop() {
@@ -27,13 +26,15 @@ export function Backdrop() {
     canvas.className = "absolute inset-0 size-full"
     box.current!.append(canvas)
     const measure = () => {
-      const c = canvas.getBoundingClientRect(), mark = document.querySelector("[data-stage]")?.getBoundingClientRect()
+      const c = canvas.getBoundingClientRect(), stage = document.querySelector<HTMLElement>("[data-stage]:not([data-stage=off])"), mark = stage?.getBoundingClientRect()
+      // noted here and not asked with :has() in the style, which the browser would check again for every word a reply gets
+      box.current!.dataset.show = document.querySelector("[data-stage=off]") ? "off" : mark ? "full" : "dim"
       const m = (document.getElementById("main") ?? canvas).getBoundingClientRect(), wide = innerWidth >= 1024
       if (mark && wide) inset.current = { left: mark.left - m.left, top: mark.top - m.top, right: m.right - mark.right, bottom: m.bottom - mark.bottom }
       // on the other pages it stays where the Overview has it
       const i = wide ? inset.current : { left: 0, top: 310, right: 0, bottom: m.height - 598 }
       const s = mark ?? { left: m.left + i.left, top: m.top + i.top, width: m.width - i.left - i.right, height: m.height - i.top - i.bottom }
-      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: !mark, snap: !wide }
+      return { x: s.left - c.left, y: s.top - c.top, w: Math.max(200, s.width), h: Math.max(200, s.height), calm: !stage || stage.dataset.stage === "calm", snap: !wide }
     }
     // six times a second are enough where the picture glides to its place; on a phone it is tied to the page that scrolls
     let place = measure(), next = 0
@@ -59,5 +60,5 @@ export function Backdrop() {
     scene.current?.update({ tier, heat: heat(asleep ? [] : frame.experts_map?.recent, tier.length), streams: asleep ? [] : streams(frame), live, training: training(show, trainer), asleep, filled: filled(frame), waking: frame.live.state === "loading" && frame.live.load?.kind === "wake", lent })
   }, [frame, show, trainer, live, still, lost])
 
-  return <div ref={box} aria-hidden="true" className={cn("pointer-events-none absolute inset-0 -z-10 overflow-hidden transition-opacity duration-500", pathname !== "/" && "opacity-20")} />
+  return <div ref={box} aria-hidden="true" className="pointer-events-none absolute inset-0 -z-10 overflow-hidden opacity-20 transition-opacity duration-500 data-[show=full]:opacity-100 data-[show=off]:hidden" />
 }

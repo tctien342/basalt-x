@@ -21,7 +21,7 @@ imports torch. On only with `--train` (serve.json `"server": {"train": {}}`); of
   because Python in the server would hold up the chats' streams. The server downloads the files one by one (the token stays with it), answers `ask()` and shows how far it is; rows stay in files. The process ends with its step, when it is stopped, and with the server.
 - `sources.py`: a set of 1-8 datasets (`data.source` `mix`): the hub search, the check of each source, its filtered rows in
   `data/source-<key>.jsonl` (kept while the source stays the same), and `provenance` for the test report.
-- `../prepare.py`: the owner's script instead of a mapping (below). `data/made.jsonl` holds what it made of `raw.jsonl`, with `made.json` (script, limit, the raw file): the same is not run again. In a set each dataset may have its own.
+- `../prepare.py`: the owner's script instead of a mapping (below). `data/made.jsonl` holds what it made of `raw.jsonl`, with `made.json` (script, limit, the raw file): the same is not run again. In a set each dataset may have its own, and one more chain (`data["script"]`, place `{for: "lora", job}`) goes over the merged rows of all: chats with their dataset's name in the column `source`, which a row must keep, since licence, origin and counts hang on it. Which models answered in the rows is counted for each dataset. It stays when the set's datasets are changed.
 - The rows of `synthetic` and the test questions are written by who was chosen for `train-rows` and `train-prompts` (`../helper.py`; default: the judge); the job keeps the rows' model as `written_by`.
 - `origin.py`: how a dataset's rows were made, read from its name, tags and card by patterns: `human`, `model`, `mixed` or
   `unknown`, with the sentence it rests on.

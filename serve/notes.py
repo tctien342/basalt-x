@@ -29,6 +29,7 @@ from __future__ import annotations
 
 import array
 import datetime as dt
+import heapq
 import json
 import math
 import os
@@ -63,8 +64,9 @@ INBOX_STATUS = (PENDING, ACCEPTED, MERGED, REJECTED, DISMISSED)
 CANDIDATES = 50             # keyword hits and vector neighbours kept per query before fusing
 REEMBED = 8                 # stale notes re-embedded per search
 SIMILAR = 0.95              # cosine from which a new note is "similar" to a live note of its category: not saved
-NEAR_HINT = 0.72            # cosine from which two live notes are "near" (page hint, cross-category pass); W0 probe on Qwen4 (36 labelled note pairs, mean pool, layer 16: duplicates >= 0.765, non-duplicates <= 0.867, best cut 0.724, balanced accuracy 0.979); re-measure after a model or layer change (`near` in --mini-tools-notes)
+NEAR_HINT = 0.88            # cosine from which two live notes are "near" (page hint, cross-category pass): in a real store different notes have about 0.74 in the middle, so a lower cut marks nearly every note; look again after a model or layer change (`near` in --mini-tools-notes)
 NEAR_DOTS = 50_000          # dot products one uncached near-hint pass may spend; a category over what is left gets no hint
+AROUND = 6                  # live notes the notes page shows around an open one
 CROSS_DOTS = 500_000        # dot products one cross-category pass may spend; an embed model over what is left is left out
 CROSS_PAIRS = 60            # pairs one cross-category pass returns (highest cosine first)
 SORTS = {"updated": "n.updated DESC", "hits": "n.hits DESC, n.updated DESC", "created": "n.created DESC"}
@@ -348,6 +350,7 @@ class Notes:
         self._grev = None                   # (MAX(revs.id) it was made at, rev, text) of the global block
         self._near_lock = threading.Lock()  # one near-hint pass at a time
         self._near_cache = (None, {})       # (key it was made for, {note id: near}); replaced whole, never edited
+        self._vec_cache = (None, {})        # (key it was read for, {note id: (category, title, kind, model, vector)}); the same
 
     # ---- file ----
 
@@ -1816,14 +1819,47 @@ class Notes:
                         self._pairs(vecs, lambda a, b: rows[a][1] == rows[b][1]) if cos >= min_cos]
         return sorted(out, key=lambda p: -p[2])[:limit]
 
+    def writer(self, ident) -> str | None:
+        """The alias of the agent that wrote a note, None when the store does not know. For the notes page alone, so no part of `note`."""
+        with closing(self._db()) as db:
+            row = db.execute("SELECT alias FROM notes WHERE id = ?", (parse_id(ident),)).fetchone()
+        return row[0] if row else None
+
+    @staticmethod
+    def _vec_key(db) -> tuple:
+        """Changes with every note write and every embedding: (newest rev, live vectors per category and model)."""
+        return (db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0],
+                db.execute("SELECT category, model, COUNT(*) FROM notes WHERE deleted IS NULL AND vec IS NOT NULL "
+                           "GROUP BY category, model ORDER BY category, model").fetchall())
+
+    def around(self, ident) -> list[dict]:
+        """[{"id", "category", "title", "kind", "score"}]: the AROUND live notes closest in meaning to the live note `ident`,
+        of any category, closest first, by the stored vectors of the same embed model; [] for a note without one or a
+        deleted one. For the notes page alone, so no part of `note`. The vectors are read once per `_vec_key`."""
+        with closing(self._db()) as db:
+            key = self._vec_key(db)
+            if self._vec_cache[0] != key:
+                read = {}
+                for i, cat, title, kind, model, blob in db.execute(
+                        "SELECT id, category, title, kind, model, vec FROM notes WHERE deleted IS NULL AND vec IS NOT NULL"):
+                    v = array.array("f")
+                    v.frombytes(blob)
+                    read[i] = (cat, title, kind, model, v)
+                self._vec_cache = (key, read)
+        read, note = self._vec_cache[1], parse_id(ident)
+        if note not in read:
+            return []
+        *_, model, vec = read[note]
+        near = heapq.nlargest(AROUND, ((math.sumprod(vec, v), -i) for i, (*_, m, v) in read.items() if m == model and i != note))
+        return [{"id": display_id(read[-i][0], -i), "category": read[-i][0], "title": read[-i][1], "kind": read[-i][2],
+                 "score": round(cos, 3)} for cos, i in near]
+
     def _near(self) -> dict:
         """{note id: {"id", "title", "score"}}: per live note whose closest other live note of the same category and embed
         model has cosine >= `near`. Cached under (stamp, per category and model the count of vectors), so an unchanged
         store costs one small query; a category that would not fit the NEAR_DOTS budget is left out (no hint)."""
         with closing(self._db()) as db:
-            key = (db.execute("SELECT COALESCE(MAX(id), 0) FROM revs").fetchone()[0],
-                   db.execute("SELECT category, model, COUNT(*) FROM notes WHERE deleted IS NULL AND vec IS NOT NULL "
-                              "GROUP BY category, model ORDER BY category, model").fetchall())
+            key = self._vec_key(db)
             if self._near_cache[0] == key:
                 return self._near_cache[1]
             with self._near_lock:

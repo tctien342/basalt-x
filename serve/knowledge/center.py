@@ -22,7 +22,7 @@ from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
-from serve.knowledge.writer import CAPACITY, FACTS, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
+from serve.knowledge.writer import CAPACITY, FACTS, STALE, TRAINED, WORDINGS, WORDINGS_DEFAULT, Writer
 from serve.knowledge.corpus import LANGUAGES
 from serve.train import data as data_mod
 from serve.train import origin as origin_mod
@@ -98,7 +98,7 @@ class KnowledgeCenter:
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
                 "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
-                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "retrain": bool(doc.get("retrain")), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None, "waits": self.writer.waits(doc) if self.writer else None}
+                "subject": doc.get("subject") or ("" if doc["link"] else doc["name"]), "retrain": bool(doc.get("retrain")), "learn": doc.get("learn"), "learnt": doc.get("learnt"), "stale": bool(self.writer and self.writer.stale(doc)), "writing": self.writer.state(doc) if self.writer else None, "waits": self.writer.waits(doc) if self.writer else None}
 
     def overview(self) -> dict:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
@@ -156,6 +156,8 @@ class KnowledgeCenter:
         self._allowed(doc)
         if (self.writer.state(doc) or {}).get("step"):
             raise Conflict("its learning text is being written: wait for it, or stop it first")
+        if self.writer.stale(doc):
+            raise Conflict(STALE)
         got = self.writer.pack_rows(ident) if (doc.get("learnt") or {}).get("v") else {"train": []}
         if not got["train"]:
             raise Conflict("there is no learning text to train on: write it first")
@@ -327,7 +329,7 @@ class KnowledgeCenter:
         """(rows to try a script on, what our checks say of what it makes): the first rows of a dataset, or pages, or facts, from all over the source."""
         doc = self._source(str(place["source"])) if "source" in place else None
         if self._behind(place):
-            return self.writer.fact_rows(doc, prepare.TRIED), fb.check
+            return self.writer.fact_rows(doc, prepare.TRIED)
         want = doc.get("dataset") if doc else place
         if want is not None:
             with tempfile.TemporaryDirectory(prefix=".try-", dir=self.store.root) as tmp:

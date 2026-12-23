@@ -37,6 +37,7 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         if (x.blob == nullptr) { err = "prefill: expert source has no blob"; return false; }
         x.tok = src_h + m.off[(size_t) e];
         x.n = (int) c;
+        if (!pair_h.empty()) x.pair = pair_h.data() + m.off[(size_t) e];
         x.group = j == 0 || j - g0 == (size_t) MMQ_GROUP || gr + c > P.G;
         if (x.group) {
             g0 = j;
@@ -77,7 +78,17 @@ bool Prefill::Run::Chunk::Experts::Group::peer_experts() {
         const float* sc = native && tail ? grp_scales((uint8_t*) lv.stage + down_at) + 4 * lv.q0 : nullptr;
         mmq::swiglu(gu, h, lv.rows, FF, !native, stream, sc, lv.bounds, lv.n, form);
     };
-    return P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, m.Dm + (size_t) rows_local * N, m.cs, err);
+    // more rows than tokens: they come back as one weighted sum a token, in the first rows of their block (combine.cpp)
+    PeerShare::Reduce sums;
+    sums.w_main = m.w;
+    sums.w_count = T * K;
+    sums.acc_dst = m.Dm + (size_t) rows_local * N;
+    if (!P.share->run(L, m.mixed32(T, m.cs), (int) T, ex, sums.acc_dst, m.cs, err, pair_h.empty() ? nullptr : &sums)) return false;
+    if (sums.active) {
+        experts.sum0 = rows_local;
+        experts.sum1 = rows_local + rows_peer;
+    }
+    return true;
 }
 
 }  // namespace basalt::prefill

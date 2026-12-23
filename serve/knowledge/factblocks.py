@@ -4,6 +4,8 @@ and it is sorted and checked like the others. A fact that the owner pinned, edit
 What they did stays with the fact as "blocks": {"was": the fact as it was picked, which is what they get again next time, "did": what came of it, "why"?: it is left out}."""
 from __future__ import annotations
 
+import copy
+import hashlib
 import json
 from collections import Counter
 
@@ -12,6 +14,7 @@ from serve.knowledge import corpus as cp
 GIVEN = ("fact", "answer", "subject", "old", "ask", "quote")            # of a fact, as it was picked
 MADE = ("base", "sifted", "refused", "out", "checked", "first", "fault")  # by the steps after them: done again for a fact that is another now
 LEFT, SPLIT = "your blocks left it out", "your blocks made several of it: a fact can be changed or left out, not divided"
+NO_ID = 'a row came back without its id, so nobody can tell which fact it is: keep it, as return {**row, "fact": ...} does'
 COLUMNS = ("fact", "answer", "subject", "question")                     # that they may change
 
 
@@ -20,8 +23,10 @@ def by_hand(f: dict) -> bool:
 
 
 def row(f: dict, page: dict, place: str) -> dict:
+    """What the blocks get of a fact. Its `id` finds it when it comes back, from a batch of rows too."""
     was = (f.get("blocks") or {}).get("was") or f
-    return {"fact": was["fact"], "answer": was["answer"], "subject": was["subject"], "question": was["ask"][0], "line": was["quote"], "place": place, "url": page.get("url") or ""}
+    return {"id": hashlib.sha1(f"{page['key']}|{f['ident']}".encode()).hexdigest()[:12],
+            "fact": was["fact"], "answer": was["answer"], "subject": was["subject"], "question": was["ask"][0], "line": was["quote"], "place": place, "url": page.get("url") or ""}
 
 
 def _changed(was: dict, given: dict, got: dict, subject: str) -> dict:
@@ -65,17 +70,39 @@ def undo(f: dict) -> bool:
     return bool(had and had["did"])
 
 
+def let_go(f: dict) -> bool:
+    """The blocks are gone: only a fact that they had made another of, or left out, begins anew. Whether it does."""
+    if f["blocks"]["did"]:
+        return undo(f)
+    del f["blocks"]
+    return False
+
+
 def left_out(f: dict) -> str | None:
     return (f.get("blocks") or {}).get("why")
 
 
-def check(rows: list[dict]) -> dict:
-    """What our checks say of facts that blocks made in a try: {"kept", "dropped", "why": none of them can be used}."""
-    dropped: Counter = Counter()
-    for x in rows:
-        if not all(isinstance(x.get(k), str) and x[k].strip() for k in ("fact", "answer", "question")):
-            dropped["it lacks a fact, an answer or a question"] += 1
-        elif not cp.has(cp.plain(x["fact"]), cp.plain(x["answer"])):
-            dropped["its sentence does not contain the answer"] += 1
-    kept = len(rows) - sum(dropped.values())
-    return {"kept": kept, "dropped": dict(dropped), "why": None if kept else next(iter(dropped), "no fact came out")}
+def settle(some: list[tuple[dict, dict]], made: list[dict], failed: dict[int, str], subject: str) -> list[bool]:
+    """Puts the rows `made` into the facts of `some` [(the fact, the row the blocks got)]; `failed`: {number: why}. For each whether it is another now.
+    ValueError when a row does not say which fact it is: nothing is touched then, as nobody could tell what was lost."""
+    of = {given["id"]: [] for _, given in some}
+    for x in made:
+        if not isinstance(x.get("id"), str) or x["id"] not in of:
+            raise ValueError(NO_ID)
+        of[x["id"]].append(x)
+    return [apply(f, given, of[given["id"]], failed.get(n), subject) for n, (f, given) in enumerate(some)]
+
+
+def tried(some: list[tuple[dict, dict]], subject: str):
+    """The check of a try over `some`: the same `settle` as at a writing, on copies. -> {"kept", "dropped", "why": it cannot be used}."""
+    def check(made: list[dict]) -> dict:
+        copies = [(copy.deepcopy(f), given) for f, given in some]
+        try:
+            settle(copies, made, {}, subject)
+        except ValueError as exc:
+            return {"kept": 0, "dropped": {str(exc): len(made)}, "why": str(exc)}
+        back = {x["id"] for x in made}
+        dropped = Counter(left_out(f) for f, given in copies if given["id"] in back and left_out(f))
+        kept = len(back) - sum(dropped.values())
+        return {"kept": kept, "dropped": dict(dropped), "why": None if kept else next(iter(dropped), "no fact came out")}
+    return check

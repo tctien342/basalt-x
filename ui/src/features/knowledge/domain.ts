@@ -42,7 +42,7 @@ export interface DatasetLook {
 /** What a source keeps of its dataset; the counts are there once it was read. */
 export interface Dataset extends Partial<Taken> { repo: string; config: string; split: string; columns: Columns | null; rows: number; shape?: "facts" | "text"; origin: Origin; refused?: string | null }
 export interface Source {
-  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; script?: Script | null; /** The blocks behind the facts, before the sieve; they work when the learning text is written. */ fact_script?: Script | null; /** What the script did with the pages or rows that are there now. */ prepared?: (Counts & { sha: string; origin?: Origin | null; shape?: "facts" | "text"; kept?: number; dropped?: Record<string, number> }) | null; link: string | null; how: string; licence: string | null; commit: string | null
+  id: string; name: string; kind: "link" | "upload" | "dataset"; dataset?: Dataset | null; script?: Script | null; /** The blocks behind the facts, before the sieve; they work when the learning text is written. */ fact_script?: Script | null; /** The learning text was written with other blocks behind the facts than there are now: the server trains no pack on it. */ stale?: boolean; /** What the script did with the pages or rows that are there now. */ prepared?: (Counts & { sha: string; origin?: Origin | null; shape?: "facts" | "text"; kept?: number; dropped?: Record<string, number> }) | null; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
   /** What the sentences call the product, until the owner says otherwise. */
@@ -139,7 +139,7 @@ export function learntText(s: Source): string {
   if (w) return w.why || STEPS[w.step](w)
   const l = s.learnt
   if (!l?.v) return ""
-  return `${count(l.facts ?? 0, "fact")} from ${int(l.pages)} of ${count(l.of ?? 0, things(s))}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
+  return `${count(l.facts ?? 0, "fact")}${l.of ? ` from ${int(l.pages)} of ${count(l.of, things(s))}` : ""}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
 }
 
 /** What a writing goes by: "with at most 300 facts, 8 questions a fact, in English". */

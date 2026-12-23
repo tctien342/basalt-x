@@ -152,6 +152,22 @@ export function verbsOf(state: string, mode?: string | null): Verb[] {
   }
 }
 
+/* ---- the night's hours ---- */
+
+/** Minutes that a time zone is ahead of UTC now; the viewer's own without a name, or with one that this browser does not know. */
+function ahead(tz?: string): number {
+  const now = Math.floor(Date.now() / 60_000) * 60_000, own = -new Date(now).getTimezoneOffset()
+  if (!tz) return own
+  try {
+    const at = Object.fromEntries(new Intl.DateTimeFormat("en-US", { timeZone: tz, hourCycle: "h23", year: "numeric", month: "numeric", day: "numeric", hour: "numeric", minute: "numeric" }).formatToParts(now).map((x) => [x.type, Number(x.value)]))
+    return (Date.UTC(at.year, at.month - 1, at.day, at.hour, at.minute) - now) / 60_000
+  } catch { return own }
+}
+const shifted = (time: string, by: number) => { const [h, m] = time.split(":").map(Number), t = (((h * 60 + m + by) % 1440) + 1440) % 1440; return `${String(Math.floor(t / 60)).padStart(2, "0")}:${String(t % 60).padStart(2, "0")}` }
+/** An hour of the server's, such as 23:00, on the viewer's clock; and one of theirs on the server's. */
+export const toOwn = (time: string, tz: string, own?: string) => shifted(time, ahead(own) - ahead(tz))
+export const fromOwn = (time: string, tz: string, own?: string) => shifted(time, ahead(tz) - ahead(own))
+
 /* ---- numbers ---- */
 
 export const when = (v: number | string | null | undefined): number | null => {

@@ -24,9 +24,9 @@ export function GlobalMeter({ block, className }: { block: NonNullable<NotesOver
   )
 }
 
-interface Props { places: Place[]; active: string; overview: NotesOverview; href(p: Place): string }
+interface Props { places: Place[]; active: string; /** The project the dream is at. */ dreaming?: string; overview: NotesOverview; href(p: Place): string }
 
-export function PlaceColumn({ places, active, overview, href }: Props) {
+export function PlaceColumn({ places, active, dreaming, overview, href }: Props) {
   const stats = overview.stats
   return (
     <nav aria-label="Projects and views" className="relative flex min-h-0 flex-col gap-0.5 overflow-y-auto pr-1">
@@ -39,7 +39,7 @@ export function PlaceColumn({ places, active, overview, href }: Props) {
             {first && p.group === "view" ? <hr className="my-2 border-line" /> : null}
             <Link to={href(p)} title={p.title} aria-current={on ? "page" : undefined} data-on={on || undefined}
               className={cn("relative shrink-0 rounded-md px-2.5 py-1.5 transition-colors", on ? "font-medium text-fg" : "text-fg-2 hover:bg-hover hover:text-fg")}>
-              <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate">{p.label}</span><Roll className="text-sm font-normal text-fg-3">{int(p.count)}</Roll></span>
+              <span className="flex items-baseline gap-2"><span className="min-w-0 flex-1 truncate">{p.label}{p.group === "project" && p.label === dreaming ? <><i aria-hidden="true" className="ping ml-2.5 inline-block size-2 rounded-full bg-ember align-middle" /><span className="sr-only">, the dream is tidying it</span></> : null}</span><Roll className="text-sm font-normal text-fg-3">{int(p.count)}</Roll></span>
               {p.key === "global" && overview.global ? <GlobalMeter block={overview.global} className="mt-1.5" /> : null}
             </Link>
           </Fragment>

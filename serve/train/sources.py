@@ -308,20 +308,46 @@ def _take(there, source: dict, folder: str, python: str, lent: dict | None) -> d
     return done
 
 
-def made(there, raw: str, out: str, limit: int, lent: dict) -> dict:
-    """The script over the rows of `raw` into `out`, up to `limit` rows that hold: what it did. A step of serve/aside.py."""
-    dropped, kept = {}, 0
-    with open(out, "w", encoding="utf-8") as f, through(prepare.runner(there, lent), iter_lines(raw), dropped) as run:
+def names(sources: list[dict]) -> list[str]:
+    """What the blocks over a whole set call its datasets, in the column `source`."""
+    repos = [s["repo"] for s in sources]
+    return [r if repos.count(r) == 1 else f"{r}, {s['config']}, {s['split']}" for r, s in zip(repos, sources)]
+
+
+def of_set(row: dict, named: list[str]) -> dict:
+    """What is kept of a row that the blocks over a whole set made: its dataset's number stays with it, for the licence, the origin and the counts."""
+    if row.get("source") not in named:
+        raise DataError('its dataset is not named: keep the column source, as return {**row, "messages": ...} does')
+    return {**data_mod.made_row(row), "source": named.index(row["source"])}
+
+
+def merged(files: list, named: list[str]):
+    """The rows of a set's datasets in turn, each with its dataset's name."""
+    for file, name in zip(files, named):
+        for row in iter_lines(file):
+            yield {**row, "source": name}
+
+
+def made(there, raw: str | list, out: str, limit: int, lent: dict, named: list | None = None) -> dict:
+    """The script over the rows of `raw` into `out`, up to `limit` rows that hold: what it did. `raw` with `named`: the files of a set, with their datasets' names: "of" counts for each the rows that hold and, by model, those with an answer in them. A step of serve/aside.py."""
+    dropped, kept, of = {}, 0, {}
+    with open(out, "w", encoding="utf-8") as f, through(prepare.runner(there, lent), merged(raw, named) if named else iter_lines(raw), dropped) as run:
         for row in run:
             try:
-                f.write(json.dumps(data_mod.made_row(row), ensure_ascii=False) + "\n")
+                good = of_set(row, named) if named else data_mod.made_row(row)
+                f.write(json.dumps(good, ensure_ascii=False) + "\n")
             except DataError as exc:
                 dropped[str(exc)] = dropped.get(str(exc), 0) + 1
                 continue
+            if named:                               # who wrote them is told for each dataset
+                told = of.setdefault(named[good["source"]], {"out": 0, "asked": {}})
+                told["out"] += 1
+                if by := row.get("by"):
+                    told["asked"][by["model"]] = told["asked"].get(by["model"], 0) + 1
             kept += 1
             if kept >= limit:
                 break
-        return {**run.told(), "dropped": dropped}
+        return {**run.told(), "dropped": dropped, **({"of": of} if named else {})}
 
 
 def split(there, folder: str, files: list[str], synthetic: str, model: str | None, tag: str | None = None, **how) -> dict:
@@ -329,7 +355,7 @@ def split(there, folder: str, files: list[str], synthetic: str, model: str | Non
     def rows():
         for i, file in enumerate(files):
             for row in iter_lines(file):
-                yield {**row, tag: i} if tag else row
+                yield {tag: i, **row} if tag else row          # a row that went through blocks over the whole set has its number already
     if model:
         from serve.engine.modelfile import ModelFile, tokenizer_files
         from serve.server import tokenizer_of
@@ -349,7 +375,7 @@ def provenance(data: dict) -> list[dict]:
     used = lambda d: (d.get("train") or 0) + (d.get("eval") or 0)
     source, written, out = data.get("source"), data.get("synthetic") or 0, []
     if source == "mix":
-        out = [{**{k: s.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(s), **_made(s)} for s in data["sources"]]
+        out = [{**{k: s.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(s), **_made(s), **({"set_script": data["script"]["sha"]} if data.get("script") else {})} for s in data["sources"]]
     elif source == "hf":
         out = [{**{k: data.get(k) for k in ("repo", "revision", "config", "split", "licence", "origin")}, "rows": used(data) - written, **_made(data)}]
     elif source == "upload":

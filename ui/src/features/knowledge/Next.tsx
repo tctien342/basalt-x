@@ -29,8 +29,9 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
       buttons: <><Button onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button>{w!.auto ? <Button variant="ghost" onClick={() => setOpen(true)}>Change</Button> : null}</>,
     }
     : step === "write" ? {
-      title: again ? "The source changed: write its learning text again" : "Write the learning text",
-      about: isRows(s) ? "The rows are the facts. What the model knows already is left out, and a model asks for the rest in other words, unless the dataset does so itself. A knowledge pack is trained on them."
+      title: !again ? "Write the learning text" : s.learnt!.v !== s.version ? "The source changed: write its learning text again" : "Your blocks changed: write the learning text again",
+      about: again && s.learnt!.v === s.version ? "The text below was written without this change, so no pack is trained on it. Facts that the blocks leave as they were are not written again."
+        : isRows(s) ? "The rows are the facts. What the model knows already is left out, and a model asks for the rest in other words, unless the dataset does so itself. A knowledge pack is trained on them."
         : `A model picks facts from the ${things(s)}s, each with the words it rests on, and puts them into sentences and questions. A knowledge pack is trained on them.`,
       says: [["With", upper(choiceText(learn, names).replace(/^with /, ""))], ["Done by", doneBy(overview.who)], ["Time", writeTime(s, overview, learn.facts)], ["Meanwhile", "Your requests always go first. What is written stays when it is stopped."],
         ...(s.waits && s.learn ? [["By itself", `Will be written ${again ? "again " : ""}by itself: ${s.waits}.`] as [string, string]] : [])],
@@ -55,7 +56,7 @@ export function Next({ source: s, overview, step, pack, run, busy }: { source: S
         {shown.about ? <p className="max-w-160 text-pretty text-fg-2">{shown.about}</p> : null}
         {shown.more}
         {shown.says ? <dl className="grid grid-cols-[auto_minmax(0,1fr)] gap-x-4 gap-y-2">{shown.says.map(([k, v]) => <div key={k} className="contents"><dt className="text-fg-3">{k}</dt><dd className="num max-w-160 min-w-0 text-pretty">{v}</dd></div>)}</dl> : null}
-        {job?.why && step !== "training" ? <p className="text-pretty text-warn [overflow-wrap:anywhere]">The last training: {job.why}. <Link to={`/models/training/${encodeURIComponent(job.id)}`} className="underline underline-offset-3">Show it</Link></p> : null}
+        {job?.why && step !== "training" ? <p className="text-pretty text-warn [overflow-wrap:anywhere]">{job.state === "queued" ? "Its training waits" : "The last training"}: {job.why}. <Link to={`/models/training/${encodeURIComponent(job.id)}`} className="underline underline-offset-3">Show it</Link></p> : null}
         {l.error && !w && step !== "none" ? <p role="alert" className="text-pretty text-warn [overflow-wrap:anywhere]">The last writing ended early: {l.error}.</p> : null}
         {shown.buttons ? <div className="mt-1 flex flex-wrap gap-2">{shown.buttons}</div> : null}
       </div>

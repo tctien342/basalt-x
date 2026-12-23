@@ -16,19 +16,23 @@ import { Confirm } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
+import { FirstRequest } from "@/features/overview/first"
 import { aliasName, duration, fixed, int, isNum, tokens } from "@/lib/format"
 import { useMediaQuery } from "@/lib/useMediaQuery"
 import { usePoll } from "@/lib/usePoll"
 import { useShortcuts } from "@/lib/useShortcuts"
 import { Spans } from "./Journey"
-import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, when, type Filter, type Rec, type RowState, type View } from "./model"
+import { copyable, copyText, counts, endedOf, filtered, filterCounts, isLive, rowState, slotOf, took, watch, when, type Filter, type Rec, type RowState, type Seen, type View } from "./model"
 import { Reader } from "./Reader"
 
 const VIEWS: View[] = ["conversation", "tools", "request", "response"]
 const KEYS: [string, string][] = [["j  k", "Next or previous request"], ["1 – 4", "Conversation, tools, raw request, raw response"], ["c", "Copy what is shown"], ["/", "Filter the list"], ["Esc", "Back to the list on a phone"]]
 
+/** Slots older than this (ms) say nothing about now: the stream sends them every second, and stands still in a hidden tab. */
+const FRESH = 2500
+
 /** The list's answer for one id; `rec` is null when the engine no longer keeps it. */
-interface Detail { id: string; rec: Rec | null }
+interface Detail { id: string; rec: Rec | null; seen?: Seen }
 
 export default function RequestsPage() {
   const { id } = useParams(), navigate = useNavigate(), location = useLocation(), [params, setParams] = useSearchParams()
@@ -54,10 +58,14 @@ export default function RequestsPage() {
     if (wide && !id && newest) void navigate({ pathname: `/requests/${newest}`, search: location.search }, { replace: true })
   }, [wide, id, newest, navigate, location.search])
 
-  const last = useRef<Detail | null>(null)
+  const last = useRef<Detail | null>(null), rows = useRef<{ slots?: SlotRow[]; at: number }>({ at: 0 })
+  useEffect(() => { rows.current = { slots, at: Date.now() } }, [slots])
   const detail = usePoll<Detail>("request", async () => {
-    const rid = id as string
-    try { last.current = { id: rid, rec: (await api.monitorDetail(rid)) as Rec | null } }
+    const rid = id as string, { slots: now, at } = rows.current
+    try {
+      const rec = (await api.monitorDetail(rid)) as Rec | null, seen = last.current?.id === rid ? last.current.seen : undefined
+      last.current = { id: rid, rec, seen: rec ? watch(seen, rec, slotOf(rec, now), Date.now() / 1000, !!now && Date.now() - at < FRESH) : undefined }
+    }
     catch (e) { if (!(e instanceof ApiError && e.status === 404)) throw e; last.current = { id: rid, rec: null } }
     return last.current
   }, {
@@ -100,6 +108,8 @@ export default function RequestsPage() {
     toast("List cleared")
   }
 
+  // nothing was asked yet: how to ask stands in the reader's place, on a phone in the list's
+  const first = feed.data && !all.length && !id && base ? <FirstRequest model={base} className="min-h-0" /> : null
   const offline = feed.error ? (feed.error instanceof Error ? feed.error.message : String(feed.error)) : ""
 
   return (
@@ -110,10 +120,10 @@ export default function RequestsPage() {
         {wide || !id ? <Button disabled={!finished} onClick={() => setClearing(true)}>Clear list</Button> : null}
       </>}>
       <div className="grid h-full min-h-0 grid-cols-1 grid-rows-1 gap-4 md:grid-cols-[18.5rem_minmax(0,1fr)] lg:grid-cols-[23.75rem_minmax(0,1fr)]">
-        {wide || !id ? (
+        {first && !wide ? first : wide || !id ? (
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
             <div className="flex flex-col gap-2 border-b border-line p-3">
-              <SearchInput id="request-filter" label="Filter by model, path or id" value={query} onChange={(e) => setQuery(e.target.value)} />
+              <SearchInput id="request-filter" label="Filter by question, model or id" value={query} onChange={(e) => setQuery(e.target.value)} />
               <Segmented label="Which requests" className="self-start" value={filter} onChange={(v) => setParams(v === "all" ? {} : { show: v }, { replace: true })} options={[
                 { value: "all", label: "All", count: n.all }, { value: "running", label: "Running", count: n.running }, { value: "failed", label: "Failed", count: n.failed }]} />
               {offline && feed.data ? <ErrorNote>Connection lost. This is the last list; trying again.</ErrorNote> : null}
@@ -139,7 +149,7 @@ export default function RequestsPage() {
             ) : <Empty title="No requests yet">Calls to the API appear here as they happen.</Empty>}
           </Panel>
         ) : null}
-        {wide || id ? (
+        {first && wide ? first : wide || id ? (
           <Panel className="min-h-0 overflow-hidden" bodyClassName="flex flex-col p-0">
             {!wide ? <div className="flex items-center justify-between border-b border-line py-1 pr-4 pl-2">
               <Button variant="ghost" onClick={back}><IconArrowLeft />All requests</Button>
@@ -149,7 +159,7 @@ export default function RequestsPage() {
             {got?.rec ? (
               <>
                 {detail.stale ? <div className="px-4 pt-3"><ErrorNote>Connection lost. This is the last copy of the request.</ErrorNote></div> : null}
-                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
+                <Reader key={id} d={got.rec} base={base} slot={slotOf(got.rec, slots)} seen={got.seen} ended={endedOf(got.rec, ended)} view={view} onView={setView} onCopy={() => void copy()} />
               </>
             ) : got ? (
               <Empty title="This request is no longer kept" action={newest && newest !== id ? <Button size="sm" onClick={() => void navigate(to(newest), { replace: true })}>Show the newest request</Button> : undefined}>
@@ -178,7 +188,9 @@ const State = ({ tone, busy, word }: RowState) => (
 function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: SlotRow; ended?: MetricsRequest }) {
   const state = rowState(r, slot, ended), c = counts(r), live = isLive(r), now = Date.now() / 1000
   const out = live ? slot?.generated : c.out, rate = live ? (slot?.state === "decoding" ? slot.tok_s : null) : c.rate
+  const name = aliasName(r.model, base), title = r.background ? "The engine's own work" : r.asked
   const facts = [
+    title ? name : "",
     duration(took(r, now)),
     slot?.state === "prefill" && slot.prompt_tokens ? `${tokens(slot.prompt_tokens)} prompt` : "",
     out ? `${int(out)} tokens` : "",
@@ -188,7 +200,7 @@ function Row({ r, base, slot, ended }: { r: Rec; base?: string | null; slot?: Sl
   return (
     <>
       <span className="flex items-baseline justify-between gap-3">
-        <span className="min-w-0 truncate font-medium">{aliasName(r.model, base)}</span>
+        <span className="min-w-0 truncate font-medium">{title || name}</span>
         <span className="num shrink-0 text-sm text-fg-3">{when(r.started_at)}</span>
       </span>
       <span className="num flex flex-wrap items-center gap-x-3 text-sm text-fg-3">

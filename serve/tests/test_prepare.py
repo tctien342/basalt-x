@@ -367,6 +367,104 @@ class Knowledge(Written):
             with self.assertRaises(Invalid):
                 self.center.scripts.read(wrong)
 
+    def write(self, **more):
+        """A writing: (what it says, the calls it took)."""
+        know, n = self.know, len(self.calls)
+        know.write(self.ident, {"languages": ["en"], **more})
+        until(lambda: know.writer.doing is None and not know.writer.asked, "the writing")
+        return know.detail(self.ident)["learnt"], self.calls[n:]
+
+    def behind(self, text):
+        """`text` tried and put behind the facts: the try."""
+        place = {"for": "pack", "source": self.ident, "at": "facts"}
+        self.draft(text, place)
+        last = self.request("POST", "/v1/scripts/try", place)[1]["last"]
+        self.know.edit(self.ident, {"fact_script": {"text": text}})
+        return last
+
+    def sentences(self):
+        return sorted(f["fact"] for f in self.know.facts(self.ident, "in", 0)["facts"])
+
+    def test_a_try_says_what_the_writing_does(self):
+        self.write()
+        had = self.sentences()
+        self.assertEqual(len(had), 2)
+        tail = 'row["fact"].replace("Next.js", "Next.js itself")'
+        for text, facts, left in (("def prepare_rows(rows):\n    return [{**r} for r in rows]\n", 2, 0), ("def prepare_rows(rows):\n    return [{**r} for r in reversed(rows)]\n", 2, 0),
+                                  (f'def prepare_rows(rows):\n    return [{{**row, "fact": {tail}}} for row in rows]\n', 2, 0), ('def prepare_rows(rows):\n    return [dict(r) for r in rows if r["answer"] != "15 minutes"]\n', 1, 1),
+                                  ("def prepare_rows(rows):\n    return [dict(r) for r in rows for _ in range(2)]\n", 0, 2), ('def prepare(row):\n    return {**row, "answer": "an hour"}\n', 0, 2)):
+            last = self.behind(text)
+            got = self.write()[0]
+            self.assertEqual((last["check"]["kept"], got["facts"], got["blocks"]["left_out"], last["check"]["why"] is None), (facts, facts, left, facts > 0), text)
+        self.know.edit(self.ident, {"fact_script": None})
+        self.write()
+        self.assertEqual(self.sentences(), had)
+        # a row that does not say which fact it is: the try refuses it, and a writing touches nothing
+        for text in ('def prepare(row):\n    return {"fact": row["fact"], "answer": row["answer"], "question": row["question"]}\n', 'def prepare_rows(rows):\n    return [{**r, "id": "x"} for r in rows]\n'):
+            check = self.behind(text)["check"]
+            self.assertEqual((check["kept"], "without its id" in check["why"]), (0, True))
+            got, calls = self.write()
+            self.assertEqual((self.sentences(), calls, "without its id" in got["error"]), (had, [], True))
+
+    def test_blocks_that_are_taken_away_leave_the_others_work(self):
+        self.write()
+        self.behind("def prepare(row):\n    return row\n")
+        got, calls = self.write()
+        self.assertEqual((calls, got["blocks"]["sha"], got["blocks"]["changed"]), ([], prepare.checksum("def prepare(row):\n    return row\n"), 0))        # told also when they did nothing
+        self.know.edit(self.ident, {"fact_script": None})
+        self.assertEqual(self.write()[1], [])                                   # they had changed nothing: nothing is asked again
+        self.behind('def prepare(row):\n    return {**row, "fact": row["fact"].replace("Next.js", "Next.js itself")} if row["answer"] == "15 minutes" else row\n')
+        self.write()
+        self.know.edit(self.ident, {"fact_script": None})
+        some = self.write()[1]
+        self.assertTrue(some)
+        other = next(x for x in self.sentences() if "15 minutes" not in x)
+        self.assertFalse([q for q in some if other in q])                        # only the one that they had changed
+
+    def test_a_pin_that_is_let_go_begins_from_the_picked_fact(self):
+        self.write()
+        had = self.sentences()
+        text = 'def prepare(row):\n    return None if row["answer"] == "15 minutes" else {**row, "fact": row["fact"].replace("Next.js", "Next.js itself")}\n'
+        self.behind(text)
+        self.write()
+        changed = self.sentences()
+        for state, do in (("in", "pin"), ("refused", "take")):
+            f = self.know.facts(self.ident, state, 0)["facts"][0]
+            self.know.fact(self.ident, {"sha": f["sha"], "ident": f["ident"], "do": do})
+        self.assertEqual(self.write()[0]["facts"], 2)
+        for f in self.know.facts(self.ident, "in", 0)["facts"]:
+            self.know.fact(self.ident, {"sha": f["sha"], "ident": f["ident"], "do": "unpin"})
+        self.write()
+        self.assertEqual(self.sentences(), changed)
+        self.know.edit(self.ident, {"fact_script": None})
+        self.write()
+        self.assertEqual(self.sentences(), had)
+
+    def test_a_fact_without_questions_is_listed(self):
+        self.write()
+        doc = self.know.store.get(self.ident)
+        for page in {f["sha"] for f in self.know.facts(self.ident, "in", 0)["facts"]}:
+            kept = self.know.store.facts(self.ident, page)
+            for f in kept["facts"]:
+                f["forms"] = dict.fromkeys(doc["learn"]["languages"])                  # as after wordings none of which could be used
+            self.know.store.put_facts(self.ident, page, kept)
+        got = self.know.facts(self.ident, "look", 0)
+        self.assertEqual((got["counts"]["in"], got["counts"]["look"], len(got["facts"])), (0, 2, 2))
+        self.assertIn("no questions could be written", got["facts"][0]["why"])
+
+    def test_a_pack_names_the_blocks_behind_its_facts(self):
+        self.write()
+        self.assertIsNone(self.know.writer.pack_rows(self.ident)["fact_script"])
+        text = "def prepare(row):\n    return row\n"
+        self.behind(text)
+        self.assertIsNone(self.know.writer.pack_rows(self.ident)["fact_script"])          # not written with them yet
+        self.write()
+        self.assertEqual(self.know.writer.pack_rows(self.ident)["fact_script"], {"blocks": [{"name": "", "text": text}], "sha": prepare.checksum(text), "by": []})
+        self.know.edit(self.ident, {"fact_script": None})
+        self.assertEqual(self.know.writer.pack_rows(self.ident)["fact_script"]["sha"], prepare.checksum(text))         # the text is still the one they made
+        self.write()
+        self.assertIsNone(self.know.writer.pack_rows(self.ident)["fact_script"])
+
     def test_a_draft_a_try_and_a_source(self):
         link = "https://huggingface.co/datasets/o/small"
         body = {"link": link, "dataset": {"config": "default", "split": "train"}, "script": {"text": FACTS, "workers": 2}}
@@ -526,6 +624,40 @@ class Job(Base):
         self.assertEqual((people["kept"], people["dropped"], people["prepared"]["in"], "script" in gpt), (8, {"another value in a filtered column": 6}, 8, False))
         report = __import__("serve.train.sources", fromlist=["x"]).provenance(self.get(ident)["data"])
         self.assertEqual(report[0]["script"], prepare.checksum(CHATS))
+
+    def test_blocks_over_a_whole_set(self):
+        spec = {"name": "Mixed", "about": "x", "sources": [{"repo": "o/People", "mapping": {"user": "question", "assistant": "answer"}}, {"repo": "o/Gpt"}], "eval_share": 0.25}
+        ident = self.center.make_set(spec)["id"]
+        before = self.wait_state(ident, "ready")["data"]
+        sizes = [s["train"] + s["eval"] for s in before["sources"]]
+        fetched = sum(s["kept"] for s in before["sources"])                   # the blocks get them before our checks, which found a double
+        self.assertEqual((fetched, [i["count"] for i in before["issues"]]), (sum(sizes) + 1, [1]))
+        few = "def prepare_rows(rows):\n    had = {}\n    for row in rows:\n        had.setdefault(row['source'], []).append(row)\n    return [r for some in had.values() for r in some[:2]]\n"
+        lost = self.tried("def prepare(row):\n    return {'messages': row['messages']}\n", job=ident)
+        self.assertEqual((lost["check"]["kept"], "keep the column source" in next(iter(lost["check"]["dropped"]))), (0, True))
+        self.assertEqual({r["before"]["source"] for r in self.tried(few, job=ident)["rows"] if r["before"]}, {"o/People", "o/Gpt"})
+        self.center.prepare(ident, {"script": {"text": few}, "eval_share": 0.25})
+        data = self.wait_state(ident, "ready")["data"]
+        self.assertEqual(([s["train"] + s["eval"] for s in data["sources"]], data["prepared"]["in"], data["prepared"]["out"]), ([min(2, n) for n in sizes], fetched, data["rows"]))
+        self.assertEqual({r["set_script"] for r in __import__("serve.train.sources", fromlist=["x"]).provenance(data)}, {prepare.checked({"text": few})["sha"]})
+        self.center.make_set({**spec, "job": ident, "sources": spec["sources"][:1]})                       # another set in the same job: its blocks stay
+        data = self.wait_state(ident, "ready")["data"]
+        self.assertEqual((data["rows"], data["script"]["sha"], len(data["sources"])), (min(2, sizes[0]), prepare.checked({"text": few})["sha"], 1))
+        self.center.prepare(ident, {"eval_share": 0.25})
+        data = self.wait_state(ident, "ready")["data"]
+        self.assertEqual((data["rows"], "script" in data, "prepared" in data), (sizes[0], False, False))
+
+    def test_blocks_that_leave_nothing_of_a_set_can_be_changed(self):
+        ident = self.center.make_set({"name": "Mixed", "about": "x", "sources": [{"repo": "o/People", "mapping": {"user": "question", "assistant": "answer"}}, {"repo": "o/Gpt"}], "eval_share": 0.25})["id"]
+        rows = self.wait_state(ident, "ready")["data"]["rows"]
+        none = "def prepare(row):\n    return None\n"
+        self.tried(none, job=ident)
+        self.center.prepare(ident, {"script": {"text": none}, "eval_share": 0.25})
+        job = self.wait_state(ident, "draft")
+        self.assertEqual((job["why"], job["data"]["rows"], job["data"]["script"]["sha"]), ("the blocks over all rows left none that can be used", 0, prepare.checksum(none)))
+        self.assertTrue(self.tried("def prepare(row):\n    return row\n", job=ident)["check"]["kept"])           # its rows are there to try others on
+        self.center.prepare(ident, {"eval_share": 0.25})
+        self.assertEqual(self.wait_state(ident, "ready")["data"]["rows"], rows)
 
     def test_a_server_without_python(self):
         self.center.scripts.sandbox = None
@@ -689,6 +821,25 @@ class Ask(Base):
             told = self.run_('return {"x": ask(str(row["n"]))}', [{"n": n} for n in range(4)], 4)[1]["asked"]
         self.assertEqual(told["calls"], 4)
         self.assertLess(told["seconds"], 0.7)           # 0.1 + 0.2 + 0.3 + 0.4 with the waits
+
+    def test_a_set_says_for_each_dataset_what_the_model_had_a_part_in(self):
+        ident = self.center.make_set({"name": "Mixed", "about": "x", "sources": [{"repo": "o/People", "mapping": {"user": "question", "assistant": "answer"}}, {"repo": "o/Gpt"}], "eval_share": 0.25})["id"]
+        before = [s["origin"] for s in self.wait_state(ident, "ready")["data"]["sources"]]
+        place, self.say = {"for": "lora", "job": ident}, lambda n, text: "said " + text
+        part = lambda which: f'def prepare(row):\n    if {which}:\n        row["messages"][-1]["content"] = ask("Shorter: " + row["messages"][-1]["content"])\n    return row\n'
+        def use(text):
+            self.scripts.write({**place, "text": text, "version": self.scripts.read(place)["version"]})
+            self.assertIsNone(self.scripts.attempt(place)["last"]["error"])
+            self.center.prepare(ident, {"script": {"text": text}, "eval_share": 0.25})
+            data = self.wait_state(ident, "ready")["data"]
+            self.assertNotIn("of", data["prepared"])
+            return [s["origin"] for s in data["sources"]]
+        people, gpt = use(part('row["source"] == "o/People"'))
+        self.assertEqual((people["kind"], people["script"], people["card"], gpt), ("model", [self.svc.model], "human", before[1]))      # all of one, none of the other
+        people, gpt = use(part('row["source"] == "o/People" and len(row["messages"][0]["content"]) % 2'))
+        self.assertEqual((people["kind"], people["script"], gpt), ("mixed", [self.svc.model], before[1]))
+        self.center.prepare(ident, {"eval_share": 0.25})
+        self.assertEqual([s["origin"] for s in self.wait_state(ident, "ready")["data"]["sources"]], before)
 
     def test_a_job_says_what_the_model_had_a_part_in(self):
         ident = self.center.create({"name": "Viet", "about": "x", "data": {"source": "hf", "repo": "o/People", "config": "default", "split": "train"}})["id"]

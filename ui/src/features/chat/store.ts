@@ -7,9 +7,10 @@ import { url } from "@/api/endpoints"
 import { changed } from "@/features/script/open"
 import { toast } from "@/components/ui/toast"
 import { getChat, setChat } from "@/lib/storage"
-import { chatStatus } from "./status"
+import { chatStatus, type Phase } from "./status"
 import { errText, follow, http, INVERSE, isObj, openNote, runTool, SETTINGS, toolContent, TOOLS, webTools, type Change, type Obj } from "./tools"
 import { parse, toolLine } from "./words"
+import { step, type Way } from "./way"
 
 export const EFFORTS = ["max", "high", "medium", "low", "none"]
 export const DEFAULT_TEMP = 0.7
@@ -73,6 +74,8 @@ export type Notice = { text: string; failed: boolean }
 export interface State {
   messages: Message[]
   live: Live | null
+  /** Of the reply on its way, or of the last one; it is not kept with the conversation. */
+  way: Way | null
   busy: boolean
   approval: Change | null
   notice: Notice | null
@@ -118,7 +121,7 @@ function stored(): Pick<State, "messages" | "model" | "effort" | "temp"> {
 }
 
 export function createChat() {
-  let state: State = { ...stored(), live: null, busy: false, approval: null, notice: null, models: [] }
+  let state: State = { ...stored(), live: null, way: null, busy: false, approval: null, notice: null, models: [] }
   let ctl: AbortController | null = null
   let answer: ((yes: boolean) => void) | null = null
   let skill = "", skillLoad: Promise<void> | null = null, listed = false, web: ReturnType<typeof webTools> = []
@@ -131,6 +134,11 @@ export function createChat() {
   const save = () => {
     if (state.messages.length > MAX_MSGS) set({ messages: tidy(state.messages.slice(-MAX_MSGS)) })
     setChat({ model: state.model, effort: state.effort, temp: state.temp, messages: state.messages })
+  }
+  /** What the reply is at now; null while it stands. */
+  const at = (phase: Phase | null) => {
+    if (state.way && state.way.at !== phase) set({ way: step(state.way, phase, Date.now()) })
+    if (phase) chatStatus.set({ phase })
   }
   const push = (m: Message) => { set({ messages: [...state.messages, m] }); save() }
   const patch = (at: number, meta: Meta) => { set({ messages: state.messages.map((m, i) => (i === at ? { ...m, meta: { ...m.meta, ...meta } } : m)) }); save() }
@@ -175,6 +183,7 @@ export function createChat() {
     return new Promise((resolve) => {
       answer = resolve
       set({ approval: change })
+      at(null)
       chatStatus.set({ approval: true })
     })
   }
@@ -183,6 +192,7 @@ export function createChat() {
     const resolve = answer
     answer = null
     set({ approval: null })
+    at("tool")
     chatStatus.set({ approval: false })
     resolve(yes)
   }
@@ -195,7 +205,7 @@ export function createChat() {
     const show = () => {
       clearTimeout(timer); timer = undefined
       set({ live: { ...draft } })
-      chatStatus.set({ phase: draft.content || calls.length ? "writing" : draft.reasoning ? "thinking" : "reading" })
+      at(draft.content || calls.length ? "writing" : draft.reasoning ? "thinking" : "reading")
     }
     const thought = () => { if (began && draft.thought === undefined) draft.thought = (Date.now() - began) / 1000 }
     const stream = await api.chat.stream({
@@ -243,7 +253,7 @@ export function createChat() {
     const mine = new AbortController()
     ctl = mine
     const current = () => ctl === mine           // false once New chat has dropped this turn
-    set({ busy: true, notice: null, live: { content: "", reasoning: "" } })
+    set({ busy: true, notice: null, live: { content: "", reasoning: "" }, way: { at: "reading", since: Date.now(), spent: {} } })
     chatStatus.set({ working: true, failed: false, done: false, phase: "reading" })
     const tries = new Map<string, number>()
     let draft: Live | null = null, notice: Notice | null = null, tokens = 0, ms = 0
@@ -253,7 +263,7 @@ export function createChat() {
       for (let n = 1; current() && !mine.signal.aborted; n++) {
         draft = { content: "", reasoning: "" }
         set({ live: { ...draft } })
-        chatStatus.set({ phase: "reading" })
+        at("reading")
         const got = await round(mine.signal, draft)
         if (!current()) return
         tokens += got.tokens
@@ -270,7 +280,7 @@ export function createChat() {
         const early = got.calls.map((call) => (call.function.name.startsWith("web_") ? start(call) : null))       // searches and pages of one round run side by side
         for (const [i, call] of got.calls.entries()) {
           set({ live: { content: "", reasoning: "", tool: call, nth: i + 1, of: got.calls.length } })
-          chatStatus.set({ phase: "tool" })
+          at("tool")
           const result = await (early[i] ?? start(call))
           if (!current()) return
           push({ role: "tool", tool_call_id: call.id, content: toolContent(result, call.function.name) })
@@ -288,6 +298,7 @@ export function createChat() {
     } finally {
       if (current()) {
         decide(false)
+        at(null)
         ctl = null
         set({ messages: tidy(state.messages), live: null, busy: false, notice })
         save()
@@ -306,7 +317,7 @@ export function createChat() {
     ctl = null
     running?.abort()
     decide(false)
-    set({ messages, live: null, busy: false, notice: null })
+    set({ messages, live: null, way: null, busy: false, notice: null })
     chatStatus.set({ working: false, failed: false, done: false })
     save()
   }

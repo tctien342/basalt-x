@@ -120,7 +120,7 @@ const TRAIN_CONFIG = {
 const PLACE: Obj = {
   type: "object", required: ["for"], description: "whose script; leave out for what the user has open", properties: {
     for: { type: "string", enum: ["pack", "lora"], description: "pack: a knowledge source; lora: the data of a training job" }, repo: S("a dataset, owner/name, with config and split"), config: S("its configuration"), split: S("its split"),
-    source: S("or a knowledge source's id"), job: S("or a training job's id"),
+    source: S("or a knowledge source's id"), job: S("or a training job's id: the rows of its file or dataset; of a set of several datasets all its rows as chats, with the dataset's name in the column source, which every row must keep"),
     at: { type: "string", enum: ["facts"], description: "only with source: the blocks behind the facts that a model picked, before the sieve; a row there is a fact" },
   },
 }

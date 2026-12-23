@@ -118,5 +118,6 @@ test("the chat shows what was searched and read, as links", () => {
   render(<TooltipProvider><Conversation /></TooltipProvider>)
   const links = screen.getAllByRole("link") as HTMLAnchorElement[]
   expect(links.map((a) => [a.textContent, a.getAttribute("href"), a.rel])).toEqual([["Next.js docs", "https://nextjs.org/docs", "noreferrer noopener"], ["<img src=x>", "https://b.example/", "noreferrer noopener"], ["A", "https://docs.example/a", "noreferrer noopener"]])
+  cleanup()     // an empty chat shows the engine, which is not here
   chat.restore([])
 })
