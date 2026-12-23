@@ -517,6 +517,8 @@ private:
     bool complement_pinned_ = false;
     bool unpinned_ = false;                   ///< SLEEP dropped the copy's registration; WAKE puts it back
     bool released_ = false;                   ///< a deep SLEEP gave the copy's pages back; refill_complement reads it again
+    std::vector<uint64_t> released_sums_;     ///< --exp refill_check=1: complement_sums() before the pages went back
+    std::vector<uint64_t> complement_sums() const;   ///< a hash of the bytes of each expert of the copy, by layer and expert (0: not in it)
     std::vector<uint64_t> pin_units_;         ///< registered again in these ranges: starts into the arena, then the end
     std::unique_ptr<std::atomic<int>[]> pin_state_;   ///< per range: 0 waiting, 1 registered, 2 refused
     std::atomic<size_t> pin_next_{0};

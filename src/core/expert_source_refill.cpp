@@ -4,6 +4,8 @@
 // Every expert of the copy is in the file as it is in RAM, so nothing is saved. What the file cache still holds (a
 // training job that ran meanwhile read the same experts through it) is copied from there; the rest comes from the drive
 // around the cache, by the loader a start uses.
+#include "basalt/core/conversation_store.hpp"   // conversation_store_hash
+#include "basalt/core/diag.hpp"
 #include "basalt/core/expert_source.hpp"
 #include "basalt/core/loader.hpp"
 #include "basalt/log.hpp"
@@ -50,6 +52,21 @@ bool detail::read_cached_first(int fd, std::vector<LoadItem> items, uint64_t& ca
     return read == 0 || Loader().run(rest, err);
 }
 
+std::vector<uint64_t> FileExpertSource::complement_sums() const {
+    std::vector<uint64_t> sums(complement_offsets_.size(), 0);
+    std::atomic<size_t> next{0};
+    std::vector<std::thread> work;
+    for (unsigned t = std::clamp(std::thread::hardware_concurrency() / 2, 1u, 24u); t > 0; --t)
+        work.emplace_back([&] {
+            for (size_t i; (i = next.fetch_add(1)) < sums.size();)
+                if (complement_offsets_[i] != kNoComplement && complement_offsets_[i] < complement_bytes_)
+                    sums[i] = conversation_store_hash((const uint8_t*) complement_arena_ + complement_offsets_[i],
+                                                      (size_t) blob_bytes_at((int64_t) (i / (size_t) n_expert_), (int64_t) (i % (size_t) n_expert_)), i + 1);
+        });
+    for (std::thread& t : work) t.join();
+    return sums;
+}
+
 uint64_t FileExpertSource::release_complement_pages(std::string& why) {
     why.clear();
     if (released_) return 0;
@@ -66,6 +83,7 @@ uint64_t FileExpertSource::release_complement_pages(std::string& why) {
     else if (fd_ < 0) why = "the model file is not open";
     else if (moving) why = "experts are moving between RAM and VRAM";
     if (!why.empty()) return 0;
+    if (exp_flag("refill_check") != 0) released_sums_ = complement_sums();
     const uint64_t bytes = platform::drop_pages(complement_arena_, complement_allocation_.capacity());
     released_ = bytes > 0;
     if (!released_) why = "the OS kept its pages";
@@ -101,6 +119,20 @@ bool FileExpertSource::refill_complement(std::string& err) {
     if (!detail::read_cached_first(fd_, std::move(items), cached, read, err)) {
         err = "the experts' RAM copy could not be read again: " + err;
         return false;
+    }
+    if (!released_sums_.empty()) {   // --exp refill_check=1, a gate's proof
+        const std::vector<uint64_t> now = complement_sums();
+        size_t experts = 0, differ = 0;
+        for (size_t i = 0; i < now.size(); ++i) {
+            experts += now[i] != 0;
+            differ += now[i] != released_sums_[i];
+        }
+        released_sums_.clear();
+        basalt::log::info("basalt", "FileExpertSource: refill check: %zu experts, %zu differ from before the SLEEP", experts, differ);
+        if (differ > 0) {
+            err = std::to_string(differ) + " experts of the RAM copy differ from before the SLEEP";
+            return false;
+        }
     }
     released_ = false;
     const auto s = [](Clock::time_point from, Clock::time_point to) { return std::chrono::duration<double>(to - from).count(); };
