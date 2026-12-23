@@ -62,7 +62,7 @@ export function trainingReadings(show: Show, f: Frame, detail?: JobDetail): Read
 
 /** What a message to the engine does while it sleeps for a training. */
 export const messageNow = (night?: NightWindow): string =>
-  `A message wakes the engine. The training pauses, the first answer starts after 30 to 60 seconds, and the training goes on after ${isNum(night?.idle_min) ? `${int(night.idle_min)} idle minutes` : "a while"}.`
+  `A message wakes the engine and the training pauses. Waking took 23 to 93 seconds when measured. The training goes on after ${isNum(night?.idle_min) ? `${int(night.idle_min)} idle minutes` : "a while"}.`
 /** When a training paused for a chat goes on. */
 export const goesOn = (night?: NightWindow): string => `Goes on after ${isNum(night?.resume_after_s) ? `${int(night.resume_after_s)} seconds` : "a while"} without a message.`
 

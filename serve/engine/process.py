@@ -134,6 +134,7 @@ def _number(v) -> bool:
 # Engine lines for an unrecoverable verifier: the process may stay alive and print DONE, but must take no more requests.
 FATAL_PREFIXES = ("ERR verify: timed out at layer ", "ERR verify batch: timed out at layer ",
                   "ERR verify: an earlier window never finished", "ERR verify batch: an earlier window never finished")
+NOT_KNOWN = "ERR expected: GEN "      # what an engine says of a command it does not know; the server sends no such request
 
 
 class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
@@ -451,6 +452,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
         self.trace_q: queue.Queue = queue.Queue()       # the flight recorder's TRACE answers, never a reply line
         self.cache_q: queue.Queue = queue.Queue()       # the CACHE CLEAR answers, never a reply line
         self.lora_q: queue.Queue = queue.Queue()        # the LORA command answers, never a reply line
+        self.unknown: set[str] = set()                  # LORA or PLEPACK, once this engine did not know the word
         self.set_q: queue.Queue = queue.Queue()         # the SET and EXPERTS answers, never a reply line
         # the engine reports the slots it actually runs (INFO batch_slots=N), possibly fewer than asked
         asked = flag_int(args, "--max-running") or 0
@@ -573,7 +575,7 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
                     if self.proc is proc:
                         cache_q.put(line)
                     continue
-                if line.startswith(("LORA ", "ERR LORA:", "PLEPACK ", "ERR PLEPACK:")):   # the answer to a LORA or PLEPACK command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
+                if line.startswith(("LORA ", "ERR LORA:", "PLEPACK ", "ERR PLEPACK:", NOT_KNOWN)):   # the answer to a LORA or PLEPACK command (`LORA {...}`, `LORA OK ...`, `ERR LORA: <why>`); never a reply line
                     if self.proc is proc:
                         lora_q.put(line)
                     continue
@@ -877,7 +879,10 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             raise EngineDied("the engine is not running")
         if self.asleep:                                   # its process is suspended: the command would not be read
             raise ValueError("the model is asleep: wake it first")
+        what = {"PLEPACK": "knowledge packs"}.get(word, f"{word} commands")
         with self.lora_lock:
+            if word in self.unknown:                      # asked once: it is not asked again until it is started anew
+                raise ValueError(f"this engine takes no {what}")
             q = self.lora_q
             while True:                                   # an earlier call's late answer is not this one's
                 try:
@@ -893,6 +898,9 @@ class ProcessEngine(EngineControl, EngineSlots, EngineBatch, EngineSolo):
             if line is None:
                 raise EngineDied("the engine ended")
             text = line.strip()
+            if text.startswith(NOT_KNOWN):
+                self.unknown.add(word)
+                raise ValueError(f"this engine takes no {what}")
             if text.startswith(f"ERR {word}:"):
                 raise ValueError(text[len(f"ERR {word}:"):].strip() or f"the engine refused the {word} command")
             return text[len(word) + 1:].strip()
