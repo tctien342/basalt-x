@@ -239,9 +239,9 @@ function Room({ room, working }: { room: NonNullable<ReturnType<typeof roomOf>>;
     <Panel title="Room on card 0" note={room.over ? `${bytes(room.over)} more than the ${bytes(room.total)} set aside, taken from the experts' places` : `${bytes(used)} of ${bytes(room.total)} set aside for adapters, ${bytes(room.free)} free`} signal={room.parts.map((p) => p.id).join()} light="var(--gpu0)">
       <Rows as="ul" label="Loaded adapters by size" className="flex h-13 gap-0.5 bg-raised">
         {room.parts.map((p) => (
-          <li key={p.id} title={`${p.id}, ${bytes(p.bytes)}`} style={{ width: `${(p.bytes / all) * 100}%` }} className="grow-in relative min-w-1 overflow-hidden bg-gpu0/25 px-2.5 py-1.5 text-sm">
+          <li key={p.id} title={`${p.id}, ${bytes(p.bytes)}`} style={{ width: `${(p.bytes / all) * 100}%` }} className="grow-in @container relative min-w-1 overflow-hidden bg-gpu0/25 py-1.5 text-sm">
             <i aria-hidden="true" className={cn("absolute inset-x-0 bottom-0 h-1 bg-gpu0", working.has(p.id) && "pulse-dot")} />
-            <span className="block truncate font-medium">{p.id}</span><span className="num block truncate text-xs text-fg-2">{bytes(p.bytes)}</span>
+            <span className="block px-2.5 @max-[4rem]:hidden"><span className="block truncate font-medium">{p.id}</span><span className="num block truncate text-xs text-fg-2">{bytes(p.bytes)}</span></span>
           </li>
         ))}
       </Rows>

@@ -26,51 +26,69 @@ float tip(float t, float at, float k) { float d = (t - at) * k; return exp(-d * 
 const BUMP = `float bump(float x) { x = max(0., 1. - x * x); return x * x; }
 `
 
-export const BLOCK_VS = `${COMMON}
+/** The blocks. `moods` adds what they show while the engine sleeps, loads, wakes or has just come up; at work they are drawn without it, which costs less. */
+const withMoods = (shader: string, moods: boolean) => (moods ? shader.replace(HEAD, `${HEAD}#define MOODS
+`) : shader)
+export const blockVs = (moods: boolean): string => withMoods(BLOCK_VS, moods), blockFs = (moods: boolean): string => withMoods(BLOCK_FS, moods)
+
+const BLOCK_VS = `${COMMON}
 layout(location=0) in vec3 corner; layout(location=1) in vec3 normal; layout(location=2) in vec3 at; layout(location=3) in vec4 look;   // colour, heat
 layout(location=4) in vec4 by;   // of a lent card: the way to the deck, 1
-uniform vec3 uHalf, uSweep; uniform float uLive, uDim, uBreath, uLent, uFull; uniform int uPart;   // part: 0 all, 1 the deck, 2 the pipe
-out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg; flat out vec3 vs;   // vs: how far it sleeps, how solid it is, the light that goes along
+uniform vec3 uHalf; uniform float uLive, uLent; uniform int uPart;   // part: 0 all, 1 the deck, 2 the pipe
+out vec3 vl, vn, vw; flat out vec4 vc; flat out vec4 vg;
+#ifdef MOODS
+uniform vec3 uSweep; uniform float uDim, uBreath, uFull; flat out vec3 vs;   // vs: how far it sleeps, how solid it is, the light that goes along
+#endif
 void main() {
   if (uPart > 0 && (uPart == 1) != (by.w > .5)) { gl_Position = OUT; return; }
   // the wave of each slot at work: a steep front and a longer tail, layer after layer; what it reaches swells and takes its colour
   float x = at.x / ${f(LENGTH)} + .5, sum = 0., top = 0.; vec3 tint = vec3(0.);
   float gone = by.w * smoothstep(0., 1., clamp(uLent * 1.8 - .8 * x, 0., 1.));   // the first layer leaves first
   for (int i = 0; i < N; i++) {
+    if (uSlot[i].y < .004) continue;
     float d = x - fract(uSlot[i].x + float(i) * .27) * 1.8 + .4, g = exp(-d * d * (d > 0. ? 420. : 90.)) * uSlot[i].y * (1. - gone);
     sum += g; top = max(top, g); tint += g * uHue[i];
   }
   vec3 home = at + by.xyz * gone + vec3(0., 0., 2.2) * sin(gone * 3.1416);
+  float dim = 0.;
+#ifdef MOODS
   // sleep goes through the layers from the last to the first, waking from the first to the last
-  float dim = smoothstep(0., 1., clamp(uDim * 2.2 - 1.2 * (1. - x), 0., 1.)) * uBreath;
+  dim = smoothstep(0., 1., clamp(uDim * 2.2 - 1.2 * (1. - x), 0., 1.)) * uBreath;
   // a block that is not there yet is an empty frame; its turn comes with the front: it comes down from above into its frame
   float far = x + .05 * fract(at.y * 3.7 + at.z * 5.3) - uFull * 1.09, comes = clamp(far / .16, 0., 1.), solid = uFull > .995 ? 1. : (1. - smoothstep(0., .85, comes)) * step(.004, uFull);
   if (uFull > .004 && uFull <= .995 && far > 0.) home.y += comes * comes * 2.6 * (1. - smoothstep(.16, .2, far));
   float along = exp(-abs(uSweep.x - x) * uSweep.z) * uSweep.y; top = max(top, along * .8);
+  vs = vec3(dim, solid, along);
+#endif
   float t = pass(home) * mix(1., by.w, min(1., uLent * 2.)); sum += t; top = max(top, t); tint += t * uLearn;
   vec3 w = home + corner * uHalf * (1. + .38 * top), v = view(w); gl_Position = clip(screen(v), v.z); vl = corner; vn = normal; vw = w;
   vec3 c = mix(look.rgb, uLearn, .8 * gone); c = mix(vec3(dot(c, vec3(.33))), c, (.2 + .8 * uLive) * (1. - .6 * dim));
   float heat = (.1 + .9 * pow(look.a, 1.2)) * (.2 + .8 * uLive) * (1. - .85 * dim);
-  vs = vec3(dim, solid, along);
   vc = vec4(c, mix(heat, .3, gone)); vg = vec4(tint / max(sum, 1e-3), top);
 }`
-export const BLOCK_FS = `${HEAD} in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; flat in vec3 vs; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye, uFront;
+const BLOCK_FS = `${HEAD}in vec3 vl, vn, vw; flat in vec4 vc; flat in vec4 vg; out vec4 o; uniform float uLight, uGlow; uniform vec3 uEye;
+#ifdef MOODS
+flat in vec3 vs; uniform vec3 uFront;
+#endif
 void main() {
   vec3 n = normalize(vn), e = normalize(uEye - vw); if (dot(n, e) < 0.) discard;
   if (uGlow > 0.) { o = vec4(vg.rgb, uLight) * vg.a * vg.a * .09; return; }   // for the haze: only what the light touches
   vec3 l = normalize(vec3(-.35, .85, .5));
-  float lit = max(dot(n, l), 0.), rim = pow(1. - max(dot(n, e), 0.), 3.), spec = pow(max(dot(reflect(-l, n), e), 0.), 24.);
+  float lit = max(dot(n, l), 0.), rim = 1. - max(dot(n, e), 0.), spec = max(dot(reflect(-l, n), e), 0.);
+  rim *= rim * rim; spec *= spec * spec; spec *= spec; spec *= spec; spec *= spec;   // to the third and the 24th: products cost a pixel less than pow
   vec3 q = abs(vl) * (1. - abs(n)); float m = max(q.x, max(q.y, q.z)), aa = fwidth(m), edge = smoothstep(.88 - aa, .91 + aa, m);
   vec3 hue = mix(vc.rgb, vg.rgb, min(1., vg.a * 1.1)); float glow = mix(vc.a, .85, vg.a);
-  vec3 dark = hue * (.16 + .32 * lit + .16 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.4 + .7 * glow);
-  vec3 pale = mix(mix(vec3(.97), hue, .36 + .6 * min(glow, 1.)) * (.74 + .3 * lit), hue * .8, edge * .45);
-  float a = mix(.22 + .5 * min(glow, 1.), .4 + .5 * min(glow, 1.), uLight) + .3 * rim + .28 * edge;
-  float quiet = 1. - .35 * vs.x * (1. - vg.a); dark = dark * quiet + hue * edge * .3 * vs.x * (1. - vg.a); pale = mix(vec3(1.), pale, quiet);
+  bool day = uLight > .5; vec3 c; float a = .3 * rim + .28 * edge;   // only the colour of the page's own theme is worked out
+  if (day) { c = mix(mix(vec3(.97), hue, .36 + .6 * min(glow, 1.)) * (.74 + .3 * lit), hue * .8, edge * .45); a += .4 + .5 * min(glow, 1.); }
+  else { c = hue * (.16 + .32 * lit + .16 * rim) + spec * .12 + hue * glow * (.5 + .4 * lit) + edge * hue * (.4 + .7 * glow); a += .22 + .5 * min(glow, 1.); }
+#ifdef MOODS
+  float quiet = 1. - .35 * vs.x * (1. - vg.a); c = day ? mix(vec3(1.), c, quiet) : c * quiet + hue * edge * .3 * vs.x * (1. - vg.a);
   a = mix(.05 + .22 * edge, a, vs.y); glow *= vs.y;
   float front = min(1., vs.z) * (.25 + .75 * vs.y);   // the light that goes along as it loads, wakes or is ready
-  dark = mix(dark, uFront * (.8 + edge), .75 * front); pale = mix(pale, uFront, .7 * front); a = max(a, .6 * front);
+  c = day ? mix(c, uFront, .7 * front) : mix(c, uFront * (.8 + edge), .75 * front); a = max(a, .6 * front);
+#endif
   // on the dark page the glow comes on top of what the block covers
-  o = vec4(mix(dark, pale, uLight) * a + hue * glow * .3 * (1. - uLight), a);
+  o = vec4(c * a + (day ? vec3(0.) : hue * glow * .3), a);
 }`
 
 export const WIND_VS = `${COMMON}

@@ -127,7 +127,7 @@ function Shapes({ rows, label, onPick }: { rows: Often[]; label: string; onPick(
         <li key={`${o.level} ${o.shape}`}>
           <button type="button" onClick={() => onPick(o.find)} title="Show these lines" className="w-full rounded-sm px-2 py-1.5 text-left hover:bg-hover">
             <span className="flex items-baseline gap-2 text-sm"><span className="line-clamp-2 min-w-0 flex-1 text-fg-2 [overflow-wrap:anywhere]">{o.shape.replaceAll("0", "…")}</span><span className="num shrink-0">{int(o.count)}</span></span>
-            <span className="mt-1 block h-1 bg-raised"><i className={cn("grow-in block h-full min-w-0.5", o.level === "err" ? "bg-err" : o.level === "warn" ? "bg-warn" : "bg-fg-3")} style={{ width: `${(o.count / top) * 100}%` }} /></span>
+            {top > 1 ? <span className="mt-1 block h-1 bg-raised"><i className={cn("grow-in block h-full min-w-0.5", o.level === "err" ? "bg-err" : o.level === "warn" ? "bg-warn" : "bg-fg-3")} style={{ width: `${(o.count / top) * 100}%` }} /></span> : null}
           </button>
         </li>
       ))}

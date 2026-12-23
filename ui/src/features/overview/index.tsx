@@ -96,7 +96,8 @@ function StageLine({ frame, live }: { frame: Frame; live: boolean }) {
       {d.detail && !(frame.live.state === "unloaded" && frame.models?.length) ? <p className="num text-sm text-pretty text-fg-2">{d.detail}</p> : null}
       <LoadButton frame={frame} live={live} />
       <div className={cn("mt-1 h-0.5 w-48 bg-line", d.part === undefined && "invisible")}>
-        <div className="h-full origin-left bg-read transition-transform duration-700 ease-(--ease-out)" style={{ transform: `scaleX(${d.part ?? 0})` }} />
+        {/* no transition: gliding at every step it had the whole screen put together again for the length of it, for some pixels */}
+        <div className="h-full bg-read" style={{ width: `${(d.part ?? 0) * 100}%` }} />
       </div>
     </div>
   )
