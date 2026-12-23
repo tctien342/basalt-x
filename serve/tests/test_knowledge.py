@@ -601,7 +601,7 @@ class Corpus(unittest.TestCase):
         facts, calls = FACTS(), []
         facts[0]["ask"] = ["What is the request hook of Next.js v16.1 called?", "Where does Next.js v16.1 keep code that runs first?"]          # the second does not name it
         got, both = corpus.wordings(lambda p, schema, *a: calls.append((schema["properties"].get("items", {}).get("items", {}).get("required"), p)) or model(p, schema, *a), "Next.js", [{**f, "page": 1} for f in facts], "en")
-        self.assertEqual([facts[0]["fact"] in p for keys, p in calls if keys == ["n", "questions"]], [False])          # the picker's own question is the new one; only the other fact, that has none, is asked for
+        self.assertEqual([facts[0]["fact"] in p for keys, p in calls if keys == ["n", "questions"] and "so far" not in p], [False])          # the picker's own question is the new one; only the other fact, that has none, is asked for
         self.assertEqual((got[1]["statements"], len(got[1]["questions"])), (["S0 Next.js cacheLife profile it is 15 minutes.", "S1 Next.js cacheLife profile it is 15 minutes.", "S2 Next.js cacheLife profile it is 15 minutes.", "In Next.js, cacheLife profile It is 15 minutes."], 3))     # the last left the product out: put before it
         self.assertEqual(corpus.wordings(model, "Next.js", [{**facts[1], "page": 1}], "vi")[0][0]["statements"][0], "Fixed Next.js cacheLife profile it is 15 minutes.")      # the editor's word, not needed in English
         self.assertEqual((got[0]["free"], both), (facts[0]["ask"][:1], [{"question": "Next.js: both?", "facts": [0, 1]}]))
@@ -609,7 +609,7 @@ class Corpus(unittest.TestCase):
         used = [{**f, "ident": f"p.{n}", "forms": {"en": w}} for n, (f, w) in enumerate(zip(facts, got), 1)]
         pairs = [{**p, "facts": ["p.1", "p.2"], "lang": "en"} for p in both]
         train, test = corpus.rows(used, pairs, [{**facts[1], "ident": "k"}], ["en"])
-        self.assertEqual([r["kind"] for r in train[:8]], ["statement", "cloze", "statement", "statement", "question", "question", "question", "chat"])
+        self.assertEqual([r["kind"] for r in train[:8]], ["statement"] * 3 + ["question"] * 4 + ["chat"])
         self.assertEqual({(r["subject"] in r["messages"][0]["content"] or r["messages"][1]["content"].index(r["subject"]) < r["messages"][1]["content"].index(r["answer"])) for r in train}, {True})
         self.assertEqual([(r["kind"], r["answer"], r["messages"][0]["content"] in {m["content"] for t in train for m in t["messages"]}) for r in corpus.held(used, ["en"])], [("question", "proxy.ts", False), ("question", "15 minutes", False)])
         self.assertEqual(([t["kind"] for t in test], test.pop()["prompt"]), (["wording", "sentence", "free", "wording", "sentence", "free", "free", "two", "stay"], ASKS["ask_1"]))
@@ -619,6 +619,27 @@ class Corpus(unittest.TestCase):
         self.assertEqual([t["kind"] for t in left], ["wording", "sentence", "free", "wording", "sentence", "free", "free", "two"])
         for t in left:
             self.assertNotIn(t["prompt"], said)
+
+    def test_a_fact_with_few_texts_gets_more_questions_once(self):
+        """In place of the rows with a gap for the answer; a fact with enough texts is not asked for."""
+        more = ["cold start of a gateway: which file is the Next.js v16.1 request hook?", "Reviewing a pull request, I look for the Next.js v16.1 request hook, what should its file be named?", "Next.js v16.1 request hook",
+                "Our linter must know the path of the Next.js v16.1 request hook", "Before we decide on folders: where lives the Next.js v16.1 request hook?", "Coming from Express, what is my Next.js v16.1 request hook called?"]
+        calls = []
+
+        def ask(prompt, schema, *a):
+            calls.append(prompt)
+            got = json.loads(model(prompt, schema))
+            if "so far" in prompt:
+                got["items"] = [{"n": 1, "questions": more}]
+            return json.dumps(got)
+        fact = {**FACTS()[0], "page": 1, "ident": "p.1"}
+        texts = lambda count: corpus.rows([{**fact, "forms": {"en": corpus.wordings(ask, "Next.js", [fact], "en", count)[0][0]}}], [], [], ["en"])[0]
+        few = texts(3)
+        self.assertEqual((len(few) >= 3, any("so far" in c for c in calls)), (True, False))
+        rows = texts(8)
+        self.assertEqual((len(rows) >= 8, sum("so far" in c for c in calls)), (True, 1))
+        self.assertTrue({r["messages"][0]["content"] for r in rows if r["kind"] == "question"} & set(more))
+        self.assertNotIn("____", json.dumps(few + rows))
 
     def test_the_questions_that_are_trained_differ_and_stay_away_from_the_new_ones(self):
         qs = ["Next.js: what is the request hook called now?", "What is the request hook called now in Next.js?", "My Next.js build cannot find the file of the old request hook, which one do I need?", "Which file replaces it in Next.js?", "Next.js request hook file name?", "How do I run code before a request in the Next.js request hook?"]
@@ -737,7 +758,7 @@ class Writing(Written):
         self.assertIsNotNone(got["writing"])
         got = self.written()
         self.assertEqual({k: got["learnt"][k] for k in ("facts", "pages", "of", "rows", "test", "error")},
-                         {"facts": 2, "pages": 1, "of": 1, "rows": 26, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "two": 1, "stay": 0}, "error": None})
+                         {"facts": 2, "pages": 1, "of": 1, "rows": 22, "test": {"wording": 1, "update": 1, "sentence": 4, "free": 4, "two": 1, "stay": 0}, "error": None})
         page = self.know.page(self.ident, got["page_list"][0]["sha"])
         self.assertEqual((page["facts"][0]["answer"], len(page["dropped"]), sorted(page["facts"][0]["forms"])), ("proxy.ts", 5, ["en", "vi"]))
         n = len(self.calls)
