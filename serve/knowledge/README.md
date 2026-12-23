@@ -1,8 +1,8 @@
 # serve/knowledge: sources that keep themselves up to date
 
 A source is a link (a documentation site, a GitHub folder, one page or file) or a set of uploaded files. One source is one knowledge
-pack. This folder reads the sources and says what changed; it uses no model and no graphics card. On with `--train`; its files are
-in `<train path>/knowledge/`.
+pack. This folder reads the sources, says what changed, and has the model that serves here write the learning text for the pack. On with
+`--train`; its files are in `<train path>/knowledge/`.
 
 - `web.py`: the only way out. `https` on port 443, public addresses only (the name is resolved once and that address is connected to; every
   redirect is checked again), robots.txt (RFC 9309, unreadable means "do not read"), 0.1 s between two requests to a host or its Crawl-delay
@@ -11,13 +11,26 @@ in `<train path>/knowledge/`.
   the links are followed (at most 300 pages). Only pages below the link's own folder, at most 2,000.
 - `pages.py`: a page as text (HTML without menus, Markdown/MDX without front matter and components, text, PDF by `pdftotext`). It runs as its own
   `python -I` process with limits on time and memory.
-- `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>`, `<id>/vN.json` (what version N held; the last 10).
+- `store.py`: `knowledge.sqlite` (a document per source, a row per page), `<id>/text/<sha256>` and beside it `<sha256>.facts.json`, `<id>/vN.json` (what version N held; the last 10).
 - `center.py` (`KnowledgeCenter`): the verbs of the page and the one thread that checks what is due.
 
 A check asks for a page only when it may have changed: a new commit and another git blob id, another sitemap date, else `ETag` or
 `Last-Modified`. Then the text's checksum decides. New, changed or removed pages make the source's next version; without any there is none.
 A page that cannot be read keeps its last text (`error` says why); a check that reads no page at all fails and changes nothing, and is tried again
 after 1 h, 2 h, 4 h, up to the interval (default 24 h; 0 = only when asked).
+
+## Learning text
+
+- `corpus.py`: facts of a page, each with a quote and a short answer. The quote must stand on the page and the answer in the quote (compared
+  without Markdown marks and case), else the fact is dropped and counted. Then per language 4 statements and 4 questions, a chat turn and a
+  gap sentence. The last question and the last statement of each fact are held back; free questions are written by a call that does not see the
+  wordings; questions over two facts of a page are for the test only. A fact with a version names it in every wording.
+- `writer.py` (`Writer`): one source at a time, on the owner's click (`write`) or, when its `night` is on, inside the training queue's night window after
+  the source changed. The same rules for an idle engine as a training job; a request of the owner drops the call, which is made again later. No training job
+  starts while it writes (`Runner.guest`). A page is written once per text: what did not change is not written again.
+- `Writer.corpus(id, v)` -> (training rows, test questions, facts). A row is `{"messages", "kind": statement|cloze|question|chat, "lang", "fact"}`, a plain
+  statement with the user turn that plain text has in every set here. A test question is `{"prompt", "rubric", "answers", "kind": wording|sentence|free|two, "lang", "facts"}`.
+- `facts` (default 300, the most that published work on this table has shown) is spread over the pages; a pack of more is not known to hold.
 
 What is read is a stranger's text: it is data and never an instruction to a model or to this server.
 

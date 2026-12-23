@@ -11,13 +11,15 @@ import { Field, Input, SearchInput, Select } from "@/components/ui/fields"
 import { Meter } from "@/components/ui/meter"
 import { Confirm, Modal, Sheet } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
+import { Segmented } from "@/components/ui/segmented"
 import { Markdown } from "@/features/models/bits"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago, duration, int, tokens } from "@/lib/format"
 import { usePoll } from "@/lib/usePoll"
 import { SourceState, useDo, useOverview, useSource } from "./bits"
 import { FilePicker, sendFiles } from "./Files"
-import { count, foundText, intervals, nextText, things, type PageRow, type SourceDetail } from "./domain"
+import { Facts, Learning } from "./Learning"
+import { count, foundText, intervals, nextText, things, type PageRow, type PageText, type SourceDetail } from "./domain"
 
 const SHOWN = 200       // rows drawn at once; the filter finds the others
 
@@ -49,6 +51,7 @@ export function SourcePage({ id }: { id: string }) {
         <div className="flex min-w-0 flex-col gap-4 max-xl:order-first">
           <Current source={s} run={run} />
           {s.kind === "upload" ? <MoreFiles source={s} accepted={overview.data?.files ?? []} refresh={feed.refresh} /> : null}
+          {Object.keys(overview.data?.languages ?? {}).length ? <Learning source={s} overview={overview.data!} run={run} /> : null}
           <Versions source={s} />
         </div>
       </div>
@@ -143,11 +146,13 @@ function Pages({ source: s, run }: { source: SourceDetail; run: Run }) {
 
 /** What was read of a page: what the model would learn from, not the page as its site draws it. */
 function Reader({ id, page, onClose }: { id: string; page: PageRow; onClose(): void }) {
-  const text = usePoll(`knowledge-page-${id}`, async () => ((await api.knowledge.page(id, page.sha!)) as { text: string }).text, { key: page.sha!, intervalMs: 3_600_000 })
+  const got = usePoll(`knowledge-page-${id}`, async () => (await api.knowledge.page(id, page.sha!)) as PageText, { key: page.sha!, intervalMs: 3_600_000 })
+  const [view, setView] = useState<"page" | "facts">("page"), facts = got.data?.facts ?? []
   return (
     <Sheet open onOpenChange={(o) => { if (!o) onClose() }} title={page.title || page.key} description={`As it was read${page.fetched ? ` ${ago(page.fetched)}` : ""}`} className="max-w-180">
       {page.url ? <p className="mb-3 text-sm"><a href={page.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-fg-2 underline underline-offset-3 [overflow-wrap:anywhere]">{page.url}<IconExternalLink aria-hidden="true" className="size-4 shrink-0" /></a></p> : null}
-      {text.data !== undefined ? <Markdown text={text.data} /> : text.error ? <ErrorNote>{errorText(text.error)}</ErrorNote> : <Skeleton className="h-96" />}
+      {facts.length ? <Segmented<"page" | "facts"> label="What to show" className="mb-3" value={view} onChange={setView} options={[{ value: "page", label: "Page" }, { value: "facts", label: "Facts", count: facts.length }]} /> : null}
+      {got.data ? view === "facts" && facts.length ? <Facts page={got.data} /> : <Markdown text={got.data.text} /> : got.error ? <ErrorNote>{errorText(got.error)}</ErrorNote> : <Skeleton className="h-96" />}
     </Sheet>
   )
 }

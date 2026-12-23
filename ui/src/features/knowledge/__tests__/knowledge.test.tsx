@@ -5,13 +5,14 @@ import { afterEach, beforeEach, describe, expect, it } from "bun:test"
 
 import { TooltipProvider } from "@/components/ui/tooltip"
 import ModelsPage from "@/features/models"
-import { foundText, intervals, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
+import { foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
 
 const NOW = Date.now() / 1000
 const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
   id: "next", name: "Next.js", kind: "link", link: "https://nextjs.org/docs", how: "the page list the site keeps for programs (/docs/llms.txt)", licence: null, commit: null, every_h: 24,
   pages: 2, chars: 4000, version: 2, changed: NOW - 7200, note: "", created: NOW - 9000, state: "idle", progress: null, last: { at: NOW - 3600, ok: true, new: 0, changed: 1, removed: 0, seconds: 12 }, next: NOW + 82_800,
   checks: [{ at: NOW - 3600, ok: true, new: 0, changed: 1, removed: 0, seconds: 12 }], versions: [{ v: 2, at: NOW - 7200, pages: 2, commit: null, new: 0, changed: 1, removed: 0 }],
+  learn: null, learnt: null, writing: null,
   page_list: [{ key: "k/a", title: "Installation", sha: "a".repeat(64), chars: 3000, fetched: NOW - 7200, error: null, url: "https://nextjs.org/docs/a" },
     { key: "k/b", title: "Fonts", sha: "b".repeat(64), chars: 1000, fetched: NOW - 90_000, error: "the site answered 500", url: "https://nextjs.org/docs/b" }], ...over,
 })
@@ -32,7 +33,7 @@ beforeEach(() => {
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
 function open(path: string, sources: Source[] = []) {
-  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32 }
+  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 } }
   for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
@@ -126,6 +127,28 @@ describe("knowledge view", () => {
     const reader = await screen.findByRole("dialog")
     await waitFor(() => expect(reader.textContent).toContain("Run it."))
     expect(reader.querySelector("img")).toBeNull()
+  })
+  it("has the learning text written and shows the facts of a page", async () => {
+    reads[`/v1/knowledge/sources/next/page?sha=${"a".repeat(64)}`] = { text: "x", dropped: 2, model: "local", facts: [{ fact: "It takes 15 minutes.", quote: "takes 15 minutes", answer: "15 minutes", version: "", forms: { en: { answer: "15 minutes", statements: ["S1", "S2"], questions: ["Q1", "Q2"], chat: null, free: ["F1"] }, vi: null } }] }
+    open("/models/knowledge/next", [source()])
+    await click(await screen.findByRole("button", { name: "Write learning text" }))
+    const box = within(await screen.findByRole("dialog"))
+    expect([...document.querySelectorAll<HTMLInputElement>("[role=dialog] input[type=checkbox]")].map((c) => c.checked)).toEqual([true, false, true])
+    await click(box.getByLabelText("Vietnamese"))
+    type(box.getByLabelText("Facts at most"), "100")
+    await click(box.getByRole("button", { name: "Start writing" }))
+    expect(writes.at(-1)).toEqual({ path: "/v1/knowledge/sources/next/write", body: { languages: ["en", "vi"], facts: 100, night: true } })
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull())
+    await click(button("Installation"))
+    await click(await screen.findByRole("button", { name: /Facts/ }))
+    expect(screen.getByText("takes 15 minutes")).toBeDefined()
+    expect(screen.getByText(/2 facts dropped/)).toBeDefined()
+  })
+  it("says how the writing goes", () => {
+    const learnt = { v: 1, facts: 57, pages: 19, of: 19, error: null }
+    expect([learntText(source()), learntText(source({ learnt })), learntText(source({ learnt: { ...learnt, v: 2 } }))]).toEqual(["", "57 facts from 19 of 19 pages, written for version 1", "57 facts from 19 of 19 pages"])
+    expect(learntText(source({ writing: { done: 3, total: 19, facts: 9, why: "" } }))).toBe("Writing, 9 facts from 3 of 19 pages")
+    expect(learntText(source({ writing: { done: 3, total: 19, facts: 9, why: "a request is running" } }))).toBe("a request is running")
   })
   it("keeps showing a failed source's pages and why, and deletes after asking", async () => {
     const router = open("/models/knowledge/next", [source({ last: { at: NOW, ok: false, error: "the site answered 503" }, checks: [{ at: NOW, ok: false, error: "the site answered 503" }] })])

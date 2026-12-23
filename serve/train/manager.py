@@ -523,7 +523,7 @@ class TrainCenter:
                 else:
                     samples = self._samples(folder / "raw.jsonl", spec.get("mapping"), data.get("columns") or [])
                     st.write_lines(folder / "synthetic.jsonl", self._ask_patiently(lambda cancel: ev.make_list(
-                        self.call, self._judge(), cancel, "rows", job["name"], job["about"], samples, synthetic)))
+                        self.call, self.writer_alias(), cancel, "rows", job["name"], job["about"], samples, synthetic)))
                 mapping = None if source == "none" else data_mod.check_mapping(spec["mapping"], data.get("columns") or [])
                 got = data_mod.prepare(folder, _iter_lines(folder / "raw.jsonl"), mapping, limit=limit, eval_share=share,
                                        max_len=job["config"]["max_len"], seed=job["config"]["seed"],
@@ -574,7 +574,7 @@ class TrainCenter:
                 break
         return out
 
-    def _judge(self) -> str:
+    def writer_alias(self) -> str:
         """The alias that writes the tests and judges: `<model>-uncen`, else the model itself."""
         name = f"{self.svc.model}-uncen"
         variant = self.svc.variants().get(name)
@@ -621,7 +621,7 @@ class TrainCenter:
         def work() -> dict:
             samples = st.read_lines(self.store.folder(ident) / "data" / "train.jsonl")[:8]
             prompts = self._ask_patiently(lambda cancel: ev.make_list(
-                self.call, self._judge(), cancel, "prompts", job["name"], job["about"], samples, count))
+                self.call, self.writer_alias(), cancel, "prompts", job["name"], job["about"], samples, count))
             return {"testset": prompts, "state": back, "why": ""}
         self._background("writing the test prompts", ident, work, back)
         return self.summary(self.store.get(ident))
@@ -742,7 +742,7 @@ class TrainCenter:
         alias = next(n for n, a in lib.registry()["aliases"].items() if name in a.get("adapters", []))
         try:
             got = ev.run(self.call, cancel, folder / "eval.partial.json", about=job["about"], prompts=prompts,
-                         base=base, adapter=alias, judge=self._judge())
+                         base=base, adapter=alias, judge=self.writer_alias())
         except Cancelled:
             raise
         except Exception:

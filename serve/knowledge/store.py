@@ -1,5 +1,5 @@
 """The knowledge sources: one JSON document each and a row per page in `<root>/knowledge.sqlite`; the pages' texts by checksum in
-`<root>/<id>/text/`, and what each version of a source held in `<root>/<id>/vN.json`. Stdlib only."""
+`<root>/<id>/text/` with the facts written from them, and what each version of a source held in `<root>/<id>/vN.json`. Stdlib only."""
 from __future__ import annotations
 
 import hashlib
@@ -105,6 +105,17 @@ class Store:
             write_text(file, text)
         return sha
 
+    def facts(self, ident: str, sha: str) -> dict | None:
+        """What was written from the page text `sha` (serve/knowledge/writer.py)."""
+        if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
+            raise KeyError("no such page")
+        return read_json(self.folder(ident) / "text" / f"{sha}.facts.json")
+
+    def put_facts(self, ident: str, sha: str, kept: dict) -> None:
+        with self.lock:
+            if (self.folder(ident) / "text" / sha).exists():        # not of a source deleted, or a page dropped, meanwhile
+                write_text(self.folder(ident) / "text" / f"{sha}.facts.json", json.dumps(kept, ensure_ascii=False))
+
     def text(self, ident: str, sha: str) -> str:
         if not re.fullmatch(r"[0-9a-f]{64}", sha or ""):
             raise KeyError("no such page")
@@ -122,7 +133,7 @@ class Store:
         (folder / f"v{v - VERSIONS_KEPT}.json").unlink(missing_ok=True)
         named = {p["sha"] for file in folder.glob("v*.json") for p in (read_json(file) or {}).get("pages", {}).values()}
         for file in (folder / "text").iterdir():
-            if file.name not in named:
+            if file.name.split(".")[0] not in named:
                 file.unlink(missing_ok=True)
 
     def version(self, ident: str, v: int) -> dict | None:

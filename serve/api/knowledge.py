@@ -3,11 +3,12 @@ Service and return (status, JSON).
 
     GET  /v1/knowledge                              {available, reason, sources, files, upload_mib, every_h}
     GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list
-    GET  /v1/knowledge/sources/<id>/page?sha=H      {text}: what was read of a page
+    GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped, model}: what was read of a page, and what was written from it
     POST /v1/knowledge/look                         {link}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
     POST /v1/knowledge/sources/<id>/check|stop|delete
+    POST /v1/knowledge/sources/<id>/write           {languages, facts?, night?}: the learning text, by the model here
     POST /v1/knowledge/sources/<id>/remove          {file}: out of an upload source
     POST /v1/knowledge/sources/<id>/upload?name=F   the file as the raw body (application/octet-stream)
 
@@ -22,7 +23,7 @@ from serve.api.train import OFF, _call, _error
 PREFIX = "/v1/knowledge"
 OWN_WHAT = "knowledge sources can be changed"
 SOURCE = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)")
-ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|edit|check|stop|delete|remove|upload)")
+ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|edit|check|stop|delete|remove|upload|write)")
 
 
 def owns(path: str) -> bool:
@@ -64,8 +65,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         if not m or m.group(2) in ("page", "upload"):
             return _error(404, "not found")
         ident, verb = m.groups()
-        if verb in ("edit", "remove"):
-            return 200, getattr(center, verb)(ident, req)
+        if verb in ("edit", "remove", "write"):
+            return (202 if verb == "write" else 200), getattr(center, verb)(ident, req)
         return (202 if verb == "check" else 200), getattr(center, verb)(ident)
     return _call(write)
 

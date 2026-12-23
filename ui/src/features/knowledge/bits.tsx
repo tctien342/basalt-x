@@ -7,7 +7,7 @@ import { errorText } from "@/features/models/domain"
 import { usePoll } from "@/lib/usePoll"
 import { stateText, type Overview, type Source, type SourceDetail } from "./domain"
 
-const busy = (s: Source) => s.state !== "idle"
+const busy = (s: Source) => s.state !== "idle" || !!s.writing
 let reading = false         // several readers of one feed: the cadence follows its last answer
 
 export function useOverview() {

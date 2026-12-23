@@ -71,6 +71,7 @@ class Runner:
         self.evaluating: threading.Thread | None = None
         self.evaluating_job: str | None = None
         self.evaluation_cancel = threading.Event()
+        self.guest: str | None = None           # other work of the server with the engine: no job starts meanwhile
         self.halt = threading.Event()
         self.thread = None
         self._recover()
@@ -471,7 +472,7 @@ class Runner:
             if self.evaluating is None or not self.evaluating.is_alive():
                 self._start_evaluation(job)
             return False
-        why = self.why_waits(job)
+        why = self.guest or self.why_waits(job)
         if why:
             if why != job["why"]:
                 self.store.update(ident, why=why)

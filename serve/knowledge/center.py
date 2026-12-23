@@ -1,6 +1,6 @@
 """Knowledge sources that keep themselves up to date: a link (a documentation site, a GitHub folder, one page or file) or a set of
 uploaded files. Each is read again at its interval; only pages whose text changed, came or went make a new version of it.
-`serve/api/knowledge.py` is the HTTP face. No model and no graphics card is used here."""
+`serve/api/knowledge.py` is the HTTP face. The learning text for a pack is `writer.py`'s; nothing else here uses the model."""
 from __future__ import annotations
 
 import os
@@ -12,6 +12,8 @@ from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
+from serve.knowledge.writer import FACTS, FACTS_DEFAULT, Writer
+from serve.knowledge.corpus import LANGUAGES
 from serve.train.manager import Conflict, slug
 from serve.train.store import Invalid
 
@@ -26,18 +28,24 @@ TICK_S = 30.0
 
 
 class KnowledgeCenter:
-    def __init__(self, path: str, clock=time.time, web=Web):
+    def __init__(self, path: str, clock=time.time, web=Web, train=None):
+        """`train`: the TrainCenter whose engine writes the learning text; None: sources only."""
         self.store, self.clock, self.web = Store(path, clock), clock, web
         self.lock = threading.RLock()               # a source's document and its pages change together
         self.wake, self.closed = threading.Event(), threading.Event()
         self.asked: deque[str] = deque()
         self.doing: dict | None = None              # {"id", "done", "total", "cancel"}: the check that runs
         self.thread = threading.Thread(target=self._run, name="knowledge", daemon=True)
+        self.writer = Writer(self.store, train, clock) if train is not None else None
 
     def start(self) -> None:
         self.thread.start()
+        if self.writer:
+            self.writer.start()
 
     def close(self) -> None:
+        if self.writer:
+            self.writer.close()
         self.closed.set()
         self.wake.set()
         if self.doing:
@@ -68,11 +76,13 @@ class KnowledgeCenter:
         return {**{k: doc[k] for k in ("id", "name", "kind", "link", "how", "licence", "commit", "every_h", "pages", "chars", "version", "changed", "note", "created")},
                 "state": "checking" if mine else "waiting" if doc["id"] in self.asked else "idle",
                 "progress": {"done": mine["done"], "total": mine["total"]} if mine else None,
-                "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc)}
+                "last": doc["checks"][0] if doc["checks"] else None, "next": self._next(doc),
+                "learn": doc.get("learn"), "learnt": doc.get("learnt"), "writing": self.writer.state(doc) if self.writer else None}
 
     def overview(self) -> dict:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
-                "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT}}
+                "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT},
+                "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": FACTS_DEFAULT}}
 
     def detail(self, ident: str) -> dict:
         doc = self._source(ident)
@@ -81,7 +91,16 @@ class KnowledgeCenter:
 
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
-        return {"text": self.store.text(ident, sha)}
+        kept = self.store.facts(ident, sha) or {}
+        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "version", "forms")} for f in kept.get("facts", [])],
+                "dropped": kept.get("dropped", 0), "model": kept.get("model")}
+
+    def write(self, ident: str, spec: dict) -> dict:
+        """{"languages", "facts"?, "night"?}: the model here writes the learning text now; "night": again by itself after a change."""
+        if self.writer is None:
+            raise Conflict("this server has no model to write with")
+        self.writer.ask(self._source(ident), spec)
+        return self.summary(self._source(ident))
 
     # -- the operator's verbs --
     def _checked(self, spec: dict, allowed: set) -> dict:
@@ -173,6 +192,8 @@ class KnowledgeCenter:
             self.asked.remove(ident)
         if (doing := self.doing) and doing["id"] == ident:
             doing["cancel"].set()
+        if self.writer:
+            self.writer.stop(ident)
         return self.summary(doc)
 
     def delete(self, ident: str) -> dict:

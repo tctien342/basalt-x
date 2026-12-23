@@ -2,15 +2,25 @@
 import { ago, duration, int } from "@/lib/format"
 
 export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
+export interface Learn { languages: string[]; facts: number; night: boolean }
+export interface Learnt {
+  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Record<"wording" | "sentence" | "free" | "two", number>
+  languages?: string[]; model?: string; seconds?: number; error: string | null
+}
+export interface Writing { done: number; total: number; facts: number; why: string }
+export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
+export interface Fact { fact: string; quote: string; answer: string; version: string; forms: Record<string, Wordings | null> }
+export interface PageText { text: string; facts: Fact[]; dropped: number; model: string | null }
 export interface Source {
   id: string; name: string; kind: "link" | "upload"; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
   state: "idle" | "waiting" | "checking"; progress: { done: number; total: number } | null; last: Check | null; next: number | null
+  learn: Learn | null; learnt: Learnt | null; writing: Writing | null
 }
 export interface PageRow { key: string; title: string; sha: string | null; chars: number | null; fetched: number | null; error: string | null; url: string | null }
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
 export interface SourceDetail extends Source { checks: Check[]; versions: VersionRow[]; page_list: PageRow[] }
-export interface Overview { available: boolean; reason: string | null; sources: Source[]; files?: string[]; upload_mib?: number }
+export interface Overview { available: boolean; reason: string | null; sources: Source[]; files?: string[]; upload_mib?: number; languages?: Record<string, string>; facts?: { min: number; max: number; default: number } }
 export interface Look {
   link: string; kind: string; how: string; name: string; licence: string | null; pages: number | null; limit: number; links: number | null; sample: string[]; same: string | null
 }
@@ -42,6 +52,14 @@ export function nextText(s: Source, now = Date.now() / 1000): string {
   if (s.kind === "upload" || s.state !== "idle") return ""
   if (s.next === null) return "read again only when you ask"
   return s.next <= now + 60 ? "read again in a moment" : `read again in ${duration(s.next - now).replace(/ \d+ s$/, "")}`
+}
+
+/** What the model wrote of it for a pack, or what it does about it now. */
+export function learntText(s: Source): string {
+  if (s.writing) return s.writing.why || `Writing, ${count(s.writing.facts, "fact")} from ${int(s.writing.done)} of ${count(s.writing.total, things(s))}`
+  const l = s.learnt
+  if (!l?.v) return ""
+  return `${count(l.facts ?? 0, "fact")} from ${int(l.pages)} of ${count(l.of ?? 0, things(s))}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
 }
 
 /** What a link holds, before it is added. */

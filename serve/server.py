@@ -620,7 +620,7 @@ def train_of(a, router):
     svc = router.services[0]
     try:
         svc.train = TrainCenter(a.train, svc, lambda: list(router.engines), host=host, port=a.port, key=lambda: a.api_key)
-        svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"))
+        svc.knowledge = KnowledgeCenter(os.path.join(a.train["path"], "knowledge"), train=svc.train)
     except (OSError, ValueError, sqlite3.Error) as exc:
         svc.train = None
         print(tagged("warning", f"training is off: {exc}"), flush=True)

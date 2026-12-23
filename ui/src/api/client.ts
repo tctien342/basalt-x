@@ -185,7 +185,7 @@ export interface Api {
     /** What a link holds; nothing is kept. */
     look(link: string): Promise<unknown>
     create(body: Record<string, unknown>): Promise<unknown>
-    /** edit, check, stop, delete, remove. */
+    /** edit, check, stop, delete, remove, write. */
     act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
     upload(id: string, file: File): Promise<unknown>
   }
