@@ -42,6 +42,7 @@ class Dialect:
     minimal_effort = False                  # the template has a `minimal` level (else minimal is thinking off)
     none_effort = False                     # the template has a `none` level that still opens a short thinking block
     own_xhigh = False                       # the template's xhigh is a level of its own (else a client's xhigh is max)
+    own_part_before = ""                    # the template's text the server's own part of the prompt goes before (its tool comes right after it); "": the old order
     mini_turns = None                       # serve.mini_batch.Turns: the text around a tool result; None: no private helper tools
     max_thinking = False                    # max effort thinks with the engine's wide expert count (`think_wide`) and keeps answer room
     # what the model's template does with a conversation, as llama.cpp's /props `chat_template_caps` names it

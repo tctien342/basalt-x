@@ -388,6 +388,8 @@ class ServiceLoad:
         """Start the engine if unloaded (POST /load and every generation request); may raise GpuBusy."""
         # keeps the idle thread from unloading before this request starts
         self.last_request_at = time.time()
+        if self.warm is not None:
+            self.warm.arrived()
         if self.dream is not None:
             self.dream.arrived()
         if self.gpu_tenant is not None:

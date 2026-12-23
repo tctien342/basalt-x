@@ -489,6 +489,7 @@ class ServiceCore:
         self.force_call_on_reopen = False                # tools offered, no call or answer yet, and the model opens a second thinking block: close it and force a call
         self.mini_tools_helper = False                   # --mini-tools-helper: thinking replies get internal_mini_batch
         self.mini_sandbox = None                         # --mini-tools-python: the python runner (serve/sandbox.py), None = no python item
+        self.warm = None                                 # reads the server's own part of the prompt ahead (serve/warm.py)
         self.dream = None                                # the nightly note tidy-up (serve/dream.py), set with the store
         self.engine_settings = EngineSettings()          # the live settings; the server gives it its overrides file
         self.helper = Helper()                           # who does the small jobs (serve/helper.py); the server gives it its file
