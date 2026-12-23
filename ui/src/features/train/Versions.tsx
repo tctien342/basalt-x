@@ -1,13 +1,14 @@
 /** The versions a job made, and for one of them the test report and what to do with it. */
 import { useState } from "react"
 import { Link, useNavigate } from "react-router"
+import { IconDots } from "@tabler/icons-react"
 import { cn } from "cn"
 
 import { api } from "@/api/client"
 import { Badge } from "@/components/ui/badge"
-import { Button } from "@/components/ui/button"
+import { Button, IconButton } from "@/components/ui/button"
 import { Legend, Meter } from "@/components/ui/meter"
-import { Confirm } from "@/components/ui/overlay"
+import { Confirm, Menu } from "@/components/ui/overlay"
 import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { Segmented } from "@/components/ui/segmented"
 import { toast } from "@/components/ui/toast"
@@ -73,7 +74,7 @@ function One({ job, version, refresh }: { job: JobDetail; version: Version; refr
         {!state && job.adapter && !older ? <Button size="sm" variant="primary" disabled={locked} onClick={() => void publish()}>Update the adapter to this</Button> : null}
         <Button size="sm" disabled={!canSetUp(job.state) || job.state === "preparing"} onClick={() => void navigate(`?step=settings&from=v${v}`)}>Go on from v{v}</Button>
         {!state && older ? <Button size="sm" disabled={locked} onClick={() => setAsking("rollback")}>Roll back to this</Button> : null}
-        {state ? null : <Button size="sm" variant="ghost" disabled={locked} onClick={() => setAsking("delete")}>Delete version</Button>}
+        {state ? null : <Menu trigger={<IconButton label={`More for version ${v}`} size="sm"><IconDots /></IconButton>} items={[{ label: "Delete version", danger: true, disabled: locked, onSelect: () => setAsking("delete") }]} />}
       </div>
       {state === "testing" ? <p className="text-sm text-pretty">It is hidden from clients while it is tested. Next: try it and set it live under <Link to="/models/adapters" className="underline underline-offset-3 hover:text-fg-2">Adapters</Link>.</p> : null}
       {version.trained ? <p className="num text-sm text-fg-2">Trained: {partsText(version.trained.parts)}, with {settingsText(version.trained.config)}.</p> : null}
@@ -156,7 +157,7 @@ function JudgeView({ judge }: { judge: Judge }) {
       <p className="font-medium">Blind judge <span className="num text-sm font-normal text-fg-3">{int(total)} prompts, each pair read in both orders</span></p>
       <Meter total={total} label={parts.map((p) => `${p.label} ${p.value}`).join(", ")} parts={parts} />
       <Legend items={parts.map((p) => ({ label: p.label, className: p.className, value: `${int(p.value)} (${percent(p.value, total)})` }))} />
-      {judge.ci ? <p className="num text-sm text-fg-3">95% interval of the adapter's score: {interval(judge.ci[0])} to {interval(judge.ci[1])}</p> : null}
+      {judge.ci ? <p className="num text-sm text-fg-3">95% interval of the adapter's score: {interval(judge.ci[0])} to {interval(judge.ci[1])}{judge.ci[0] <= 0.5 && judge.ci[1] >= 0.5 ? ". 50% lies within it, so neither better nor worse is proven" : ""}.</p> : null}
     </div>
   )
 }

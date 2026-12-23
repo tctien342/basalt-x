@@ -39,7 +39,7 @@ export interface Ready { blocks: ReadyBlock[]; flows: Flow[] }
 export const BLOCKS_MAX = 20
 
 export const RETURNS: Record<Place["for"] | NonNullable<Place["at"]>, string> = {
-  facts: "Each row is a fact that a model picked from the source. Give it back as it is, change its fact, answer, subject or question, or leave it out. Its line on the page must still bear it out, and it is sorted and checked like the others.",
+  facts: "Each row is a fact that a model picked from the source. Give it back as it is, change its fact, answer, subject or question, or leave it out. Keep its id, by which it is found again. Its line on the page must still bear it out, and it is sorted and checked like the others.",
   pack: "At the end a finished fact has subject and answer, and a question with the subject in it or a sentence as fact. Anything longer has text and, if wanted, title, and a model picks the facts from it.",
   lora: "At the end each row has messages (role and content) or text.",
 }

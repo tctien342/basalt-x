@@ -1,5 +1,6 @@
 """The HTTP API of the scripts that prepare rows (serve/prepare.py), guarded like /v1/train. A place is a query or a body with
 {for: "pack", source | repo, config?, split?} or {for: "lora", job | repo, config?, split?}. With a source `at: "facts"` is the blocks behind the facts that a model picked from it.
+The place of a job with a set of several datasets is all their rows, as chats with the dataset's name in `source`.
 
     GET  /v1/scripts?for=pack&source=ID     {version, text, sha, by, at, last, kept, problem, workers, asks, before}: the draft, `last`: its last try, `before`: the text that a change of the agent's replaced, until the owner writes, `kept`: what the place has now
                                             &rows=1-5: with that many of the place's first rows, cut to be shown

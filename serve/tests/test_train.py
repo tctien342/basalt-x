@@ -515,6 +515,13 @@ class Data(unittest.TestCase):
         read = lambda name: store.read_lines(self.tmp / name)
         return got, read("train.jsonl"), read("eval.jsonl")
 
+    def test_a_gain_that_can_be_chance_is_not_called_proven(self):
+        said = lambda win, tie, loss: evaluate.recommend({"win": win, "tie": tie, "loss": loss, "n": win + tie + loss, "ci": evaluate.interval(win, tie, win + tie + loss)}, [])
+        self.assertRegex(said(24, 11, 5), "^Publish: ")
+        self.assertRegex(said(14, 11, 9), "^Not proven: .* may tell")
+        self.assertRegex(said(9, 11, 14), "^Not proven: .* Do not publish")
+        self.assertRegex(said(5, 11, 24), "^Do not publish: ")
+
     def test_bad_rows_are_dropped_and_counted_and_the_split_does_not_leak(self):
         def chat(q, a, **extra):
             return {"messages": [{"role": "user", "content": q}, {"role": "assistant", "content": a}], **extra}
