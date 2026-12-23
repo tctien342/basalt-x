@@ -187,15 +187,23 @@ class Store:
         with self.lock, closing(self._db()) as db, db:
             db.execute("INSERT OR REPLACE INTO meta (key, value) VALUES (?, ?)", (key, json.dumps(value)))
 
+    def line(self) -> list[dict]:
+        """The jobs that wait or are at work, in their order: one that was paused keeps its place among the queued."""
+        with self.lock:
+            jobs = {j["id"]: j for j in self.jobs() if j["state"] in ACTIVE or j["state"] in ("queued", "paused") and j["hold"] != "user"}
+            order = [i for i in self.meta("order", []) if i in jobs]
+        rest = [i for i in jobs if i not in order]
+        return [jobs[i] for i in (*(i for i in rest if jobs[i]["state"] != "queued"), *order, *(i for i in rest if jobs[i]["state"] == "queued"))]
+
     def queue(self) -> list[str]:
         """The ids of the queued jobs in their order."""
-        with self.lock:
-            queued = [j["id"] for j in self.jobs() if j["state"] == "queued"]
-            order = [i for i in self.meta("order", []) if i in queued]
-        return order + [i for i in queued if i not in order]
+        return [j["id"] for j in self.line() if j["state"] == "queued"]
 
     def set_order(self, order: list[str]) -> None:
-        self.set_meta("order", order)
+        """`order` for the jobs in it; the others of the line stay where they are."""
+        with self.lock:
+            given = iter(order)
+            self.set_meta("order", [next(given) if j["id"] in order else j["id"] for j in self.line()])
 
     def queue_settings(self) -> dict:
         return {**DEFAULT_QUEUE, **self.meta("queue", {})}

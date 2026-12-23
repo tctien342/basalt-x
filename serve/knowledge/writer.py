@@ -142,6 +142,7 @@ class Writer:
     # -- whose turn --
     def _run(self) -> None:
         while not self.closed.is_set():
+            self._retrain()
             ident, asap = (self.asked[0], True) if self.asked else (self._due(), False)
             if ident is None:
                 self.wake.wait(TICK_S)
@@ -152,6 +153,20 @@ class Writer:
             except Exception as exc:                # one bad source must not end the others' turns
                 print(f"[server] knowledge: {ident}: writing: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
                 self.store.update(ident, learnt={**((self.store.get(ident) or {}).get("learnt") or {}), "error": str(exc)[:300], "tried": self.clock()})
+
+    def _retrain(self) -> None:
+        """The packs of what the night wrote anew, into the night queue; one whose training has begun takes the new text after it."""
+        for doc in self.store.sources():
+            if not doc.get("pack_due") or doc.get("retrain") and not self.train.pack_waits(doc["id"]):
+                continue
+            try:
+                if doc.get("retrain") and (got := self.pack_rows(doc["id"]))["train"]:
+                    self.train.create_pack(doc["id"], doc["name"], got, "queue", changed=True)
+            except Conflict:                        # its training began just now
+                continue
+            except Exception as exc:                # said in the journal; the owner can still train it
+                print(f"[server] knowledge: {doc['id']}: its pack was not queued: {type(exc).__name__}: {str(exc)[:160]}", flush=True)
+            self.store.update(doc["id"], pack_due=False)
 
     def _due(self) -> str | None:
         """By night: a source whose newest version has no learning text yet."""
@@ -397,7 +412,7 @@ class Writer:
                 left[f["page"], f["section"]] = left.get((f["page"], f["section"]), 0) + 1
             self.store.put_plan(ident, {"v": v, "names": sorted({f["subject"] for f in choice["in"]}, key=str.lower), "left": [{"page": pages[sha]["title"] or pages[sha]["key"], "sha": sha, "section": " > ".join(parts[sha][n]["path"][1:]), "n": n, "facts": c} for (sha, n), c in left.items()]})
             facts = [f for k in kept.values() for f in k["facts"]]
-            self.store.update(ident, learnt={
+            self.store.update(ident, **({"pack_due": True} if used and not asap else {}), learnt={
                 "v": v, "at": self.clock(), "facts": len(used), "pages": len({f["page"] for f in choice["in"]}), "of": len(pages), "rows": len(train), "test": {k: sum(t["kind"] == k for t in test) for k in cp.KINDS}, "languages": languages,
                 "found": len(facts), "known": len(choice["known"]), "left": len(choice["left"]), "same": len(choice["same"]), "weak": len(choice["weak"]), "against": len(choice["against"]), "out": len(facts) - len(alive()), "unread": doing.get("unread", 0),
                 "subject": subject, "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "no fact was found that its page bears out and the model does not know"})

@@ -408,12 +408,10 @@ class Runner:
     # -- the schedule --
     def next_job(self) -> dict | None:
         """The running job, else the one whose turn it is: "start now" ones first, the queue's inside the window."""
-        jobs = {j["id"]: j for j in self.store.jobs()}
-        for job in jobs.values():
+        pool = self.store.line()
+        for job in pool:
             if job["state"] in st.ACTIVE:
                 return job
-        pool = [j for j in jobs.values() if j["state"] == "paused" and j["hold"] != "user"]
-        pool += [jobs[i] for i in self.store.queue() if i in jobs]
         now = next((j for j in pool if j["mode"] == "now"), None)
         return now or (pool[0] if pool and self.window_open() else None)
 

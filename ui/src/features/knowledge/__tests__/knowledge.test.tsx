@@ -54,7 +54,34 @@ describe("training a pack", () => {
     for (const part of ["40, each found by its own name", "12 more are left out", "has not been measured here", "The engine is off", "switched off everywhere"]) expect(says).toContain(part)
     expect(writes).toEqual([])
     await click(button("Start training"))
-    expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources/next/train"])
+    expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/train", body: { night: false } }])
+  })
+  it("puts it into the night queue, and says when that is", async () => {
+    const night = { start: "23:00", end: "07:00", tz: "Asia/Ho_Chi_Minh", enabled: false }
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: null, why: null, night } })])
+    await click(await screen.findByRole("button", { name: "Train a pack" }))
+    expect(screen.getByRole("dialog").textContent).toContain("Between 23:00 and 07:00 (Asia/Ho_Chi_Minh), before the adapters.")
+    expect(screen.getByRole("dialog").textContent).toContain("The night queue is off at the moment")
+    await click(button("Tonight"))
+    expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/train", body: { night: true } }])
+    cleanup()
+    open("/models/knowledge/next", [source({ learnt, pack: { seconds: null, job: { id: "t1", state: "queued", mode: "night" }, why: null, night } })])
+    expect((await screen.findByText(/Its pack is in the night queue/)).textContent).toContain("show the training")
+  })
+  it("trains it again by night only when the owner says so", async () => {
+    const learn = { languages: ["en"], facts: 40, night: true, subject: "Next.js" }, pack = { seconds: null, job: null, why: null }
+    open("/models/knowledge/next", [source({ learn, learnt, pack, retrain: false })])
+    const turn = await screen.findByRole("switch", { name: "Train the pack again when its text changed" })
+    expect(turn.getAttribute("aria-checked")).toBe("false")
+    await click(turn)
+    expect(writes).toEqual([{ path: "/v1/knowledge/sources/next/edit", body: { retrain: true } }])
+    cleanup()
+    open("/models/knowledge/next", [source({ learn: { ...learn, night: false }, learnt, pack, retrain: true })])
+    expect(await screen.findByText(/nothing starts by itself/)).toBeDefined()
+    cleanup()
+    open("/models/knowledge/next", [source({ learn, learnt, pack })])                       // an older server
+    await screen.findByRole("button", { name: "Train a pack" })
+    expect(screen.queryByRole("switch")).toBeNull()
   })
   it("does not promise the number of a text written before weak names were left out", async () => {
     open("/models/knowledge/next", [source({ learnt: { ...learnt, weak: undefined }, pack: { seconds: null, job: null, why: null } })])

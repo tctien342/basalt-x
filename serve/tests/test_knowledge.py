@@ -1,5 +1,6 @@
 """Knowledge sources (serve/knowledge) against sites that live in memory: what may be read, what a page's text is, which pages
 belong to a link, and what a second check does."""
+import datetime as dt
 import gzip
 import json
 import os
@@ -1048,16 +1049,17 @@ class PackJob(Written):
         packs = test_ple_packs.Library()
         packs.setUp()
         self.addCleanup(packs.doCleanups)
-        self.packs, self.svc.lora_library, self.svc.knowledge = packs.packs, packs.lib, self.know
+        self.packs, self.packs_file, self.svc.lora_library, self.svc.knowledge = packs.packs, packs.file, packs.lib, self.know
         self.fake = {"pack": str(packs.file([1, 2, 3], 1)), "step_s": 0.01}
         self.know.write(self.ident, {"languages": ["en"], "facts": 10})
         self.text = self.written()
 
     def test_a_pack_is_trained_and_kept_off(self):
-        self.assertEqual(self.know.detail(self.ident)["pack"], {"seconds": None, "job": None, "why": None})
+        self.assertEqual({k: v for k, v in self.know.detail(self.ident)["pack"].items() if k != "night"}, {"seconds": None, "job": None, "why": None})
         status, job = self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})
         self.assertEqual((status, job["pack"]), (202, True), job)
-        self.assertEqual(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[0], 409)        # one at a time
+        self.assertIn(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {})[0], (202, 409))        # it still waits, or it has begun:
+        self.assertEqual(len(self.center.store.jobs()), 1)                                                          # one at a time
         self.wait_state(job["id"], "done")
         folder = self.center.store.folder(job["id"])
         told = json.loads((folder / "job.json").read_text())
@@ -1073,8 +1075,92 @@ class PackJob(Written):
         self.assertEqual(self.request("POST", f"/v1/train/jobs/{job['id']}/versions/1/publish", {})[0], 202)          # once more: it is there already
         self.assertEqual(len(self.packs.lib.registry()["ple_packs"][self.ident]["versions"]), 1)
         self.assertEqual(self.request("GET", f"/v1/train/jobs/{job['id']}")[1]["plan"], None)
-        self.assertEqual([self.request("POST", f"/v1/train/jobs/{job['id']}/{verb}", body)[0] for verb, body in (("edit", {"config": {"lr": 1e-3}}), ("data", {}), ("testset", {"count": 3}), ("duplicate", {}), ("queue", {}))], [409] * 5)
+        self.assertEqual([self.request("POST", f"/v1/train/jobs/{job['id']}/{verb}", body)[0] for verb, body in (("edit", {"config": {"lr": 1e-3}}), ("data", {}), ("testset", {"count": 3}), ("duplicate", {}))], [409] * 4)
         self.assertEqual(self.know.detail(self.ident)["pack"]["job"]["id"], job["id"])
+        self.assertEqual(self.request("POST", "/v1/ple/aliases/set", {"alias": "fam-multi", "packs": [{"id": self.ident, "on": True}]})[0], 200)
+        shutil.copy(self.packs_file([4, 5], 2), folder / "versions" / "v1" / "pack.plepatch")                                   # another night's version
+        self.center._keep_pack(self.get(job["id"]), 2, folder / "versions" / "v1")
+        entry = self.packs.lib.registry()["ple_packs"][self.ident]
+        self.assertEqual((entry["version"], [v["version"] for v in entry["versions"]]), ("v1", ["v1", "v2"]))                   # the alias keeps what it reads
+
+    def clock_at(self, hhmm):
+        self.center.runner.clock, self.center.runner.last_user = (lambda: dt.datetime.fromisoformat(f"2026-12-23T{self.hhmm}+07:00").timestamp()), 0
+        self.hhmm = hhmm
+
+    def test_tonight_waits_for_the_window_and_its_end_pauses(self):
+        self.fake["step_s"] = 0.3
+        self.clock_at("12:00")
+        self.center.queue({"window": {"idle_min": 0}})
+        self.assertEqual(self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {"night": "yes"})[0], 400)
+        status, job = self.request("POST", f"/v1/knowledge/sources/{self.ident}/train", {"night": True})
+        self.assertEqual((status, job["state"], job["mode"], self.know.detail(self.ident)["pack"]["night"]["start"]), (202, "queued", "night", "23:00"))
+        time.sleep(0.3)
+        self.assertEqual(self.get(job["id"])["state"], "queued")
+        self.hhmm = "23:30"
+        self.wait_step(job["id"])
+        self.hhmm = "07:00"
+        self.assertEqual(self.wait_state(job["id"], "paused")["hold"], "window")
+        self.hhmm = "23:10"                                                                    # the next night
+        self.wait_state(job["id"], "done")
+        self.assertIn(self.ident, self.packs.lib.registry()["ple_packs"])
+
+    def test_text_written_by_night_trains_the_pack_again(self):
+        jobs = lambda: [j for j in self.center.store.jobs()]
+        night = lambda: (self.know.store.update(self.ident, pack_due=True), self.know.writer._retrain())       # what `write` leaves behind when it was the night's
+        self.clock_at("12:00")
+        self.assertEqual((self.know.detail(self.ident)["retrain"], self.know.store.get(self.ident).get("pack_due")), (False, None))        # written by a click
+        night()
+        self.assertEqual((jobs(), self.know.store.get(self.ident)["pack_due"]), ([], False))       # off by default
+        self.assertEqual(self.request("POST", f"/v1/knowledge/sources/{self.ident}/edit", {"retrain": 1})[0], 400)
+        self.assertTrue(self.request("POST", f"/v1/knowledge/sources/{self.ident}/edit", {"retrain": True})[1]["retrain"])
+        night()
+        self.assertEqual([(j["state"], j["mode"]) for j in jobs()], [("queued", "night")])
+        night()
+        self.assertEqual(len(jobs()), 1)                                                        # the same rows
+        real, first = self.know.writer.pack_rows, jobs()[0]
+        less = lambda ident: {**(got := real(ident)), "train": got["train"][:-1]}
+        with mock.patch.object(self.know.writer, "pack_rows", side_effect=less):
+            night()                                                                             # other rows, and it still waits: the job takes them
+            self.assertEqual([(j["id"], j["data"]["train"]) for j in jobs()], [(first["id"], first["data"]["train"] - 1)])
+            self.center.store.update(first["id"], state="running")
+        night()                                                                                 # at work: later
+        self.assertEqual((len(jobs()), self.know.store.get(self.ident)["pack_due"]), (1, True))
+        self.center.store.update(first["id"], state="done")
+        self.know.writer._retrain()
+        self.assertEqual([(j["state"], j["mode"]) for j in jobs()], [("done", "night"), ("queued", "night")])
+
+    def test_only_the_night_s_writing_asks_for_it(self):
+        self.know.writer.write(self.ident, True)
+        self.assertFalse(self.know.store.get(self.ident).get("pack_due"))
+        with mock.patch.object(self.know.writer, "_why_not", return_value=None), mock.patch.object(self.center.runner, "window_open", return_value=True):
+            self.know.writer.write(self.ident, False)
+        self.assertTrue(self.know.store.get(self.ident)["pack_due"])
+
+    def test_by_night_packs_go_before_adapters_until_the_owner_moves_them(self):
+        self.clock_at("12:00")
+        make = lambda pack: self.center.store.create("x", "", {"source": "knowledge", "of": "s", "train": 1} if pack else {"train": 1}, {"targets": ["ple_rows"]} if pack else {})["id"]
+        a, b, p, q, r, now = (make(x) for x in (0, 0, 1, 1, 1, 0))
+        for i in (a, b, p, q, r, now):
+            self.center.store.update(i, state="ready")
+        turn = lambda: self.center.runner.next_job()
+        with mock.patch.object(self.center, "_checked"), mock.patch.object(self.center.runner, "tick"):
+            for i in (a, p, b, q):
+                self.center.act(i, "queue")
+            self.assertEqual(self.center.store.queue(), [p, q, a, b])
+            self.assertIsNone(turn())
+            self.center.act(now, "start")
+            self.assertEqual((self.center.store.queue()[0], turn()["id"]), (now, now))         # by day too
+            self.center.store.update(now, state="done")
+            self.hhmm = "23:30"
+            self.center.queue({"order": [a, p, q, b]})                                          # by hand
+            self.assertEqual(turn()["id"], a)
+            self.center.store.update(a, state="paused", hold="engine")                          # a request came: it keeps its place
+            self.center.act(r, "queue")
+            self.assertEqual((turn()["id"], self.center.store.queue()), (a, [p, q, r, b]))
+            self.center.queue({"order": [q, p, r, b]})
+            self.assertEqual([j["id"] for j in self.center.store.line()], [a, q, p, r, b])
+            self.center.store.update(a, state="pausing", hold="user")                           # still at work: nothing else starts
+            self.assertEqual(turn()["id"], a)
 
     def test_short_and_common_names_are_weak(self):
         texts = {f"p{i}": f"# Page {i}\n\nA line about the app router config here." + (" Only this page has the cache life profile." if i == 3 else "") for i in range(40)}

@@ -9,7 +9,7 @@ without `/v1/knowledge` gets an empty state. *Train a pack* on a source makes a 
 - `List.tsx` the sources, `Source.tsx` one of them: pages, interval, versions.
 - Which model writes and which checks is chosen on the Engine page (`features/engine/helper-panel.tsx`); the list says who it is (`WhoDoes`).
 - `Learning.tsx`: the learning text and who wrote it (languages, how many facts, again by night), a page's facts with their quotes, and *Train a pack*: how many facts, how long
-  (or that it was never measured) and what the engine does meanwhile are said before it starts.
+  (or that it was never measured) and what the engine does meanwhile are said before it starts, at once or tonight; the switch beside it (`retrain`) lets the night train it again after its text changed.
 - `FactList.tsx`: all facts by what becomes of them (in the pack, to look at, weak name, did not fit, known, repeated, dropped), each with its line and link; pin, edit, drop, or say that a doubtful one holds.
 - `packData.ts`, `Packs.tsx`: the packs (`/v1/ple`, `?alias=` and `?pack=` in the route): on or off and a strength per alias, saved when the slider is let go; the rows
   that packs share and which one is stronger; versions with their tests, one click to another one; the names that wake a pack, read from its source as long as that still has the text the pack was taught (an imported pack carries none); import; below them what training a pack does while somebody chats (`features/train/Beside.tsx`). Nothing is shown when the engine takes no packs.
