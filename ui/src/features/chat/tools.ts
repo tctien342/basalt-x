@@ -6,7 +6,7 @@ import { before, change, check } from "@/lib/engineSettings"
 import { int } from "@/lib/format"
 import { getSessionKey } from "@/lib/storage"
 import { flatConfig, originText, partsText, planText, settingsText, sourceDetail, type Plan, type SetSource, type TrainConfig } from "@/features/train/domain"
-import { learntText, nextText, stateText, type Overview, type Source } from "@/features/knowledge/domain"
+import { authorText, learntText, nextText, stateText, type EndpointLook, type Overview, type Source } from "@/features/knowledge/domain"
 import { onFor, packName, rowsOf, sharedText, usual, type AliasPack, type PacksData, type Shared } from "@/features/knowledge/packData"
 import { downloadSize, inspectHub, isRepo, mib, repoOf, searchHub } from "./hub"
 
@@ -234,7 +234,11 @@ export const TOOLS = [
     every_h: { type: "integer", minimum: 0, maximum: 720, description: "hours between two readings, default 24; 0 = only when asked" },
   }, ["link"]),
   fn("check_knowledge_source", "Read a knowledge source again now, at once: only what changed is taken over. Returns before it ends; list_knowledge says what it found.", { id: S("source id, as list_knowledge names it") }, ["id"]),
-  fn("write_learning_text", "Ask the user to approve that the model on this server writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
+  fn("set_text_author", "Ask the user to approve which model writes or checks the learning text of all sources: the engine here (leave out url and model) or an OpenAI-compatible server of the user, " +
+    "to which the text of the pages is then sent. Only an address the user gave. A key is never taken here: the user types it on the Knowledge page. list_knowledge shows both as models. Models by Anthropic are refused.", {
+    role: { type: "string", enum: ["writer", "checker"] }, url: S("address, such as http://192.168.1.20:8080"), model: S("its model; may be left out when it has one"),
+  }, ["role"]),
+  fn("write_learning_text", "Ask the user to approve that the writer that is set (list_knowledge, models; the engine here by default) writes the learning text of a source: facts with their quotes, put into sentences and questions, " +
     "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
     id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes, such as en or vi; what is learned in one is hardly known in another" },
     facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, spread over the pages; default 300, more has not been shown to work" },
@@ -878,7 +882,7 @@ async function sources(signal?: AbortSignal): Promise<Overview | Obj> {
 }
 const listKnowledge: Run = async (_a, { signal }) => {
   const d = await sources(signal)
-  return "sources" in d ? fit({ sources: cut((d as Overview).sources.map(sourceSlim)), languages: (d as Overview).languages }) : d
+  return "sources" in d ? fit({ sources: cut((d as Overview).sources.map(sourceSlim)), languages: (d as Overview).languages, models: (d as Overview).models }) : d
 }
 /** The card comes before anything is asked of the link: a request alone can carry something out. */
 const addKnowledgeSource: Run = async (a, { signal, approve }) => {
@@ -903,6 +907,26 @@ const checkKnowledgeSource: Run = async (a, { signal }) => {
   const r = await http(url.knowledge.act(String(a.id), "check"), {}, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : bad(r)
 }
+const setTextAuthor: Run = async (a, { signal, approve }) => {
+  const role = a.role === "writer" || a.role === "checker" ? a.role : null, address = typeof a.url === "string" ? a.url.trim() : ""
+  if (!role) return { error: "role: writer or checker" }
+  if (a.model && !address) return { error: "url: the address of the server that has this model" }
+  if (address && !/^https?:\/\/[^\s@]+$/.test(address)) return { error: "url: an address such as http://192.168.1.20:8080, without a key" }
+  const does = role === "writer" ? "write" : "check", wanted: Obj = { url: address, ...(a.model ? { model: a.model } : {}) }
+  if (!(await approve({ what: address ? `Let ${a.model ? `${String(a.model)} at ` : ""}${address} ${does} the learning text of all sources.` : `Let the engine here ${does} the learning text of all sources.`,
+    path: url.knowledge.models(""), body: { [role]: address ? wanted : null }, details: address ? ["The text of your pages and uploaded files is sent to this address", "While it is away the writing waits"] : ["Nothing more is sent to another server"] }))) return DECLINED
+  let spec: Obj | null = null
+  if (address) {
+    const r = await http(url.knowledge.models("look"), { url: address }, signal)
+    if (!r.ok) return r.status === 404 ? NO_KNOWLEDGE : badFields(r)
+    const look = r.data as EndpointLook, free = look.models.filter((m) => !m.refused).map((m) => m.id), model = a.model ?? (free.length === 1 ? free[0] : undefined)
+    if (!model) return { error: "model: say which one", models: free }
+    spec = { url: look.url, model, calls: look.calls, thinking: look.thinking, temperature: look.temperature }
+  }
+  const r = await http(url.knowledge.models(""), { [role]: spec }, signal)
+  return r.ok ? { ok: true, models: r.data } : badFields(r)
+}
+
 const writeLearningText: Run = async (a, { signal, approve }) => {
   const d = await sources(signal)
   if (!("sources" in d)) return d
@@ -911,7 +935,7 @@ const writeLearningText: Run = async (a, { signal, approve }) => {
   const languages = list(a.languages).map(String), wrong = languages.filter((x) => !(x in names))
   if (!languages.length || wrong.length) return { error: `languages: some of ${Object.keys(names).join(", ")}` }
   const facts = a.facts ?? (d as Overview).facts?.default ?? 300, subject = String(a.subject ?? s.learn?.subject ?? s.subject), body = { languages, facts, night: s.learn?.night ?? true, subject }
-  if (!(await approve({ what: `Write the learning text of ${s.name} with the model on this server.`, path: url.knowledge.act(s.id, "write"), body,
+  if (!(await approve({ what: `Write the learning text of ${s.name} with ${(d as Overview).models?.writer ? authorText((d as Overview).models!.writer) : "the model on this server"}.`, path: url.knowledge.act(s.id, "write"), body,
     details: [`At most ${String(facts)} facts from ${s.pages} pages, in ${languages.map((x) => names[x]).join(" and ")}`, `The sentences call it ${subject}`, "Your requests go first; nothing is trained", ...(body.night ? ["Written again at night when the source changes"] : [])] }))) return DECLINED
   const r = await http(url.knowledge.act(s.id, "write"), body, signal)
   return r.ok ? { ok: true, ...sourceSlim(r.data as Source) } : badFields(r)
@@ -946,7 +970,7 @@ const setAliasPacks: Run = async (a, { signal, approve }) => {
 
 const RUN: Record<string, Run> = {
   list_knowledge_packs: listPacks, set_alias_packs: setAliasPacks,
-  list_knowledge: listKnowledge, add_knowledge_source: addKnowledgeSource, check_knowledge_source: checkKnowledgeSource, write_learning_text: writeLearningText,
+  list_knowledge: listKnowledge, add_knowledge_source: addKnowledgeSource, check_knowledge_source: checkKnowledgeSource, write_learning_text: writeLearningText, set_text_author: setTextAuthor,
   get_stats: getStats, notes_list: notesList, note_read: noteRead,
   note_create: noteWrite("/notes/create", ["category", "title", "text", "kind", "tags"]),
   note_edit: noteWrite("/notes/edit", ["id", "title", "text", "kind", "category", "tags"]),

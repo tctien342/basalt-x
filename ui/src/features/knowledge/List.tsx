@@ -8,6 +8,7 @@ import { Empty, ErrorNote, Panel, Skeleton } from "@/components/ui/panel"
 import { errorText, isMissing } from "@/features/models/domain"
 import { ago } from "@/lib/format"
 import { SourceState, useDo, useOverview } from "./bits"
+import { Authors } from "./Authors"
 import { Packs } from "./Packs"
 import { count, foundText, nextText, things, type Source } from "./domain"
 
@@ -31,6 +32,7 @@ export function KnowledgeList() {
           </Empty>
         </Panel>
       )}
+      <Authors models={data.models} refresh={feed.refresh} />
       <Packs />
     </div>
   )

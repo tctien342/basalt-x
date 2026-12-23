@@ -5,12 +5,20 @@ export interface Check { at: number; ok: boolean; error?: string; new?: number; 
 export interface Learn { languages: string[]; facts: number; night: boolean; subject: string }
 export interface Learnt {
   v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two", number>>
-  languages?: string[]; subject?: string; model?: string; seconds?: number; error: string | null
+  languages?: string[]; subject?: string; by?: By; seconds?: number; error: string | null
+  /** Replies of the writer or checker that were empty or cut. */
+  cut?: { replies: number; last: string } | null
 }
+/** Which model wrote and which checked: `at` is "this engine" or the endpoint's host. */
+export type AuthorRole = "writer" | "checker"
+export type By = Record<AuthorRole, { model: string; at: string }> & { date?: number }
+export interface Author { url: string; model: string; calls: number; key: boolean; public: boolean; thinking: boolean | null; temperature: number | null }
+export interface EndpointLook { url: string; models: { id: string; owner: string; refused: boolean }[]; slots: number | null; calls: number; public: boolean; thinking: boolean | null; temperature: number | null }
+export interface EndpointTry { page: string; seconds: number; tok_s: number; facts: number; held: number; problems: string[] }
 export interface Writing { step: "facts" | "wordings"; done: number; total: number; facts: number; why: string }
 export interface Wordings { answer: string; statements: string[]; questions: string[]; chat: [string, string] | null; free: string[] }
-export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; forms: Record<string, Wordings | null> }
-export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[]; model: string | null }
+export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; forms: Record<string, Wordings | null> }
+export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[] }
 export interface Source {
   id: string; name: string; kind: "link" | "upload"; link: string | null; how: string; licence: string | null; commit: string | null
   every_h: number; pages: number; chars: number; version: number; changed: number | null; note: string; created: number
@@ -21,7 +29,10 @@ export interface Source {
 export interface PageRow { key: string; title: string; sha: string | null; chars: number | null; fetched: number | null; error: string | null; url: string | null }
 export interface VersionRow { v: number; at: number; pages: number; commit: string | null; new: number; changed: number; removed: number }
 export interface SourceDetail extends Source { checks: Check[]; versions: VersionRow[]; page_list: PageRow[] }
-export interface Overview { available: boolean; reason: string | null; sources: Source[]; files?: string[]; upload_mib?: number; languages?: Record<string, string>; facts?: { min: number; max: number; default: number } }
+export interface Overview { available: boolean; reason: string | null; sources: Source[]; files?: string[]; upload_mib?: number; languages?: Record<string, string>; facts?: { min: number; max: number; default: number }
+  /** null for a role: this engine. Not sent by an older server. */
+  models?: Record<AuthorRole, Author | null> | null
+}
 export interface Look {
   link: string; kind: string; how: string; name: string; licence: string | null; pages: number | null; limit: number; links: number | null; sample: string[]; same: string | null
 }
@@ -62,6 +73,21 @@ export function learntText(s: Source): string {
   const l = s.learnt
   if (!l?.v) return ""
   return `${count(l.facts ?? 0, "fact")} from ${int(l.pages)} of ${count(l.of ?? 0, things(s))}${l.v !== s.version ? `, written for version ${l.v}` : ""}`
+}
+
+export const authorText = (a: Author | null) => (a ? `${a.model} at ${a.url.replace(/^https?:\/\//, "").replace(/\/v1$/, "")}` : "This engine")
+
+/** "gemma at 192.168.1.20:8080, checked by qwen at this engine". */
+export function byText(by: By): string {
+  const { writer: w, checker: c } = by
+  return `${w.model} at ${w.at}${w.model === c.model && w.at === c.at ? "" : `, checked by ${c.model} at ${c.at}`}`
+}
+
+/** What an endpoint made of one page. */
+export function tryText(t: EndpointTry): string {
+  const speed = t.tok_s ? `, ${int(t.tok_s)} tokens a second` : ""
+  const found = t.facts ? `${int(t.held)} of ${count(t.facts, "fact")} have their answer in the line they name.` : "No usable fact."
+  return `"${t.page}" in ${t.seconds} s${speed}. ${found}${t.problems.length ? ` Not usable: ${t.problems.join("; ")}.` : ""}`
 }
 
 /** What a link holds, before it is added. */

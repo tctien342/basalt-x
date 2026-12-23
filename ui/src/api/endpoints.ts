@@ -128,6 +128,7 @@ export const url = {
   knowledge: {
     overview: () => "/v1/knowledge",
     look: () => "/v1/knowledge/look",
+    models: (verb: "" | "look" | "try") => `/v1/knowledge/models${verb && `/${verb}`}`,
     sources: () => "/v1/knowledge/sources",
     source: (id: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}`,
     act: (id: string, verb: string) => `/v1/knowledge/sources/${encodeURIComponent(id)}/${verb}`,

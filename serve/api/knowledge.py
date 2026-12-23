@@ -3,7 +3,11 @@ Service and return (status, JSON).
 
     GET  /v1/knowledge                              {available, reason, sources, files, upload_mib, every_h}
     GET  /v1/knowledge/sources/<id>                 the source: summary, checks, versions, page_list
-    GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped, model}: what was read of a page, and what was written from it
+    GET  /v1/knowledge/sources/<id>/page?sha=H      {text, facts, dropped}: what was read of a page, and what was written from it
+    POST /v1/knowledge/models                       {writer?, checker?}: each null (the engine here) or {url, model, calls?, key?, thinking?, temperature?} -> the two
+                                                    as shown, `key` only as true or false. In GET /v1/knowledge as `models`
+    POST /v1/knowledge/models/look                  {url, key?} -> {url, models: [{id, owner, refused}], slots, calls, public, thinking, temperature}
+    POST /v1/knowledge/models/try                   {url, model, key?, thinking?, temperature?} -> one page: {page, seconds, tok_s, facts, held, problems}
     POST /v1/knowledge/look                         {link}: what is behind it; nothing is kept
     POST /v1/knowledge/sources                      {link, name?, every_h?} (read at once) | {name} (for uploads)
     POST /v1/knowledge/sources/<id>/edit            {name?, every_h?}
@@ -22,6 +26,7 @@ from serve.api.train import OFF, _call, _error
 
 PREFIX = "/v1/knowledge"
 OWN_WHAT = "knowledge sources can be changed"
+MODELS = {PREFIX + "/models": "models", PREFIX + "/models/look": "models_look", PREFIX + "/models/try": "models_try"}
 SOURCE = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)")
 ACTION = re.compile(r"/v1/knowledge/sources/([a-z0-9-]+)/(page|edit|check|stop|delete|remove|upload|write)")
 
@@ -57,6 +62,8 @@ def post(svc, path: str, req: dict) -> tuple[int, dict]:
         return _error(404, OFF)
 
     def write():
+        if path in MODELS:
+            return 200, getattr(center, MODELS[path])(req)
         if path == PREFIX + "/look":
             return 200, center.look(req)
         if path == PREFIX + "/sources":

@@ -10,9 +10,11 @@ from collections import deque
 
 from serve.knowledge import listing as ls
 from serve.knowledge import pages as pg
+from serve.knowledge.models import Unusable
 from serve.knowledge.store import SOURCE_ID, Store
 from serve.knowledge.web import Web, WebError, clean_url
 from serve.knowledge.writer import FACTS, FACTS_DEFAULT, Writer
+from serve.knowledge import corpus
 from serve.knowledge.corpus import LANGUAGES
 from serve.train.manager import Conflict, slug
 from serve.train.store import Invalid
@@ -25,6 +27,7 @@ SOURCE_CHARS = 64 << 20             # text of one source
 CHECKS_KEPT = 20
 CHECK_S, LOOK_S = 3600.0, 45.0
 TICK_S = 30.0
+TRY_CHARS, TRY_FACTS = 8000, 6      # the page an endpoint is tried with, and what is asked of it
 
 
 class KnowledgeCenter:
@@ -82,7 +85,8 @@ class KnowledgeCenter:
     def overview(self) -> dict:
         return {"available": True, "reason": None, "sources": [self.summary(d) for d in reversed(self.store.sources())],
                 "files": [k for k in pg.KINDS if k != ".pdf" or pg.reads_pdf()], "upload_mib": UPLOAD_MAX >> 20, "every_h": {"min": EVERY_H[0], "max": EVERY_H[1], "default": EVERY_DEFAULT},
-                "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": FACTS_DEFAULT}}
+                "languages": LANGUAGES if self.writer else {}, "facts": {"min": FACTS[0], "max": FACTS[1], "default": FACTS_DEFAULT},
+                "models": self.writer.models.shown() if self.writer else None}
 
     def detail(self, ident: str) -> dict:
         doc = self._source(ident)
@@ -92,8 +96,8 @@ class KnowledgeCenter:
     def page(self, ident: str, sha: str) -> dict:
         self._source(ident)
         kept = self.store.facts(ident, sha) or {}
-        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "version", "forms")} for f in kept.get("facts", [])],
-                "dropped": kept.get("dropped", []), "model": kept.get("model")}
+        return {"text": self.store.text(ident, sha), "facts": [{k: f[k] for k in ("fact", "quote", "answer", "old", "version", "by", "forms")} for f in kept.get("facts", [])],
+                "dropped": kept.get("dropped", [])}
 
     def write(self, ident: str, spec: dict) -> dict:
         """{"languages", "facts"?, "night"?, "subject"?}: the model here writes the learning text now; "night": again by itself after a change."""
@@ -102,6 +106,39 @@ class KnowledgeCenter:
         doc = self._source(ident)
         self.writer.ask({"subject": self.summary(doc)["subject"], **doc}, spec)
         return self.summary(self._source(ident))
+
+    # -- who writes and who checks --
+    def _models(self):
+        if self.writer is None:
+            raise Conflict("this server has no model to write with")
+        return self.writer.models
+
+    def models(self, spec: dict) -> dict:
+        """{"writer"?: {url, model, calls?, key?, thinking?, temperature?} or null, "checker"?: ...}: from the next writing on."""
+        return self._models().save(spec)
+
+    def models_look(self, spec: dict) -> dict:
+        return self._models().look(spec)
+
+    def models_try(self, spec: dict) -> dict:
+        """One page of a source for an endpoint that need not be saved: how fast it is and how many of its facts hold against the page."""
+        e = self._models().checked(spec)
+        pages = [(doc, p) for doc in self.store.sources() for p in self.store.pages(doc["id"]).values() if p["sha"]]
+        if not pages:
+            raise Conflict("add a source first: the test takes one of its pages")
+        doc, page = min(pages, key=lambda x: abs(x[1]["chars"] - TRY_CHARS))
+        used, began = [], time.monotonic()
+
+        def ask(prompt, schema, temperature, max_tokens) -> str:
+            used.append(e([{"role": "user", "content": prompt}], threading.Event(), max_tokens=max_tokens, temperature=temperature, schema=schema))
+            return used[-1]["content"]
+        try:
+            rows = corpus.picked(ask, self.summary(doc)["subject"] or doc["name"], page["title"], self.store.text(doc["id"], page["sha"]), TRY_FACTS)
+        except Unusable as exc:
+            return {"page": page["title"] or page["key"], "seconds": round(time.monotonic() - began, 1), "tok_s": 0, "facts": 0, "held": 0, "problems": [str(exc)]}
+        seconds, tokens = time.monotonic() - began, sum(u["usage"].get("completion_tokens") or 0 for u in used)
+        return {"page": page["title"] or page["key"], "seconds": round(seconds, 1), "tok_s": round(used[-1]["timings"].get("predicted_per_second") or tokens / max(seconds, 1e-3), 1),
+                "facts": len(rows), "held": sum(why is None for _, why in rows), "problems": sorted({why for _, why in rows if why})}
 
     # -- the operator's verbs --
     def _checked(self, spec: dict, allowed: set) -> dict:

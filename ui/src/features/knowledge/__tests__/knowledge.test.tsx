@@ -7,7 +7,7 @@ import { TooltipProvider } from "@/components/ui/tooltip"
 import { FOLLOW, runTool } from "@/features/chat/tools"
 import { toolLine } from "@/features/chat/words"
 import ModelsPage from "@/features/models"
-import { foundText, intervals, learntText, lookText, nextText, stateText, type Look, type Source, type SourceDetail } from "../domain"
+import { foundText, intervals, learntText, lookText, nextText, stateText, type Author, type Look, type Source, type SourceDetail } from "../domain"
 
 const NOW = Date.now() / 1000
 const source = (over: Partial<SourceDetail> = {}): SourceDetail => ({
@@ -34,8 +34,8 @@ beforeEach(() => {
   }) as typeof fetch
 })
 afterEach(() => { cleanup(); globalThis.fetch = realFetch })
-function open(path: string, sources: Source[] = []) {
-  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 } }
+function open(path: string, sources: Source[] = [], models?: Record<"writer" | "checker", Author | null>) {
+  reads["/v1/knowledge"] = { available: true, reason: null, sources, files: [".md", ".pdf"], upload_mib: 32, languages: { en: "English", vi: "Vietnamese" }, facts: { min: 10, max: 5000, default: 300 }, models }
   for (const s of sources) reads[`/v1/knowledge/sources/${s.id}`] = s
   const router = createMemoryRouter([{ path: "/models/:section?/:name?", element: <ModelsPage /> }], { initialEntries: [path] })
   render(<TooltipProvider><RouterProvider router={router} /></TooltipProvider>)
@@ -164,6 +164,62 @@ describe("knowledge view", () => {
     await click(within(await screen.findByRole("alertdialog").catch(() => screen.getByRole("dialog"))).getByRole("button", { name: "Delete source" }))
     await waitFor(() => expect(router.state.location.pathname).toBe("/models/knowledge"))
     expect(writes.map((w) => w.path)).toEqual(["/v1/knowledge/sources/next/delete"])
+  })
+})
+
+const GEMMA: Author = { url: "http://192.168.1.20:8080/v1", model: "gemma", calls: 6, key: false, public: false, thinking: true, temperature: 0 }
+const LOOKED = { url: GEMMA.url, models: [{ id: "claude-x", owner: "anthropic", refused: true }, { id: "gemma", owner: "llamacpp", refused: false }], slots: 8, calls: 6, public: false, thinking: true, temperature: 0 }
+
+describe("who writes the learning text", () => {
+  it("is not shown by an older server", async () => {
+    open("/models/knowledge", [source()])
+    await screen.findByText("Next.js")
+    expect(screen.queryByText("Who writes the learning text")).toBeNull()
+  })
+  it("finds a server's models, tries one page and saves without a key that was not typed", async () => {
+    open("/models/knowledge", [source()], { writer: null, checker: null })
+    answers["/v1/knowledge/models/look"] = [LOOKED]
+    answers["/v1/knowledge/models/try"] = [{ page: "Cache", seconds: 9.5, tok_s: 101, facts: 6, held: 5, problems: ["it names no line of the page"] }]
+    await screen.findByText(/One model does both/)
+    await click(button("Change the writer"))
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "other" } })
+    expect((button("Save") as HTMLButtonElement).disabled).toBe(true)
+    fireEvent.change(screen.getByLabelText("Address"), { target: { value: "http://192.168.1.20:8080" } })
+    await click(button("Find its models"))
+    const model = await screen.findByLabelText("Its model") as HTMLSelectElement
+    expect([model.value, model.options[0].disabled, (screen.getByLabelText("Thinking") as HTMLSelectElement).value, (screen.getByLabelText("Calls side by side") as HTMLInputElement).value]).toEqual(["gemma", true, "true", "6"])
+    screen.getByText(/pages and uploaded files is sent to this address/)
+    await click(button("Test with one page"))
+    await screen.findByText('"Cache" in 9.5 s, 101 tokens a second. 5 of 6 facts have their answer in the line they name. Not usable: it names no line of the page.')
+    await click(button("Save"))
+    const spec = { url: GEMMA.url, model: "gemma", calls: 6, thinking: true, temperature: 0 }
+    expect(writes.map((w) => w.body)).toEqual([{ url: "http://192.168.1.20:8080" }, spec, { writer: spec }])
+  })
+  it("warns of a public address, shows the server's reason, and goes back to the engine", async () => {
+    open("/models/knowledge", [source()], { writer: { ...GEMMA, public: true }, checker: null })
+    await screen.findByText("gemma at 192.168.1.20:8080")
+    await click(button("Change the writer"))
+    screen.getByText(/This address is public/)
+    answers["/v1/knowledge/models"] = [{ errors: { "writer.model": "the endpoint has no such model" } }, 400]
+    await click(button("Save"))
+    await screen.findByText("the endpoint has no such model")
+    fireEvent.change(screen.getByLabelText("Model"), { target: { value: "here" } })
+    answers["/v1/knowledge/models"] = [{ writer: null, checker: null }]
+    await click(button("Save"))
+    expect(writes.at(-1)!.body).toEqual({ writer: null })
+  })
+  it("is changed from the chat only after approval, and no key is taken there", async () => {
+    const cards: string[] = [], ask = (args: object, yes = true) => runTool("set_text_author", JSON.stringify(args), { approve: async (c) => { cards.push(c.what, ...(c.details ?? [])); return yes } }) as Promise<any>
+    expect(await ask({ role: "judge" })).toEqual({ error: "role: writer or checker" })
+    expect((await ask({ role: "writer", url: "http://u:key@x" })).error).toContain("without a key")
+    await ask({ role: "writer", url: "http://192.168.1.20:8080" }, false)
+    expect([writes.length, cards]).toEqual([0, ["Let http://192.168.1.20:8080 write the learning text of all sources.", "The text of your pages and uploaded files is sent to this address", "While it is away the writing waits"]])
+    answers["/v1/knowledge/models/look"] = [LOOKED]
+    answers["/v1/knowledge/models"] = [{ writer: GEMMA, checker: null }]
+    expect(await ask({ role: "writer", url: "http://192.168.1.20:8080" })).toMatchObject({ ok: true })
+    expect(writes.at(-1)!.body).toEqual({ writer: { url: GEMMA.url, model: "gemma", calls: 6, thinking: true, temperature: 0 } })
+    await ask({ role: "checker" })
+    expect(writes.at(-1)!.body).toEqual({ checker: null })
   })
 })
 

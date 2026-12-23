@@ -8,7 +8,7 @@ import { Modal } from "@/components/ui/overlay"
 import { Panel } from "@/components/ui/panel"
 import { ago, int } from "@/lib/format"
 import type { useDo } from "./bits"
-import { count, learntText, things, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
+import { authorText, byText, count, learntText, things, type Author, type Learn, type Overview, type PageText, type SourceDetail } from "./domain"
 
 export function Learning({ source: s, overview, run }: { source: SourceDetail; overview: Overview; run: ReturnType<typeof useDo>["run"] }) {
   const [open, setOpen] = useState(false), names = overview.languages ?? {}, l = s.learnt
@@ -18,18 +18,21 @@ export function Learning({ source: s, overview, run }: { source: SourceDetail; o
       ? <Button size="sm" onClick={() => void run("stop it", () => api.knowledge.act(s.id, "stop"))}>Stop writing</Button>
       : <Button size="sm" disabled={!s.version} onClick={() => setOpen(true)}>{s.learn ? "Write again" : "Write learning text"}</Button>}>
       {learntText(s) ? <p role={s.writing ? "status" : undefined} className="num text-sm text-pretty">{learntText(s)[0].toUpperCase() + learntText(s).slice(1)}.</p>
-        : <p className="text-sm text-pretty text-fg-3">The model on this server picks facts from the pages, each with the words it rests on, and puts them into sentences and questions. A knowledge pack is trained on them.</p>}
+        : <p className="text-sm text-pretty text-fg-3">A model picks facts from the pages, each with the words it rests on, and puts them into sentences and questions. A knowledge pack is trained on them.</p>}
       {l?.v && !s.writing ? (
         <p className="num mt-1 text-sm text-pretty text-fg-3">
-          {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}.
+          {count(l.rows ?? 0, "sentence")} to learn from and {count(test, "question")} kept for the test{l.test?.update ? `, ${int(l.test.update)} of them on facts where the model still gives the older value` : ""}, in {(l.languages ?? []).map((x) => names[x] ?? x).join(" and ")}. Written {ago(l.at)}{l.by ? ` by ${byText(l.by)}` : ""}.
           {s.learn?.night ? " Written again at night when the source changes." : ""}
         </p>
       ) : null}
+      {l?.cut && !s.writing ? <p className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">{count(l.cut.replies, "reply").replace("replys", "replies")} could not be used, so facts may be missing. The last one: {l.cut.last}.</p> : null}
       {l?.error && !s.writing ? <p role="alert" className="mt-2 text-sm text-warn [overflow-wrap:anywhere]">The last writing ended early: {l.error}.</p> : null}
       {open ? <WriteDialog source={s} overview={overview} onClose={() => setOpen(false)} send={(body) => run("start the writing", () => api.knowledge.act(s.id, "write", { ...body }))} /> : null}
     </Panel>
   )
 }
+
+const who = (a?: Author | null) => (a ? authorText(a) : "The model on this server")
 
 function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDetail; overview: Overview; onClose(): void; send(body: Learn): Promise<boolean> }) {
   const names = overview.languages ?? {}, range = overview.facts ?? { min: 10, max: 5000, default: 300 }
@@ -37,7 +40,7 @@ function WriteDialog({ source: s, overview, onClose, send }: { source: SourceDet
   const n = Number(facts), wrong = !Number.isInteger(n) || n < range.min || n > range.max, path = /[/\\]/.test(subject), ready = !wrong && !path && !!subject.trim() && picked.length > 0 && !busy
   const submit = async () => { setBusy(true); if (await send({ languages: Object.keys(names).filter((k) => picked.includes(k)), facts: n, night, subject: subject.trim() })) onClose(); else setBusy(false) }
   return (
-    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`The model on this server reads the ${things(s)}s. Your requests always go first. What is written already is kept.`}
+    <Modal open onOpenChange={(o) => { if (!o) onClose() }} title="Write learning text" description={`${who(overview.models?.writer)} reads the ${things(s)}s. Your requests always go first. What is written already is kept.`}
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="write-text" variant="primary" disabled={!ready}>Start writing</Button></>}>
       <form id="write-text" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); if (ready) void submit() }}>
         <Field label="Name of the subject" error={path ? "A name, not a path" : undefined} hint={s.learn && subject.trim() !== s.learn.subject ? "With another name everything is written anew." : "What people call it, such as Next.js. The sentences and questions say this name."}>
@@ -71,6 +74,7 @@ export function Facts({ page }: { page: PageText }) {
             <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-pretty text-fg-2">{f.quote}</blockquote>
             <details className="mt-1.5 text-sm">
               <summary className="cursor-pointer text-fg-3 hover:text-fg">Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}{f.version ? `, version ${f.version}` : ""}. Show the wordings</summary>
+              {f.by ? <p className="mt-1.5 text-fg-3">Written by {byText(f.by)}{f.by.date ? `, ${ago(f.by.date)}` : ""}.</p> : null}
               {Object.entries(f.forms).map(([lang, w]) => (
                 <ul key={lang} lang={lang} className="mt-2 list-disc space-y-1 pl-5 text-fg-2">
                   {w ? [...w.statements, ...w.questions, ...(w.chat ?? []), ...w.free].map((t, j) => <li key={j}>{t}</li>) : <li className="text-warn">No usable wording in this language ({lang}), so the fact is left out.</li>}

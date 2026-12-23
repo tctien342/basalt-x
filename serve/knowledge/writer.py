@@ -9,6 +9,7 @@ import time
 from collections import deque
 
 from serve.knowledge import corpus as cp
+from serve.knowledge.models import HERE, ROLES, Away, Models, Unusable
 from serve.train.manager import Conflict
 from serve.train.runner import Cancelled
 from serve.train.store import Invalid
@@ -17,7 +18,8 @@ FACTS = (10, 5000)
 FACTS_DEFAULT = 300                 # published work on this table stops here
 RETRY_S = 3600.0                    # by night, after a failure
 TICK_S = 5.0
-AT_ONCE = 3                         # calls side by side: the engine has four places, one stays the owner's
+AT_ONCE = 3                         # calls side by side of the engine: it has four places, one stays the owner's
+AWAY_S = 30.0                       # until an endpoint that did not answer is asked again
 SUBJECT_MAX = 60
 BUSY = "the learning text of a source is being written"
 
@@ -26,13 +28,18 @@ class Stopped(Exception):
     pass
 
 
+def messages(prompt: str | list[dict]) -> list[dict]:
+    return [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt
+
+
 class Writer:
     """`train`: the TrainCenter, for its caller, its rules for an idle engine and its night window."""
 
     def __init__(self, store, train, clock=time.time):
         self.store, self.train, self.clock = store, train, clock
+        self.models = Models(store.root)            # who writes and who checks
         self.asked: deque[str] = deque()
-        self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls"}
+        self.doing: dict | None = None              # {"id", "step", "done", "total", "facts", "asap", "why", "stop", "calls", "outside", "places", "models"}
         self.wake, self.closed = threading.Event(), threading.Event()
         self.thread = threading.Thread(target=self._run, name="knowledge-writer", daemon=True)
 
@@ -50,7 +57,7 @@ class Writer:
         if doing := self.doing:
             doing["stop"].set()
             with self.train.runner.lock:
-                for call in doing["calls"]:
+                for call in [*doing["calls"], *doing["outside"]]:
                     call.set()
 
     # -- the operator's verbs --
@@ -128,8 +135,48 @@ class Writer:
         return runner.why_waits({"asap": asap, "stage": "train", "mode": "now" if asap else "night"}, own)
 
     # -- one source --
+    def _ask(self, role: str):
+        """`ask` of corpus.py for a role: the engine's or the endpoint's that the owner chose for it when the writing began."""
+        e = self.doing["models"][role]
+        return self._call if e is None else lambda *a: self._outside(role, e, *a)
+
+    def _outside(self, role: str, e, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
+        """One answer of an endpoint. It costs the engine nothing, so it goes on beside the owner's requests; while the endpoint is away the
+        job waits and says so, and no other model takes over."""
+        doing = self.doing
+        while True:
+            if doing["stop"].is_set():
+                raise Stopped("stopped")
+            if not doing["asap"] and not self.train.runner.window_open():
+                raise Stopped("the night window is over")
+            cancel = threading.Event()
+            with self.train.runner.lock:
+                doing["outside"].add(cancel)
+            try:
+                with doing["places"][role]:
+                    got = e(messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+                if doing["away"].pop(role, None):
+                    doing["why"] = ""
+                return got["content"]
+            except Away as exc:
+                doing["away"][role] = True
+                doing["why"] = f"the {role} is away, asked again every {AWAY_S:.0f} s: {exc}"
+            except Unusable as exc:                 # corpus.py asks once more, then goes on without this piece
+                doing["cut"].append(str(exc))
+                return ""
+            except Cancelled:
+                continue                            # only a stop cancels these
+            finally:
+                with self.train.runner.lock:
+                    doing["outside"].discard(cancel)
+            doing["stop"].wait(AWAY_S)
+
     def _call(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
-        """One answer of the model, from any of the AT_ONCE threads: asked again when a request of the owner dropped it."""
+        """One answer of the engine here, from any thread, AT_ONCE at a time: asked again when a request of the owner dropped it."""
+        with self.doing["places"][HERE]:
+            return self._engine(prompt, schema, temperature, max_tokens)
+
+    def _engine(self, prompt: str | list[dict], schema: dict, temperature: float, max_tokens: int) -> str:
         doing, runner = self.doing, self.train.runner
         while True:
             cancel = threading.Event()
@@ -139,12 +186,13 @@ class Writer:
                     runner.guest = None if why else BUSY
                     if not why:
                         doing["calls"].add(cancel)
-                doing["why"] = why or ""
+                if why or not doing["away"]:
+                    doing["why"] = why or ""
                 try:
                     if doing["stop"].is_set() or (why and not doing["asap"] and not runner.window_open()):
                         raise Stopped(why or "stopped")
                     if not why:
-                        got = self.train.call(self.train.writer_alias(), [{"role": "user", "content": prompt}] if isinstance(prompt, str) else prompt, cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
+                        got = self.train.call(self.train.writer_alias(), messages(prompt), cancel, max_tokens=max_tokens, temperature=temperature, schema=schema)
                         return got.get("content") or ""
                 except Cancelled:
                     why = "a request is running"
@@ -154,7 +202,7 @@ class Writer:
             doing["stop"].wait(1.0)
 
     def _side_by_side(self, work, jobs) -> None:
-        """`work(job)` for each of `jobs`, AT_ONCE at a time. The first error ends the others' calls and is raised."""
+        """`work(job)` for each of `jobs`, as many at a time as the busier of the two models takes. The first error ends the others' calls and is raised."""
         doing, jobs, lock, errors = self.doing, iter(jobs), threading.Lock(), []
 
         def run():
@@ -168,7 +216,7 @@ class Writer:
                 except Exception as exc:
                     errors.append(exc)
                     self._halt()
-        threads = [threading.Thread(target=run, name=f"knowledge-writer-{n}", daemon=True) for n in range(AT_ONCE)]
+        threads = [threading.Thread(target=run, name=f"knowledge-writer-{n}", daemon=True) for n in range(max(e.calls if e else AT_ONCE for e in doing["models"].values()))]
         for t in threads:
             t.start()
         for t in threads:
@@ -196,15 +244,21 @@ class Writer:
         learn, v = doc["learn"], doc["version"]
         pages = self._pages(ident, v)
         count, began, model = cp.quota(learn["facts"], max(1, len(pages))), time.monotonic(), self.train.writer_alias()
-        doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": len(pages), "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set()}
+        chosen_models = {role: self.models.of(role) for role in ROLES}
+        by = {role: {"model": e.model, "at": e.name} if e else {"model": model, "at": HERE} for role, e in chosen_models.items()}
+        doing = self.doing = {"id": ident, "step": "facts", "done": 0, "total": len(pages), "facts": 0, "asap": asap, "why": "", "stop": threading.Event(), "calls": set(), "outside": set(), "away": {}, "cut": [],
+                              "models": chosen_models, "places": {HERE: threading.Semaphore(AT_ONCE), **{role: threading.Semaphore(e.calls) for role, e in chosen_models.items() if e}}}
         self._begun(ident)                          # only now: it is never shown as neither waiting nor written
         lock, kept = threading.Lock(), {}           # {sha: what is kept of the page}, in the order of the pages at the end
+
+        # one model for both: the second look goes on in its conversation; two: the checker reads the page itself
+        write, check = self._ask("writer"), None if by["writer"] == by["checker"] else self._ask("checker")
 
         def read(page: dict) -> None:
             got = self.store.facts(ident, page["sha"])
             if got is None or got["asked"] < count or got["subject"] != learn["subject"]:
-                facts, dropped = cp.facts_of(self._call, learn["subject"], page["title"], self.store.text(ident, page["sha"]), count)
-                got = {"asked": count, "subject": learn["subject"], "model": model, "dropped": dropped, "facts": [{**f, "forms": {}} for f in facts], "pairs": {}}
+                facts, dropped = cp.facts_of(write, learn["subject"], page["title"], self.store.text(ident, page["sha"]), count, check)
+                got = {"asked": count, "subject": learn["subject"], "dropped": dropped, "facts": [{**f, "by": {**by, "date": self.clock()}, "forms": {}} for f in facts], "pairs": {}}
                 self.store.put_facts(ident, page["sha"], got)
             with lock:
                 kept[page["sha"]] = got
@@ -215,8 +269,10 @@ class Writer:
             lang, some = job                        # [(sha, number of the fact on its page)]
             facts = [{**kept[sha]["facts"][i], "page": sha} for sha, i in some]
             order = list(dict.fromkeys(sha for sha, _ in some))
-            forms, both = cp.wordings(self._call, learn["subject"], [{**f, "page": order.index(f["page"]) + 1} for f in facts], lang)
+            forms, both = cp.wordings(write, learn["subject"], [{**f, "page": order.index(f["page"]) + 1} for f in facts], lang, check)
             for f, got in zip(facts, forms):
+                if got:
+                    got["by"] = {**by, "date": self.clock()}
                 if got and f["old"]:
                     got["before"] = cp.before(self._call, got["questions"][-1], got["answer"], f["old"])
             with lock:
@@ -240,7 +296,7 @@ class Writer:
             train, test, used = self.corpus(ident, v)
             kinds = {k: sum(t["kind"] == k for t in test) for k in ("wording", "update", "sentence", "free", "two")}
             self.store.update(ident, learnt={"v": v, "at": self.clock(), "facts": used, "pages": read_pages, "of": len(pages), "rows": len(train), "test": kinds, "languages": learn["languages"],
-                                             "subject": learn["subject"], "model": model, "seconds": round(time.monotonic() - began, 1), "error": None if used else "the model found no fact that its page bears out"})
+                                             "subject": learn["subject"], "by": by, "cut": {"replies": len(doing["cut"]), "last": doing["cut"][-1]} if doing["cut"] else None, "seconds": round(time.monotonic() - began, 1), "error": None if used else "the model found no fact that its page bears out"})
         except Stopped:
             pass                                    # what is written stays; the next run goes on from there
         finally:

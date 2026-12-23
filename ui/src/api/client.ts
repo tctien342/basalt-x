@@ -196,6 +196,8 @@ export interface Api {
     page(id: string, sha: string): Promise<unknown>
     /** What a link holds; nothing is kept. */
     look(link: string): Promise<unknown>
+    /** Who writes and who checks: "" saves {writer?, checker?}, look and try ask an endpoint that need not be saved. */
+    models(verb: "" | "look" | "try", body: Record<string, unknown>): Promise<unknown>
     create(body: Record<string, unknown>): Promise<unknown>
     /** edit, check, stop, delete, remove, write. */
     act(id: string, verb: string, body?: Record<string, unknown>): Promise<unknown>
@@ -464,6 +466,7 @@ export function createApi(options: ApiClientOptions = {}): Api {
       source: (id) => get(url.knowledge.source(id)),
       page: (id, sha) => get(url.knowledge.page(id, sha)),
       look: (link) => post(url.knowledge.look(), { link }),
+      models: (verb, body) => post(url.knowledge.models(verb), body),
       create: (body) => post(url.knowledge.sources(), body),
       act: (id, verb, body) => post(url.knowledge.act(id, verb), body),
       upload: (id, file) => request(url.knowledge.upload(id, file.name), { method: "POST", file }),
