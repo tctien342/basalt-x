@@ -163,6 +163,16 @@ class Retry(unittest.TestCase):
         self.assertEqual(ask.calls[0], ask.calls[1])
         self.assertEqual(s.count(), 1)
 
+    def test_a_merged_text_the_store_would_refuse_is_asked_again_and_loses_no_note(self):
+        for bad in ({"text": "x" * 1001}, {"text": "merged", "title": "t" * 81}):
+            s = store()
+            put_all(s, ["The staging database is on port 5433"], "ops")
+            s.submit([{"category": "ops", "text": "Port 5433 is the staging database, behind the tunnel"}])
+            merge = {"id": "inbox#1", "action": "merge", "into": "ops#1"}
+            out = curator.Curator(s, Ask(answer({**merge, **bad}), answer({**merge, "text": "Port 5433, behind the tunnel"})), clock=lambda: 1000.0).drain()
+            self.assertEqual((out[0]["calls"], out[0]["applied"]), (2, {"merged": 1}))
+            self.assertEqual(s.note("ops#1")["text"], "Port 5433, behind the tunnel")
+
     def test_two_bad_replies_leave_it_processing_and_later_offers_it_again(self):
         s = store()
         now = [1000.0]
