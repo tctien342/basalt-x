@@ -43,7 +43,7 @@ export function FactList({ source: s, run }: { source: SourceDetail; run: Return
               {f.why ? <p className="mt-0.5 text-sm text-pretty text-warn [overflow-wrap:anywhere]">{f.why[0].toUpperCase() + f.why.slice(1)}.</p> : null}
               <blockquote className="mt-1 border-l-2 border-line-strong pl-3 text-sm text-pretty whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{f.quote}</blockquote>
               <p className="mt-1 text-sm text-fg-3 [overflow-wrap:anywhere]">
-                Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited)}.` : f.by ? `Written by ${byText(f.by)}.` : ""}
+                {f.subject ? `About: ${f.subject}. ` : ""}Answer: {f.answer}{f.old ? `, before: ${f.old}` : ""}. {f.url ? <a href={f.url} target="_blank" rel="noopener noreferrer" className="underline underline-offset-3">{f.page}</a> : f.page}. {f.edited ? `Put right by you ${ago(f.edited)}.` : f.by ? `Written by ${byText(f.by)}.` : ""}
               </p>
               <div className="mt-1.5 flex flex-wrap gap-1.5">
                 {state === "look" ? <Button size="sm" onClick={() => void change(f, "take it", { do: "take" }, "It goes into the pack")}>It holds</Button>
@@ -77,7 +77,7 @@ function EditFact({ fact: f, onClose, save }: { fact: FactRow; onClose(): void; 
       footer={<><Button onClick={onClose}>Cancel</Button><Button type="submit" form="edit-fact" variant="primary" disabled={busy || !text.trim() || !answer.trim()}>Save fact</Button></>}>
       <form id="edit-fact" className="flex flex-col gap-4" onSubmit={(e) => { e.preventDefault(); void submit() }}>
         <blockquote className="border-l-2 border-line-strong pl-3 text-sm whitespace-pre-wrap text-fg-2 [overflow-wrap:anywhere]">{f.quote}</blockquote>
-        <Field label="Fact" error={error || undefined} hint="One sentence that is true by itself, with the name of the subject and the answer in it.">{(c) => <Textarea {...c} rows={3} maxLength={600} value={text} onChange={(e) => setText(e.target.value)} />}</Field>
+        <Field label="Fact" error={error || undefined} hint="One sentence that is true by itself, with the name of the product, of the thing it is about, and the answer in it.">{(c) => <Textarea {...c} rows={3} maxLength={600} value={text} onChange={(e) => setText(e.target.value)} />}</Field>
         <Field label="Answer" hint="As it stands in the line above.">{(c) => <Input {...c} maxLength={60} value={answer} onChange={(e) => setAnswer(e.target.value)} />}</Field>
       </form>
     </Modal>

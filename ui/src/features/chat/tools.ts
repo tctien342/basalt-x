@@ -242,7 +242,7 @@ export const TOOLS = [
     "for a knowledge pack to be trained and tested on. It trains nothing. It takes long and gives way to requests; list_knowledge shows how far it is.", {
     id: S("source id"), languages: { type: "array", items: { type: "string" }, minItems: 1, description: "language codes it is taught in; leave out for English, which is what the model thinks in whatever it is asked in" },
     facts: { type: "integer", minimum: 10, maximum: 5000, description: "at most this many facts, the best of those the model does not know; default 300, more has not been shown to work" },
-    wordings: { type: "integer", minimum: 3, maximum: 10, description: "different questions trained for a fact, default 10; fewer is quicker but the pack then answers only questions much like them" },
+    wordings: { type: "integer", minimum: 3, maximum: 10, description: "different questions trained for a fact, default 8; fewer is quicker but the pack then answers only questions much like them" },
     subject: S("what people call the product, such as Next.js, never a path; default the source's own"),
   }, ["id"]),
   fn("list_knowledge_packs", "List the knowledge packs of the engine: id, name, status, version, rows, default strength, hit share, test results, licence; and which packs each alias has, on or off, " +

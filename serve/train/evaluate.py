@@ -86,7 +86,6 @@ class Caller:
                 if cancel.is_set():
                     raise Cancelled from None
                 raise RuntimeError(f"{model}: {type(exc).__name__}: {str(exc)[:120]}") from None
-                conn.close()
 
 
 def _object(message: dict) -> dict:

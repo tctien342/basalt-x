@@ -21,7 +21,7 @@ from serve.train.store import Invalid
 FACTS = (10, 5000)
 CAPACITY = 300                      # facts in one pack: as far as published work on this table goes (100 to 300); to be replaced by what is measured here
 WORDINGS = (3, 10)                  # different questions trained for a fact
-WORDINGS_DEFAULT = 10
+WORDINGS_DEFAULT = 8
 TRAINED, TESTED = ["en"], ["vi"]     # the model thinks in English whatever it is asked in: that is what a pack is taught in, and its test also asks in the other
 RETRY_S = 3600.0                    # by night, after a failure
 TICK_S = 5.0
@@ -329,6 +329,8 @@ class Writer:
             got = cp.known(self._call, subject, [(f, f["ask"][q]) for _, f, q in batch])
             with lock:
                 for (_, f, q), said in zip(batch, got):
+                    if said is None:                # not measured: asked again by the next run
+                        continue
                     replies = asked.setdefault(id(f), {})
                     replies[q] = said
                     if len(replies) == len(f["ask"]):
@@ -477,7 +479,7 @@ class Writer:
         rows["in"].sort(key=lambda x: order[id(x[1])])
         rows["left"].sort(key=lambda x: order[id(x[1])])
         return {"counts": {name: len(some) for name, some in rows.items()}, "facts": [
-            {**{k: f.get(k) for k in ("ident", "fact", "quote", "answer", "old", "version", "first", "by", "edited")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
+            {**{k: f.get(k) for k in ("ident", "fact", "subject", "quote", "answer", "old", "version", "first", "by", "edited")}, "pin": bool(f.get("pin")), "sha": sha, "page": pages[sha]["title"] or pages[sha]["key"], "url": pages[sha]["url"],
              "why": f.get("out") or (f"it contradicts: {against[id(f)]}" if id(f) in against else "")} for sha, f in rows.get(state, [])[start:start + FACTS_SHOWN]]}
 
     def change(self, ident: str, spec: dict) -> None:
@@ -520,5 +522,5 @@ class Writer:
         learn, _, kept, choice = self._all(ident, v)
         used, known = [f for f in choice["in"] if f.get("checked") and all(f["forms"].get(lang) for lang in learn["languages"])], choice["known"]
         n = min(len(known), math.ceil(len(used) * cp.STAY))
-        train, test = cp.rows(learn["subject"], used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
+        train, test = cp.rows(used, [p for k in kept.values() for p in k["pairs"]], [known[i * len(known) // n] for i in range(n)], learn["languages"], _abroad(learn))
         return train, cp.unseen(train, test), len(used)

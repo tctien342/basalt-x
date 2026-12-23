@@ -4,7 +4,7 @@ import { ago, duration, int } from "@/lib/format"
 export interface Check { at: number; ok: boolean; error?: string; new?: number; changed?: number; removed?: number; failed?: number; seconds?: number | null }
 export interface Learn { languages: string[]; facts: number; night: boolean; subject: string; /** Different questions trained for a fact. */ wordings?: number; /** Languages that are only tested. */ test_in?: string[] }
 export interface Learnt {
-  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "two" | "stay", number>>
+  v?: number; at?: number; facts?: number; pages?: number; of?: number; rows?: number; test?: Partial<Record<"wording" | "update" | "sentence" | "free" | "unnamed" | "two" | "stay", number>>
   /** Of all candidates: found on the pages, known to the model already, left for lack of room, the same as another, contradicting another, refused by the checker; sections whose answer could not be read. */
   found?: number; known?: number; left?: number; same?: number; against?: number; out?: number; unread?: number
   languages?: string[]; test_in?: string[]; subject?: string; by?: By; seconds?: number; error: string | null
@@ -18,11 +18,11 @@ export interface Author { url: string; model: string; calls: number; key: boolea
 export interface EndpointLook { url: string; models: { id: string; owner: string; refused: boolean }[]; slots: number | null; calls: number; public: boolean; thinking: boolean | null; temperature: number | null }
 export interface EndpointTry { page: string; seconds: number; tok_s: number; facts: number; held: number; problems: string[] }
 export interface Writing { step: "facts" | "asking" | "checking" | "wordings" | "abroad"; done: number; total: number; facts: number; why: string }
-export interface Wordings { answer: string; statements: string[]; questions: string[]; thoughts?: string[]; /** Questions that do not use the fact's names and words. */ described?: string[]; chat: [string, string] | null; free: string[] }
+export interface Wordings { answer: string; statements: string[]; questions: string[]; thoughts?: string[]; /** Only for the test: by somebody who does not know the name. */ unnamed?: string[]; chat: [string, string] | null; free: string[] }
 export interface Fact { fact: string; quote: string; answer: string; /** The value the answer replaced, as the page says. */ old?: string; version: string; by?: By; forms: Record<string, Wordings | null> }
 /** What becomes of a fact. "look": the models disagree about it. */
 export type FactState = "in" | "look" | "left" | "known" | "same" | "dropped"
-export interface FactRow { ident: string; sha: string; fact: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
+export interface FactRow { ident: string; sha: string; fact: string; /** The name the pack finds it by. */ subject?: string; quote: string; answer: string; old: string | null; version: string | null; first: string | null; by: By | null; edited: number | null; pin: boolean; page: string; url: string | null; why: string }
 export interface FactsAnswer { counts: Partial<Record<FactState, number>>; facts: FactRow[] }
 export interface PageText { text: string; facts: Fact[]; dropped: { fact: string; why: string }[] }
 export interface Source {
